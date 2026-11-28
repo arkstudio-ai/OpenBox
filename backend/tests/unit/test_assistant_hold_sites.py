@@ -9,9 +9,9 @@ open their own transaction (the run's start, each step, the lease monitor).
 These tests pin that placement; routing the sites through a registered hold
 check (docs/kernel-refactor/assistant-outcomes.md) must keep it.
 
-SQLite does not render ``FOR UPDATE``, so the lock order is read from the
-order of the statements; the PostgreSQL-gated assistant tests exercise the
-locks themselves.
+The lock order is read from the order of the statements. SQLite does not
+render ``FOR UPDATE``; with ``ASSISTANT_TEST_DATABASE_URL`` set the file runs
+on PostgreSQL and also checks that both rows are read ``FOR UPDATE``.
 """
 from __future__ import annotations
 
@@ -28,19 +28,43 @@ from assistant import scheduling
 from assistant.plugin import UNLINKED, resume_claim
 from db.base import get_db_session, get_engine
 from db.models.agent_driver import AgentDriverState
-from tests.unit.test_agent_driver import _seed_sessions
+from session.session import create_session
+from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401 - autouse
 
 _TABLE = re.compile(r"\b(?:FROM|UPDATE|INTO)\s+\"?(sessions|agent_driver_states|assistant_tasks|agent_events)\"?\b")
+
+
+class _Trace(list):
+    """``(verb, table)`` per statement; ``locked`` holds the indexes of ``FOR UPDATE`` reads."""
+
+    def __init__(self):
+        super().__init__()
+        self.locked: set[int] = set()
+
+    def clear(self):
+        super().clear()
+        self.locked.clear()
+
+
+def _postgres() -> bool:
+    return get_engine().dialect.name == "postgresql"
+
+
+async def _sessions(count: int = 1) -> tuple[str, list[str]]:
+    owner, _, workspace = await accounts()
+    return owner, [(await create_session(user_id=owner, workspace_id=workspace)).id for _ in range(count)]
 
 
 @pytest.fixture
 def trace():
     """SQL statements on the tables the reservation locks, interleaved with the hold checks."""
-    seen: list = []
+    seen = _Trace()
 
     def statement(_conn, _cursor, text, _params, _context, _executemany):
         match = _TABLE.search(text)
         if match:
+            if "FOR UPDATE" in text.upper():
+                seen.locked.add(len(seen))
             seen.append((text.split(None, 1)[0].upper(), match.group(1)))
 
     engine = get_engine().sync_engine
@@ -69,16 +93,22 @@ def holds(monkeypatch, trace):
 
 
 def _window(trace, marker="HOLD"):
-    """The statements around the first hold check: the last Session read before it, the next driver-state read."""
+    """The statements around the first hold check: the last Session read before it, the next driver-state read.
+
+    On PostgreSQL both must be ``FOR UPDATE``: the Session row is locked before
+    the hold check, the driver state after it.
+    """
     index = next(i for i, item in enumerate(trace) if item[0] == marker)
-    before = [item for item in trace[:index] if item[1] == "sessions"]
-    after = [item for item in trace[index + 1:] if item[1] == "agent_driver_states"]
-    return before[-1] if before else None, after[0] if after else None
+    before = [i for i, item in enumerate(trace[:index]) if item[1] == "sessions"]
+    after = [index + 1 + i for i, item in enumerate(trace[index + 1:]) if item[1] == "agent_driver_states"]
+    if _postgres():
+        assert before and after and before[-1] in trace.locked and after[0] in trace.locked
+    return trace[before[-1]] if before else None, trace[after[0]] if after else None
 
 
 async def test_reserving_a_run_checks_the_hold_in_its_transaction_between_the_session_and_driver_locks(
         holds, trace, monkeypatch):
-    user_id, (session_id,) = await _seed_sessions(1)
+    user_id, (session_id,) = await _sessions()
     claims = []
 
     async def claimed(db, execution, state, command_id):
@@ -105,7 +135,7 @@ async def test_reserving_a_run_checks_the_hold_in_its_transaction_between_the_se
 
 
 async def test_a_settlement_only_reservation_is_never_held(holds):
-    user_id, (session_id,) = await _seed_sessions(1)
+    user_id, (session_id,) = await _sessions()
     lease = await driver.reserve_run(session_id, user_id, initial_phase="finalizing")
     try:
         assert holds == []
@@ -114,7 +144,7 @@ async def test_a_settlement_only_reservation_is_never_held(holds):
 
 
 async def test_a_held_reservation_rolls_back_and_writes_no_driver_state(monkeypatch):
-    user_id, (session_id,) = await _seed_sessions(1)
+    user_id, (session_id,) = await _sessions()
 
     async def held(db, session, **_kwargs):
         return scheduling.TaskHold("task", "paused", 3)
@@ -130,7 +160,8 @@ async def test_a_held_reservation_rolls_back_and_writes_no_driver_state(monkeypa
 async def test_an_unlinked_reservation_is_checked_after_the_hold_before_the_driver_lock(holds, trace, monkeypatch):
     from assistant.policy import AssistantError
     from db.models.assistant import AssistantTask
-    user_id, (session_id,) = await _seed_sessions(1)
+    from db.models.session import Session
+    user_id, (session_id,) = await _sessions()
     lease = await driver.reserve_run(session_id, user_id, claims=(UNLINKED,))
     try:
         [hold] = holds
@@ -146,9 +177,11 @@ async def test_an_unlinked_reservation_is_checked_after_the_hold_before_the_driv
     holds.clear()
     now = datetime.now(timezone.utc)
     async with get_db_session() as db:
-        db.add(AssistantTask(id="task-unlinked", user_id=user_id, workspace_id="w", assistant_session_id="main",
-                             execution_session_id=session_id, title="Linked", project_id="p",
-                             desired_state="running", observed_state="running", created_at=now, updated_at=now))
+        execution = await db.get(Session, session_id)
+        db.add(AssistantTask(id=f"task-{session_id}"[:64], user_id=user_id, workspace_id=execution.workspace_id,
+                             assistant_session_id=session_id, execution_session_id=session_id, title="Linked",
+                             project_id=execution.project_id, desired_state="running", observed_state="running",
+                             created_at=now, updated_at=now))
     monkeypatch.setattr(scheduling, "held_task_locked", _never_held)
     with pytest.raises(AssistantError) as caught:
         await driver.reserve_run(session_id, user_id, claims=(UNLINKED,))
@@ -174,7 +207,7 @@ async def _expired_marker(session_id: str, user_id: str):
 
 @pytest.mark.parametrize("phase", ["reserved", "finalizing"])
 async def test_taking_over_an_expired_run_checks_the_hold_in_its_transaction(phase, holds, trace, monkeypatch):
-    user_id, (session_id,) = await _seed_sessions(1)
+    user_id, (session_id,) = await _sessions()
     expired, record = await _expired_marker(session_id, user_id)
     rebinds = []
 
@@ -204,7 +237,7 @@ async def test_taking_over_an_expired_run_checks_the_hold_in_its_transaction(pha
 
 async def test_a_model_request_checkpoint_checks_the_hold_in_its_own_write(holds, trace, monkeypatch):
     from session import agent_event_log
-    user_id, (session_id,) = await _seed_sessions(1)
+    user_id, (session_id,) = await _sessions()
     lease = await driver.reserve_run(session_id, user_id)
     holds.clear()
     seeded = []
@@ -238,7 +271,7 @@ async def test_a_model_request_checkpoint_checks_the_hold_in_its_own_write(holds
 
 async def test_a_held_run_starts_aborted_and_each_step_checks_again(monkeypatch, ensure_test_db):
     from agent import loop
-    from tests.unit.test_agent_loop_terminal_steps import _loop_config, _seed_session
+    from tests.unit.test_agent_loop_terminal_steps import _loop_config
     config = _loop_config()
     asked = []
 
@@ -252,7 +285,8 @@ async def test_a_held_run_starts_aborted_and_each_step_checks_again(monkeypatch,
     monkeypatch.setattr("core.config.get_config", lambda: config)
     monkeypatch.setattr("sandbox.sandbox_manager.get_client", no_sandbox)
     monkeypatch.setattr(scheduling, "task_hold", task_hold)
-    user_id, _, session_id, _, lease = await _seed_session(model=config.model, output_format=None)
+    user_id, (session_id,) = await _sessions()
+    lease = await driver.reserve_run(session_id, user_id)
     r = loop._Run(session_id, user_id, lease, None)
     r.abort = asyncio.Event()
     try:
@@ -270,7 +304,7 @@ async def test_a_held_run_starts_aborted_and_each_step_checks_again(monkeypatch,
 
 
 async def test_the_lease_monitor_observes_a_hold_in_its_own_read(monkeypatch):
-    user_id, (session_id,) = await _seed_sessions(1)
+    user_id, (session_id,) = await _sessions()
     lease = await driver.reserve_run(session_id, user_id)
     observed = []
 
@@ -296,7 +330,7 @@ async def test_the_lease_monitor_observes_a_hold_in_its_own_read(monkeypatch):
 @pytest.mark.parametrize("matched", [True, False])
 async def test_releasing_a_run_settles_steering_then_the_task_in_the_release_transaction(matched, trace,
                                                                                          monkeypatch):
-    user_id, (session_id,) = await _seed_sessions(1)
+    user_id, (session_id,) = await _sessions()
     lease = await driver.reserve_run(session_id, user_id)
     calls = []
 

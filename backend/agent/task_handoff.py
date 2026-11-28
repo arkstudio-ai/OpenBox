@@ -5,6 +5,10 @@ generation entered ``running``, recovery cannot prove whether another model
 or sibling-tool boundary was crossed.  Instead, a child result is written to
 an outbox and a fresh maintenance generation may project it into the exact
 parent ToolPart while closing the interrupted tail.
+
+Nothing creates handoff rows any more: Task children are durable through
+``agent.subagent_runtime`` (descriptor, activation, outbox). What is left here
+binds, completes and rejoins the rows that already exist.
 """
 from __future__ import annotations
 
@@ -14,9 +18,6 @@ from typing import Any, Iterable
 
 from sqlalchemy import func, select
 
-from bus import bus
-from bus.events import PART_UPDATED
-from core.identifier import ascending
 from db.base import get_db_session
 from db.models.agent_driver import AgentDriverState
 from db.models.message import Message
@@ -73,205 +74,6 @@ def _is_task_part(part: Part) -> bool:
     if canonical is not None:
         return canonical == "task"
     return str(data.get("tool") or "").lower() == "task"
-
-
-def _publish_part(user_id: str, data: dict) -> None:
-    public = public_part_data(data)
-    event_part = {
-        key: value
-        for key, value in public.items()
-        if key not in {"session_id", "message_id", "state"}
-    }
-    bus.publish(PART_UPDATED, {
-        "userId": user_id,
-        "sessionId": public.get("session_id", ""),
-        "messageId": public.get("message_id", ""),
-        "part": event_part,
-    })
-
-
-async def create_task_handoff(
-    *,
-    user_id: str,
-    parent_session_id: str,
-    parent_message_id: str,
-    parent_part_id: str,
-    parent_run_id: str,
-    parent_generation: int,
-    child_session_id: str,
-    child_trigger_message_id: str,
-    task_title: str,
-    subagent_type: str,
-) -> TaskHandoffRef:
-    """Atomically persist the descriptor and parent child-pointer.
-
-    The active parent generation is checked in the same transaction.  A
-    stale tool body therefore cannot attach a new child after takeover.
-    """
-    if not parent_run_id or parent_generation <= 0:
-        raise TaskHandoffFenceError("task handoff requires a parent run fence")
-
-    now = datetime.now(timezone.utc)
-    published: dict | None = None
-    async with get_db_session() as db:
-        from session.internal_parts import begin_session_write
-
-        await begin_session_write(db)
-        # Session -> Driver is the global lock order used by Agent transcript
-        # writes. It also serializes the per-Session Agent event sequence.
-        parent = (
-            await db.execute(
-                select(Session).where(
-                    Session.id == parent_session_id,
-                    Session.user_id == user_id,
-                    Session.is_deleted.is_(False),
-                ).with_for_update()
-            )
-        ).scalar_one_or_none()
-        if parent is None:
-            raise TaskHandoffFenceError("parent Session is no longer live")
-        live_parent = (
-            await db.execute(
-                select(AgentDriverState)
-                .where(
-                    AgentDriverState.session_id == parent_session_id,
-                    AgentDriverState.user_id == user_id,
-                    AgentDriverState.run_id == parent_run_id,
-                    AgentDriverState.generation == parent_generation,
-                    AgentDriverState.phase != "idle",
-                    AgentDriverState.lease_expires_at.is_not(None),
-                    AgentDriverState.lease_expires_at > _database_now(db),
-                )
-                .with_for_update()
-            )
-        ).scalar_one_or_none()
-        if live_parent is None:
-            raise TaskHandoffFenceError("parent task generation is no longer live")
-
-        child = (
-            await db.execute(
-                select(Session).where(
-                    Session.id == child_session_id,
-                    Session.user_id == user_id,
-                    Session.parent_id == parent_session_id,
-                    Session.is_deleted.is_(False),
-                )
-            )
-        ).scalar_one_or_none()
-        if parent is None or child is None or child.project_id != parent.project_id:
-            raise TaskHandoffFenceError("parent/child tenant or project mismatch")
-
-        parent_message = (
-            await db.execute(
-                select(Message).where(
-                    Message.id == parent_message_id,
-                    Message.session_id == parent_session_id,
-                    Message.user_id == user_id,
-                    Message.role == "assistant",
-                )
-            )
-        ).scalar_one_or_none()
-        trigger = (
-            await db.execute(
-                select(Message).where(
-                    Message.id == child_trigger_message_id,
-                    Message.session_id == child_session_id,
-                    Message.user_id == user_id,
-                    Message.role == "user",
-                )
-            )
-        ).scalar_one_or_none()
-        part = (
-            await db.execute(
-                select(Part)
-                .where(
-                    Part.id == parent_part_id,
-                    Part.message_id == parent_message_id,
-                    Part.session_id == parent_session_id,
-                    Part.user_id == user_id,
-                    Part.type == "tool",
-                )
-                .with_for_update()
-            )
-        ).scalar_one_or_none()
-        if parent_message is None or trigger is None or part is None or not _is_task_part(part):
-            raise TaskHandoffFenceError("task handoff transcript identity mismatch")
-
-        from session.agent_event_log import ensure_surface_seed_locked
-
-        await ensure_surface_seed_locked(db, parent)
-
-        existing = (
-            await db.execute(
-                select(TaskHandoff).where(
-                    (TaskHandoff.parent_part_id == parent_part_id)
-                    | (TaskHandoff.child_session_id == child_session_id)
-                )
-            )
-        ).scalar_one_or_none()
-        if existing is not None:
-            expected = (
-                existing.user_id == user_id
-                and existing.parent_session_id == parent_session_id
-                and existing.parent_message_id == parent_message_id
-                and existing.parent_part_id == parent_part_id
-                and existing.parent_run_id == parent_run_id
-                and existing.parent_generation == parent_generation
-                and existing.child_session_id == child_session_id
-                and existing.child_trigger_message_id == child_trigger_message_id
-            )
-            if not expected:
-                raise TaskHandoffFenceError("task handoff uniqueness collision")
-            return _ref(existing)
-
-        part_data = dict(part.data or {})
-        status = getattr(part_data.get("status"), "value", part_data.get("status"))
-        if status not in {"pending", "running"}:
-            raise TaskHandoffFenceError("parent Task part is already terminal")
-        metadata = dict(part_data.get("metadata") or {})
-        handoff_id = ascending("handoff")
-        metadata.update({
-            "child_session_id": child_session_id,
-            "subagent_type": subagent_type,
-            "task_handoff_id": handoff_id,
-        })
-        part_data["metadata"] = metadata
-        part.data = public_part_data(part_data)
-        published = dict(part.data)
-
-        row = TaskHandoff(
-            id=handoff_id,
-            user_id=user_id,
-            parent_session_id=parent_session_id,
-            parent_message_id=parent_message_id,
-            parent_part_id=parent_part_id,
-            parent_run_id=parent_run_id,
-            parent_generation=parent_generation,
-            child_session_id=child_session_id,
-            child_trigger_message_id=child_trigger_message_id,
-            state="accepted",
-            task_title=task_title[:255],
-            subagent_type=subagent_type,
-            created_at=now,
-            updated_at=now,
-        )
-        db.add(row)
-        await db.flush()
-        from session.agent_event_log import append_part_event_locked
-
-        await append_part_event_locked(
-            db,
-            parent,
-            part,
-            parent_message,
-            operation="updated",
-            run_fence=(parent_session_id, parent_run_id, parent_generation),
-        )
-        ref = _ref(row)
-
-    if published is not None:
-        _publish_part(user_id, published)
-    return ref
 
 
 async def _parent_tail_is_eligible(
@@ -478,29 +280,12 @@ async def bind_task_handoff_for_recovered_child(
     return handoff_id
 
 
-async def abandon_task_handoff(handoff_id: str) -> bool:
-    """Suppress recovery after a start failure was handled by the live parent."""
-    async with get_db_session() as db:
-        row = (
-            await db.execute(
-                select(TaskHandoff)
-                .where(TaskHandoff.id == handoff_id)
-                .with_for_update()
-            )
-        ).scalar_one_or_none()
-        if row is None or row.state != "accepted":
-            return False
-        row.state = "abandoned"
-        row.updated_at = datetime.now(timezone.utc)
-        return True
-
-
 async def _project_result(raw: dict) -> dict:
     """Create the bounded ToolPart image stored in the outbox."""
-    from tool.truncation import truncate_output
+    from tool.truncation import bound_tool_output
 
     output = str(raw.get("output") or "")
-    truncated = await truncate_output(output)
+    truncated = await bound_tool_output(output)
     raw_metadata = raw.get("metadata")
     raw_metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
     metadata: dict[str, Any] = {}
@@ -1112,8 +897,3 @@ async def unbound_task_handoffs() -> list[TaskHandoffRef]:
                 continue
             refs.append(_ref(row))
         return refs
-
-
-async def publish_rejoined_parts(user_id: str, updates: Iterable[dict]) -> None:
-    for data in updates:
-        _publish_part(user_id, data)

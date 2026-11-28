@@ -134,54 +134,6 @@ def _needs_runtime_preparation(tool_info, args, lookup) -> bool:
     return False
 
 
-async def _run_parallel_safe_groups(
-    items: list,
-    *,
-    supports_parallel,
-    run_one,
-    stop_requested=lambda: False,
-) -> list:
-    """Run ordered calls with unsafe calls acting as full barriers.
-
-    This mirrors Codex's read/write execution gate for a completed provider
-    response: consecutive parallel-safe calls share a group, while each unsafe
-    call waits for the preceding group and blocks the following one. Results
-    stay in provider order even when completion order differs.
-    """
-    results: list = []
-    parallel_group: list = []
-
-    async def flush_parallel_group() -> None:
-        nonlocal parallel_group
-        if not parallel_group:
-            return
-        tasks = [asyncio.create_task(run_one(item)) for item in parallel_group]
-        parallel_group = []
-        try:
-            results.extend(await asyncio.gather(*tasks))
-        except BaseException:
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
-
-    for item in items:
-        if stop_requested():
-            break
-        if supports_parallel(item):
-            parallel_group.append(item)
-            continue
-        await flush_parallel_group()
-        if stop_requested():
-            break
-        results.append(await run_one(item))
-
-    if not stop_requested():
-        await flush_parallel_group()
-    return results
-
-
 def persisted_tool_metadata(metadata: dict | None) -> dict:
     """Keep UI/diagnostic tool metadata while dropping internal payloads."""
     return {

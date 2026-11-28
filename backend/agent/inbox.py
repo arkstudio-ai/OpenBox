@@ -123,10 +123,6 @@ class ClaimedBatch:
     def empty(self) -> bool:
         return not self.receipts
 
-    @property
-    def claimed_next_turn(self) -> bool:
-        return any(receipt.target == "next-turn" for receipt in self.receipts)
-
 
 @dataclass(frozen=True, slots=True)
 class AttachmentDeliveryResult:

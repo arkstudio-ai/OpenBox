@@ -17,6 +17,7 @@ from typing import Any, AsyncIterator
 
 from agent.model_adapter import (
     COMPACTION_PURPOSES,
+    TRUNCATED_REPLY_NOTE,
     ChannelRun,
     ModelRequest,
     OutputLimitReached,
@@ -30,6 +31,7 @@ from agent.model_adapter import (
     parse_tool_arguments,
     provider_http_error,
     sent_tool_choice,
+    settle_finish,
     tool_call_args_delta,
     tool_call_event,
     tool_call_start,
@@ -172,6 +174,44 @@ def responses_event_error(data: dict) -> str | None:
     return f"{event_type}: {error}"
 
 
+def unified_channel_rules(request: ModelRequest) -> bool:
+    """Whether agent_tuning ``unified_model_channel_rules`` is on for this request's workspace."""
+    from core.config import agent_tuning_enabled
+    try:
+        return agent_tuning_enabled(
+            "unified_model_channel_rules", getattr(request.trace_ctx, "workspace_id", None) or None)
+    except Exception:
+        # A configuration that cannot be read keeps today's channel.
+        return False
+
+
+#: SSE events that show the model working; the lifecycle events alone do not.
+_NO_PROGRESS_EVENTS = frozenset({"response.created", "response.in_progress", "malformed_sse"})
+
+
+def _sse_progress(data: Mapping[str, Any]) -> bool:
+    return str(data.get("type") or "") not in _NO_PROGRESS_EVENTS
+
+
+#: The Responses incomplete reason that means the output allowance ran out,
+#: as the Chat Completions finish reason the shared end-of-stream rule reads.
+_INCOMPLETE_FINISH = {"max_output_tokens": "length"}
+
+
+class _ObservedStream:
+    """Enter an HTTP stream under the gateway observation's first-progress deadline."""
+
+    def __init__(self, manager, observation):
+        self.manager = manager
+        self.observation = observation
+
+    async def __aenter__(self):
+        return await self.observation.dispatch(self.manager.__aenter__)
+
+    async def __aexit__(self, *args):
+        return await self.manager.__aexit__(*args)
+
+
 _SENSITIVE_HEADER = re.compile(
     r"(?:authorization|api[-_]?key|token|secret|password|credential|cookie)",
     re.IGNORECASE,
@@ -299,13 +339,25 @@ class ResponsesAdapter:
             yield {"type": "error", "error": Exception("No api_base configured")}
             return
 
-        wire = self.build_request(request, run)
+        # agent_tuning.unified_model_channel_rules: the Chat Completions
+        # channel's rules (a request that cannot be built is an error event; a
+        # reply cut at the output limit is kept, marked truncated; settle_finish
+        # words an unfinished compaction; the gateway observation applies).
+        unified = unified_channel_rules(request)
+        wire = None if unified else self.build_request(request, run)
         native = request.native
         tools = request.tools
+        observation = None
+        outcome, gateway_error = "cancelled", None
         try:
+            if wire is None:
+                wire = self.build_request(request, run)
             tool_calls: list[dict] = []
             stream_usage: dict = {}
             response_completed = False
+            incomplete_reason: str | None = None
+            truncated = False
+            received_text = False
             had_streaming_text = False
             had_streaming_reasoning = False
             response_chain_id = ""
@@ -394,17 +446,49 @@ class ResponsesAdapter:
                     events.append(tool_call_args_delta(tc_index, final_delta))
                 return events
 
+            def output_events(response: Mapping[str, Any]):
+                """What a final response carries that was not streamed (GPT-5.4 batches everything)."""
+                nonlocal received_text
+                for output_item in response.get("output", []):
+                    item_type = output_item.get("type", "")
+
+                    if item_type == "reasoning" and not had_streaming_reasoning:
+                        for summary in output_item.get("summary", []):
+                            text = summary.get("text", "")
+                            if text:
+                                yield {"type": "reasoning_delta", "text": text}
+
+                    elif item_type == "function_call":
+                        yield from final_call_events(output_item)
+
+                    elif item_type == "message" and not had_streaming_text:
+                        for content_part in output_item.get("content", []):
+                            if content_part.get("type") == "output_text":
+                                text = content_part.get("text", "")
+                                if text:
+                                    received_text = True
+                                    yield {"type": "text_delta", "text": text}
+
             await run.open(wire.body, capture_level="provider_wire")
             limits = run.progress_limits()
+            if unified:
+                from agent.gateway import Observation
+                observation = Observation(model_id, request.purpose,
+                    first_seconds=limits.first_progress if limits else None,
+                    idle_seconds=limits.idle if limits else None)
             # One pooled client per event loop (agent.gateway); the response, not
             # the client, is closed when this request ends or is cancelled.
             from contextlib import nullcontext
             from agent.gateway import responses_client
             timeout = run.transport_timeout(limits)
             async with nullcontext(responses_client()) as client:
-                async with ProviderStream(client.stream("POST", wire.url, headers=wire.headers,
-                                                        json=wire.body, timeout=timeout)) as resp:
+                http_stream = ProviderStream(client.stream("POST", wire.url, headers=wire.headers,
+                                                           json=wire.body, timeout=timeout))
+                if observation is not None:
+                    http_stream = _ObservedStream(http_stream, observation)
+                async with http_stream as resp:
                     if resp.status_code != 200:
+                        outcome = "failed"
                         with provider_wait():
                             body = await resp.aread()
                         body_text = body.decode("utf-8", errors="replace")
@@ -435,6 +519,7 @@ class ResponsesAdapter:
                                 # any SSE event. The portable request has no
                                 # native plan, so it cannot fall back a second time.
                                 await run.capture.route_changed("native_feature_unsupported")
+                                outcome = "native_fallback"
                                 async for event in native.portable():
                                     yield event
                                 return
@@ -462,7 +547,11 @@ class ResponsesAdapter:
                                     raise NativeProtocolError("native Responses stream emitted malformed JSON") from exc
                                 yield {"type": "malformed_sse", "message": data_str}
 
-                    async with aclosing(run.chunks(decoded_events())) as chunks:
+                    observed = decoded_events()
+                    if observation is not None:
+                        observed = observation.chunks(observed, progress=_sse_progress)
+                    async with (aclosing(observed) if observation is not None else nullcontext()), \
+                            aclosing(run.chunks(observed)) as chunks:
                         async for data in chunks:
                             etype = data.get("type", "")
 
@@ -487,7 +576,18 @@ class ResponsesAdapter:
                                     response_chain_id = candidate_response_id
 
                             terminal_error = responses_event_error(data)
+                            if terminal_error and unified and etype == "response.incomplete":
+                                # The shared end-of-stream rule (settle_finish, below)
+                                # decides, with what the response did produce.
+                                incomplete = ((data.get("response") or {}).get("incomplete_details") or {})
+                                raw_reason = str(incomplete.get("reason") or "") or None
+                                incomplete_reason = _INCOMPLETE_FINISH.get(raw_reason, raw_reason)
+                                log.warning(f"Responses API stream incomplete: {terminal_error[:500]}")
+                                for event in output_events(data.get("response") or {}):
+                                    yield event
+                                break
                             if terminal_error:
+                                outcome = "failed"
                                 await run.capture.finish("failed", error=RuntimeError(terminal_error))
                                 log.error(f"Responses API stream failed: {terminal_error[:500]}")
                                 incomplete = ((data.get("response") or {}).get("incomplete_details") or {})
@@ -531,7 +631,7 @@ class ResponsesAdapter:
                             elif etype == "response.output_text.delta":
                                 delta = data.get("delta", "")
                                 if delta:
-                                    had_streaming_text = True
+                                    had_streaming_text = received_text = True
                                     yield {"type": "text_delta", "text": delta}
 
                             # Function call: output_item.added creates the entry,
@@ -616,31 +716,19 @@ class ResponsesAdapter:
                                 # Extract content from response.output for models
                                 # that don't stream individual events (e.g. GPT-5.4).
                                 # Only extract items that weren't already streamed.
-                                for output_item in resp_data.get("output", []):
-                                    item_type = output_item.get("type", "")
+                                for event in output_events(resp_data):
+                                    yield event
 
-                                    if item_type == "reasoning" and not had_streaming_reasoning:
-                                        for summary in output_item.get("summary", []):
-                                            text = summary.get("text", "")
-                                            if text:
-                                                yield {"type": "reasoning_delta", "text": text}
-
-                                    elif item_type == "function_call":
-                                        for event in final_call_events(output_item):
-                                            yield event
-
-                                    elif item_type == "message" and not had_streaming_text:
-                                        for content_part in output_item.get("content", []):
-                                            if content_part.get("type") == "output_text":
-                                                text = content_part.get("text", "")
-                                                if text:
-                                                    yield {"type": "text_delta", "text": text}
-
-            if request.purpose in COMPACTION_PURPOSES and not response_completed:
+            if unified and not response_completed:
+                # Raises unless this is a chat reply cut at the output limit
+                # with text and no tool calls, which is kept as truncated.
+                truncated = settle_finish(request.purpose, incomplete_reason,
+                                          received_text=received_text, has_tool_calls=bool(tool_calls))
+            elif request.purpose in COMPACTION_PURPOSES and not response_completed:
                 raise RuntimeError("Compaction response ended before response.completed")
             if native_normalizer is not None:
                 native_normalizer.finalize()
-            if not response_completed:
+            if not response_completed and not truncated:
                 raise incomplete_reply(None)
             if native is not None and native.record_capability is not None:
                 try:
@@ -654,7 +742,8 @@ class ResponsesAdapter:
                     )
             log.info(f"Responses API usage for {model_id}: {stream_usage}")
 
-            await run.complete("tool_calls" if tool_calls else "stop")
+            await run.complete(incomplete_reason if truncated else "tool_calls" if tool_calls else "stop")
+            outcome = "completed"
 
             if tool_calls:
                 for tc in tool_calls:
@@ -681,10 +770,17 @@ class ResponsesAdapter:
                         "native_error_code": decision.error_code,
                     }
                 yield finish_event("tool_calls", stream_usage)
+            elif truncated:
+                log.warning("Reply for %s stopped at the output limit; kept as truncated", model_id)
+                yield {"type": "text_delta", "text": TRUNCATED_REPLY_NOTE}
+                yield finish_event("stop", stream_usage, truncated=True)
             else:
                 yield finish_event("stop", stream_usage)
 
         except Exception as e:
+            outcome, gateway_error = "failed", e
+            if observation is not None:
+                observation.annotate_error(e)
             if is_run_revoked(e):
                 raise
             if native is not None and native.record_capability is not None:
@@ -705,6 +801,8 @@ class ResponsesAdapter:
             log.error("Responses API error [%s] (%s): %s", self.classify_error(e), type(e).__name__, e)
             yield event
         finally:
+            if observation is not None:
+                observation.finish(outcome, gateway_error)
             await run.close()
 
 

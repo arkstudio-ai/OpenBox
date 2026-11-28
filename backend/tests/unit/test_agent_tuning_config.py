@@ -121,7 +121,7 @@ def test_round_two_switch_environment_override(monkeypatch):
 
 
 # Round 2 wave 2 cleanup (docs/kernel-refactor/cleanup-round2.md).
-CLEANUP_SWITCHES = ("tool_output_overflow_in_sandbox",)
+CLEANUP_SWITCHES = ("tool_output_overflow_in_sandbox", "unified_model_channel_rules")
 
 
 @pytest.mark.parametrize("name", CLEANUP_SWITCHES)

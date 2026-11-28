@@ -199,6 +199,12 @@ class AgentTuningConfig(BaseModel):
     #: point the model at that path (tool/truncation.py). Without a sandbox the
     #: result is truncated as before.
     tool_output_overflow_in_sandbox: bool = False
+    #: The Responses channel follows the Chat Completions channel's rules
+    #: (agent/model_responses.py): a reply cut at the output limit is kept
+    #: and marked truncated, a request that cannot be built is an error
+    #: event, an unfinished compaction reads the same, and the gateway
+    #: observation (timing log, first-progress and idle deadlines) applies.
+    unified_model_channel_rules: bool = False
     workspaces: list[str] = []
 
 

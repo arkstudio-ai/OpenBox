@@ -171,3 +171,7 @@ class ToolPack(Protocol):              # 工具包（记忆第一段起有使用
 - `main.py` 只在 `_build_kernel_extensions` 里注册记忆的两个单元；那里的 `cache.memory_cache` 是进程内缓存，和长期记忆无关。
 - 104 种开关组合下系统提示词和每步工具集逐字相同；离线基准四个场景的 SQL 条数和提交数不变，语句的多重集合逐条相同（生产场景里召回是并发的，语句先后在同一份代码的两次运行之间也会变）。
 - 不注册 `MemoryPlugin` 的测试在 `tests/unit/test_memory_plugin.py`：应用能启动和关闭、索引和文档 worker 照常启动、连接池照常关闭、一轮带工具调用的对话能跑完且 SQL 不多、提示词和工具集里没有记忆、记忆正文照样从历史里剥掉。
+
+## 第二轮：工具流水线、内置工具目录、提问续跑、执行空间（2026-11-29）
+
+新增的接口（`ToolGuard`、`ToolAdmission`、`ToolWrapper`、`ToolFinisher`、`ToolCatalog`、`ContinuationHandler`、`AnswerInterpreter`、卡片种类、`ExecutionSpace`）、调用时机、顺序、事务和已注册的值见 `docs/kernel-refactor/tool-pipeline.md`。`MemoryCleanup` 多注册了 `memory_forget` 续跑，`MemoryPlugin` 多注册了 `memory_proposal` 续跑。

@@ -18,7 +18,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import Any
 
-from question.cards import CardKind, CardOption, ask_card, register
+from question.cards import CardKind, CardOption, ask_card
 
 KIND = "video_model_switch"
 
@@ -200,4 +200,5 @@ async def _apply(db, session, row, payload: dict, option: dict | None) -> dict:
             "metadata": {"video_model": target.model, "video_resolution": target.resolution}, "events": events}
 
 
-register(CardKind(kind=KIND, voice_label="换视频模型", apply=_apply, voice_answerable=True, present="sheet"))
+#: Registered at startup by tool/product_plugin.py (question.cards).
+CARD = CardKind(kind=KIND, voice_label="换视频模型", apply=_apply, voice_answerable=True, present="sheet")

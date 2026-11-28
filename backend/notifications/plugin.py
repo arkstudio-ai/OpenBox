@@ -1,7 +1,7 @@
-"""Push and inbox notices for durable questions and finished runs.
+"""Push and inbox notices for durable questions, approvals and finished runs.
 
-The kernel used to call ``notifications.events`` itself from question/
-(docs/kernel-refactor/assistant-interaction.md). These hooks call
+The kernel used to call ``notifications.events`` itself from question/ and
+permission/ (docs/kernel-refactor/assistant-interaction.md). These hooks call
 the same functions at the same points, in the same transactions, so the
 notification row locks (``auth.mobile.lock_notification``) are taken where
 they were. Each method resolves the function when it is called.
@@ -37,9 +37,24 @@ class RunNotices:
         await task_finished(db, session, ticket, failed=failed)
 
 
+class ApprovalNotices:
+    """A permission request waiting for approval, and its notice withdrawn when the wait ends."""
+
+    name = "notifications.approvals"
+
+    async def waiting(self, request, ticket):
+        from notifications.events import permission_waiting
+        await permission_waiting(request, ticket)
+
+    async def resolved(self, request_id, user_id):
+        from notifications.events import permission_resolved
+        await permission_resolved(request_id, user_id)
+
+
 class NotificationsPlugin:
     name = "notifications"
 
     def register(self, registry) -> None:
         registry.add_question_interaction(QuestionNotices())
         registry.add_run_participant(RunNotices())
+        registry.add_approval_interaction(ApprovalNotices())

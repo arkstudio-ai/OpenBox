@@ -650,7 +650,32 @@ async def update_session(
     manual_title: bool = False,
     **kwargs,
 ) -> Session | None:
-    """Update session fields."""
+    """Update session fields and return the session as it now is.
+
+    ``only_untitled`` returns None when the session already had a title.
+    """
+    if not await _write_session_fields(session_id, user_id, run_fence=run_fence,
+                                       only_untitled=only_untitled, manual_title=manual_title, **kwargs):
+        return None
+    # Re-fetch to return the updated session
+    return await get_session(session_id, user_id=user_id)
+
+
+async def _write_session_fields(
+    session_id: str,
+    user_id: str,
+    *,
+    run_fence: RunFence | None = None,
+    only_untitled: bool = False,
+    manual_title: bool = False,
+    **kwargs,
+) -> bool:
+    """``update_session`` without reading the session back.
+
+    For callers that drop the result (status and token counters): the
+    write and its transaction are the same, only the read after it goes.
+    False when ``only_untitled`` matched no row.
+    """
     # Serialize TokenUsage to dict for JSON column
     if "token_usage" in kwargs and kwargs["token_usage"] is not None:
         tu = kwargs["token_usage"]
@@ -712,15 +737,13 @@ async def update_session(
             if reason is not None:
                 raise runtime.RunRevoked(ticket, reason, "session")
         if only_untitled and not result.rowcount:
-            return None
+            return False
         if setting_keys and previous is not None and previous.user_id == user_id:
             # This write holds no session row lock: it leaves the recording markers
             # alone and records nothing while they report a pause.
             await record_projection_in_tx(db, session_id, user_id, "session.settings_changed",
                 {"before": before, "after": {key: kwargs[key] for key in setting_keys}}, locked=False)
-
-    # Re-fetch to return the updated session
-    return await get_session(session_id, user_id=user_id)
+    return True
 
 
 async def set_session_status(
@@ -732,9 +755,9 @@ async def set_session_status(
     run_fence: RunFence | None = None,
 ) -> None:
     """Update session status and broadcast SSE event."""
-    await update_session(
+    await _write_session_fields(
         session_id,
-        user_id=user_id,
+        user_id,
         status=status,
         run_fence=run_fence,
     )
@@ -792,9 +815,9 @@ async def update_session_tokens(
     from agent.compaction import get_model_context_limit
     cu.limit = get_model_context_limit(session.model) if session.model else 200_000
 
-    await update_session(
+    await _write_session_fields(
         session_id,
-        user_id=user_id,
+        user_id,
         run_fence=run_fence,
         token_usage=cu,
     )
@@ -828,7 +851,7 @@ async def update_session_context(
     cu.context = context
     cu.limit = limit
 
-    await update_session(session_id, user_id=user_id, token_usage=cu)
+    await _write_session_fields(session_id, user_id, token_usage=cu)
 
     from bus.events import SESSION_UPDATED
     bus.publish(SESSION_UPDATED, {

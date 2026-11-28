@@ -2069,13 +2069,14 @@ async def set_message_reaction(
 ) -> None:
     """Persist thumbs up/down feedback for an assistant message.
 
-    A "down" may say why (assistant/style.py REACTION_REASONS); reasons that
-    keep coming back shape how the assistant talks to this user.
+    A "down" may say why, from the registered reasons (assistant/style.py
+    REACTION_REASONS); reasons that keep coming back shape how the assistant
+    talks to this user.
     """
-    from assistant.style import REACTION_REASONS
+    from agent.extensions import reaction_reasons
     if reaction not in {None, "up", "down"}:
         raise ValueError("invalid message reaction")
-    if reason is not None and (reaction != "down" or reason not in REACTION_REASONS):
+    if reason is not None and (reaction != "down" or reason not in reaction_reasons()):
         raise ValueError("invalid reaction reason")
     async with get_db_session() as db:
         from session.agent_event_log import (

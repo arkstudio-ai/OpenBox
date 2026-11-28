@@ -206,6 +206,29 @@ class AccountSettingsSection:
         return await settings_section(request.user_id, request.workspace_id)
 
 
+class SuggestionIdentity:
+    """``AuxiliaryContext``: the account identity next-step suggestions keep to."""
+
+    name = "assistant.identity"
+
+    async def suggestions(self, user_id: str) -> str:
+        import json
+        from assistant.identity import default_address
+        from assistant.profile import load
+        from core.ui_language import stored_ui_language
+        profile = await load(user_id)
+        fallback_address = default_address(await stored_ui_language(user_id))
+        return (
+            "Current account identity for the assistant in this conversation: "
+            + json.dumps({"assistant_name": profile.name, "user_address": profile.address or fallback_address},
+                         ensure_ascii=False)
+            + ". These settings override older names in conversation and previous_summary; an empty assistant "
+            "name means no custom name. Do not suggest restoring an old name, resolving an obsolete name "
+            "conflict, or changing these settings unless the latest user request asks for it. Preserve names "
+            "when quoting original documents or writing for third parties. Do not greet or introduce yourself."
+        )
+
+
 class IsolationBirth:
     """``SessionCreation``: a private, assistant-isolated session records its birth."""
 

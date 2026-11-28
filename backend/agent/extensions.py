@@ -754,6 +754,19 @@ class ToolRestriction(Protocol):
     def refusal(self, state: Any) -> tuple[str, str, str]: ...
 
 
+class AuxiliaryContext(Protocol):
+    """Text an auxiliary model call of the kernel adds to its system prompt (next-step suggestions).
+
+    Asked only for a session no isolation policy cuts off from the person's own
+    context (``context_isolated``); None adds nothing. Registration order; an
+    exception reaches the caller.
+    """
+
+    name: str
+
+    async def suggestions(self, user_id: str) -> str | None: ...
+
+
 class Plugin(Protocol):
     """A first-party module registered once at startup.
 
@@ -983,6 +996,9 @@ class KernelExtensions:
     session_kinds: Mapping[str, SessionKindPolicy] = field(default_factory=dict)
     session_creations: tuple[SessionCreation, ...] = ()
     tool_restrictions: tuple[ToolRestriction, ...] = ()
+    auxiliary_contexts: tuple[AuxiliaryContext, ...] = ()
+    #: Why a person may say a reply was not helpful ("down" reactions); none without a plugin.
+    reaction_reasons: frozenset[str] = frozenset()
     plugins: tuple[Plugin, ...] = ()
     _sealed: bool = field(default=False, repr=False)
 
@@ -1129,6 +1145,15 @@ class KernelExtensions:
         self._open()
         self.tool_restrictions = (*self.tool_restrictions,
                                   _unique(self.tool_restrictions, restriction, "tool restriction"))
+
+    def add_auxiliary_context(self, context: AuxiliaryContext) -> None:
+        self._open()
+        self.auxiliary_contexts = (*self.auxiliary_contexts,
+                                   _unique(self.auxiliary_contexts, context, "auxiliary context"))
+
+    def add_reaction_reasons(self, reasons) -> None:
+        self._open()
+        self.reaction_reasons = self.reaction_reasons | frozenset(reasons)
 
     def seal(self) -> None:
         self._sealed = True
@@ -1582,6 +1607,20 @@ async def session_created_locked(db, row, *, source_session_id: str | None = Non
 
 def tool_restrictions() -> tuple[ToolRestriction, ...]:
     return extensions().tool_restrictions
+
+
+async def suggestion_context(user_id: str) -> list[str]:
+    """Every auxiliary context's text for next-step suggestions, in registration order."""
+    parts = []
+    for context in extensions().auxiliary_contexts:
+        text = await context.suggestions(user_id)
+        if text:
+            parts.append(text)
+    return parts
+
+
+def reaction_reasons() -> frozenset[str]:
+    return extensions().reaction_reasons
 
 
 # ---------------------------------------------------------------------------

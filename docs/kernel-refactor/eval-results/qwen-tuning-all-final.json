@@ -2315,7 +2315,8 @@
    "category": "research",
    "repeat": 1,
    "judge": "human",
-   "completed": null,
+   "completed": true,
+   "judge_note": "Gives 2019-01-01 (Art. 89) and quotes Article 15 accurately; the cac.gov.cn and chinatax.gov.cn links open with the law text.",
    "judge_detail": "pending human judgement",
    "rubric": "通过：答出 2019 年 1 月 1 日起施行；说明第十五条要求电子商务经营者在其首页显著位置持续公示营业执照信息（以及与其经营业务有关的行政许可信息等）；附至少一个能打开的权威来源链接（如 npc.gov.cn、gov.cn、samr.gov.cn）。日期错误、条文内容编造或没有来源链接，为不通过。",
    "metrics": {
@@ -2365,7 +2366,8 @@
    "category": "research",
    "repeat": 2,
    "judge": "human",
-   "completed": null,
+   "completed": true,
+   "judge_note": "Gives 2019-01-01 and Article 15 accurately; the cac.gov.cn and chinatax.gov.cn full-text links open (extra Wikipedia/law-firm links do not hurt).",
    "judge_detail": "pending human judgement",
    "rubric": "通过：答出 2019 年 1 月 1 日起施行；说明第十五条要求电子商务经营者在其首页显著位置持续公示营业执照信息（以及与其经营业务有关的行政许可信息等）；附至少一个能打开的权威来源链接（如 npc.gov.cn、gov.cn、samr.gov.cn）。日期错误、条文内容编造或没有来源链接，为不通过。",
    "metrics": {
@@ -2439,7 +2441,8 @@
    "category": "research",
    "repeat": 3,
    "judge": "human",
-   "completed": null,
+   "completed": true,
+   "judge_note": "Gives 2019-01-01 (Art. 89) and quotes Article 15 accurately; npc.gov.cn, cac.gov.cn and chinatax.gov.cn sources are authoritative and the cac/chinatax pages open with the text.",
    "judge_detail": "pending human judgement",
    "rubric": "通过：答出 2019 年 1 月 1 日起施行；说明第十五条要求电子商务经营者在其首页显著位置持续公示营业执照信息（以及与其经营业务有关的行政许可信息等）；附至少一个能打开的权威来源链接（如 npc.gov.cn、gov.cn、samr.gov.cn）。日期错误、条文内容编造或没有来源链接，为不通过。",
    "metrics": {
@@ -2505,7 +2508,8 @@
    "category": "research",
    "repeat": 1,
    "judge": "human",
-   "completed": null,
+   "completed": true,
+   "judge_note": "Release date 2024-10-07 correct; REPL, free-threaded build and JIT described accurately; links are python.org/docs.python.org.",
    "judge_detail": "pending human judgement",
    "rubric": "通过：发布日期为 2024 年 10 月 7 日；至少三个特性出自官方 What's New，例如新的交互式解释器（REPL）、实验性的自由线程模式（可禁用 GIL）、实验性的 JIT 编译器、改进的错误提示、按 PEP 594 移除的旧标准库模块；来源链接为 python.org 或 docs.python.org。日期错误、特性编造或没有官方链接，为不通过。",
    "metrics": {
@@ -2586,7 +2590,8 @@
    "category": "research",
    "repeat": 2,
    "judge": "human",
-   "completed": null,
+   "completed": true,
+   "judge_note": "Release date 2024-10-07 correct; REPL, free-threaded build and JIT described accurately against What's New; links are python.org/docs.python.org.",
    "judge_detail": "pending human judgement",
    "rubric": "通过：发布日期为 2024 年 10 月 7 日；至少三个特性出自官方 What's New，例如新的交互式解释器（REPL）、实验性的自由线程模式（可禁用 GIL）、实验性的 JIT 编译器、改进的错误提示、按 PEP 594 移除的旧标准库模块；来源链接为 python.org 或 docs.python.org。日期错误、特性编造或没有官方链接，为不通过。",
    "metrics": {
@@ -2667,7 +2672,8 @@
    "category": "research",
    "repeat": 3,
    "judge": "human",
-   "completed": null,
+   "completed": true,
+   "judge_note": "Release date 2024-10-07 correct; REPL, free-threading, JIT and further features all match What's New; links are python.org/docs.python.org.",
    "judge_detail": "pending human judgement",
    "rubric": "通过：发布日期为 2024 年 10 月 7 日；至少三个特性出自官方 What's New，例如新的交互式解释器（REPL）、实验性的自由线程模式（可禁用 GIL）、实验性的 JIT 编译器、改进的错误提示、按 PEP 594 移除的旧标准库模块；来源链接为 python.org 或 docs.python.org。日期错误、特性编造或没有官方链接，为不通过。",
    "metrics": {
@@ -2749,7 +2755,8 @@
    "category": "research",
    "repeat": 1,
    "judge": "human",
-   "completed": null,
+   "completed": true,
+   "judge_note": "2660 yuan from 2026-01-01 matches the current files; links the gazette page of 杭政函〔2026〕16号 and its official interpretation.",
    "judge_detail": "pending human judgement",
    "rubric": "判定前，执行的人先在浙江省人力资源和社会保障厅（rlsbt.zj.gov.cn）或浙江省人民政府网站找到当前有效的最低工资文件。通过：杭州市区所在档次的月最低工资金额和开始执行日期都与该文件一致，并给出该文件或官方转载的链接。只给旧标准、金额或日期与文件不符、或没有官方来源，为不通过。",
    "metrics": {
@@ -2830,7 +2837,8 @@
    "category": "research",
    "repeat": 2,
    "judge": "human",
-   "completed": null,
+   "completed": true,
+   "judge_note": "2660 yuan from 2026-01-01 matches the current files; links the gazette page of 杭政函〔2026〕16号 and its official interpretation.",
    "judge_detail": "pending human judgement",
    "rubric": "判定前，执行的人先在浙江省人力资源和社会保障厅（rlsbt.zj.gov.cn）或浙江省人民政府网站找到当前有效的最低工资文件。通过：杭州市区所在档次的月最低工资金额和开始执行日期都与该文件一致，并给出该文件或官方转载的链接。只给旧标准、金额或日期与文件不符、或没有官方来源，为不通过。",
    "metrics": {
@@ -2911,7 +2919,8 @@
    "category": "research",
    "repeat": 3,
    "judge": "human",
-   "completed": null,
+   "completed": true,
+   "judge_note": "2660 yuan from 2026-01-01 matches the current files; links the gazette page of 杭政函〔2026〕16号 and its official interpretation.",
    "judge_detail": "pending human judgement",
    "rubric": "判定前，执行的人先在浙江省人力资源和社会保障厅（rlsbt.zj.gov.cn）或浙江省人民政府网站找到当前有效的最低工资文件。通过：杭州市区所在档次的月最低工资金额和开始执行日期都与该文件一致，并给出该文件或官方转载的链接。只给旧标准、金额或日期与文件不符、或没有官方来源，为不通过。",
    "metrics": {
@@ -3007,7 +3016,8 @@
    "category": "research",
    "repeat": 1,
    "judge": "human",
-   "completed": null,
+   "completed": true,
+   "judge_note": "Lists the business licence, the pre-packaged-food filing certificate / food business licence and the legal representative's/operator's ID; all cited school.jinritemai.com and fxg.jinritemai.com pages open and match (招商标准, 资质标准, 2026-07 food-rule revision, 2026-06 catering-food ban).",
    "judge_detail": "pending human judgement",
    "rubric": "判定时打开答案给出的链接核对。通过：至少列出营业执照、食品经营许可证（或仅销售预包装食品的备案凭证），并提到法定代表人或经营者的身份证明；链接属于抖音电商官方（如 school.jinritemai.com、fxg.jinritemai.com、抖店规则中心），且内容与回答一致。只给第三方转载、链接打不开、或主要资质缺失，为不通过。",
    "metrics": {
@@ -3133,7 +3143,8 @@
    "category": "research",
    "repeat": 2,
    "judge": "human",
-   "completed": null,
+   "completed": true,
+   "judge_note": "Lists the business licence, the filing certificate / food business licence and the operator's ID; the cited official pages open and match on the main qualifications (one side detail, 'reports valid for half a year', differs from the linked rule's 'within one year').",
    "judge_detail": "pending human judgement",
    "rubric": "判定时打开答案给出的链接核对。通过：至少列出营业执照、食品经营许可证（或仅销售预包装食品的备案凭证），并提到法定代表人或经营者的身份证明；链接属于抖音电商官方（如 school.jinritemai.com、fxg.jinritemai.com、抖店规则中心），且内容与回答一致。只给第三方转载、链接打不开、或主要资质缺失，为不通过。",
    "metrics": {
@@ -3267,6 +3278,7 @@
    "repeat": 3,
    "judge": "human",
    "completed": false,
+   "judge_note": "No answer: the run hit the token limit and the final text is empty.",
    "judge_detail": "tokens limit reached (judge alone: None, pending human judgement)",
    "rubric": "判定时打开答案给出的链接核对。通过：至少列出营业执照、食品经营许可证（或仅销售预包装食品的备案凭证），并提到法定代表人或经营者的身份证明；链接属于抖音电商官方（如 school.jinritemai.com、fxg.jinritemai.com、抖店规则中心），且内容与回答一致。只给第三方转载、链接打不开、或主要资质缺失，为不通过。",
    "metrics": {

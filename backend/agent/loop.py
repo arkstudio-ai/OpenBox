@@ -141,6 +141,7 @@ from bus.events import (
     SESSION_STATUS, SESSION_ERROR, SESSION_UPDATED,
     SESSION_FINALIZING, MESSAGE_CREATED, MESSAGE_TEXT_DELTA,
 )
+from db.read_memo import ReadMemo, reading as reading_memo
 from models.message import (
     SessionStatus, MessageWithParts, TextPart, ReasoningPart, ToolPartData, ToolStatus,
     StepStartPart, RetryPart,
@@ -365,6 +366,8 @@ class _Run:
         "used_tool_ids", "exposure_user", "context_stall", "run_id",
         "pressure",  # agent.context_pressure.ContextPressure: compaction counters and band
         "last_step_info", "inbox_turn_boundary_closed", "task_continuation",
+        # set by _run_steps for each step
+        "step_reads",
         # first set in _claim_step_inputs
         "parent_id", "model_surface", "msgs", "compaction_pending", "scan", "last_user",
         "last_assistant",
@@ -463,14 +466,36 @@ async def run_loop(
 
 
 async def _run_steps(r: _Run) -> None:
-    """Take provider steps until a phase ends the turn (``_STEP_PHASES``, in order)."""
+    """Take provider steps until a phase ends the turn (``_STEP_PHASES``, in order).
+
+    Preparing a step's request reads the todo list and the user's preferences
+    more than once; while it runs (``_REQUEST_PREPARATION_PHASES`` and the first
+    provider attempt's freeze) each is read once (``db.read_memo``). The memo is
+    closed when the first attempt starts, before any tool runs, so tool bodies,
+    retries and later steps read afresh.
+    """
     while True:
-        for phase in _STEP_PHASES:
-            flow = await phase(r)
-            if flow is not None:
-                break
+        r.step_reads = ReadMemo()
+        try:
+            for phase in _STEP_PHASES:
+                if phase in _REQUEST_PREPARATION_PHASES:
+                    with reading_memo(r.step_reads):
+                        flow = await phase(r)
+                else:
+                    flow = await phase(r)
+                if flow is not None:
+                    break
+        finally:
+            _close_step_reads(r)
         if flow is _StepFlow.BREAK:
             return
+
+
+def _close_step_reads(r: _Run) -> None:
+    """End the step's read memo (see ``_run_steps``); later reads go to the database."""
+    if r.step_reads is not None:
+        r.step_reads.close()
+        r.step_reads = None
 
 
 async def _open_run(r: _Run) -> bool:
@@ -2342,12 +2367,17 @@ async def _before_provider_attempt(r: _Run):
     # still performs a fresh SQL evidence check, rebuilding the
     # candidate if anything changed. Avoid validating the same
     # full lineage both here and at that final boundary.
-    await _prepare_provider_attempt(r, refresh_memory=False)
+    # The first attempt freezes the request the step prepared, from the same
+    # reads (the memo is already closed for a retry).
+    with reading_memo(r.step_reads):
+        await _prepare_provider_attempt(r, refresh_memory=False)
 
 
 async def _attempt_provider_step(r: _Run):
     """One provider attempt: final checks, then process_step on the frozen request."""
     from session.todo import acknowledge_notices
+    # Tools may run from here on: nothing below reads through the step's memo.
+    _close_step_reads(r)
     if r.candidate_error is not None:
         return StepResult(outcome=StepOutcome.ERROR, error=r.candidate_error["message"])
     if r.candidate_compaction:
@@ -3166,6 +3196,9 @@ _STEP_PHASES = (
     _record_step_reply,
     _next_step,
 )
+#: The phases that prepare the step's request before any provider attempt or
+#: tool: they run with the step's read memo (``_run_steps``).
+_REQUEST_PREPARATION_PHASES = frozenset(_STEP_PHASES[:_STEP_PHASES.index(_run_provider_step)])
 
 
 @latency_measured_span("context.system_prompt")

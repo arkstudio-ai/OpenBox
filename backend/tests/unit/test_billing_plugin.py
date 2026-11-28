@@ -1,10 +1,11 @@
 """Billing as a kernel plugin (docs/kernel-refactor/billing-plugin.md).
 
 The kernel no longer imports ``billing``; ``billing/plugin.py`` registers the
-model meter. These tests pin that admission, metering and settlement happen
-exactly where and in the order they did when ``agent/llm.py`` called billing
-itself, in every ``BILLING_MODE`` (enforce, shadow, off) and with the plugin
-left out, against the real ledger on the test database.
+model meter and the plan confirmation gate. These tests pin that admission,
+metering, settlement and the plan gate happen exactly where and in the order
+they did when ``agent/llm.py`` and ``question/question.py`` called billing
+themselves, in every ``BILLING_MODE`` (enforce, shadow, off) and with the
+plugin left out, against the real ledger on the test database.
 """
 import asyncio
 from decimal import Decimal
@@ -15,7 +16,7 @@ import pytest
 from sqlalchemy import func, select
 
 import agent.extensions as ext
-from billing.plugin import BillingPlugin, CreditMeter
+from billing.plugin import BillingPlugin, CreditMeter, PlanConfirmationGate
 from billing.service import BillingError, UsageMeter, lock_balance
 from core.identifier import ascending
 from db.base import get_db_session
@@ -23,6 +24,7 @@ from db.models.billing import CreditBalance, CreditLedger, UsageEvent
 from db.repository.user_repo import PgUserRepo
 from billing.pricing import normalize_usage, quote
 from session.session import create_session
+from tests.unit.test_durable_questions import state  # noqa: F401  (migration-backed database)
 from tests.unit.test_model_adapter_wire import USAGE, _Stream, _text_reply
 from tool.tool import ToolContext
 
@@ -33,7 +35,8 @@ MODEL = "openai/qwen3.8-flash"  # priced, and served by the LiteLLM channel
 
 def _billing_shape(registry):
     return ([plugin.name for plugin in registry.plugins if plugin.name == "billing"],
-            type(registry.model_meter).__name__, getattr(registry.model_meter, "name", None))
+            type(registry.model_meter).__name__, getattr(registry.model_meter, "name", None),
+            [gate.name for gate in registry.answer_gates])
 
 
 def test_the_entry_point_the_tests_and_the_eval_register_billing_alike(kernel_extensions):
@@ -41,7 +44,7 @@ def test_the_entry_point_the_tests_and_the_eval_register_billing_alike(kernel_ex
     from tests.manual.agent_behavior_eval import eval_extensions
 
     production = main._build_kernel_extensions(None)
-    expected = (["billing"], "CreditMeter", "billing.usage_meter")
+    expected = (["billing"], "CreditMeter", "billing.usage_meter", ["billing.plan_quote"])
     assert _billing_shape(production) == expected
     assert _billing_shape(kernel_extensions) == expected
     assert _billing_shape(eval_extensions()) == expected
@@ -55,11 +58,14 @@ def test_the_entry_point_the_tests_and_the_eval_register_billing_alike(kernel_ex
     assert (alone.tool_guards, alone.tool_admissions, alone.tool_wrappers, alone.tool_finishers) == ((), (), (), ())
 
 
-def test_one_model_meter():
+def test_one_model_meter_and_unique_answer_gates():
     registry = ext.KernelExtensions()
     registry.set_model_meter(CreditMeter())
     with pytest.raises(ValueError, match="one model meter"):
         registry.set_model_meter(CreditMeter())
+    registry.add_answer_gate(PlanConfirmationGate())
+    with pytest.raises(ValueError, match="already registered"):
+        registry.add_answer_gate(PlanConfirmationGate())
     registry.seal()
     with pytest.raises(RuntimeError):
         ext.KernelExtensions(_sealed=True).set_model_meter(CreditMeter())
@@ -424,3 +430,94 @@ async def test_an_unmetered_completion_opens_and_settles_nothing(mode, account, 
     assert traced == [("run_current", "request"), ("task_hold",), *asked, ("bind_model_billing", False),
                       ("begin_model_call", "title"), ("task_hold",), ("provider", MODEL, False)]
     assert await _events_for(message_id) == []
+
+
+# -- The plan confirmation gate ---------------------------------------------------
+
+def _plan_card():
+    from question import question as q
+    return [q.Question(header="分镜与报价", question="共 2 镜，预估 27 积分，可以开始生成吗？", kind="plan_confirm",
+                       options=[q.QuestionOption(label="可以", estimated_credits="27"),
+                                q.QuestionOption(label="修改拆段或 prompt")])]
+
+
+async def _with_plan(total: str = "27") -> None:
+    from db.models.session import Session
+    async with get_db_session() as db:
+        (await db.get(Session, "s1")).plan_quote = {"total": total, "items": [{"shot": 1}, {"shot": 2}]}
+
+
+async def _plan() -> dict:
+    from db.models.session import Session
+    async with get_db_session() as db:
+        return (await db.get(Session, "s1")).plan_quote
+
+
+async def test_the_plan_gate_runs_before_the_assistant_sees_the_answer(state, monkeypatch):
+    from question import question as q
+    from tests.unit.test_durable_questions import checkpoint
+
+    order = []
+
+    async def gate(session_id, questions, answers):
+        order.append(("gate", session_id, answers))
+        raise RuntimeError("plan cannot be paid for")
+
+    async def maybe_reply(row, **kwargs):
+        order.append(("maybe_reply",))
+        return None
+    monkeypatch.setattr("billing.plan_quote.gate_answer", gate)
+    monkeypatch.setattr("assistant.requests.maybe_reply", maybe_reply)
+    await _with_plan()
+    request_id = await checkpoint(questions=_plan_card())
+    with pytest.raises(RuntimeError, match="plan cannot be paid for"):
+        await q.reply(request_id, [["可以"]], "u1")
+    assert order == [("gate", "s1", [["可以"]])]
+    # A dismissal is never gated.
+    await q.reject(request_id, "u1")
+    assert order == [("gate", "s1", [["可以"]]), ("maybe_reply",)]
+
+
+@pytest.mark.parametrize("mode", ["enforce", "shadow", "off"])
+async def test_confirming_a_plan_is_gated_and_stamped_in_every_mode(mode, state, monkeypatch):
+    from unittest.mock import AsyncMock
+    from billing.plan_quote import PlanInsufficientCredits
+    from question import question as q
+    from tests.unit.test_durable_questions import checkpoint
+
+    monkeypatch.setenv("BILLING_MODE", mode)
+    monkeypatch.setattr("billing.subscriptions.ensure_period_allowance", AsyncMock())
+    await _with_plan()
+    request_id = await checkpoint(questions=_plan_card())
+    if mode == "enforce":
+        with pytest.raises(PlanInsufficientCredits):
+            await q.reply(request_id, [["可以"]], "u1")
+        assert "confirmed_at" not in await _plan()
+        async with get_db_session() as db:
+            (await lock_balance(db, "w1")).balance = Decimal("30")
+    result = await q.reply(request_id, [["可以"]], "u1")
+    assert result["applied"] is True
+    assert (await _plan())["confirmed_at"]
+
+
+async def test_an_answer_that_commits_to_nothing_is_not_stamped(state, monkeypatch):
+    from question import question as q
+    from tests.unit.test_durable_questions import checkpoint
+
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    await _with_plan()
+    request_id = await checkpoint(questions=_plan_card())
+    assert (await q.reply(request_id, [["修改拆段或 prompt"]], "u1"))["applied"] is True
+    assert "confirmed_at" not in await _plan()
+
+
+async def test_without_the_plugin_a_plan_answer_is_neither_gated_nor_stamped(state, monkeypatch):
+    from question import question as q
+    from tests.unit.test_durable_questions import checkpoint
+
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    await _with_plan()
+    request_id = await checkpoint(questions=_plan_card())
+    with ext.use(ext.KernelExtensions()):
+        assert (await q.reply(request_id, [["可以"]], "u1"))["applied"] is True
+    assert "confirmed_at" not in await _plan()

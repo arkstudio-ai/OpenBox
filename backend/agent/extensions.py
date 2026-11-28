@@ -332,6 +332,23 @@ class AnswerInterpreter(Protocol):
     async def interpret_locked(self, db, session, row, answer: AnsweredQuestion) -> dict | None: ...
 
 
+class AnswerGate(Protocol):
+    """Checks a user's answer to a durable question; registration order, every gate runs.
+
+    ``check`` runs before anything applies or takes over the answer (no
+    transaction; raising refuses it and the exception reaches the caller).
+    ``accepted_locked`` runs once the answer is accepted, inside the transaction
+    that locked the Session: it may only change the Session row it is handed,
+    never do I/O.
+    """
+
+    name: str
+
+    async def check(self, session_id: str, questions: list, answers: list) -> None: ...
+
+    def accepted_locked(self, session, questions: list, answers: list) -> None: ...
+
+
 class Plugin(Protocol):
     """A first-party module registered once at startup.
 
@@ -551,6 +568,7 @@ class KernelExtensions:
     execution_space: Any = None
     #: None: model calls are neither admitted by credit nor metered.
     model_meter: ModelMeter | None = None
+    answer_gates: tuple[AnswerGate, ...] = ()
     plugins: tuple[Plugin, ...] = ()
     _sealed: bool = field(default=False, repr=False)
 
@@ -647,6 +665,10 @@ class KernelExtensions:
         if self.model_meter is not None:
             raise ValueError("one model meter is supported")
         self.model_meter = meter
+
+    def add_answer_gate(self, gate: AnswerGate) -> None:
+        self._open()
+        self.answer_gates = (*self.answer_gates, _unique(self.answer_gates, gate, "answer gate"))
 
     def seal(self) -> None:
         self._sealed = True
@@ -879,8 +901,8 @@ def card_kinds() -> Mapping[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Model call metering (agent/llm.py, agent/context_budget.py). An exception
-# always reaches the caller unchanged.
+# Model call metering (agent/llm.py, agent/context_budget.py) and answer gates
+# (question/question.py). An exception always reaches the caller unchanged.
 # ---------------------------------------------------------------------------
 
 
@@ -897,6 +919,16 @@ async def start_model_meter(*, model_id: str, session_id: str | None, user_id: s
 def long_context_cutoff(model_id: str) -> int | None:
     meter = extensions().model_meter
     return None if meter is None else meter.long_context_cutoff(model_id)
+
+
+async def check_answer_gates(session_id: str, questions: list, answers: list) -> None:
+    for gate in extensions().answer_gates:
+        await gate.check(session_id, questions, answers)
+
+
+def accept_answer_locked(session, questions: list, answers: list) -> None:
+    for gate in extensions().answer_gates:
+        gate.accepted_locked(session, questions, answers)
 
 
 # ---------------------------------------------------------------------------

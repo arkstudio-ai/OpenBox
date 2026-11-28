@@ -105,8 +105,8 @@ def _build_kernel_extensions(config):
     # (docs/kernel-refactor/tool-pipeline.md).
     # LightPromptPlugin adds the product-form persona (unified_base_prompt).
     # The domain tool packs declare when their tools are preloaded (B3).
-    # BillingPlugin admits and meters every model call, in every BILLING_MODE
-    # (docs/kernel-refactor/billing-plugin.md).
+    # BillingPlugin admits and meters every model call and gates priced plan
+    # confirmations, in every BILLING_MODE (docs/kernel-refactor/billing-plugin.md).
     return (KernelExtensions()
             .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
             .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin())

@@ -109,17 +109,17 @@ async def test_request_capture_opens_no_transaction_and_records_each_chunk_verba
 
 async def test_large_owned_images_are_recorded_without_copying_provider_bytes(recording_spool, business_statements,
                                                                              monkeypatch):
-    from agent import loop
+    from agent import image_window
     from trajectory.capture import RequestCapture
     raw = b"image-fixture" * (1024 * 1024)
     encoded = base64.b64encode(raw).decode()
     uri = "data:image/png;base64," + encoded
-    monkeypatch.setattr(loop, "_IMAGE_CACHE", {"asset_frame": uri})
+    monkeypatch.setattr(image_window, "_IMAGE_CACHE", {"asset_frame": uri})
     ctx = _tool_ctx()
     from trajectory.capture import call_state, set_call_state
     set_call_state(ctx, "media_sources", {})
     set_call_state(ctx, "inline_media", {})
-    messages = await loop.resolve_images([
+    messages = await image_window.resolve_images([
         {"role": "user", "content": "inspect", "_images": [
             {"asset_id": "asset_frame", "key": "assets/u1/asset_frame/frame.png", "mime": "image/png"}]}],
         media_sources=call_state(ctx, "media_sources"), media_inputs=call_state(ctx, "inline_media"))

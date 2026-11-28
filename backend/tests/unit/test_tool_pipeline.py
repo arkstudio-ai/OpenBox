@@ -41,6 +41,17 @@ def test_the_entry_point_registers_the_stages_define_tool_used_to_import():
         assert ext.tool_control_exceptions() == (TaskSchedulingHeld, AssistantBudgetExceeded)
 
 
+def test_tests_install_the_same_stages_as_the_entry_point(kernel_extensions):
+    production = main._build_kernel_extensions(None)
+
+    def shape(registry):
+        return ([plugin.name for plugin in registry.plugins], [item.name for item in registry.tool_guards],
+                [item.name for item in registry.tool_admissions], [item.name for item in registry.tool_wrappers],
+                [item.name for item in registry.tool_catalogs], sorted(registry.question_continuations),
+                [item.name for item in registry.answer_interpreters], sorted(registry.card_kinds))
+    assert shape(kernel_extensions) == shape(production)
+
+
 async def test_define_tool_runs_the_assistant_and_sandbox_stages_in_the_original_order(monkeypatch):
     calls = []
 

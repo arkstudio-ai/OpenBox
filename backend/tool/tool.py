@@ -9,6 +9,9 @@ from typing import Any, Callable, Awaitable
 
 from pydantic import BaseModel, Field
 
+from agent.extensions import (
+    ToolCall, admit_tool_call, check_tool_guards, finish_tool_call, run_tool_call,
+)
 from core.log import create_logger
 
 log = create_logger("tool")
@@ -148,10 +151,8 @@ class ToolContext:
             await self._assert_current()
 
     async def assert_dispatch_allowed(self) -> None:
-        from assistant.scheduling import require_runnable
-        await require_runnable(self.session_id, self.user_id, abort=self.abort)
-        from assistant.budget import check_tool
-        check_tool(self)
+        """The registered tool guards (agent.extensions.ToolGuard), in registration order."""
+        await check_tool_guards(self)
 
     @property
     def run_fence(self) -> tuple[str, str, int] | None:
@@ -309,16 +310,16 @@ def define_tool(
         # The hooks' output stream when they run this very call; a call made
         # without them records into its own.
         stream = recording.tool_body(ctx, trace, tool=tool_id, owner=wrapped_execute)
-        # Execute
+        # Execute: guards, admissions, then the body inside the registered
+        # wrappers (docs/kernel-refactor/tool-pipeline.md).
         await ctx.assert_dispatch_allowed()
-        from assistant.budget import admit_tool, run_tool_body
-        await admit_tool(ctx, ctx.part_id)
+        call = ToolCall(tool_id, args, ctx, ctx.part_id)
+        await admit_tool_call(call)
         ctx._body_started = time.monotonic()
         recording.retain_full_output(ctx, None)
-        from sandbox.resource_operation import run_tool_resource_scope
-        result = await run_tool_resource_scope(ctx, tool_id, args,
-            lambda: run_tool_body(ctx, execute, validated))
+        result = await run_tool_call(call, lambda: execute(validated, ctx))
         duration = time.monotonic() - ctx._body_started
+        result = await finish_tool_call(call, result)
 
         # Preserve the execution result before the model-facing presentation
         # applies its length budget. A later tool.finished stores that view.

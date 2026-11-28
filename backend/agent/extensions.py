@@ -183,6 +183,109 @@ class ToolPack(Protocol):
         """A refusal (``ToolResult``) of this call, or None to go on to the permission policy."""
 
 
+# Tool pipeline (docs/kernel-refactor/tool-pipeline.md). One tool body runs as:
+# guards -> admissions -> (body clock starts) -> wrappers around the body -> finishers.
+# Every stage runs in its own transaction or none, never in the caller's.
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    """One tool call as the pipeline stages see it."""
+
+    tool_id: str
+    #: The arguments as the model sent them, before validation.
+    args: Any
+    #: The call's ``ToolContext``.
+    ctx: Any
+    part_id: str = ""
+
+
+class ToolGuard(Protocol):
+    """A dispatch guard: it can only refuse, by raising; it never grants anything.
+
+    Run by ``ToolContext.assert_dispatch_allowed()`` in registration order, the
+    first refusal stops the rest. ``propagates`` (optional) names the exception
+    types a refusal raises; generic tool error handlers re-raise them instead of
+    reporting them as the tool's own error (``tool_control_exceptions``).
+    """
+
+    name: str
+
+    async def check(self, ctx) -> None: ...
+
+
+class ToolAdmission(Protocol):
+    """Pre-execute: admits one body after the guards passed, before its clock starts.
+
+    Registration order; an exception refuses the call (nothing has started).
+    """
+
+    name: str
+
+    async def admit(self, call: ToolCall) -> None: ...
+
+
+class ToolWrapper(Protocol):
+    """Execute: wraps the body. Lower ``order`` wraps outside higher; equal orders by registration."""
+
+    name: str
+    order: int
+
+    async def wrap(self, call: ToolCall, proceed: Callable[[], Any]) -> Any: ...
+
+
+class ToolFinisher(Protocol):
+    """Post-execute: sees a body's result (never its exception) and returns the result to keep."""
+
+    name: str
+
+    async def finish(self, call: ToolCall, result: Any) -> Any: ...
+
+
+# Question continuations (question/continuation.py). An answered or dismissed
+# durable question is applied inside the transaction that locked its Session;
+# every handler receives that transaction's ``db`` and writes only through it.
+
+
+@dataclass(slots=True)
+class AnsweredQuestion:
+    """What a continuation handler sees of one question row being applied."""
+
+    questions: list
+    answers: list
+    #: The tool part's metadata so far (questions, answers, ids, reply reference,
+    #: attachments); a handler merges its own fields into the result it returns.
+    metadata: dict
+    #: ``{"command_id", "reply_id"}`` when a recorded reply decided it, else {}.
+    reply_ref: dict
+    command: Any = None
+
+
+class ContinuationHandler(Protocol):
+    """Applies one ``continuation["kind"]`` for both answered and dismissed rows.
+
+    Returns ``(tool result, bus events to publish after commit)``. Raising
+    ``ValueError`` fails the continuation (the caller reports it to the user).
+    """
+
+    kind: str
+
+    async def apply_locked(self, db, session, row, answer: AnsweredQuestion) -> tuple[dict, list[dict]]: ...
+
+
+class AnswerInterpreter(Protocol):
+    """Reads an answered ``kind == "question"`` row; the first non-None result wins.
+
+    Tried by ``order`` (then registration) after attachments were accepted and
+    before the kernel's plain answer text. None means "not mine".
+    """
+
+    name: str
+    order: int
+
+    async def interpret_locked(self, db, session, row, answer: AnsweredQuestion) -> dict | None: ...
+
+
 class Plugin(Protocol):
     """A first-party module registered once at startup.
 
@@ -387,6 +490,16 @@ class KernelExtensions:
     prompt_sections: tuple[PromptSection, ...] = ()
     tool_packs: tuple[ToolPack, ...] = ()
     recovery_hooks: tuple[RecoveryHook, ...] = ()
+    tool_guards: tuple[ToolGuard, ...] = ()
+    tool_admissions: tuple[ToolAdmission, ...] = ()
+    #: Outermost first (sorted by ``order`` at registration).
+    tool_wrappers: tuple[ToolWrapper, ...] = ()
+    tool_finishers: tuple[ToolFinisher, ...] = ()
+    question_continuations: Mapping[str, ContinuationHandler] = field(default_factory=dict)
+    #: Sorted by ``order`` at registration.
+    answer_interpreters: tuple[AnswerInterpreter, ...] = ()
+    #: ``question.cards.CardKind`` by kind.
+    card_kinds: Mapping[str, Any] = field(default_factory=dict)
     plugins: tuple[Plugin, ...] = ()
     _sealed: bool = field(default=False, repr=False)
 
@@ -434,6 +547,40 @@ class KernelExtensions:
             raise ValueError(f"tool pack {pack.name!r} is already registered")
         self.tool_packs = (*self.tool_packs, pack)
 
+    def add_tool_guard(self, guard: ToolGuard) -> None:
+        self._open()
+        self.tool_guards = (*self.tool_guards, _unique(self.tool_guards, guard, "tool guard"))
+
+    def add_tool_admission(self, admission: ToolAdmission) -> None:
+        self._open()
+        self.tool_admissions = (*self.tool_admissions, _unique(self.tool_admissions, admission, "tool admission"))
+
+    def add_tool_wrapper(self, wrapper: ToolWrapper) -> None:
+        self._open()
+        added = (*self.tool_wrappers, _unique(self.tool_wrappers, wrapper, "tool wrapper"))
+        self.tool_wrappers = tuple(sorted(added, key=lambda item: item.order))  # stable: ties keep registration
+
+    def add_tool_finisher(self, finisher: ToolFinisher) -> None:
+        self._open()
+        self.tool_finishers = (*self.tool_finishers, _unique(self.tool_finishers, finisher, "tool finisher"))
+
+    def add_question_continuation(self, handler: ContinuationHandler) -> None:
+        self._open()
+        if handler.kind in self.question_continuations or handler.kind in KERNEL_CONTINUATIONS:
+            raise ValueError(f"question continuation {handler.kind!r} is already registered")
+        self.question_continuations = {**self.question_continuations, handler.kind: handler}
+
+    def add_answer_interpreter(self, interpreter: AnswerInterpreter) -> None:
+        self._open()
+        added = (*self.answer_interpreters, _unique(self.answer_interpreters, interpreter, "answer interpreter"))
+        self.answer_interpreters = tuple(sorted(added, key=lambda item: item.order))
+
+    def add_card_kind(self, card: Any) -> None:
+        self._open()
+        if card.kind in self.card_kinds:
+            raise ValueError(f"card kind {card.kind!r} is already registered")
+        self.card_kinds = {**self.card_kinds, card.kind: card}
+
     def seal(self) -> None:
         self._sealed = True
 
@@ -475,6 +622,16 @@ class KernelExtensions:
             stop = getattr(plugin, "shutdown", None)
             if stop is not None:
                 await stop(app)
+
+
+#: Continuation kinds the kernel applies itself (question/continuation.py).
+KERNEL_CONTINUATIONS = frozenset({"question", "plan_enter"})
+
+
+def _unique(registered, item, what: str):
+    if any(existing.name == item.name for existing in registered):
+        raise ValueError(f"{what} {item.name!r} is already registered")
+    return item
 
 
 _EMPTY = KernelExtensions(_sealed=True)
@@ -574,6 +731,76 @@ async def check_before_call(tool_id: str, args: dict, ctx) -> Any:
         if refusal is not None:
             return refusal
     return None
+
+
+# ---------------------------------------------------------------------------
+# Tool pipeline: the kernel's call points (tool/tool.py)
+# ---------------------------------------------------------------------------
+#
+# A stage's exception always reaches the caller unchanged: a guard or admission
+# that fails refuses the call, it never lets it through.
+
+
+async def check_tool_guards(ctx) -> None:
+    """Every registered guard, in registration order (``ToolContext.assert_dispatch_allowed``)."""
+    for guard in extensions().tool_guards:
+        await guard.check(ctx)
+
+
+async def admit_tool_call(call: ToolCall) -> None:
+    """Every registered admission, in registration order, before the body clock starts."""
+    for admission in extensions().tool_admissions:
+        await admission.admit(call)
+
+
+async def run_tool_call(call: ToolCall, body: Callable[[], Any]) -> Any:
+    """``body()`` inside every registered wrapper, the lowest ``order`` outermost."""
+    proceed = body
+    for wrapper in reversed(extensions().tool_wrappers):
+        proceed = _wrapped(wrapper, call, proceed)
+    return await proceed()
+
+
+def _wrapped(wrapper: ToolWrapper, call: ToolCall, proceed: Callable[[], Any]) -> Callable[[], Any]:
+    async def run():
+        return await wrapper.wrap(call, proceed)
+    return run
+
+
+async def finish_tool_call(call: ToolCall, result: Any) -> Any:
+    """The result after every registered finisher, in registration order."""
+    for finisher in extensions().tool_finishers:
+        result = await finisher.finish(call, result)
+    return result
+
+
+def tool_control_exceptions() -> tuple[type[BaseException], ...]:
+    """Exception types a registered stage raises to stop a run; a generic tool error handler re-raises them."""
+    registry = extensions()
+    found: list[type[BaseException]] = []
+    for stage in (*registry.tool_guards, *registry.tool_admissions, *registry.tool_wrappers,
+                  *registry.tool_finishers):
+        for kind in getattr(stage, "propagates", ()):
+            if kind not in found:
+                found.append(kind)
+    return tuple(found)
+
+
+# ---------------------------------------------------------------------------
+# Question continuations: lookups (question/continuation.py, question/cards.py)
+# ---------------------------------------------------------------------------
+
+
+def question_continuation(kind: str | None) -> ContinuationHandler | None:
+    return extensions().question_continuations.get(kind or "")
+
+
+def answer_interpreters() -> tuple[AnswerInterpreter, ...]:
+    return extensions().answer_interpreters
+
+
+def card_kinds() -> Mapping[str, Any]:
+    return extensions().card_kinds
 
 
 # ---------------------------------------------------------------------------

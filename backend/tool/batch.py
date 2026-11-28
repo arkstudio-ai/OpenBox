@@ -137,10 +137,11 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
                 raise
             except Exception as e:
                 from agent.driver import LeaseLostError
+                from agent.extensions import tool_control_exceptions
                 from question.runtime import RunRevoked
-                from assistant.scheduling import TaskSchedulingHeld
-                from assistant.budget import AssistantBudgetExceeded
-                if isinstance(e, (RunRevoked, LeaseLostError, TaskSchedulingHeld, AssistantBudgetExceeded)):
+                # A registered stage's refusal (a Task hold, an exhausted turn
+                # budget) stops the run; it is not this child's error text.
+                if isinstance(e, (RunRevoked, LeaseLostError, *tool_control_exceptions())):
                     raise
                 return f"[{inv.tool}] Error: {e}"
 

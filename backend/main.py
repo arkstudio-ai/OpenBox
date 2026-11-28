@@ -86,11 +86,16 @@ def _build_kernel_extensions(config):
     through ``agent.extensions.extensions()``.
     """
     from agent.extensions import KernelExtensions
+    from assistant.plugin import AssistantPlugin
     from memory.plugin import MemoryCleanup, MemoryPlugin
+    from sandbox.plugin import SandboxPlugin
     from trajectory.plugin import TrajectoryPlugin
     # MemoryCleanup carries deletion and retention work that must keep running
     # even when the MemoryPlugin feature is left out (memory/plugin.py).
-    return KernelExtensions().add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
+    # SandboxPlugin and AssistantPlugin carry define_tool's resource fence, Task
+    # hold and turn budget (docs/kernel-refactor/tool-pipeline.md).
+    return (KernelExtensions().add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
+            .add(SandboxPlugin()).add(AssistantPlugin()))
 
 
 async def _stop_background_services(**services) -> None:

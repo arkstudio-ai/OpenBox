@@ -129,6 +129,39 @@ class TimingPort(Protocol):
     def start_dependency(self, parent: Any) -> Any: ...
 
 
+class Meter(Protocol):
+    """One model call's open meter (``ModelMeter.start``).
+
+    The kernel awaits ``finish(usage)`` once per call, shielded from
+    cancellation, and reads ``finished`` to settle an abandoned stream with the
+    usage observed so far. ``finish`` returns the call's credits, or None when
+    it could not price them.
+    """
+
+    finished: bool
+
+    async def finish(self, usage: dict | None) -> Any: ...
+
+
+class ModelMeter(Protocol):
+    """Admits and meters every model call (``agent.llm.stream_llm``, ``metered_completion``).
+
+    ``start`` runs after the run checks (current run, Task hold) and before the
+    request is built: it refuses the call by raising (nothing is sent), returns
+    None to leave it unmetered, or opens its ``Meter``. Admission and opening
+    are one step so one transaction can check the balance and record the call.
+    ``long_context_cutoff`` is the input size above which the model's calls
+    cost more (compaction summarises before it); None when there is none.
+    """
+
+    name: str
+
+    async def start(self, *, model_id: str, session_id: str | None, user_id: str | None,
+                    message_id: str | None, kind: str) -> Meter | None: ...
+
+    def long_context_cutoff(self, model_id: str) -> int | None: ...
+
+
 @runtime_checkable
 class RecoveryHook(Protocol):
     """Runs after the kernel's fixed recovery order, in registration order."""
@@ -516,6 +549,8 @@ class KernelExtensions:
     card_kinds: Mapping[str, Any] = field(default_factory=dict)
     #: ``agent.execution_space.ExecutionSpace``; None means every call uses ``ctx.sandbox``.
     execution_space: Any = None
+    #: None: model calls are neither admitted by credit nor metered.
+    model_meter: ModelMeter | None = None
     plugins: tuple[Plugin, ...] = ()
     _sealed: bool = field(default=False, repr=False)
 
@@ -606,6 +641,12 @@ class KernelExtensions:
         if self.execution_space is not None:
             raise ValueError("one execution space is supported")
         self.execution_space = space
+
+    def set_model_meter(self, meter: ModelMeter) -> None:
+        self._open()
+        if self.model_meter is not None:
+            raise ValueError("one model meter is supported")
+        self.model_meter = meter
 
     def seal(self) -> None:
         self._sealed = True
@@ -835,6 +876,27 @@ def answer_interpreters() -> tuple[AnswerInterpreter, ...]:
 
 def card_kinds() -> Mapping[str, Any]:
     return extensions().card_kinds
+
+
+# ---------------------------------------------------------------------------
+# Model call metering (agent/llm.py, agent/context_budget.py). An exception
+# always reaches the caller unchanged.
+# ---------------------------------------------------------------------------
+
+
+async def start_model_meter(*, model_id: str, session_id: str | None, user_id: str | None,
+                            message_id: str | None, kind: str) -> Meter | None:
+    """The call's open meter, None when it is not metered; raises when the call is refused."""
+    meter = extensions().model_meter
+    if meter is None:
+        return None
+    return await meter.start(model_id=model_id, session_id=session_id, user_id=user_id,
+                             message_id=message_id, kind=kind)
+
+
+def long_context_cutoff(model_id: str) -> int | None:
+    meter = extensions().model_meter
+    return None if meter is None else meter.long_context_cutoff(model_id)
 
 
 # ---------------------------------------------------------------------------

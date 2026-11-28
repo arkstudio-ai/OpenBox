@@ -1,0 +1,426 @@
+"""Billing as a kernel plugin (docs/kernel-refactor/billing-plugin.md).
+
+The kernel no longer imports ``billing``; ``billing/plugin.py`` registers the
+model meter. These tests pin that admission, metering and settlement happen
+exactly where and in the order they did when ``agent/llm.py`` called billing
+itself, in every ``BILLING_MODE`` (enforce, shadow, off) and with the plugin
+left out, against the real ledger on the test database.
+"""
+import asyncio
+from decimal import Decimal
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import func, select
+
+import agent.extensions as ext
+from billing.plugin import BillingPlugin, CreditMeter
+from billing.service import BillingError, UsageMeter, lock_balance
+from core.identifier import ascending
+from db.base import get_db_session
+from db.models.billing import CreditBalance, CreditLedger, UsageEvent
+from db.repository.user_repo import PgUserRepo
+from billing.pricing import normalize_usage, quote
+from session.session import create_session
+from tests.unit.test_model_adapter_wire import USAGE, _Stream, _text_reply
+from tool.tool import ToolContext
+
+MODEL = "openai/qwen3.8-flash"  # priced, and served by the LiteLLM channel
+
+
+# -- Registration --------------------------------------------------------------
+
+def _billing_shape(registry):
+    return ([plugin.name for plugin in registry.plugins if plugin.name == "billing"],
+            type(registry.model_meter).__name__, getattr(registry.model_meter, "name", None))
+
+
+def test_the_entry_point_the_tests_and_the_eval_register_billing_alike(kernel_extensions):
+    import main
+    from tests.manual.agent_behavior_eval import eval_extensions
+
+    production = main._build_kernel_extensions(None)
+    expected = (["billing"], "CreditMeter", "billing.usage_meter")
+    assert _billing_shape(production) == expected
+    assert _billing_shape(kernel_extensions) == expected
+    assert _billing_shape(eval_extensions()) == expected
+    assert [plugin.name for plugin in kernel_extensions.plugins] == [plugin.name for plugin in production.plugins]
+    # Registered after every plugin that was there before it; it adds no tool
+    # stage, prompt section or tool, so nothing else's order changes.
+    names = [plugin.name for plugin in production.plugins]
+    assert names.index("billing") == names.index("video") + 1
+    alone = ext.KernelExtensions().add(BillingPlugin())
+    assert (alone.prompt_sections, alone.tool_packs, alone.tool_catalogs) == ((), (), ())
+    assert (alone.tool_guards, alone.tool_admissions, alone.tool_wrappers, alone.tool_finishers) == ((), (), (), ())
+
+
+def test_one_model_meter():
+    registry = ext.KernelExtensions()
+    registry.set_model_meter(CreditMeter())
+    with pytest.raises(ValueError, match="one model meter"):
+        registry.set_model_meter(CreditMeter())
+    registry.seal()
+    with pytest.raises(RuntimeError):
+        ext.KernelExtensions(_sealed=True).set_model_meter(CreditMeter())
+
+
+def test_the_price_step_comes_from_the_plugin():
+    from agent.context_budget import stage_summary_threshold
+    from billing.pricing import long_context_cutoff
+
+    assert long_context_cutoff("openai/gpt-6.2-sol") == 272_000
+    with ext.use(ext.KernelExtensions().add(BillingPlugin())):
+        assert stage_summary_threshold("openai/gpt-6.2-sol") == 250_000
+        assert stage_summary_threshold("test/unpriced") is None
+    with ext.use(ext.KernelExtensions()):
+        assert stage_summary_threshold("openai/gpt-6.2-sol") is None
+
+
+def test_the_kernel_owns_the_usage_normaliser():
+    import billing.pricing
+    from agent import llm
+    from agent.usage import normalize_usage
+
+    assert billing.pricing.normalize_usage is normalize_usage
+    assert llm._normalize_usage(SimpleNamespace(prompt_tokens=600, completion_tokens=50)) == {
+        "input": 600, "output": 50, "total": 650, "cache": 0, "cache_read": 0, "cache_write": 0,
+        "cache_write_1h": 0, "cache_read_explicit": 0}
+
+
+# -- The model call facade ------------------------------------------------------
+
+class _Call:
+    context = None
+
+    def __init__(self):
+        self.finished = False
+
+    async def stream_chunks(self, stream, block_builder):
+        async for chunk in stream:
+            yield chunk
+
+    async def chunk(self, raw, *, blocks=None):
+        return None
+
+    async def capture_usage(self, usage):
+        return None
+
+    async def finish(self, status, *, reason=None, error=None):
+        self.finished = True
+
+
+class _Wrapper(ext._NullCallWrapper):
+    """The call wrapper's view of a model call, in order."""
+
+    def __init__(self, log):
+        self.log = log
+
+    async def begin_model_call(self, ctx, *, purpose, model_id, payload, capture_level):
+        self.log.append(("begin_model_call", purpose))
+        return _Call()
+
+    def bind_model_billing(self, ctx, meter):
+        self.log.append(("bind_model_billing", meter is not None))
+
+    async def capture_billing(self, context, meter, usage, credits, purpose):
+        self.log.append(("capture_billing", meter is not None, usage, None if credits is None else str(credits),
+                         purpose))
+
+
+def _registry(log, *, billing=True):
+    registry = ext.KernelExtensions()
+    registry.set_call_wrapper(_Wrapper(log))
+    if billing:
+        registry.add(BillingPlugin())
+    return registry
+
+
+@pytest.fixture
+async def account(monkeypatch):
+    """A user, a session on MODEL, and an empty balance without period allowances (as test_billing.py)."""
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr("billing.subscriptions.ensure_period_allowance", AsyncMock())
+    user = await PgUserRepo().create(id=ascending("test_user"), username="metering_" + uuid4().hex,
+                                     email=uuid4().hex + "@example.test", password_hash="unused")
+    session = await create_session(user_id=user["id"], title="Metering test", model=MODEL)
+    return SimpleNamespace(user=user, session=session, workspace_id=session.workspace_id)
+
+
+async def _set_balance(workspace_id: str, amount: str) -> None:
+    async with get_db_session() as db:
+        (await lock_balance(db, workspace_id)).balance = Decimal(amount)
+
+
+async def _balance(workspace_id: str) -> Decimal:
+    async with get_db_session() as db:
+        return (await db.get(CreditBalance, workspace_id)).balance
+
+
+async def _events_for(message_id: str) -> list[UsageEvent]:
+    async with get_db_session() as db:
+        return list((await db.scalars(select(UsageEvent).where(UsageEvent.message_id == message_id))).all())
+
+
+@pytest.fixture
+def traced(monkeypatch):
+    """One log of the run checks, the meter, the call wrapper and the provider, in call order."""
+    import litellm
+    from agent import llm
+
+    log: list = []
+
+    async def assert_current(phase):
+        log.append(("run_current", phase))
+
+    async def require_runnable(session_id, user_id, *, abort=None):
+        log.append(("task_hold",))
+
+    start, finish = UsageMeter.start, UsageMeter.finish
+
+    async def metered_start(**kwargs):
+        log.append(("meter_start", kwargs))
+        return await start(**kwargs)
+
+    async def metered_finish(self, usage):
+        log.append(("meter_finish", usage))
+        return await finish(self, usage)
+
+    async def acompletion(**kwargs):
+        log.append(("provider", kwargs["model"], kwargs.get("stream", False)))
+        if kwargs.get("stream"):
+            return _Stream(_text_reply(reasoning=False))
+        return SimpleNamespace(usage=dict(USAGE), choices=[SimpleNamespace(
+            index=0, finish_reason="stop", message=SimpleNamespace(content="A title"))])
+
+    monkeypatch.setattr("question.runtime.assert_current", assert_current)
+    monkeypatch.setattr("assistant.scheduling.require_runnable", require_runnable)
+    monkeypatch.setattr(UsageMeter, "start", metered_start)
+    monkeypatch.setattr(UsageMeter, "finish", metered_finish)
+    for setting in ("modify_params", "drop_params", "reasoning_auto_summary"):
+        monkeypatch.setattr(litellm, setting, getattr(litellm, setting))
+    monkeypatch.setattr(litellm, "acompletion", acompletion)
+    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
+    return log
+
+
+def _credits(usage: dict) -> str:
+    """What the meter charges for ``usage`` now, as the finish event and the capture carry it."""
+    return str(quote(MODEL, normalize_usage(usage)).credits)
+
+
+NORMALIZED = {"input": 100, "output": 20, "total": 120, "cache": 0, "cache_read": 0, "cache_write": 0,
+              "cache_write_1h": 0, "cache_read_explicit": 0}
+
+
+def _meter_start(account, message_id, kind="chat"):
+    return ("meter_start", {"model_id": MODEL, "session_id": account.session.id, "user_id": account.user["id"],
+                            "message_id": message_id, "kind": kind})
+
+
+async def _stream(account, log, message_id) -> list[dict]:
+    from agent import llm
+    ctx = ToolContext(session_id=account.session.id, user_id=account.user["id"], message_id=message_id)
+    events = []
+    async for event in llm.stream_llm(None, ["System"], [{"role": "user", "content": "hi"}], {}, MODEL, ctx):
+        log.append(("event", event["type"]))
+        events.append(event)
+    return events
+
+
+# (BILLING_MODE, balance, the settled status, charged to the balance)
+METERED = [("enforce", "5", "charged", True), ("shadow", "0", "shadow", False)]
+
+
+@pytest.mark.parametrize(("mode", "balance", "status", "charged"), METERED)
+async def test_a_metered_stream_is_admitted_metered_and_settled_in_the_original_order(
+        mode, balance, status, charged, account, traced, monkeypatch):
+    monkeypatch.setenv("BILLING_MODE", mode)
+    await _set_balance(account.workspace_id, balance)
+    message_id = "m-" + uuid4().hex
+    with ext.use(_registry(traced)):
+        events = await _stream(account, traced, message_id)
+    [event] = await _events_for(message_id)
+    credits = _credits(NORMALIZED)
+    assert event.credits == Decimal(credits)
+    assert traced == [
+        ("run_current", "request"), ("task_hold",),            # the run checks first: a held task opens no meter
+        _meter_start(account, message_id),                     # admission and the meter, one step
+        ("bind_model_billing", True),
+        ("begin_model_call", "chat"), ("task_hold",),          # the adapter re-checks after the wrapper saw it
+        ("provider", MODEL, True),
+        ("event", "text_delta"), ("event", "text_delta"),   # usage events are folded, not delivered
+        ("meter_finish", NORMALIZED),                          # settled before the finish event is delivered
+        ("capture_billing", True, NORMALIZED, credits, "chat"),
+        ("event", "finish"),
+    ]
+    assert events[-1]["usage"] == {**NORMALIZED, "cost": float(Decimal(credits)), "credits": credits}
+    assert event.status == status and event.total_tokens == 120 and event.kind == "chat"
+    assert await _balance(account.workspace_id) == Decimal(balance) - (event.credits if charged else 0)
+    async with get_db_session() as db:
+        ledger = await db.scalar(select(func.count()).select_from(CreditLedger)
+                                 .where(CreditLedger.reference_id == event.id))
+    assert ledger == (1 if charged else 0)
+
+
+async def test_billing_off_and_no_plugin_send_the_same_unmetered_stream(account, traced, monkeypatch):
+    monkeypatch.setenv("BILLING_MODE", "off")
+    message_id = "m-" + uuid4().hex
+    with ext.use(_registry(traced)):
+        off = await _stream(account, traced, message_id)
+    off_log = list(traced)
+    traced.clear()
+    monkeypatch.setenv("BILLING_MODE", "enforce")  # without the plugin nothing reads it
+    with ext.use(_registry(traced, billing=False)):
+        bare = await _stream(account, traced, message_id)
+    unmetered = [("run_current", "request"), ("task_hold",), ("bind_model_billing", False),
+                 ("begin_model_call", "chat"), ("task_hold",), ("provider", MODEL, True),
+                 ("event", "text_delta"), ("event", "text_delta"), ("event", "finish")]
+    # Off: billing is asked (and declines) exactly where it was; no plugin: nobody is asked.
+    assert off_log == unmetered[:2] + [_meter_start(account, message_id)] + unmetered[2:]
+    assert traced == unmetered
+    assert off[-1]["usage"] == NORMALIZED and "credits" not in off[-1]["usage"]
+    assert [_plain(e) for e in off] == [_plain(e) for e in bare]
+    assert await _events_for(message_id) == []
+
+
+def _plain(event):
+    return {key: value for key, value in event.items() if key != "error"}
+
+
+async def test_an_empty_balance_refuses_the_call_before_anything_is_sent(account, traced, monkeypatch):
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    message_id = "m-" + uuid4().hex
+    with ext.use(_registry(traced)):
+        with pytest.raises(BillingError) as refused:
+            await _stream(account, traced, message_id)
+    assert refused.value.code == "INSUFFICIENT_CREDITS"
+    assert traced == [("run_current", "request"), ("task_hold",), _meter_start(account, message_id)]
+    assert await _events_for(message_id) == []
+
+
+async def test_a_held_task_opens_no_meter(account, traced, monkeypatch):
+    from agent import llm
+    from assistant.scheduling import TaskSchedulingHeld
+
+    monkeypatch.setenv("BILLING_MODE", "shadow")
+
+    async def held(session_id, user_id, *, abort=None):
+        traced.append(("task_hold",))
+        raise TaskSchedulingHeld({"reason": "test"})
+    monkeypatch.setattr("assistant.scheduling.require_runnable", held)
+    ctx = ToolContext(session_id=account.session.id, user_id=account.user["id"], message_id="m-held")
+    with ext.use(_registry(traced)):
+        with pytest.raises(TaskSchedulingHeld):
+            async for _ in llm.stream_llm(None, [], [], {}, MODEL, ctx):
+                pass
+        with pytest.raises(TaskSchedulingHeld):
+            await llm.metered_completion(ctx=ctx, billing_kind="title", model=MODEL, messages=[])
+    assert traced == [("run_current", "request"), ("task_hold",)] * 2
+    assert await _events_for("m-held") == []
+
+
+@pytest.mark.parametrize(("mode", "balance", "status", "charged"), METERED)
+async def test_closing_a_stream_settles_the_observed_usage_once_even_when_cancelled(
+        mode, balance, status, charged, account, traced, monkeypatch):
+    """The consumer's close settles what was observed; cancelling the close does not abandon the charge."""
+    from agent import llm
+
+    monkeypatch.setenv("BILLING_MODE", mode)
+    await _set_balance(account.workspace_id, balance)
+    settling, release = asyncio.Event(), asyncio.Event()
+    finish = UsageMeter.finish  # the traced one
+
+    async def slow_finish(self, usage):
+        settling.set()
+        await release.wait()
+        return await finish(self, usage)
+
+    async def provider(*args, **kwargs):
+        yield {"type": "usage", "usage": {"input": 10, "output": 2}}
+        yield {"type": "text_delta", "text": "partial"}
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(UsageMeter, "finish", slow_finish)
+    monkeypatch.setattr(llm, "_stream_litellm_direct", provider)
+    message_id = "m-" + uuid4().hex
+    ctx = ToolContext(session_id=account.session.id, user_id=account.user["id"], message_id=message_id)
+    with ext.use(_registry(traced)):
+        stream = llm.stream_llm(None, [], [], {}, MODEL, ctx)
+        assert (await anext(stream))["type"] == "text_delta"
+        closing = asyncio.create_task(stream.aclose())
+        await settling.wait()
+        closing.cancel()
+        await asyncio.sleep(0)
+        assert not closing.done()  # the shielded settlement is awaited before the cancellation goes on
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+    [event] = await _events_for(message_id)
+    assert event.status == status and event.total_tokens == 12
+    assert [entry for entry in traced if entry[0] in {"meter_finish", "capture_billing"}] == [
+        ("meter_finish", {"input": 10, "output": 2}),
+        ("capture_billing", True, {"input": 10, "output": 2}, _credits({"input": 10, "output": 2}), "chat")]
+    assert await _balance(account.workspace_id) == Decimal(balance) - (event.credits if charged else 0)
+
+
+@pytest.mark.parametrize(("mode", "balance", "status", "charged"), METERED)
+async def test_metered_completion_is_admitted_metered_and_settled_in_the_original_order(
+        mode, balance, status, charged, account, traced, monkeypatch):
+    from agent import llm
+
+    monkeypatch.setenv("BILLING_MODE", mode)
+    await _set_balance(account.workspace_id, balance)
+    message_id = "m-" + uuid4().hex
+    ctx = ToolContext(session_id=account.session.id, user_id=account.user["id"], message_id=message_id)
+    with ext.use(_registry(traced)):
+        response = await llm.metered_completion(ctx=ctx, billing_kind="title", model=MODEL,
+                                                messages=[{"role": "user", "content": "hi"}])
+    assert response.choices[0].message.content == "A title"
+    [event] = await _events_for(message_id)
+    assert traced == [
+        ("run_current", "request"), ("task_hold",), _meter_start(account, message_id, "title"),
+        ("bind_model_billing", True), ("begin_model_call", "title"), ("task_hold",),
+        ("provider", MODEL, False), ("meter_finish", NORMALIZED),
+        ("capture_billing", True, NORMALIZED, _credits(NORMALIZED), "title"),
+    ]
+    assert event.status == status and event.kind == "title"
+    assert await _balance(account.workspace_id) == Decimal(balance) - (event.credits if charged else 0)
+
+
+@pytest.mark.parametrize("mode", ["enforce", "shadow"])
+async def test_a_failed_completion_is_settled_as_unreported(mode, account, traced, monkeypatch):
+    import litellm
+    from agent import llm
+
+    monkeypatch.setenv("BILLING_MODE", mode)
+    await _set_balance(account.workspace_id, "5")
+
+    async def fail(**kwargs):
+        traced.append(("provider", kwargs["model"], False))
+        raise RuntimeError("provider down")
+    monkeypatch.setattr(litellm, "acompletion", fail)
+    message_id = "m-" + uuid4().hex
+    ctx = ToolContext(session_id=account.session.id, user_id=account.user["id"], message_id=message_id)
+    with ext.use(_registry(traced)):
+        with pytest.raises(RuntimeError, match="provider down"):
+            await llm.metered_completion(ctx=ctx, billing_kind="title", model=MODEL, messages=[])
+    [event] = await _events_for(message_id)
+    assert event.status == "unreported" and event.credits is None
+    assert traced[-2:] == [("meter_finish", None), ("capture_billing", True, None, None, "title")]
+    assert await _balance(account.workspace_id) == Decimal("5")
+
+
+@pytest.mark.parametrize("mode", ["off", None])
+async def test_an_unmetered_completion_opens_and_settles_nothing(mode, account, traced, monkeypatch):
+    from agent import llm
+
+    monkeypatch.setenv("BILLING_MODE", mode or "enforce")
+    message_id = "m-" + uuid4().hex
+    ctx = ToolContext(session_id=account.session.id, user_id=account.user["id"], message_id=message_id)
+    with ext.use(_registry(traced, billing=mode is not None)):
+        await llm.metered_completion(ctx=ctx, billing_kind="title", model=MODEL, messages=[])
+    asked = [_meter_start(account, message_id, "title")] if mode == "off" else []
+    assert traced == [("run_current", "request"), ("task_hold",), *asked, ("bind_model_billing", False),
+                      ("begin_model_call", "title"), ("task_hold",), ("provider", MODEL, False)]
+    assert await _events_for(message_id) == []

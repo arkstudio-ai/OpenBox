@@ -1,8 +1,9 @@
 """Model calls: the facade over the model adapters.
 
 ``stream_llm`` and ``metered_completion`` are the entry points. They hold
-what is not a provider's business: the run checks before a request, billing
-(metering and settlement) and its capture. ``_stream_litellm_direct`` and
+what is not a provider's business: the run checks before a request, metering
+(the registered model meter, ``agent.extensions.ModelMeter``, admits the call
+and the facade settles it exactly once) and its capture. ``_stream_litellm_direct`` and
 ``_stream_responses_api`` resolve one request (credentials, the capability
 row, reasoning parameters, the output allowance) into a ``ModelRequest`` and
 hand it to its adapter: ``agent.model_chat`` (Chat Completions via LiteLLM)
@@ -63,6 +64,7 @@ from agent.model_responses import (  # noqa: F401 - re-exported
     ensure_fc_id,
     responses_event_error,
 )
+from agent.extensions import start_model_meter
 from agent.timing import provider_wait
 from agent.usage import normalize_usage
 from agent.recording import active_request, begin_model_call, bind_model_billing, capture_billing, chunk_blocks
@@ -836,8 +838,8 @@ async def _admit(ctx) -> None:
 
 
 async def _start_meter(model_id: str, ctx: ToolContext, billing_kind: str):
-    from billing.service import UsageMeter
-    meter = await UsageMeter.start(model_id=model_id, session_id=ctx.session_id,
+    """The registered model meter admits the call (or refuses it by raising) and opens its meter."""
+    meter = await start_model_meter(model_id=model_id, session_id=ctx.session_id,
         user_id=ctx.user_id, message_id=ctx.message_id, kind=billing_kind)
     bind_model_billing(ctx, meter)
     return meter

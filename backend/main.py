@@ -87,6 +87,7 @@ def _build_kernel_extensions(config):
     """
     from agent.extensions import KernelExtensions
     from assistant.plugin import AssistantPlugin
+    from billing.plugin import BillingPlugin
     from light.persona import LightPromptPlugin
     from memory.plugin import MemoryCleanup, MemoryPlugin
     from sandbox.plugin import SandboxPlugin
@@ -104,10 +105,13 @@ def _build_kernel_extensions(config):
     # (docs/kernel-refactor/tool-pipeline.md).
     # LightPromptPlugin adds the product-form persona (unified_base_prompt).
     # The domain tool packs declare when their tools are preloaded (B3).
+    # BillingPlugin admits and meters every model call, in every BILLING_MODE
+    # (docs/kernel-refactor/billing-plugin.md).
     return (KernelExtensions()
             .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
             .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin())
-            .add(LightPromptPlugin()).add(PlatformToolPacks()).add(VideoToolPacks()))
+            .add(LightPromptPlugin()).add(PlatformToolPacks()).add(VideoToolPacks())
+            .add(BillingPlugin()))
 
 
 async def _stop_background_services(**services) -> None:

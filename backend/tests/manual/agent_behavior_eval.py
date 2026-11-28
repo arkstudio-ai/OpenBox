@@ -913,9 +913,14 @@ def eval_extensions():
     no tools and are read only while domain_intent_packs or
     resident_tool_promotion is on, so runs with those off are unchanged
     (docs/kernel-refactor/tool-exposure-round2.md).
+
+    And billing, which admits and meters every model call: the eval meters in
+    shadow mode (run_suite), as it did when the kernel called billing itself
+    (docs/kernel-refactor/billing-plugin.md).
     """
     from agent.extensions import KernelExtensions
     from assistant.plugin import AssistantPlugin
+    from billing.plugin import BillingPlugin
     from light.persona import LightPromptPlugin
     from memory.plugin import MemoryCleanup
     from sandbox.plugin import SandboxPlugin
@@ -925,7 +930,7 @@ def eval_extensions():
     from video.tool_pack import VideoToolPacks
     return (KernelExtensions().add(BuiltinToolsPlugin()).add(MemoryCleanup()).add(SandboxPlugin())
             .add(AssistantPlugin()).add(ProductToolsPlugin()).add(LightPromptPlugin())
-            .add(PlatformToolPacks()).add(VideoToolPacks()))
+            .add(PlatformToolPacks()).add(VideoToolPacks()).add(BillingPlugin()))
 
 
 def ensure_builtin_tools() -> None:

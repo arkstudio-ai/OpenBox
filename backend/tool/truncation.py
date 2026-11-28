@@ -178,6 +178,17 @@ async def truncate_output(
     )
 
 
+async def bound_tool_output(text: str, ctx=None) -> TruncateResult:
+    """Bound a tool result to what the model is shown; the one entry point for it.
+
+    ``define_tool`` passes the call's ``ToolContext``. The two outbox
+    projections of a child's result (``agent.task_handoff``,
+    ``agent.subagent_runtime``) pass none: they run inside a database
+    transaction and must not reach a sandbox.
+    """
+    return await truncate_output(text)
+
+
 async def cleanup_old_outputs() -> int:
     """Delete truncated output files older than RETENTION_MS.
 

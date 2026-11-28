@@ -977,8 +977,8 @@ async def _resolve_step_agent(r: _Run) -> "_StepFlow | None":
     r.agent_name = resolve_agent_name(
         r.last_user, r.session, is_child=bool(getattr(r.session, "parent_id", None))
     )
-    from assistant.plans import agent_for_turn
-    plan_agent = await agent_for_turn(r.session, r.last_user.id)
+    from agent.extensions import choose_agent
+    plan_agent = await choose_agent(r.session, r.last_user.id)
     if plan_agent is not None:
         r.agent_name = plan_agent
 
@@ -2595,22 +2595,10 @@ async def _record_step_reply(r: _Run) -> "_StepFlow | None":
             and r.follow_through_nudge is None and r.collected_text.strip()
             and r.step < r.agent_def.max_steps
             and (r.main_budget is None or r.step + 1 < r.main_budget.limits["model_requests"])):
-        from assistant import follow_through
-        reminder = None
-        if r.assistant_view is not None and r.assistant_view["mode"] == "ordinary":
-            reminder = await follow_through.unfinished_revision(r.ctx, r.run_message_ids)
-            if reminder is None:
-                reminder = await follow_through.unfinished_batch(r.ctx, r.run_message_ids)
-        if reminder is None:
-            reminder = await follow_through.unverified_publication(r.ctx, r.run_message_ids)
-        if reminder is None and await follow_through.handover_failed(
-                session_kind=r.session.kind, text=r.collected_text, session_id=r.session_id,
-                user_id=r.user_id, message_ids=r.run_message_ids):
-            reminder = follow_through.HANDOVER_REMINDER
-        if reminder is None and await follow_through.needs_another_step(
-                session_kind=r.session.kind, text=r.collected_text, session_id=r.session_id,
-                user_id=r.user_id, message_ids=r.run_message_ids):
-            reminder = follow_through.REMINDER
+        from agent.extensions import StoppedReply, follow_through_reminder
+        reminder = await follow_through_reminder(StoppedReply(
+            ctx=r.ctx, session_kind=r.session.kind, session_id=r.session_id, user_id=r.user_id,
+            text=r.collected_text, message_ids=r.run_message_ids, view=r.assistant_view))
         if reminder is not None:
             r.follow_through_nudge = (r.step, reminder)
             r.continue_reply = True

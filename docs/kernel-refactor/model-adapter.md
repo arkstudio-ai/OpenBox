@@ -93,6 +93,6 @@ class ModelAdapter(Protocol):
 ## 留给以后的
 
 - 上下文窗口和图片能力的族规则还在 `agent/compaction.py`、`agent/vision.py`，能力表调用它们。把规则搬进能力表、让这两个文件改读表，要改不归模型层的文件。
-- `agent/retry.py` 的 `with_retry` 没有调用方，但 `agent/loop.py` 还 import 它；删它要先改 `loop.py`。
+- `agent/retry.py` 的 `with_retry` 没有调用方，但 `agent/loop.py` 还 import 它；删它要先改 `loop.py`。（合并时已删，连同 `MaxRetriesExceeded`，见 `round2-wave1.md`。）
 - 重试决策改用稳定错误码：要改 `agent/processor.py`。
 - `light/`、`tool/video_analyze.py`、`tool/footage_analyze.py` 绕过门面直接调 `litellm.acompletion`（第 5 节），没有动。

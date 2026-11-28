@@ -189,6 +189,6 @@
 
 ## 需要别处改的
 
-1. `agent/loop.py`：上面的补丁（B6 接线）。
+1. `agent/loop.py`：上面的补丁（B6 接线）。合并时已接到拆分后的 `loop._build_step_system`，见 `round2-wave1.md`。
 2. 可选，`agent/extensions.py` 的 `PromptRequest` 加 `session_id`、`tool_ids`，`loop.py` 的 `_build_system_prompt` 传进去（补上两处缺口）。
 3. 发布 B2 时同步云桌面上的 `dev-browser/SKILL.md`。

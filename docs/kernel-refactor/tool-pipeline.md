@@ -27,7 +27,7 @@
 - 不注册任何插件时，`define_tool` 只做第 1、4、7 步。
 - 顺序由 `tests/unit/test_tool_pipeline.py` 钉住；同一个顺序测试（把截止时间换成原来的 `run_tool_body`）在 `main@75b6af0f` 上也通过。
 
-**`agent/hooks.py` 还在直接调用同样的函数**（它不在这一轮的改动范围里）。用上这些接口的改法，行为不变：
+**`agent/hooks.py` 还在直接调用同样的函数**（它不在这一轮的改动范围里）。用上这些接口的改法，行为不变（合并时已按此改，见 `round2-wave1.md`）：
 
 ```python
 # _dispatch_execute_body：准入和包装

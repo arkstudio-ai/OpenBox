@@ -52,7 +52,7 @@ build agent，真实注册表，`resident_hard_chars` 2.4 万，`active_hard_cha
 
 ## 需要别处改的
 
-1. `agent/loop.py` 约 1670 行：`collect_exposure_signals(exposure_user, session_id=..., user_id=..., workspace_id=session.workspace_id)`。不加时 `domain_intent_packs` 和 `resident_tool_promotion` 只能整个部署打开；配了工作区名单就保持关（等于原行为）。
-2. `api/metadata.py` 的 `list_skills`（workspace 那一支）：把"容器胜出"的合并换成 `skill.precedence.merge_listing(container, await list_skills(), precedence=precedence_for(workspace_id))`，Skill 页面就和 Agent 用同一条规则；被内置压住的用户包会带 `shadowed_by: "builtin"` 另列一行，前端可以据此提示。
+1. `agent/loop.py` 约 1670 行：`collect_exposure_signals(exposure_user, session_id=..., user_id=..., workspace_id=session.workspace_id)`。不加时 `domain_intent_packs` 和 `resident_tool_promotion` 只能整个部署打开；配了工作区名单就保持关（等于原行为）。合并时已改（在 `loop._assemble_step_tools`），见 `round2-wave1.md`。
+2. `api/metadata.py` 的 `list_skills`（workspace 那一支）：把"容器胜出"的合并换成 `skill.precedence.merge_listing(container, await list_skills(), precedence=precedence_for(workspace_id))`，Skill 页面就和 Agent 用同一条规则；被内置压住的用户包会带 `shadowed_by: "builtin"` 另列一行，前端可以据此提示。合并时已改，只在该工作区打开 `unified_skill_registry` 时用；关着时仍是原来的"容器胜出"代码。
 3. `agent/prompt_visibility.py`：升常驻的工具仍会出现在 A3 清单里（无害的重复）；`batch_tool_fetch` 打开时清单的表头可以改成"一次按名字取全部需要的"。
 4. Action Server 的改动要按 `docs/WUYING_SANDBOX.md` 的手册发到云桌面才生效；接口和响应字节不变，新旧桌面可以并存。

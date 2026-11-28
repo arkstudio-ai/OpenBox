@@ -1,0 +1,294 @@
+"""The model adapter interface, the capability table and the logic both channels share.
+
+The wire itself is pinned by test_model_adapter_wire.py; these check the
+pieces: what the table says about a model, the shared end-of-stream and
+tool-call rules, error codes, and that closing the facade stream closes the
+adapter's at once.
+"""
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from agent import llm
+from agent.model_adapter import (
+    TRANSPORT_INTERRUPTED,
+    ModelAdapter,
+    OutputLimitReached,
+    classify_model_error,
+    provider_http_error,
+    settle_finish,
+    tool_call_event,
+)
+from agent.model_capabilities import model_capabilities, prompt_cache_markers
+from agent.model_chat import CHAT_COMPLETIONS
+from agent.model_responses import RESPONSES
+
+
+@pytest.fixture(autouse=True)
+def _default_config(monkeypatch):
+    from core.config import OpenBoxConfig
+    config = OpenBoxConfig()
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    return config
+
+
+# -- The capability table --------------------------------------------------------
+
+@pytest.mark.parametrize("model_id,row", [
+    ("openai/gpt-5.4", dict(provider="openai", family="gpt5", channel="responses", max_output_tokens=128_000,
+                            openai_compatible=True, reasoning_in_extra_body=True, native_tool_search=True,
+                            cache_markers=False, cache_key_param=True)),
+    ("openai/gpt-5-mini", dict(channel="responses", max_output_tokens=64_000)),
+    ("azure/gpt-5.2-pro", dict(provider="openai", channel="responses", max_output_tokens=128_000)),
+    ("openai/qwen3.8-flash", dict(provider="openai", family="qwen", channel="litellm",
+                                  max_output_tokens=32_000, reasoning_in_extra_body=True,
+                                  native_tool_search=False, cache_key_param=True, cache_markers=False)),
+    ("deepseek/deepseek-v4-flash", dict(provider="deepseek", family="deepseek", channel="litellm",
+                                        openai_compatible=False, reasoning_in_extra_body=True,
+                                        cache_key_param=False, image_input=False)),
+    ("anthropic/claude-opus-5", dict(provider="anthropic", family="claude", channel="litellm",
+                                     reasoning_in_extra_body=False, cache_markers=True, cache_key_param=False,
+                                     context_window=1_000_000)),
+    ("openai/claude-opus-5", dict(provider="openai", family="claude", cache_markers=False, cache_key_param=True)),
+    ("bedrock/anthropic.claude-3-5-sonnet", dict(provider="anthropic", cache_markers=True)),
+    ("gemini/gemini-3.1-pro", dict(provider="gemini", family="gemini", reasoning_in_extra_body=False)),
+    ("openrouter/meta-llama-4", dict(provider="unknown", family="", channel="litellm", cache_markers=False,
+                                     cache_key_param=False, max_output_tokens=32_000)),
+])
+def test_capability_rows(model_id, row):
+    capabilities = model_capabilities(model_id)
+    assert capabilities.tool_calling is True
+    assert {field: getattr(capabilities, field) for field in row} == row
+
+
+def test_reasoning_and_output_rows_are_the_facade_values():
+    for model_id in ("openai/gpt-5.4", "openai/qwen3.8-flash", "anthropic/claude-sonnet-4-20250514"):
+        capabilities = model_capabilities(model_id)
+        assert capabilities.reasoning == llm.reasoning_profile(model_id)
+        assert capabilities.max_output_tokens == llm._get_max_output_tokens(model_id)
+        assert capabilities.channel == llm.tool_dialect_for_model(model_id)
+
+
+def test_configuration_wins_where_it_exists(_default_config):
+    from core.config import ModelConfig
+    _default_config.models = [ModelConfig(id="deepseek/deepseek-v4-flash", max_tokens=4000,
+                                          context_limit=64_000, vision=True),
+                              ModelConfig(id="openai/gpt-5.4", max_tokens=500_000)]
+    lowered = model_capabilities("deepseek/deepseek-v4-flash")
+    assert (lowered.max_output_tokens, lowered.context_window, lowered.image_input) == (4000, 64_000, True)
+    # max_tokens only lowers the built-in allowance.
+    assert model_capabilities("openai/gpt-5.4").max_output_tokens == 128_000
+
+
+@pytest.mark.parametrize("model_id,expected", [
+    ("gpt-5.4-pro", 128_000), ("gpt-5.2-pro", 128_000), ("openai/gpt-5-pro", 128_000),
+    ("openai/gpt-5.4-mini", 128_000), ("openai/gpt-5", 64_000), ("openai/gpt-5-nano", 64_000),
+    ("openai/gpt-5.1-codex", 64_000), ("anthropic/claude-opus-5", 32_000), ("gpt-4o", 32_000),
+])
+def test_builtin_output_allowance(model_id, expected):
+    assert model_capabilities(model_id).max_output_tokens == expected
+
+
+@pytest.mark.parametrize("model_id,expected", [
+    ("anthropic/claude-sonnet", True), ("bedrock/anthropic.claude", True), ("bedrock/amazon.nova", True),
+    ("claude-3-5-sonnet", True), ("openai/claude-opus-5", False), ("openrouter/anthropic/claude", False),
+    ("vertex_ai/claude-3", False), ("gpt-4o", False), ("openai/gpt-5", False), ("deepseek-chat", False),
+    ("/claude", True),
+])
+def test_prompt_cache_markers_follow_the_transport_slot(model_id, expected):
+    assert prompt_cache_markers(model_id) is expected
+
+
+# -- The interface ---------------------------------------------------------------
+
+def test_both_channels_implement_the_adapter_interface():
+    for adapter, channel in ((CHAT_COMPLETIONS, "litellm"), (RESPONSES, "responses")):
+        assert adapter.channel == channel
+        for method in ModelAdapter.__dict__:
+            if not method.startswith("_") and callable(ModelAdapter.__dict__[method]):
+                assert callable(getattr(adapter, method)), (channel, method)
+
+
+def _request(model_id, **fields):
+    defaults = dict(variant=None, tool_choice=None, trace_ctx=None, purpose="chat", cache_key="",
+                    max_output_tokens=None)
+    return llm._model_request(model_id, ["sys"], [{"role": "user", "content": "hi"}], {},
+                              **{**defaults, **fields})
+
+
+def test_build_request_is_what_the_responses_adapter_sends(monkeypatch):
+    monkeypatch.setattr(llm, "_get_provider_kwargs",
+                        lambda _model: {"api_key": "k", "api_base": "https://gw.invalid"})
+    request = _request("openai/gpt-5.4", cache_key="c" * 64, variant="high")
+    wire = RESPONSES.build_request(request)
+    assert wire.url == "https://gw.invalid/v1/responses?api-version=2025-03-01-preview"
+    assert wire.body == {"model": "gpt-5.4", "input": [{"role": "system", "content": "sys"},
+                                                       {"role": "user", "content": "hi"}],
+                         "reasoning": {"effort": "high", "summary": "detailed"}, "stream": True,
+                         "max_output_tokens": 128_000, "prompt_cache_key": "c" * 64}
+    assert wire.headers["Authorization"] == "Bearer k"
+
+
+def test_a_request_is_resolved_through_the_facade_names(monkeypatch):
+    """Replacing agent.llm's resolution names still changes what is sent."""
+    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {"api_key": "patched"})
+    monkeypatch.setattr(llm, "_get_variant_kwargs", lambda *_args: {"reasoning_effort": "low"})
+    monkeypatch.setattr(llm, "_get_max_output_tokens", lambda _model: 123)
+    request = _request("openai/gpt-4o")
+    assert (request.provider_kwargs, request.variant_kwargs, request.output_tokens) == (
+        {"api_key": "patched"}, {"reasoning_effort": "low"}, 123)
+
+
+# -- Shared rules ------------------------------------------------------------------
+
+@pytest.mark.parametrize("purpose,finish,text,calls,outcome", [
+    ("chat", "stop", True, False, False),
+    ("chat", "tool_calls", False, True, False),
+    ("chat", "function_call", False, True, False),
+    ("chat", "length", True, False, True),
+    ("chat", "max_tokens", True, False, True),
+    ("chat", "length", False, False, RuntimeError),
+    ("chat", "length", True, True, RuntimeError),
+    ("title", "length", True, False, RuntimeError),
+    ("chat", "content_filter", True, False, RuntimeError),
+    ("chat", None, True, False, RuntimeError),
+    ("compaction", "stop", True, False, False),
+    ("compaction", "length", True, False, OutputLimitReached),
+    ("compaction_chunk", "tool_calls", True, False, RuntimeError),
+    ("compaction", None, True, False, RuntimeError),
+])
+def test_end_of_stream_rule(purpose, finish, text, calls, outcome):
+    if isinstance(outcome, type):
+        with pytest.raises(outcome) as raised:
+            settle_finish(purpose, finish, received_text=text, has_tool_calls=calls)
+        if purpose == "chat" and finish is None:
+            assert str(raised.value) == TRANSPORT_INTERRUPTED
+    else:
+        assert settle_finish(purpose, finish, received_text=text, has_tool_calls=calls) is outcome
+
+
+def test_tool_call_event_repairs_case_and_marks_unknown_names():
+    tools = {"read": object()}
+    assert tool_call_event("READ", '{"path":"a"}', "c1", tools) == {
+        "type": "tool_call", "tool": "read", "wire_tool": "READ", "args": {"path": "a"},
+        "arguments_raw": '{"path":"a"}', "call_id": "c1"}
+    unknown = tool_call_event("nope", "{bad", "c2", tools)
+    assert unknown["invalid"] is True and unknown["args"] == {} and unknown["arguments_raw"] == "{bad"
+
+
+def test_error_codes_follow_the_retry_classification():
+    from agent.retry import ContextOverflowError, RetryableError, is_retryable
+    from agent.stream_deadline import ModelResponseDeadline
+
+    def status_error(status):
+        response = httpx.Response(status, request=httpx.Request("POST", "https://x.invalid"))
+        return httpx.HTTPStatusError("refused", request=response.request, response=response)
+
+    cases = {
+        "output_limit": OutputLimitReached("cut"),
+        "deadline": ModelResponseDeadline("first_progress"),
+        "context_overflow": RuntimeError("prompt is too long: 300000 tokens"),
+        "rate_limit": provider_http_error(429, "Responses API 429: slow", {}),
+        "unavailable": provider_http_error(503, "Responses API 503: down", {}),
+        "network": httpx.ConnectError("refused"),
+        "timeout": httpx.ReadTimeout("slow"),
+        "interrupted": RuntimeError(TRANSPORT_INTERRUPTED),
+        "auth": status_error(401),
+        "invalid_request": status_error(422),
+        "provider_error": provider_http_error(400, "Responses API 400: bad", {}),
+    }
+    assert {code: classify_model_error(error) for code, error in cases.items()} == {code: code for code in cases}
+    assert classify_model_error(ContextOverflowError("x")) == "context_overflow"
+    assert classify_model_error(RuntimeError("模型回复未完整结束（length）。请重试")) == "interrupted"
+    # A transient code is exactly one the retry policy retries.
+    for code in ("rate_limit", "unavailable", "network", "timeout"):
+        assert is_retryable(cases[code])
+    assert isinstance(cases["rate_limit"], RetryableError)
+    assert not isinstance(cases["provider_error"], RetryableError)
+
+
+def test_responses_adapter_names_a_refused_native_plan():
+    from agent.native_tool_search import NativeFeatureUnsupported
+    assert RESPONSES.classify_error(NativeFeatureUnsupported("no")) == "native_unsupported"
+    assert CHAT_COMPLETIONS.classify_error(Exception("x")) == "provider_error"
+
+
+# -- Closing ------------------------------------------------------------------------
+
+class _Hanging:
+    status_code = 200
+    headers: dict = {}
+
+    def __init__(self):
+        self.exited = asyncio.Event()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        self.exited.set()
+        return False
+
+    async def aiter_lines(self):
+        yield 'data: {"type":"response.created","response":{"id":"r"}}'
+        yield 'data: {"type":"response.output_text.delta","delta":"first"}'
+        await asyncio.Event().wait()
+
+
+async def test_closing_the_facade_stream_closes_the_responses_request_at_once(monkeypatch):
+    from agent.extensions import KernelExtensions, use
+
+    finished = []
+
+    class Call:
+        context = None
+        finished = False
+
+        async def stream_chunks(self, stream, _blocks):
+            async for chunk in stream:
+                yield chunk
+
+        async def capture_usage(self, usage):
+            pass
+
+        async def finish(self, status, *, reason=None, error=None):
+            self.finished = True
+            finished.append((status, reason))
+
+    class Wrapper:
+        async def begin_model_call(self, *_args, **_kwargs):
+            return Call()
+
+        def chunk_blocks(self, _kind):
+            return lambda _chunk: []
+
+    response = _Hanging()
+    client = SimpleNamespace(stream=lambda *_args, **_kwargs: response)
+    monkeypatch.setattr("agent.gateway.responses_client", lambda: client)
+    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {"api_key": "k", "api_base": "https://x.invalid"})
+    registry = KernelExtensions()
+    registry.set_call_wrapper(Wrapper())
+    with use(registry):
+        stream = llm._stream_responses_api("openai/gpt-5.4", [], [{"role": "user", "content": "hi"}], {})
+        assert (await anext(stream))["text"] == "first"
+        await stream.aclose()
+    assert response.exited.is_set()
+    assert finished == [("cancelled", "stream_closed")]
+
+
+def test_old_import_paths_still_resolve():
+    from agent.llm import (  # noqa: F401
+        OUTPUT_TOKEN_MAX, RESPONSES_API_VERSION, THINKING_OUTPUT_RESERVE, TRUNCATED_REPLY_NOTE, _FC_ID_OK,
+        OutputLimitReached as LegacyOutputLimitReached, ReasoningProfile, _detect_provider,
+        _get_max_output_tokens, _get_provider_kwargs, _get_variant_kwargs, _model_family,
+        _needs_responses_api, _stream_litellm_direct, _stream_responses_api, build_litellm_messages,
+        build_responses_input, ensure_fc_id, history_has_tool_calls, metered_completion,
+        provider_api_base, provider_tool_binding, reasoning_profile, request_output_tokens,
+        request_timeout, resolved_subagent_provider_binding, responses_event_error, stream_llm,
+        tool_dialect_for_model, validate_reasoning_variant,
+    )
+    assert LegacyOutputLimitReached is OutputLimitReached

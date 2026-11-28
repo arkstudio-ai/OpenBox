@@ -313,6 +313,14 @@ async def resolve_step_tools(
     # Registered tool packs withhold what they do not offer this step (agent/extensions.py).
     from agent.extensions import admit_pack_tools
     tools = admit_pack_tools(tools, user_id=user_id)
+    if "capability_search" in tools:
+        # B4 (agent_tuning.batch_tool_fetch): the discovery slot asks for every
+        # needed tool by name in one call. Same schema and execution path.
+        from tool.capability_search import BATCH_FETCH_DESCRIPTION, batch_fetch_enabled
+
+        if batch_fetch_enabled(workspace_id):
+            tools["capability_search"] = replace(tools["capability_search"],
+                                                 description=BATCH_FETCH_DESCRIPTION)
     if not include_discovery:
         # The logical discovery slot is explicit in AgentDef but has no role
         # in legacy/shadow provider wire. Keeping it out preserves the eager

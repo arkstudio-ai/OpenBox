@@ -522,8 +522,7 @@ async def _open_run(r: _Run) -> bool:
         await r.lease.release(session_status=resting if resting != "idle" else None)
         await question_runtime.publish_status(r.session_id, r.user_id, resting)
         return False
-    from agent import recording
-    from agent.recording import bind as bind_trace, record as record_trace
+    from agent.recording import bind as bind_trace
     try:
         r.run_trace = await question_runtime.get_run_trace(r.ticket)
     except BaseException:
@@ -673,7 +672,6 @@ async def _start_run(r: _Run) -> bool:
     r.llm_retry_count = 0
     r.last_assistant_msg = None
     r.last_finished = None  # Last assistant with a finish field (from message scan)
-    last_finished_tokens = None  # Track last token usage for proactive overflow
     from core.config import get_config
     r.config = get_config()
     r.memory_turn_contexts = {}
@@ -683,7 +681,7 @@ async def _start_run(r: _Run) -> bool:
     # A session's stored model can outlive the provider that served it.
     # Honour it only while the deployment still offers it, and write the
     # replacement back so the fallback happens once rather than every step.
-    from agent.model_resolve import resolve as resolve_model, resolve_step_model
+    from agent.model_resolve import resolve as resolve_model
     from session.surface_log import regeneration_model
 
     r.retry_choice = await regeneration_model(r.session_id, r.user_id, r.lease.run_id)
@@ -1635,10 +1633,7 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
             decide_native_adapter,
             native_config_generation,
         )
-        from session.internal_parts import (
-            get_provider_fallback_status,
-            set_provider_fallback_status,
-        )
+        from session.internal_parts import get_provider_fallback_status
 
         exposure_dump = r.config.tool_exposure.model_dump(mode="json")
         config_generation = native_config_generation(
@@ -2199,11 +2194,6 @@ async def _run_provider_step(r: _Run) -> "_StepFlow | None":
     """Checkpoint and dispatch the provider request, retrying within this one step."""
     from agent import recording
     from agent.recording import record as record_trace
-    from session.agent_event_log import (
-        checkpoint_model_request,
-        load_canonical_model_surface,
-    )
-    from session.todo import acknowledge_notices, pending_notices
 
     r.provider_attempt_number = 0
     r.budget_attempt_number = 0
@@ -3326,7 +3316,6 @@ async def _build_system_prompt(
     ``prompt_tool_ids`` is the agent's static eligible tool set; the
     ``consistent_prompt_rules`` switch gates tool-specific text on it.
     """
-    import sys
     locale = device_locale or DeviceLocale()
     local_now = locale.now()
     calendar = f"Today's date: {local_now.date().isoformat()}"

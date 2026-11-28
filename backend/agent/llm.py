@@ -9,11 +9,23 @@ import json as _json
 import re as _re
 from collections.abc import Mapping
 from contextlib import aclosing
-from dataclasses import dataclass
 from typing import Any, AsyncIterator
 from urllib.parse import parse_qs as _parse_qs, urlsplit as _urlsplit
 
 from agent.agent import AgentDef
+from agent.model_capabilities import (  # noqa: F401 - the table's names stay importable here
+    OUTPUT_TOKEN_MAX,
+    THINKING_OUTPUT_RESERVE,
+    ReasoningProfile,
+    _detect_provider,
+    _get_max_output_tokens,
+    _get_variant_kwargs,
+    _model_family,
+    _needs_responses_api,
+    model_capabilities,
+    reasoning_profile,
+    validate_reasoning_variant,
+)
 from agent.timing import ProviderStream, provider_wait
 from agent.retry import RetryableError
 from agent.tool_payload import build_tool_definitions
@@ -23,11 +35,6 @@ from core.log import create_logger
 
 log = create_logger("agent.llm")
 
-OUTPUT_TOKEN_MAX = 32000  # Fallback for unknown models
-
-#: Room left for the visible answer once a thinking budget is reserved out of
-#: the same allowance. Anthropic requires max_tokens > thinking.budget_tokens.
-THINKING_OUTPUT_RESERVE = 8000
 OPENAI_DEFAULT_API_BASE = "https://api.openai.com/v1"
 RESPONSES_API_VERSION = "2025-03-01-preview"
 #: Appended to a chat reply the provider stopped at the output limit, so the
@@ -52,23 +59,6 @@ def request_timeout(*, read_seconds: float = 60):
     import httpx
     return httpx.Timeout(connect=10.0, write=30.0, read=read_seconds, pool=10.0)
 
-
-@dataclass(frozen=True)
-class ReasoningProfile:
-    """Selectable effort ids for one exact model route.
-
-    Values are model-owned rather than one global enum: DeepSeek's strongest
-    tier is ``max``, while recent GPT-5 models call the equivalent tier
-    ``xhigh``.  Keeping that distinction here lets the API advertise only
-    values the selected model can actually honor.
-    """
-
-    variants: tuple[str, ...] = ()
-    default_variant: str | None = None
-
-
-_COMMON_REASONING_VARIANTS = ("low", "medium", "high")
-_NO_REASONING = ReasoningProfile()
 
 
 #: What the Responses API actually accepts for an item id: `fc_`, then up to 61
@@ -198,48 +188,6 @@ def responses_event_error(data: dict) -> str | None:
         message = error.get("message") or error.get("detail") or _json.dumps(error)
         return f"{code}: {message}"
     return f"{event_type}: {error}"
-
-
-def _builtin_max_output_tokens(model_id: str) -> int:
-    """Built-in per-family output allowance.
-
-    GPT-5.4 / GPT-5.2: 128K output tokens, 1M+ context window
-    GPT-5 / GPT-5-mini: 64K output tokens
-    Other models: 32K default
-    """
-    model_lower = model_id.lower()
-    if any(x in model_lower for x in ("gpt-5.4", "gpt-5.2", "gpt-5-pro", "gpt-5.2-pro", "gpt-5.4-pro")):
-        return 128_000
-    if any(x in model_lower for x in ("gpt-5", "gpt-5-mini", "gpt-5-nano")):
-        return 64_000
-    return OUTPUT_TOKEN_MAX
-
-
-def _configured_max_tokens(model_id: str) -> int | None:
-    try:
-        from core.config import get_config
-        models = get_config().models or []
-    except Exception:
-        return None
-    for item in models:
-        if str(getattr(item, "id", "") or "") == model_id:
-            value = getattr(item, "max_tokens", None)
-            return value if isinstance(value, int) and value > 0 else None
-    return None
-
-
-def _get_max_output_tokens(model_id: str) -> int:
-    """Return the max_output_tokens for a model.
-
-    The catalogue's ``models[].max_tokens`` caps one response: it can lower
-    the built-in allowance but never raise it. Provider maximums above the
-    built-in values are not verified (a value over the provider's limit is a
-    400 on every request), and an entry that omits the field carries
-    ``ModelConfig``'s 200,000 default, which must not become a request value.
-    """
-    builtin = _builtin_max_output_tokens(model_id)
-    configured = _configured_max_tokens(model_id)
-    return min(builtin, configured) if configured else builtin
 
 
 def request_output_tokens(model_id: str, variant: str | None = None,
@@ -714,279 +662,6 @@ def _simplify_schema(schema: dict) -> dict:
                     result["type"] = types.pop()
                     break
     return result
-
-
-def _detect_provider(model_id: str) -> str:
-    """Detect the LLM provider from model_id prefix.
-
-    Returns 'openai', 'anthropic', 'gemini', 'deepseek', etc.
-    For models accessed via OpenAI-compatible proxy (openai/claude-*),
-    returns 'openai' so we use OpenAI-compatible parameters.
-    """
-    prefix = model_id.split("/")[0].lower() if "/" in model_id else ""
-    if prefix in ("openai", "azure"):
-        return "openai"
-    if prefix in ("anthropic",):
-        return "anthropic"
-    if prefix in ("gemini", "google", "vertex_ai", "vertexai"):
-        return "gemini"
-    if prefix in ("deepseek",):
-        return "deepseek"
-    # No prefix — infer from model name
-    model_lower = model_id.lower()
-    if "claude" in model_lower:
-        return "anthropic"
-    if "gpt" in model_lower or "o1" in model_lower or "o3" in model_lower:
-        return "openai"
-    if "gemini" in model_lower:
-        return "gemini"
-    if "deepseek" in model_lower:
-        return "deepseek"
-    return "unknown"
-
-
-def _bare_model_id(model_id: str) -> str:
-    """Strip only the transport prefix from a configured model id."""
-
-    return model_id.split("/", 1)[1].lower() if "/" in model_id else model_id.lower()
-
-
-def _model_family(model_id: str) -> str:
-    """Return model family independently of its transport/provider prefix."""
-
-    model = _bare_model_id(model_id)
-    if "deepseek" in model:
-        return "deepseek"
-    if "claude" in model or any(name in model for name in ("opus-", "sonnet-")):
-        return "claude"
-    if "gemini" in model:
-        return "gemini"
-    if "qwen" in model:
-        return "qwen"
-    if _re.search(r"(?:^|[-_.])gpt[-_.]?5(?:[-_.]|$)", model):
-        return "gpt5"
-    if _re.search(r"(?:^|[-_.])o[134](?:[-_.]|$)", model):
-        return "openai-reasoning"
-    return ""
-
-
-def reasoning_profile(model_id: str) -> ReasoningProfile:
-    """Return the ordered, selectable reasoning controls for ``model_id``.
-
-    The family is derived after removing a transport prefix.  Deployments use
-    ids such as ``openai/deepseek-v4-flash`` and
-    ``openai/claude-opus-5``; treating ``openai`` as the family would expose
-    GPT-only values that those upstream models reject.
-    """
-
-    model = _bare_model_id(model_id)
-    family = _model_family(model_id)
-    provider = _detect_provider(model_id)
-
-    if model == "gpt-6.2-sol":
-        return ReasoningProfile(("low", "medium", "high", "xhigh"), "xhigh")
-
-    if provider == "openai":
-        if model == "gemini-4-neon-xhigh":
-            return ReasoningProfile(("xhigh",), "xhigh")
-        if model == "gemini-4-carbon-high":
-            return ReasoningProfile(("high",), "high")
-        if model == "gemini-3.8-flash-tiered":
-            return _NO_REASONING
-
-    if family == "deepseek":
-        # DeepSeek's direct adapter owns these ids. `off` is intentionally not
-        # rewritten to OpenAI's `none`; it disables thinking instead of being
-        # sent as a reasoning_effort value.
-        return ReasoningProfile(("off", "low", "high", "max"), "high")
-
-    if family == "claude":
-        # OpenAI-compatible gateways expose the harmonized three-level knob.
-        # Native adaptive-thinking routes use Anthropic's low/medium/high
-        # output_config. Older fixed-budget routes can additionally express a
-        # max tier without asking LiteLLM to translate it.
-        adaptive = any(
-            name in model
-            for name in (
-                "opus-4-6", "opus-4.6", "sonnet-4-6", "sonnet-4.6",
-                "opus-4-7", "opus-4.7", "sonnet-4-7", "sonnet-4.7",
-                "opus-5", "sonnet-5",
-            )
-        )
-        variants = (
-            _COMMON_REASONING_VARIANTS
-            if provider == "openai" or adaptive
-            else (*_COMMON_REASONING_VARIANTS, "max")
-        )
-        return ReasoningProfile(variants, "medium")
-
-    if family == "gemini":
-        return ReasoningProfile(_COMMON_REASONING_VARIANTS, "medium")
-
-    if family == "qwen":
-        # DashScope's Qwen 3.8 Max/Flash routes expose three distinct effort
-        # tiers. ``none`` is the OpenAI-compatible spelling for disabling
-        # thinking; aliases such as high/max only collapse to xhigh upstream,
-        # so they are deliberately not duplicated in the picker.
-        if model.startswith(("qwen3.8-max", "qwen3.8-flash")):
-            return ReasoningProfile(("none", "low", "medium", "xhigh"), "xhigh")
-        return _NO_REASONING
-
-    if family == "openai-reasoning":
-        if "deep-research" in model:
-            return ReasoningProfile(("medium",), "medium")
-        return ReasoningProfile(_COMMON_REASONING_VARIANTS, "medium")
-
-    if family != "gpt5":
-        return _NO_REASONING
-
-    if "-chat" in model:
-        match = _re.search(r"gpt[-_.]?5[.-](\d+)", model)
-        return ReasoningProfile(("medium",), "medium") if match else _NO_REASONING
-
-    version_match = _re.search(r"gpt[-_.]?5[.-](\d+)", model)
-    version = int(version_match.group(1)) if version_match else None
-    if "-pro" in model or ".pro" in model:
-        if version is not None and version >= 2:
-            return ReasoningProfile(("medium", "high", "xhigh"), "medium")
-        return ReasoningProfile(("high",), "high")
-
-    # Codex-hosted aliases have an explicit effort default and do not expose a
-    # no-reasoning tier even when their numeric family is newer.
-    if any(alias in model for alias in ("-luna", "-terra", "-sol")):
-        default = "low" if "-sol" in model else "medium"
-        return ReasoningProfile(("low", "medium", "high", "xhigh"), default)
-    if version is not None and version >= 2:
-        return ReasoningProfile(("none", "low", "medium", "high", "xhigh"), "none")
-    if version == 1:
-        return ReasoningProfile(("none", "low", "medium", "high"), "none")
-    return ReasoningProfile(("minimal", "low", "medium", "high"), "medium")
-
-
-def validate_reasoning_variant(model_id: str, variant: str | None) -> str | None:
-    """Validate one explicit model-owned variant before provider I/O."""
-
-    if variant is None:
-        return None
-    value = variant.strip()
-    profile = reasoning_profile(model_id)
-    if not value or value not in profile.variants:
-        supported = ", ".join(profile.variants) if profile.variants else "none"
-        raise ValueError(
-            f"model {model_id!r} does not support reasoning variant {variant!r}; "
-            f"supported variants: {supported}"
-        )
-    return value
-
-
-def _is_thinking_model(model_id: str) -> bool:
-    """Check whether a model exposes a selectable reasoning control."""
-
-    return bool(reasoning_profile(model_id).variants)
-
-
-def _reasoning_kwargs(model_id: str, variant: str) -> dict:
-    """Lower a validated model-owned variant to provider request parameters."""
-
-    provider = _detect_provider(model_id)
-    family = _model_family(model_id)
-    model = _bare_model_id(model_id)
-
-    if model == "gpt-6.2-sol":
-        return {"reasoning_effort": variant}
-
-    if provider == "openai" and model in {"gemini-4-neon-xhigh", "gemini-4-carbon-high"}:
-        return {}
-
-    if family == "deepseek":
-        if variant == "off":
-            return {"thinking": {"type": "disabled"}}
-        return {
-            "thinking": {"type": "enabled"},
-            "reasoning_effort": variant,
-        }
-
-    if family == "gemini":
-        budget = {"low": 4096, "medium": 16000, "high": 24576}[variant]
-        return {"thinking": {"type": "enabled", "budget_tokens": budget}}
-
-    if family == "qwen":
-        # This is a non-standard DashScope field and must remain flat in the
-        # OpenAI-compatible request body (the caller routes it via extra_body).
-        return {"reasoning_effort": variant}
-
-    if family == "claude":
-        if provider == "openai":
-            return {"reasoning_effort": variant}
-        adaptive = any(
-            name in model
-            for name in (
-                "opus-4-6", "opus-4.6", "sonnet-4-6", "sonnet-4.6",
-                "opus-4-7", "opus-4.7", "sonnet-4-7", "sonnet-4.7",
-                "opus-5", "sonnet-5",
-            )
-        )
-        if adaptive:
-            return {
-                "thinking": {"type": "adaptive"},
-                "output_config": {"effort": variant},
-            }
-        budget = {"low": 1024, "medium": 10000, "high": 16000, "max": 32000}[variant]
-        return {"thinking": {"type": "enabled", "budget_tokens": budget}}
-
-    if family in ("gpt5", "openai-reasoning"):
-        profile = reasoning_profile(model_id)
-        effort = "xhigh" if variant == "max" and "xhigh" in profile.variants else variant
-        return {"reasoning_effort": effort}
-
-    return {}
-
-
-def _get_default_thinking_kwargs(model_id: str) -> dict:
-    """Return the exact model route's default reasoning parameters."""
-
-    default = reasoning_profile(model_id).default_variant
-    return _reasoning_kwargs(model_id, default) if default else {}
-
-
-def _get_variant_kwargs(model_id: str, variant: str | None) -> dict:
-    """Map a selected model-owned variant to provider-specific parameters.
-
-    Invalid historical values are dropped here as a final replay safeguard.
-    New API input is rejected earlier by :func:`validate_reasoning_variant`.
-    """
-
-    selected = variant or reasoning_profile(model_id).default_variant
-    if not selected:
-        return {}
-    try:
-        selected = validate_reasoning_variant(model_id, selected)
-    except ValueError:
-        # Old messages may carry the former cross-model `max`/`xhigh` aliases.
-        # Preserve replay without advertising or accepting those aliases on a
-        # new request for a model that calls its strongest tier differently.
-        variants = reasoning_profile(model_id).variants
-        if selected in ("max", "xhigh") and "high" in variants:
-            selected = "xhigh" if "xhigh" in variants else "high"
-        else:
-            log.debug(f"dropping unusable reasoning effort {variant!r} for {model_id}")
-            return {}
-    assert selected is not None
-    return _reasoning_kwargs(model_id, selected)
-
-
-def _needs_responses_api(model_id: str) -> bool:
-    """Check if a model needs the OpenAI Responses API for reasoning content.
-
-    GPT-5.x models only expose reasoning summaries through the Responses API,
-    NOT through Chat Completions. Claude models return reasoning_content via
-    Chat Completions, so they don't need this path.
-    """
-    model_lower = model_id.lower()
-    # GPT-5 family via OpenAI-compatible proxy
-    if _detect_provider(model_id) == "openai" and "gpt-5" in model_lower:
-        return True
-    return False
 
 
 def tool_dialect_for_model(model_id: str) -> str:

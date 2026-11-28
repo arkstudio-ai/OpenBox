@@ -915,7 +915,8 @@ def eval_extensions():
     (docs/kernel-refactor/tool-exposure-round2.md).
 
     And billing, which admits and meters every model call: the eval meters in
-    shadow mode (run_suite), as it did when the kernel called billing itself
+    shadow mode (run_suite), as it did when the kernel called billing itself;
+    and the project brief section, which the loop used to add itself
     (docs/kernel-refactor/billing-plugin.md).
     """
     from agent.extensions import KernelExtensions
@@ -923,6 +924,7 @@ def eval_extensions():
     from billing.plugin import BillingPlugin
     from light.persona import LightPromptPlugin
     from memory.plugin import MemoryCleanup
+    from project.plugin import ProjectPlugin
     from sandbox.plugin import SandboxPlugin
     from tool.builtin_catalog import BuiltinToolsPlugin
     from tool.domain_packs import PlatformToolPacks
@@ -930,7 +932,8 @@ def eval_extensions():
     from video.tool_pack import VideoToolPacks
     return (KernelExtensions().add(BuiltinToolsPlugin()).add(MemoryCleanup()).add(SandboxPlugin())
             .add(AssistantPlugin()).add(ProductToolsPlugin()).add(LightPromptPlugin())
-            .add(PlatformToolPacks()).add(VideoToolPacks()).add(BillingPlugin()))
+            .add(PlatformToolPacks()).add(VideoToolPacks()).add(BillingPlugin())
+            .add(ProjectPlugin()))
 
 
 def ensure_builtin_tools() -> None:

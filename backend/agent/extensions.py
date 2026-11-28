@@ -171,9 +171,9 @@ class RecoveryHook(Protocol):
     async def recover(self) -> int: ...
 
 
-#: Where the kernel's project brief sits among plugin prompt sections. A section
-#: whose ``order`` is lower renders after the kernel's static parts and the
-#: account identity, before the brief; the others render after it, at the end.
+#: The project brief's order (project/plugin.py). A section whose ``order`` is
+#: lower renders after the kernel's static parts and the account identity,
+#: before the brief; the others render after it, at the end.
 PROMPT_ORDER_PROJECT_BRIEF = 500
 
 

@@ -2,10 +2,14 @@
 
 Applies ephemeral cache markers to system and conversation messages
 to reduce token costs and latency for providers that support it.
+Which routes take markers is the capability table's
+(``agent.model_capabilities.prompt_cache_markers``); OpenAI cache affinity is
+the request-level ``prompt_cache_key`` the adapters send instead.
 """
 import copy
 import hashlib
 
+from agent.model_capabilities import prompt_cache_markers
 from core.log import create_logger
 
 log = create_logger("agent.caching")
@@ -20,35 +24,16 @@ def session_cache_key(*, secret: str, user_id: str, session_id: str) -> str:
     return hashlib.sha256(f"{salt}\0{payload}".encode("utf-8")).hexdigest()
 
 
-def apply_caching(
-    messages: list[dict],
-    model_id: str,
-    *,
-    cache_key: str = "",
-) -> list[dict]:
+def apply_caching(messages: list[dict], model_id: str) -> list[dict]:
     """Return provider-normalized message cache breakpoints.
 
-    For Anthropic: adds ephemeral cache control to first 2 system messages
-    and last 2 non-system messages.
-
-    OpenAI cache affinity is a top-level wire parameter, not message metadata;
-    callers pass ``cache_key`` directly to the Responses/Chat adapter. It is
-    accepted here only for compatibility with older callers.
-
-    Args:
-        messages: List of LLM message dicts.
-        model_id: The model ID (e.g., "anthropic/claude-sonnet-4-20250514").
-
-    Returns:
-        Modified messages list with cache markers applied.
+    For Anthropic and Bedrock: adds ephemeral cache control to the first 2
+    system messages and the last 2 non-system messages. Other routes get an
+    unmarked copy. The input is never mutated.
     """
-    del cache_key
     copied = copy.deepcopy(messages)
-    provider = _detect_provider(model_id)
-
-    if provider in ("anthropic", "bedrock"):
+    if prompt_cache_markers(model_id):
         return _apply_anthropic_caching(copied)
-
     return copied
 
 
@@ -86,33 +71,6 @@ def _apply_anthropic_caching(messages: list[dict]) -> list[dict]:
         )
 
     return messages
-
-
-def _detect_provider(model_id: str) -> str:
-    """Detect the actual transport provider, preferring its explicit slot."""
-    model_lower = model_id.lower()
-    prefix = model_lower.split("/", 1)[0] if "/" in model_lower else ""
-
-    if prefix in {"openai", "azure"}:
-        return "openai"
-    if prefix == "anthropic":
-        return "anthropic"
-    if prefix == "bedrock":
-        return "bedrock"
-    if prefix:
-        return prefix
-    if "claude" in model_lower:
-        return "anthropic"
-    if "gpt" in model_lower or model_lower.startswith(("o1", "o3")):
-        return "openai"
-    if model_lower.startswith("gemini"):
-        return "google"
-    if model_lower.startswith("deepseek"):
-        return "deepseek"
-    if model_lower.startswith("groq"):
-        return "groq"
-
-    return "unknown"
 
 
 def _deep_merge(base: dict, override: dict) -> dict:

@@ -42,8 +42,10 @@ def _production_kernel_extensions():
     """The plugins main.py registers; a test that wants none uses ``agent.extensions.use``."""
     from agent.extensions import KernelExtensions
     from assistant.plugin import AssistantPlugin
+    from billing.plugin import BillingPlugin
     from light.persona import LightPromptPlugin
     from memory.plugin import MemoryCleanup, MemoryPlugin
+    from project.plugin import ProjectPlugin
     from sandbox.plugin import SandboxPlugin
     from tool.builtin_catalog import BuiltinToolsPlugin
     from tool.domain_packs import PlatformToolPacks
@@ -53,7 +55,8 @@ def _production_kernel_extensions():
     return (KernelExtensions()
             .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
             .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin())
-            .add(LightPromptPlugin()).add(PlatformToolPacks()).add(VideoToolPacks()))
+            .add(LightPromptPlugin()).add(PlatformToolPacks()).add(VideoToolPacks())
+            .add(BillingPlugin()).add(ProjectPlugin()))
 
 
 @pytest.fixture(autouse=True)
@@ -112,6 +115,22 @@ def event_loop():
     loop = asyncio.new_event_loop()
     yield loop
     loop.close()
+
+
+@pytest.fixture(autouse=True)
+async def settle_inbox_wakes():
+    """Let the local Inbox wake a finished run schedules end inside the test that ran it.
+
+    ``agent.inbox.schedule_inbox_wake`` starts it as a fire-and-forget task. On the
+    session-wide event loop it would otherwise run into the next test, which may
+    already use another database (the in-memory one loses its tables if the
+    shared connection is replaced under it).
+    """
+    yield
+    pending = [task for task in asyncio.all_tasks()
+               if task.get_name().startswith("agent-inbox-dispatch:") and not task.done()]
+    if pending:
+        await asyncio.wait(pending, timeout=10)
 
 
 @pytest.fixture(autouse=True)

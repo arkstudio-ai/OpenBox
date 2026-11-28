@@ -61,7 +61,7 @@ async def run_turn(owner, session_id, *, agent="assistant"):
         reply.finish = "stop"
         await update_message_info(reply, user_id=owner, run_fence=fence)
         await inbox.settle_claimed_inbox_items(lease, result_message_id=reply.id, outcome="succeeded",
-                                               memory_success=True)
+                                               turn_completed=True)
     finally:
         await lease.release(session_status="idle")
     return batch.receipts[0]

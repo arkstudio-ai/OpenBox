@@ -186,3 +186,35 @@ class ToolPack(Protocol):              # 工具包（记忆第一段起有使用
 | `resident_candidates()` | `ResidentCandidate(tool_id, rank)` 序列 | `agent_tuning.resident_tool_promotion` 打开时，规划器每步读 | 同上，不贡献候选 |
 
 两条硬规则由内核保证，声明改不了：只有平台面的内置工具会被预加载或升常驻，沙箱和 MCP 工具即使被点名也不会；升常驻只用常驻预算（2.4 万，含 A3 清单）剩下的部分，排在所有其他选择之后。只声明、不带工具的包用 `IntentToolPack`；现有的声明在 `tool/domain_packs.py`（通用工具）和 `video/tool_pack.py`（视频），由 `main.py` 注册。说明和数字见 `docs/kernel-refactor/tool-exposure-round2.md`。
+
+## 记忆第二、三段：上下文提供者、隔离、临时输出、历史投影、事务参与者（2026-11-29）
+
+新增的接口（`ContextProvider` / `ContextRun` / `Contribution`、`ReadScope`、`ContextIsolation`、`TransientOutput`、`HistoryProjection`、`SettlementParticipant`）的签名、调用时机、失败策略和事务语义见 `docs/kernel-refactor/memory-stage2-3.md`。`MemoryCleanup` 多注册了隔离策略、临时输出和结算凭证（不注册功能插件时也要生效），`MemoryPlugin` 多注册了召回（上下文提供者）和记忆工具结果的重新读取（历史投影）。上面"记忆第一段"里列为"留在原处"的各项都已搬走，内核对 `memory` 的 import 为 0。
+
+## 模型计量和答复闸门（第二轮第二波，2026-11-29）
+
+计费搬出内核用的两个接口，都在 `agent/extensions.py`，唯一的使用者是 `billing/plugin.py`。说明、顺序和测试见 `docs/kernel-refactor/billing-plugin.md`。
+
+```python
+class ModelMeter(Protocol):            # 每次模型调用的准入和计量；注册表里只有一个
+    name: str
+    async def start(self, *, model_id, session_id, user_id, message_id, kind) -> Meter | None: ...
+    def long_context_cutoff(self, model_id: str) -> int | None: ...
+
+class Meter(Protocol):                 # 一次调用开着的计量表
+    finished: bool
+    async def finish(self, usage: dict | None) -> Any: ...   # 返回积分，算不出价是 None
+
+class AnswerGate(Protocol):            # 用户对持久化提问的答复；按注册顺序全部执行
+    name: str
+    async def check(self, session_id, questions, answers) -> None: ...
+    def accepted_locked(self, session, questions, answers) -> None: ...
+```
+
+| 接口 | 何时调用 | 失败策略 | 顺序 |
+|---|---|---|---|
+| 模型计量 `start` | `stream_llm`、`metered_completion` 里运行检查（当前运行、Task 挂起）之后、构造请求之前；随后内核调 `bind_model_billing` | 抛出即拒绝，什么都不发；返回 None 表示这次不计量 | 只有一个 |
+| 模型计量 `Meter.finish` | 流的 finish/error 事件交付前一次；消费者提前关流时在 `finally` 里用已观察到的用量结算，受 `asyncio.shield` 保护；`metered_completion` 的 `finally` 一次 | 异常原样抛给调用方 | 每次调用恰好一次 |
+| 模型计量 `long_context_cutoff` | `context_budget.stage_summary_threshold` | 异常原样抛出；没注册时是 None | — |
+| 答复闸门 `check` | `question._resolve` 收到答案（不含拒绝）时、交给助理接管和应用之前；不在事务里 | 抛出即拒绝这次答复，异常到调用方 | 注册顺序，第一个拒绝生效 |
+| 答复闸门 `accepted_locked` | `resolve_locked` 接受答案时，在锁住会话的那个事务里 | 只许改传进来的会话行，不做 I/O；异常原样抛出 | 注册顺序 |

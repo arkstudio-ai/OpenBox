@@ -138,35 +138,6 @@ def current_run_fence() -> tuple[str, str, int] | None:
     return lease.session_id, lease.run_id, lease.generation
 
 
-def current_run_transport_lease() -> tuple[str, str, int, datetime] | None:
-    """Return the exact live lease receipt carried to the execution plane.
-
-    Unlike :func:`current_run_fence`, a bound-but-closed/lost/uninitialized
-    lease is an error rather than a control-plane request.  Silently dropping
-    the headers in that state would let stale Agent work bypass Action Server
-    fencing by masquerading as an ordinary administrative call.
-    """
-    lease = _current_lease.get()
-    if lease is None:
-        return None
-    if (
-        lease._closed
-        or lease._lost
-        or lease._transport_revoked
-        or lease._lease_expires_at is None
-    ):
-        raise LeaseLostError(
-            f"agent transport lease unavailable for {lease.session_id} "
-            f"generation {lease.generation}"
-        )
-    return (
-        lease.session_id,
-        lease.run_id,
-        lease.generation,
-        lease._lease_expires_at,
-    )
-
-
 def _session_lock(session_id: str) -> asyncio.Lock:
     lock = _session_locks.get(session_id)
     if lock is None:
@@ -1563,13 +1534,3 @@ async def recover_expired_driver_records() -> list[RecoveredDriver]:
                 session.status = "error"
                 session.updated_at = now
         return recovered
-
-
-async def recover_expired_driver_sessions() -> list[str]:
-    """Compatibility facade returning expired session ids."""
-    return [record.session_id for record in await recover_expired_driver_records()]
-
-
-async def recover_expired_drivers() -> int:
-    """Compatibility/count facade for startup and focused tests."""
-    return len(await recover_expired_driver_sessions())

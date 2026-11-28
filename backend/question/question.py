@@ -102,11 +102,6 @@ class QuestionRequest(BaseModel):
     folded: bool = False
 
 
-class QuestionReply(BaseModel):
-    id: str
-    answers: list[list[str]]
-
-
 class QuestionRejectedError(Exception):
     pass
 
@@ -430,9 +425,10 @@ async def _resolve(request_id: str, user_id: str, answers: list[list[str]] | Non
     if answers is not None:
         # Confirming a priced plan the workspace cannot pay for (or that
         # overruns the request's max_credits) is refused before anything is
-        # scheduled; the refusal reaches the caller as its own error.
-        from billing.plan_quote import gate_answer
-        await gate_answer(owned.session_id, owned.questions, answers)
+        # scheduled; the refusal reaches the caller as its own error
+        # (registered answer gates: billing/plugin.py).
+        from agent.extensions import check_answer_gates
+        await check_answer_gates(owned.session_id, owned.questions, answers)
     from assistant.requests import maybe_reply, question_task
     receipt = await maybe_reply(owned, answers=answers, attachments=attachments, **reply_binding)
     if receipt is not None:
@@ -489,8 +485,8 @@ async def resolve_locked(db, session, execution, row, *, answers, attachments=No
         row.continuation = {**row.continuation, "answer_attachments": files}
     row.status, row.answers, row.updated_at = status, clean, runtime.now()
     if status == "answered":
-        from billing.plan_quote import mark_confirmed
-        mark_confirmed(session, row.questions, clean)
+        from agent.extensions import accept_answer_locked
+        accept_answer_locked(session, row.questions, clean)
     await record_checkpoint(db, row, execution, "question.resolved",
                             {"answers": clean, "attachments": files, "decision": status, "source_kind": source_kind})
     from notifications.events import cancel_event

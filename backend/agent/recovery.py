@@ -26,14 +26,14 @@ from agent.driver import (
 from assistant.scheduling import TaskSchedulingHeld
 from bus import bus
 from bus.events import SESSION_STATUS
-from core.identifier import ascending
 from core.log import create_logger
 from db.base import get_db_session
 from db.models.agent_inbox import AgentInboxItem
 from db.models.message import Message as MessageRow
 from db.models.part import Part as PartRow
 from db.models.session import Session as SessionRow
-from models.message import StepFinishPart
+# The recovery codes live with the one tail-repair primitive.
+from session.agent_event_log import TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN
 
 log = create_logger("agent.recovery")
 
@@ -79,18 +79,6 @@ async def quiesce_recovery_tasks(*, timeout: float) -> None:
     from agent.inbox import quiesce_inbox_tasks
 
     await quiesce_inbox_tasks(timeout=timeout)
-
-
-TOOL_NOT_STARTED = "tool_not_started"
-TOOL_OUTCOME_UNKNOWN = "tool_outcome_unknown"
-
-_RECOVERY_ERRORS = {
-    TOOL_NOT_STARTED: ("Tool was not started before recovery. It was not executed."),
-    TOOL_OUTCOME_UNKNOWN: (
-        "Tool outcome is unknown after recovery. Do not retry automatically; "
-        "inspect external state or ask the user."
-    ),
-}
 
 
 def _publish_recovery_status(lease, status: str) -> None:
@@ -711,28 +699,20 @@ async def repair_interrupted_session(
                     closed_messages=closed_messages,
                 )
 
-            message_query = select(MessageRow).where(
-                MessageRow.session_id == session_id,
-                MessageRow.user_id == user_id,
-                MessageRow.role == "assistant",
-            )
-            if rejoin_only:
-                # Rejoin-only repair owns exactly the Task delivery tail. It
-                # must never sweep unrelated historical pending cards.
-                message_query = message_query.where(
-                    MessageRow.id.in_(delivery_message_ids)
-                )
-            elif recovered is not None and recovered.trigger_message_id:
-                # The accepted wake is the durable ownership boundary. Never
-                # let recovery for one expired generation sweep pending cards
-                # from an unrelated historical turn in the same Session.
-                message_query = message_query.where(
-                    MessageRow.parent_id == recovered.trigger_message_id
-                )
+            # Only a Task rejoin gets here (every other repair returned above).
+            # It owns exactly the Task delivery tail and must never sweep
+            # unrelated historical pending cards.
             messages = list(
                 (
                     await db.execute(
-                        message_query.order_by(
+                        select(MessageRow)
+                        .where(
+                            MessageRow.session_id == session_id,
+                            MessageRow.user_id == user_id,
+                            MessageRow.role == "assistant",
+                            MessageRow.id.in_(delivery_message_ids),
+                        )
+                        .order_by(
                             MessageRow.created_at,
                             MessageRow.id,
                         )
@@ -741,80 +721,19 @@ async def repair_interrupted_session(
                 .scalars()
                 .all()
             )
-            synthesized_terminal = False
-            if (
-                not rejoin_only
-                and recovered is not None
-                and recovered.trigger_message_id
-                and not any(
-                    message.parent_id == recovered.trigger_message_id
-                    for message in messages
-                )
-            ):
-                # A process can die after accepting/binding the User Message
-                # but before creating its Assistant row.  Materialize an
-                # explicit aborted reply so the accepted turn is not left open
-                # forever and a later prompt can safely follow it.
-                trigger = (
-                    await db.execute(
-                        select(MessageRow).where(
-                            MessageRow.id == recovered.trigger_message_id,
-                            MessageRow.session_id == session_id,
-                            MessageRow.user_id == user_id,
-                            MessageRow.role == "user",
-                        )
-                    )
-                ).scalar_one_or_none()
-                if trigger is not None:
-                    from session.agent_event_log import append_message_events_locked
-
-                    terminal = MessageRow(
-                        id=ascending("message"),
-                        session_id=session_id,
-                        user_id=user_id,
-                        role="assistant",
-                        agent=trigger.agent,
-                        model_id=trigger.model,
-                        parent_id=trigger.id,
-                        created_at=now,
-                    )
-                    db.add(terminal)
-                    await db.flush()
-                    await append_message_events_locked(
-                        db,
-                        session,
-                        terminal,
-                        operation="created",
-                        run_fence=logical_run_fence,
-                    )
-                    terminal.finish = "aborted"
-                    await append_message_events_locked(
-                        db,
-                        session,
-                        terminal,
-                        operation="updated",
-                        run_fence=logical_run_fence,
-                    )
-                    messages.append(terminal)
-                    closed_messages += 1
-                    synthesized_terminal = True
             if not messages:
-                if rejoin_only:
-                    # Foreign keys normally make this impossible, but a
-                    # descriptor-only convergence must still fail closed if a
-                    # manually repaired/imported database has lost the parent
-                    # message. Do not convert the surrounding Session to error.
-                    release_status = restore_status or "idle"
-                    await db.commit()
-                    repair_completed = True
-                    return RepairResult(
-                        session_id=session_id,
-                        rejoined_tasks=rejoined_tasks,
-                        skipped=True,
-                    )
+                # Foreign keys normally make this impossible, but a
+                # descriptor-only convergence must still fail closed if a
+                # manually repaired/imported database has lost the parent
+                # message. Do not convert the surrounding Session to error.
+                release_status = restore_status or "idle"
                 await db.commit()
                 repair_completed = True
-                return RepairResult(session_id=session_id)
+                return RepairResult(
+                    session_id=session_id,
+                    rejoined_tasks=rejoined_tasks,
+                    skipped=True,
+                )
 
             message_ids = [message.id for message in messages]
             parts = list(
@@ -832,119 +751,30 @@ async def repair_interrupted_session(
             for part in parts:
                 by_message.setdefault(part.message_id, []).append(part)
 
-            transcript_mutated = (
-                bool(applied_handoffs.updates or applied_subagents.updates)
-                or synthesized_terminal
-            )
+            from session.agent_event_log import append_message_events_locked, close_open_parts_locked
+
+            transcript_mutated = bool(applied_handoffs.updates or applied_subagents.updates)
             for message in messages:
-                message_parts = by_message.get(message.id, [])
-                owns_recovered_turn = bool(
-                    not rejoin_only
-                    and recovered is not None
-                    and recovered.trigger_message_id
-                    and message.parent_id == recovered.trigger_message_id
-                    and message.finish not in {"stop", "aborted"}
-                    and not message.error
-                )
                 touched = (
                     message.id in updated_message_ids
-                    or owns_recovered_turn
-                    or (
-                        rejoin_only
-                        and message.id in delivery_message_ids
-                        and message.finish not in {"stop", "aborted"}
-                    )
+                    or message.finish not in {"stop", "aborted"}
                 )
-                step_starts: list[dict] = []
-                step_finishes = 0
-                for part in message_parts:
-                    data = dict(part.data or {})
-                    part_type = data.get("type") or part.type
-                    if part_type == "step-start":
-                        step_starts.append(data)
-                    elif part_type == "step-finish":
-                        step_finishes += 1
-                    elif part_type == "tool":
-                        status = getattr(
-                            data.get("status"), "value", data.get("status")
-                        )
-                        if status not in {"pending", "running"}:
-                            continue
-                        code = (
-                            TOOL_NOT_STARTED
-                            if status == "pending"
-                            else TOOL_OUTCOME_UNKNOWN
-                        )
-                        metadata = dict(data.get("metadata") or {})
-                        metadata.update(
-                            {
-                                "recovery_code": code,
-                                "recovered_at": now.isoformat(),
-                            }
-                        )
-                        data.update(
-                            {
-                                "status": "error",
-                                "error": _RECOVERY_ERRORS[code],
-                                "metadata": metadata,
-                            }
-                        )
-                        part.data = data
-                        from session.agent_event_log import append_part_event_locked
-
-                        await append_part_event_locked(
-                            db,
-                            session,
-                            part,
-                            message,
-                            operation="updated",
-                            run_fence=logical_run_fence,
-                        )
-                        repaired_tools += 1
-                        touched = True
-                        transcript_mutated = True
-
-                # One assistant message normally owns one step, but close every
-                # unmatched start deterministically if an older build emitted
-                # more than one.
-                for start in step_starts[step_finishes:]:
-                    finish = StepFinishPart(
-                        id=ascending("part"),
-                        step=int(start.get("step") or 0),
-                        session_id=session_id,
-                        message_id=message.id,
-                        duration=0.0,
-                        snapshot=start.get("snapshot"),
-                    )
-                    finish_row = PartRow(
-                        id=finish.id,
-                        message_id=message.id,
-                        session_id=session_id,
-                        user_id=user_id,
-                        type="step-finish",
-                        data=finish.model_dump(),
-                        created_at=now,
-                    )
-                    db.add(finish_row)
-                    await db.flush()
-                    from session.agent_event_log import append_part_event_locked
-
-                    await append_part_event_locked(
-                        db,
-                        session,
-                        finish_row,
-                        message,
-                        operation="created",
-                        run_fence=logical_run_fence,
-                    )
-                    closed_steps += 1
+                message_tools, message_steps = await close_open_parts_locked(
+                    db,
+                    session,
+                    message,
+                    by_message.get(message.id, []),
+                    run_fence=logical_run_fence,
+                    now=now,
+                )
+                repaired_tools += message_tools
+                closed_steps += message_steps
+                if message_tools or message_steps:
                     touched = True
                     transcript_mutated = True
 
                 if touched and message.finish not in {"stop", "aborted"}:
                     message.finish = "aborted"
-                    from session.agent_event_log import append_message_events_locked
-
                     await append_message_events_locked(
                         db,
                         session,
@@ -955,7 +785,7 @@ async def repair_interrupted_session(
                     closed_messages += 1
                     transcript_mutated = True
 
-            if rejoin_only and not transcript_mutated:
+            if not transcript_mutated:
                 # The exact outbox was already committed and its message/step
                 # tail is balanced. Only the descriptor needed convergence.
                 release_status = restore_status or "idle"

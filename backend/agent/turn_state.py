@@ -139,9 +139,12 @@ def resolve_agent_name(last_user, session, is_child: bool = False) -> str:
     strand the session in an agent that cannot hold a conversation.
     """
     from agent.agent import is_subagent
+    from agent.extensions import session_kind
 
-    if getattr(session, "kind", "normal") == "assistant":
-        return "assistant"
+    # A kind bound to one agent (the personal assistant's) always runs it.
+    bound = session_kind(getattr(session, "kind", "normal")).bound_agent
+    if bound is not None:
+        return bound
 
     name = (getattr(last_user, "agent", None)
             or getattr(session, "agent", None)

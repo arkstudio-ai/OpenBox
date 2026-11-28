@@ -505,7 +505,8 @@ async def freeze_compaction_event_range(
             )
             if tail_index >= 0:
                 desired_end = tail_index
-        if session_row.kind == "assistant" and run_fence:
+        from agent.extensions import session_kind
+        if session_kind(session_row).protects_current_input and run_fence:
             # Current human input is protected verbatim, even when generic
             # compaction permits a settled prefix of an unfinished long turn.
             current_ids = {event.message_id for event in events

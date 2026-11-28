@@ -35,7 +35,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import delete, event as sa_event, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.extensions import transient_operation
+from agent.extensions import session_kind, transient_operation
 from core.identifier import ascending
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
@@ -776,7 +776,7 @@ async def append_message_events_locked(
     # A server interruption note records the prior stop. It is context for the
     # next prompt, not another accepted prompt requiring an Assistant answer.
     assistant_stop_note = False
-    if (session_row.kind == "assistant" and message.role == "user"
+    if (not session_kind(session_row).interruption_note_opens_turn and message.role == "user"
             and str(message.client_message_id or "").startswith("tabort:")):
         bodies = list((await db.scalars(select(Part.data).where(Part.message_id == message.id,
             Part.session_id == session_row.id, Part.user_id == session_row.user_id, Part.type == "text"))).all())

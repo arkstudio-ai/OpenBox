@@ -168,3 +168,17 @@ class AssistantPlugin:
         registry.add_question_continuation(PlanReviewContinuation())
         for interpreter in (TaskSetupAnswer(), PlacementAnswer(), ConfirmationAnswer()):
             registry.add_answer_interpreter(interpreter)
+        _register_session_kind(registry)
+
+
+# ---------------------------------------------------------------------------
+# Session kind (docs/kernel-refactor/assistant-session-kind.md): the kernel's
+# ``kind == "assistant"`` branches and the assistant agent, and the isolated
+# session's birth record. Implementations are in assistant/session_kind.py.
+# ---------------------------------------------------------------------------
+
+
+def _register_session_kind(registry) -> None:
+    from assistant.session_kind import AssistantSessionKind, IsolationBirth
+    registry.add_session_kind(AssistantSessionKind())
+    registry.add_session_creation(IsolationBirth())

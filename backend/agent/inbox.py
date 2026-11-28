@@ -438,10 +438,13 @@ async def accept_inbox_item_locked(
     origin_ref = checked_origin(origin, origin_ref, user_id=user_id)
     if origin == "task_result" and delivery != "followup":
         raise ValueError("task reports must be queued as followup input")
-    if owner.kind == "assistant" and agent not in {None, "assistant"}:
-        raise ValueError("the personal assistant profile is immutable")
-    if owner.kind != "assistant" and agent == "assistant":
-        raise ValueError("assistant is reserved for the fixed private entry")
+    from agent.extensions import agent_session_kind, session_kind
+    policy = session_kind(owner)
+    if policy.bound_agent is not None and agent not in {None, policy.bound_agent}:
+        raise ValueError(policy.refusal("agent"))
+    bound = agent_session_kind(agent)
+    if bound is not None and bound.kind != owner.kind:
+        raise ValueError(bound.refusal("reserved"))
     target = _target(delivery)
     normalized_attachments = _validate_input(
         prompt=prompt,
@@ -756,10 +759,10 @@ async def _claim_inbox_boundary_once(
         from assistant.scheduling import held_task_locked
         if await held_task_locked(db, owner) is not None:
             return ClaimedBatch((), (), ())
-        if owner.kind == "assistant":
-            from assistant.queue import select_main_turn_locked
-            rows = await select_main_turn_locked(db, owner, include_next_turn=include_next_turn)
-        else:
+        from agent.extensions import session_kind
+        # A kind may order its own turns (the assistant's main queue); None keeps the Inbox order.
+        rows = await session_kind(owner).select_turn_locked(db, owner, include_next_turn=include_next_turn)
+        if rows is None:
             rows = await _selected_boundary_rows(
                 db, session_id=lease.session_id, user_id=lease.user_id,
                 include_next_turn=include_next_turn,
@@ -942,8 +945,7 @@ async def _claim_inbox_boundary_once(
             )
             messages.append(message)
             claimed_ids.append(row.id)
-        from assistant.queue import record_main_claim_locked
-        await record_main_claim_locked(db, owner, rows, run_fence=run_fence, turn_id=turn_id)
+        await session_kind(owner).claimed_locked(db, owner, rows, run_fence=run_fence, turn_id=turn_id)
         if fault is not None:
             fault("materialized")
 
@@ -1903,12 +1905,14 @@ async def _deliver_claimed_attachments(
     expected = tuple(dict.fromkeys(expected_asset_ids or ()))
     from session.session import get_session
     session = await get_session(lease.session_id, user_id=lease.user_id)
-    is_assistant = session is not None and session.kind == "assistant"
+    # A kind that never prepares a sandbox keeps attachments as asset references.
+    from agent.extensions import session_kind
+    references_only = session is not None and not session_kind(session).uses_sandbox
     if not rows:
         if not expected:
             return AttachmentDeliveryResult((), (), direct_trigger=True)
         from agent.attachment_delivery import deliver_unclaimed_attachments
-        return await deliver_unclaimed_attachments(lease, expected, is_assistant=is_assistant)
+        return await deliver_unclaimed_attachments(lease, expected, references_only=references_only)
 
     row_expected = tuple(
         dict.fromkeys(asset_id for row in rows for asset_id in row.attachments)
@@ -1932,7 +1936,7 @@ async def _deliver_claimed_attachments(
         ):
             terminal.append(row.id)
             continue
-        asset_references_only = is_assistant or uses_guided_asset_delivery(session, row.origin_ref)
+        asset_references_only = references_only or uses_guided_asset_delivery(session, row.origin_ref)
         try:
             if asset_references_only:
                 async with get_db_session() as db:

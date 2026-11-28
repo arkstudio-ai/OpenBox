@@ -43,8 +43,10 @@ from sqlalchemy import event
 import db.base as database
 from tests.unit.test_durable_questions import state  # noqa: F401  (migration-backed database)
 
-# (SQL statements, commits) for the measured turn. Measured 2026-11-28 on
-# kernel-refactor/round1 (a9da02c8).
+# (SQL statements, commits) for the measured turn. First measured 2026-11-28 on
+# kernel-refactor/round1 (a9da02c8) at 236/66, 374/109, 275/74, 414/118; lowered
+# 2026-11-29 by the round 2 wave 2 performance work
+# (docs/kernel-refactor/performance-round2.md).
 BUDGET = {
     ("baseline", "text"): (216, 54),
     ("baseline", "tool"): (341, 93),

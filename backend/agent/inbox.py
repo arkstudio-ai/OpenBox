@@ -1095,9 +1095,14 @@ async def settle_claimed_inbox_items(
     result_message_id: str | None,
     outcome: str,
     error: dict | None = None,
-    memory_success: bool = False,
+    turn_completed: bool = False,
 ) -> tuple[str, ...]:
-    """Settle every item consumed by one exact driver generation."""
+    """Settle every item consumed by one exact driver generation.
+
+    ``turn_completed`` marks a completed logical turn. The registered
+    settlement participants (memory's extraction receipt) run inside this
+    transaction, after the kernel's own writes (agent.extensions.Settlement).
+    """
     run_fence = (lease.session_id, lease.run_id, lease.generation)
     settled: list[str] = []
     async with get_db_session() as db:
@@ -1176,15 +1181,11 @@ async def settle_claimed_inbox_items(
         from assistant.results import record_execution_result_locked
         assistant_result = await record_execution_result_locked(db, owner, lease=lease,
             result_message_id=result_message_id, inbox_rows=rows, outcome=outcome, now=now)
-        if memory_success and result_message_id is not None:
-            # Completion and scheduling are durable under the same Session /
-            # Driver fence as Inbox settlement. No model call holds this lease.
-            from memory.jobs import record_completion_locked
-
-            await record_completion_locked(
-                db, owner, lease=lease, result_message_id=result_message_id,
-                inbox_rows=rows,
-            )
+        from agent.extensions import Settlement, settle_participants_locked
+        await settle_participants_locked(db, Settlement(
+            session=owner, lease=lease, result_message_id=result_message_id, inbox_rows=rows,
+            outcome=outcome, turn_completed=turn_completed, now=now,
+        ))
     _notify(settled)
     if settled:
         from bus import bus
@@ -2380,7 +2381,7 @@ async def settle_orphaned_claims() -> int:
                     lease,
                     result_message_id=terminal.id,
                     outcome="recovered",
-                    memory_success=terminal.finish == "stop" and terminal.error is None,
+                    turn_completed=terminal.finish == "stop" and terminal.error is None,
                 )
             )
             await lease.release(session_status="idle")

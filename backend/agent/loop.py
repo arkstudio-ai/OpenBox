@@ -375,7 +375,7 @@ class _Run:
         "session_workdir", "resolved_step_tools", "restrict_guided_tools", "turn_instruction",
         "guided_action", "assistant_view", "ASSISTANT_TOOLS", "COORDINATION_TOOLS",
         "repair_instruction", "revision_repair", "recovery_instruction", "task_recovery",
-        "MEMORY_CAPABILITIES", "isolated_memory", "prompt_tools", "tool_listing",
+        "withheld_tools", "isolated", "prompt_tools", "tool_listing",
         "sandbox_catalogue_availability", "effective_authority", "structured", "output_schema",
         "synthetic_tools", "exposure_signals", "tool_scope", "editor_id", "preliminary_runtime",
         "revealed_ids", "runtime", "tools",
@@ -1146,12 +1146,13 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
     if r.task_recovery:
         eligible_tools = {name: tool for name, tool in eligible_tools.items()
                           if recovery_permits(r.task_recovery, tool.id)}
-    from memory.session_policy import MEMORY_CAPABILITIES, memory_isolated
-    r.MEMORY_CAPABILITIES = MEMORY_CAPABILITIES
-    r.isolated_memory = memory_isolated(r.session)
-    if r.isolated_memory:
+    # The session's persistent isolation policies (memory's: no memory capability).
+    from agent.extensions import context_isolated, withheld_tools
+    r.isolated = context_isolated(r.session)
+    r.withheld_tools = withheld_tools(r.session)
+    if r.withheld_tools:
         eligible_tools = {name: tool for name, tool in eligible_tools.items()
-                          if name not in MEMORY_CAPABILITIES and tool.id not in MEMORY_CAPABILITIES}
+                          if name not in r.withheld_tools and tool.id not in r.withheld_tools}
     # Prompt text (A2, A3) names tools from the session's static
     # whitelist, never from this step's guided, repair or recovery
     # narrowing above, so the system prompt stays stable across steps.
@@ -1159,9 +1160,9 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
     if r.session.kind != "assistant":
         r.prompt_tools = {name: tool for name, tool in r.prompt_tools.items()
                         if tool.id not in ASSISTANT_TOOLS | COORDINATION_TOOLS}
-    if r.isolated_memory:
+    if r.withheld_tools:
         r.prompt_tools = {name: tool for name, tool in r.prompt_tools.items()
-                        if name not in MEMORY_CAPABILITIES and tool.id not in MEMORY_CAPABILITIES}
+                        if name not in r.withheld_tools and tool.id not in r.withheld_tools}
     # A3 is fitted to the resident budget from prompt_tools, and its
     # rendered size is measured with the resident definitions in the
     # modes whose visibility fragment shows it (portable strategy).
@@ -1359,9 +1360,9 @@ async def _activate_tool_catalog(r: _Run, resolved, call_ctx):
     permitted = r.restrict_guided_tools(permitted, r.session, r.guided_action)
     permitted = {name: info for name, info in permitted.items()
                  if info.id not in r.ASSISTANT_TOOLS | r.COORDINATION_TOOLS}
-    if r.isolated_memory:
+    if r.withheld_tools:
         permitted = {name: info for name, info in permitted.items()
-                     if name not in r.MEMORY_CAPABILITIES and info.id not in r.MEMORY_CAPABILITIES}
+                     if name not in r.withheld_tools and info.id not in r.withheld_tools}
     discovered = assemble_tool_runtime(permitted, mode=r.exposure_mode,
         agent_name=r.agent_name, signals=r.exposure_signals, editor_id=r.editor_id,
         synthetic_tools=r.synthetic_tools, exposure_config=r.config.tool_exposure)
@@ -1440,7 +1441,7 @@ async def _recall_step_memory(r: _Run) -> "_StepFlow | None":
     # prompt: a system prompt that changes between turns would void the
     # provider prompt cache for the entire conversation behind it.
     r.memory_fragment = ""
-    r.memory_v2_enabled = bool(not r.isolated_memory and r.user_id and r.config.memory.enabled("retrieval_v2", r.user_id))
+    r.memory_v2_enabled = bool(not r.isolated and r.user_id and r.config.memory.enabled("retrieval_v2", r.user_id))
     # The personal assistant reads the user's profile and relevant memories
     # every turn, across personal background and owned projects
     # (PERSONAL_ASSISTANT_DESIGN_V2.md 8.2). Its memory tools stay its own.
@@ -1536,8 +1537,8 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
         project_id=r.session.project_id or "",
         workspace_id=r.session.workspace_id,
         sandbox=r.sandbox,
-        include_user_memory=not r.memory_v2_enabled and not r.isolated_memory,
-        memory_isolated=r.isolated_memory,
+        include_user_memory=not r.memory_v2_enabled and not r.isolated,
+        memory_isolated=r.isolated,
         session_kind=r.session.kind,
         memory_packet=bool(r.memory_bundle and r.memory_bundle.get("_semantic_packet")),
         device_locale=r.device_locale,
@@ -2864,7 +2865,7 @@ async def _finalize_run(r: _Run):
         # Waiting for input, an interrupted tool, and intermediate stops
         # are not completed logical turns. The transaction also validates
         # the canonical terminal and exact frozen user-source boundary.
-        memory_success=(
+        turn_completed=(
             r.inbox_outcome == "succeeded" and not r.failed and not r.abort.is_set()
             and last_finish == "stop" and inbox_result_id is not None
         ),
@@ -3360,9 +3361,8 @@ def _to_llm_messages(
     revalidated for this request, and text reads are projected for replay.
     """
     def guard_parts(parsed: list[dict]) -> list[dict]:
-        from memory.tool_projection import guard_transient_memory_part
-        parsed = [guard_transient_memory_part(part, allow_revalidated=memory_projection_verified)
-                  for part in parsed]
+        from agent.extensions import guard_transient_part
+        parsed = [guard_transient_part(part, verified=memory_projection_verified) for part in parsed]
         from assistant.projection import guard_assistant_read
         parsed = [guard_assistant_read(part, allow_revalidated=assistant_projection_verified) for part in parsed]
         from tool.read import project_text_read_part

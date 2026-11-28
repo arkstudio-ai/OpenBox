@@ -138,8 +138,8 @@ async def generate_suggestions(ticket: RunTicket, message_id: str, chat_model: s
             context = await load_context(ticket.session_id, ticket.user_id, message_id, db=db)
             if context is None:
                 return
-            from memory.session_policy import memory_isolated
-            inherit_identity = not memory_isolated(session)
+            from agent.extensions import context_isolated
+            inherit_identity = not context_isolated(session)
             model = get_config().suggestion_model.strip() or chat_model
             part = SuggestionsPart(
                 session_id=ticket.session_id, message_id=message_id, model=model, status="pending",

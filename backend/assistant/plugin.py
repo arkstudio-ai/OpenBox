@@ -173,12 +173,20 @@ class AssistantPlugin:
 
 # ---------------------------------------------------------------------------
 # Session kind (docs/kernel-refactor/assistant-session-kind.md): the kernel's
-# ``kind == "assistant"`` branches and the assistant agent, and the isolated
-# session's birth record. Implementations are in assistant/session_kind.py.
+# ``kind == "assistant"`` branches, the assistant agent and its prompt, the
+# account settings section of the user's own chats, the isolated session's
+# birth record and the two tool restrictions. Implementations are in
+# assistant/session_kind.py.
 # ---------------------------------------------------------------------------
 
 
 def _register_session_kind(registry) -> None:
-    from assistant.session_kind import AssistantSessionKind, IsolationBirth
+    from assistant.session_kind import (
+        AccountSettingsSection, AssistantSessionKind, IsolationBirth, ReviewRepair, TaskRecovery,
+    )
     registry.add_session_kind(AssistantSessionKind())
+    registry.add_prompt_section(AccountSettingsSection())
     registry.add_session_creation(IsolationBirth())
+    # The order process_step checked them in: proposal repair first, then task recovery.
+    registry.add_tool_restriction(ReviewRepair())
+    registry.add_tool_restriction(TaskRecovery())

@@ -1381,27 +1381,19 @@ async def _prepare_tool_call(s: _Step, state: dict, tc_event: dict) -> ToolCallP
 
     # Validation and doom-loop guards are ordered preparation, not
     # body work: later calls never overtake them into permission.
-    from assistant.review_repair import repair_mode, permits_tool, instruction, REPAIR_ONLY
-    review_mode = repair_mode([*s.doom_loop_history, *s.completed_tool_parts])
-    if not permits_tool(review_mode, canonical_tool_id):
+    # Modes the run's own tool results put it in (agent.extensions.ToolRestriction:
+    # the assistant's proposal repair, then task recovery) refuse calls outside them.
+    from agent.extensions import tool_restrictions
+    for restriction in tool_restrictions():
+        mode = restriction.state([*s.doom_loop_history, *s.completed_tool_parts])
+        if restriction.admits_call(mode, canonical_tool_id, tool_args):
+            continue
         tool_part.status = ToolStatus.ERROR
-        tool_part.title = "Proposal correction is bounded"
-        tool_part.error = instruction("reply")
-        tool_part.metadata = {"blocked": True, "failure_code": REPAIR_ONLY}
+        tool_part.title, tool_part.error, failure_code = restriction.refusal(mode)
+        tool_part.metadata = {"blocked": True, "failure_code": failure_code}
         return ToolCallPreparation.ready(_ToolCallOutcome(tool_part,
             direct_result=ToolResult(title=tool_part.title, output=tool_part.error,
-                metadata={**tool_part.metadata, "error": REPAIR_ONLY}),
-            track_completed=True))
-    from assistant.task_recovery import recovery_state, permits_tool as recovery_permits, instruction as recovery_instruction, RECOVERY_ONLY
-    recovery = recovery_state([*s.doom_loop_history, *s.completed_tool_parts])
-    if not recovery_permits(recovery, canonical_tool_id, tool_args):
-        tool_part.status = ToolStatus.ERROR
-        tool_part.title = "Continue the original task"
-        tool_part.error = recovery_instruction(recovery)
-        tool_part.metadata = {"blocked": True, "failure_code": RECOVERY_ONLY}
-        return ToolCallPreparation.ready(_ToolCallOutcome(tool_part,
-            direct_result=ToolResult(title=tool_part.title, output=tool_part.error,
-                metadata={**tool_part.metadata, "error": RECOVERY_ONLY}),
+                metadata={**tool_part.metadata, "error": failure_code}),
             track_completed=True))
     prior_failure = unchanged_validation_failure(
         [*s.doom_loop_history, *s.completed_tool_parts],

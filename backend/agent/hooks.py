@@ -1,4 +1,7 @@
-"""Tool execution hooks: permission checks, doom loop detection, SSE events."""
+"""Tool execution hooks: permission checks, doom loop detection, SSE events.
+
+The permission decision is ``agent/tool_permission.py``.
+"""
 import asyncio
 import copy
 import json
@@ -9,10 +12,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from urllib.parse import urlsplit
 
-from agent.doom_loop import DOOM_LOOP_THRESHOLD, is_repeatable_poll
+from agent.tool_permission import ToolPermissionPolicy
 from bus import bus
 from bus.events import TOOL_RUNNING, TOOL_COMPLETED, TOOL_ERROR
-from permission import permission as perm_mod
 from tool.tool import ToolResult, ToolContext
 from core.log import create_logger
 
@@ -107,67 +109,13 @@ class ToolDispatchOutcome:
     terminal_error: str = ""
 
 
-class ToolHooks:
-    """Wraps tool execution with permission checks, doom loop detection, and SSE events."""
+class ToolHooks(ToolPermissionPolicy):
+    """Wraps tool execution with permission checks, doom loop detection, and SSE events.
 
-    def __init__(
-        self,
-        session_id: str,
-        user_id: str = "default",
-        config_rules: list | None = None,
-        agent_rules: list | None = None,
-        guard_rules: list | None = None,
-        authority_rule_planes: list | tuple = (),
-        authority_guard_planes: list | tuple = (),
-        workdir: str = "/workspace",
-    ):
-        self.session_id = session_id
-        self.user_id = user_id
-        self.config_rules = config_rules or []
-        self.agent_rules = self._parse_agent_rules(agent_rules or [])
-        self.guard_rules = guard_rules or []
-        self.authority_rule_planes = self._parse_rule_planes(
-            authority_rule_planes
-        )
-        self.authority_guard_planes = self._parse_rule_planes(
-            authority_guard_planes
-        )
-        self.workdir = workdir or "/workspace"
-        self.call_history: list[tuple[str, str]] = []  # (tool_name, args_json)
-
-    @staticmethod
-    def _parse_agent_rules(raw_rules: list[dict]) -> list:
-        """Convert agent permission dicts to Rule objects."""
-        from permission.permission import Rule
-        rules = []
-        for r in raw_rules:
-            if isinstance(r, dict):
-                rules.append(Rule(
-                    permission=r.get("permission", "*"),
-                    pattern=r.get("pattern", "*"),
-                    action=r.get("action", "ask"),
-                ))
-        return rules
-
-    @staticmethod
-    def _parse_rule_planes(raw_planes) -> list[list]:
-        """Copy already-validated durable planes into call-local rulesets."""
-        from permission.permission import Rule
-
-        planes: list[list[Rule]] = []
-        for raw_plane in raw_planes or ():
-            plane: list[Rule] = []
-            for raw in raw_plane:
-                if isinstance(raw, Rule):
-                    plane.append(Rule.model_validate(raw.model_dump()))
-                elif isinstance(raw, dict):
-                    plane.append(Rule.model_validate(raw))
-                else:
-                    raise ValueError("invalid inherited authority rule")
-            if not plane:
-                raise ValueError("inherited authority plane cannot be empty")
-            planes.append(plane)
-        return planes
+    The permission decision itself is ``ToolPermissionPolicy`` (agent/tool_permission.py);
+    this class adds the product admission check and the tool- and sandbox-specific
+    permission subjects it needs, then stages each approved call's execution.
+    """
 
     async def wrap_execute(
         self, tool_id: str, execute_fn: Any, args: dict, ctx: ToolContext,
@@ -716,14 +664,13 @@ class ToolHooks:
                 local_ids.difference(prepared.baseline_revealed_ids)
             )
 
-    async def authorize_tool(
+    async def _admit_call(
         self,
         tool_id: str,
         args: dict,
-        *,
-        ctx: ToolContext | None = None,
+        ctx: ToolContext | None,
     ) -> ToolResult | None:
-        """Apply doom-loop and permission policy to direct and nested calls."""
+        """The assistant's refusal, checked before any permission rule."""
         if ctx is not None and ctx.session_id and ctx.user_id:
             from assistant.policy import AssistantError
             from assistant.runtime import authorize_assistant_tool
@@ -732,196 +679,7 @@ class ToolHooks:
             except AssistantError as exc:
                 return ToolResult(title="Assistant action unavailable", output=str(exc),
                                   metadata={"blocked": True, "error_code": exc.code})
-        # Registered tool packs check their own capabilities first (agent/extensions.py).
-        from agent.extensions import check_before_call
-        refusal = await check_before_call(tool_id, args, ctx)
-        if refusal is not None:
-            return refusal
-        try:
-            checks = self._permission_checks(tool_id, args)
-        except ValueError as exc:
-            return ToolResult(
-                title="Invalid tool input",
-                output=f"The {tool_id} call was blocked because its targets could not be validated: {exc}",
-                metadata={"blocked": True, "invalid_input": True},
-            )
-
-        if ctx is not None and ctx.sandbox is not None and tool_id in {
-            "read", "write", "edit", "multiedit", "apply_patch", "grep", "glob"
-        }:
-            try:
-                canonical_patterns = await self._canonical_permission_patterns(
-                    tool_id, args, ctx
-                )
-                checks = self._permission_checks(
-                    tool_id,
-                    args,
-                    additional_targets=canonical_patterns,
-                )
-            except ValueError as exc:
-                return ToolResult(
-                    title="Invalid tool input",
-                    output=f"The {tool_id} call was blocked because its targets could not be validated: {exc}",
-                    metadata={"blocked": True, "invalid_input": True},
-                )
-            except Exception as exc:
-                log.warning(
-                    "Canonical permission target resolution failed tool=%s error_type=%s",
-                    tool_id,
-                    type(exc).__name__,
-                )
-                return ToolResult(
-                    title="Permission validation unavailable",
-                    output=(
-                        f"The {tool_id} call was blocked because its canonical "
-                        "filesystem targets could not be resolved safely."
-                    ),
-                    metadata={
-                        "blocked": True,
-                        "canonical_validation": True,
-                    },
-                )
-
-        merged_rules = (
-            self.config_rules + self.agent_rules
-            if self.agent_rules
-            else self.config_rules
-        )
-
-        # Deployment policy is a non-bypassable guard. Agent rules and
-        # persisted user approvals are deliberately evaluated later and cannot
-        # loosen an effective configured deny. Preflight every permission plane
-        # and every target before publishing any prompt, so a later denied file
-        # cannot be hidden behind an earlier ask in a multi-file operation.
-        for permission_name, patterns in checks:
-            for pattern in patterns:
-                guard = perm_mod.evaluate_guard(
-                    permission_name, pattern, self.guard_rules
-                )
-                inherited_guards = [
-                    perm_mod.evaluate_guard(permission_name, pattern, ruleset)
-                    for ruleset in self.authority_guard_planes
-                ]
-                if guard.action == "deny" or any(
-                    item.action == "deny" for item in inherited_guards
-                ):
-                    return ToolResult(
-                        title="Permission denied",
-                        output=f"Permission denied for tool '{tool_id}'. This tool is restricted by platform policy.",
-                        metadata={"blocked": True},
-                    )
-                trusted = perm_mod.evaluate(
-                    permission_name, pattern, merged_rules
-                )
-                inherited = [
-                    perm_mod.evaluate(permission_name, pattern, ruleset)
-                    for ruleset in self.authority_rule_planes
-                ]
-                if trusted.action == "deny" or any(
-                    item.action == "deny" for item in inherited
-                ):
-                    return ToolResult(
-                        title="Permission denied",
-                        output=f"Permission denied for tool '{tool_id}'. This tool is restricted in the current agent mode.",
-                        metadata={"blocked": True},
-                    )
-
-        # Doom loop detection (check BEFORE normal permission). The repeat is
-        # the model's own mistake (2026-10-31: share_file called three times
-        # with a path truncated by an ellipsis), so asking the person to
-        # "allow" it only shows them tool names they cannot act on, and the
-        # 5-minute card then expires under them. Block it and tell the model
-        # what to change instead.
-        if self._check_doom_loop(tool_id, args):
-            log.warning("Doom loop blocked: %s repeated %d times with identical arguments",
-                        tool_id, DOOM_LOOP_THRESHOLD)
-            return ToolResult(
-                title="Doom loop detected",
-                output=(
-                    f"The same tool call ({tool_id}) was repeated {DOOM_LOOP_THRESHOLD} times "
-                    "with identical arguments and was blocked without asking the user. Do not "
-                    "repeat it again. Re-read the previous error, correct the arguments (for "
-                    "example a complete path instead of one shortened with '...'), or stop and "
-                    "explain the problem to the user in plain words without tool names."
-                ),
-                metadata={"blocked": True, "doom_loop": True},
-            )
-
-        # Evaluate the ordered trusted rules (defaults/config first, then the
-        # current Agent's refinements). Read-like search tools retain their own
-        # policy and additionally pass the read policy; neither plane can loosen
-        # the other. An "always" reply remains only a user preference for asks.
-        always_patterns = ["*"]
-
-        try:
-            for permission_name, patterns in checks:
-                await perm_mod.ask(
-                    session_id=self.session_id,
-                    permission=permission_name,
-                    patterns=patterns,
-                    input_data=args,
-                    config_rules=merged_rules,
-                    guard_rules=self.guard_rules,
-                    authority_rulesets=self.authority_rule_planes,
-                    authority_guard_rulesets=self.authority_guard_planes,
-                    always=always_patterns,
-                    user_id=self.user_id,
-                )
-        except perm_mod.PermissionUnavailableError:
-            return ToolResult(title="Permission unavailable",
-                output="The original permission request is no longer valid. No approval was applied; request fresh confirmation.",
-                metadata={"blocked": True, "permission_expired": True})
-        except perm_mod.PermissionDeniedError:
-            return ToolResult(
-                title="Permission denied",
-                output=f"Permission denied for tool '{tool_id}'. This tool is restricted in the current agent mode.",
-                metadata={"blocked": True},
-            )
-        except perm_mod.PermissionCorrectedError as e:
-            return ToolResult(
-                title="Permission rejected with feedback",
-                output=f"The user rejected with feedback: {e.feedback}",
-                metadata={"blocked": True},
-            )
-        except perm_mod.PermissionRejectedError:
-            return ToolResult(
-                title="Permission rejected",
-                output="The user rejected permission to use this tool.",
-                metadata={"blocked": True},
-            )
-
-        # Record call for doom loop detection
-        call_sig = json.dumps(args, sort_keys=True)
-        self.call_history.append((tool_id, call_sig))
         return None
-
-    def _permission_checks(
-        self,
-        tool_id: str,
-        args: dict,
-        *,
-        additional_targets: list[str] | None = None,
-    ) -> list[tuple[str, list[str]]]:
-        """Return every permission plane that must approve this invocation."""
-        targets = self._with_sensitive_casefold(
-            [
-                *self._extract_patterns(tool_id, args),
-                *(additional_targets or []),
-            ]
-        )
-        if tool_id in perm_mod.EDIT_TOOLS:
-            return [("edit", targets)]
-        if tool_id == "grep":
-            return [
-                ("grep", [str(args.get("pattern") or "")]),
-                ("read", targets),
-            ]
-        if tool_id == "glob":
-            return [
-                ("glob", [str(args.get("pattern") or "")]),
-                ("read", targets),
-            ]
-        return [(tool_id, targets)]
 
     async def _canonical_permission_patterns(
         self,
@@ -1029,21 +787,6 @@ class ToolHooks:
             return f"/{suffix}"
         return f"{root.rstrip('/')}/{suffix}"
 
-    @staticmethod
-    def _with_sensitive_casefold(patterns: list[str]) -> list[str]:
-        """Retain exact subjects and add a canonical secret-policy projection."""
-        from tool.sensitive_paths import casefold_sensitive_subject
-
-        expanded: list[str] = []
-        for raw in patterns:
-            subject = str(raw or "")
-            if subject not in expanded:
-                expanded.append(subject)
-            canonical = casefold_sensitive_subject(subject)
-            if canonical is not None and canonical not in expanded:
-                expanded.append(canonical)
-        return expanded
-
     def _effective_search_path(self, args: dict) -> str:
         """Mirror grep/glob's runtime substitution before policy evaluation."""
         path = str(args.get("path") or "/workspace")
@@ -1095,16 +838,3 @@ class ToolHooks:
             return [args.get("url", "")]
         return ["*"]
 
-    def _check_doom_loop(self, tool_id: str, args: dict) -> bool:
-        """Check if we're in a doom loop (same call repeated N times)."""
-        if is_repeatable_poll(tool_id, args):
-            return False
-        if len(self.call_history) < DOOM_LOOP_THRESHOLD:
-            return False
-
-        call_sig = json.dumps(args, sort_keys=True)
-        recent = self.call_history[-DOOM_LOOP_THRESHOLD:]
-        return all(
-            name == tool_id and sig == call_sig
-            for name, sig in recent
-        )

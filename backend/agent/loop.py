@@ -23,6 +23,7 @@ from agent.compaction import (
 )
 from agent.context_stall import CONTEXT_STALLED_MESSAGE, ContextStallDetector, recent_step_input_tokens
 from agent.hooks import ToolHooks
+from agent.tool_permission import _get_permission_rules, _get_platform_guard_rules
 from agent.image_window import (  # noqa: F401 - re-exported for callers and tests
     MAX_DURABLE_IMAGES,
     MAX_TRANSIENT_IMAGES,
@@ -4854,70 +4855,3 @@ async def _generate_title_with_llm(
             raise
         log.debug(f"LLM title generation error: {e}")
         return None
-
-
-def _get_permission_rules(config) -> list:
-    """Build permission rules from config.
-
-    Defaults preserve main's sandbox automation:
-    - Allow ordinary sandbox tools, including Bash, by default
-    - Ask before reading .env files (secrets shouldn't leak casually)
-    - Ask on doom loop detection
-    """
-    from permission.permission import Rule
-
-    # Start with sandbox defaults (matching opencode's agent defaults).
-    rules = [
-        Rule(permission="*", pattern="*", action="allow"),
-        Rule(permission="doom_loop", pattern="*", action="ask"),
-        # Deny question/plan tools by default (agents override via their own rules)
-        Rule(permission="question", pattern="*", action="deny"),
-        Rule(permission="plan_enter", pattern="*", action="deny"),
-        Rule(permission="plan_exit", pattern="*", action="deny"),
-        # ``read`` receives an absolute or project-relative path, so use ** to
-        # keep the guard effective below nested directories as well as at root.
-        Rule(permission="read", pattern="**.env**", action="ask"),
-        Rule(permission="read", pattern="**.env.example", action="allow"),
-        Rule(permission="read", pattern=".ssh", action="ask"),
-        Rule(permission="read", pattern=".ssh/**", action="ask"),
-        Rule(permission="read", pattern="**/.ssh", action="ask"),
-        Rule(permission="read", pattern="**/.ssh/**", action="ask"),
-        Rule(permission="read", pattern="**credentials**", action="ask"),
-        # Keep explicit sensitive-path checks without making every ordinary
-        # command interactive (which would stall existing automatic tasks).
-        Rule(permission="bash", pattern="**.env**", action="ask"),
-        Rule(permission="bash", pattern="**.ssh", action="ask"),
-        Rule(permission="bash", pattern="**.ssh/**", action="ask"),
-        Rule(permission="bash", pattern="**/.ssh/**", action="ask"),
-        Rule(permission="bash", pattern="**credentials**", action="ask"),
-    ]
-
-    rules.extend(_get_platform_guard_rules(config))
-    return rules
-
-
-def _get_platform_guard_rules(config) -> list:
-    """Build platform policy separately from user approvals.
-
-    The complete ordered list still supports a broad deny followed by a
-    narrow platform exception. Its final effective deny is checked before
-    Agent policy, and its effective ask is a minimum confirmation floor. Thus
-    Agent overrides cannot widen the deployment boundary; an authenticated
-    user once/always reply may still resolve an ask.
-    """
-    from permission.permission import Rule
-
-    # Only explicit deployment policy sets a guard floor. Default shell
-    # automation remains compatible with main on all sandbox providers.
-    rules = []
-    perm_config = config.permission or {}
-    for perm_name, rule_data in perm_config.items():
-        if isinstance(rule_data, str):
-            rules.append(Rule(permission=perm_name, pattern="*", action=rule_data))
-        elif isinstance(rule_data, dict):
-            # Support nested permission config: {"read": {"*.env": "allow", "*": "allow"}}
-            for pattern, action in rule_data.items():
-                if isinstance(action, str):
-                    rules.append(Rule(permission=perm_name, pattern=pattern, action=action))
-
-    return rules

@@ -1,0 +1,9030 @@
+{
+ "litellm/asset_description": {
+  "sent": [
+   {
+    "model": "openai/gpt-4o",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": null,
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+    "num_retries": 0
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "asset_description",
+     "model": "openai/gpt-4o",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openai/gpt-4o",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "tools": null,
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+      "num_retries": 0
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "thinking"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "litellm/bedrock_markers": {
+  "sent": [
+   {
+    "model": "bedrock/anthropic.claude-3-5-sonnet",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two",
+      "cache_control": {
+       "type": "ephemeral"
+      }
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "look"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "Reading it.",
+      "tool_calls": [
+       {
+        "id": "call_abc",
+        "type": "function",
+        "function": {
+         "name": "read",
+         "arguments": "{\"path\":\"a\"}"
+        }
+       },
+       {
+        "id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "type": "function",
+        "function": {
+         "name": "write",
+         "arguments": "{}"
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_abc",
+      "content": "file body"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "content": {
+       "ok": true
+      },
+      "cache_control": {
+       "type": "ephemeral"
+      }
+     },
+     {
+      "role": "user",
+      "content": "next",
+      "cache_control": {
+       "type": "ephemeral"
+      }
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "_noop",
+       "description": "Placeholder for proxy compatibility",
+       "parameters": {
+        "type": "object",
+        "properties": {}
+       }
+      }
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "thinking": {
+     "type": "enabled",
+     "budget_tokens": 10000
+    },
+    "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+    "num_retries": 0
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "bedrock/anthropic.claude-3-5-sonnet",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "bedrock/anthropic.claude-3-5-sonnet",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two",
+        "cache_control": {
+         "type": "ephemeral"
+        }
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "look"
+         },
+         {
+          "type": "image_url",
+          "image_url": {
+           "url": "data:image/png;base64,iVBORw0KGgo="
+          }
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": "Reading it.",
+        "tool_calls": [
+         {
+          "id": "call_abc",
+          "type": "function",
+          "function": {
+           "name": "read",
+           "arguments": "{\"path\":\"a\"}"
+          }
+         },
+         {
+          "id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "type": "function",
+          "function": {
+           "name": "write",
+           "arguments": "{}"
+          }
+         }
+        ]
+       },
+       {
+        "role": "tool",
+        "tool_call_id": "call_abc",
+        "content": "file body"
+       },
+       {
+        "role": "tool",
+        "tool_call_id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "content": {
+         "ok": true
+        },
+        "cache_control": {
+         "type": "ephemeral"
+        }
+       },
+       {
+        "role": "user",
+        "content": "next",
+        "cache_control": {
+         "type": "ephemeral"
+        }
+       }
+      ],
+      "tools": [
+       {
+        "type": "function",
+        "function": {
+         "name": "_noop",
+         "description": "Placeholder for proxy compatibility",
+         "parameters": {
+          "type": "object",
+          "properties": {}
+         }
+        }
+       }
+      ],
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "thinking": {
+       "type": "enabled",
+       "budget_tokens": 10000
+      },
+      "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+      "num_retries": 0
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "litellm/chat_length_truncated": {
+  "sent": [
+   {
+    "model": "openai/gpt-4o",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": null,
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+    "num_retries": 0
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-4o",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openai/gpt-4o",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "tools": null,
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+      "num_retries": 0
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "length",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "thinking"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "text_delta",
+    "text": "\n\n[回复达到输出长度上限，在此处被截断。]"
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    },
+    "truncated": true
+   }
+  ]
+ },
+ "litellm/chat_length_with_tool_call": {
+  "sent": [
+   {
+    "model": "openai/gpt-4o",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "read",
+       "description": "Read a file",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "write",
+       "description": "Write a file",
+       "parameters": {
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "items": {
+          "items": {
+           "properties": {
+            "name": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "name"
+           ],
+           "type": "object"
+          },
+          "type": "array"
+         }
+        },
+        "required": [
+         "title"
+        ],
+        "type": "object"
+       }
+      }
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+    "num_retries": 0
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-4o",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openai/gpt-4o",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "tools": [
+       {
+        "type": "function",
+        "function": {
+         "name": "read",
+         "description": "Read a file",
+         "parameters": {
+          "properties": {
+           "path": {
+            "description": "file to read",
+            "type": "string"
+           },
+           "limit": {
+            "type": "integer",
+            "description": "line cap"
+           }
+          },
+          "required": [
+           "path"
+          ],
+          "type": "object"
+         }
+        }
+       },
+       {
+        "type": "function",
+        "function": {
+         "name": "write",
+         "description": "Write a file",
+         "parameters": {
+          "properties": {
+           "title": {
+            "type": "string"
+           },
+           "items": {
+            "items": {
+             "properties": {
+              "name": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "name"
+             ],
+             "type": "object"
+            },
+            "type": "array"
+           }
+          },
+          "required": [
+           "title"
+          ],
+          "type": "object"
+         }
+        }
+       }
+      ],
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+      "num_retries": 0
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "finish": "failed",
+    "reason": null,
+    "error": {
+     "type": "RuntimeError",
+     "message": "模型回复未完整结束（length）。请重试；已收到的片段不作为最终答复。"
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "text_delta",
+    "text": "Calling."
+   },
+   {
+    "type": "tool_call_start",
+    "index": 0,
+    "tool": "READ",
+    "call_id": "call_1"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 0,
+    "delta": "{\"pa"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 0,
+    "delta": "th\":\"x\"}"
+   },
+   {
+    "type": "tool_call_start",
+    "index": 1,
+    "tool": "missing",
+    "call_id": "call_2"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 1,
+    "delta": "{not json"
+   },
+   {
+    "type": "tool_call_start",
+    "index": 2,
+    "tool": "write",
+    "call_id": "call_3"
+   },
+   {
+    "type": "error",
+    "error": {
+     "type": "RuntimeError",
+     "message": "模型回复未完整结束（length）。请重试；已收到的片段不作为最终答复。"
+    }
+   }
+  ]
+ },
+ "litellm/claude_adaptive_output_cap": {
+  "sent": [
+   {
+    "model": "anthropic/claude-opus-5",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two",
+      "cache_control": {
+       "type": "ephemeral"
+      }
+     },
+     {
+      "role": "user",
+      "content": "hi"
+     },
+     {
+      "role": "assistant",
+      "content": "partial",
+      "cache_control": {
+       "type": "ephemeral"
+      }
+     },
+     {
+      "role": "user",
+      "content": "Continue.",
+      "cache_control": {
+       "type": "ephemeral"
+      }
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "read",
+       "description": "Read a file",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "write",
+       "description": "Write a file",
+       "parameters": {
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "items": {
+          "items": {
+           "properties": {
+            "name": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "name"
+           ],
+           "type": "object"
+          },
+          "type": "array"
+         }
+        },
+        "required": [
+         "title"
+        ],
+        "type": "object"
+       }
+      }
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 5000,
+    "thinking": {
+     "type": "adaptive"
+    },
+    "output_config": {
+     "effort": "medium"
+    },
+    "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+    "num_retries": 0
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "anthropic/claude-opus-5",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "anthropic/claude-opus-5",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two",
+        "cache_control": {
+         "type": "ephemeral"
+        }
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       },
+       {
+        "role": "assistant",
+        "content": "partial",
+        "cache_control": {
+         "type": "ephemeral"
+        }
+       },
+       {
+        "role": "user",
+        "content": "Continue.",
+        "cache_control": {
+         "type": "ephemeral"
+        }
+       }
+      ],
+      "tools": [
+       {
+        "type": "function",
+        "function": {
+         "name": "read",
+         "description": "Read a file",
+         "parameters": {
+          "properties": {
+           "path": {
+            "description": "file to read",
+            "type": "string"
+           },
+           "limit": {
+            "type": "integer",
+            "description": "line cap"
+           }
+          },
+          "required": [
+           "path"
+          ],
+          "type": "object"
+         }
+        }
+       },
+       {
+        "type": "function",
+        "function": {
+         "name": "write",
+         "description": "Write a file",
+         "parameters": {
+          "properties": {
+           "title": {
+            "type": "string"
+           },
+           "items": {
+            "items": {
+             "properties": {
+              "name": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "name"
+             ],
+             "type": "object"
+            },
+            "type": "array"
+           }
+          },
+          "required": [
+           "title"
+          ],
+          "type": "object"
+         }
+        }
+       }
+      ],
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 5000,
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+      "num_retries": 0
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "thinking"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "litellm/claude_budget_max": {
+  "sent": [
+   {
+    "model": "anthropic/claude-sonnet-4-20250514",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two",
+      "cache_control": {
+       "type": "ephemeral"
+      }
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "look"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "Reading it.",
+      "tool_calls": [
+       {
+        "id": "call_abc",
+        "type": "function",
+        "function": {
+         "name": "read",
+         "arguments": "{\"path\":\"a\"}"
+        }
+       },
+       {
+        "id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "type": "function",
+        "function": {
+         "name": "write",
+         "arguments": "{}"
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_abc",
+      "content": "file body"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "content": {
+       "ok": true
+      },
+      "cache_control": {
+       "type": "ephemeral"
+      }
+     },
+     {
+      "role": "user",
+      "content": "next",
+      "cache_control": {
+       "type": "ephemeral"
+      }
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "read",
+       "description": "Read a file",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "write",
+       "description": "Write a file",
+       "parameters": {
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "items": {
+          "items": {
+           "properties": {
+            "name": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "name"
+           ],
+           "type": "object"
+          },
+          "type": "array"
+         }
+        },
+        "required": [
+         "title"
+        ],
+        "type": "object"
+       }
+      }
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 40000,
+    "thinking": {
+     "type": "enabled",
+     "budget_tokens": 32000
+    },
+    "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+    "num_retries": 0
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "anthropic/claude-sonnet-4-20250514",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "anthropic/claude-sonnet-4-20250514",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two",
+        "cache_control": {
+         "type": "ephemeral"
+        }
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "look"
+         },
+         {
+          "type": "image_url",
+          "image_url": {
+           "url": "data:image/png;base64,iVBORw0KGgo="
+          }
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": "Reading it.",
+        "tool_calls": [
+         {
+          "id": "call_abc",
+          "type": "function",
+          "function": {
+           "name": "read",
+           "arguments": "{\"path\":\"a\"}"
+          }
+         },
+         {
+          "id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "type": "function",
+          "function": {
+           "name": "write",
+           "arguments": "{}"
+          }
+         }
+        ]
+       },
+       {
+        "role": "tool",
+        "tool_call_id": "call_abc",
+        "content": "file body"
+       },
+       {
+        "role": "tool",
+        "tool_call_id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "content": {
+         "ok": true
+        },
+        "cache_control": {
+         "type": "ephemeral"
+        }
+       },
+       {
+        "role": "user",
+        "content": "next",
+        "cache_control": {
+         "type": "ephemeral"
+        }
+       }
+      ],
+      "tools": [
+       {
+        "type": "function",
+        "function": {
+         "name": "read",
+         "description": "Read a file",
+         "parameters": {
+          "properties": {
+           "path": {
+            "description": "file to read",
+            "type": "string"
+           },
+           "limit": {
+            "type": "integer",
+            "description": "line cap"
+           }
+          },
+          "required": [
+           "path"
+          ],
+          "type": "object"
+         }
+        }
+       },
+       {
+        "type": "function",
+        "function": {
+         "name": "write",
+         "description": "Write a file",
+         "parameters": {
+          "properties": {
+           "title": {
+            "type": "string"
+           },
+           "items": {
+            "items": {
+             "properties": {
+              "name": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "name"
+             ],
+             "type": "object"
+            },
+            "type": "array"
+           }
+          },
+          "required": [
+           "title"
+          ],
+          "type": "object"
+         }
+        }
+       }
+      ],
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 40000,
+      "thinking": {
+       "type": "enabled",
+       "budget_tokens": 32000
+      },
+      "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+      "num_retries": 0
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "thinking"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "litellm/compaction_length": {
+  "sent": [
+   {
+    "model": "openai/gpt-4o",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": null,
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+    "num_retries": 0
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "compaction",
+     "model": "openai/gpt-4o",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openai/gpt-4o",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "tools": null,
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+      "num_retries": 0
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "failed",
+    "reason": null,
+    "error": {
+     "type": "OutputLimitReached",
+     "message": "Compaction response did not finish normally: length"
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "thinking"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "error",
+    "error": {
+     "type": "OutputLimitReached",
+     "message": "Compaction response did not finish normally: length"
+    }
+   }
+  ]
+ },
+ "litellm/compaction_stop": {
+  "sent": [
+   {
+    "model": "openai/gpt-4o",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": null,
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+    "num_retries": 0
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "compaction_chunk",
+     "model": "openai/gpt-4o",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openai/gpt-4o",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "tools": null,
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+      "num_retries": 0
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "thinking"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "litellm/compaction_tool_calls_finish": {
+  "sent": [
+   {
+    "model": "openai/gpt-4o",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": null,
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+    "num_retries": 0
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "compaction",
+     "model": "openai/gpt-4o",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openai/gpt-4o",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "tools": null,
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+      "num_retries": 0
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "failed",
+    "reason": null,
+    "error": {
+     "type": "RuntimeError",
+     "message": "Compaction response did not finish normally: tool_calls"
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "thinking"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "error",
+    "error": {
+     "type": "RuntimeError",
+     "message": "Compaction response did not finish normally: tool_calls"
+    }
+   }
+  ]
+ },
+ "litellm/content_filter": {
+  "sent": [
+   {
+    "model": "openai/gpt-4o",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": null,
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+    "num_retries": 0
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-4o",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openai/gpt-4o",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "tools": null,
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+      "num_retries": 0
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "failed",
+    "reason": null,
+    "error": {
+     "type": "RuntimeError",
+     "message": "模型回复未完整结束（content_filter）。请重试；已收到的片段不作为最终答复。"
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "thinking"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "error",
+    "error": {
+     "type": "RuntimeError",
+     "message": "模型回复未完整结束（content_filter）。请重试；已收到的片段不作为最终答复。"
+    }
+   }
+  ]
+ },
+ "litellm/deepseek_gateway_max": {
+  "sent": [
+   {
+    "model": "openai/deepseek-v4-flash",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "look"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "Reading it.",
+      "tool_calls": [
+       {
+        "id": "call_abc",
+        "type": "function",
+        "function": {
+         "name": "read",
+         "arguments": "{\"path\":\"a\"}"
+        }
+       },
+       {
+        "id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "type": "function",
+        "function": {
+         "name": "write",
+         "arguments": "{}"
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_abc",
+      "content": "file body"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "content": {
+       "ok": true
+      }
+     },
+     {
+      "role": "user",
+      "content": "next"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "_noop",
+       "description": "Placeholder for proxy compatibility",
+       "parameters": {
+        "type": "object",
+        "properties": {}
+       }
+      }
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+    "num_retries": 0,
+    "extra_body": {
+     "thinking": {
+      "type": "enabled"
+     },
+     "reasoning_effort": "max"
+    }
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/deepseek-v4-flash",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openai/deepseek-v4-flash",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "look"
+         },
+         {
+          "type": "image_url",
+          "image_url": {
+           "url": "data:image/png;base64,iVBORw0KGgo="
+          }
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": "Reading it.",
+        "tool_calls": [
+         {
+          "id": "call_abc",
+          "type": "function",
+          "function": {
+           "name": "read",
+           "arguments": "{\"path\":\"a\"}"
+          }
+         },
+         {
+          "id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "type": "function",
+          "function": {
+           "name": "write",
+           "arguments": "{}"
+          }
+         }
+        ]
+       },
+       {
+        "role": "tool",
+        "tool_call_id": "call_abc",
+        "content": "file body"
+       },
+       {
+        "role": "tool",
+        "tool_call_id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "content": {
+         "ok": true
+        }
+       },
+       {
+        "role": "user",
+        "content": "next"
+       }
+      ],
+      "tools": [
+       {
+        "type": "function",
+        "function": {
+         "name": "_noop",
+         "description": "Placeholder for proxy compatibility",
+         "parameters": {
+          "type": "object",
+          "properties": {}
+         }
+        }
+       }
+      ],
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+      "num_retries": 0,
+      "extra_body": {
+       "thinking": {
+        "type": "enabled"
+       },
+       "reasoning_effort": "max"
+      }
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "thinking"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "litellm/deepseek_native_off": {
+  "sent": [
+   {
+    "model": "deepseek/deepseek-v4-flash",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "look"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "Reading it.",
+      "tool_calls": [
+       {
+        "id": "call_abc",
+        "type": "function",
+        "function": {
+         "name": "read",
+         "arguments": "{\"path\":\"a\"}"
+        }
+       },
+       {
+        "id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "type": "function",
+        "function": {
+         "name": "write",
+         "arguments": "{}"
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_abc",
+      "content": "file body"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "content": {
+       "ok": true
+      }
+     },
+     {
+      "role": "user",
+      "content": "next"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "read",
+       "description": "Read a file",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "write",
+       "description": "Write a file",
+       "parameters": {
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "items": {
+          "items": {
+           "properties": {
+            "name": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "name"
+           ],
+           "type": "object"
+          },
+          "type": "array"
+         }
+        },
+        "required": [
+         "title"
+        ],
+        "type": "object"
+       }
+      }
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+    "num_retries": 0,
+    "extra_body": {
+     "thinking": {
+      "type": "disabled"
+     }
+    },
+    "tool_choice": "auto"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "deepseek/deepseek-v4-flash",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "deepseek/deepseek-v4-flash",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "look"
+         },
+         {
+          "type": "image_url",
+          "image_url": {
+           "url": "data:image/png;base64,iVBORw0KGgo="
+          }
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": "Reading it.",
+        "tool_calls": [
+         {
+          "id": "call_abc",
+          "type": "function",
+          "function": {
+           "name": "read",
+           "arguments": "{\"path\":\"a\"}"
+          }
+         },
+         {
+          "id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "type": "function",
+          "function": {
+           "name": "write",
+           "arguments": "{}"
+          }
+         }
+        ]
+       },
+       {
+        "role": "tool",
+        "tool_call_id": "call_abc",
+        "content": "file body"
+       },
+       {
+        "role": "tool",
+        "tool_call_id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "content": {
+         "ok": true
+        }
+       },
+       {
+        "role": "user",
+        "content": "next"
+       }
+      ],
+      "tools": [
+       {
+        "type": "function",
+        "function": {
+         "name": "read",
+         "description": "Read a file",
+         "parameters": {
+          "properties": {
+           "path": {
+            "description": "file to read",
+            "type": "string"
+           },
+           "limit": {
+            "type": "integer",
+            "description": "line cap"
+           }
+          },
+          "required": [
+           "path"
+          ],
+          "type": "object"
+         }
+        }
+       },
+       {
+        "type": "function",
+        "function": {
+         "name": "write",
+         "description": "Write a file",
+         "parameters": {
+          "properties": {
+           "title": {
+            "type": "string"
+           },
+           "items": {
+            "items": {
+             "properties": {
+              "name": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "name"
+             ],
+             "type": "object"
+            },
+            "type": "array"
+           }
+          },
+          "required": [
+           "title"
+          ],
+          "type": "object"
+         }
+        }
+       }
+      ],
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+      "num_retries": 0,
+      "extra_body": {
+       "thinking": {
+        "type": "disabled"
+       }
+      },
+      "tool_choice": "auto"
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "thinking"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "litellm/dispatch_raises": {
+  "sent": [
+   {
+    "model": "openai/gpt-4o",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": null,
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+    "num_retries": 0
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-4o",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openai/gpt-4o",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "tools": null,
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+      "num_retries": 0
+     }
+    }
+   },
+   {
+    "finish": "failed",
+    "reason": null,
+    "error": {
+     "type": "RuntimeError",
+     "message": "Provider returned error 503"
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "error",
+    "error": {
+     "type": "RuntimeError",
+     "message": "Provider returned error 503"
+    }
+   }
+  ]
+ },
+ "litellm/gemini_budget": {
+  "sent": [
+   {
+    "model": "gemini/gemini-3.1-pro",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "read",
+       "description": "Read a file",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "write",
+       "description": "Write a file",
+       "parameters": {
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "items": {
+          "items": {
+           "properties": {
+            "name": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "name"
+           ],
+           "type": "object"
+          },
+          "type": "array"
+         }
+        },
+        "required": [
+         "title"
+        ],
+        "type": "object"
+       }
+      }
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32576,
+    "thinking": {
+     "type": "enabled",
+     "budget_tokens": 24576
+    },
+    "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+    "num_retries": 0
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "gemini/gemini-3.1-pro",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "gemini/gemini-3.1-pro",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "tools": [
+       {
+        "type": "function",
+        "function": {
+         "name": "read",
+         "description": "Read a file",
+         "parameters": {
+          "properties": {
+           "path": {
+            "description": "file to read",
+            "type": "string"
+           },
+           "limit": {
+            "type": "integer",
+            "description": "line cap"
+           }
+          },
+          "required": [
+           "path"
+          ],
+          "type": "object"
+         }
+        }
+       },
+       {
+        "type": "function",
+        "function": {
+         "name": "write",
+         "description": "Write a file",
+         "parameters": {
+          "properties": {
+           "title": {
+            "type": "string"
+           },
+           "items": {
+            "items": {
+             "properties": {
+              "name": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "name"
+             ],
+             "type": "object"
+            },
+            "type": "array"
+           }
+          },
+          "required": [
+           "title"
+          ],
+          "type": "object"
+         }
+        }
+       }
+      ],
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32576,
+      "thinking": {
+       "type": "enabled",
+       "budget_tokens": 24576
+      },
+      "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+      "num_retries": 0
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "thinking"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "litellm/gpt4o_plain": {
+  "sent": [
+   {
+    "model": "openai/gpt-4o",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "read",
+       "description": "Read a file",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "write",
+       "description": "Write a file",
+       "parameters": {
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "items": {
+          "items": {
+           "properties": {
+            "name": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "name"
+           ],
+           "type": "object"
+          },
+          "type": "array"
+         }
+        },
+        "required": [
+         "title"
+        ],
+        "type": "object"
+       }
+      }
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+    "num_retries": 0,
+    "tool_choice": "required"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-4o",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openai/gpt-4o",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "tools": [
+       {
+        "type": "function",
+        "function": {
+         "name": "read",
+         "description": "Read a file",
+         "parameters": {
+          "properties": {
+           "path": {
+            "description": "file to read",
+            "type": "string"
+           },
+           "limit": {
+            "type": "integer",
+            "description": "line cap"
+           }
+          },
+          "required": [
+           "path"
+          ],
+          "type": "object"
+         }
+        }
+       },
+       {
+        "type": "function",
+        "function": {
+         "name": "write",
+         "description": "Write a file",
+         "parameters": {
+          "properties": {
+           "title": {
+            "type": "string"
+           },
+           "items": {
+            "items": {
+             "properties": {
+              "name": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "name"
+             ],
+             "type": "object"
+            },
+            "type": "array"
+           }
+          },
+          "required": [
+           "title"
+          ],
+          "type": "object"
+         }
+        }
+       }
+      ],
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+      "num_retries": 0,
+      "tool_choice": "required"
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "litellm/hidden_usage": {
+  "sent": [
+   {
+    "model": "anthropic/claude-sonnet-4-20250514",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two",
+      "cache_control": {
+       "type": "ephemeral"
+      }
+     },
+     {
+      "role": "user",
+      "content": "hi",
+      "cache_control": {
+       "type": "ephemeral"
+      }
+     }
+    ],
+    "tools": null,
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "thinking": {
+     "type": "enabled",
+     "budget_tokens": 10000
+    },
+    "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+    "num_retries": 0
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "anthropic/claude-sonnet-4-20250514",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "anthropic/claude-sonnet-4-20250514",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two",
+        "cache_control": {
+         "type": "ephemeral"
+        }
+       },
+       {
+        "role": "user",
+        "content": "hi",
+        "cache_control": {
+         "type": "ephemeral"
+        }
+       }
+      ],
+      "tools": null,
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "thinking": {
+       "type": "enabled",
+       "budget_tokens": 10000
+      },
+      "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+      "num_retries": 0
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "thinking"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "litellm/missing_finish": {
+  "sent": [
+   {
+    "model": "openai/gpt-4o",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": null,
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+    "num_retries": 0
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-4o",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openai/gpt-4o",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "tools": null,
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+      "num_retries": 0
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "failed",
+    "reason": null,
+    "error": {
+     "type": "RuntimeError",
+     "message": "模型回复传输中断，未收到完整结束标记。请重试；已收到的片段不作为最终答复。"
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "thinking"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "error",
+    "error": {
+     "type": "RuntimeError",
+     "message": "模型回复传输中断，未收到完整结束标记。请重试；已收到的片段不作为最终答复。"
+    }
+   }
+  ]
+ },
+ "litellm/qwen_reasoning_text": {
+  "sent": [
+   {
+    "model": "openai/qwen3.8-flash",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "read",
+       "description": "Read a file",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "write",
+       "description": "Write a file",
+       "parameters": {
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "items": {
+          "items": {
+           "properties": {
+            "name": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "name"
+           ],
+           "type": "object"
+          },
+          "type": "array"
+         }
+        },
+        "required": [
+         "title"
+        ],
+        "type": "object"
+       }
+      }
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+    "num_retries": 0,
+    "extra_body": {
+     "reasoning_effort": "xhigh"
+    }
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/qwen3.8-flash",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openai/qwen3.8-flash",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "tools": [
+       {
+        "type": "function",
+        "function": {
+         "name": "read",
+         "description": "Read a file",
+         "parameters": {
+          "properties": {
+           "path": {
+            "description": "file to read",
+            "type": "string"
+           },
+           "limit": {
+            "type": "integer",
+            "description": "line cap"
+           }
+          },
+          "required": [
+           "path"
+          ],
+          "type": "object"
+         }
+        }
+       },
+       {
+        "type": "function",
+        "function": {
+         "name": "write",
+         "description": "Write a file",
+         "parameters": {
+          "properties": {
+           "title": {
+            "type": "string"
+           },
+           "items": {
+            "items": {
+             "properties": {
+              "name": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "name"
+             ],
+             "type": "object"
+            },
+            "type": "array"
+           }
+          },
+          "required": [
+           "title"
+          ],
+          "type": "object"
+         }
+        }
+       }
+      ],
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+      "num_retries": 0,
+      "extra_body": {
+       "reasoning_effort": "xhigh"
+      }
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "thinking"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "litellm/qwen_sdk_client": {
+  "sent": [
+   {
+    "model": "openai/qwen3.8-flash",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": "hi"
+     },
+     {
+      "role": "assistant",
+      "content": "partial"
+     },
+     {
+      "role": "user",
+      "content": "Continue."
+     }
+    ],
+    "tools": null,
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "api_key": "test-key",
+    "api_base": "https://gw.invalid/v1",
+    "organization": "org",
+    "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+    "num_retries": 0,
+    "extra_body": {
+     "reasoning_effort": "xhigh"
+    },
+    "client": {
+     "AsyncOpenAI": {
+      "base_url": "https://gw.invalid/v1/",
+      "api_key": "test-key",
+      "max_retries": 0,
+      "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+      "organization": "org"
+     }
+    }
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/qwen3.8-flash",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openai/qwen3.8-flash",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       },
+       {
+        "role": "assistant",
+        "content": "partial"
+       },
+       {
+        "role": "user",
+        "content": "Continue."
+       }
+      ],
+      "tools": null,
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "api_key": "test-key",
+      "api_base": "https://gw.invalid/v1",
+      "organization": "org",
+      "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+      "num_retries": 0,
+      "extra_body": {
+       "reasoning_effort": "xhigh"
+      }
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "litellm/qwen_variant_none_cache_key": {
+  "sent": [
+   {
+    "model": "openai/qwen3.8-flash",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "look"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "Reading it.",
+      "tool_calls": [
+       {
+        "id": "call_abc",
+        "type": "function",
+        "function": {
+         "name": "read",
+         "arguments": "{\"path\":\"a\"}"
+        }
+       },
+       {
+        "id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "type": "function",
+        "function": {
+         "name": "write",
+         "arguments": "{}"
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_abc",
+      "content": "file body"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "content": {
+       "ok": true
+      }
+     },
+     {
+      "role": "user",
+      "content": "next"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "read",
+       "description": "Read a file",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "write",
+       "description": "Write a file",
+       "parameters": {
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "items": {
+          "items": {
+           "properties": {
+            "name": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "name"
+           ],
+           "type": "object"
+          },
+          "type": "array"
+         }
+        },
+        "required": [
+         "title"
+        ],
+        "type": "object"
+       }
+      }
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+    "num_retries": 0,
+    "extra_body": {
+     "reasoning_effort": "none"
+    },
+    "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+    "tool_choice": "required"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/qwen3.8-flash",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openai/qwen3.8-flash",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "look"
+         },
+         {
+          "type": "image_url",
+          "image_url": {
+           "url": "data:image/png;base64,iVBORw0KGgo="
+          }
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": "Reading it.",
+        "tool_calls": [
+         {
+          "id": "call_abc",
+          "type": "function",
+          "function": {
+           "name": "read",
+           "arguments": "{\"path\":\"a\"}"
+          }
+         },
+         {
+          "id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "type": "function",
+          "function": {
+           "name": "write",
+           "arguments": "{}"
+          }
+         }
+        ]
+       },
+       {
+        "role": "tool",
+        "tool_call_id": "call_abc",
+        "content": "file body"
+       },
+       {
+        "role": "tool",
+        "tool_call_id": "toolu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "content": {
+         "ok": true
+        }
+       },
+       {
+        "role": "user",
+        "content": "next"
+       }
+      ],
+      "tools": [
+       {
+        "type": "function",
+        "function": {
+         "name": "read",
+         "description": "Read a file",
+         "parameters": {
+          "properties": {
+           "path": {
+            "description": "file to read",
+            "type": "string"
+           },
+           "limit": {
+            "type": "integer",
+            "description": "line cap"
+           }
+          },
+          "required": [
+           "path"
+          ],
+          "type": "object"
+         }
+        }
+       },
+       {
+        "type": "function",
+        "function": {
+         "name": "write",
+         "description": "Write a file",
+         "parameters": {
+          "properties": {
+           "title": {
+            "type": "string"
+           },
+           "items": {
+            "items": {
+             "properties": {
+              "name": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "name"
+             ],
+             "type": "object"
+            },
+            "type": "array"
+           }
+          },
+          "required": [
+           "title"
+          ],
+          "type": "object"
+         }
+        }
+       }
+      ],
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+      "num_retries": 0,
+      "extra_body": {
+       "reasoning_effort": "none"
+      },
+      "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+      "tool_choice": "required"
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "tool_calls",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "text_delta",
+    "text": "Calling."
+   },
+   {
+    "type": "tool_call_start",
+    "index": 0,
+    "tool": "READ",
+    "call_id": "call_1"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 0,
+    "delta": "{\"pa"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 0,
+    "delta": "th\":\"x\"}"
+   },
+   {
+    "type": "tool_call_start",
+    "index": 1,
+    "tool": "missing",
+    "call_id": "call_2"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 1,
+    "delta": "{not json"
+   },
+   {
+    "type": "tool_call_start",
+    "index": 2,
+    "tool": "write",
+    "call_id": "call_3"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "tool_call",
+    "tool": "read",
+    "wire_tool": "READ",
+    "args": {
+     "path": "x"
+    },
+    "arguments_raw": "{\"path\":\"x\"}",
+    "call_id": "call_1"
+   },
+   {
+    "type": "tool_call",
+    "tool": "missing",
+    "wire_tool": "missing",
+    "args": {},
+    "arguments_raw": "{not json",
+    "call_id": "call_2",
+    "invalid": true
+   },
+   {
+    "type": "tool_call",
+    "tool": "write",
+    "wire_tool": "write",
+    "args": {},
+    "arguments_raw": "",
+    "call_id": "call_3"
+   },
+   {
+    "type": "finish",
+    "reason": "tool_calls",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "litellm/stream_raises": {
+  "sent": [
+   {
+    "model": "openai/gpt-4o",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": null,
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+    "num_retries": 0
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-4o",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openai/gpt-4o",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "tools": null,
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+      "num_retries": 0
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "finish": "failed",
+    "reason": null,
+    "error": {
+     "type": "ReadError",
+     "message": "connection reset"
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "thinking"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "error",
+    "error": {
+     "type": "ReadError",
+     "message": "connection reset"
+    }
+   }
+  ]
+ },
+ "litellm/tool_calls": {
+  "sent": [
+   {
+    "model": "openai/qwen3.8-flash",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": "go"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "read",
+       "description": "Read a file",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "write",
+       "description": "Write a file",
+       "parameters": {
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "items": {
+          "items": {
+           "properties": {
+            "name": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "name"
+           ],
+           "type": "object"
+          },
+          "type": "array"
+         }
+        },
+        "required": [
+         "title"
+        ],
+        "type": "object"
+       }
+      }
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+    "num_retries": 0,
+    "extra_body": {
+     "reasoning_effort": "xhigh"
+    }
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/qwen3.8-flash",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openai/qwen3.8-flash",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "go"
+       }
+      ],
+      "tools": [
+       {
+        "type": "function",
+        "function": {
+         "name": "read",
+         "description": "Read a file",
+         "parameters": {
+          "properties": {
+           "path": {
+            "description": "file to read",
+            "type": "string"
+           },
+           "limit": {
+            "type": "integer",
+            "description": "line cap"
+           }
+          },
+          "required": [
+           "path"
+          ],
+          "type": "object"
+         }
+        }
+       },
+       {
+        "type": "function",
+        "function": {
+         "name": "write",
+         "description": "Write a file",
+         "parameters": {
+          "properties": {
+           "title": {
+            "type": "string"
+           },
+           "items": {
+            "items": {
+             "properties": {
+              "name": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "name"
+             ],
+             "type": "object"
+            },
+            "type": "array"
+           }
+          },
+          "required": [
+           "title"
+          ],
+          "type": "object"
+         }
+        }
+       }
+      ],
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+      "num_retries": 0,
+      "extra_body": {
+       "reasoning_effort": "xhigh"
+      }
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "tool_calls",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "text_delta",
+    "text": "Calling."
+   },
+   {
+    "type": "tool_call_start",
+    "index": 0,
+    "tool": "READ",
+    "call_id": "call_1"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 0,
+    "delta": "{\"pa"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 0,
+    "delta": "th\":\"x\"}"
+   },
+   {
+    "type": "tool_call_start",
+    "index": 1,
+    "tool": "missing",
+    "call_id": "call_2"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 1,
+    "delta": "{not json"
+   },
+   {
+    "type": "tool_call_start",
+    "index": 2,
+    "tool": "write",
+    "call_id": "call_3"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "tool_call",
+    "tool": "read",
+    "wire_tool": "READ",
+    "args": {
+     "path": "x"
+    },
+    "arguments_raw": "{\"path\":\"x\"}",
+    "call_id": "call_1"
+   },
+   {
+    "type": "tool_call",
+    "tool": "missing",
+    "wire_tool": "missing",
+    "args": {},
+    "arguments_raw": "{not json",
+    "call_id": "call_2",
+    "invalid": true
+   },
+   {
+    "type": "tool_call",
+    "tool": "write",
+    "wire_tool": "write",
+    "args": {},
+    "arguments_raw": "",
+    "call_id": "call_3"
+   },
+   {
+    "type": "finish",
+    "reason": "tool_calls",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "litellm/unknown_route": {
+  "sent": [
+   {
+    "model": "openrouter/meta-llama-4",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System one\n\nSystem two"
+     },
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": null,
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+    "num_retries": 0
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openrouter/meta-llama-4",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openrouter/meta-llama-4",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "tools": null,
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+      "num_retries": 0
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "native/native_protocol_violation": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json",
+     "Anthropic-Beta": "a,b",
+     "OpenAI-Beta": "responses-v1"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "native system"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      },
+      {
+       "type": "reasoning",
+       "id": "r"
+      },
+      {
+       "role": "user",
+       "content": "go"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000,
+     "prompt_cache_key": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "tools": [
+      {
+       "type": "function",
+       "name": "bash",
+       "description": "describe bash",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      },
+      {
+       "type": "tool_search",
+       "execution": "server",
+       "description": "Search the eligible deferred tool catalogue by capability. Matching results reveal exact typed tools; do not guess tool names.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "query": {
+          "type": "string",
+          "description": "Short capability or task to search for."
+         }
+        },
+        "required": [
+         "query"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "type": "function",
+       "name": "read",
+       "description": "describe read",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       },
+       "defer_loading": true
+      }
+     ],
+     "tool_choice": "auto"
+    },
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "native system"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       },
+       {
+        "type": "reasoning",
+        "id": "r"
+       },
+       {
+        "role": "user",
+        "content": "go"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000,
+      "prompt_cache_key": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "tools": [
+       {
+        "type": "function",
+        "name": "bash",
+        "description": "describe bash",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          },
+          "limit": {
+           "type": "integer",
+           "description": "line cap"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       {
+        "type": "tool_search",
+        "execution": "server",
+        "description": "Search the eligible deferred tool catalogue by capability. Matching results reveal exact typed tools; do not guess tool names.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "query": {
+           "type": "string",
+           "description": "Short capability or task to search for."
+          }
+         },
+         "required": [
+          "query"
+         ],
+         "additionalProperties": false
+        }
+       },
+       {
+        "type": "function",
+        "name": "read",
+        "description": "describe read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          },
+          "limit": {
+           "type": "integer",
+           "description": "line cap"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        },
+        "defer_loading": true
+       }
+      ],
+      "tool_choice": "auto"
+     }
+    }
+   },
+   {
+    "chunk_blocks": "responses"
+   },
+   {
+    "finish": "failed",
+    "reason": null,
+    "error": {
+     "type": "NativeProtocolError",
+     "message": "native Tool Search event preceded response.created"
+    }
+   }
+  ],
+  "recorded": [
+   [
+    "unsupported",
+    "protocol_violation:NativeProtocolError"
+   ]
+  ],
+  "events": [
+   {
+    "type": "error",
+    "error": {
+     "type": "NativeProtocolError",
+     "message": "native Tool Search event preceded response.created"
+    }
+   }
+  ]
+ },
+ "native/native_success": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json",
+     "Anthropic-Beta": "a,b",
+     "OpenAI-Beta": "responses-v1"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "native system"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      },
+      {
+       "type": "reasoning",
+       "id": "r"
+      },
+      {
+       "role": "user",
+       "content": "go"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000,
+     "prompt_cache_key": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "tools": [
+      {
+       "type": "function",
+       "name": "bash",
+       "description": "describe bash",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      },
+      {
+       "type": "tool_search",
+       "execution": "server",
+       "description": "Search the eligible deferred tool catalogue by capability. Matching results reveal exact typed tools; do not guess tool names.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "query": {
+          "type": "string",
+          "description": "Short capability or task to search for."
+         }
+        },
+        "required": [
+         "query"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "type": "function",
+       "name": "read",
+       "description": "describe read",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       },
+       "defer_loading": true
+      }
+     ],
+     "tool_choice": "auto"
+    },
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "native system"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       },
+       {
+        "type": "reasoning",
+        "id": "r"
+       },
+       {
+        "role": "user",
+        "content": "go"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000,
+      "prompt_cache_key": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "tools": [
+       {
+        "type": "function",
+        "name": "bash",
+        "description": "describe bash",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          },
+          "limit": {
+           "type": "integer",
+           "description": "line cap"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       {
+        "type": "tool_search",
+        "execution": "server",
+        "description": "Search the eligible deferred tool catalogue by capability. Matching results reveal exact typed tools; do not guess tool names.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "query": {
+           "type": "string",
+           "description": "Short capability or task to search for."
+          }
+         },
+         "required": [
+          "query"
+         ],
+         "additionalProperties": false
+        }
+       },
+       {
+        "type": "function",
+        "name": "read",
+        "description": "describe read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          },
+          "limit": {
+           "type": "integer",
+           "description": "line cap"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        },
+        "defer_loading": true
+       }
+      ],
+      "tool_choice": "auto"
+     }
+    }
+   },
+   {
+    "chunk_blocks": "responses"
+   },
+   {
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "tool_calls",
+    "error": null
+   }
+  ],
+  "recorded": [
+   [
+    "supported",
+    "request_completed"
+   ]
+  ],
+  "events": [
+   {
+    "type": "usage",
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "native_search_started",
+    "stream_seq": 0,
+    "raw_item": {
+     "id": "tsc_1",
+     "type": "tool_search_call",
+     "execution": "server",
+     "status": "completed",
+     "arguments": {
+      "query": "read"
+     }
+    },
+    "canonical_tool_id": null,
+    "wire_tool_name": null,
+    "same_response_executable": null,
+    "response_chain_id": "resp_1"
+   },
+   {
+    "type": "native_search_result",
+    "stream_seq": 1,
+    "raw_item": {
+     "id": "tso_1",
+     "type": "tool_search_output",
+     "execution": "server",
+     "status": "completed",
+     "tools": [
+      {
+       "type": "function",
+       "name": "read",
+       "description": "describe read",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       },
+       "defer_loading": true
+      }
+     ]
+    },
+    "canonical_tool_id": null,
+    "wire_tool_name": null,
+    "same_response_executable": null,
+    "response_chain_id": "resp_1"
+   },
+   {
+    "type": "native_tool_revealed",
+    "stream_seq": 2,
+    "raw_item": {
+     "type": "tool_revealed",
+     "tool": "read",
+     "wire_tool": "read",
+     "source": "native",
+     "provider_item": {
+      "id": "tso_1",
+      "type": "tool_search_output",
+      "execution": "server",
+      "status": "completed",
+      "tools": [
+       {
+        "type": "function",
+        "name": "read",
+        "description": "describe read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          },
+          "limit": {
+           "type": "integer",
+           "description": "line cap"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        },
+        "defer_loading": true
+       }
+      ]
+     }
+    },
+    "canonical_tool_id": "read",
+    "wire_tool_name": "read",
+    "same_response_executable": true,
+    "response_chain_id": "resp_1"
+   },
+   {
+    "type": "tool_call",
+    "tool": "read",
+    "wire_tool": "read",
+    "args": {
+     "path": "n"
+    },
+    "arguments_raw": "{\"path\":\"n\"}",
+    "call_id": "call_native_1",
+    "stream_seq": 3,
+    "native_same_response_executable": true,
+    "native_error_code": null
+   },
+   {
+    "type": "finish",
+    "reason": "tool_calls",
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "native/native_unsupported_fallback": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json",
+     "Anthropic-Beta": "a,b",
+     "OpenAI-Beta": "responses-v1"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "native system"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      },
+      {
+       "type": "reasoning",
+       "id": "r"
+      },
+      {
+       "role": "user",
+       "content": "go"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000,
+     "prompt_cache_key": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "tools": [
+      {
+       "type": "function",
+       "name": "bash",
+       "description": "describe bash",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      },
+      {
+       "type": "tool_search",
+       "execution": "server",
+       "description": "Search the eligible deferred tool catalogue by capability. Matching results reveal exact typed tools; do not guess tool names.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "query": {
+          "type": "string",
+          "description": "Short capability or task to search for."
+         }
+        },
+        "required": [
+         "query"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "type": "function",
+       "name": "read",
+       "description": "describe read",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       },
+       "defer_loading": true
+      }
+     ],
+     "tool_choice": "auto"
+    },
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)"
+   },
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json",
+     "Anthropic-Beta": "a,b",
+     "OpenAI-Beta": "responses-v1"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "portable system"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      },
+      {
+       "role": "user",
+       "content": "go"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000,
+     "prompt_cache_key": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "tools": [
+      {
+       "type": "function",
+       "name": "capability_search",
+       "description": "describe capability_search",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      },
+      {
+       "type": "function",
+       "name": "bash",
+       "description": "describe bash",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      },
+      {
+       "type": "function",
+       "name": "read",
+       "description": "describe read",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      }
+     ],
+     "tool_choice": "auto"
+    },
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "native system"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       },
+       {
+        "type": "reasoning",
+        "id": "r"
+       },
+       {
+        "role": "user",
+        "content": "go"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000,
+      "prompt_cache_key": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "tools": [
+       {
+        "type": "function",
+        "name": "bash",
+        "description": "describe bash",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          },
+          "limit": {
+           "type": "integer",
+           "description": "line cap"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       {
+        "type": "tool_search",
+        "execution": "server",
+        "description": "Search the eligible deferred tool catalogue by capability. Matching results reveal exact typed tools; do not guess tool names.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "query": {
+           "type": "string",
+           "description": "Short capability or task to search for."
+          }
+         },
+         "required": [
+          "query"
+         ],
+         "additionalProperties": false
+        }
+       },
+       {
+        "type": "function",
+        "name": "read",
+        "description": "describe read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          },
+          "limit": {
+           "type": "integer",
+           "description": "line cap"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        },
+        "defer_loading": true
+       }
+      ],
+      "tool_choice": "auto"
+     }
+    }
+   },
+   {
+    "finish": "failed",
+    "reason": "http_400",
+    "error": {
+     "type": "RuntimeError",
+     "message": "{\"error\":{\"param\":\"tools[1].defer_loading\",\"code\":\"unknown_parameter\"}}"
+    }
+   },
+   {
+    "route_changed": "native_feature_unsupported"
+   },
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "portable system"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       },
+       {
+        "role": "user",
+        "content": "go"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000,
+      "prompt_cache_key": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "tools": [
+       {
+        "type": "function",
+        "name": "capability_search",
+        "description": "describe capability_search",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          },
+          "limit": {
+           "type": "integer",
+           "description": "line cap"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       {
+        "type": "function",
+        "name": "bash",
+        "description": "describe bash",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          },
+          "limit": {
+           "type": "integer",
+           "description": "line cap"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       {
+        "type": "function",
+        "name": "read",
+        "description": "describe read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          },
+          "limit": {
+           "type": "integer",
+           "description": "line cap"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       }
+      ],
+      "tool_choice": "auto"
+     }
+    }
+   },
+   {
+    "chunk_blocks": "responses"
+   },
+   {
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   }
+  ],
+  "recorded": [
+   [
+    "unsupported",
+    "pre_stream_http_400"
+   ]
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "plan"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hi"
+   },
+   {
+    "type": "text_delta",
+    "text": " there"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "responses/arguments_after_done": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "System one\n\nSystem two"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000,
+     "tools": [
+      {
+       "type": "function",
+       "name": "read",
+       "description": "Read a file",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      },
+      {
+       "type": "function",
+       "name": "write",
+       "description": "Write a file",
+       "parameters": {
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "items": {
+          "items": {
+           "properties": {
+            "name": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "name"
+           ],
+           "type": "object"
+          },
+          "type": "array"
+         }
+        },
+        "required": [
+         "title"
+        ],
+        "type": "object"
+       }
+      }
+     ]
+    },
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000,
+      "tools": [
+       {
+        "type": "function",
+        "name": "read",
+        "description": "Read a file",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          },
+          "limit": {
+           "type": "integer",
+           "description": "line cap"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       {
+        "type": "function",
+        "name": "write",
+        "description": "Write a file",
+        "parameters": {
+         "properties": {
+          "title": {
+           "type": "string"
+          },
+          "items": {
+           "items": {
+            "properties": {
+             "name": {
+              "type": "string"
+             }
+            },
+            "required": [
+             "name"
+            ],
+            "type": "object"
+           },
+           "type": "array"
+          }
+         },
+         "required": [
+          "title"
+         ],
+         "type": "object"
+        }
+       }
+      ]
+     }
+    }
+   },
+   {
+    "chunk_blocks": "responses"
+   },
+   {
+    "finish": "failed",
+    "reason": null,
+    "error": {
+     "type": "RuntimeError",
+     "message": "Responses emitted arguments after function call completion"
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "tool_call_start",
+    "index": 0,
+    "tool": "read",
+    "call_id": "c1"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 0,
+    "delta": "{}"
+   },
+   {
+    "type": "error",
+    "error": {
+     "type": "RuntimeError",
+     "message": "Responses emitted arguments after function call completion"
+    }
+   }
+  ]
+ },
+ "responses/arguments_conflict": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "System one\n\nSystem two"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000,
+     "tools": [
+      {
+       "type": "function",
+       "name": "read",
+       "description": "Read a file",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      },
+      {
+       "type": "function",
+       "name": "write",
+       "description": "Write a file",
+       "parameters": {
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "items": {
+          "items": {
+           "properties": {
+            "name": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "name"
+           ],
+           "type": "object"
+          },
+          "type": "array"
+         }
+        },
+        "required": [
+         "title"
+        ],
+        "type": "object"
+       }
+      }
+     ]
+    },
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000,
+      "tools": [
+       {
+        "type": "function",
+        "name": "read",
+        "description": "Read a file",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          },
+          "limit": {
+           "type": "integer",
+           "description": "line cap"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       {
+        "type": "function",
+        "name": "write",
+        "description": "Write a file",
+        "parameters": {
+         "properties": {
+          "title": {
+           "type": "string"
+          },
+          "items": {
+           "items": {
+            "properties": {
+             "name": {
+              "type": "string"
+             }
+            },
+            "required": [
+             "name"
+            ],
+            "type": "object"
+           },
+           "type": "array"
+          }
+         },
+         "required": [
+          "title"
+         ],
+         "type": "object"
+        }
+       }
+      ]
+     }
+    }
+   },
+   {
+    "chunk_blocks": "responses"
+   },
+   {
+    "finish": "failed",
+    "reason": null,
+    "error": {
+     "type": "RuntimeError",
+     "message": "Responses function call arguments changed before completion"
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "tool_call_args_delta",
+    "index": 0,
+    "delta": "{}"
+   },
+   {
+    "type": "error",
+    "error": {
+     "type": "RuntimeError",
+     "message": "Responses function call arguments changed before completion"
+    }
+   }
+  ]
+ },
+ "responses/compaction_no_completed": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "System one\n\nSystem two"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000
+    },
+    "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "compaction",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000
+     }
+    }
+   },
+   {
+    "chunk_blocks": "responses"
+   },
+   {
+    "finish": "failed",
+    "reason": null,
+    "error": {
+     "type": "RuntimeError",
+     "message": "Compaction response ended before response.completed"
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "text_delta",
+    "text": "cut"
+   },
+   {
+    "type": "error",
+    "error": {
+     "type": "RuntimeError",
+     "message": "Compaction response ended before response.completed"
+    }
+   }
+  ]
+ },
+ "responses/error_event": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "System one\n\nSystem two"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000
+    },
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000
+     }
+    }
+   },
+   {
+    "chunk_blocks": "responses"
+   },
+   {
+    "finish": "failed",
+    "reason": null,
+    "error": {
+     "type": "RuntimeError",
+     "message": "error: plain"
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "error",
+    "error": {
+     "type": "Exception",
+     "message": "error: plain"
+    }
+   }
+  ]
+ },
+ "responses/failed_event": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "System one\n\nSystem two"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000
+    },
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000
+     }
+    }
+   },
+   {
+    "chunk_blocks": "responses"
+   },
+   {
+    "finish": "failed",
+    "reason": null,
+    "error": {
+     "type": "RuntimeError",
+     "message": "server_error: boom"
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "error",
+    "error": {
+     "type": "Exception",
+     "message": "server_error: boom"
+    }
+   }
+  ]
+ },
+ "responses/history_variant_cache": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json",
+     "Anthropic-Beta": "a,b",
+     "OpenAI-Beta": "responses-v1"
+    },
+    "json": {
+     "model": "gpt-5.2",
+     "input": [
+      {
+       "role": "system",
+       "content": "System one\n\nSystem two"
+      },
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "input_text",
+         "text": "look"
+        },
+        {
+         "type": "input_image",
+         "image_url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "content": "Reading it."
+      },
+      {
+       "type": "function_call",
+       "id": "fc_abc",
+       "call_id": "fc_abc",
+       "name": "read",
+       "arguments": "{\"path\":\"a\"}"
+      },
+      {
+       "type": "function_call",
+       "id": "fc_63d747f0e2c4cf3c19ac1b3fa835892b",
+       "call_id": "fc_63d747f0e2c4cf3c19ac1b3fa835892b",
+       "name": "write",
+       "arguments": "{}"
+      },
+      {
+       "type": "function_call_output",
+       "call_id": "fc_abc",
+       "output": "file body"
+      },
+      {
+       "type": "function_call_output",
+       "call_id": "fc_63d747f0e2c4cf3c19ac1b3fa835892b",
+       "output": "{\"ok\": true}"
+      },
+      {
+       "role": "user",
+       "content": "next"
+      }
+     ],
+     "reasoning": {
+      "effort": "xhigh",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 4000,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "tools": [
+      {
+       "type": "function",
+       "name": "read",
+       "description": "Read a file",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      },
+      {
+       "type": "function",
+       "name": "write",
+       "description": "Write a file",
+       "parameters": {
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "items": {
+          "items": {
+           "properties": {
+            "name": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "name"
+           ],
+           "type": "object"
+          },
+          "type": "array"
+         }
+        },
+        "required": [
+         "title"
+        ],
+        "type": "object"
+       }
+      }
+     ],
+     "tool_choice": "required"
+    },
+    "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.2",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.2",
+      "input": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "look"
+         },
+         {
+          "type": "input_image",
+          "image_url": "data:image/png;base64,iVBORw0KGgo="
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": "Reading it."
+       },
+       {
+        "type": "function_call",
+        "id": "fc_abc",
+        "call_id": "fc_abc",
+        "name": "read",
+        "arguments": "{\"path\":\"a\"}"
+       },
+       {
+        "type": "function_call",
+        "id": "fc_63d747f0e2c4cf3c19ac1b3fa835892b",
+        "call_id": "fc_63d747f0e2c4cf3c19ac1b3fa835892b",
+        "name": "write",
+        "arguments": "{}"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "fc_abc",
+        "output": "file body"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "fc_63d747f0e2c4cf3c19ac1b3fa835892b",
+        "output": "{\"ok\": true}"
+       },
+       {
+        "role": "user",
+        "content": "next"
+       }
+      ],
+      "reasoning": {
+       "effort": "xhigh",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 4000,
+      "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+      "tools": [
+       {
+        "type": "function",
+        "name": "read",
+        "description": "Read a file",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          },
+          "limit": {
+           "type": "integer",
+           "description": "line cap"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       {
+        "type": "function",
+        "name": "write",
+        "description": "Write a file",
+        "parameters": {
+         "properties": {
+          "title": {
+           "type": "string"
+          },
+          "items": {
+           "items": {
+            "properties": {
+             "name": {
+              "type": "string"
+             }
+            },
+            "required": [
+             "name"
+            ],
+            "type": "object"
+           },
+           "type": "array"
+          }
+         },
+         "required": [
+          "title"
+         ],
+         "type": "object"
+        }
+       }
+      ],
+      "tool_choice": "required"
+     }
+    }
+   },
+   {
+    "chunk_blocks": "responses"
+   },
+   {
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "tool_calls",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "tool_call_start",
+    "index": 0,
+    "tool": "READ",
+    "call_id": "call_1"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 0,
+    "delta": "{\"path\":"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 0,
+    "delta": "\"x\"}"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 1,
+    "delta": "{bad"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "tool_call_start",
+    "index": 2,
+    "tool": "write",
+    "call_id": "call_3"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 2,
+    "delta": "{}"
+   },
+   {
+    "type": "tool_call",
+    "tool": "read",
+    "wire_tool": "READ",
+    "args": {
+     "path": "x"
+    },
+    "arguments_raw": "{\"path\":\"x\"}",
+    "call_id": "call_1"
+   },
+   {
+    "type": "tool_call",
+    "tool": "missing",
+    "wire_tool": "missing",
+    "args": {},
+    "arguments_raw": "{bad",
+    "call_id": "call_2",
+    "invalid": true
+   },
+   {
+    "type": "tool_call",
+    "tool": "write",
+    "wire_tool": "write",
+    "args": {},
+    "arguments_raw": "{}",
+    "call_id": "call_3"
+   },
+   {
+    "type": "finish",
+    "reason": "tool_calls",
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "responses/http_400": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "System one\n\nSystem two"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000
+    },
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000
+     }
+    }
+   },
+   {
+    "finish": "failed",
+    "reason": "http_400",
+    "error": {
+     "type": "RuntimeError",
+     "message": "bad request ☃"
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "error",
+    "error": {
+     "type": "Exception",
+     "message": "Responses API 400: bad request ☃"
+    }
+   }
+  ]
+ },
+ "responses/http_429": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "System one\n\nSystem two"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000
+    },
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000
+     }
+    }
+   },
+   {
+    "finish": "failed",
+    "reason": "http_429",
+    "error": {
+     "type": "RuntimeError",
+     "message": "slow down"
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "error",
+    "error": {
+     "type": "RetryableError",
+     "message": "Responses API 429: slow down",
+     "status_code": 429,
+     "headers": {
+      "retry-after": "3"
+     }
+    }
+   }
+  ]
+ },
+ "responses/http_500": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "System one\n\nSystem two"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000
+    },
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000
+     }
+    }
+   },
+   {
+    "finish": "failed",
+    "reason": "http_500",
+    "error": {
+     "type": "RuntimeError",
+     "message": "upstream"
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "error",
+    "error": {
+     "type": "RetryableError",
+     "message": "Responses API 500: upstream",
+     "status_code": 500
+    }
+   }
+  ]
+ },
+ "responses/incomplete_max_output": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "System one\n\nSystem two"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000
+    },
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000
+     }
+    }
+   },
+   {
+    "chunk_blocks": "responses"
+   },
+   {
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "failed",
+    "reason": null,
+    "error": {
+     "type": "RuntimeError",
+     "message": "max_output_tokens: {\"reason\": \"max_output_tokens\"}"
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "usage",
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "error",
+    "error": {
+     "type": "OutputLimitReached",
+     "message": "max_output_tokens: {\"reason\": \"max_output_tokens\"}"
+    }
+   }
+  ]
+ },
+ "responses/malformed_sse": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "System one\n\nSystem two"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000
+    },
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000
+     }
+    }
+   },
+   {
+    "chunk_blocks": "responses"
+   },
+   {
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "plan"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hi"
+   },
+   {
+    "type": "text_delta",
+    "text": " there"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "responses/missing_api_base": {
+  "sent": [],
+  "wrapper": [],
+  "events": [
+   {
+    "type": "error",
+    "error": {
+     "type": "Exception",
+     "message": "No api_base configured"
+    }
+   }
+  ]
+ },
+ "responses/missing_api_key": {
+  "sent": [],
+  "wrapper": [],
+  "events": [
+   {
+    "type": "error",
+    "error": {
+     "type": "Exception",
+     "message": "No API key configured for provider 'openai'"
+    }
+   }
+  ]
+ },
+ "responses/no_completed": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "System one\n\nSystem two"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000
+    },
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000
+     }
+    }
+   },
+   {
+    "chunk_blocks": "responses"
+   },
+   {
+    "finish": "failed",
+    "reason": null,
+    "error": {
+     "type": "RuntimeError",
+     "message": "模型回复传输中断，未收到完整结束标记。请重试；已收到的片段不作为最终答复。"
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "text_delta",
+    "text": "cut"
+   },
+   {
+    "type": "error",
+    "error": {
+     "type": "RuntimeError",
+     "message": "模型回复传输中断，未收到完整结束标记。请重试；已收到的片段不作为最终答复。"
+    }
+   }
+  ]
+ },
+ "responses/plain_gpt5_default_effort": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json"
+    },
+    "json": {
+     "model": "gpt-5",
+     "input": [
+      {
+       "role": "system",
+       "content": "System one\n\nSystem two"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      },
+      {
+       "role": "assistant",
+       "content": "partial"
+      }
+     ],
+     "reasoning": {
+      "effort": "medium",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 64000
+    },
+    "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5",
+      "input": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       },
+       {
+        "role": "assistant",
+        "content": "partial"
+       }
+      ],
+      "reasoning": {
+       "effort": "medium",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 64000
+     }
+    }
+   },
+   {
+    "chunk_blocks": "responses"
+   },
+   {
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "tool_calls",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "usage",
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "reasoning_delta",
+    "text": "plan a"
+   },
+   {
+    "type": "reasoning_delta",
+    "text": "plan b"
+   },
+   {
+    "type": "text_delta",
+    "text": "Batched"
+   },
+   {
+    "type": "tool_call_start",
+    "index": 0,
+    "tool": "read",
+    "call_id": "call_9"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 0,
+    "delta": "{\"path\":\"b\"}"
+   },
+   {
+    "type": "tool_call",
+    "tool": "read",
+    "wire_tool": "read",
+    "args": {
+     "path": "b"
+    },
+    "arguments_raw": "{\"path\":\"b\"}",
+    "call_id": "call_9",
+    "invalid": true
+   },
+   {
+    "type": "finish",
+    "reason": "tool_calls",
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "responses/replay_items": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "System one\n\nSystem two"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      },
+      {
+       "type": "reasoning",
+       "id": "rs_1"
+      },
+      {
+       "role": "user",
+       "content": "more"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000
+    },
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_1"
+       },
+       {
+        "role": "user",
+        "content": "more"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000
+     }
+    }
+   },
+   {
+    "chunk_blocks": "responses"
+   },
+   {
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "plan"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hi"
+   },
+   {
+    "type": "text_delta",
+    "text": " there"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "responses/response_id_changed": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "System one\n\nSystem two"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000
+    },
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000
+     }
+    }
+   },
+   {
+    "chunk_blocks": "responses"
+   },
+   {
+    "finish": "failed",
+    "reason": null,
+    "error": {
+     "type": "RuntimeError",
+     "message": "Responses stream changed response id before completion"
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "error",
+    "error": {
+     "type": "RuntimeError",
+     "message": "Responses stream changed response id before completion"
+    }
+   }
+  ]
+ },
+ "responses/streamed_text": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "System one\n\nSystem two"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000,
+     "tools": [
+      {
+       "type": "function",
+       "name": "read",
+       "description": "Read a file",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      },
+      {
+       "type": "function",
+       "name": "write",
+       "description": "Write a file",
+       "parameters": {
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "items": {
+          "items": {
+           "properties": {
+            "name": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "name"
+           ],
+           "type": "object"
+          },
+          "type": "array"
+         }
+        },
+        "required": [
+         "title"
+        ],
+        "type": "object"
+       }
+      }
+     ]
+    },
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000,
+      "tools": [
+       {
+        "type": "function",
+        "name": "read",
+        "description": "Read a file",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          },
+          "limit": {
+           "type": "integer",
+           "description": "line cap"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       {
+        "type": "function",
+        "name": "write",
+        "description": "Write a file",
+        "parameters": {
+         "properties": {
+          "title": {
+           "type": "string"
+          },
+          "items": {
+           "items": {
+            "properties": {
+             "name": {
+              "type": "string"
+             }
+            },
+            "required": [
+             "name"
+            ],
+            "type": "object"
+           },
+           "type": "array"
+          }
+         },
+         "required": [
+          "title"
+         ],
+         "type": "object"
+        }
+       }
+      ]
+     }
+    }
+   },
+   {
+    "chunk_blocks": "responses"
+   },
+   {
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "plan"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hi"
+   },
+   {
+    "type": "text_delta",
+    "text": " there"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "responses/variant_none": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json"
+    },
+    "json": {
+     "model": "gpt-5.4",
+     "input": [
+      {
+       "role": "system",
+       "content": "System one\n\nSystem two"
+      },
+      {
+       "role": "user",
+       "content": "hi"
+      }
+     ],
+     "reasoning": {
+      "effort": "none",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 128000
+    },
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.4",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.4",
+      "input": [
+       {
+        "role": "system",
+        "content": "System one\n\nSystem two"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "reasoning": {
+       "effort": "none",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 128000
+     }
+    }
+   },
+   {
+    "chunk_blocks": "responses"
+   },
+   {
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "plan"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hi"
+   },
+   {
+    "type": "text_delta",
+    "text": " there"
+   },
+   {
+    "type": "usage",
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ]
+ },
+ "stream_llm/litellm_error": {
+  "sent": [
+   {
+    "model": "openai/gpt-4o",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System"
+     },
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": null,
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+    "num_retries": 0
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-4o",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openai/gpt-4o",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "tools": null,
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+      "num_retries": 0
+     }
+    }
+   },
+   {
+    "finish": "failed",
+    "reason": null,
+    "error": {
+     "type": "RuntimeError",
+     "message": "Provider returned error 503"
+    }
+   },
+   {
+    "billing": {
+     "usage": null,
+     "credits": "0.25",
+     "purpose": "chat"
+    }
+   }
+  ],
+  "meter": [
+   {
+    "meter_start": {
+     "model_id": "openai/gpt-4o",
+     "session_id": null,
+     "user_id": null,
+     "message_id": "m1",
+     "kind": "chat"
+    }
+   },
+   {
+    "meter_finish": null
+   }
+  ],
+  "events": [
+   {
+    "type": "error",
+    "error": {
+     "type": "RuntimeError",
+     "message": "Provider returned error 503"
+    }
+   }
+  ]
+ },
+ "stream_llm/litellm_text": {
+  "sent": [
+   {
+    "model": "openai/qwen3.8-flash",
+    "messages": [
+     {
+      "role": "system",
+      "content": "System"
+     },
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "read",
+       "description": "Read a file",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "write",
+       "description": "Write a file",
+       "parameters": {
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "items": {
+          "items": {
+           "properties": {
+            "name": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "name"
+           ],
+           "type": "object"
+          },
+          "type": "array"
+         }
+        },
+        "required": [
+         "title"
+        ],
+        "type": "object"
+       }
+      }
+     }
+    ],
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 32000,
+    "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+    "num_retries": 0,
+    "extra_body": {
+     "reasoning_effort": "xhigh"
+    }
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/qwen3.8-flash",
+     "capture_level": "adapter_input",
+     "payload": {
+      "model": "openai/qwen3.8-flash",
+      "messages": [
+       {
+        "role": "system",
+        "content": "System"
+       },
+       {
+        "role": "user",
+        "content": "hi"
+       }
+      ],
+      "tools": [
+       {
+        "type": "function",
+        "function": {
+         "name": "read",
+         "description": "Read a file",
+         "parameters": {
+          "properties": {
+           "path": {
+            "description": "file to read",
+            "type": "string"
+           },
+           "limit": {
+            "type": "integer",
+            "description": "line cap"
+           }
+          },
+          "required": [
+           "path"
+          ],
+          "type": "object"
+         }
+        }
+       },
+       {
+        "type": "function",
+        "function": {
+         "name": "write",
+         "description": "Write a file",
+         "parameters": {
+          "properties": {
+           "title": {
+            "type": "string"
+           },
+           "items": {
+            "items": {
+             "properties": {
+              "name": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "name"
+             ],
+             "type": "object"
+            },
+            "type": "array"
+           }
+          },
+          "required": [
+           "title"
+          ],
+          "type": "object"
+         }
+        }
+       }
+      ],
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "max_tokens": 32000,
+      "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+      "num_retries": 0,
+      "extra_body": {
+       "reasoning_effort": "xhigh"
+      }
+     }
+    }
+   },
+   {
+    "chunk_blocks": "litellm"
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "stop",
+    "error": null
+   },
+   {
+    "billing": {
+     "usage": {
+      "input": 100,
+      "output": 20,
+      "total": 120,
+      "cache": 0,
+      "cache_read": 0,
+      "cache_write": 0,
+      "cache_write_1h": 0,
+      "cache_read_explicit": 0
+     },
+     "credits": "0.25",
+     "purpose": "chat"
+    }
+   }
+  ],
+  "meter": [
+   {
+    "meter_start": {
+     "model_id": "openai/qwen3.8-flash",
+     "session_id": null,
+     "user_id": null,
+     "message_id": "m1",
+     "kind": "chat"
+    }
+   },
+   {
+    "meter_finish": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "reasoning_delta",
+    "text": "thinking"
+   },
+   {
+    "type": "text_delta",
+    "text": "Hello"
+   },
+   {
+    "type": "text_delta",
+    "text": " world"
+   },
+   {
+    "type": "finish",
+    "reason": "stop",
+    "usage": {
+     "input": 100,
+     "output": 20,
+     "total": 120,
+     "cache": 0,
+     "cache_read": 0,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0,
+     "cost": 0.25,
+     "credits": "0.25"
+    }
+   }
+  ]
+ },
+ "stream_llm/responses_calls": {
+  "sent": [
+   {
+    "method": "POST",
+    "url": "https://gw.invalid/v1/responses?api-version=2025-03-01-preview",
+    "headers": {
+     "Authorization": "Bearer test-key",
+     "Content-Type": "application/json",
+     "Anthropic-Beta": "a,b",
+     "OpenAI-Beta": "responses-v1"
+    },
+    "json": {
+     "model": "gpt-5.2",
+     "input": [
+      {
+       "role": "system",
+       "content": "System"
+      },
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "input_text",
+         "text": "look"
+        },
+        {
+         "type": "input_image",
+         "image_url": "data:image/png;base64,iVBORw0KGgo="
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "content": "Reading it."
+      },
+      {
+       "type": "function_call",
+       "id": "fc_abc",
+       "call_id": "fc_abc",
+       "name": "read",
+       "arguments": "{\"path\":\"a\"}"
+      },
+      {
+       "type": "function_call",
+       "id": "fc_63d747f0e2c4cf3c19ac1b3fa835892b",
+       "call_id": "fc_63d747f0e2c4cf3c19ac1b3fa835892b",
+       "name": "write",
+       "arguments": "{}"
+      },
+      {
+       "type": "function_call_output",
+       "call_id": "fc_abc",
+       "output": "file body"
+      },
+      {
+       "type": "function_call_output",
+       "call_id": "fc_63d747f0e2c4cf3c19ac1b3fa835892b",
+       "output": "{\"ok\": true}"
+      },
+      {
+       "role": "user",
+       "content": "next"
+      }
+     ],
+     "reasoning": {
+      "effort": "xhigh",
+      "summary": "detailed"
+     },
+     "stream": true,
+     "max_output_tokens": 4000,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "tools": [
+      {
+       "type": "function",
+       "name": "read",
+       "description": "Read a file",
+       "parameters": {
+        "properties": {
+         "path": {
+          "description": "file to read",
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer",
+          "description": "line cap"
+         }
+        },
+        "required": [
+         "path"
+        ],
+        "type": "object"
+       }
+      },
+      {
+       "type": "function",
+       "name": "write",
+       "description": "Write a file",
+       "parameters": {
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "items": {
+          "items": {
+           "properties": {
+            "name": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "name"
+           ],
+           "type": "object"
+          },
+          "type": "array"
+         }
+        },
+        "required": [
+         "title"
+        ],
+        "type": "object"
+       }
+      }
+     ],
+     "tool_choice": "required"
+    },
+    "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)"
+   }
+  ],
+  "wrapper": [
+   {
+    "begin": {
+     "purpose": "chat",
+     "model": "openai/gpt-5.2",
+     "capture_level": "provider_wire",
+     "payload": {
+      "model": "gpt-5.2",
+      "input": [
+       {
+        "role": "system",
+        "content": "System"
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "look"
+         },
+         {
+          "type": "input_image",
+          "image_url": "data:image/png;base64,iVBORw0KGgo="
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": "Reading it."
+       },
+       {
+        "type": "function_call",
+        "id": "fc_abc",
+        "call_id": "fc_abc",
+        "name": "read",
+        "arguments": "{\"path\":\"a\"}"
+       },
+       {
+        "type": "function_call",
+        "id": "fc_63d747f0e2c4cf3c19ac1b3fa835892b",
+        "call_id": "fc_63d747f0e2c4cf3c19ac1b3fa835892b",
+        "name": "write",
+        "arguments": "{}"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "fc_abc",
+        "output": "file body"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "fc_63d747f0e2c4cf3c19ac1b3fa835892b",
+        "output": "{\"ok\": true}"
+       },
+       {
+        "role": "user",
+        "content": "next"
+       }
+      ],
+      "reasoning": {
+       "effort": "xhigh",
+       "summary": "detailed"
+      },
+      "stream": true,
+      "max_output_tokens": 4000,
+      "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+      "tools": [
+       {
+        "type": "function",
+        "name": "read",
+        "description": "Read a file",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          },
+          "limit": {
+           "type": "integer",
+           "description": "line cap"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       {
+        "type": "function",
+        "name": "write",
+        "description": "Write a file",
+        "parameters": {
+         "properties": {
+          "title": {
+           "type": "string"
+          },
+          "items": {
+           "items": {
+            "properties": {
+             "name": {
+              "type": "string"
+             }
+            },
+            "required": [
+             "name"
+            ],
+            "type": "object"
+           },
+           "type": "array"
+          }
+         },
+         "required": [
+          "title"
+         ],
+         "type": "object"
+        }
+       }
+      ],
+      "tool_choice": "required"
+     }
+    }
+   },
+   {
+    "chunk_blocks": "responses"
+   },
+   {
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   },
+   {
+    "finish": "completed",
+    "reason": "tool_calls",
+    "error": null
+   },
+   {
+    "billing": {
+     "usage": {
+      "input": 50,
+      "output": 9,
+      "total": 59,
+      "cache": 10,
+      "cache_read": 10,
+      "cache_write": 0,
+      "cache_write_1h": 0,
+      "cache_read_explicit": 0
+     },
+     "credits": "0.25",
+     "purpose": "chat"
+    }
+   }
+  ],
+  "meter": [
+   {
+    "meter_start": {
+     "model_id": "openai/gpt-5.2",
+     "session_id": null,
+     "user_id": null,
+     "message_id": "m1",
+     "kind": "chat"
+    }
+   },
+   {
+    "meter_finish": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0
+    }
+   }
+  ],
+  "events": [
+   {
+    "type": "tool_call_start",
+    "index": 0,
+    "tool": "READ",
+    "call_id": "call_1"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 0,
+    "delta": "{\"path\":"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 0,
+    "delta": "\"x\"}"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 1,
+    "delta": "{bad"
+   },
+   {
+    "type": "tool_call_start",
+    "index": 2,
+    "tool": "write",
+    "call_id": "call_3"
+   },
+   {
+    "type": "tool_call_args_delta",
+    "index": 2,
+    "delta": "{}"
+   },
+   {
+    "type": "tool_call",
+    "tool": "read",
+    "wire_tool": "READ",
+    "args": {
+     "path": "x"
+    },
+    "arguments_raw": "{\"path\":\"x\"}",
+    "call_id": "call_1"
+   },
+   {
+    "type": "tool_call",
+    "tool": "missing",
+    "wire_tool": "missing",
+    "args": {},
+    "arguments_raw": "{bad",
+    "call_id": "call_2",
+    "invalid": true
+   },
+   {
+    "type": "tool_call",
+    "tool": "write",
+    "wire_tool": "write",
+    "args": {},
+    "arguments_raw": "{}",
+    "call_id": "call_3"
+   },
+   {
+    "type": "finish",
+    "reason": "tool_calls",
+    "usage": {
+     "input": 50,
+     "output": 9,
+     "total": 59,
+     "cache": 10,
+     "cache_read": 10,
+     "cache_write": 0,
+     "cache_write_1h": 0,
+     "cache_read_explicit": 0,
+     "cost": 0.25,
+     "credits": "0.25"
+    }
+   }
+  ]
+ }
+}

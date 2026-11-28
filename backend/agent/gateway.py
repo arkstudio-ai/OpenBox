@@ -155,18 +155,24 @@ async def _on_request(request):
         await observation.on_request(request)
 
 
+def _pooled(clients, create):
+    """The HTTP pool of the running event loop, created again once closed."""
+    loop = asyncio.get_running_loop()
+    client = clients.get(loop)
+    if client is None or getattr(client, "is_closed", False):
+        client = clients[loop] = create()
+    return client
+
+
 def sdk_client(provider, timeout):
     """Use the same verified proxy policy, with a reusable observable HTTP pool."""
     if not provider.get("api_key") or not provider.get("api_base"):
         return None  # preserve SDK/environment resolution for unconfigured routes
     from openai import AsyncOpenAI
     from agent.sse_transport import preserve_completed_sse
-    loop = asyncio.get_running_loop()
-    client = _clients.get(loop)
-    if client is None or client.is_closed:
-        client = _clients[loop] = httpx.AsyncClient(
-            timeout=timeout, event_hooks={"request": [_on_request], "response": [preserve_completed_sse]},
-            limits=httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=30))
+    client = _pooled(_clients, lambda: httpx.AsyncClient(
+        timeout=timeout, event_hooks={"request": [_on_request], "response": [preserve_completed_sse]},
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=30)))
     return AsyncOpenAI(api_key=provider["api_key"], base_url=provider["api_base"],
                        organization=provider.get("organization"), http_client=client,
                        max_retries=0, timeout=timeout)
@@ -200,13 +206,9 @@ def responses_client():
     closes its connection instead. ``close_clients`` closes it on shutdown.
     """
     from agent.sse_transport import preserve_completed_sse
-    loop = asyncio.get_running_loop()
-    client = _responses_clients.get(loop)
-    if client is None or getattr(client, "is_closed", False):
-        client = _responses_clients[loop] = httpx.AsyncClient(
-            event_hooks={"response": [preserve_completed_sse]},
-            limits=httpx.Limits(max_connections=None, max_keepalive_connections=20, keepalive_expiry=30))
-    return client
+    return _pooled(_responses_clients, lambda: httpx.AsyncClient(
+        event_hooks={"response": [preserve_completed_sse]},
+        limits=httpx.Limits(max_connections=None, max_keepalive_connections=20, keepalive_expiry=30)))
 
 
 async def close_clients():

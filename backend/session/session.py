@@ -28,7 +28,9 @@ async def _assert_run_fence(
     *,
     session_id: str,
     user_id: str,
+    session_locked: bool = False,
 ) -> None:
+    """``session_locked``: the caller already holds the owned Session row lock."""
     if run_fence is None:
         return
     fence_session_id, run_id, generation = run_fence
@@ -36,6 +38,12 @@ async def _assert_run_fence(
         from agent.driver import LeaseLostError
 
         raise LeaseLostError("agent transcript fence targets another session")
+    if session_locked:
+        from agent.driver import _assert_owned_driver_fence_locked
+
+        await _assert_owned_driver_fence_locked(
+            db, session_id=session_id, user_id=user_id, run_id=run_id, generation=generation)
+        return
     from agent.driver import assert_run_fence_locked
 
     await assert_run_fence_locked(
@@ -85,6 +93,11 @@ class Session(BaseModel):
     light_production: dict | None = Field(default=None, exclude=True)
 
 
+def _stored_token_usage(value) -> TokenUsage | None:
+    """A ``sessions.token_usage`` column value as the Session model reads it."""
+    return TokenUsage(**value) if value and isinstance(value, dict) and any(value.values()) else None
+
+
 def _orm_to_session(row: SessionORM) -> Session:
     """Convert a SessionORM row to a Pydantic Session model."""
     from light.production_title import production_title
@@ -106,7 +119,7 @@ def _orm_to_session(row: SessionORM) -> Session:
         additions=row.additions or 0,
         deletions=row.deletions or 0,
         files_changed=row.files_changed or 0,
-        token_usage=TokenUsage(**row.token_usage) if row.token_usage and isinstance(row.token_usage, dict) and any(row.token_usage.values()) else None,
+        token_usage=_stored_token_usage(row.token_usage),
         slug=row.slug or "",
         project_id=row.project_id or "default",
         parent_id=row.parent_id,
@@ -792,35 +805,52 @@ async def update_session_tokens(
     *,
     run_fence: RunFence | None = None,
 ) -> None:
-    """Accumulate step-level tokens into session-level token_usage and broadcast."""
-    session = await get_session(session_id, user_id=user_id)
-    if not session:
-        return
+    """Accumulate step-level tokens into session-level token_usage and broadcast.
 
-    # Get or initialize cumulative usage
-    cu = session.token_usage or TokenUsage()
-    cu.input += step_tokens.input
-    cu.output += step_tokens.output
-    cu.cache += step_tokens.cache
-    cu.total += step_tokens.total or (step_tokens.input + step_tokens.output)
-    cu.cost += step_tokens.cost
-    if step_tokens.credits is not None:
-        from decimal import Decimal
-        cu.credits = str(Decimal(cu.credits or "0") + Decimal(step_tokens.credits))
+    The counters are read and written back in one transaction: the read
+    takes the Session row lock the run fence takes anyway (Session, then
+    Driver), so no other writer of the row lands between them. Without a
+    fence, SQLite's write lock is taken before the read. A missing or
+    deleted session is left alone, as before, without checking the fence.
+    Token counters record consumption that already happened, so a revoked
+    run's ticket does not refuse them (``update_session`` exempts them too).
+    """
+    async with get_db_session() as db:
+        if run_fence is None:
+            from session.internal_parts import begin_session_write
+            await begin_session_write(db)
+        stored = (await db.execute(
+            select(SessionORM.token_usage, SessionORM.model, SessionORM.is_deleted).where(
+                SessionORM.id == session_id,
+                SessionORM.user_id == user_id,
+            ).with_for_update()
+        )).one_or_none()
+        if stored is None or stored.is_deleted:
+            return
+        await _assert_run_fence(db, run_fence, session_id=session_id, user_id=user_id, session_locked=True)
 
-    # Context window = last step's total tokens (input + output), matching opencode's isOverflow
-    cu.context = step_tokens.total or (step_tokens.input + step_tokens.output)
+        # Get or initialize cumulative usage
+        cu = _stored_token_usage(stored.token_usage) or TokenUsage()
+        cu.input += step_tokens.input
+        cu.output += step_tokens.output
+        cu.cache += step_tokens.cache
+        cu.total += step_tokens.total or (step_tokens.input + step_tokens.output)
+        cu.cost += step_tokens.cost
+        if step_tokens.credits is not None:
+            from decimal import Decimal
+            cu.credits = str(Decimal(cu.credits or "0") + Decimal(step_tokens.credits))
 
-    # Always update limit based on current model (supports model switching)
-    from agent.compaction import get_model_context_limit
-    cu.limit = get_model_context_limit(session.model) if session.model else 200_000
+        # Context window = last step's total tokens (input + output), matching opencode's isOverflow
+        cu.context = step_tokens.total or (step_tokens.input + step_tokens.output)
 
-    await _write_session_fields(
-        session_id,
-        user_id,
-        run_fence=run_fence,
-        token_usage=cu,
-    )
+        # Always update limit based on current model (supports model switching)
+        from agent.compaction import get_model_context_limit
+        cu.limit = get_model_context_limit(stored.model) if stored.model else 200_000
+
+        await db.execute(update(SessionORM).where(
+            SessionORM.id == session_id,
+            SessionORM.user_id == user_id,
+        ).values(token_usage=cu.model_dump(), updated_at=datetime.now(timezone.utc)))
 
     from bus.events import SESSION_UPDATED
     payload = {

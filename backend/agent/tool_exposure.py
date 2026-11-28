@@ -22,7 +22,10 @@ from agent.intent_packs import (
     registered_intent_packs,
     registered_resident_candidates,
 )
+from core.log import create_logger
 from tool.tool import ToolInfo
+
+log = create_logger("agent.tool_exposure")
 
 
 ToolSource = Literal["builtin", "custom", "mcp", "synthetic"]
@@ -427,12 +430,23 @@ def _promotion_enabled(signals: ExposureSignals) -> bool:
     return agent_tuning_enabled("resident_tool_promotion", signals.workspace_id or None)
 
 
+_empty_table_logged = False
+
+
 def intent_table_for(signals: ExposureSignals) -> IntentPackTable:
     """The domain packages' table while ``domain_intent_packs`` is on, else the legacy one."""
+    global _empty_table_logged
     from core.config import agent_tuning_enabled
 
     if agent_tuning_enabled("domain_intent_packs", signals.workspace_id or None):
-        return registered_intent_packs()
+        table = registered_intent_packs()
+        if not table.packs and not _empty_table_logged:
+            # An entry point that registers no domain tool packs preloads
+            # nothing; discovery still finds every tool. Say so once.
+            _empty_table_logged = True
+            log.warning("domain_intent_packs is on but no tool pack declares intent packs; "
+                        "nothing is preloaded (register them as main.py does)")
+        return table
     return LEGACY_INTENT_TABLE
 
 

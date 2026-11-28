@@ -1285,7 +1285,14 @@ def main(argv: list[str] | None = None) -> int:
                           max_tokens=args.max_tokens, run_timeout=args.run_timeout, label=args.label,
                           keep_dirs=args.keep_dirs, log_level=logging.WARNING if args.verbose else logging.CRITICAL)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    result = asyncio.run(run_suite(tasks, options, args.output))
+    # The domain tool packs main.py registers declare intent packs and resident
+    # candidates; they add no tools and are read only while domain_intent_packs
+    # or resident_tool_promotion is on, so runs with those off are unchanged.
+    from agent.extensions import KernelExtensions, use
+    from tool.domain_packs import PlatformToolPacks
+    from video.tool_pack import VideoToolPacks
+    with use(KernelExtensions().add(PlatformToolPacks()).add(VideoToolPacks())):
+        result = asyncio.run(run_suite(tasks, options, args.output))
     print(summary_table(result))
     print(f"results: {args.output}")
     return 0

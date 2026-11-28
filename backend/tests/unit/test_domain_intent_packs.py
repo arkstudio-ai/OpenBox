@@ -234,6 +234,25 @@ def test_duplicate_and_malformed_packs_are_rejected():
     assert table.members("same") == ("cron",)
 
 
+async def test_collected_signals_carry_the_workspace_only_for_the_switch(monkeypatch):
+    from agent import exposure_signals
+
+    async def false(*args):
+        return False
+
+    async def no_assets(*args):
+        return ()
+
+    monkeypatch.setattr(exposure_signals, "_has_open_todos", false)
+    monkeypatch.setattr(exposure_signals, "_has_video_state", false)
+    monkeypatch.setattr(exposure_signals, "_deliverable_asset_ids", no_assets)
+    signals = await exposure_signals.collect_exposure_signals(
+        [], session_id="s1", user_id="u1", workspace_id="ws_internal")
+    assert signals.workspace_id == "ws_internal"
+    assert signals == ExposureSignals(workspace_id="ws_internal")
+    assert (await exposure_signals.collect_exposure_signals([], session_id="s1", user_id="u1")).workspace_id == ""
+
+
 def test_domain_tool_packs_add_no_tools_and_never_refuse():
     import asyncio
 

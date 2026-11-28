@@ -327,7 +327,8 @@ async def collect_exposure_signals(
     unexpired boolean for the same user and session.  A successful result,
     including an explicit ``False``, always replaces the fallback.
     ``workspace_id`` is carried through only to select agent_tuning switches
-    (``domain_intent_packs``); it is read nowhere else and queries nothing.
+    (``domain_intent_packs``, ``resident_tool_promotion``); it is read
+    nowhere else and queries nothing.
     """
 
     from agent.tool_exposure import ExposureSignals

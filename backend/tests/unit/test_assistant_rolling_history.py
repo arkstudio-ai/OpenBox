@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import func, select
 
-from agent import inbox, loop, processor
+from agent import context_pressure, inbox, loop, processor
 from agent.compaction import ROLLING_RETRY_MINUTES
 from agent.driver import reserve_run
 from agent.tool_resolution import ResolvedStepTools
@@ -43,8 +43,8 @@ def runtime(monkeypatch):
         return ResolvedStepTools(tools={tool.id: tool for tool in assistant_tools}, catalogue_availability="available")
 
     monkeypatch.setattr(loop, "resolve_step_tools", tools)
-    monkeypatch.setattr(loop, "ASSISTANT_ROLLING_MESSAGES", 6)
-    monkeypatch.setattr(loop, "ASSISTANT_ROLLING_TAIL_TURNS", 2)
+    monkeypatch.setattr(context_pressure, "ASSISTANT_ROLLING_MESSAGES", 6)
+    monkeypatch.setattr(context_pressure, "ASSISTANT_ROLLING_TAIL_TURNS", 2)
     payloads, summaries = [], []
 
     async def answer(**kwargs):
@@ -114,7 +114,7 @@ async def test_old_history_rolls_into_a_summary_after_the_answer(runtime):
     assert len(runtime.payloads) == 4  # no further answer after the summary
     assert await count(main, "assistant.budget.request", turn_id=settled.message_id) == 1
     surface = await load_canonical_model_surface(main.id, user_id=owner)
-    assert len(surface.messages) <= 2 + 2 * loop.ASSISTANT_ROLLING_TAIL_TURNS
+    assert len(surface.messages) <= 2 + 2 * context_pressure.ASSISTANT_ROLLING_TAIL_TURNS
     await human_turn(main, owner, "FIFTH 第五个问题")
     latest = runtime.payloads[-1]
     assert "ROLLING_SUMMARY_1" in latest and "FIFTH" in latest and "FOURTH" in latest

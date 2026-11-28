@@ -30,13 +30,19 @@ from agent.agent import get_agent, AgentDef
 from agent.caching import session_cache_key
 from agent.compaction import (
     ASSISTANT_SUMMARY_RULES,
-    STAGE_RESUME_ORIGIN,
-    create_compaction,
-    get_model_context_limit,
-    is_overflow,
+    get_model_context_limit,  # noqa: F401 - tests patch these on the loop
+    is_overflow,  # noqa: F401
     is_stage_summary_continuation,
-    process_compaction,
-    prune_tool_outputs,
+)
+from agent.context_pressure import (
+    CANDIDATE_COMPACT,
+    CANDIDATE_EXHAUSTED,
+    CANDIDATE_PRUNED,
+    COMPACTION_EXHAUSTED,
+    COMPACTION_NEXT_STEP,
+    ContextPressure,
+    _find_pending_compaction,
+    roll_assistant_history,
 )
 from agent.context_stall import CONTEXT_STALLED_MESSAGE, ContextStallDetector, recent_step_input_tokens
 from agent.hooks import ToolHooks
@@ -139,8 +145,8 @@ from models.message import (
     StepStartPart, RetryPart, PatchPart, PatchFile,
 )
 from session.session import (
-    get_session, update_session, update_session_context, set_session_status,
-    create_assistant_message, create_user_message, update_message_info, save_part, get_messages,
+    get_session, update_session, set_session_status,
+    create_assistant_message, update_message_info, save_part, get_messages,
 )
 from snapshot import snapshot
 from tool.tool import ToolContext, ToolResult
@@ -150,14 +156,6 @@ from core.log import create_logger
 
 log = create_logger("agent.loop")
 
-# The personal assistant keeps one conversation for good. After an ordinary
-# turn has answered, history beyond this many model-visible messages is folded
-# into a rolling summary, keeping the newest turns verbatim, so the model
-# surface each step projects stays bounded (PERSONAL_ASSISTANT_DESIGN_V2.md 8.6).
-ASSISTANT_ROLLING_MESSAGES = 120
-ASSISTANT_ROLLING_TAIL_TURNS = 8
-ASSISTANT_ROLLING_TAIL_TOKENS = 16_000
-ASSISTANT_ROLLING_SECONDS = 180
 # Transport retries of one provider step before it is closed as failed.
 MAX_LLM_RETRIES = 5
 
@@ -363,9 +361,9 @@ class _Run:
         "last_finished", "config", "memory_turn_contexts", "device_locales",
         "inbox_accepted_at", "retry_choice", "session_model_id", "model_id",
         "doom_loop_history", "fresh_reveals", "continued_tools", "reuse_tool_scope",
-        "used_tool_ids", "exposure_user", "context_stall", "run_id", "compact_fail_count",
-        "provider_compact_fail_count", "stage_summary_paused", "last_step_info",
-        "inbox_turn_boundary_closed", "task_continuation",
+        "used_tool_ids", "exposure_user", "context_stall", "run_id",
+        "pressure",  # agent.context_pressure.ContextPressure: compaction counters and band
+        "last_step_info", "inbox_turn_boundary_closed", "task_continuation",
         # first set in _claim_step_inputs
         "parent_id", "model_surface", "msgs", "compaction_pending", "scan", "last_user",
         "last_assistant",
@@ -393,14 +391,13 @@ class _Run:
         # first set in _measure_tool_payload
         "single_candidate", "todo_notice_snapshot", "llm_messages",
         # first set in _size_step_request
-        "prompt_cache_key", "stage_threshold", "user_variant", "request_prefix", "observed",
+        "prompt_cache_key", "user_variant", "request_prefix", "observed",
         # first set in _open_assistant_step
         "step_start", "assistant_info", "start_snapshot", "runtime_prepared",
         # first set in _run_provider_step
         "provider_attempt_number", "budget_attempt_number", "prepared_attempt",
         "provider_tool_choice", "request_admitted", "candidate_compaction", "candidate_error",
-        "candidate_pruned", "candidate_prune_tokens", "candidate_observed", "retry_started_at",
-        "result",
+        "retry_started_at", "result",
         # first set in _settle_step_result
         "structured_complete", "finish_reason", "guided_complete", "coordinated",
         "collected_text", "total_usage", "step_duration",
@@ -732,9 +729,8 @@ async def _start_run(r: _Run) -> bool:
     # Cleanup is scoped to this generation.  A legacy overlapping worker
     # must never mark another generation's pending tool cards as aborted.
     r.run_message_ids = set()
-    r.compact_fail_count = 0  # Consecutive proactive compaction failures
-    r.provider_compact_fail_count = 0
-    r.stage_summary_paused = False
+    r.pressure = ContextPressure(r.config.compaction, session_id=r.session_id, user_id=r.user_id,
+                                 run_fence=r.run_fence, generation=r.lease.generation)
 
     r.last_step_info = None  # Persists an explicit aborted boundary between steps.
     from agent.inbox import run_has_claimed_turn
@@ -784,76 +780,32 @@ async def _roll_assistant_history(r: _Run) -> None:
     Runs once the turn's outcome is recorded, so stopping the summary or
     any failure in it never changes that outcome. The summary has its
     own deadline; the user's Stop ends it early. Only a lost lease,
-    revocation or cancellation propagates.
+    revocation or cancellation propagates. The summary itself is
+    ``agent.context_pressure.roll_assistant_history``.
     """
     from agent.driver import LeaseLostError
     from question import runtime as question_runtime
-    from session.agent_event_log import load_canonical_model_surface
     try:
-        surface = await load_canonical_model_surface(
-            r.session_id, user_id=r.user_id, run_fence=r.run_fence, repair_tail=False,
+        await roll_assistant_history(
+            session_id=r.session_id, user_id=r.user_id, run_fence=r.run_fence,
+            generation=r.lease.generation, model_id=r.model_id, prefix=r.request_prefix,
+            build_messages=functools.partial(_compaction_messages, r),
+            load_messages=functools.partial(_load_rolling_messages, r),
+            abort=r.abort, budget=r.assistant_budget.current, instructions=ASSISTANT_SUMMARY_RULES,
         )
-        if len(surface.messages) <= ASSISTANT_ROLLING_MESSAGES:
-            return
-        from agent.compaction import input_waiting, rolling_summary_due
-        if not await rolling_summary_due(r.session_id, r.user_id):
-            return
-        # Not "auto": no continuation input follows the summary.
-        request = await create_compaction(
-            r.session_id, auto=False, user_id=r.user_id, messages=list(surface.messages),
-            model_id=r.model_id, run_fence=r.run_fence, tail_turns=ASSISTANT_ROLLING_TAIL_TURNS,
-            preserve_tokens=ASSISTANT_ROLLING_TAIL_TOKENS,
-        )
-        if request is None:
-            return
-        surface = await load_canonical_model_surface(
-            r.session_id, user_id=r.user_id, run_fence=r.run_fence, repair_tail=False,
-        )
-        stop = asyncio.Event()
-
-        async def relay_stop():
-            await r.abort.wait()
-            stop.set()
-
-        async def yield_to_input():
-            # Whatever the user says while this runs waits behind it: stop and let it through.
-            from db.base import get_db_session
-            while not stop.is_set():
-                await asyncio.sleep(2)
-                try:
-                    async with get_db_session() as db:
-                        if await input_waiting(db, r.session_id, r.user_id):
-                            log.info("Rolling summary yields to waiting input for session %s", r.session_id)
-                            stop.set()
-                except Exception:
-                    pass
-
-        relay = asyncio.create_task(relay_stop())
-        yielding = asyncio.create_task(yield_to_input())
-        deadline = asyncio.get_running_loop().call_later(ASSISTANT_ROLLING_SECONDS, stop.set)
-        # Maintenance, not the settled turn's budget.
-        budget_token = r.assistant_budget.current.set(None)
-        current = await get_session(r.session_id, user_id=r.user_id)
-        previous = current.status if current is not None else SessionStatus.IDLE
-        try:
-            await set_session_status(r.session_id, SessionStatus.COMPACTING, user_id=r.user_id,
-                                     generation=r.lease.generation, run_fence=r.run_fence)
-            await process_compaction(
-                r.session_id, list(surface.messages), r.model_id, auto=False, user_id=r.user_id,
-                run_fence=r.run_fence, prefix=r.request_prefix, build_messages=functools.partial(_compaction_messages, r),
-                abort=stop, notify=False, instructions=ASSISTANT_SUMMARY_RULES,
-            )
-        finally:
-            r.assistant_budget.current.reset(budget_token)
-            deadline.cancel()
-            relay.cancel()
-            yielding.cancel()
-            await set_session_status(r.session_id, previous, user_id=r.user_id,
-                                     generation=r.lease.generation, run_fence=r.run_fence)
     except (question_runtime.RunRevoked, LeaseLostError, asyncio.CancelledError):
         raise
     except Exception:
         log.warning("Rolling summary skipped for session %s", r.session_id, exc_info=True)
+
+
+async def _load_rolling_messages(r: _Run) -> list:
+    """The canonical messages the rolling summary reads, without repairing the tail."""
+    from session.agent_event_log import load_canonical_model_surface
+    surface = await load_canonical_model_surface(
+        r.session_id, user_id=r.user_id, run_fence=r.run_fence, repair_tail=False,
+    )
+    return list(surface.messages)
 
 
 async def _claim_step_inputs(r: _Run) -> "_StepFlow | None":
@@ -2094,9 +2046,7 @@ async def _measure_tool_payload(r: _Run) -> "_StepFlow | None":
 
 
 async def _size_step_request(r: _Run) -> "_StepFlow | None":
-    """Price the request, prune or compact under context pressure."""
-    from agent.recording import record as record_trace
-    from session.agent_event_log import load_canonical_model_surface
+    """Price the request, prune or compact under context pressure (agent.context_pressure)."""
     # Final provider adapters own cache serialization because the wire
     # shape differs between Responses, OpenAI Chat, Anthropic and
     # Bedrock. The orchestration layer supplies only a non-reversible
@@ -2107,16 +2057,12 @@ async def _size_step_request(r: _Run) -> "_StepFlow | None":
         session_id=r.session_id,
     )
 
-    from dataclasses import replace
-    from agent.context_budget import RequestPrefix, measure_request, stage_summary_threshold
+    from agent.context_budget import RequestPrefix
 
-    r.stage_threshold = (
-        stage_summary_threshold(r.model_id)
-        if r.config.compaction.auto and r.config.compaction.stage_summary and not r.stage_summary_paused
-        and r.session.kind == "normal" and r.agent_name == "build"
+    r.pressure.begin_step(r.model_id, stage_summary_allowed=(
+        r.session.kind == "normal" and r.agent_name == "build"
         and not getattr(r.session, "api_key_id", None) and not r.guided_action
-        else None
-    )
+    ))
 
     r.user_variant = None
     if not r.retry_model or r.retry_model == r.original_model:
@@ -2131,107 +2077,67 @@ async def _size_step_request(r: _Run) -> "_StepFlow | None":
     r.observed = observed_context_tokens(r.msgs, r.scan, project=_to_llm_messages)
     budget = None
     if not r.single_candidate:
-        raw_budget = await asyncio.to_thread(measure_request, r.model_id, r.llm_messages, r.request_prefix)
-        budget = replace(raw_budget, input_tokens=max(raw_budget.input_tokens, r.observed))
-
-        if not r.compaction_pending and r.config.compaction.auto and budget.under_pressure:
-            await prune_tool_outputs(r.session_id, user_id=r.user_id, aggressive=True, run_fence=r.run_fence)
-            r.model_surface = await load_canonical_model_surface(
-                r.session_id, user_id=r.user_id, run_fence=r.run_fence,
-            )
-            r.msgs = list(r.model_surface.messages)
-            r.llm_messages = await _build_projected_llm_messages(r,
-                r.model_surface, todo_notices=r.todo_notice_snapshot,
-            )
-            after_prune = await asyncio.to_thread(measure_request, r.model_id, r.llm_messages, r.request_prefix)
-            saved = max(0, raw_budget.input_tokens - after_prune.input_tokens)
-            budget = replace(after_prune, input_tokens=max(after_prune.input_tokens, r.observed - saved))
-
-        await update_session_context(
-            r.session_id, context=budget.input_tokens, limit=budget.context_limit, user_id=r.user_id,
+        budget, r.llm_messages = await r.pressure.size_preflight(
+            model_id=r.model_id, messages=r.llm_messages, prefix=r.request_prefix, observed=r.observed,
+            may_prune=not r.compaction_pending, rebuild=functools.partial(_reload_after_prune, r),
         )
-    if r.compaction_pending or (budget is not None and r.config.compaction.auto
-                              and (budget.under_pressure or _needs_stage_summary(r, budget))):
-        auto = True
-        stage_summary = budget is not None and _needs_stage_summary(r, budget)
-        if r.compaction_pending:
-            part = r.compaction_pending[1]
-            auto = part.get("auto", True) if isinstance(part, dict) else part.auto
-            stage_summary = part.get("stage_summary", False) if isinstance(part, dict) else part.stage_summary
-        if not stage_summary and r.compact_fail_count >= r.config.compaction.max_retries + 1:
-            r.failed = True
-            bus.publish(SESSION_ERROR, {
-                "userId": r.user_id, "sessionId": r.session_id, "generation": r.lease.generation,
-                "error": {"code": "COMPACTION_FAILED", "message": "Context remains above the configured budget after compaction."},
-            })
-            return _StepFlow.BREAK
-        if not stage_summary:
-            r.compact_fail_count += 1
-        if not r.compaction_pending:
-            request = await create_compaction(
-                r.session_id, auto=auto, user_id=r.user_id, messages=r.msgs,
-                model_id=r.model_id, run_fence=r.run_fence,
-                stage_summary=stage_summary,
-            )
-            if request is None:
-                if stage_summary:
-                    r.stage_summary_paused = True
-                    return _StepFlow.CONTINUE
-                raise RuntimeError("Could not create compaction request")
-            r.model_surface = await load_canonical_model_surface(
-                r.session_id, user_id=r.user_id, run_fence=r.run_fence,
-            )
-            r.msgs = list(r.model_surface.messages)
-        await set_session_status(r.session_id, SessionStatus.COMPACTING, user_id=r.user_id,
-                                 generation=r.lease.generation, run_fence=r.run_fence)
-        compact_result = await process_compaction(
-            r.session_id, r.msgs, r.model_id, auto=auto, user_id=r.user_id, run_fence=r.run_fence,
-            prefix=r.request_prefix, build_messages=functools.partial(_compaction_messages, r), abort=r.abort,
+    if r.compaction_pending or (budget is not None and r.pressure.wants_compaction(budget)):
+        outcome = await r.pressure.compact_for_step(
+            budget=budget, pending=r.compaction_pending, msgs=r.msgs, model_id=r.model_id,
+            prefix=r.request_prefix,
             instructions=ASSISTANT_SUMMARY_RULES if r.session.kind == "assistant" else None,
+            abort=r.abort, assert_current=r.lease.assert_current,
+            build_messages=functools.partial(_compaction_messages, r),
+            reload_messages=functools.partial(_reload_surface, r),
+            load_messages=functools.partial(_load_surface_messages, r),
+            after_compaction=functools.partial(_trace_compaction_step, r),
+            resume_agent=r.agent_name, resume_variant=r.user_variant,
         )
-        await r.lease.assert_current()
-        if r.abort.is_set():
+        if outcome == COMPACTION_EXHAUSTED:
+            r.failed = True
             return _StepFlow.BREAK
-        after_surface = await load_canonical_model_surface(
-            r.session_id, user_id=r.user_id, run_fence=r.run_fence,
-        )
-        after_messages = await _compaction_messages(r, list(after_surface.messages))
-        after_budget = await asyncio.to_thread(measure_request, r.model_id, after_messages, r.request_prefix)
-        await update_session_context(r.session_id, context=after_budget.input_tokens,
-                                     limit=after_budget.context_limit, user_id=r.user_id)
-        await set_session_status(r.session_id, SessionStatus.BUSY, user_id=r.user_id,
-                                 generation=r.lease.generation, run_fence=r.run_fence)
-        if r.run_trace is not None:
-            await record_trace("step.finished", {
-                "step": r.step, "status": "completed", "finish_reason": "compact",
-                "duration_ms": (time.monotonic() - r.step_times[r.step]) * 1000,
-                "timing_source": "producer_monotonic",
-            }, context=r.step_traces[r.step])
-            r.finished_steps.add(r.step)
-        if stage_summary and (compact_result != "continue"
-                              or r.stage_threshold is not None and after_budget.input_tokens >= r.stage_threshold):
-            r.stage_summary_paused = True
-            if compact_result != "continue":
-                await create_user_message(
-                    session_id=r.session_id, user_id=r.user_id, agent=r.agent_name,
-                    text="The optional stage summary was skipped. Continue the current task using the original context.",
-                    model=r.model_id, variant=r.user_variant, synthetic=True,
-                    origin="system_recovery", origin_ref={"entrypoint": STAGE_RESUME_ORIGIN},
-                    run_fence=r.run_fence,
-                )
-        if compact_result == "continue" or stage_summary:
-            return _StepFlow.CONTINUE  # Next iteration remeasures the actual next request.
-        return _StepFlow.BREAK
+        return _StepFlow.CONTINUE if outcome == COMPACTION_NEXT_STEP else _StepFlow.BREAK
     if not r.single_candidate:
-        r.compact_fail_count = 0
+        r.pressure.reset_compaction_failures()
 
 
-def _needs_stage_summary(r: _Run, sized):
-    """Whether a sized request falls in the optional stage-summary band."""
-    return (
-        r.stage_threshold is not None and not r.stage_summary_paused
-        and r.stage_threshold <= sized.input_tokens < sized.threshold
+async def _reload_surface(r: _Run) -> list:
+    """Reload the run's canonical surface, after pruning or a compaction request."""
+    from session.agent_event_log import load_canonical_model_surface
+    r.model_surface = await load_canonical_model_surface(
+        r.session_id, user_id=r.user_id, run_fence=r.run_fence,
     )
+    r.msgs = list(r.model_surface.messages)
+    return r.msgs
+
+
+async def _reload_after_prune(r: _Run) -> list[dict]:
+    """The step's up-front request again, from the surface left after pruning."""
+    await _reload_surface(r)
+    r.llm_messages = await _build_projected_llm_messages(r,
+        r.model_surface, todo_notices=r.todo_notice_snapshot,
+    )
+    return r.llm_messages
+
+
+async def _load_surface_messages(r: _Run) -> list:
+    """The current canonical messages, read without keeping them."""
+    from session.agent_event_log import load_canonical_model_surface
+    return list((await load_canonical_model_surface(
+        r.session_id, user_id=r.user_id, run_fence=r.run_fence,
+    )).messages)
+
+
+async def _trace_compaction_step(r: _Run) -> None:
+    """Close this step's trace as a compaction step."""
+    from agent.recording import record as record_trace
+    if r.run_trace is not None:
+        await record_trace("step.finished", {
+            "step": r.step, "status": "completed", "finish_reason": "compact",
+            "duration_ms": (time.monotonic() - r.step_times[r.step]) * 1000,
+            "timing_source": "producer_monotonic",
+        }, context=r.step_traces[r.step])
+        r.finished_steps.add(r.step)
 
 
 async def _compaction_messages(r: _Run, source):
@@ -2306,9 +2212,7 @@ async def _run_provider_step(r: _Run) -> "_StepFlow | None":
     r.request_admitted = False
     r.candidate_compaction = False
     r.candidate_error = None
-    r.candidate_pruned = False
-    r.candidate_prune_tokens = None
-    r.candidate_observed = r.observed
+    r.pressure.begin_candidate(r.observed)
 
     r.retry_started_at = time.monotonic()
     r.result, r.llm_retry_count = await _run_provider_attempts(
@@ -2354,8 +2258,6 @@ async def _admit_assistant_request(r: _Run):
 
 async def _prepare_provider_attempt(r: _Run, *, refresh_memory: bool = True) -> None:
     """Freeze the complete request, then CAS its Event prefix."""
-    from agent.context_budget import measure_request
-    from dataclasses import replace
     from question import runtime as question_runtime
     from session.agent_event_log import checkpoint_model_request
     from session.agent_event_log import load_canonical_model_surface
@@ -2411,34 +2313,17 @@ async def _prepare_provider_attempt(r: _Run, *, refresh_memory: bool = True) -> 
             todo_notices=r.todo_notice_snapshot,
         )
         if r.single_candidate:
-            measured = await asyncio.to_thread(
-                measure_request, r.model_id, latest_messages, r.request_prefix,
+            sizing = await r.pressure.size_candidate(
+                model_id=r.model_id, messages=latest_messages, prefix=r.request_prefix,
+                surface_messages=list(candidate.messages),
             )
-            if r.candidate_prune_tokens is not None:
-                saved = max(0, r.candidate_prune_tokens - measured.input_tokens)
-                r.candidate_observed = max(0, r.candidate_observed - saved)
-                r.candidate_prune_tokens = None
-            sized = replace(measured, input_tokens=max(measured.input_tokens, r.candidate_observed))
-            if r.config.compaction.auto and sized.under_pressure and not r.candidate_pruned:
-                await prune_tool_outputs(r.session_id, user_id=r.user_id, aggressive=True, run_fence=r.run_fence)
-                r.candidate_pruned, r.candidate_prune_tokens = True, measured.input_tokens
+            if sizing == CANDIDATE_PRUNED:
                 raise AgentEventPrefixDriftError("Reload the candidate after pruning tool output")
-            await update_session_context(r.session_id, context=sized.input_tokens,
-                limit=sized.context_limit, user_id=r.user_id)
-            stage_summary = _needs_stage_summary(r, sized)
-            if r.config.compaction.auto and (sized.under_pressure or stage_summary):
-                if not stage_summary and r.compact_fail_count >= r.config.compaction.max_retries + 1:
-                    raise AssistantError(409, "COMPACTION_FAILED",
-                        "Context remains above the configured budget after compaction.")
-                request = await create_compaction(r.session_id, auto=True, user_id=r.user_id,
-                    messages=list(candidate.messages), model_id=r.model_id, run_fence=r.run_fence,
-                    stage_summary=stage_summary)
-                if request is not None:
-                    raise _CandidateCompaction()
-                if not stage_summary:
-                    raise RuntimeError("Could not create compaction request")
-                r.stage_summary_paused = True
-            r.compact_fail_count = 0
+            if sizing == CANDIDATE_EXHAUSTED:
+                raise AssistantError(409, "COMPACTION_FAILED",
+                    "Context remains above the configured budget after compaction.")
+            if sizing == CANDIDATE_COMPACT:
+                raise _CandidateCompaction()
         return latest_messages
 
     async def _checkpoint_candidate(
@@ -2531,9 +2416,6 @@ async def _before_provider_attempt(r: _Run):
 
 async def _attempt_provider_step(r: _Run):
     """One provider attempt: final checks, then process_step on the frozen request."""
-    from agent.context_budget import RequestPrefix
-    from agent.context_budget import measure_request
-    from session.agent_event_log import load_canonical_model_surface
     from session.todo import acknowledge_notices
     if r.candidate_error is not None:
         return StepResult(outcome=StepOutcome.ERROR, error=r.candidate_error["message"])
@@ -2563,28 +2445,14 @@ async def _attempt_provider_step(r: _Run):
         return StepResult(outcome=StepOutcome.COMPACT, finish_reason="compact")
     # The canonical prefix can change while a request is being
     # prepared. Recheck the final owned payload before dispatch.
-    final_budget = await asyncio.to_thread(
-        measure_request, r.prepared_attempt.model_id, r.prepared_attempt.llm_messages,
-        RequestPrefix(system=r.prepared_attempt.system, tools=r.prepared_attempt.tools,
-                      variant=r.prepared_attempt.user_variant,
-                      cache_key=r.prepared_attempt.prompt_cache_key,
-                      native_plan=r.prepared_attempt.native_plan),
+    final_budget, refused, stage_summary = await r.pressure.check_dispatch(
+        r.prepared_attempt, model_id=r.model_id,
+        load_messages=functools.partial(_load_surface_messages, r),
     )
-    stage_summary = _needs_stage_summary(r, final_budget)
-    if r.config.compaction.auto and (final_budget.under_pressure or stage_summary):
-        request = await create_compaction(
-            r.session_id, auto=True, user_id=r.user_id,
-            messages=list((await load_canonical_model_surface(
-                r.session_id, user_id=r.user_id, run_fence=r.run_fence,
-            )).messages), model_id=r.model_id, run_fence=r.run_fence, stage_summary=stage_summary,
-        )
-        if request is not None:
+    if refused is not None:
+        if refused.outcome is StepOutcome.COMPACT:
             r.candidate_compaction = stage_summary
-            return StepResult(outcome=StepOutcome.COMPACT, finish_reason="compact")
-        if not stage_summary:
-            return StepResult(outcome=StepOutcome.ERROR, error="Could not create compaction request",
-                              error_code="COMPACTION_FAILED")
-        r.stage_summary_paused = True
+        return refused
     r.ctx._native_tool_plan = r.prepared_attempt.native_plan
     r.ctx._native_portable_tools = r.prepared_attempt.native_portable_tools
     r.ctx._native_portable_system = r.prepared_attempt.native_portable_system
@@ -2771,33 +2639,28 @@ async def _settle_step_result(r: _Run) -> "_StepFlow | None":
             r.finish_reason = "stop"
     if r.abort.is_set() and r.finish_reason != "stop":
         r.finish_reason = "aborted"
-    if r.finish_reason == "compact":
-        if not r.candidate_compaction:
-            r.provider_compact_fail_count += 1
-        if r.provider_compact_fail_count >= 3:
-            public_error = {
-                "code": "COMPACTION_FAILED",
-                "message": (
-                    "Context too large and compaction failed. "
-                    "Please start a new session."
-                ),
-            }
-            r.assistant_info.error = public_error
-            r.finish_reason = "error"
-            log.error(
-                "Session %s: compaction failed %s times, aborting to "
-                "prevent infinite loop",
-                r.session_id,
-                r.provider_compact_fail_count,
-            )
-            bus.publish(SESSION_ERROR, {
-                "userId": r.user_id,
-                "sessionId": r.session_id,
-                "generation": r.lease.generation,
-                "error": public_error,
-            })
-    else:
-        r.provider_compact_fail_count = 0
+    if r.pressure.count_provider_compaction(r.finish_reason, candidate_compaction=r.candidate_compaction):
+        public_error = {
+            "code": "COMPACTION_FAILED",
+            "message": (
+                "Context too large and compaction failed. "
+                "Please start a new session."
+            ),
+        }
+        r.assistant_info.error = public_error
+        r.finish_reason = "error"
+        log.error(
+            "Session %s: compaction failed %s times, aborting to "
+            "prevent infinite loop",
+            r.session_id,
+            r.pressure.provider_compact_fail_count,
+        )
+        bus.publish(SESSION_ERROR, {
+            "userId": r.user_id,
+            "sessionId": r.session_id,
+            "generation": r.lease.generation,
+            "error": public_error,
+        })
     latency_phase("postprocess")
     r.collected_text = r.result.text
     r.total_usage = r.result.usage
@@ -3220,11 +3083,7 @@ async def _post_loop_cleanup(r: _Run) -> None:
 
     # Post-loop: prune old tool outputs
     try:
-        await prune_tool_outputs(
-            r.session_id,
-            user_id=r.user_id,
-            run_fence=r.run_fence,
-        )
+        await r.pressure.prune_after_run()
     except LeaseLostError:
         raise
     except Exception as prune_err:
@@ -3823,40 +3682,3 @@ async def _insert_reminders(
         msg.pop("_ignored", None)
 
     return result
-
-
-def _find_pending_compaction(msgs: list[MessageWithParts]) -> tuple | None:
-    """Scan messages for a pending compaction part that needs processing.
-
-    Returns (message, compaction_part_dict) or None.
-    Checks the last user message for a compaction part without a completed
-    summary response from the assistant.
-    """
-    if not msgs:
-        return None
-
-    # Walk backwards to find the last user message with a compaction part
-    for msg in reversed(msgs):
-        role = msg.role if isinstance(msg.role, str) else msg.role.value
-        if role != "user":
-            continue
-
-        for part in (msg.parts or []):
-            p = part if isinstance(part, dict) else (part.model_dump() if hasattr(part, "model_dump") else {})
-            if isinstance(p, dict) and p.get("type") == "compaction":
-                # Check if there's already a completed summary after this message
-                found_msg = False
-                for m2 in msgs:
-                    if m2.id == msg.id:
-                        found_msg = True
-                        continue
-                    if found_msg:
-                        r2 = m2.role if isinstance(m2.role, str) else m2.role.value
-                        if r2 == "assistant" and m2.summary:
-                            return None  # Already processed
-                return (msg, p)
-        break  # Only check the last user message
-
-    return None
-
-

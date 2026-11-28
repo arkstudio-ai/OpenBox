@@ -2734,19 +2734,14 @@ async def _record_step_reply(r: _Run) -> "_StepFlow | None":
     r.assistant_info.finish = r.finish_reason
     last_finished_tokens = step_token_usage(r.total_usage)
     r.assistant_info.tokens = last_finished_tokens
+    # The step's finish and its addition to the session-level token_usage (for
+    # ContextPanel) commit in one fenced transaction: they were adjacent writes
+    # at the step's end, and recovery reads neither counter.
     await update_message_info(
         r.assistant_info,
         user_id=r.user_id,
         run_fence=r.run_fence,
-    )
-
-    # Accumulate into session-level token_usage for ContextPanel
-    from session.session import update_session_tokens
-    await update_session_tokens(
-        r.session_id,
-        last_finished_tokens,
-        user_id=r.user_id,
-        run_fence=r.run_fence,
+        session_tokens=last_finished_tokens,
     )
 
     # Only a step that would carry on is stopped for stalling: a stop, a

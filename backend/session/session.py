@@ -828,30 +828,43 @@ async def update_session_tokens(
         if stored is None or stored.is_deleted:
             return
         await _assert_run_fence(db, run_fence, session_id=session_id, user_id=user_id, session_locked=True)
+        cu = await _add_step_tokens_locked(db, session_id, user_id, stored.token_usage, stored.model, step_tokens)
+    _publish_session_tokens(session_id, user_id, cu, run_fence)
 
-        # Get or initialize cumulative usage
-        cu = _stored_token_usage(stored.token_usage) or TokenUsage()
-        cu.input += step_tokens.input
-        cu.output += step_tokens.output
-        cu.cache += step_tokens.cache
-        cu.total += step_tokens.total or (step_tokens.input + step_tokens.output)
-        cu.cost += step_tokens.cost
-        if step_tokens.credits is not None:
-            from decimal import Decimal
-            cu.credits = str(Decimal(cu.credits or "0") + Decimal(step_tokens.credits))
 
-        # Context window = last step's total tokens (input + output), matching opencode's isOverflow
-        cu.context = step_tokens.total or (step_tokens.input + step_tokens.output)
+async def _add_step_tokens_locked(db, session_id: str, user_id: str, stored_usage, model: str | None,
+                                  step_tokens: TokenUsage) -> TokenUsage:
+    """Write the session's counters plus one step's usage; the caller holds the Session row lock.
 
-        # Always update limit based on current model (supports model switching)
-        from agent.compaction import get_model_context_limit
-        cu.limit = get_model_context_limit(stored.model) if stored.model else 200_000
+    ``stored_usage`` and ``model`` are the row's columns as read under that lock.
+    """
+    # Get or initialize cumulative usage
+    cu = _stored_token_usage(stored_usage) or TokenUsage()
+    cu.input += step_tokens.input
+    cu.output += step_tokens.output
+    cu.cache += step_tokens.cache
+    cu.total += step_tokens.total or (step_tokens.input + step_tokens.output)
+    cu.cost += step_tokens.cost
+    if step_tokens.credits is not None:
+        from decimal import Decimal
+        cu.credits = str(Decimal(cu.credits or "0") + Decimal(step_tokens.credits))
 
-        await db.execute(update(SessionORM).where(
-            SessionORM.id == session_id,
-            SessionORM.user_id == user_id,
-        ).values(token_usage=cu.model_dump(), updated_at=datetime.now(timezone.utc)))
+    # Context window = last step's total tokens (input + output), matching opencode's isOverflow
+    cu.context = step_tokens.total or (step_tokens.input + step_tokens.output)
 
+    # Always update limit based on current model (supports model switching)
+    from agent.compaction import get_model_context_limit
+    cu.limit = get_model_context_limit(model) if model else 200_000
+
+    await db.execute(update(SessionORM).where(
+        SessionORM.id == session_id,
+        SessionORM.user_id == user_id,
+    ).values(token_usage=cu.model_dump(), updated_at=datetime.now(timezone.utc))
+        .execution_options(synchronize_session=False))
+    return cu
+
+
+def _publish_session_tokens(session_id: str, user_id: str, cu: TokenUsage, run_fence: RunFence | None) -> None:
     from bus.events import SESSION_UPDATED
     payload = {
         "userId": user_id,
@@ -1643,8 +1656,15 @@ async def update_message_info(
     user_id: str = "default",
     *,
     run_fence: RunFence | None = None,
+    session_tokens: TokenUsage | None = None,
 ) -> None:
-    """Update a message's info in the database."""
+    """Update a message's info in the database.
+
+    ``session_tokens``: also add this step's usage to the session's counters
+    (``update_session_tokens``) in the same transaction, under the Session
+    row lock it already holds. The step's finish and its usage then commit
+    together; nothing reads the counters to recover a step.
+    """
     from session.agent_event_log import sanitize_message_error
 
     values: dict = {}
@@ -1664,6 +1684,7 @@ async def update_message_info(
         values["structured"] = info.structured
 
     report_parts: list[dict] = []
+    session_usage: TokenUsage | None = None
     if values:
         async with get_db_session() as db:
             from session.agent_event_log import (
@@ -1713,6 +1734,9 @@ async def update_message_info(
                 await record_projection_in_tx(db, info.session_id, user_id, "context.replaced",
                     {"reason": "compaction", "summary_message_id": info.id,
                      "boundary_message_id": info.parent_id, "applied": True}, message_id=info.id)
+            if session_tokens is not None:
+                session_usage = await _add_step_tokens_locked(
+                    db, info.session_id, user_id, session_row.token_usage, session_row.model, session_tokens)
 
     from bus.events import MESSAGE_UPDATED, PART_CREATED
     # The media, canonical events and processed receipt have now committed.
@@ -1738,6 +1762,11 @@ async def update_message_info(
     if run_fence is not None:
         payload["generation"] = run_fence[2]
     bus.publish(MESSAGE_UPDATED, payload)
+    if session_usage is not None:
+        _publish_session_tokens(info.session_id, user_id, session_usage, run_fence)
+    elif session_tokens is not None:
+        # Nothing on the message changed, so there was no transaction to share.
+        await update_session_tokens(info.session_id, session_tokens, user_id=user_id, run_fence=run_fence)
 
 
 async def save_part(

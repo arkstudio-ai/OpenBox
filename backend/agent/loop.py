@@ -2,10 +2,9 @@
 import asyncio
 import copy
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
 
 _background_tasks: set[asyncio.Task] = set()  # prevent GC of fire-and-forget tasks
 
@@ -53,7 +52,7 @@ from agent.llm import (
     stream_llm,
     tool_dialect_for_model,
 )
-from agent.tool_payload import build_tool_definitions, measure_tool_definitions
+from agent.tool_payload import measure_tool_definitions
 from agent.tool_runtime import (
     assemble_tool_runtime,
     effective_exposure_mode,
@@ -63,7 +62,21 @@ from agent.exposure_signals import collect_exposure_signals
 from agent.tool_exposure import continuation_ids, preferred_editor_id, step_requested_ids
 from agent.prompt_visibility import build_tool_visibility_fragment
 from agent.retry import with_retry, ContextOverflowError, is_context_overflow, is_retryable, retry_delay
+from agent.provider_request import (  # noqa: F401 - re-exported for callers and tests
+    MAX_PROVIDER_PREFIX_REBUILDS,
+    FrozenProviderAttempt,
+    _acknowledge_dispatched_todo_notices,
+    _freeze_provider_tools,
+    _prepare_checkpointed_provider_attempt,
+)
 from agent.provider_retry import run_provider_attempts
+from agent.run_boundaries import (  # noqa: F401 - re-exported for callers and tests
+    _close_failed_provider_step,
+    _finish_step_gateway,
+    _preserve_failed_run,
+    _publish_session_status,
+    _settle_run_status,
+)
 from bus import bus
 from bus.events import (
     SESSION_STATUS, SESSION_ERROR, SESSION_DIFF, SESSION_UPDATED,
@@ -71,7 +84,7 @@ from bus.events import (
 )
 from models.message import (
     SessionStatus, MessageWithParts, TextPart, ReasoningPart, ToolPartData, ToolStatus,
-    StepStartPart, StepFinishPart, RetryPart, TokenUsage, PlanPart, PatchPart, PatchFile,
+    StepStartPart, RetryPart, TokenUsage, PlanPart, PatchPart, PatchFile,
 )
 from session.session import (
     get_session, update_session, update_session_context, set_session_status, set_session_title,
@@ -90,7 +103,6 @@ log = create_logger("agent.loop")
 # work: it must not keep the loop alive, and it must not be treated as a tool
 # call the model is still waiting on.
 ABORTED_TOOL_ERROR = "Tool execution aborted"
-MAX_PROVIDER_PREFIX_REBUILDS = 8
 # The personal assistant keeps one conversation for good. After an ordinary
 # turn has answered, history beyond this many model-visible messages is folded
 # into a rolling summary, keeping the newest turns verbatim, so the model
@@ -210,195 +222,6 @@ async def _assistant_admission_only(before, after, budget, identity: str, *,
         return True
 
 
-@dataclass(frozen=True, slots=True)
-class FrozenProviderAttempt:
-    """Owned request arguments proven against one canonical Event prefix."""
-
-    system: list[str]
-    llm_messages: list[dict]
-    tools: dict
-    model_id: str
-    tool_choice: str | None
-    user_variant: str | None
-    prompt_cache_key: str
-    tool_schema_digest: str
-    prompt_shape_digest: str
-    event_sequence: int
-    event_digest: str
-    native_plan: Any | None = None
-    native_portable_tools: dict | None = None
-    native_portable_system: list[str] | None = None
-
-
-def _freeze_provider_tools(tools: Mapping[str, Any] | None) -> dict | None:
-    """Detach provider-visible definitions while preserving execute callables."""
-    if tools is None:
-        return None
-    frozen: dict[str, Any] = {}
-    for name, tool in tools.items():
-        clone = copy.copy(tool)
-        if hasattr(clone, "raw_schema") and getattr(clone, "raw_schema") is not None:
-            clone.raw_schema = copy.deepcopy(clone.raw_schema)
-        frozen[str(name)] = clone
-    return frozen
-
-
-async def _prepare_checkpointed_provider_attempt(
-    *,
-    load_surface: Callable[[], Awaitable[Any]],
-    build_messages: Callable[[Any], Awaitable[list[dict]]],
-    checkpoint: Callable[[Any, str, str], Awaitable[Any]],
-    system: Sequence[str],
-    tools: Mapping[str, Any],
-    model_id: str,
-    provider_binding_digest: str,
-    payload_dialect: str,
-    tool_choice: str | None,
-    user_variant: str | None,
-    prompt_cache_key: str = "",
-    native_plan: Any | None = None,
-    native_portable_tools: Mapping[str, Any] | None = None,
-    native_portable_system: Sequence[str] | None = None,
-    max_prefix_rebuilds: int = MAX_PROVIDER_PREFIX_REBUILDS,
-) -> FrozenProviderAttempt:
-    """Build, hash and CAS one request; rebuild instead of sending on drift."""
-    from session.agent_event_log import (
-        AgentEventPrefixDriftError,
-        model_prompt_shape_digest,
-        model_tool_definition_digest,
-    )
-
-    if max_prefix_rebuilds < 1:
-        raise ValueError("max_prefix_rebuilds must be positive")
-    for _rebuild in range(max_prefix_rebuilds):
-        with latency_span("request.canonical_surface"):
-            candidate = await load_surface()
-
-        # Everything below is owned by this attempt. No Todo, image, system,
-        # tool-schema or Event read is allowed after the checkpoint succeeds.
-        try:
-            with latency_span("request.project_messages"):
-                built_messages = await build_messages(candidate)
-        except AgentEventPrefixDriftError:
-            # Candidate sizing may prune persisted tool output. Reload that
-            # exact Event prefix before rebuilding, within the same bound.
-            continue
-        frozen_system = copy.deepcopy(list(system))
-        frozen_messages = copy.deepcopy(list(built_messages))
-        frozen_tools = _freeze_provider_tools(tools) or {}
-        frozen_native_plan = copy.deepcopy(native_plan)
-        frozen_portable_tools = _freeze_provider_tools(native_portable_tools)
-        frozen_portable_system = (
-            copy.deepcopy(list(native_portable_system))
-            if native_portable_system is not None
-            else None
-        )
-
-        if frozen_native_plan is not None:
-            primary_definitions = copy.deepcopy(list(frozen_native_plan.tools))
-        else:
-            primary_definitions = build_tool_definitions(
-                frozen_tools,
-                payload_dialect,
-                include_noop=(
-                    payload_dialect == "litellm"
-                    and not frozen_tools
-                    and history_has_tool_calls(frozen_messages)
-                ),
-            )
-
-        alternate_definitions: list[list[dict]] = []
-        alternate_prompt_digests: list[str] = []
-        if frozen_native_plan is not None and frozen_portable_tools is not None:
-            portable_definitions = build_tool_definitions(
-                frozen_portable_tools,
-                "responses",
-            )
-            alternate_definitions.append(portable_definitions)
-            portable_schema_digest = model_tool_definition_digest(
-                portable_definitions,
-            )
-            alternate_prompt_digests.append(model_prompt_shape_digest(
-                system=(
-                    frozen_portable_system
-                    if frozen_portable_system is not None
-                    else frozen_system
-                ),
-                messages=[
-                    message for message in frozen_messages
-                    if "_responses_input_items" not in message
-                ],
-                model_id=model_id,
-                provider_binding_digest=provider_binding_digest,
-                tool_schema_digest=portable_schema_digest,
-                tool_choice=tool_choice,
-                variant=user_variant,
-                prompt_cache_key=prompt_cache_key,
-            ))
-
-        tool_schema_digest = model_tool_definition_digest(
-            primary_definitions,
-            alternate_definitions=alternate_definitions,
-        )
-        prompt_shape_digest = model_prompt_shape_digest(
-            system=frozen_system,
-            messages=frozen_messages,
-            model_id=model_id,
-            provider_binding_digest=provider_binding_digest,
-            tool_schema_digest=tool_schema_digest,
-            tool_choice=tool_choice,
-            variant=user_variant,
-            prompt_cache_key=prompt_cache_key,
-            alternate_prompt_shape_digests=alternate_prompt_digests,
-        )
-        prepared = FrozenProviderAttempt(
-            system=frozen_system,
-            llm_messages=frozen_messages,
-            tools=frozen_tools,
-            model_id=model_id,
-            tool_choice=tool_choice,
-            user_variant=user_variant,
-            prompt_cache_key=prompt_cache_key,
-            tool_schema_digest=tool_schema_digest,
-            prompt_shape_digest=prompt_shape_digest,
-            event_sequence=int(candidate.event_sequence),
-            event_digest=str(candidate.event_digest),
-            native_plan=frozen_native_plan,
-            native_portable_tools=frozen_portable_tools,
-            native_portable_system=frozen_portable_system,
-        )
-        try:
-            with latency_span("request.checkpoint"):
-                await checkpoint(candidate, tool_schema_digest, prompt_shape_digest)
-        except AgentEventPrefixDriftError:
-            continue
-        return prepared
-
-    raise AgentEventPrefixDriftError(
-        "Agent event prefix did not stabilize before model dispatch after "
-        f"{max_prefix_rebuilds} rebuilds"
-    )
-
-
-async def _acknowledge_dispatched_todo_notices(
-    *,
-    session_id: str,
-    notices: Sequence[str],
-    result: StepResult,
-    abort: asyncio.Event,
-    acknowledge: Callable[[str, list[str]], Awaitable[bool]],
-) -> bool | None:
-    """Ack once only after a complete, non-retry provider response."""
-    if (
-        not notices
-        or result.outcome is not StepOutcome.CONTINUE
-        or result.finish_reason in {None, "unknown", "aborted"}
-        or abort.is_set()
-    ):
-        return None
-    return await acknowledge(session_id, list(notices))
-
-
 async def _run_provider_attempts(
     attempt,
     on_retry,
@@ -449,73 +272,6 @@ async def _run_provider_attempts(
         retry_window_seconds=retry_window_seconds,
         stop_for=stop_for,
     )
-
-
-async def _close_failed_provider_step(
-    assistant_info,
-    *,
-    session_id: str,
-    user_id: str,
-    run_fence,
-    step: int,
-    start_snapshot: str | None,
-    duration: float,
-    code: str,
-    message: str,
-) -> dict[str, str]:
-    """Persist one honest terminal boundary for a failed provider step."""
-    public_error = {"code": code, "message": message}
-    assistant_info.error = public_error
-    assistant_info.finish = "error"
-    await update_message_info(
-        assistant_info,
-        user_id=user_id,
-        run_fence=run_fence,
-    )
-    await _finish_step_gateway(
-        session_id=session_id,
-        message_id=assistant_info.id,
-        user_id=user_id,
-        run_fence=run_fence,
-        step=step,
-        snapshot_id=start_snapshot,
-        usage={},
-        duration=duration,
-    )
-    return public_error
-
-
-async def _finish_step_gateway(
-    *,
-    session_id: str,
-    message_id: str,
-    user_id: str,
-    run_fence,
-    step: int,
-    snapshot_id: str | None,
-    usage: Mapping[str, Any],
-    duration: float,
-) -> StepFinishPart:
-    """Persist the one terminal StepPart and its Event under the run fence."""
-    part = StepFinishPart(
-        id=ascending("part"),
-        step=step,
-        input_tokens=usage.get("input", 0),
-        output_tokens=usage.get("output", 0),
-        cost=usage.get("cost", 0.0),
-        credits=usage.get("credits"),
-        duration=duration,
-        session_id=session_id,
-        message_id=message_id,
-        snapshot=snapshot_id,
-    )
-    await save_part(
-        part,
-        is_new=True,
-        user_id=user_id,
-        run_fence=run_fence,
-    )
-    return part
 
 
 def _part_as_dict(part) -> dict:
@@ -822,75 +578,6 @@ async def _upsert_plan_part(
         run_fence=run_fence,
     )
     log.info(f"[PlanPart] Created PlanPart for message {message_id[:12]}")
-
-
-def _publish_session_status(
-    session_id: str,
-    user_id: str,
-    status: SessionStatus,
-    generation: int,
-) -> None:
-    """Publish a status whose database transition already committed."""
-    bus.publish(SESSION_STATUS, {
-        "userId": user_id,
-        "sessionId": session_id,
-        "status": status.value,
-        "generation": generation,
-    })
-
-
-async def _settle_run_status(
-    lease,
-    *,
-    session_id: str,
-    user_id: str,
-    status: SessionStatus,
-) -> None:
-    """Atomically clear a live driver and publish its terminal Session state."""
-    matched = await lease.release(session_status=status.value)
-    if not matched:
-        from agent.driver import LeaseLostError
-
-        raise LeaseLostError(
-            f"agent lease lost while settling {session_id} "
-            f"generation {lease.generation}"
-        )
-    _publish_session_status(session_id, user_id, status, lease.generation)
-
-
-async def _preserve_failed_run(
-    lease,
-    *,
-    session_id: str,
-    user_id: str,
-) -> bool:
-    """Atomically expose ERROR and retain the exact run as a repair marker.
-
-    A second cancellation must not interrupt the marker transaction halfway.
-    Shielding a child task lets the settlement finish before cancellation is
-    propagated back through ``run_loop``.
-    """
-    task = asyncio.create_task(
-        lease.preserve_for_recovery(session_status=SessionStatus.ERROR.value),
-        name=f"agent-preserve:{session_id}:{lease.generation}",
-    )
-    cancelled = False
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            cancelled = True
-    matched = task.result()
-    if matched:
-        _publish_session_status(
-            session_id,
-            user_id,
-            SessionStatus.ERROR,
-            lease.generation,
-        )
-    if cancelled:
-        raise asyncio.CancelledError
-    return matched
 
 
 @measured_run

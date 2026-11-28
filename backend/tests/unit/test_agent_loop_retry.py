@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent import loop, provider_retry
+from agent import provider_retry, run_boundaries
 from agent.loop import (
     _acknowledge_dispatched_todo_notices,
     _close_failed_provider_step,
@@ -389,8 +389,8 @@ async def test_fatal_provider_step_gets_error_finish_and_step_finish(monkeypatch
     async def save(part, **kwargs):
         saved.append((part, kwargs))
 
-    monkeypatch.setattr(loop, "update_message_info", update)
-    monkeypatch.setattr(loop, "save_part", save)
+    monkeypatch.setattr(run_boundaries, "update_message_info", update)
+    monkeypatch.setattr(run_boundaries, "save_part", save)
 
     error = await _close_failed_provider_step(
         info,

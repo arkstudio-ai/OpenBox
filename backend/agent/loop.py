@@ -354,12 +354,12 @@ class _Run:
         "step_traces", "step_times", "last_step_requests", "step_attempts", "finished_steps",
         "run_context", "abort", "lease_task", "failed", "completed", "interrupted",
         "run_message_ids", "suggestion_target", "assistant_budget", "main_budget", "ctx",
-        "budget_context", "memory_prefetches",
+        "budget_context", "context_runs",
         # first set in _start_run
         "session", "inherited_authority", "run_fence", "sandbox_manager", "task_hold",
         "sandbox_error", "sandbox", "sandbox_directory_prepared", "remote_catalogue_requested",
         "step", "follow_through_nudge", "llm_retry_count", "last_assistant_msg",
-        "last_finished", "config", "memory_turn_contexts", "device_locales",
+        "last_finished", "config", "device_locales",
         "inbox_accepted_at", "retry_choice", "session_model_id", "model_id",
         "doom_loop_history", "fresh_reveals", "continued_tools", "reuse_tool_scope",
         "used_tool_ids", "exposure_user", "context_stall", "run_id",
@@ -381,14 +381,14 @@ class _Run:
         "revealed_ids", "runtime", "tools",
         # first set in _bind_step_context
         "device_locale", "hooks", "discovery_catalog", "discovery_ids",
-        # first set in _recall_step_memory
-        "memory_bundle", "memory_scope", "memory_fragment", "memory_v2_enabled",
+        # first set in _gather_step_context
+        "contributions", "read_scope_logged",
         # first set in _build_step_system
         "system", "light_fragment", "step_context",
         # first set in _bind_provider_tools
         "payload_dialect", "replay_provider_to_canonical", "provider_binding_digest",
         "native_plan", "capability_key", "current_wire_by_canonical", "prev_assistant_agent",
-        "memory_tool_context_present", "plan_review_context_present",
+        "transient_context_present", "plan_review_context_present",
         # first set in _measure_tool_payload
         "single_candidate", "todo_notice_snapshot", "llm_messages",
         # first set in _size_step_request
@@ -563,10 +563,11 @@ async def _open_run(r: _Run) -> bool:
     r.main_budget = None
     r.ctx = None
     r.budget_context = assistant_budget.current.set(None)
-    # Per-turn recall runs as soon as the turn's user message is known, so its
-    # routing call overlaps the tool, budget and prompt preparation instead of
-    # preceding the provider request.
-    r.memory_prefetches = {}
+    # Per-turn context (memory recall) starts as soon as the turn's user
+    # message is known, so its routing call overlaps the tool, budget and
+    # prompt preparation instead of preceding the provider request.
+    from agent.extensions import open_context_runs
+    r.context_runs = open_context_runs(r.session_id)
     return True
 
 
@@ -675,7 +676,6 @@ async def _start_run(r: _Run) -> bool:
     r.last_finished = None  # Last assistant with a finish field (from message scan)
     from core.config import get_config
     r.config = get_config()
-    r.memory_turn_contexts = {}
     r.device_locales = {}
     r.inbox_accepted_at = {}  # Inbox id -> accepted_at, for this run
 
@@ -745,32 +745,11 @@ async def _start_run(r: _Run) -> bool:
     return True
 
 
-def _memory_flags(r: _Run):
-    """Whether this run recalls memory for an ordinary session, and for the assistant."""
-    from memory.session_policy import memory_isolated
-    enabled = bool(r.user_id and r.config.memory.enabled("retrieval_v2", r.user_id))
-    return (enabled and not memory_isolated(r.session), enabled and r.session.kind == "assistant")
-
-
-def _start_memory_prefetch(r: _Run, user_message, history):
-    """Start a turn's recall as soon as its user message is known, once per turn."""
-    standard, assistant_scope = _memory_flags(r)
-    if (not (standard or assistant_scope) or user_message.id in r.memory_turn_contexts
-            or user_message.id in r.memory_prefetches):
-        return
-    from agent import recall_ahead
-    # Captured now: the step model is resolved later in the step.
-    inputs = recall_ahead.recall_inputs(r.session, user_message, history, user_id=r.user_id,
-        assistant_scope=assistant_scope, run_id=r.run_id, model_id=r.model_id)
-    # A woken run may have started exactly this recall when it claimed the input.
-    task = recall_ahead.adopt(r.session_id, user_message.id, inputs)
-    if task is None:
-        from agent.timing import create_dependency_task
-        task = create_dependency_task(recall_ahead.recall(
-            inputs, session_id=r.session_id, turn_id=user_message.id, config=r.config.memory))
-        # A turn that ends before using it must not leave an unread failure.
-        task.add_done_callback(lambda done: done.cancelled() or done.exception())
-    r.memory_prefetches[user_message.id] = task
+def _context_turn(r: _Run, user_message, history):
+    """The turn as context providers see it (agent.extensions.ContextTurn)."""
+    from agent.extensions import ContextTurn
+    return ContextTurn(session=r.session, session_id=r.session_id, user_id=r.user_id, run_id=r.run_id,
+                       model_id=r.model_id, user_message=user_message, history=history, config=r.config)
 
 
 async def _roll_assistant_history(r: _Run) -> None:
@@ -920,7 +899,9 @@ async def _claim_step_inputs(r: _Run) -> "_StepFlow | None":
         if getattr(r.last_assistant, "error", None) is None:
             r.last_assistant_msg = r.last_assistant
         return _StepFlow.BREAK
-    _start_memory_prefetch(r, r.last_user, r.msgs)
+    if r.context_runs:
+        from agent.extensions import prefetch_context
+        prefetch_context(r.context_runs, _context_turn(r, r.last_user, r.msgs))
 
 
 async def _resolve_step_agent(r: _Run) -> "_StepFlow | None":
@@ -1432,99 +1413,29 @@ async def _commit_reveals(
     )
 
 
-async def _recall_step_memory(r: _Run) -> "_StepFlow | None":
-    """Prepare this turn's memory recall and its read scope."""
-    # Build system prompt (with instruction files)
-    r.memory_bundle = None
-    r.memory_scope = None
+async def _gather_step_context(r: _Run) -> "_StepFlow | None":
+    """This step's per-turn context (memory recall) and the read scope it sets."""
     # Per-turn recall rides on the newest user message, never the system
     # prompt: a system prompt that changes between turns would void the
     # provider prompt cache for the entire conversation behind it.
-    r.memory_fragment = ""
-    r.memory_v2_enabled = bool(not r.isolated and r.user_id and r.config.memory.enabled("retrieval_v2", r.user_id))
-    # The personal assistant reads the user's profile and relevant memories
-    # every turn, across personal background and owned projects
-    # (PERSONAL_ASSISTANT_DESIGN_V2.md 8.2). Its memory tools stay its own.
-    assistant_memory = bool(r.session.kind == "assistant" and r.user_id
-                            and r.config.memory.enabled("retrieval_v2", r.user_id))
-    if r.memory_v2_enabled or assistant_memory:
-        try:
-            from db.base import get_db_session
-            from memory.policy import resolve_access_scope
-            first_recall = r.last_user.id not in r.memory_turn_contexts
-            if first_recall:
-                prefetch = r.memory_prefetches.pop(r.last_user.id, None)
-                if prefetch is not None:
-                    from agent.timing import await_dependency
-                    r.memory_turn_contexts[r.last_user.id] = await await_dependency(prefetch)
-                else:
-                    from agent import recall_ahead
-                    inputs = recall_ahead.recall_inputs(r.session, r.last_user, r.msgs, user_id=r.user_id,
-                        assistant_scope=assistant_memory, run_id=r.run_id, model_id=r.model_id)
-                    r.memory_turn_contexts[r.last_user.id] = await recall_ahead.recall(
-                        inputs, session_id=r.session_id, turn_id=r.last_user.id, config=r.config.memory)
-            if assistant_memory:
-                # A voice turn's read restriction holds for the words it handed over.
-                from assistant.projection import voice_read_floor
-                r.memory_turn_contexts[r.last_user.id] = voice_read_floor(r.memory_turn_contexts[r.last_user.id], r.last_user)
-            r.memory_bundle = r.memory_turn_contexts[r.last_user.id]
-            # The trusted preparation result carries its resolved scope.
-            # Every provider boundary still reauthorizes it using fresh SQL.
-            r.memory_scope = r.memory_bundle.get("_access_scope")
-            if r.memory_scope is None:
-                async with get_db_session() as memory_db:
-                    r.memory_scope = await resolve_access_scope(memory_db, user_id=r.user_id,
-                        workspace_id=r.session.workspace_id,
-                        project_id=None if assistant_memory else r.session.project_id,
-                        include_all_projects=assistant_memory)
-            if first_recall:
-                # Once per turn, one transaction for ranking and reply references.
-                recalled = r.memory_turn_contexts[r.last_user.id]
-                from memory.recalls import record_usage
-                try:
-                    await record_usage(user_id=r.user_id, workspace_id=r.memory_scope.workspace_id,
-                        project_id=r.memory_scope.project_id,
-                        include_all_projects=r.memory_scope.include_all_projects,
-                        session_id=r.session_id, message_id=r.last_user.id, bundle=recalled)
-                except Exception as recall_exc:  # display/ranking only
-                    log.debug("memory usage not recorded (%s)", type(recall_exc).__name__)
-            r.ctx.memory_debug_run_id = r.memory_bundle.get("run_id")
-            if r.memory_bundle.get("_semantic_packet"):
-                from dataclasses import replace
-                from memory.packet import ReadBudget
-                r.ctx.memory_read_budget = r.memory_bundle.setdefault("_read_budget", ReadBudget())
-                if r.memory_bundle["_turn"].deferred_read and r.ctx.memory_read_budget.prepared is not None:
-                    # Only the memory_prepare implementation can resolve
-                    # the entry-bound source. Tool result text/metadata
-                    # never supplies a permission or a memory packet.
-                    r.memory_bundle = {**r.ctx.memory_read_budget.prepared, "_read_budget": r.ctx.memory_read_budget}
-                    if assistant_memory:
-                        from assistant.projection import voice_read_floor
-                        r.memory_bundle = voice_read_floor(r.memory_bundle, r.last_user)
-                    r.memory_turn_contexts[r.last_user.id] = r.memory_bundle
-                    r.ctx.memory_debug_run_id = r.memory_bundle.get("run_id")
-                    try:
-                        from memory.recalls import record as record_recall
-                        await record_recall(user_id=r.user_id, workspace_id=r.memory_scope.workspace_id,
-                            session_id=r.session_id, message_id=r.last_user.id, bundle=r.memory_bundle)
-                    except Exception as recall_exc:
-                        log.debug("deferred recall display unavailable (%s)", type(recall_exc).__name__)
-                r.ctx.memory_turn = replace(r.memory_bundle["_turn"], read_policy=r.memory_bundle["route"].get("read_policy", "uncertain"))
-        except Exception as memory_exc:
-            log.warning("Memory prefetch unavailable (%s)", type(memory_exc).__name__)
-            if r.config.memory.enabled("semantic_recall", r.user_id):
-                # Failure is not permission to fall back to unrestricted
-                # learned profiles or historical assistant navigation.
-                from memory.packet import TurnContext, ReadBudget
-                r.ctx.memory_turn = TurnContext(user_id=r.user_id, workspace_id=r.session.workspace_id,
-                    project_id=None if assistant_memory else r.session.project_id,
-                    include_all_projects=assistant_memory, session_id=r.session_id,
-                    turn_id=r.last_user.id, query=_visible_text(r.last_user))
-                r.ctx.memory_read_budget = ReadBudget()
-                r.memory_bundle = {"_semantic_packet": True, "_turn": r.ctx.memory_turn,
-                    "route": {"read_policy": "uncertain", "memory_forbidden": True}, "status": "unavailable",
-                    "items": [], "stable_background": {"items": []}, "settings": {},
-                    "degraded_reasons": ["read_preparation_failed"], "budget": {}, "known_gaps": []}
+    from agent.extensions import ContextStep, gather_context
+    r.read_scope_logged = None
+    r.contributions = ()
+    if r.context_runs:
+        r.contributions = await gather_context(
+            r.context_runs, ContextStep(turn=_context_turn(r, r.last_user, r.msgs), ctx=r.ctx, step=r.step))
+
+
+def _step_read_scope(r: _Run):
+    """The step's read scope: a hard gate on history, logged whenever it changes within the step."""
+    from agent.extensions import context_read_scope
+    scope = context_read_scope(r.contributions)
+    if scope != r.read_scope_logged:
+        r.read_scope_logged = scope
+        (log.debug if scope.history else log.info)(
+            "Read scope session=%s turn=%s step=%s history=%s reason=%s",
+            r.session_id, r.last_user.id, r.step, "full" if scope.history else "current_turn", scope.reason or "-")
+    return scope
 
 
 async def _build_step_system(r: _Run) -> "_StepFlow | None":
@@ -1537,10 +1448,10 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
         project_id=r.session.project_id or "",
         workspace_id=r.session.workspace_id,
         sandbox=r.sandbox,
-        include_user_memory=not r.memory_v2_enabled and not r.isolated,
+        include_user_memory=not r.isolated and not any(c.replaces_user_context for c in r.contributions),
         memory_isolated=r.isolated,
         session_kind=r.session.kind,
-        memory_packet=bool(r.memory_bundle and r.memory_bundle.get("_semantic_packet")),
+        memory_packet=any(c.carries_settings() for c in r.contributions),
         device_locale=r.device_locale,
         turn_started_at=getattr(r.exposure_user, "created_at", None) if r.tool_scope is not None else None,
         prompt_tool_ids=frozenset(r.prompt_tools),
@@ -1589,9 +1500,8 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
     if r.assistant_view and r.assistant_view.get("briefing"):
         from assistant.briefing import SYSTEM as BRIEFING_SYSTEM
         step_fragments.append(BRIEFING_SYSTEM)
-    if r.memory_bundle is not None:
-        from memory.orchestrator import render_memory_context
-        r.memory_fragment = render_memory_context(r.memory_bundle)
+    for contribution in r.contributions:
+        contribution.render()
     if r.sandbox_error:
         step_fragments.append("Sandbox availability: " + r.sandbox_error["detail"]
             + " Answer ordinary conversation normally. Do not claim to have executed sandbox tools."
@@ -1749,7 +1659,7 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
     if r.last_assistant and r.last_assistant.agent:
         r.prev_assistant_agent = r.last_assistant.agent
 
-    r.memory_tool_context_present = False
+    r.transient_context_present = False
     r.plan_review_context_present = False
 
 
@@ -1790,29 +1700,22 @@ async def _build_projected_llm_messages(
     """Build the provider payload from the exact frozen prefix."""
     from agent import recording
     projected_messages = list(frozen_surface.messages)
-    if (not for_compaction and r.memory_bundle and r.memory_bundle.get("_semantic_packet")
-            and r.memory_bundle.get("route", {}).get("read_policy") in {"current_only", "no_history", "documents_only", "uncertain"}):
+    # The read scope is a hard gate: a restricted turn sends nothing before its newest user message.
+    if not for_compaction and not _step_read_scope(r).history:
         start = next((i for i, message in enumerate(projected_messages) if message.id == r.last_user.id), None)
         projected_messages = projected_messages[start:] if start is not None else []
     from assistant.plans import validate_context
     with latency_span("request.plan_authorization"):
         r.plan_review_context_present = await validate_context(projected_messages, r.ctx)
-    from memory.tool_projection import revalidate_memory_tool_messages
-    with latency_span("request.memory_tool_authorization"):
-        projected_messages = await revalidate_memory_tool_messages(
-            projected_messages, ctx=r.ctx, for_compaction=for_compaction,
-        )
+    from agent.extensions import history_needs_refresh, project_history
+    projected_messages = await project_history(projected_messages, ctx=r.ctx, for_compaction=for_compaction)
     if r.assistant_view is not None:
         from assistant.projection import project_main_messages
         projected_messages = await project_main_messages(
             projected_messages, ctx=r.ctx, for_compaction=for_compaction)
     if not for_compaction:
         r.ctx._history_view = tuple(projected_messages)
-    r.memory_tool_context_present = any(
-        isinstance((part.get("metadata") if isinstance(part, dict) else getattr(part, "metadata", None)) or {}, dict)
-        and "transient_memory_refs" in ((part.get("metadata") if isinstance(part, dict) else getattr(part, "metadata", None)) or {})
-        for message in projected_messages for part in message.parts
-    )
+    r.transient_context_present = history_needs_refresh(projected_messages)
     history_tool_names = await _resolve_history_tool_names(
         projected_messages,
         session_id=r.session_id,
@@ -1853,8 +1756,10 @@ async def _build_projected_llm_messages(
     # Before any reminder, so the recall block keeps one position
     # while this turn's steps add messages after it. Compaction
     # never sees it: a summary must not outlive a later forget.
-    if r.memory_fragment and not for_compaction:
-        result = _prepend_to_last_user(result, r.memory_fragment)
+    if not for_compaction:
+        for contribution in r.contributions:
+            if contribution.fragment:
+                result = _prepend_to_last_user(result, contribution.fragment)
     if not for_compaction:
         from assistant.review_guard import context_fragment as revision_context
         revision_fragment = await revision_context(r.last_user, r.ctx)
@@ -2195,12 +2100,11 @@ async def _prepare_provider_attempt(r: _Run, *, refresh_memory: bool = True) -> 
         r.main_budget.check()
     await r.lease.assert_current()
     await question_runtime.assert_current("request", progress=True)
-    if refresh_memory and r.memory_bundle is not None and r.memory_scope is not None:
-        from memory.orchestrator import refresh_memory_context, render_memory_context
-        r.memory_bundle = await refresh_memory_context(r.memory_bundle, r.memory_scope, r.config.memory)
-        r.memory_fragment = render_memory_context(r.memory_bundle)
-    from memory.orchestrator import apply_settings_system
-    r.system = apply_settings_system(r.system, r.memory_bundle)
+    if refresh_memory:
+        for contribution in r.contributions:
+            await contribution.refresh()
+    for contribution in r.contributions:
+        r.system = contribution.system(r.system)
     r.provider_attempt_number += 1
     request_id = f"{r.assistant_info.id}:{r.provider_attempt_number}"
     admission_candidate = admission_messages = latest_messages = None
@@ -2351,19 +2255,11 @@ async def _attempt_provider_step(r: _Run):
         return StepResult(outcome=StepOutcome.COMPACT, finish_reason="compact")
     if r.prepared_attempt is None:
         raise RuntimeError("provider attempt was not checkpointed")
-    if r.memory_bundle is not None and r.memory_scope is not None:
-        from memory.orchestrator import refresh_memory_context, render_memory_context
-        from memory.observability import add_debug_step
-        with latency_span("request.memory_authorization"):
-            checked_memory = await refresh_memory_context(r.memory_bundle, r.memory_scope, r.config.memory)
-        checked_fragment = render_memory_context(checked_memory)
-        if checked_fragment != r.memory_fragment:
-            await _prepare_provider_attempt(r)
-        await add_debug_step(r.memory_bundle.get("run_id"), "model_context", "SUCCEEDED",
-            data={"main_model": r.model_id, "step": r.step, "items": checked_memory.get("items", []),
-                  "stable_background": checked_memory.get("stable_background", {}),
-                  "task_state": checked_memory.get("task_state")}, reason_code="final_authorization_check")
-    if r.memory_tool_context_present or r.plan_review_context_present:
+    for contribution in r.contributions:
+        # The final re-authorization close to dispatch; a stale request is rebuilt.
+        await contribution.verify(model_id=r.model_id, step=r.step,
+                                  rebuild=functools.partial(_prepare_provider_attempt, r))
+    if r.transient_context_present or r.plan_review_context_present:
         # Rebuild and checkpoint temporary evidence after any
         # schema discovery/diagnostic awaits, close to dispatch.
         await _prepare_provider_attempt(r)
@@ -3049,10 +2945,8 @@ async def _close_run(r: _Run):
     from agent.recording import record as record_trace
     from question import runtime as question_runtime
     from session.status import clear_abort
-    for pending in r.memory_prefetches.values():
-        pending.cancel()
-    from agent import recall_ahead
-    recall_ahead.discard(r.session_id)
+    from agent.extensions import close_context_runs
+    close_context_runs(r.context_runs)
     if r.failed and r.ctx is not None:
         # A rejected candidate must not survive as reusable authority.
         # Consumed provider receipts already have their own durable copy.
@@ -3142,7 +3036,7 @@ _STEP_PHASES = (
     _resolve_step_agent,
     _assemble_step_tools,
     _bind_step_context,
-    _recall_step_memory,
+    _gather_step_context,
     _build_step_system,
     _bind_provider_tools,
     _measure_tool_payload,

@@ -6,6 +6,10 @@ routing call and retrieval) runs during that time instead. The run adopts the
 early recall only when it would ask exactly the same question (text, recent
 exchange, scope, run and model); otherwise the early one is dropped and the run
 recalls as before, so the result never differs from recalling in the run.
+
+The kernel calls ``start`` through ``memory.turn_context.MemoryRecall.claimed``
+(``agent.extensions.ContextProvider``); the run's own recall and its adoption
+of the early one are in ``memory.turn_context.MemoryRecallRun``.
 """
 import asyncio
 from dataclasses import dataclass
@@ -14,7 +18,7 @@ from typing import Any
 
 from core.log import create_logger
 
-log = create_logger("agent.recall_ahead")
+log = create_logger("memory.recall_ahead")
 
 # An unclaimed early recall outlives its turn only briefly, and only so many.
 MAX_AGE_SECONDS = 120.0
@@ -49,7 +53,7 @@ _early: dict[tuple[str, str], _Early] = {}
 
 def recall_inputs(session, user_message, history, *, user_id: str, assistant_scope: bool,
                   run_id: str, model_id: str) -> RecallInputs:
-    from agent.loop import _recent_exchange, _visible_text
+    from agent.request_messages import _recent_exchange, _visible_text
     from memory.dialogue_read import completed_plan
     return RecallInputs(
         query=_visible_text(user_message),

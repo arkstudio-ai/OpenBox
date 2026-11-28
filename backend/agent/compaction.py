@@ -108,16 +108,15 @@ ASSISTANT_SUMMARY_RULES = """This is the user's long-running conversation with t
 
 
 async def project_compaction_memory_view(messages: list, *, session_id: str, user_id: str) -> list:
-    """Drop temporary memory bodies even for compactions without loop callbacks."""
-    from memory.tool_projection import revalidate_memory_tool_messages
-    from session.session import get_session
+    """Drop temporary memory bodies even for compactions without loop callbacks.
 
-    execution = await get_session(session_id, user_id=user_id)
-    return await revalidate_memory_tool_messages(
-        messages, user_id=user_id, session_id=session_id,
-        workspace_id=getattr(execution, "workspace_id", None),
-        project_id=getattr(execution, "project_id", None), for_compaction=True,
-    )
+    The registered history projections (memory's) re-read transient tool
+    results for compaction: citations only, never a body. Without one, the
+    serializer's transient-output guard still replaces those bodies.
+    """
+    from agent.extensions import project_history
+
+    return await project_history(messages, session_id=session_id, user_id=user_id, for_compaction=True)
 
 
 def get_model_context_limit(model_id: str) -> int:

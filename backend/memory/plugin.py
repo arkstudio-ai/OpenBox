@@ -1,8 +1,9 @@
 """Long-term memory as kernel plugins (docs/KERNEL_DSH_COMPARISON_20261128.md 9.1).
 
 Stage one moved the wiring, prompt sections, tools and recovery; stages two
-and three (docs/kernel-refactor/memory-stage2-3.md) move the rest. The entry
-point registers two units into ``agent.extensions.KernelExtensions``:
+and three (docs/kernel-refactor/memory-stage2-3.md) moved the rest, so the
+kernel imports nothing from ``memory``. The entry point registers two units
+into ``agent.extensions.KernelExtensions``:
 
 - ``MemoryCleanup`` carries the obligations that never stop with the feature
   (9.1 rule 7, docs/LONG_TERM_MEMORY_IMPLEMENTATION.md "遗忘语义"): the index
@@ -16,9 +17,11 @@ point registers two units into ``agent.extensions.KernelExtensions``:
   the settlement-time receipt with its paused-saving mark (``MemorySettlement``).
 - ``MemoryPlugin`` is the feature: the prompt sections, the six memory tools
   and their pre-call check, extraction-job recovery, the extraction, Wiki and
-  Wiki organization workers, the read-transport warm-up, the memory routes and
+  Wiki organization workers, the read-transport warm-up, the memory routes,
   the proposal card's continuation (``memory_proposal``), applied in the
-  caller's transaction as before (memory/continuations.py).
+  caller's transaction as before (memory/continuations.py), per-turn recall
+  with its read scope (``memory.turn_context.MemoryRecall``) and the same-turn
+  re-read of memory tool results (``MemoryToolProjection``).
 
 Leaving ``MemoryPlugin`` out keeps every obligation running: isolated sessions
 still get no memory capability, saved and replayed memory reads still carry
@@ -254,6 +257,42 @@ class MemorySettlement:
 
 
 # ---------------------------------------------------------------------------
+# History projection (agent.extensions.HistoryProjection), registered by MemoryPlugin
+# ---------------------------------------------------------------------------
+
+
+def _metadata(part):
+    return (part.get("metadata") if isinstance(part, dict) else getattr(part, "metadata", None)) or {}
+
+
+class MemoryToolProjection:
+    """Same-turn memory tool results re-read under current permissions; later turns keep citations only."""
+
+    name = "memory.tool_projection"
+
+    async def project(self, messages, *, ctx=None, session_id=None, user_id=None, for_compaction=False):
+        from memory.tool_projection import revalidate_memory_tool_messages
+        if ctx is not None:
+            from agent.timing import span as latency_span
+            with latency_span("request.memory_tool_authorization"):
+                return await revalidate_memory_tool_messages(messages, ctx=ctx, for_compaction=for_compaction)
+        # Compaction without loop callbacks: drop temporary memory bodies too.
+        from session.session import get_session
+        execution = await get_session(session_id, user_id=user_id)
+        return await revalidate_memory_tool_messages(
+            messages, user_id=user_id, session_id=session_id,
+            workspace_id=getattr(execution, "workspace_id", None),
+            project_id=getattr(execution, "project_id", None), for_compaction=for_compaction,
+        )
+
+    def needs_refresh(self, messages) -> bool:
+        return any(
+            isinstance(_metadata(part), dict) and "transient_memory_refs" in _metadata(part)
+            for message in messages for part in message.parts
+        )
+
+
+# ---------------------------------------------------------------------------
 # Plugins
 # ---------------------------------------------------------------------------
 
@@ -329,6 +368,10 @@ class MemoryPlugin:
         registry.add_recovery_hook(ExtractionJobRecovery())
         from memory.continuations import MemoryProposalContinuation
         registry.add_question_continuation(MemoryProposalContinuation())
+        # Per-turn recall and the same-turn re-read of memory tool results (stage two).
+        from memory.turn_context import MemoryRecall
+        registry.add_context_provider(MemoryRecall())
+        registry.add_history_projection(MemoryToolProjection())
 
     def mount(self, app) -> None:
         """The memory, Wiki and document routes, in the order main.py included them."""

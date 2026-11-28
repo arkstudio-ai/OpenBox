@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Mapping
 
 from agent.agent import get_agent
-from agent.compaction import create_compaction
+from agent.context_pressure import compact_after_overflow
 from agent.doom_loop import DOOM_LOOP_THRESHOLD, is_repeat_of_recent
 from agent.driver import LeaseLostError
 from agent.hooks import ToolHooks
@@ -920,12 +920,12 @@ async def process_step(
                 error = event["error"]
                 if is_context_overflow(str(error)):
                     await assert_current()
-                    await create_compaction(session_id, auto=True, user_id=user_id,
-                                        messages=await _history_for_compaction(
-                                            session_id, user_id, run_fence
-                                        ),
-                                        model_id=model_id,
-                                        run_fence=run_fence)
+                    await compact_after_overflow(session_id, user_id=user_id,
+                                                 messages=await _history_for_compaction(
+                                                     session_id, user_id, run_fence
+                                                 ),
+                                                 model_id=model_id,
+                                                 run_fence=run_fence)
                     finish_reason = "compact"
                 else:
                     raise error
@@ -1515,12 +1515,12 @@ async def process_step(
 
     except ContextOverflowError:
         await assert_current()
-        await create_compaction(session_id, auto=True, user_id=user_id,
-                                        messages=await _history_for_compaction(
-                                            session_id, user_id, run_fence
-                                        ),
-                                        model_id=model_id,
-                                        run_fence=run_fence)
+        await compact_after_overflow(session_id, user_id=user_id,
+                                     messages=await _history_for_compaction(
+                                         session_id, user_id, run_fence
+                                     ),
+                                     model_id=model_id,
+                                     run_fence=run_fence)
         finish_reason = "compact"
     except LeaseLostError:
         raise

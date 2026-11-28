@@ -9,8 +9,9 @@ run looks at its context size, which used to be spread over ``run_loop``:
   stage-summary band, or a compaction was asked for);
 - while the request a step will send is frozen (``size_candidate``);
 - just before that request is dispatched (``check_dispatch``);
-- after a provider asked for compaction itself
-  (``count_provider_compaction``);
+- when the provider reports that the context overflowed
+  (``compact_after_overflow``, from ``process_step``), and after a provider
+  asked for compaction itself (``count_provider_compaction``);
 - after a settled, answered assistant turn (``roll_assistant_history``) and
   at the end of every run (``prune_after_run``).
 
@@ -355,6 +356,25 @@ class ContextPressure:
             user_id=self.user_id,
             run_fence=self.run_fence,
         )
+
+
+async def compact_after_overflow(
+    session_id: str,
+    *,
+    user_id: str,
+    model_id: str,
+    run_fence,
+    messages: list[MessageWithParts],
+) -> None:
+    """The provider rejected the request as too large: ask for a compaction.
+
+    The step then ends as ``compact``; the next step runs the compaction
+    (``compact_for_step`` with the pending request).
+    """
+    await create_compaction(session_id, auto=True, user_id=user_id,
+                            messages=messages,
+                            model_id=model_id,
+                            run_fence=run_fence)
 
 
 async def roll_assistant_history(

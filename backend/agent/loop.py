@@ -2091,9 +2091,9 @@ async def _admit_assistant_request(r: _Run):
     """Charge one request to the assistant budget; refuse if the execution mode changed."""
     await r.main_budget.admit("request", f"{r.assistant_info.id}:{r.budget_attempt_number}")
     r.request_admitted = True
-    from assistant.runtime import runtime_view
-    current_view = await runtime_view(session_id=r.session_id, user_id=r.user_id,
-        run_id=r.lease.run_id, generation=r.lease.generation)
+    current_view = await r.kind_policy.step_view(KindStep(
+        session=r.session, session_id=r.session_id, user_id=r.user_id,
+        run_id=r.lease.run_id, generation=r.lease.generation))
     if current_view != r.assistant_view:
         if r.single_candidate:
             from assistant.policy import AssistantError

@@ -580,13 +580,16 @@ async def batch_delete_sessions(body: BatchDeleteSessionsBody, current_user: dic
 
 async def _already_deleted_in_scope(session_id: str, current_user: dict) -> bool:
     from sqlalchemy import select
+    from agent.extensions import extensions
     from db.base import get_db_session
     from db.models.session import Session
 
+    # Kinds the ordinary deletion never removes (agent.extensions.SessionKindPolicy.deletable).
+    kept = [Session.kind != kind for kind, policy in extensions().session_kinds.items() if not policy.deletable]
     async with get_db_session() as db:
         return await db.scalar(select(Session.id).where(
             Session.id == session_id, Session.user_id == current_user["user_id"],
-            Session.workspace_id == current_user["workspace_id"], Session.kind != "assistant",
+            Session.workspace_id == current_user["workspace_id"], *kept,
             Session.is_deleted.is_(True),
         )) is not None
 
@@ -622,8 +625,9 @@ async def get_session(session_id: str, current_user: dict = Depends(get_current_
 async def delete_session(session_id: str, current_user: dict = Depends(get_current_user)):
     user_id = current_user["user_id"]
     current = await _require_session_owned(session_id, current_user)
-    if current.kind == "assistant":
-        raise HTTPException(409, "The fixed personal assistant cannot be deleted through session deletion")
+    from agent.extensions import session_kind
+    if not (policy := session_kind(current)).deletable:
+        raise HTTPException(409, policy.refusal("delete"))
     deleted = await session_mod.delete_session(
         session_id,
         user_id=user_id,
@@ -641,9 +645,11 @@ async def delete_session(session_id: str, current_user: dict = Depends(get_curre
 async def update_session(session_id: str, body: UpdateSessionBody, current_user: dict = Depends(get_current_user)):
     user_id = current_user["user_id"]
     current = await _require_session_owned(session_id, current_user)
-    if (current.kind == "assistant" and body.agent not in (None, "assistant")) or (
-        current.kind != "assistant" and body.agent == "assistant"
-    ):
+    # An agent bound to a session kind (agent.extensions.SessionKindPolicy.bound_agent) never changes.
+    from agent.extensions import agent_session_kind, session_kind
+    bound = session_kind(current).bound_agent
+    owner = agent_session_kind(body.agent)
+    if (bound is not None and body.agent not in (None, bound)) or (owner is not None and owner.kind != current.kind):
         raise HTTPException(409, "The personal assistant profile cannot be changed through session settings")
     updates = {k: v for k, v in body.model_dump().items() if v is not None}
     target_model = updates.get("model") or current.model

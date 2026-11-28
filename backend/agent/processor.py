@@ -29,6 +29,11 @@ from agent.doom_loop import DOOM_LOOP_THRESHOLD, is_repeat_of_recent
 from agent.driver import LeaseLostError
 from agent.hooks import ToolHooks
 from agent.llm import provider_tool_binding, stream_llm
+from agent.provider_retry import (  # noqa: F401 - the replay limits are re-exported for tests
+    MAX_STREAM_REPLAYS,
+    _REPLAY_UNSAFE_EVENTS,
+    replay_interrupted_stream,
+)
 from agent.retry import ContextOverflowError, is_context_overflow, is_retryable, retry_delay
 from agent.step_result import StepOutcome, StepResult  # noqa: F401 - re-exported for the loop and tests
 from assistant.scheduling import TaskSchedulingHeld
@@ -95,18 +100,8 @@ PERSISTED_TOOL_METADATA_KEYS = frozenset({
 # every half-second while a provider is streaming.
 STREAM_CHECKPOINT_INTERVAL = 1.0
 
-# A provider can accept a request, stream part of the answer and then fail
-# with a transient error (measured 2026-11-17 on MiniMax via Bailian: HTTP 200,
-# 2-4k output tokens, then "Internal server error. Please retry your request.").
-# Tools only run after the stream has finished, so such a response has caused
-# no side effects yet: the step withdraws its partial output and asks again,
-# at most this many times, before the failure is allowed to end the run.
-MAX_STREAM_REPLAYS = 2
-#: Provider events that persist provider-side state the moment they arrive.
-#: A response that carried one is never replayed.
-_REPLAY_UNSAFE_EVENTS = frozenset({
-    "native_search_started", "native_search_result", "native_tool_revealed", "finish",
-})
+# A response that breaks off part-way is replayed at most MAX_STREAM_REPLAYS
+# times (agent/provider_retry.py) before the failure is allowed to end the run.
 STREAM_INTERRUPTED_MESSAGE = "模型服务中途断开，自动重试后仍未成功。已完成的内容会保留，请稍后重试。"
 
 
@@ -629,72 +624,37 @@ async def process_step(
                     session_id=session_id, message_id=assistant_info.id), user_id=user_id)
             stale_tool_indexes.update(streaming_tool_parts)
 
-        async def provider_events():
-            """Stream one response, replaying it when it breaks off part-way.
+        def open_provider_stream():
+            return stream_llm(
+                agent_def=agent_def,
+                system=system,
+                messages=llm_messages,
+                tools=tools,
+                model_id=model_id,
+                ctx=ctx,
+                hooks=hooks,
+                variant=user_variant,
+                tool_choice=tool_choice,
+                cache_key=prompt_cache_key,
+                prompt_tokens=prompt_tokens,
+            )
 
-            Only a transient failure of a response that was already under way
-            is handled here. A request that produced nothing keeps using the
-            loop's retry budget, and every other error is passed through.
-            """
-            replays = 0
-            while True:
-                progressed = False
-                replay_safe = True
-                interrupted: Exception | None = None
-                llm_stream = stream_llm(
-                    agent_def=agent_def,
-                    system=system,
-                    messages=llm_messages,
-                    tools=tools,
-                    model_id=model_id,
-                    ctx=ctx,
-                    hooks=hooks,
-                    variant=user_variant,
-                    tool_choice=tool_choice,
-                    cache_key=prompt_cache_key,
-                    prompt_tokens=prompt_tokens,
-                )
+        async def replay_after_interruption(replays: int, interrupted: Exception) -> None:
+            log.warning(
+                "Provider stream interrupted in session %s (replay %s/%s): %s",
+                session_id, replays, MAX_STREAM_REPLAYS, interrupted,
+            )
+            await withdraw_partial_response()
+            await asyncio.sleep(retry_delay(replays, interrupted))
 
-                def replayable(error: Exception) -> bool:
-                    return bool(
-                        progressed
-                        and replay_safe
-                        and replays < MAX_STREAM_REPLAYS
-                        and not stop_requested()
-                        and not is_context_overflow(str(error))
-                        and is_retryable(error)
-                    )
-
-                try:
-                    async for event in llm_stream:
-                        kind = event["type"]
-                        if kind == "error":
-                            if replayable(event["error"]):
-                                interrupted = event["error"]
-                                break
-                        elif kind in _REPLAY_UNSAFE_EVENTS:
-                            replay_safe = False
-                        progressed = progressed or kind != "error"
-                        yield event
-                except Exception as error:
-                    # The same break-off can surface as a raised transport
-                    # error (a read timeout or reset) instead of an envelope.
-                    if not replayable(error):
-                        raise
-                    interrupted = error
-                finally:
-                    await llm_stream.aclose()
-                if interrupted is None:
-                    return
-                replays += 1
-                log.warning(
-                    "Provider stream interrupted in session %s (replay %s/%s): %s",
-                    session_id, replays, MAX_STREAM_REPLAYS, interrupted,
-                )
-                await withdraw_partial_response()
-                await asyncio.sleep(retry_delay(replays, interrupted))
-
-        async for event in _iter_until_abort(provider_events(), abort):
+        # One response, replayed when it breaks off part-way (agent/provider_retry.py).
+        provider_events = replay_interrupted_stream(
+            open_provider_stream,
+            stop_requested=stop_requested,
+            on_interrupted=replay_after_interruption,
+            max_replays=MAX_STREAM_REPLAYS,
+        )
+        async for event in _iter_until_abort(provider_events, abort):
             if event.get("trajectory_context") is not None:
                 recording.attach(ctx, event["trajectory_context"])
             # Once any provider event has crossed the stream boundary, this

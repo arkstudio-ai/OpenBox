@@ -62,6 +62,7 @@ from agent.exposure_signals import collect_exposure_signals
 from agent.tool_exposure import continuation_ids, preferred_editor_id, step_requested_ids
 from agent.prompt_visibility import build_tool_visibility_fragment
 from agent.retry import with_retry, ContextOverflowError, is_context_overflow, is_retryable, retry_delay
+from agent.provider_retry import run_provider_attempts
 from bus import bus
 from bus.events import (
     SESSION_STATUS, SESSION_ERROR, SESSION_DIFF, SESSION_UPDATED,
@@ -419,64 +420,34 @@ async def _run_provider_attempts(
     ``on_retry`` is the durable/UI checkpoint: callers append a ``RetryPart``
     and publish the retry status before sleeping.  The final failed attempt is
     returned to the caller so it can close the one Assistant Message honestly.
+
+    The loop itself is ``agent.provider_retry.run_provider_attempts``. A
+    scheduling hold ends the attempts as aborted (and sets ``abort``); an
+    exhausted assistant budget ends them as an error.
     """
-    retries = 0
-    started = time.monotonic()
     from assistant.scheduling import TaskSchedulingHeld
     from assistant.budget import AssistantBudgetExceeded
-    while True:
-        if abort is not None and abort.is_set():
-            return StepResult(
-                outcome=StepOutcome.CONTINUE,
-                finish_reason="aborted",
-            ), retries
-        try:
-            if before_attempt is not None:
-                await before_attempt()
-            result = await attempt()
-        except TaskSchedulingHeld:
+
+    def stop_for(exc: Exception) -> StepResult | None:
+        if isinstance(exc, TaskSchedulingHeld):
             if abort is not None:
                 abort.set()
-            return StepResult(outcome=StepOutcome.CONTINUE, finish_reason="aborted"), retries
-        except AssistantBudgetExceeded as exc:
-            return StepResult(outcome=StepOutcome.ERROR, error=str(exc)), retries
-        if result.outcome is not StepOutcome.RETRY or retries >= max_retries:
-            return result, retries
-        delay = delay_for(retries + 1, getattr(result, "retry_error", None))
-        # An unreachable gateway must not keep a step retrying for many
-        # minutes. Preserve its failure and completed tools for a later retry.
-        if time.monotonic() - started + delay >= retry_window_seconds:
-            return result, retries
-        retries += 1
-        await on_retry(retries, max_retries, delay, result)
-        # Backoff is application-controlled waiting, not model/network IO.
-        # Keep it in internal_ms, but expose it separately from active work.
-        with latency_span("provider.retry_backoff"):
-            if abort is None:
-                await sleep(delay)
-                continue
+            return StepResult(outcome=StepOutcome.CONTINUE, finish_reason="aborted")
+        if isinstance(exc, AssistantBudgetExceeded):
+            return StepResult(outcome=StepOutcome.ERROR, error=str(exc))
+        return None
 
-            # Stop must interrupt even a long server-supplied Retry-After. The
-            # next provider request is fenced again at the top of this loop, so a
-            # takeover that wins while sleeping cannot dispatch a stale request.
-            sleep_task = asyncio.create_task(sleep(delay))
-            abort_task = asyncio.create_task(abort.wait())
-            try:
-                done, _ = await asyncio.wait(
-                    {sleep_task, abort_task},
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                if abort_task in done and abort.is_set():
-                    return StepResult(
-                        outcome=StepOutcome.CONTINUE,
-                        finish_reason="aborted",
-                    ), retries
-                await sleep_task
-            finally:
-                for task in (sleep_task, abort_task):
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(sleep_task, abort_task, return_exceptions=True)
+    return await run_provider_attempts(
+        attempt,
+        on_retry,
+        max_retries=max_retries,
+        sleep=sleep,
+        delay_for=delay_for,
+        abort=abort,
+        before_attempt=before_attempt,
+        retry_window_seconds=retry_window_seconds,
+        stop_for=stop_for,
+    )
 
 
 async def _close_failed_provider_step(

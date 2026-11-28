@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent import loop
+from agent import loop, provider_retry
 from agent.loop import (
     _acknowledge_dispatched_todo_notices,
     _close_failed_provider_step,
@@ -135,7 +135,7 @@ async def test_exhaustion_returns_the_final_failure_for_terminal_closure():
 
 async def test_stalled_gateway_stops_retrying_when_elapsed_budget_is_spent(monkeypatch):
     elapsed = [0.0]
-    monkeypatch.setattr(loop, "time", SimpleNamespace(monotonic=lambda: elapsed[0]))
+    monkeypatch.setattr(provider_retry, "time", SimpleNamespace(monotonic=lambda: elapsed[0]))
     calls, checkpoints = [], []
     async def attempt():
         calls.append(1)

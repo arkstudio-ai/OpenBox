@@ -42,8 +42,10 @@ def _production_kernel_extensions():
     """The plugins main.py registers; a test that wants none uses ``agent.extensions.use``."""
     from agent.extensions import KernelExtensions
     from assistant.plugin import AssistantPlugin
+    from billing.plugin import BillingPlugin
     from light.persona import LightPromptPlugin
     from memory.plugin import MemoryCleanup, MemoryPlugin
+    from project.plugin import ProjectPlugin
     from sandbox.plugin import SandboxPlugin
     from tool.builtin_catalog import BuiltinToolsPlugin
     from tool.domain_packs import PlatformToolPacks
@@ -53,7 +55,8 @@ def _production_kernel_extensions():
     return (KernelExtensions()
             .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
             .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin())
-            .add(LightPromptPlugin()).add(PlatformToolPacks()).add(VideoToolPacks()))
+            .add(LightPromptPlugin()).add(PlatformToolPacks()).add(VideoToolPacks())
+            .add(BillingPlugin()).add(ProjectPlugin()))
 
 
 @pytest.fixture(autouse=True)

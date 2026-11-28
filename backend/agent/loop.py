@@ -3221,19 +3221,10 @@ async def _build_system_prompt(
     )
     parts.extend(await render_prompt_sections(prompt_request, stop=PROMPT_ORDER_PROJECT_BRIEF))
 
-    # The owner's project brief (project/brief.py): rarely changes, so it sits
-    # after the static parts and before per-turn memory.
-    if session_kind == "normal" and user_id and project_id:
-        try:
-            from project.brief import brief_block
-            brief = await brief_block(user_id=user_id, project_id=project_id)
-            if brief:
-                parts.append(brief)
-        except Exception as e:
-            log.debug(f"Could not load project brief: {e}")
-
-    # The most volatile sections come last: keeping them after the cached
-    # prefix preserves the prompt cache when they change.
+    # The owner's project brief (project/plugin.py, at PROMPT_ORDER_PROJECT_BRIEF)
+    # rarely changes, so it renders first here, before per-turn memory. The most
+    # volatile sections come last: keeping them after the cached prefix
+    # preserves the prompt cache when they change.
     parts.extend(await render_prompt_sections(prompt_request, start=PROMPT_ORDER_PROJECT_BRIEF))
     return parts
 

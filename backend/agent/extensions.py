@@ -131,6 +131,39 @@ class TimingPort(Protocol):
     def start_dependency(self, parent: Any) -> Any: ...
 
 
+class Meter(Protocol):
+    """One model call's open meter (``ModelMeter.start``).
+
+    The kernel awaits ``finish(usage)`` once per call, shielded from
+    cancellation, and reads ``finished`` to settle an abandoned stream with the
+    usage observed so far. ``finish`` returns the call's credits, or None when
+    it could not price them.
+    """
+
+    finished: bool
+
+    async def finish(self, usage: dict | None) -> Any: ...
+
+
+class ModelMeter(Protocol):
+    """Admits and meters every model call (``agent.llm.stream_llm``, ``metered_completion``).
+
+    ``start`` runs after the run checks (current run, Task hold) and before the
+    request is built: it refuses the call by raising (nothing is sent), returns
+    None to leave it unmetered, or opens its ``Meter``. Admission and opening
+    are one step so one transaction can check the balance and record the call.
+    ``long_context_cutoff`` is the input size above which the model's calls
+    cost more (compaction summarises before it); None when there is none.
+    """
+
+    name: str
+
+    async def start(self, *, model_id: str, session_id: str | None, user_id: str | None,
+                    message_id: str | None, kind: str) -> Meter | None: ...
+
+    def long_context_cutoff(self, model_id: str) -> int | None: ...
+
+
 @runtime_checkable
 class RecoveryHook(Protocol):
     """Runs after the kernel's fixed recovery order, in registration order."""
@@ -140,9 +173,9 @@ class RecoveryHook(Protocol):
     async def recover(self) -> int: ...
 
 
-#: Where the kernel's project brief sits among plugin prompt sections. A section
-#: whose ``order`` is lower renders after the kernel's static parts and the
-#: account identity, before the brief; the others render after it, at the end.
+#: The project brief's order (project/plugin.py). A section whose ``order`` is
+#: lower renders after the kernel's static parts and the account identity,
+#: before the brief; the others render after it, at the end.
 PROMPT_ORDER_PROJECT_BRIEF = 500
 
 
@@ -300,6 +333,23 @@ class AnswerInterpreter(Protocol):
     order: int
 
     async def interpret_locked(self, db, session, row, answer: AnsweredQuestion) -> dict | None: ...
+
+
+class AnswerGate(Protocol):
+    """Checks a user's answer to a durable question; registration order, every gate runs.
+
+    ``check`` runs before anything applies or takes over the answer (no
+    transaction; raising refuses it and the exception reaches the caller).
+    ``accepted_locked`` runs once the answer is accepted, inside the transaction
+    that locked the Session: it may only change the Session row it is handed,
+    never do I/O.
+    """
+
+    name: str
+
+    async def check(self, session_id: str, questions: list, answers: list) -> None: ...
+
+    def accepted_locked(self, session, questions: list, answers: list) -> None: ...
 
 
 # Per-turn context (docs/kernel-refactor/memory-stage2-3.md). A context provider
@@ -705,6 +755,9 @@ class KernelExtensions:
     transient_outputs: tuple[TransientOutput, ...] = ()
     history_projections: tuple[HistoryProjection, ...] = ()
     settlement_participants: tuple[SettlementParticipant, ...] = ()
+    #: None: model calls are neither admitted by credit nor metered.
+    model_meter: ModelMeter | None = None
+    answer_gates: tuple[AnswerGate, ...] = ()
     plugins: tuple[Plugin, ...] = ()
     _sealed: bool = field(default=False, repr=False)
 
@@ -822,6 +875,16 @@ class KernelExtensions:
         self._open()
         self.settlement_participants = (*self.settlement_participants,
                                         _unique(self.settlement_participants, participant, "settlement participant"))
+
+    def set_model_meter(self, meter: ModelMeter) -> None:
+        self._open()
+        if self.model_meter is not None:
+            raise ValueError("one model meter is supported")
+        self.model_meter = meter
+
+    def add_answer_gate(self, gate: AnswerGate) -> None:
+        self._open()
+        self.answer_gates = (*self.answer_gates, _unique(self.answer_gates, gate, "answer gate"))
 
     def seal(self) -> None:
         self._sealed = True
@@ -1178,6 +1241,37 @@ async def settle_participants_locked(db, settlement: Settlement) -> None:
     """Every settlement participant, in registration order, inside the caller's transaction."""
     for participant in extensions().settlement_participants:
         await participant.settled_locked(db, settlement)
+
+
+# ---------------------------------------------------------------------------
+# Model call metering (agent/llm.py, agent/context_budget.py) and answer gates
+# (question/question.py). An exception always reaches the caller unchanged.
+# ---------------------------------------------------------------------------
+
+
+async def start_model_meter(*, model_id: str, session_id: str | None, user_id: str | None,
+                            message_id: str | None, kind: str) -> Meter | None:
+    """The call's open meter, None when it is not metered; raises when the call is refused."""
+    meter = extensions().model_meter
+    if meter is None:
+        return None
+    return await meter.start(model_id=model_id, session_id=session_id, user_id=user_id,
+                             message_id=message_id, kind=kind)
+
+
+def long_context_cutoff(model_id: str) -> int | None:
+    meter = extensions().model_meter
+    return None if meter is None else meter.long_context_cutoff(model_id)
+
+
+async def check_answer_gates(session_id: str, questions: list, answers: list) -> None:
+    for gate in extensions().answer_gates:
+        await gate.check(session_id, questions, answers)
+
+
+def accept_answer_locked(session, questions: list, answers: list) -> None:
+    for gate in extensions().answer_gates:
+        gate.accepted_locked(session, questions, answers)
 
 
 # ---------------------------------------------------------------------------

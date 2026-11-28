@@ -712,9 +712,7 @@ async def _start_run(r: _Run) -> bool:
     # Honour it only while the deployment still offers it, and write the
     # replacement back so the fallback happens once rather than every step.
     from agent.model_resolve import resolve as resolve_model
-    from session.surface_log import regeneration_model
 
-    r.retry_choice = await regeneration_model(r.session_id, r.user_id, r.lease.run_id)
     r.session_model_id, replaced_from = resolve_model(
         r.session.model,
         r.config,
@@ -751,8 +749,6 @@ async def _start_run(r: _Run) -> bool:
     r.used_tool_ids = set()
     r.exposure_user = None
     r.context_stall = ContextStallDetector()
-    for seen in await recent_step_input_tokens(r.session_id, r.context_stall.window):
-        r.context_stall.observe(seen)
     r.run_id = r.lease.run_id
     # Cleanup is scoped to this generation.  A legacy overlapping worker
     # must never mark another generation's pending tool cards as aborted.
@@ -762,14 +758,19 @@ async def _start_run(r: _Run) -> bool:
 
     r.last_step_info = None  # Persists an explicit aborted boundary between steps.
     from agent.inbox import run_has_claimed_turn
-
-    # A logical turn consumes at most one next-turn item. The wake path may
-    # already have materialized it; direct regenerate/command triggers also
-    # own their turn and therefore must not absorb a queued followup.
-    r.inbox_turn_boundary_closed = await run_has_claimed_turn(r.lease)
     from assistant.control import resume_binding_locked
     from db.base import get_db_session
+    from session.surface_log import regeneration_model
+
+    # The run's starting facts are plain reads; one transaction reads them all.
     async with get_db_session() as db:
+        r.retry_choice = await regeneration_model(r.session_id, r.user_id, r.lease.run_id, db=db)
+        for seen in await recent_step_input_tokens(r.session_id, r.context_stall.window, db=db):
+            r.context_stall.observe(seen)
+        # A logical turn consumes at most one next-turn item. The wake path may
+        # already have materialized it; direct regenerate/command triggers also
+        # own their turn and therefore must not absorb a queued followup.
+        r.inbox_turn_boundary_closed = await run_has_claimed_turn(r.lease, db=db)
         r.task_continuation = await resume_binding_locked(db, r.session_id, r.lease.run_id, r.lease.generation)
     return True
 

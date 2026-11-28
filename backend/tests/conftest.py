@@ -45,6 +45,7 @@ def _production_kernel_extensions():
     from billing.plugin import BillingPlugin
     from light.persona import LightPromptPlugin
     from memory.plugin import MemoryCleanup, MemoryPlugin
+    from notifications.plugin import NotificationsPlugin
     from project.plugin import ProjectPlugin
     from sandbox.plugin import SandboxPlugin
     from tool.builtin_catalog import BuiltinToolsPlugin
@@ -56,7 +57,7 @@ def _production_kernel_extensions():
             .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
             .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin())
             .add(LightPromptPlugin()).add(PlatformToolPacks()).add(VideoToolPacks())
-            .add(BillingPlugin()).add(ProjectPlugin()))
+            .add(BillingPlugin()).add(ProjectPlugin()).add(NotificationsPlugin()))
 
 
 @pytest.fixture(autouse=True)

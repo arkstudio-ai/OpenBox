@@ -168,3 +168,8 @@ class AssistantPlugin:
         registry.add_question_continuation(PlanReviewContinuation())
         for interpreter in (TaskSetupAnswer(), PlacementAnswer(), ConfirmationAnswer()):
             registry.add_answer_interpreter(interpreter)
+        # --- Interaction: question and approval hooks, the answer-time Task hold and the
+        # main session's resume through its Inbox (assistant/interaction.py,
+        # docs/kernel-refactor/assistant-interaction.md). Keep this block separate.
+        from assistant.interaction import register_interaction
+        register_interaction(registry)

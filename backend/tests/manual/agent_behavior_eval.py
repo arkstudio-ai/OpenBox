@@ -918,6 +918,10 @@ def eval_extensions():
     shadow mode (run_suite), as it did when the kernel called billing itself;
     and the project brief section, which the loop used to add itself
     (docs/kernel-refactor/billing-plugin.md).
+
+    And the push notices of questions, approvals and finished runs, which
+    question/ and permission/ used to send themselves
+    (docs/kernel-refactor/assistant-interaction.md).
     """
     from agent.extensions import KernelExtensions
     from assistant.plugin import AssistantPlugin
@@ -930,10 +934,11 @@ def eval_extensions():
     from tool.domain_packs import PlatformToolPacks
     from tool.product_plugin import ProductToolsPlugin
     from video.tool_pack import VideoToolPacks
+    from notifications.plugin import NotificationsPlugin
     return (KernelExtensions().add(BuiltinToolsPlugin()).add(MemoryCleanup()).add(SandboxPlugin())
             .add(AssistantPlugin()).add(ProductToolsPlugin()).add(LightPromptPlugin())
             .add(PlatformToolPacks()).add(VideoToolPacks()).add(BillingPlugin())
-            .add(ProjectPlugin()))
+            .add(ProjectPlugin()).add(NotificationsPlugin()))
 
 
 def ensure_builtin_tools() -> None:

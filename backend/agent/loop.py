@@ -139,6 +139,8 @@ ASSISTANT_ROLLING_MESSAGES = 120
 ASSISTANT_ROLLING_TAIL_TURNS = 8
 ASSISTANT_ROLLING_TAIL_TOKENS = 16_000
 ASSISTANT_ROLLING_SECONDS = 180
+# Transport retries of one provider step before it is closed as failed.
+MAX_LLM_RETRIES = 5
 
 
 class _CandidateCompaction(Exception):
@@ -518,7 +520,6 @@ async def run_loop(
         # (assistant/follow_through.py); the reminder follows that reply in the next request only.
         follow_through_nudge: tuple[int, str] | None = None
         llm_retry_count = 0
-        MAX_LLM_RETRIES = 5
         last_assistant_msg = None
         last_finished = None  # Last assistant with a finish field (from message scan)
         last_finished_tokens = None  # Track last token usage for proactive overflow
@@ -593,7 +594,6 @@ async def run_loop(
         reuse_tool_scope: tuple[str, str] | None = None
         used_tool_ids: set[str] = set()
         exposure_user = None
-        finish_reason_prev = ""  # Previous step's finish reason
         context_stall = ContextStallDetector()
         for seen in await recent_step_input_tokens(session_id, context_stall.window):
             context_stall.observe(seen)

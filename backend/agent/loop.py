@@ -100,7 +100,7 @@ from agent.tool_runtime import (
 from agent.exposure_signals import collect_exposure_signals
 from agent.tool_exposure import continuation_ids, preferred_editor_id, step_requested_ids
 from agent.prompt_visibility import build_tool_visibility_fragment
-from agent.retry import with_retry, ContextOverflowError, is_context_overflow, is_retryable, retry_delay
+from agent.retry import ContextOverflowError, is_context_overflow, is_retryable, retry_delay
 from agent.message_projection import project_messages
 from agent.plan_part import _upsert_plan_part
 from agent.provider_request import (  # noqa: F401 - re-exported for callers and tests

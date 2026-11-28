@@ -79,7 +79,7 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
             metadata={"error": True, "blocked": True})
 
     from tool.registry import get_tool as registry_tool
-    from memory.transient_tools import memory_operation
+    from agent.extensions import transient_operation
 
     def get_tool(tool_id):
         lookup = ctx._tool_execution_lookup
@@ -115,7 +115,7 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
                 rejection = "Tool is not available to the current agent."
             elif not tool:
                 rejection = "Tool not found"
-            elif memory_operation(inv.tool, {"input": inv.parameters}):
+            elif transient_operation(inv.tool, {"input": inv.parameters}):
                 rejection = "Call memory and task reads directly so their temporary results retain authorization and version checks."
             elif tool.parallel_safe is False and not getattr(tool, "batch_serial_safe", False):
                 rejection = "Tool is not safe for parallel execution."

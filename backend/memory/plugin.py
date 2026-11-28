@@ -1,6 +1,9 @@
-"""Long-term memory as kernel plugins (docs/KERNEL_DSH_COMPARISON_20261128.md 9.1, stage one).
+"""Long-term memory as kernel plugins (docs/KERNEL_DSH_COMPARISON_20261128.md 9.1).
 
-The entry point registers two units into ``agent.extensions.KernelExtensions``:
+Stage one moved the wiring, prompt sections, tools and recovery; stages two
+and three (docs/kernel-refactor/memory-stage2-3.md) moved the rest, so the
+kernel imports nothing from ``memory``. The entry point registers two units
+into ``agent.extensions.KernelExtensions``:
 
 - ``MemoryCleanup`` carries the obligations that never stop with the feature
   (9.1 rule 7, docs/LONG_TERM_MEMORY_IMPLEMENTATION.md "遗忘语义"): the index
@@ -8,18 +11,21 @@ The entry point registers two units into ``agent.extensions.KernelExtensions``:
   reconciles pending deletions, expires memories and purges expired debug
   snapshots; the document worker finishes removing deleted files' originals.
   It also closes the pooled provider clients at shutdown.
-  It also applies a forget the user confirmed on a card (``memory_forget``).
+  It also applies a forget the user confirmed on a card (``memory_forget``),
+  the persistent session isolation (``MemoryIsolation``), the rule that memory
+  reads keep only references in shared history (``MemoryTransientReads``) and
+  the settlement-time receipt with its paused-saving mark (``MemorySettlement``).
 - ``MemoryPlugin`` is the feature: the prompt sections, the six memory tools
   and their pre-call check, extraction-job recovery, the extraction, Wiki and
-  Wiki organization workers, the read-transport warm-up, the memory routes and
+  Wiki organization workers, the read-transport warm-up, the memory routes,
   the proposal card's continuation (``memory_proposal``), applied in the
-  caller's transaction as before (memory/continuations.py).
+  caller's transaction as before (memory/continuations.py), per-turn recall
+  with its read scope (``memory.turn_context.MemoryRecall``) and the same-turn
+  re-read of memory tool results (``MemoryToolProjection``).
 
-Leaving ``MemoryPlugin`` out keeps every cleanup obligation running. What this
-stage does not move stays where it was, unchanged: the per-turn read scope and
-history cut, the ephemeral recall injection, settlement-time registration,
-``strip_memory_text`` and the nested-read refusal in Batch, and the
-``memory_policy`` isolation checks.
+Leaving ``MemoryPlugin`` out keeps every obligation running: isolated sessions
+still get no memory capability, saved and replayed memory reads still carry
+references only, and paused saving is still recorded at settlement.
 
 Every method resolves the memory function when it is called, as the kernel's
 and the entry point's call sites did, so the same function runs with the same
@@ -182,6 +188,111 @@ class ExtractionJobRecovery:
 
 
 # ---------------------------------------------------------------------------
+# Obligations that stay without the feature (registered by MemoryCleanup)
+# ---------------------------------------------------------------------------
+
+
+class MemoryIsolation:
+    """The persistent isolation policy (``memory.session_policy.memory_isolated``).
+
+    An isolated session (an assistant-delegated or explicitly isolated chat, or
+    the assistant main session) gets no memory capability, and the kernel
+    leaves the account identity out of its prompts and suggestions.
+    """
+
+    name = "memory.isolation"
+
+    @property
+    def withheld(self) -> frozenset[str]:
+        from memory.session_policy import MEMORY_CAPABILITIES
+        return MEMORY_CAPABILITIES
+
+    def isolated(self, session) -> bool:
+        from memory.session_policy import memory_isolated
+        return memory_isolated(session)
+
+
+class MemoryTransientReads:
+    """Memory reads keep only references in shared history; their text is read fresh (9.1 rule 6).
+
+    ``operation`` decides what ``session.agent_event_log.strip_memory_text``
+    strips and what Batch and nested calls refuse to run; ``guard`` is the
+    request serializer's fail-closed check (memory/tool_projection.py). Both
+    apply to records saved before the rule, with or without ``MemoryPlugin``.
+    """
+
+    name = "memory.transient_reads"
+
+    def operation(self, tool, part):
+        from memory.transient_tools import memory_operation
+        return memory_operation(tool, part)
+
+    def guard(self, part, *, verified):
+        from memory.tool_projection import guard_transient_memory_part
+        return guard_transient_memory_part(part, allow_revalidated=verified)
+
+
+class MemorySettlement:
+    """Records a completed turn's extraction receipt inside the settlement transaction (9.1 rule 3).
+
+    ``memory.jobs.record_completion_locked`` marks a turn said while saving was
+    paused as never-to-extract in the same transaction, so a later recovery
+    pass never rebuilds it. Registered with the obligations: the receipt and
+    its paused mark are written whether or not ``MemoryPlugin`` is registered,
+    as before (the function checks the extraction flags itself).
+    """
+
+    name = "memory.extraction_receipt"
+
+    async def settled_locked(self, db, settlement) -> None:
+        if settlement.turn_completed and settlement.result_message_id is not None:
+            # Completion and scheduling are durable under the same Session /
+            # Driver fence as Inbox settlement. No model call holds this lease.
+            from memory.jobs import record_completion_locked
+
+            await record_completion_locked(
+                db, settlement.session, lease=settlement.lease,
+                result_message_id=settlement.result_message_id, inbox_rows=settlement.inbox_rows,
+            )
+
+
+# ---------------------------------------------------------------------------
+# History projection (agent.extensions.HistoryProjection), registered by MemoryPlugin
+# ---------------------------------------------------------------------------
+
+
+def _metadata(part):
+    return (part.get("metadata") if isinstance(part, dict) else getattr(part, "metadata", None)) or {}
+
+
+class MemoryToolProjection:
+    """Same-turn memory tool results re-read under current permissions; later turns keep citations only."""
+
+    name = "memory.tool_projection"
+
+    async def project(self, messages, *, ctx=None, session_id=None, user_id=None, for_compaction=False):
+        from memory.tool_projection import revalidate_memory_tool_messages
+        if ctx is not None:
+            from agent.timing import span as latency_span
+            with latency_span("request.memory_tool_authorization"):
+                return await revalidate_memory_tool_messages(messages, ctx=ctx, for_compaction=for_compaction)
+        # Compaction without loop callbacks: drop temporary memory bodies too.
+        from session.session import get_session
+        execution = await get_session(session_id, user_id=user_id)
+        return await revalidate_memory_tool_messages(
+            messages, user_id=user_id, session_id=session_id,
+            workspace_id=getattr(execution, "workspace_id", None),
+            project_id=getattr(execution, "project_id", None), for_compaction=for_compaction,
+        )
+
+    def needs_refresh(self, messages) -> bool:
+        return any(
+            isinstance(_metadata(part), dict) and "transient_memory_refs" in _metadata(part)
+            for message in messages for part in message.parts
+        )
+
+
+# ---------------------------------------------------------------------------
 # Plugins
 # ---------------------------------------------------------------------------
 
@@ -206,6 +317,12 @@ class MemoryCleanup:
         # with or without the feature plugin (memory/continuations.py).
         from memory.continuations import MemoryForgetContinuation
         registry.add_question_continuation(MemoryForgetContinuation())
+        # Privacy boundaries and the paused-saving record (stage two): they
+        # hold for records and sessions that exist whether or not the feature
+        # is registered.
+        registry.add_context_isolation(MemoryIsolation())
+        registry.add_transient_output(MemoryTransientReads())
+        registry.add_settlement_participant(MemorySettlement())
 
     async def start_background(self, app) -> None:
         from core.config import get_config
@@ -251,6 +368,10 @@ class MemoryPlugin:
         registry.add_recovery_hook(ExtractionJobRecovery())
         from memory.continuations import MemoryProposalContinuation
         registry.add_question_continuation(MemoryProposalContinuation())
+        # Per-turn recall and the same-turn re-read of memory tool results (stage two).
+        from memory.turn_context import MemoryRecall
+        registry.add_context_provider(MemoryRecall())
+        registry.add_history_projection(MemoryToolProjection())
 
     def mount(self, app) -> None:
         """The memory, Wiki and document routes, in the order main.py included them."""

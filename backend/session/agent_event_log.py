@@ -35,6 +35,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import delete, event as sa_event, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent.extensions import transient_operation
 from core.identifier import ascending
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
@@ -42,7 +43,6 @@ from db.models.internal_part import InternalPart
 from db.models.message import Message
 from db.models.part import Part, PRIVATE_TOOL_PART_FIELDS, public_part_data
 from db.models.session import Session
-from memory.transient_tools import memory_operation
 from models.message import MessageWithParts
 from session.internal_parts import begin_session_write
 
@@ -261,7 +261,7 @@ def strip_memory_text(data: dict[str, Any]) -> dict[str, Any]:
                 if "questions" in container["metadata"]:
                     container["metadata"]["questions"] = ["确认是否忘记这条记忆。"]
         return data
-    if not memory_operation(data.get("tool"), data):
+    if not transient_operation(data.get("tool"), data):
         return data
     data = dict(data)
     if data.get("output"):

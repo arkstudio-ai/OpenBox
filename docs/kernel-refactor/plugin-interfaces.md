@@ -186,3 +186,7 @@ class ToolPack(Protocol):              # 工具包（记忆第一段起有使用
 | `resident_candidates()` | `ResidentCandidate(tool_id, rank)` 序列 | `agent_tuning.resident_tool_promotion` 打开时，规划器每步读 | 同上，不贡献候选 |
 
 两条硬规则由内核保证，声明改不了：只有平台面的内置工具会被预加载或升常驻，沙箱和 MCP 工具即使被点名也不会；升常驻只用常驻预算（2.4 万，含 A3 清单）剩下的部分，排在所有其他选择之后。只声明、不带工具的包用 `IntentToolPack`；现有的声明在 `tool/domain_packs.py`（通用工具）和 `video/tool_pack.py`（视频），由 `main.py` 注册。说明和数字见 `docs/kernel-refactor/tool-exposure-round2.md`。
+
+## 记忆第二、三段：上下文提供者、隔离、临时输出、历史投影、事务参与者（2026-11-29）
+
+新增的接口（`ContextProvider` / `ContextRun` / `Contribution`、`ReadScope`、`ContextIsolation`、`TransientOutput`、`HistoryProjection`、`SettlementParticipant`）的签名、调用时机、失败策略和事务语义见 `docs/kernel-refactor/memory-stage2-3.md`。`MemoryCleanup` 多注册了隔离策略、临时输出和结算凭证（不注册功能插件时也要生效），`MemoryPlugin` 多注册了召回（上下文提供者）和记忆工具结果的重新读取（历史投影）。上面"记忆第一段"里列为"留在原处"的各项都已搬走，内核对 `memory` 的 import 为 0。

@@ -36,9 +36,9 @@
 |---|---|---|
 | `agent/llm.py`（计费） | 第 12 节的 `_to_pydantic_messages` | 已经不在了 |
 | `agent/llm.py`（计费） | `_stream_responses_api` 里 `_model_request` 出错直接抛出，`_stream_litellm_direct` 包了 try 产出 error 事件 | 第 4 节开关只改得到适配器里的那一半，门面这一半要在 `llm.py` 里加同样的 try |
-| `session/session.py`（性能） | `workspace_identity_for`、`inject_cron_message_pair_once`、`get_parts_for_message` | 全仓库只有定义处一次 |
-| `question/question.py`（记忆） | `QuestionReply` | 全仓库只有定义处一次 |
-| `agent/extensions.py`（记忆） | `KernelExtensions.add_tool_finisher` | 只有测试调用 |
+| `session/session.py`（性能） | `workspace_identity_for`、`inject_cron_message_pair_once`、`get_parts_for_message` | 全仓库只有定义处一次（合并时已删，连同只有 `inject_cron_message_pair_once` 抛的 `CronInjectionDeferred`，见 `round2-wave2.md`） |
+| `question/question.py`（记忆） | `QuestionReply` | 全仓库只有定义处一次（合并时已删） |
+| `agent/extensions.py`（记忆） | `KernelExtensions.add_tool_finisher` | 只有测试调用（插件的公开接口，保留） |
 
 ## 2. 输出截断：一个入口，加溢出文件开关
 

@@ -102,11 +102,6 @@ class QuestionRequest(BaseModel):
     folded: bool = False
 
 
-class QuestionReply(BaseModel):
-    id: str
-    answers: list[list[str]]
-
-
 class QuestionRejectedError(Exception):
     pass
 

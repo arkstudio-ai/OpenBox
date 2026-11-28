@@ -86,13 +86,12 @@ from agent.tool_resolution import resolve_step_tools
 from project.workspace import workdir_for_session
 from agent.llm import (
     ensure_fc_id,  # noqa: F401 - re-exported
-    history_has_tool_calls,
     provider_api_base,
     provider_tool_binding,
     stream_llm,
     tool_dialect_for_model,
 )
-from agent.tool_payload import measure_tool_definitions
+from agent.tool_payload_report import log_step_tool_payload, measure_step_tool_payload
 from agent.tool_runtime import (
     assemble_tool_runtime,
     effective_exposure_mode,
@@ -1894,7 +1893,11 @@ async def _build_projected_llm_messages(
 
 
 async def _measure_tool_payload(r: _Run) -> "_StepFlow | None":
-    """Project the history when it is sized up front, and enforce and log the tool payload budget."""
+    """Project the history when it is sized up front, and enforce and log the tool payload budget.
+
+    Measuring and logging the payload is agent.tool_payload_report; the
+    hard limits are enforced here, before any provider request.
+    """
     # Size the request we will checkpoint, rather than projecting the
     # entire history once for preflight and again before dispatch.
     # Plan transitions retain preflight: their reminder preparation
@@ -1915,62 +1918,15 @@ async def _measure_tool_payload(r: _Run) -> "_StepFlow | None":
             for_compaction=bool(r.compaction_pending),
         )
 
-    payload_sources = {}
-    revealed_provider_names: set[str] = set()
-    for provider_name in r.tools:
-        canonical_id = r.runtime.provider_to_canonical.get(provider_name)
-        entry = (
-            r.runtime.eligible_catalog.entries.get(canonical_id)
-            if canonical_id is not None else None
-        )
-        payload_sources[provider_name] = entry.source if entry else "synthetic"
-        if (
-            canonical_id is not None
-            and r.runtime.provider_plan.reasons.get(canonical_id) == "revealed"
-        ):
-            revealed_provider_names.add(provider_name)
-    payload_metrics = measure_tool_definitions(
-        r.tools,
-        r.payload_dialect,
-        sources=payload_sources,
-        revealed_ids=revealed_provider_names,
-        include_noop=(
-            r.payload_dialect == "litellm"
-            and not r.tools
-            and history_has_tool_calls(r.llm_messages)
-        ),
-    )
-    catalogue_wire_chars = (
-        r.native_plan.catalogue_wire_chars
-        if r.native_plan is not None
-        else payload_metrics.catalogue_wire_definition_chars
-    )
-    initial_visible_chars = (
-        r.native_plan.initial_visible_chars
-        if r.native_plan is not None
-        else payload_metrics.initial_model_visible_definition_chars
-    )
-    catalogue_wire_proxy_tokens = (
-        r.native_plan.catalogue_wire_proxy_tokens
-        if r.native_plan is not None
-        else payload_metrics.catalogue_wire_proxy_tokens
-    )
-    initial_visible_proxy_tokens = (
-        r.native_plan.initial_visible_proxy_tokens
-        if r.native_plan is not None
-        else payload_metrics.initial_model_visible_proxy_tokens
-    )
-    provider_tool_count = (
-        len(r.native_plan.tools)
-        if r.native_plan is not None
-        else payload_metrics.tool_count
+    payload = measure_step_tool_payload(
+        r.tools, r.runtime, r.native_plan, r.payload_dialect, r.llm_messages,
     )
     exposure_config = r.config.tool_exposure
     try:
         enforce_serialized_payload_limits(
             exposure_mode=r.exposure_mode,
-            catalogue_wire_chars=catalogue_wire_chars,
-            initial_visible_chars=initial_visible_chars,
+            catalogue_wire_chars=payload.catalogue_wire_chars,
+            initial_visible_chars=payload.initial_visible_chars,
             native_wire_hard_chars=exposure_config.native_wire_hard_chars,
             active_hard_chars=exposure_config.active_hard_chars,
         )
@@ -1997,49 +1953,11 @@ async def _measure_tool_payload(r: _Run) -> "_StepFlow | None":
             "generation": r.lease.generation, "error": public_error})
         r.last_assistant_msg = r.last_step_info
         return _StepFlow.BREAK
-    largest_payload_items = ",".join(
-        f"{item.tool_id}:{item.definition_chars}"
-        for item in payload_metrics.largest_items
+    log_step_tool_payload(
+        payload, tools=r.tools, runtime=r.runtime, native_plan=r.native_plan,
+        exposure_mode=r.exposure_mode, requested_exposure_mode=r.requested_exposure_mode,
+        exposure_config=exposure_config,
     )
-    reason_counts: dict[str, int] = {}
-    for reason in r.runtime.provider_plan.reasons.values():
-        family = reason.split(":", 1)[0]
-        reason_counts[family] = reason_counts.get(family, 0) + 1
-    visible_names = sorted(r.tools)
-    visible_name_preview = ",".join(visible_names[:40])
-    if len(visible_names) > 40:
-        visible_name_preview += f",...(+{len(visible_names) - 40})"
-    payload_log = (
-        f"tool_payload mode={r.exposure_mode} "
-        f"configured_mode={r.requested_exposure_mode} "
-        f"strategy={'native_openai' if r.native_plan is not None else r.runtime.provider_plan.strategy} "
-        f"dialect={payload_metrics.dialect} "
-        f"count={provider_tool_count} "
-        f"direct_count={len(r.runtime.provider_plan.direct_ids)} "
-        f"deferred_count={len(r.runtime.provider_plan.deferred_ids)} "
-        f"discovery_count={len(r.runtime.provider_plan.discovery_ids)} "
-        f"revealed_count={len(revealed_provider_names)} "
-        f"catalogue_wire_chars={catalogue_wire_chars} "
-        f"initial_visible_chars={initial_visible_chars} "
-        f"revealed_visible_chars={payload_metrics.revealed_model_visible_definition_chars} "
-        f"proxy_tokens={catalogue_wire_proxy_tokens} "
-        f"sources={dict(payload_metrics.source_counts)} "
-        f"reasons={reason_counts} "
-        f"visible_ids={visible_name_preview} "
-        f"largest={largest_payload_items}"
-    )
-    if (
-        initial_visible_chars > exposure_config.active_hard_chars
-    ):
-        # legacy_eager is a migration exception: warn without changing
-        # the model-visible set.  The 128K provider ceiling above is
-        # still fail-closed.
-        log.warning(payload_log)
-    else:
-        log.info(payload_log)
-    if r.runtime.budget_result is not None:
-        for warning in r.runtime.budget_result.warnings:
-            log.warning("tool_exposure_budget %s", warning)
 
 
 async def _size_step_request(r: _Run) -> "_StepFlow | None":

@@ -110,7 +110,7 @@ from agent.provider_request import (  # noqa: F401 - re-exported for callers and
     _freeze_provider_tools,
     _prepare_checkpointed_provider_attempt,
 )
-from agent.extensions import Outcome, StepRefused, outcome_of, refused
+from agent.extensions import HoldPoint, Outcome, StepRefused, hold_of, outcome_of, refused
 from agent.provider_retry import run_provider_attempts
 from agent.request_messages import (  # noqa: F401 - re-exported for callers and tests
     MAX_STEPS_PROMPT,
@@ -359,7 +359,7 @@ class _Run:
         "run_message_ids", "suggestion_target", "assistant_budget", "main_budget", "ctx",
         "budget_context", "context_runs", "run_finished",
         # first set in _start_run
-        "session", "inherited_authority", "run_fence", "sandbox_manager", "task_hold",
+        "session", "inherited_authority", "run_fence", "sandbox_manager",
         "sandbox_error", "sandbox", "sandbox_directory_prepared", "remote_catalogue_requested",
         "step", "follow_through_nudge", "llm_retry_count", "last_assistant_msg",
         "last_finished", "config", "device_locales",
@@ -656,9 +656,7 @@ async def _start_run(r: _Run) -> bool:
     from sandbox.wuying_desktop_service import DesktopNotReady
     from sandbox.privacy import PrivateRuntimeUnavailable
     from agent.effect_ledger import EffectLedgerError
-    from assistant.scheduling import task_hold
-    r.task_hold = task_hold
-    if await task_hold(r.session_id, r.user_id) is not None:
+    if await hold_of(r.session_id, r.user_id, HoldPoint.RUN_START) is not None:
         r.abort.set()
     r.sandbox_error = None
     try:
@@ -829,7 +827,7 @@ async def _claim_step_inputs(r: _Run) -> "_StepFlow | None":
         await question_runtime.assert_current("step")
     except question_runtime.RunRevoked:
         r.abort.set()
-    if await r.task_hold(r.session_id, r.user_id) is not None:
+    if await hold_of(r.session_id, r.user_id, HoldPoint.STEP) is not None:
         r.abort.set()
     if r.abort.is_set():
         if r.main_budget is not None and r.main_budget.error:

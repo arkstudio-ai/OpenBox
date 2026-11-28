@@ -25,6 +25,7 @@ from sqlalchemy import event, update
 
 from agent import driver
 from assistant import scheduling
+from assistant.plugin import UNLINKED, resume_claim
 from db.base import get_db_session, get_engine
 from db.models.agent_driver import AgentDriverState
 from tests.unit.test_agent_driver import _seed_sessions
@@ -86,7 +87,7 @@ async def test_reserving_a_run_checks_the_hold_in_its_transaction_between_the_se
         trace.append(("CLAIM", command_id))
 
     monkeypatch.setattr("assistant.control.claim_resume_locked", claimed)
-    lease = await driver.reserve_run(session_id, user_id, assistant_resume_command_id="command-1")
+    lease = await driver.reserve_run(session_id, user_id, claims=(resume_claim("command-1"),))
     try:
         [hold] = holds
         assert (hold.session_id, hold.lock, hold.resume, hold.in_transaction) == (session_id, True, "command-1", True)
@@ -130,7 +131,7 @@ async def test_an_unlinked_reservation_is_checked_after_the_hold_before_the_driv
     from assistant.policy import AssistantError
     from db.models.assistant import AssistantTask
     user_id, (session_id,) = await _seed_sessions(1)
-    lease = await driver.reserve_run(session_id, user_id, require_unlinked=True)
+    lease = await driver.reserve_run(session_id, user_id, claims=(UNLINKED,))
     try:
         [hold] = holds
         assert (hold.lock, hold.resume) == (True, None)
@@ -150,7 +151,7 @@ async def test_an_unlinked_reservation_is_checked_after_the_hold_before_the_driv
                              desired_state="running", observed_state="running", created_at=now, updated_at=now))
     monkeypatch.setattr(scheduling, "held_task_locked", _never_held)
     with pytest.raises(AssistantError) as caught:
-        await driver.reserve_run(session_id, user_id, require_unlinked=True)
+        await driver.reserve_run(session_id, user_id, claims=(UNLINKED,))
     assert caught.value.code == "ASSISTANT_LINK_CHANGED" and caught.value.status == 409
     async with get_db_session() as db:
         state = await db.get(AgentDriverState, session_id)

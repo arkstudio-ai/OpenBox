@@ -3109,8 +3109,8 @@ async def checkpoint_model_request(
             user_id=user_id,
             run_fence=run_fence,
         )
-        from assistant.scheduling import require_runnable_locked
-        await require_runnable_locked(db, session_row)
+        from agent.extensions import HoldPoint, require_unheld_locked
+        await require_unheld_locked(db, session_row, HoldPoint.CHECKPOINT)
         await ensure_surface_seed_locked(db, session_row)
         await ensure_model_seed_locked(db, session_row)
         fold = await load_event_fold_locked(db, session_row)

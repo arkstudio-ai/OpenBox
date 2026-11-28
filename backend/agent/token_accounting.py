@@ -1,10 +1,16 @@
-"""Token accounting of a run: which prompt size a step's usage describes.
+"""Token accounting of a run: the prompt size a step observed, and what it used.
 
 ``current_context_usage`` picks the newest provider usage that still
 describes the current prompt, never one measured before a compaction
-replaced history. Moved out of ``agent/loop.py`` unchanged; the loop
-re-exports it (docs/kernel-refactor/core-split.md).
+replaced history; ``observed_context_tokens`` adds what arrived since, so
+compaction is decided on the request about to be sent rather than on an old
+usage. ``step_token_usage`` turns a step's raw provider usage into the
+``TokenUsage`` stored on its message and added to the Session total.
+Written inline in ``run_loop`` before (docs/kernel-refactor/core-split.md).
 """
+from collections.abc import Callable
+
+from agent.context_budget import count_payload
 from agent.turn_state import MessageScan
 from models.message import TokenUsage
 
@@ -26,3 +32,40 @@ def current_context_usage(msgs: list, scan: MessageScan) -> TokenUsage | None:
     if latest.id <= summary_id:
         return None
     return getattr(latest, "tokens", None)
+
+
+def observed_context_tokens(
+    msgs: list,
+    scan: MessageScan,
+    *,
+    project: Callable[[list], list[dict]],
+) -> int:
+    """The prompt size the next request starts from, as the provider counted it.
+
+    Add fresh input to the most recent observed usage rather than treating an
+    old usage as the request. ``project`` is the loop's provider projection
+    (``agent.loop._to_llm_messages``); 0 when no usage applies.
+    """
+    usage = current_context_usage(msgs, scan)
+    observed = 0
+    if usage:
+        new_messages = [msg for msg in msgs if msg.id > scan.last_finished.id]
+        # Tool results arrive after the provider's usage even though
+        # their Parts belong to that same assistant Message.
+        additions = [item for item in project([scan.last_finished])
+                     if item.get("role") != "assistant"]
+        additions.extend(project(new_messages))
+        observed = (usage.total or usage.input + usage.output) + count_payload(additions)
+    return observed
+
+
+def step_token_usage(total_usage: dict) -> TokenUsage:
+    """A step's provider usage as stored on its message and summed per Session."""
+    return TokenUsage(
+        input=total_usage.get("input", 0),
+        output=total_usage.get("output", 0),
+        cache=total_usage.get("cache", 0),
+        total=total_usage.get("total", 0),
+        cost=total_usage.get("cost", 0.0),
+        credits=total_usage.get("credits"),
+    )

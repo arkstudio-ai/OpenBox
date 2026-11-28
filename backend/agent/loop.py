@@ -22,7 +22,11 @@ from agent.compaction import (
 from agent.context_stall import CONTEXT_STALLED_MESSAGE, ContextStallDetector, recent_step_input_tokens
 from agent.hooks import ToolHooks
 from agent.tool_permission import _get_permission_rules, _get_platform_guard_rules
-from agent.token_accounting import current_context_usage
+from agent.token_accounting import (  # noqa: F401 - current_context_usage is re-exported
+    current_context_usage,
+    observed_context_tokens,
+    step_token_usage,
+)
 from agent.turn_state import (  # noqa: F401 - re-exported for callers and tests
     ABORTED_TOOL_ERROR,
     MessageScan,
@@ -94,7 +98,7 @@ from bus.events import (
 )
 from models.message import (
     SessionStatus, MessageWithParts, TextPart, ReasoningPart, ToolPartData, ToolStatus,
-    StepStartPart, RetryPart, TokenUsage, PlanPart, PatchPart, PatchFile,
+    StepStartPart, RetryPart, PlanPart, PatchPart, PatchFile,
 )
 from session.session import (
     get_session, update_session, update_session_context, set_session_status, set_session_title,
@@ -2020,7 +2024,7 @@ async def run_loop(
             )
 
             from dataclasses import replace
-            from agent.context_budget import RequestPrefix, count_payload, measure_request, stage_summary_threshold
+            from agent.context_budget import RequestPrefix, measure_request, stage_summary_threshold
 
             stage_threshold = (
                 stage_summary_threshold(model_id)
@@ -2050,18 +2054,8 @@ async def run_loop(
                 )
 
             # Price the complete request after reminders, images and tool
-            # discovery have been resolved. Add fresh input to the most recent
-            # observed usage rather than treating an old usage as the request.
-            usage = current_context_usage(msgs, scan)
-            observed = 0
-            if usage:
-                new_messages = [msg for msg in msgs if msg.id > scan.last_finished.id]
-                # Tool results arrive after the provider's usage even though
-                # their Parts belong to that same assistant Message.
-                additions = [item for item in _to_llm_messages([scan.last_finished])
-                             if item.get("role") != "assistant"]
-                additions.extend(_to_llm_messages(new_messages))
-                observed = (usage.total or usage.input + usage.output) + count_payload(additions)
+            # discovery have been resolved.
+            observed = observed_context_tokens(msgs, scan, project=_to_llm_messages)
             budget = None
             if not single_candidate:
                 raw_budget = await asyncio.to_thread(measure_request, model_id, llm_messages, request_prefix)
@@ -2821,14 +2815,7 @@ async def run_loop(
                     assistant_info.error = main_budget.error
                     finish_reason, failed = "error", True
             assistant_info.finish = finish_reason
-            last_finished_tokens = TokenUsage(
-                input=total_usage.get("input", 0),
-                output=total_usage.get("output", 0),
-                cache=total_usage.get("cache", 0),
-                total=total_usage.get("total", 0),
-                cost=total_usage.get("cost", 0.0),
-                credits=total_usage.get("credits"),
-            )
+            last_finished_tokens = step_token_usage(total_usage)
             assistant_info.tokens = last_finished_tokens
             await update_message_info(
                 assistant_info,

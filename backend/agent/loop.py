@@ -354,7 +354,7 @@ class _Run:
         "step_traces", "step_times", "last_step_requests", "step_attempts", "finished_steps",
         "run_context", "abort", "lease_task", "failed", "completed", "interrupted",
         "run_message_ids", "suggestion_target", "assistant_budget", "main_budget", "ctx",
-        "budget_context", "memory_prefetches",
+        "budget_context", "memory_prefetches", "run_finished",
         # first set in _start_run
         "session", "inherited_authority", "run_fence", "sandbox_manager", "task_hold",
         "sandbox_error", "sandbox", "sandbox_directory_prepared", "remote_catalogue_requested",
@@ -556,6 +556,10 @@ async def _open_run(r: _Run) -> bool:
     r.failed = False
     r.completed = False
     r.interrupted = False
+    # True once question_runtime.finish_run has returned for r.ticket: the
+    # ticket no longer owns its execution row, so finishing it again is a
+    # transaction that changes nothing.
+    r.run_finished = False
     r.run_message_ids = set()
     r.suggestion_target = None
     from assistant import budget as assistant_budget
@@ -2884,6 +2888,7 @@ async def _finalize_run(r: _Run):
         await _roll_assistant_history(r)
         await r.lease.assert_current()
     await question_runtime.finish_run(r.ticket, failed=r.failed, completed=r.completed, aborted=run_aborted)
+    r.run_finished = True
     final_session = await get_session(r.session_id, user_id=r.user_id)
     await _settle_run_status(
         r.lease,
@@ -3003,6 +3008,7 @@ async def _on_plan_review_changed(r: _Run, e: Exception):
         await settle_claimed_inbox_items(r.lease, result_message_id=r.last_step_info.id,
             outcome="error", error=r.last_step_info.error)
         await question_runtime.finish_run(r.ticket, failed=True)
+        r.run_finished = True
         await _settle_run_status(r.lease, session_id=r.session_id, user_id=r.user_id, status=SessionStatus.ERROR)
         bus.publish(SESSION_ERROR, {"userId": r.user_id, "sessionId": r.session_id,
             "generation": r.lease.generation, "error": r.last_step_info.error})
@@ -3070,9 +3076,15 @@ async def _close_run(r: _Run):
                 "duration_ms": (time.monotonic() - r.step_times[unfinished_step]) * 1000,
                 "timing_source": "producer_monotonic",
             }, context=r.step_traces[unfinished_step])
-        await question_runtime.finish_run(r.ticket, failed=r.failed, interrupted=r.interrupted, completed=r.completed,
-                                          aborted=r.abort.is_set() and not r.interrupted and not (
-                                              r.main_budget is not None and r.main_budget.error))
+        if not r.run_finished:
+            # The run ended without its own settlement (an error, a revocation,
+            # a cancellation): finish the ticket here. A ticket already finished
+            # no longer owns its execution, and finishing it again would change
+            # nothing, so that transaction is skipped.
+            await question_runtime.finish_run(r.ticket, failed=r.failed, interrupted=r.interrupted,
+                                              completed=r.completed,
+                                              aborted=r.abort.is_set() and not r.interrupted and not (
+                                                  r.main_budget is not None and r.main_budget.error))
     except LookupError:
         pass  # The owner deleted this session while its run was stopping.
     finally:

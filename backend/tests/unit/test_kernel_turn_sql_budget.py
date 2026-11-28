@@ -46,10 +46,10 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # (SQL statements, commits) for the measured turn. Measured 2026-11-28 on
 # kernel-refactor/round1 (a9da02c8).
 BUDGET = {
-    ("baseline", "text"): (225, 62),
-    ("baseline", "tool"): (353, 102),
-    ("production", "text"): (264, 70),
-    ("production", "tool"): (393, 111),
+    ("baseline", "text"): (222, 61),
+    ("baseline", "tool"): (350, 101),
+    ("production", "text"): (261, 69),
+    ("production", "tool"): (390, 110),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2

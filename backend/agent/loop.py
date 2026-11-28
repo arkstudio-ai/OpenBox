@@ -129,6 +129,8 @@ from agent.request_messages import (  # noqa: F401 - re-exported for callers and
     _wire_by_canonical,
 )
 from agent.run_boundaries import (  # noqa: F401 - re-exported for callers and tests
+    close_dangling_tool_parts,
+    record_step_changes,
     _close_failed_provider_step,
     _finish_step_gateway,
     _preserve_failed_run,
@@ -137,12 +139,12 @@ from agent.run_boundaries import (  # noqa: F401 - re-exported for callers and t
 )
 from bus import bus
 from bus.events import (
-    SESSION_STATUS, SESSION_ERROR, SESSION_DIFF, SESSION_UPDATED,
+    SESSION_STATUS, SESSION_ERROR, SESSION_UPDATED,
     SESSION_FINALIZING, MESSAGE_CREATED, MESSAGE_TEXT_DELTA,
 )
 from models.message import (
     SessionStatus, MessageWithParts, TextPart, ReasoningPart, ToolPartData, ToolStatus,
-    StepStartPart, RetryPart, PatchPart, PatchFile,
+    StepStartPart, RetryPart,
 )
 from session.session import (
     get_session, update_session, set_session_status,
@@ -2672,8 +2674,6 @@ async def _settle_step_result(r: _Run) -> "_StepFlow | None":
 
 async def _finish_step(r: _Run) -> "_StepFlow | None":
     """Persist the step's finish, its file changes and the plan card."""
-    from agent.driver import LeaseLostError
-    from question import runtime as question_runtime
     # Step finish with snapshot
     latency_phase("snapshot_after")
     end_snapshot = await snapshot.track(r.session_id, r.sandbox) if r.runtime_prepared else None
@@ -2690,47 +2690,13 @@ async def _finish_step(r: _Run) -> "_StepFlow | None":
     )
 
     # Notify frontend of file changes if snapshots differ, and record
-    # which files this step touched as a patch part so the chat can
-    # show a per-turn change card (the session diff alone can't say
-    # which turn made a change).
+    # which files this step touched (agent.run_boundaries).
     if r.start_snapshot and end_snapshot and r.start_snapshot != end_snapshot:
-        bus.publish(SESSION_DIFF, {
-            "userId": r.user_id,
-            "sessionId": r.session_id,
-            "generation": r.lease.generation,
-        })
-        try:
-            changed = await snapshot.diff(
-                r.start_snapshot, end_snapshot, r.sandbox, session_id=r.session_id
-            )
-            if changed:
-                await save_part(
-                    PatchPart(
-                        id=ascending("part"),
-                        files=[
-                            PatchFile(
-                                path=f.path,
-                                additions=f.additions,
-                                deletions=f.deletions,
-                                status=f.status,
-                            )
-                            for f in changed
-                        ],
-                        session_id=r.session_id,
-                        message_id=r.assistant_info.id,
-                        from_snapshot=r.start_snapshot,
-                        to_snapshot=end_snapshot,
-                    ),
-                    is_new=True,
-                    user_id=r.user_id,
-                    run_fence=r.run_fence,
-                )
-        except LeaseLostError:
-            raise
-        except Exception as e:
-            if isinstance(e, question_runtime.RunRevoked):
-                raise
-            log.warning(f"Failed to record patch part: {e}")
+        await record_step_changes(
+            r.session_id, user_id=r.user_id, run_fence=r.run_fence, generation=r.lease.generation,
+            message_id=r.assistant_info.id, sandbox=r.sandbox,
+            start_snapshot=r.start_snapshot, end_snapshot=end_snapshot,
+        )
 
     # Upsert PlanPart when plan agent is active
     if r.agent_name == "plan":
@@ -3005,45 +2971,9 @@ async def _post_loop_cleanup(r: _Run) -> None:
     from question import runtime as question_runtime
     # Clean up any pending/running tool parts (matching opencode's processor cleanup)
     try:
-        from session.agent_event_log import load_canonical_model_surface
-
-        final_surface = await load_canonical_model_surface(
-            r.session_id,
-            user_id=r.user_id,
-            run_fence=r.run_fence,
-            repair_tail=False,
+        await close_dangling_tool_parts(
+            r.session_id, user_id=r.user_id, run_fence=r.run_fence, message_ids=r.run_message_ids,
         )
-        final_msgs = list(final_surface.messages)
-        for msg in final_msgs:
-            msg_id = msg.get("id") if isinstance(msg, dict) else getattr(msg, "id", None)
-            if msg_id not in r.run_message_ids:
-                continue
-            role = msg.role if isinstance(msg.role, str) else msg.role.value
-            if role != "assistant":
-                continue
-            for part in (msg.parts or []):
-                p = part if isinstance(part, dict) else (part.model_dump() if hasattr(part, "model_dump") else {})
-                if isinstance(p, dict) and p.get("type") == "tool":
-                    status = p.get("status", "")
-                    if status in ("pending", "running"):
-                        part_id = p.get("id", "")
-                        if part_id:
-                            from session.session import update_part_data
-                            p["status"] = "error"
-                            p["error"] = ABORTED_TOOL_ERROR
-                            p["metadata"] = {**(p.get("metadata") or {}),
-                                "execution_outcome": "unknown" if status == "running" else "not_started"}
-                            # Publish: the stop button's whole point is
-                            # that this row stops spinning. Without the
-                            # event the store keeps the stale running
-                            # copy and the composer stays busy.
-                            await update_part_data(
-                                part_id,
-                                p,
-                                publish=True,
-                                user_id=r.user_id,
-                                run_fence=r.run_fence,
-                            )
     except LeaseLostError:
         raise
     except Exception as cleanup_err:

@@ -1,7 +1,9 @@
 """The durable boundaries a run writes: a step's finish, a failed step, the run's end.
 
 Each is persisted under the run fence. A failed provider step still gets
-one honest terminal ``StepFinishPart``; the run's terminal Session status is
+one honest terminal ``StepFinishPart``; a step that changed files records a
+``PatchPart`` for its change card; tool cards a run leaves pending or
+running are closed as aborted; the run's terminal Session status is
 published only after the atomic lease release (or the recovery marker)
 committed. Moved out of ``agent/loop.py`` unchanged; the loop re-exports
 these names (docs/kernel-refactor/core-split.md).
@@ -10,11 +12,17 @@ import asyncio
 from collections.abc import Mapping
 from typing import Any
 
+from agent.turn_state import ABORTED_TOOL_ERROR
 from bus import bus
-from bus.events import SESSION_STATUS
+from bus.events import SESSION_DIFF, SESSION_STATUS
 from core.identifier import ascending
-from models.message import SessionStatus, StepFinishPart
+from core.log import create_logger
+from models.message import PatchFile, PatchPart, SessionStatus, StepFinishPart
 from session.session import save_part, update_message_info
+from snapshot import snapshot
+
+# The moved code keeps the logger it had in agent/loop.py.
+log = create_logger("agent.loop")
 
 
 async def _close_failed_provider_step(
@@ -151,3 +159,114 @@ async def _preserve_failed_run(
     if cancelled:
         raise asyncio.CancelledError
     return matched
+
+
+async def record_step_changes(
+    session_id: str,
+    *,
+    user_id: str,
+    run_fence,
+    generation: int,
+    message_id: str,
+    sandbox,
+    start_snapshot: str,
+    end_snapshot: str,
+) -> None:
+    """Publish a step's file changes and record them as its PatchPart.
+
+    The chat shows a per-turn change card from it; the session diff alone
+    cannot say which turn made a change. Only a lost lease or revocation
+    propagates; any other failure is logged.
+    """
+    from agent.driver import LeaseLostError
+    from question import runtime as question_runtime
+    bus.publish(SESSION_DIFF, {
+        "userId": user_id,
+        "sessionId": session_id,
+        "generation": generation,
+    })
+    try:
+        changed = await snapshot.diff(
+            start_snapshot, end_snapshot, sandbox, session_id=session_id
+        )
+        if changed:
+            await save_part(
+                PatchPart(
+                    id=ascending("part"),
+                    files=[
+                        PatchFile(
+                            path=f.path,
+                            additions=f.additions,
+                            deletions=f.deletions,
+                            status=f.status,
+                        )
+                        for f in changed
+                    ],
+                    session_id=session_id,
+                    message_id=message_id,
+                    from_snapshot=start_snapshot,
+                    to_snapshot=end_snapshot,
+                ),
+                is_new=True,
+                user_id=user_id,
+                run_fence=run_fence,
+            )
+    except LeaseLostError:
+        raise
+    except Exception as e:
+        if isinstance(e, question_runtime.RunRevoked):
+            raise
+        log.warning(f"Failed to record patch part: {e}")
+
+
+async def close_dangling_tool_parts(
+    session_id: str,
+    *,
+    user_id: str,
+    run_fence,
+    message_ids: set[str],
+) -> None:
+    """Close this run's tool cards still pending or running as aborted.
+
+    Matching opencode's processor cleanup. Only the run's own Assistant
+    messages are touched; the caller decides what a failure means.
+    """
+    from session.agent_event_log import load_canonical_model_surface
+
+    final_surface = await load_canonical_model_surface(
+        session_id,
+        user_id=user_id,
+        run_fence=run_fence,
+        repair_tail=False,
+    )
+    final_msgs = list(final_surface.messages)
+    for msg in final_msgs:
+        msg_id = msg.get("id") if isinstance(msg, dict) else getattr(msg, "id", None)
+        if msg_id not in message_ids:
+            continue
+        role = msg.role if isinstance(msg.role, str) else msg.role.value
+        if role != "assistant":
+            continue
+        for part in (msg.parts or []):
+            p = part if isinstance(part, dict) else (part.model_dump() if hasattr(part, "model_dump") else {})
+            if isinstance(p, dict) and p.get("type") == "tool":
+                status = p.get("status", "")
+                if status in ("pending", "running"):
+                    part_id = p.get("id", "")
+                    if part_id:
+                        from session.session import update_part_data
+                        p["status"] = "error"
+                        p["error"] = ABORTED_TOOL_ERROR
+                        p["metadata"] = {**(p.get("metadata") or {}),
+                            "execution_outcome": "unknown" if status == "running" else "not_started"}
+                        # Publish: the stop button's whole point is
+                        # that this row stops spinning. Without the
+                        # event the store keeps the stale running
+                        # copy and the composer stays busy.
+                        await update_part_data(
+                            part_id,
+                            p,
+                            publish=True,
+                            user_id=user_id,
+                            run_fence=run_fence,
+                        )

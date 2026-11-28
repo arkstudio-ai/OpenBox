@@ -42,6 +42,7 @@ def _production_kernel_extensions():
     """The plugins main.py registers; a test that wants none uses ``agent.extensions.use``."""
     from agent.extensions import KernelExtensions
     from assistant.plugin import AssistantPlugin
+    from light.persona import LightPromptPlugin
     from memory.plugin import MemoryCleanup, MemoryPlugin
     from sandbox.plugin import SandboxPlugin
     from tool.builtin_catalog import BuiltinToolsPlugin
@@ -49,7 +50,8 @@ def _production_kernel_extensions():
     from trajectory.plugin import TrajectoryPlugin
     return (KernelExtensions()
             .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
-            .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin()))
+            .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin())
+            .add(LightPromptPlugin()))
 
 
 @pytest.fixture(autouse=True)

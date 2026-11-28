@@ -166,6 +166,21 @@ class AgentTuningConfig(BaseModel):
     #: Render the request-accepted time outside the system prompt so the
     #: system prompt stays byte-identical across turns.
     accepted_time_outside_system_prompt: bool = False
+    #: B1: one model-agnostic base prompt for the build and plan agents
+    #: instead of the six model-family variants; tool and feature text only
+    #: for eligible tools; the persona comes from the product form's prompt
+    #: section (light/persona.py). Subsumes relaxed_prompt and
+    #: consistent_prompt_rules for those agents.
+    unified_base_prompt: bool = False
+    #: B2: the ~4.3K browser and captcha manual leaves the base prompt. A
+    #: short browser section appears only when a browser-driving tool is
+    #: eligible; the details live in the dev-browser Skill.
+    browser_prompt_on_demand: bool = False
+    #: B6: guided-production, repair, recovery, assistant-report and other
+    #: per-run fragments go into one trailing platform-context message
+    #: instead of the system prompt (agent/prompts/layout.py), so the system
+    #: prompt and the history before them stay byte-stable across steps.
+    stable_prompt_prefix: bool = False
     workspaces: list[str] = []
 
 

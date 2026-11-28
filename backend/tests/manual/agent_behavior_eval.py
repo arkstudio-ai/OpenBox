@@ -682,6 +682,8 @@ def install_runtime(config, patches: Patches) -> None:
         return []
 
     patches.set(core.config, "_config", config)
+    # The plugins (the persona section among them) are installed by run_suite
+    # from eval_extensions().
     patches.set(loop, "_ensure_title", nothing)
     patches.set("agent.suggestions", "generate_suggestions", no_suggestions)
     patches.set("agent.inbox", "schedule_inbox_wake", lambda *_args, **_kwargs: None)
@@ -837,6 +839,11 @@ async def _seed_normal(env: TaskEnv, task, model: str) -> None:
     suffix = uuid.uuid4().hex[:10]
     user = await PgUserRepo().create(id=f"eval-{suffix}", username=f"eval-{suffix}", password_hash="unused")
     env.user_id, env.workspace_id = user["id"], user["default_workspace_id"]
+    if task.light_entry:
+        # Light entries are opened from Light mode; the Light fragment reads the
+        # same either way, the product-form persona (unified_base_prompt) does not.
+        from light.mode import set_ui_mode
+        await set_ui_mode(env.user_id, "light")
     project = await create_project(env.user_id, env.workspace_id, task.project_name, slug=task.project_slug,
                                    description=task.project_description or None)
     env.project_id, env.project_slug = project.id, project.slug
@@ -898,15 +905,20 @@ def eval_extensions():
     confirmed-forget continuation (docs/kernel-refactor/tool-pipeline.md). The
     eval has always run without the trajectory and memory feature plugins, so
     its results stay comparable with the earlier rounds'.
+
+    Also the product-form persona section (light/persona.py), which renders
+    nothing while unified_base_prompt is off
+    (docs/kernel-refactor/prompt-structure.md).
     """
     from agent.extensions import KernelExtensions
     from assistant.plugin import AssistantPlugin
+    from light.persona import LightPromptPlugin
     from memory.plugin import MemoryCleanup
     from sandbox.plugin import SandboxPlugin
     from tool.builtin_catalog import BuiltinToolsPlugin
     from tool.product_plugin import ProductToolsPlugin
     return (KernelExtensions().add(BuiltinToolsPlugin()).add(MemoryCleanup()).add(SandboxPlugin())
-            .add(AssistantPlugin()).add(ProductToolsPlugin()))
+            .add(AssistantPlugin()).add(ProductToolsPlugin()).add(LightPromptPlugin()))
 
 
 def ensure_builtin_tools() -> None:

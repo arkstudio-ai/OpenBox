@@ -87,6 +87,7 @@ def _build_kernel_extensions(config):
     """
     from agent.extensions import KernelExtensions
     from assistant.plugin import AssistantPlugin
+    from light.persona import LightPromptPlugin
     from memory.plugin import MemoryCleanup, MemoryPlugin
     from sandbox.plugin import SandboxPlugin
     from tool.builtin_catalog import BuiltinToolsPlugin
@@ -99,9 +100,11 @@ def _build_kernel_extensions(config):
     # hold and turn budget; AssistantPlugin, MemoryPlugin, MemoryCleanup and
     # ProductToolsPlugin the question continuations and card kinds
     # (docs/kernel-refactor/tool-pipeline.md).
+    # LightPromptPlugin adds the product-form persona (unified_base_prompt).
     return (KernelExtensions()
             .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
-            .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin()))
+            .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin())
+            .add(LightPromptPlugin()))
 
 
 async def _stop_background_services(**services) -> None:

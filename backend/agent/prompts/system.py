@@ -14,6 +14,9 @@ from __future__ import annotations
 
 from typing import Iterable
 
+from agent.prompts.base import compose_base_prompt
+from agent.prompts.sections import has_browser_tools, on_demand_internet_and_browser
+
 
 # ---------------------------------------------------------------------------
 # Common output guidelines (merged from PROMPT_BUILD)
@@ -1217,28 +1220,79 @@ def prompt_family(model_id: str) -> str:
     return "qwen"
 
 
+#: Every tool a section of the unified prompt or the on-demand browser text
+#: can name: the eligible set assumed when the caller does not pass one, so
+#: the text is then left as complete as the per-family prompts' is.
+SECTION_TOOLS = frozenset({
+    "bash", "read", "write", "edit", "glob", "grep", "skill", "task", "todo_write", "question", "cron",
+    "web_search", "web_fetch", "computer", "browser_action", "view_image", "desktop_takeover", "capability_search",
+})
+
+
+def _keeps_one_tool(model_id: str) -> bool:
+    return any(marker in model_id.lower() for marker in ONE_TOOL_PER_MESSAGE_MODELS)
+
+
+def _without_browser_manual(text: str, tools: frozenset[str], *, gate_tool_lines: bool) -> str:
+    """B2 for a per-family prompt: its browser manual becomes the short, tool-gated text.
+
+    ``gate_tool_lines`` also drops the browser and desktop lines of the
+    shared tool-first block (and the browser use in Trinity's tool line) when
+    their tools are not eligible; A2, when it runs, gates those lines itself.
+    """
+    replacement = on_demand_internet_and_browser(tools)
+    if not replacement:
+        text = text.replace(_INTERNET_AND_BROWSER + "\n\n", "").replace(_INTERNET_AND_BROWSER, "")
+    else:
+        text = text.replace(_INTERNET_AND_BROWSER, replacement)
+    if not gate_tool_lines:
+        return text
+    header, scheduled, web, browser, desktop, files, closing = _TF_PIECES
+    kept = [piece for piece, keep in ((browser, has_browser_tools(tools)), (desktop, "computer" in tools)) if keep]
+    text = text.replace(_TOOL_FIRST, "".join([header, scheduled, web, *kept, files, closing]))
+    if not has_browser_tools(tools):
+        text = text.replace(_TRINITY_TOOL_LINE, _trinity_tool_line(SECTION_TOOLS - {"skill"}))
+    return text
+
+
 def compose_system_prompt(
     model_id: str,
     *,
     relaxed: bool = False,
     consistent: bool = False,
     tool_ids: frozenset[str] | None = None,
+    unified: bool = False,
+    browser_on_demand: bool = False,
 ) -> str:
     """Base system prompt for ``model_id`` with the given rollout changes.
 
-    With both changes off this is the original PROMPT_* constant, unchanged.
+    With every change off this is the original PROMPT_* constant, unchanged.
     ``tool_ids`` is the agent's eligible tool set (visible or fetchable). It
     must come from the static whitelist after permission filtering, never
     from one step's narrowing, so the text stays stable across steps. When it
     is None the tool-specific text is left as it is.
+
+    ``unified`` (B1) replaces the variant with the one base prompt of
+    agent/prompts/base.py; it is always relaxed and consistent, so
+    ``relaxed`` and ``consistent`` do not apply to it. ``browser_on_demand``
+    (B2) swaps the browser manual for the short browser section in either.
     """
+    if unified:
+        return compose_base_prompt(
+            SECTION_TOOLS if tool_ids is None else frozenset(tool_ids),
+            one_tool_per_message=_keeps_one_tool(model_id),
+            browser_on_demand=browser_on_demand,
+            legacy_browser=_internet_and_browser,
+        )
     family = prompt_family(model_id)
     text = _FAMILY_PROMPTS[family]
     if relaxed and family == "qwen":
-        keeps_one_tool = any(marker in model_id.lower() for marker in ONE_TOOL_PER_MESSAGE_MODELS)
-        text = PROMPT_QWEN_RELAXED_ONE_TOOL if keeps_one_tool else PROMPT_QWEN_RELAXED
+        text = PROMPT_QWEN_RELAXED_ONE_TOOL if _keeps_one_tool(model_id) else PROMPT_QWEN_RELAXED
     elif relaxed and family == "gemini":
         text = PROMPT_GEMINI_RELAXED
+    if browser_on_demand:
+        text = _without_browser_manual(text, SECTION_TOOLS if tool_ids is None else frozenset(tool_ids),
+                                       gate_tool_lines=not (consistent and tool_ids is not None))
     if not consistent:
         return text
     for old, new in _PATH_EDITS.get(family, ()):
@@ -1262,8 +1316,10 @@ def get_system_prompt(
 ) -> str:
     """Select the model-specific system prompt, honouring the rollout switches.
 
-    ``relaxed_prompt`` (A1) and ``consistent_prompt_rules`` (A2) are read for
-    ``workspace_id``; with both off the result is the original constant.
+    ``relaxed_prompt`` (A1), ``consistent_prompt_rules`` (A2),
+    ``unified_base_prompt`` (B1) and ``browser_prompt_on_demand`` (B2) are
+    read for ``workspace_id``; with all off the result is the original
+    constant.
     """
     from core.config import agent_tuning_enabled
 
@@ -1272,4 +1328,6 @@ def get_system_prompt(
         relaxed=agent_tuning_enabled("relaxed_prompt", workspace_id),
         consistent=agent_tuning_enabled("consistent_prompt_rules", workspace_id),
         tool_ids=None if tool_ids is None else frozenset(tool_ids),
+        unified=agent_tuning_enabled("unified_base_prompt", workspace_id),
+        browser_on_demand=agent_tuning_enabled("browser_prompt_on_demand", workspace_id),
     )

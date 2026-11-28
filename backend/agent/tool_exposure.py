@@ -15,7 +15,13 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Iterable, Literal, Mapping
 
-from agent.intent_packs import IntentPack, IntentPackTable, IntentRequest, registered_intent_packs
+from agent.intent_packs import (
+    IntentPack,
+    IntentPackTable,
+    IntentRequest,
+    registered_intent_packs,
+    registered_resident_candidates,
+)
 from tool.tool import ToolInfo
 
 
@@ -415,6 +421,12 @@ LEGACY_INTENT_TABLE = IntentPackTable(
 )
 
 
+def _promotion_enabled(signals: ExposureSignals) -> bool:
+    from core.config import agent_tuning_enabled
+
+    return agent_tuning_enabled("resident_tool_promotion", signals.workspace_id or None)
+
+
 def intent_table_for(signals: ExposureSignals) -> IntentPackTable:
     """The domain packages' table while ``domain_intent_packs`` is on, else the legacy one."""
     from core.config import agent_tuning_enabled
@@ -585,6 +597,18 @@ def portable_plan(
         if entry and entry.source == "builtin" and entry.plane == "platform" and tool_id not in direct:
             direct.add(tool_id)
             reasons[tool_id] = "turn_reuse"
+
+    # B4 (agent_tuning.resident_tool_promotion): the tool packs' most-used
+    # deferred built-ins ride along. The budgeter keeps them only while the
+    # resident definitions, the A3 listing and they fit resident_hard_chars,
+    # and never in place of another selection. Only an agent that could fetch
+    # them through discovery anyway gets them.
+    if "capability_search" in direct and _promotion_enabled(signals):
+        for position, tool_id in enumerate(registered_resident_candidates(), start=1):
+            entry = catalog.entries.get(tool_id)
+            if entry and entry.source == "builtin" and entry.plane == "platform" and tool_id not in direct:
+                direct.add(tool_id)
+                reasons[tool_id] = f"promoted:{position}"
 
     direct_ids = tuple(sorted(direct))
     deferred_ids = tuple(sorted(eligible - direct))

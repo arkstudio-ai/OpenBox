@@ -158,19 +158,39 @@ class IntentPackTable:
         return tuple(pack.name for pack in self.packs if _holds(pack.when_active, signals, pack.name))
 
 
+@dataclass(frozen=True)
+class ResidentCandidate:
+    """A deferred built-in worth keeping resident when the budget allows (B4).
+
+    ``rank`` orders candidates across domains, most used first (lower is
+    promoted first). Promotion is ``agent_tuning.resident_tool_promotion``;
+    the budgeter keeps a candidate only while the resident definitions, the
+    A3 listing and the promoted tools stay within ``resident_hard_chars``.
+    """
+
+    tool_id: str
+    rank: int
+
+
 class IntentToolPack:
     """A ToolPack (agent/extensions.py) that only declares intent packs.
 
     It adds no tools (tool/registry.py still registers them), withholds none
     and checks no call: a domain package uses it to state when its tools are
-    preloaded without taking over their registration.
+    preloaded without taking over their registration, and which of them are
+    worth keeping resident (``resident_candidates``).
     """
 
     capability: str | None = None
 
-    def __init__(self, name: str, *packs: IntentPack) -> None:
+    def __init__(self, name: str, *packs: IntentPack,
+                 resident: tuple[ResidentCandidate, ...] = ()) -> None:
         self.name = name
         self._packs = tuple(packs)
+        self._resident = tuple(resident)
+
+    def resident_candidates(self) -> tuple[ResidentCandidate, ...]:
+        return self._resident
 
     def tools(self) -> dict:
         return {}
@@ -221,3 +241,33 @@ def registered_intent_packs() -> IntentPackTable:
     table = IntentPackTable.of(declared, builtin_only=True)
     _registered = (registry, table)
     return table
+
+
+def registered_resident_candidates() -> tuple[str, ...]:
+    """Tool ids the installed tool packs would keep resident, most used first.
+
+    Optional ``ToolPack.resident_candidates()``; a failing declaration
+    contributes nothing. A tool named twice keeps its best rank.
+    """
+    from agent.extensions import extensions
+
+    best: dict[str, tuple[int, int]] = {}
+    position = 0
+    for tool_pack in extensions().tool_packs:
+        declare = getattr(tool_pack, "resident_candidates", None)
+        if declare is None:
+            continue
+        try:
+            candidates = tuple(declare())
+            if not all(isinstance(item, ResidentCandidate) for item in candidates):
+                raise TypeError("resident_candidates() must return ResidentCandidate values")
+        except Exception as exc:
+            log.error("Resident candidates not declared tool_pack=%s error_type=%s",
+                      getattr(tool_pack, "name", type(tool_pack).__name__), type(exc).__name__)
+            continue
+        for item in candidates:
+            position += 1
+            key = (item.rank, position)
+            if item.tool_id not in best or key < best[item.tool_id]:
+                best[item.tool_id] = key
+    return tuple(tool_id for tool_id, _key in sorted(best.items(), key=lambda pair: pair[1]))

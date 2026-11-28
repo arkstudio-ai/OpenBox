@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 
-from agent.intent_packs import IntentPack, IntentRequest, IntentToolPack
+from agent.intent_packs import IntentPack, IntentRequest, IntentToolPack, ResidentCandidate
 
 _IMAGE_ATTACHMENTS = frozenset({"image", "photo", "screenshot", "png", "jpg", "jpeg", "webp"})
 
@@ -83,15 +83,24 @@ SKILL_ADMIN = IntentPack(
 )
 
 
+#: B4 (agent_tuning.resident_tool_promotion): the deferred built-ins the
+#: behaviour eval used most (docs/kernel-refactor/eval-results/*-final.json,
+#: 2026-11-28: web_search 34-49 calls a round, web_fetch 9-20, cron 8-12),
+#: kept resident while the resident budget allows. Ranks order them across
+#: packs.
+WEB_RESIDENT = (ResidentCandidate("web_search", 10), ResidentCandidate("web_fetch", 20))
+AUTOMATION_RESIDENT = (ResidentCandidate("cron", 30),)
+
+
 def general_tool_packs() -> tuple[IntentToolPack, ...]:
     return (
         IntentToolPack("platform.planning", PLANNING),
         IntentToolPack("platform.editing", EFFICIENCY),
-        IntentToolPack("platform.web", RESEARCH),
+        IntentToolPack("platform.web", RESEARCH, resident=WEB_RESIDENT),
         IntentToolPack("platform.browser", BROWSER),
         IntentToolPack("platform.vision", VISION),
         IntentToolPack("platform.delivery", DELIVERY),
-        IntentToolPack("platform.automation", AUTOMATION),
+        IntentToolPack("platform.automation", AUTOMATION, resident=AUTOMATION_RESIDENT),
         IntentToolPack("platform.image", IMAGE),
         IntentToolPack("platform.skill_admin", SKILL_ADMIN),
     )

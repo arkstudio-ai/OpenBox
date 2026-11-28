@@ -44,7 +44,7 @@ from db.models.part import Part, PRIVATE_TOOL_PART_FIELDS, public_part_data
 from db.models.session import Session
 from memory.transient_tools import memory_operation
 from models.message import MessageWithParts
-from session.internal_parts import begin_session_write, lock_owned_session
+from session.internal_parts import begin_session_write
 
 
 EVENT_SCHEMA_VERSION = 1
@@ -2204,21 +2204,6 @@ async def _load_events_locked(
         AgentEvent.session_id == session_row.id,
         AgentEvent.user_id == session_row.user_id,
     ).order_by(AgentEvent.sequence))).scalars().all())
-
-
-async def _project_loaded_events(projector, events: Sequence[AgentEvent], *args):
-    """Project under the caller's lock without running long CPU work on ASGI."""
-    if len(events) < PROJECTION_THREAD_MIN_EVENTS:
-        return projector(events, *args)
-    # Only eagerly loaded values cross the thread boundary, never a Session,
-    # connection or ORM object. Event payloads are immutable and projectors
-    # detach anything returned to their caller. Cancellation discards the
-    # pure computation; the thread cannot append or commit database changes.
-    values = [
-        {field: getattr(event, field) for field in _PROJECTION_FIELDS}
-        for event in events
-    ]
-    return await asyncio.to_thread(projector, values, *args)
 
 
 # Process-local folds of recently used long Sessions. A fold is reused only

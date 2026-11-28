@@ -115,6 +115,22 @@ def event_loop():
 
 
 @pytest.fixture(autouse=True)
+async def settle_inbox_wakes():
+    """Let the local Inbox wake a finished run schedules end inside the test that ran it.
+
+    ``agent.inbox.schedule_inbox_wake`` starts it as a fire-and-forget task. On the
+    session-wide event loop it would otherwise run into the next test, which may
+    already use another database (the in-memory one loses its tables if the
+    shared connection is replaced under it).
+    """
+    yield
+    pending = [task for task in asyncio.all_tasks()
+               if task.get_name().startswith("agent-inbox-dispatch:") and not task.done()]
+    if pending:
+        await asyncio.wait(pending, timeout=10)
+
+
+@pytest.fixture(autouse=True)
 async def ensure_test_db():
     """Ensure a test database engine exists for every test.
 

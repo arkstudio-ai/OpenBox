@@ -890,6 +890,25 @@ def _registry_ids() -> set[str]:
     return {tool.id for tool in list_tools()}
 
 
+def eval_extensions():
+    """The plugins carrying what the kernel did unconditionally before it had a registry for it.
+
+    The built-in tool catalog, the sandbox resource fence, the assistant's Task
+    hold, turn budget and continuations, the product card kinds and the
+    confirmed-forget continuation (docs/kernel-refactor/tool-pipeline.md). The
+    eval has always run without the trajectory and memory feature plugins, so
+    its results stay comparable with the earlier rounds'.
+    """
+    from agent.extensions import KernelExtensions
+    from assistant.plugin import AssistantPlugin
+    from memory.plugin import MemoryCleanup
+    from sandbox.plugin import SandboxPlugin
+    from tool.builtin_catalog import BuiltinToolsPlugin
+    from tool.product_plugin import ProductToolsPlugin
+    return (KernelExtensions().add(BuiltinToolsPlugin()).add(MemoryCleanup()).add(SandboxPlugin())
+            .add(AssistantPlugin()).add(ProductToolsPlugin()))
+
+
 def ensure_builtin_tools() -> None:
     """Register the platform's built-in tools as ``main.py`` does (custom project tools are not loaded)."""
     from tool.registry import get_tool, register_builtin_tools
@@ -1051,6 +1070,8 @@ async def run_suite(tasks, options: EvalOptions, output: Path | None = None, *, 
     previous_cwd = Path.cwd()
     patches = Patches()
     import tool.registry  # noqa: F401  (its logger exists before the registration lines)
+    from agent.extensions import install
+    previous_extensions = install(eval_extensions())
     saved_logs = _log_levels()
     result = {
         "label": options.label,
@@ -1091,6 +1112,7 @@ async def run_suite(tasks, options: EvalOptions, output: Path | None = None, *, 
                     break
     finally:
         patches.restore()
+        install(previous_extensions)
         _restore_log_levels(saved_logs)
         os.chdir(previous_cwd)
         if previous_billing is None:

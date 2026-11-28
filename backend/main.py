@@ -89,15 +89,18 @@ def _build_kernel_extensions(config):
     from assistant.plugin import AssistantPlugin
     from memory.plugin import MemoryCleanup, MemoryPlugin
     from sandbox.plugin import SandboxPlugin
+    from tool.builtin_catalog import BuiltinToolsPlugin
     from tool.product_plugin import ProductToolsPlugin
     from trajectory.plugin import TrajectoryPlugin
+    # BuiltinToolsPlugin lists the built-in tools register_builtin_tools() registers.
     # MemoryCleanup carries deletion and retention work that must keep running
     # even when the MemoryPlugin feature is left out (memory/plugin.py).
     # SandboxPlugin and AssistantPlugin carry define_tool's resource fence, Task
     # hold and turn budget; AssistantPlugin, MemoryPlugin, MemoryCleanup and
     # ProductToolsPlugin the question continuations and card kinds
     # (docs/kernel-refactor/tool-pipeline.md).
-    return (KernelExtensions().add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
+    return (KernelExtensions()
+            .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
             .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin()))
 
 

@@ -44,9 +44,11 @@ def _production_kernel_extensions():
     from assistant.plugin import AssistantPlugin
     from memory.plugin import MemoryCleanup, MemoryPlugin
     from sandbox.plugin import SandboxPlugin
+    from tool.builtin_catalog import BuiltinToolsPlugin
     from tool.product_plugin import ProductToolsPlugin
     from trajectory.plugin import TrajectoryPlugin
-    return (KernelExtensions().add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
+    return (KernelExtensions()
+            .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
             .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin()))
 
 

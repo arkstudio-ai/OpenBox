@@ -17,6 +17,7 @@ from core.config import MemoryConfig, OpenBoxConfig
 from assistant.plugin import AssistantPlugin
 from memory.plugin import MemoryCleanup, MemoryPlugin
 from sandbox.plugin import SandboxPlugin
+from tool.builtin_catalog import BuiltinToolsPlugin
 from tool.product_plugin import ProductToolsPlugin
 from tool.tool import ToolResult, define_tool
 from trajectory.plugin import TrajectoryPlugin
@@ -30,13 +31,15 @@ MEMORY_ROUTES = ("/api/memories", "/api/memory-")
 
 
 def with_memory():
-    return (ext.KernelExtensions().add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
+    return (ext.KernelExtensions()
+            .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
             .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin()))
 
 
 def without_memory_feature():
     """What an entry point registers with the memory feature left out: the cleanup obligations stay."""
-    return (ext.KernelExtensions().add(TrajectoryPlugin()).add(MemoryCleanup())
+    return (ext.KernelExtensions()
+            .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup())
             .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin()))
 
 
@@ -50,8 +53,8 @@ async def fresh_database_afterwards():
 
 def test_the_entry_point_registers_memory_cleanup_and_the_feature_plugin():
     registry = main._build_kernel_extensions(None)
-    assert [plugin.name for plugin in registry.plugins] == ["trajectory", "memory.cleanup", "memory", "sandbox",
-                                                            "assistant", "tool.products"]
+    assert [plugin.name for plugin in registry.plugins] == ["tool.builtin", "trajectory", "memory.cleanup", "memory",
+                                                            "sandbox", "assistant", "tool.products"]
     assert [(section.name, section.order) for section in registry.prompt_sections] == [
         ("memory.use_guidance", 400), ("memory.automatic_saving", 410), ("memory.user_context", 900)]
     assert all(section.order < ext.PROMPT_ORDER_PROJECT_BRIEF for section in registry.prompt_sections[:2])

@@ -168,6 +168,19 @@ class PromptSection(Protocol):
     async def render(self, request: PromptRequest) -> str | None: ...
 
 
+class ToolCatalog(Protocol):
+    """The platform's built-in tools, registered by ``register_builtin_tools()`` before any pack's.
+
+    Catalogs register in registration order, each in the order it lists. A
+    catalog that cannot list its tools fails the registration (an import error
+    of a built-in tool stops startup, as it did when the registry imported them).
+    """
+
+    name: str
+
+    def tools(self) -> list: ...
+
+
 class ToolPack(Protocol):
     """A group of tools: registered with the built-ins, narrowed per step, checked before each call."""
 
@@ -488,6 +501,7 @@ class KernelExtensions:
     call_wrapper: CallWrapper = field(default=NULL_CALL_WRAPPER)
     timing: TimingPort | None = None
     prompt_sections: tuple[PromptSection, ...] = ()
+    tool_catalogs: tuple[ToolCatalog, ...] = ()
     tool_packs: tuple[ToolPack, ...] = ()
     recovery_hooks: tuple[RecoveryHook, ...] = ()
     tool_guards: tuple[ToolGuard, ...] = ()
@@ -542,6 +556,10 @@ class KernelExtensions:
     def add_prompt_section(self, section: PromptSection) -> None:
         self._open()
         self.prompt_sections = (*self.prompt_sections, section)
+
+    def add_tool_catalog(self, catalog: ToolCatalog) -> None:
+        self._open()
+        self.tool_catalogs = (*self.tool_catalogs, _unique(self.tool_catalogs, catalog, "tool catalog"))
 
     def add_tool_pack(self, pack: ToolPack) -> None:
         self._open()
@@ -701,6 +719,14 @@ async def render_prompt_sections(request: PromptRequest, *, start: int | None = 
         if text:
             parts.append(text)
     return parts
+
+
+def catalog_tools() -> list:
+    """The installed catalogs' tools, in registration order; a catalog's exception reaches the caller."""
+    found = []
+    for catalog in extensions().tool_catalogs:
+        found.extend(catalog.tools())
+    return found
 
 
 def pack_tools() -> list:

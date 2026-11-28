@@ -258,6 +258,51 @@ async def test_batch_reraises_a_stage_refusal_instead_of_reporting_it_as_a_child
     assert result.output.startswith("[held] Error: ")
 
 
+def test_builtin_tools_come_from_the_catalog_then_the_packs(monkeypatch):
+    from tool import registry as tool_registry
+    from tool.builtin_catalog import BuiltinTools
+
+    production = main._build_kernel_extensions(None)
+    assert [catalog.name for catalog in production.tool_catalogs] == ["builtin"]
+    listed = BuiltinTools().tools()
+    assert [tool.id for tool in listed[:5]] == ["bash", "read", "write", "edit", "apply_patch"]
+    assert listed[-1].id == "desktop_takeover" and len({tool.id for tool in listed}) == len(listed)
+
+    class Catalog:
+        def __init__(self, name, tools):
+            self.name, self._tools = name, tools
+
+        def tools(self):
+            return self._tools
+
+    class Pack:
+        name, capability = "pack", None
+
+        def tools(self):
+            return {"c": SimpleNamespace(id="c")}
+
+    registered = []
+    monkeypatch.setattr(tool_registry, "register", lambda tool: registered.append(tool.id))
+    registry = ext.KernelExtensions()
+    registry.add_tool_catalog(Catalog("one", [SimpleNamespace(id="a")]))
+    registry.add_tool_catalog(Catalog("two", [SimpleNamespace(id="b")]))
+    registry.add_tool_pack(Pack())
+    with ext.use(registry):
+        tool_registry.register_builtin_tools(load_custom=False)
+    assert registered == ["a", "b", "c"]
+
+    class Broken:
+        name = "broken"
+
+        def tools(self):
+            raise ImportError("a built-in tool failed to import")
+
+    failing = ext.KernelExtensions()
+    failing.add_tool_catalog(Broken())
+    with ext.use(failing), pytest.raises(ImportError):
+        tool_registry.register_builtin_tools(load_custom=False)
+
+
 def test_the_guard_does_not_run_inside_the_callers_transaction():
     """The stages carry no db/session argument: each opens its own transaction, as before."""
     import inspect

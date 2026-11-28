@@ -87,10 +87,14 @@ def _build_kernel_extensions(config):
     """
     from agent.extensions import KernelExtensions
     from memory.plugin import MemoryCleanup, MemoryPlugin
+    from tool.domain_packs import PlatformToolPacks
     from trajectory.plugin import TrajectoryPlugin
+    from video.tool_pack import VideoToolPacks
     # MemoryCleanup carries deletion and retention work that must keep running
     # even when the MemoryPlugin feature is left out (memory/plugin.py).
-    return KernelExtensions().add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
+    # The domain tool packs declare when their tools are preloaded (B3).
+    return (KernelExtensions().add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
+            .add(PlatformToolPacks()).add(VideoToolPacks()))
 
 
 async def _stop_background_services(**services) -> None:

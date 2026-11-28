@@ -42,8 +42,11 @@ def _production_kernel_extensions():
     """The plugins main.py registers; a test that wants none uses ``agent.extensions.use``."""
     from agent.extensions import KernelExtensions
     from memory.plugin import MemoryCleanup, MemoryPlugin
+    from tool.domain_packs import PlatformToolPacks
     from trajectory.plugin import TrajectoryPlugin
-    return KernelExtensions().add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
+    from video.tool_pack import VideoToolPacks
+    return (KernelExtensions().add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
+            .add(PlatformToolPacks()).add(VideoToolPacks()))
 
 
 @pytest.fixture(autouse=True)

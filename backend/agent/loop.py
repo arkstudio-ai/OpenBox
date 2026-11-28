@@ -45,6 +45,7 @@ from agent.image_window import (  # noqa: F401 - re-exported for callers and tes
     _image_ref_for_part,
     resolve_images,
 )
+from agent.session_title import _ensure_title, _generate_title_with_llm  # noqa: F401 - re-exported
 from agent.timing import (
     measured_run, measured_span as latency_measured_span, phase as latency_phase,
     bind_run as bind_latency_run, span as latency_span,
@@ -76,6 +77,7 @@ from agent.exposure_signals import collect_exposure_signals
 from agent.tool_exposure import continuation_ids, preferred_editor_id, step_requested_ids
 from agent.prompt_visibility import build_tool_visibility_fragment
 from agent.retry import with_retry, ContextOverflowError, is_context_overflow, is_retryable, retry_delay
+from agent.plan_part import _upsert_plan_part
 from agent.provider_request import (  # noqa: F401 - re-exported for callers and tests
     MAX_PROVIDER_PREFIX_REBUILDS,
     FrozenProviderAttempt,
@@ -84,6 +86,22 @@ from agent.provider_request import (  # noqa: F401 - re-exported for callers and
     _prepare_checkpointed_provider_attempt,
 )
 from agent.provider_retry import run_provider_attempts
+from agent.request_messages import (  # noqa: F401 - re-exported for callers and tests
+    MAX_STEPS_PROMPT,
+    _REQUEST_ORIGINS,
+    _accepted_time_outside_system_prompt,
+    _accepted_time_prefixes,
+    _append_runtime_reminder,
+    _insert_todo_notice_snapshot,
+    _insert_todo_notices,
+    _insert_todo_pacing,
+    _legacy_tool_aliases,
+    _prepend_to_last_user,
+    _recent_exchange,
+    _resolve_history_tool_names,
+    _visible_text,
+    _wire_by_canonical,
+)
 from agent.run_boundaries import (  # noqa: F401 - re-exported for callers and tests
     _close_failed_provider_step,
     _finish_step_gateway,
@@ -98,10 +116,10 @@ from bus.events import (
 )
 from models.message import (
     SessionStatus, MessageWithParts, TextPart, ReasoningPart, ToolPartData, ToolStatus,
-    StepStartPart, RetryPart, PlanPart, PatchPart, PatchFile,
+    StepStartPart, RetryPart, PatchPart, PatchFile,
 )
 from session.session import (
-    get_session, update_session, update_session_context, set_session_status, set_session_title,
+    get_session, update_session, update_session_context, set_session_status,
     create_assistant_message, create_user_message, update_message_info, save_part, get_messages,
 )
 from snapshot import snapshot
@@ -283,161 +301,9 @@ async def _run_provider_attempts(
     )
 
 
-MAX_STEPS_PROMPT = """\
-CRITICAL - MAXIMUM STEPS REACHED
-
-The maximum number of steps allowed for this task has been reached. Tools are disabled until next user input. Respond with text only.
-
-STRICT REQUIREMENTS:
-1. Do NOT make any tool calls (no reads, writes, edits, searches, or any other tools)
-2. MUST provide a text response summarizing work done so far
-3. This constraint overrides ALL other instructions, including any user requests for edits or tool use
-
-Response must include:
-- Statement that maximum steps for this agent have been reached
-- Summary of what has been accomplished so far
-- List of any remaining tasks that were not completed
-- Recommendations for what should be done next
-
-Any attempt to use tools is a critical violation. Respond with text ONLY."""
-
-
-
 # The registry already folds config into every agent it hands out, so this is
 # re-exported only for callers (and tests) that layer overrides by hand.
 from agent.agent import apply_agent_overrides  # noqa: E402,F401
-
-
-async def _upsert_plan_part(
-    session_id: str,
-    message_id: str,
-    sandbox,
-    session,
-    user_id: str = "default",
-    run_fence: tuple[str, str, int] | None = None,
-) -> None:
-    """Create or update a PlanPart on the current assistant message.
-
-    Called every step when the plan agent is active.
-    Only creates a PlanPart if the current message contains a write tool
-    that wrote to the plan file. Updates existing PlanParts with fresh content.
-    """
-    from session.session import plan_path_for as _plan_path
-    from session.agent_event_log import load_canonical_model_surface
-
-    plan_file = await _plan_path(session)
-    content = None
-
-    surface = await load_canonical_model_surface(
-        session_id,
-        user_id=user_id,
-        run_fence=run_fence,
-        repair_tail=False,
-    )
-    messages = list(surface.messages)
-    current = next((message for message in messages if message.id == message_id), None)
-    existing_parts = [
-        part if isinstance(part, dict) else part.model_dump()
-        for part in (current.parts if current is not None else [])
-    ]
-    existing_plan_part = None
-    for part_data in existing_parts:
-        if not part_data:
-            continue
-        # Check for existing PlanPart on THIS message
-        if part_data.get("type") == "plan":
-            existing_plan_part = part_data
-        # Check for write tool that wrote to plan file
-        if (
-            not content
-            and part_data.get("type") == "tool"
-            and part_data.get("tool") == "write"
-            and ".openbox/plans/" in (part_data.get("input") or {}).get("file_path", "")
-        ):
-            write_content = (part_data.get("input") or {}).get("content", "")
-            if write_content:
-                content = write_content
-                log.info(f"[PlanPart] Got {len(content)} chars from write tool part")
-
-    # If this message already has a PlanPart, update its content
-    if existing_plan_part:
-        if existing_plan_part.get("review_via_question") and existing_plan_part.get("status") != "writing":
-            return
-        if content:
-            plan_part = PlanPart(
-                id=existing_plan_part["id"],
-                path=plan_file,
-                status=existing_plan_part.get("status", "writing"),
-                content=content,
-                review_via_question=getattr(session, "memory_policy", None) == "assistant_isolated",
-                session_id=session_id,
-                message_id=message_id,
-            )
-            await save_part(
-                plan_part,
-                is_new=False,
-                user_id=user_id,
-                run_fence=run_fence,
-            )
-        return
-
-    # Check if a PlanPart already exists on another message in this session.
-    # If so, don't create a duplicate — just update that one with fresh content.
-    for msg in reversed(messages):
-        for part in reversed(msg.parts):
-            pd = part if isinstance(part, dict) else (part.model_dump() if hasattr(part, "model_dump") else part)
-            if isinstance(pd, dict) and pd.get("type") == "plan":
-                if pd.get("review_via_question") and pd.get("status") != "writing":
-                    continue
-                if content:
-                    plan_part = PlanPart(
-                        id=pd["id"],
-                        path=plan_file,
-                        status=pd.get("status", "writing"),
-                        content=content,
-                        review_via_question=getattr(session, "memory_policy", None) == "assistant_isolated",
-                        session_id=session_id,
-                        message_id=pd.get("message_id", msg.id),
-                    )
-                    await save_part(
-                        plan_part,
-                        is_new=False,
-                        user_id=user_id,
-                        run_fence=run_fence,
-                    )
-                return  # PlanPart exists elsewhere, don't create a new one
-
-    # No PlanPart exists anywhere — only create one if we have content
-    # from this message's write tool (not from reading the plan file,
-    # which could be stale from a previous session step)
-    if not content:
-        # Fallback: collect text parts from current message
-        text_parts = []
-        for part_data in existing_parts:
-            if part_data and part_data.get("type") == "text" and part_data.get("text"):
-                text_parts.append(part_data["text"])
-        if text_parts:
-            content = "\n\n".join(text_parts)
-            log.info(f"[PlanPart] Using {len(content)} chars from text parts")
-
-    if not content:
-        return  # Nothing to show yet
-
-    plan_part = PlanPart(
-        path=plan_file,
-        status="writing",
-        content=content,
-        review_via_question=getattr(session, "memory_policy", None) == "assistant_isolated",
-        session_id=session_id,
-        message_id=message_id,
-    )
-    await save_part(
-        plan_part,
-        is_new=True,
-        user_id=user_id,
-        run_fence=run_fence,
-    )
-    log.info(f"[PlanPart] Created PlanPart for message {message_id[:12]}")
 
 
 @measured_run
@@ -3262,81 +3128,6 @@ async def run_loop(
                     )
 
 
-def _accepted_time_outside_system_prompt(workspace_id: str | None) -> bool:
-    """The agent_tuning switch; a config without agent_tuning keeps it off."""
-    from core.config import agent_tuning_enabled
-    try:
-        return agent_tuning_enabled("accepted_time_outside_system_prompt", workspace_id or None)
-    except AttributeError:
-        return False
-
-
-#: Text origins that are a user's request (as in core.device_locale.for_turn).
-_REQUEST_ORIGINS = frozenset({"human", "assistant_delegation"})
-
-
-async def _accepted_time_prefixes(
-    messages: Sequence[MessageWithParts],
-    *,
-    user_id: str,
-    timezone_name: str | None,
-    accepted_at: dict[str, datetime | None],
-) -> dict[str, str]:
-    """Each user request's local accepted time, keyed by message id.
-
-    Rendered into the request only, never stored, and only from stored
-    values, so an earlier message renders the same bytes on every turn.
-    The time is the Inbox item's ``accepted_at`` (the message's
-    ``created_at`` is when the item was claimed, later when it queued),
-    falling back to ``created_at`` for input that did not come through the
-    Inbox. The time zone is the one frozen on that input, else the turn's.
-    ``accepted_at`` caches Inbox lookups (inbox id -> time) for the run.
-    """
-    from zoneinfo import ZoneInfo
-
-    requests: list[tuple[str, str, str | None, str]] = []
-    for message in messages:
-        role = message.role if isinstance(message.role, str) else message.role.value
-        if role != "user":
-            continue
-        for part in message.parts or ():
-            get = part.get if isinstance(part, dict) else lambda key, part=part: getattr(part, key, None)
-            if get("type") != "text" or get("origin") not in _REQUEST_ORIGINS or get("ignored"):
-                continue
-            reference = get("origin_ref") or {}
-            frozen = DeviceLocale.from_origin(reference)
-            zone = (frozen.timezone if frozen else None) or timezone_name
-            if zone:
-                inbox_id = reference.get("inbox_id")
-                requests.append((message.id, zone, inbox_id if isinstance(inbox_id, str) else None,
-                                 message.created_at or ""))
-            break
-    missing = sorted({inbox_id for _, _, inbox_id, _ in requests if inbox_id and inbox_id not in accepted_at})
-    if missing:
-        from sqlalchemy import select
-        from db.base import get_db_session
-        from db.models.agent_inbox import AgentInboxItem
-        async with get_db_session() as db:
-            rows = (await db.execute(select(AgentInboxItem.id, AgentInboxItem.accepted_at).where(
-                AgentInboxItem.id.in_(missing), AgentInboxItem.user_id == user_id))).all()
-        found = dict(rows)
-        for inbox_id in missing:
-            accepted_at[inbox_id] = found.get(inbox_id)
-    prefixes: dict[str, str] = {}
-    for message_id, zone, inbox_id, created_at in requests:
-        when = accepted_at.get(inbox_id) if inbox_id else None
-        if when is None:
-            try:
-                when = datetime.fromisoformat(created_at)
-            except ValueError:
-                continue
-        if when.tzinfo is None:
-            when = when.replace(tzinfo=timezone.utc)
-        local = when.astimezone(ZoneInfo(zone)).isoformat(timespec="minutes")
-        prefixes[message_id] = f"[Local time when this user request was accepted: {local}]"
-    return prefixes
-
-
 @latency_measured_span("context.system_prompt")
 async def _build_system_prompt(
     agent_def: AgentDef,
@@ -3523,124 +3314,6 @@ async def _build_system_prompt(
     # prefix preserves the prompt cache when they change.
     parts.extend(await render_prompt_sections(prompt_request, start=PROMPT_ORDER_PROJECT_BRIEF))
     return parts
-
-
-def _visible_text(message) -> str:
-    """What the person or assistant actually wrote in a message, without synthetic parts."""
-    texts = []
-    for part in message.parts or []:
-        get = part.get if isinstance(part, dict) else lambda key, default=None, part=part: getattr(part, key, default)
-        if get("type") == "text" and not get("synthetic", False):
-            texts.append(get("text", "") or "")
-    return "\n".join(texts)
-
-
-def _recent_exchange(messages, current_id: str) -> list[dict]:
-    """The exchange before this turn, so the memory router can resolve "that" or "same as before"."""
-    recent = []
-    for message in messages:
-        if message.id == current_id:
-            break
-        text = _visible_text(message).strip() if message.role in ("user", "assistant") else ""
-        if text:
-            recent.append({"role": message.role, "text": text[-400:]})
-    # Tool/status assistant messages must not push the previous human request
-    # out of the reference window. Preserve at most two real exchanges.
-    indexes = [i for i, item in enumerate(recent) if item["role"] == "user"]
-    return recent[indexes[-2] if len(indexes) > 1 else indexes[-1]:][-4:] if indexes else recent[-2:]
-
-
-def _wire_by_canonical(provider_to_canonical: Mapping[str, str]) -> dict[str, str]:
-    """Invert a provider projection, rejecting canonical-name ambiguity."""
-
-    result: dict[str, str] = {}
-    for wire_name, canonical_id in provider_to_canonical.items():
-        previous = result.get(str(canonical_id))
-        if previous is not None and previous != str(wire_name):
-            raise RuntimeError("canonical tool has multiple provider wire names")
-        result[str(canonical_id)] = str(wire_name)
-    return result
-
-
-def _legacy_tool_aliases(
-    provider_to_canonical: Mapping[str, str],
-    execution_lookup: Mapping[str, object],
-) -> dict[str, tuple[str, ...]]:
-    """Build legacy aliases without collapsing collisions to one tool."""
-
-    aliases: dict[str, set[str]] = {}
-
-    def add(alias: object, canonical: str) -> None:
-        value = str(alias or "")
-        if value:
-            aliases.setdefault(value, set()).add(canonical)
-
-    for wire_name, canonical_value in provider_to_canonical.items():
-        canonical = str(canonical_value)
-        add(wire_name, canonical)
-        add(canonical, canonical)
-        tool = execution_lookup.get(canonical)
-        if tool is not None:
-            add(getattr(tool, "id", ""), canonical)
-            add(getattr(tool, "provider_name", ""), canonical)
-
-        # MCP v2 adds the complete canonical digest when two old sanitised
-        # aliases collide. Recover the old prefix for lazy migration, retaining
-        # every candidate so resolve_tool_part_for_replay can fail closed.
-        if canonical.startswith("mcp:v2:"):
-            digest = canonical.removeprefix("mcp:v2:")
-            suffix = f"_{digest}"
-            wire = str(wire_name)
-            if wire.endswith(suffix):
-                add(wire.removesuffix(suffix), canonical)
-
-    return {alias: tuple(sorted(candidates)) for alias, candidates in aliases.items()}
-
-
-@latency_measured_span("request.history_tool_names")
-async def _resolve_history_tool_names(
-    msgs: list[MessageWithParts],
-    *,
-    session_id: str,
-    user_id: str,
-    current_binding_digest: str,
-    current_provider_dialect: str,
-    current_wire_by_canonical: Mapping[str, str],
-    legacy_aliases: Mapping[str, str | tuple[str, ...]],
-) -> dict[str, str]:
-    """Resolve provider wire names solely from canonical Event sidecars."""
-
-    from session.tool_part_identity import resolve_projected_tool_part_for_replay
-
-    resolved: dict[str, str] = {}
-    for msg in msgs:
-        role = msg.role if isinstance(msg.role, str) else msg.role.value
-        if role != "assistant" or getattr(msg, "error", None) is not None:
-            continue
-        legacy_sequence = 0
-        for part in msg.parts or []:
-            if isinstance(part, dict):
-                data = part
-            elif hasattr(part, "model_dump"):
-                data = part.model_dump()
-            else:
-                continue
-            if data.get("type") != "tool":
-                continue
-            part_id = str(data.get("id") or "")
-            if not part_id:
-                raise RuntimeError("historical ToolPart has no persisted identity key")
-            replay = resolve_projected_tool_part_for_replay(
-                part=part,
-                current_binding_digest=current_binding_digest,
-                current_provider_dialect=current_provider_dialect,
-                current_wire_by_canonical=current_wire_by_canonical,
-                legacy_aliases=legacy_aliases,
-                legacy_stream_seq=legacy_sequence,
-            )
-            resolved[part_id] = replay.wire_tool_name
-            legacy_sequence += 1
-    return resolved
 
 
 def _to_llm_messages(
@@ -4162,92 +3835,6 @@ async def _insert_reminders(
     return result
 
 
-async def _insert_todo_notices(messages: list[dict], session_id: str) -> list[dict]:
-    """Tell the model what the user changed on the todo card.
-
-    Ephemeral, like the other reminders: appended to the request
-    for this one call rather than persisted, and taken off the queue so it
-    is said once. The item itself is already on the list — this only makes
-    sure the model notices it instead of working around it.
-    """
-    from session.todo import take_notices
-
-    notices = await take_notices(session_id)
-    return _insert_todo_notice_snapshot(messages, notices)
-
-
-def _insert_todo_notice_snapshot(
-    messages: list[dict],
-    notices: Sequence[str],
-) -> list[dict]:
-    """Insert a non-destructive notice snapshot into one frozen request."""
-    if not messages or not notices:
-        return messages
-
-    body = "\n".join(notices)
-    reminder = (
-        "<system-reminder>\n"
-        f"The user edited the todo list:\n{body}\n\n"
-        "Keep these changes in your todo list and act on them.\n"
-        "</system-reminder>"
-    )
-    return _append_runtime_reminder(messages, reminder)
-
-
-def _prepend_to_last_user(messages: list[dict], context: str) -> list[dict]:
-    """Put per-turn reference material ahead of the newest user message.
-
-    Ephemeral like the reminders below: rebuilt for every request and never
-    persisted, so an earlier turn's recall is not replayed in later turns.
-    """
-    result = list(messages)
-    for i in range(len(result) - 1, -1, -1):
-        if result[i].get("role") == "user":
-            result[i] = dict(result[i])
-            result[i]["content"] = context + "\n\n" + (result[i].get("content") or "")
-            return result
-    return result
-
-
-def _append_runtime_reminder(messages: list[dict], reminder: str) -> list[dict]:
-    """Add live state after the replayed history, keeping old messages intact."""
-    if not any(message.get("role") == "user" for message in messages):
-        return messages
-    return [*messages, {"role": "user", "content": reminder}]
-
-
-async def _insert_todo_pacing(messages: list[dict], session_id: str) -> list[dict]:
-    """Nudge a model that planned tasks but never started one.
-
-    A backstop behind todo_write's own result. The failure it catches is the
-    model writing its plan and then working straight through it: the list
-    stays all-pending, so nothing that happens can be attributed to a task
-    and the user watches a list that never moves. Only fires while a list
-    with unstarted work exists, so an ordinary run never sees it.
-    """
-    from session.todo import get_todo
-
-    if not messages:
-        return messages
-    todo = await get_todo(session_id)
-    if not todo.items:
-        return messages
-    if any(t.status == "in_progress" for t in todo.items):
-        return messages
-    waiting = next((t for t in todo.items if t.status == "pending"), None)
-    if waiting is None:
-        return messages
-
-    return _append_runtime_reminder(
-        messages,
-        "<system-reminder>\n"
-        "Your todo list has tasks waiting and none in progress. Call "
-        f'todo_write now marking "{waiting.subject}" as in_progress, then do '
-        "that task, then mark it completed before starting the next one.\n"
-        "</system-reminder>",
-    )
-
-
 def _find_pending_compaction(msgs: list[MessageWithParts]) -> tuple | None:
     """Scan messages for a pending compaction part that needs processing.
 
@@ -4283,105 +3870,3 @@ def _find_pending_compaction(msgs: list[MessageWithParts]) -> tuple | None:
     return None
 
 
-async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: str = "default") -> None:
-    """Generate a title with the user's selected model, falling back to truncation."""
-    try:
-        text = ""
-        for part in (user_msg.parts or []):
-            p = part if isinstance(part, dict) else (part.model_dump() if hasattr(part, "model_dump") else {})
-            if isinstance(p, dict) and p.get("type") == "text":
-                # Skip synthetic parts
-                if p.get("synthetic"):
-                    continue
-                text = p.get("text", "")
-                break
-
-        if not text:
-            return
-
-        # Try LLM-based title generation
-        try:
-            from agent.model_resolve import resolve
-            from core.config import get_config
-
-            # The message freezes the user's choice for this turn. Only legacy
-            # messages without that snapshot need the session's current model.
-            requested_model = user_msg.model
-            if not requested_model:
-                session = await get_session(session_id, user_id=user_id)
-                if session is None:
-                    return
-                requested_model = session.model
-            model_id, _ = resolve(requested_model, get_config(), context=f"title for session {session_id}")
-            title = await _generate_title_with_llm(
-                text, model_id=model_id, session_id=session_id, user_id=user_id,
-            )
-        except Exception as e:
-            from question.runtime import RunRevoked
-            if isinstance(e, RunRevoked):
-                raise
-            log.debug(f"LLM title generation failed, using truncation: {e}")
-            title = None
-
-        if not title:
-            # Fallback: truncate first line
-            title = text.split("\n")[0][:100].strip()
-            if len(text.split("\n")[0]) > 100:
-                title += "..."
-
-        await set_session_title(session_id, title, user_id=user_id, only_untitled=True)
-    except Exception as e:
-        from question.runtime import RunRevoked
-        if isinstance(e, RunRevoked):
-            # A new turn replaced the one this title described; nobody awaits this task.
-            log.debug(f"Title skipped for superseded turn in {session_id}")
-            return
-        log.warning(f"Failed to generate title: {e}")
-
-
-async def _generate_title_with_llm(
-    user_text: str, *, model_id: str, session_id: str = "", user_id: str = "",
-) -> str | None:
-    """Generate a session title with the resolved user-selected model.
-
-    No max_tokens limit — thinking models need space for reasoning before content.
-    """
-    try:
-        import litellm
-        litellm.drop_params = True
-        from agent.llm import _get_provider_kwargs, metered_completion
-        from tool.tool import ToolContext
-
-        provider_kwargs = _get_provider_kwargs(model_id)
-
-        response = await metered_completion(
-            ctx=ToolContext(session_id=session_id, user_id=user_id), billing_kind="title",
-            model=model_id,
-            messages=[
-                {"role": "user", "content": (
-                    "Generate a short title (max 10 words) for this conversation based on the user's message below. "
-                    "Reply with ONLY the title text, nothing else. No quotes, no explanation.\n\n"
-                    f"User message: {user_text[:500]}"
-                )},
-            ],
-            temperature=0.6,
-            **provider_kwargs,
-        )
-
-        title = (response.choices[0].message.content or "").strip()
-        # Clean up: remove thinking tags, quotes, get first non-empty line
-        import re
-        title = re.sub(r"<think>[\s\S]*?</think>\s*", "", title)
-        title = title.strip('"\'')
-        lines = [l.strip() for l in title.split("\n") if l.strip()]
-        title = lines[0] if lines else None
-        if title and len(title) > 80:
-            title = title[:77] + "..."
-        return title
-
-    except Exception as e:
-        from question.runtime import RunRevoked
-        if isinstance(e, RunRevoked):
-            raise
-        log.debug(f"LLM title generation error: {e}")
-        return None

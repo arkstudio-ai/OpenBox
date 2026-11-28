@@ -10,7 +10,7 @@ from db.base import get_db_session
 from db.models.message import Message
 from models.message import TokenUsage
 from session.agent_event_log import load_canonical_model_surface, rebuild_sql_read_model_from_events
-from session.compaction import filter_compacted
+from tests.unit.compaction_filter_oracle import filter_compacted
 from session.session import get_messages, get_session, update_session
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_full_history import _seed

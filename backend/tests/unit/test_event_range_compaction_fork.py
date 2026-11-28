@@ -25,7 +25,7 @@ from session.agent_event_log import (
     prepare_agent_event_write,
     verify_agent_event_parity,
 )
-from session.compaction import filter_compacted
+from tests.unit.compaction_filter_oracle import filter_compacted
 from session.event_range import (
     StableEventRangeDriftError,
     StableEventRangeError,

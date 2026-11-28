@@ -65,6 +65,47 @@ async def test_a_deliberate_prompt_change_shows_up_as_a_diff(switch, state, monk
     assert observed["messages"] == recorded["messages"]
 
 
+REPAIR_TEXT = "Replay test: the review repair mode is active from the second step on."
+
+
+@pytest.mark.parametrize("stable", [False, True])
+async def test_stable_prompt_prefix_moves_run_state_out_of_the_system_prompt(stable, state, monkeypatch, tmp_path):
+    """B6 (docs/kernel-refactor/prompt-structure.md): with stable_prompt_prefix a run-state
+    fragment that appears from step 2 on (here the review repair mode) travels in one
+    trailing platform-context message. Every request then has the same system message
+    and repeats the previous request except that last message. With the switch off the
+    fragment is appended to the system prompt, so step 2 shares nothing with step 1."""
+    if harness.UPDATE or harness.TUNING_FROM_ENV:
+        pytest.skip("compares the switch's two states, not a recording")
+    from agent.prompts.layout import STEP_CONTEXT_OPEN
+    monkeypatch.setattr("assistant.review_repair.repair_mode", lambda parts: "replay" if parts else None)
+    monkeypatch.setattr("assistant.review_repair.permits_tool", lambda mode, tool_id: True)
+    monkeypatch.setattr("assistant.review_repair.instruction", lambda mode: REPAIR_TEXT)
+    case = harness.load_case("multi_step_tools")
+    case["config"] = {**case.get("config", {}), "agent_tuning": {"stable_prompt_prefix": stable}}
+    observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+    requests = [request["body"]["messages"] for request in observed["requests"]]
+    assert len(requests) == 4
+    systems = [messages[0] for messages in requests]
+    assert all(system["role"] == "system" for system in systems)
+    assert REPAIR_TEXT not in systems[0]["content"]
+    if not stable:
+        assert all(REPAIR_TEXT in system["content"] for system in systems[1:])
+        assert harness.prefix_report(observed["requests"])[0]["messages_repeated"] == "0 of 2"
+        assert not any(STEP_CONTEXT_OPEN in str(message.get("content")) for messages in requests
+                       for message in messages)
+        return
+    assert all(system == systems[0] for system in systems)
+    assert not any(STEP_CONTEXT_OPEN in str(message.get("content")) for message in requests[0])
+    for before, after in zip(requests, requests[1:]):
+        platform = after[-1]
+        assert platform["role"] == "user" and platform["content"].startswith(STEP_CONTEXT_OPEN)
+        assert REPAIR_TEXT in platform["content"]
+        repeated = before[:-1] if STEP_CONTEXT_OPEN in str(before[-1].get("content")) else before
+        assert after[:len(repeated)] == repeated
+        assert sum(STEP_CONTEXT_OPEN in str(message.get("content")) for message in after) == 1
+
+
 async def test_a_call_that_leaves_the_script_fails_the_case(state, monkeypatch, tmp_path):
     """When the loop's tool call no longer matches the script, the case fails with that call named."""
     if harness.UPDATE:

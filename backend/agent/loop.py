@@ -1201,6 +1201,9 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
             r.exposure_user,
             session_id=r.session_id,
             user_id=r.user_id,
+            # Selects the workspace-scoped agent_tuning switches (domain_intent_packs,
+            # resident_tool_promotion); queries nothing.
+            workspace_id=r.session.workspace_id,
         )
     r.tool_scope = ((r.exposure_user.id, r.model_id)
                   if r.session.kind == "normal" and r.agent_name == "build" and r.exposure_mode == "portable"

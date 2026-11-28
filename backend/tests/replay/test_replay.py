@@ -106,6 +106,35 @@ async def test_stable_prompt_prefix_moves_run_state_out_of_the_system_prompt(sta
         assert sum(STEP_CONTEXT_OPEN in str(message.get("content")) for message in after) == 1
 
 
+async def test_the_loop_selects_exposure_switches_by_the_sessions_workspace(state, monkeypatch, tmp_path):
+    """domain_intent_packs and resident_tool_promotion follow agent_tuning.workspaces for a real step."""
+    if harness.UPDATE or harness.TUNING_FROM_ENV:
+        pytest.skip("not a recording")
+    from agent import loop
+    from agent.tool_exposure import _promotion_enabled
+    from core.config import agent_tuning_enabled
+    seen = []
+    collect = loop.collect_exposure_signals
+
+    async def spy(*args, **kwargs):
+        signals = await collect(*args, **kwargs)
+        seen.append(signals)
+        return signals
+
+    monkeypatch.setattr(loop, "collect_exposure_signals", spy)
+    case = harness.load_case("single_tool")
+    case["config"] = {**case.get("config", {}), "agent_tuning": {
+        "domain_intent_packs": True, "resident_tool_promotion": True, "workspaces": ["w1"]}}
+    await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+    assert seen and {signals.workspace_id for signals in seen} == {"w1"}
+    assert all(_promotion_enabled(signals) for signals in seen)
+    assert agent_tuning_enabled("domain_intent_packs", seen[0].workspace_id)
+    from core.config import get_config
+    get_config().agent_tuning.workspaces = ["w_other"]
+    assert not any(_promotion_enabled(signals) for signals in seen)
+    assert not agent_tuning_enabled("domain_intent_packs", seen[0].workspace_id)
+
+
 async def test_a_call_that_leaves_the_script_fails_the_case(state, monkeypatch, tmp_path):
     """When the loop's tool call no longer matches the script, the case fails with that call named."""
     if harness.UPDATE:

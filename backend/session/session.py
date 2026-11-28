@@ -1679,19 +1679,15 @@ async def update_message_info(
                 run_fence=run_fence,
             )
             await ensure_surface_seed_locked(db, session_row)
-            await db.execute(
+            # The updated row comes back from the UPDATE itself (RETURNING, as the
+            # driver's lease renewal uses), not from a second SELECT.
+            row = (await db.execute(
                 update(MessageORM).where(
                     MessageORM.id == info.id,
                     MessageORM.session_id == info.session_id,
                     MessageORM.user_id == user_id,
-                ).values(**values)
-            )
-            row = (await db.execute(
-                select(MessageORM).where(
-                    MessageORM.id == info.id,
-                    MessageORM.session_id == info.session_id,
-                    MessageORM.user_id == user_id,
-                )
+                ).values(**values).returning(MessageORM)
+                .execution_options(synchronize_session=False, populate_existing=True)
             )).scalar_one_or_none()
             if row is None:
                 raise LookupError("message not found")

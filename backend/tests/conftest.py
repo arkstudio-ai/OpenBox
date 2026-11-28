@@ -41,9 +41,11 @@ _SHELL_TRAJECTORY_ENV = {k: v for k, v in os.environ.items() if k.startswith("TR
 def _production_kernel_extensions():
     """The plugins main.py registers; a test that wants none uses ``agent.extensions.use``."""
     from agent.extensions import KernelExtensions
+    from light.persona import LightPromptPlugin
     from memory.plugin import MemoryCleanup, MemoryPlugin
     from trajectory.plugin import TrajectoryPlugin
-    return KernelExtensions().add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
+    return (KernelExtensions().add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
+            .add(LightPromptPlugin()))
 
 
 @pytest.fixture(autouse=True)

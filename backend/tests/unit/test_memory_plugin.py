@@ -45,10 +45,12 @@ async def fresh_database_afterwards():
 
 def test_the_entry_point_registers_memory_cleanup_and_the_feature_plugin():
     registry = main._build_kernel_extensions(None)
-    assert [plugin.name for plugin in registry.plugins] == ["trajectory", "memory.cleanup", "memory"]
-    assert [(section.name, section.order) for section in registry.prompt_sections] == [
+    assert [plugin.name for plugin in registry.plugins] == ["trajectory", "memory.cleanup", "memory",
+                                                            "light.prompt"]
+    memory_sections = [section for section in registry.prompt_sections if section.name.startswith("memory.")]
+    assert [(section.name, section.order) for section in memory_sections] == [
         ("memory.use_guidance", 400), ("memory.automatic_saving", 410), ("memory.user_context", 900)]
-    assert all(section.order < ext.PROMPT_ORDER_PROJECT_BRIEF for section in registry.prompt_sections[:2])
+    assert all(section.order < ext.PROMPT_ORDER_PROJECT_BRIEF for section in memory_sections[:2])
     assert [pack.name for pack in registry.tool_packs] == ["memory"]
     assert set(registry.tool_packs[0].tools()) == MEMORY_TOOLS
     assert [hook.name for hook in registry.recovery_hooks] == ["memory.extraction_jobs"]

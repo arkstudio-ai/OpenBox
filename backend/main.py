@@ -86,11 +86,14 @@ def _build_kernel_extensions(config):
     through ``agent.extensions.extensions()``.
     """
     from agent.extensions import KernelExtensions
+    from light.persona import LightPromptPlugin
     from memory.plugin import MemoryCleanup, MemoryPlugin
     from trajectory.plugin import TrajectoryPlugin
     # MemoryCleanup carries deletion and retention work that must keep running
     # even when the MemoryPlugin feature is left out (memory/plugin.py).
-    return KernelExtensions().add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
+    # LightPromptPlugin adds the product-form persona (unified_base_prompt).
+    return (KernelExtensions().add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
+            .add(LightPromptPlugin()))
 
 
 async def _stop_background_services(**services) -> None:

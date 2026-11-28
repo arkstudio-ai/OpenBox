@@ -1,14 +1,10 @@
 """Retry logic with exponential backoff."""
-import asyncio
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import random
 import re
-from typing import Any, Callable, Awaitable
 import httpx
 
-from bus import bus
-from bus.events import SESSION_STATUS
 from core.log import create_logger
 
 log = create_logger("agent.retry")
@@ -49,11 +45,6 @@ class RetryableError(Exception):
 
 class ContextOverflowError(Exception):
     """Context window exceeded - do not retry, trigger compaction."""
-    pass
-
-
-class MaxRetriesExceeded(Exception):
-    """Maximum retry attempts exhausted."""
     pass
 
 
@@ -219,41 +210,3 @@ def retry_delay(attempt: int, error: Exception | None = None, rand: float | None
         ),
         rand,
     )
-
-
-async def with_retry(
-    fn: Callable[[], Awaitable[Any]],
-    session_id: str = "",
-    max_retries: int = MAX_RETRIES,
-    user_id: str = "default",
-) -> Any:
-    """Execute a function with retry logic."""
-    for attempt in range(1, max_retries + 1):
-        try:
-            return await fn()
-        except ContextOverflowError:
-            raise  # Never retry context overflow
-        except Exception as e:
-            retry_msg = is_retryable(e)
-            if retry_msg is None or attempt >= max_retries:
-                raise
-
-            delay = retry_delay(attempt, e)
-            log.warning(f"Attempt {attempt}/{max_retries} failed: {retry_msg}. Retrying in {delay:.1f}s")
-
-            if session_id:
-                payload = {
-                    "userId": user_id,
-                    "sessionId": session_id,
-                    "status": "retry",
-                }
-                from agent.driver import current_run_fence
-
-                fence = current_run_fence()
-                if fence is not None and fence[0] == session_id:
-                    payload["generation"] = fence[2]
-                bus.publish(SESSION_STATUS, payload)
-
-            await asyncio.sleep(delay)
-
-    raise MaxRetriesExceeded(f"Failed after {max_retries} attempts")

@@ -18,6 +18,7 @@ import sys
 import termios
 import time
 import zipfile
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from io import BytesIO
@@ -2094,15 +2095,61 @@ def _stable_catalogue_digest(value) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+# Package digests by version (docs/KERNEL_DSH_COMPARISON_20261128.md section 19
+# item 6, B5). Every /catalog and /catalog/version request used to read and
+# hash every file of every Skill, even when it then answered 304. A package's
+# digest is now reused while its files' stat signature (path, size, mtime,
+# inode) is unchanged. As in git's "racy" index rule, a signature is only
+# remembered when every file is older than _SKILL_DIGEST_RACY_NS, so an edit
+# that keeps the size inside one timestamp tick is still read on the next
+# request; _SKILL_DIGEST_MAX_AGE_SECONDS bounds a deliberately restored mtime.
+# The response bytes are unchanged. OPENBOX_SKILL_DIGEST_MEMO=0 turns it off.
+_SKILL_DIGEST_MEMO_ENABLED = os.environ.get("OPENBOX_SKILL_DIGEST_MEMO", "1") != "0"
+_SKILL_DIGEST_MEMO_LIMIT = 512
+_SKILL_DIGEST_RACY_NS = 2_000_000_000
+_SKILL_DIGEST_MAX_AGE_SECONDS = 600.0
+_skill_digest_memo: "OrderedDict[str, tuple[tuple, str, int, float]]" = OrderedDict()
+
+
+def _skill_package_files(root: Path) -> list[tuple[Path, Path, os.stat_result]]:
+    """(relative, resolved, stat) of the addressable files of one package, in digest order."""
+    files = []
+    for path in sorted(root.rglob("*"), key=lambda item: item.as_posix()):
+        if path.is_symlink() or not path.is_file():
+            continue
+        relative = path.relative_to(root)
+        if any(
+            part in _SKILL_FILE_SKIP_DIRS or part.startswith(".")
+            for part in relative.parts
+        ):
+            continue
+        resolved = path.resolve(strict=True)
+        if not resolved.is_relative_to(root):
+            continue
+        files.append((relative, resolved, resolved.stat()))
+    return files
+
+
+def _hash_skill_package(files: list[tuple[Path, Path, os.stat_result]]) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    for relative, resolved, _info in files:
+        relative_bytes = relative.as_posix().encode("utf-8")
+        digest.update(len(relative_bytes).to_bytes(8, "big"))
+        digest.update(relative_bytes)
+        with resolved.open("rb") as stream:
+            while chunk := stream.read(64 * 1024):
+                digest.update(chunk)
+    return digest.hexdigest(), len(files)
+
+
 def _skill_package_digest(skill: dict) -> tuple[str, int]:
     """Hash addressable files in one skill while returning no file bodies.
 
     The projection must notice script/reference edits as well as SKILL.md
     edits. Files are streamed into the digest and symlinks/noise directories
-    are ignored using the same rules as the public skill listing.
+    are ignored using the same rules as the public skill listing. An
+    unchanged package reuses its digest (see _skill_digest_memo above).
     """
-    digest = hashlib.sha256()
-    count = 0
     try:
         base_dir = str(skill.get("base_dir") or "")
         if not base_dir:
@@ -2110,25 +2157,30 @@ def _skill_package_digest(skill: dict) -> tuple[str, int]:
         root = Path(base_dir).resolve(strict=True)
         if not root.is_dir():
             raise OSError("skill root is not a directory")
-        for path in sorted(root.rglob("*"), key=lambda item: item.as_posix()):
-            if path.is_symlink() or not path.is_file():
-                continue
-            relative = path.relative_to(root)
-            if any(
-                part in _SKILL_FILE_SKIP_DIRS or part.startswith(".")
-                for part in relative.parts
-            ):
-                continue
-            resolved = path.resolve(strict=True)
-            if not resolved.is_relative_to(root):
-                continue
-            relative_bytes = relative.as_posix().encode("utf-8")
-            digest.update(len(relative_bytes).to_bytes(8, "big"))
-            digest.update(relative_bytes)
-            with resolved.open("rb") as stream:
-                while chunk := stream.read(64 * 1024):
-                    digest.update(chunk)
-            count += 1
+        files = _skill_package_files(root)
+        if not _SKILL_DIGEST_MEMO_ENABLED:
+            return _hash_skill_package(files)
+        key = str(root)
+        signature = tuple(
+            (relative.as_posix(), info.st_size, info.st_mtime_ns, info.st_ino)
+            for relative, _resolved, info in files
+        )
+        now = time.monotonic()
+        remembered = _skill_digest_memo.get(key)
+        if (remembered is not None and remembered[0] == signature
+                and now - remembered[3] < _SKILL_DIGEST_MAX_AGE_SECONDS):
+            _skill_digest_memo.move_to_end(key)
+            return remembered[1], remembered[2]
+        package_digest, count = _hash_skill_package(files)
+        settled = time.time_ns() - _SKILL_DIGEST_RACY_NS
+        if all(info.st_mtime_ns < settled for _relative, _resolved, info in files):
+            _skill_digest_memo[key] = (signature, package_digest, count, now)
+            _skill_digest_memo.move_to_end(key)
+            while len(_skill_digest_memo) > _SKILL_DIGEST_MEMO_LIMIT:
+                _skill_digest_memo.popitem(last=False)
+        else:
+            _skill_digest_memo.pop(key, None)
+        return package_digest, count
     except (OSError, ValueError):
         # A concurrently removed package still gets a deterministic fallback;
         # the next request rescans and publishes the stable post-mutation view.
@@ -2137,7 +2189,6 @@ def _skill_package_digest(skill: dict) -> tuple[str, int]:
             "files": sorted(str(item) for item in (skill.get("files") or [])),
         }
         return _stable_catalogue_digest(fallback), len(fallback["files"]) + 1
-    return digest.hexdigest(), count
 
 
 def _skill_catalogue_projection(skills: list[dict] | None = None) -> dict:

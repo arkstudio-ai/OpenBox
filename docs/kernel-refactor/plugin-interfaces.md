@@ -171,3 +171,18 @@ class ToolPack(Protocol):              # 工具包（记忆第一段起有使用
 - `main.py` 只在 `_build_kernel_extensions` 里注册记忆的两个单元；那里的 `cache.memory_cache` 是进程内缓存，和长期记忆无关。
 - 104 种开关组合下系统提示词和每步工具集逐字相同；离线基准四个场景的 SQL 条数和提交数不变，语句的多重集合逐条相同（生产场景里召回是并发的，语句先后在同一份代码的两次运行之间也会变）。
 - 不注册 `MemoryPlugin` 的测试在 `tests/unit/test_memory_plugin.py`：应用能启动和关闭、索引和文档 worker 照常启动、连接池照常关闭、一轮带工具调用的对话能跑完且 SQL 不多、提示词和工具集里没有记忆、记忆正文照样从历史里剥掉。
+
+## 第二轮：工具流水线、内置工具目录、提问续跑、执行空间（2026-11-29）
+
+新增的接口（`ToolGuard`、`ToolAdmission`、`ToolWrapper`、`ToolFinisher`、`ToolCatalog`、`ContinuationHandler`、`AnswerInterpreter`、卡片种类、`ExecutionSpace`）、调用时机、顺序、事务和已注册的值见 `docs/kernel-refactor/tool-pipeline.md`。`MemoryCleanup` 多注册了 `memory_forget` 续跑，`MemoryPlugin` 多注册了 `memory_proposal` 续跑。
+
+## 工具包的两个可选方法（第二轮 B3、B4，2026-11-29）
+
+`ToolPack` 可以再有两个方法，和 `Plugin` 的可选钩子一样按 `getattr` 读，没有就是不声明；类型在 `agent/intent_packs.py`。
+
+| 方法 | 返回 | 谁读、什么时候读 | 失败策略 |
+|---|---|---|---|
+| `intent_packs()` | `IntentPack` 序列：成员（最重要的在前）、显式触发 `when_requested(IntentRequest)`、产品状态触发 `when_active(ExposureSignals)`、表内位置 `order`、预算优先级 `precedence` | `agent_tuning.domain_intent_packs` 打开时，规划器每个注册表读一次（`registered_intent_packs()`） | 抛异常或返回别的类型：这个包不贡献意图包，记日志；单个触发抛异常按"未触发"处理 |
+| `resident_candidates()` | `ResidentCandidate(tool_id, rank)` 序列 | `agent_tuning.resident_tool_promotion` 打开时，规划器每步读 | 同上，不贡献候选 |
+
+两条硬规则由内核保证，声明改不了：只有平台面的内置工具会被预加载或升常驻，沙箱和 MCP 工具即使被点名也不会；升常驻只用常驻预算（2.4 万，含 A3 清单）剩下的部分，排在所有其他选择之后。只声明、不带工具的包用 `IntentToolPack`；现有的声明在 `tool/domain_packs.py`（通用工具）和 `video/tool_pack.py`（视频），由 `main.py` 注册。说明和数字见 `docs/kernel-refactor/tool-exposure-round2.md`。

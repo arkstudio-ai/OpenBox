@@ -71,7 +71,7 @@ async def test_text_only_model_gets_a_note_instead_of_images() -> None:
     Screenshots taken on a vision model keep arriving at whatever model is
     selected now; sending them anyway buys a gateway 400 that kills the turn.
     """
-    from agent.loop import resolve_images
+    from agent.image_window import resolve_images
 
     messages = [{
         "role": "user",
@@ -90,7 +90,7 @@ async def test_text_only_model_gets_a_note_instead_of_images() -> None:
 @pytest.mark.asyncio
 async def test_vision_model_keeps_its_image_references() -> None:
     """The gate must not fire on a model that can actually see."""
-    from agent import loop
+    from agent import image_window
 
     messages = [{
         "role": "user",
@@ -98,9 +98,9 @@ async def test_vision_model_keeps_its_image_references() -> None:
         "_images": [{"asset_id": "a2", "key": "k2", "mime": "image/png"}],
     }]
     # Pre-seed the cache so the test never reaches OSS.
-    loop._IMAGE_CACHE["a2"] = "data:image/png;base64,AAA"
+    image_window._IMAGE_CACHE["a2"] = "data:image/png;base64,AAA"
     pixels = {"old": "data:image/png;base64,AAA"}
-    out = await loop.resolve_images(messages, "openai/gpt-5.6-luna", image_inputs=pixels)
+    out = await image_window.resolve_images(messages, "openai/gpt-5.6-luna", image_inputs=pixels)
     assert pixels == {"a2": "data:image/png;base64,AAA"}
 
     assert out[0]["_images"] == ["data:image/png;base64,AAA"]
@@ -119,10 +119,10 @@ def _noise_png(size: int) -> bytes:
 
 
 def test_small_image_is_inlined_untouched() -> None:
-    from agent import loop
+    from agent import image_window
 
     data = _noise_png(32)
-    assert loop._fit_inline_image(data, "image/png") == (data, "image/png")
+    assert image_window._fit_inline_image(data, "image/png") == (data, "image/png")
 
 
 @pytest.mark.asyncio
@@ -133,30 +133,30 @@ async def test_video_render_uses_small_generated_previews_but_explicit_reads_kee
 
     import httpx
 
-    from agent import loop
+    from agent import image_window
     from core import oss
 
     data = _noise_png(512)
     part = {"asset_id": "same", "oss_key": "owned/same.png", "mime_type": "image/png"}
-    generated = loop._image_ref_for_part({**part, "relation": {"kind": "generated_image"}}, "u")
-    source = loop._image_ref_for_part(part, "u")
+    generated = image_window._image_ref_for_part({**part, "relation": {"kind": "generated_image"}}, "u")
+    source = image_window._image_ref_for_part(part, "u")
     client = httpx.AsyncClient
     transport = httpx.MockTransport(lambda _: httpx.Response(200, content=data))
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=transport, **kw))
     monkeypatch.setattr(oss, "get_oss", lambda: SimpleNamespace(presign_get=lambda *a, **kw: "https://asset.test/i"))
-    monkeypatch.setattr(loop, "_IMAGE_CACHE", {})
+    monkeypatch.setattr(image_window, "_IMAGE_CACHE", {})
     full_uri = "data:image/png;base64," + base64.b64encode(data).decode()
     sources, manifest, evidence = {}, {}, {}
-    messages = await loop.resolve_images(
+    messages = await image_window.resolve_images(
         [{"_images": [generated]}, {"_images": [source]}], compact_generated=True,
         media_sources=sources, media_inputs=manifest, image_inputs=evidence)
     preview = messages[0]["_images"][0]
     pixels = base64.b64decode(preview.split(",", 1)[1])
-    assert preview.startswith("data:image/jpeg;") and len(pixels) <= loop._GENERATED_PREVIEW_BYTES < len(data)
+    assert preview.startswith("data:image/jpeg;") and len(pixels) <= image_window._GENERATED_PREVIEW_BYTES < len(data)
     assert messages[1]["_images"] == [full_uri] and evidence["same"] == full_uri
     assert sources[hashlib.sha256(pixels).hexdigest()] == "same"
     assert preview not in manifest and manifest[full_uri]["oss_key"] == part["oss_key"]
-    regular = await loop.resolve_images([{"_images": [generated]}])
+    regular = await image_window.resolve_images([{"_images": [generated]}])
     assert regular[0]["_images"] == [full_uri]
 
 
@@ -166,11 +166,11 @@ def test_oversized_image_is_recompressed_at_full_resolution(monkeypatch) -> None
 
     from PIL import Image
 
-    from agent import loop
+    from agent import image_window
 
     data = _noise_png(256)
-    monkeypatch.setattr(loop, "_INLINE_IMAGE_MAX_BYTES", len(data) // 3)
-    fitted = loop._fit_inline_image(data, "image/png")
+    monkeypatch.setattr(image_window, "_INLINE_IMAGE_MAX_BYTES", len(data) // 3)
+    fitted = image_window._fit_inline_image(data, "image/png")
     assert fitted is not None
     out, mime = fitted
     assert mime == "image/jpeg"
@@ -179,8 +179,8 @@ def test_oversized_image_is_recompressed_at_full_resolution(monkeypatch) -> None
 
 
 def test_image_that_cannot_fit_is_dropped(monkeypatch) -> None:
-    from agent import loop
+    from agent import image_window
 
-    monkeypatch.setattr(loop, "_INLINE_IMAGE_MAX_BYTES", 100)
-    assert loop._fit_inline_image(_noise_png(256), "image/png") is None
-    assert loop._fit_inline_image(b"x" * 200, "image/png") is None
+    monkeypatch.setattr(image_window, "_INLINE_IMAGE_MAX_BYTES", 100)
+    assert image_window._fit_inline_image(_noise_png(256), "image/png") is None
+    assert image_window._fit_inline_image(b"x" * 200, "image/png") is None

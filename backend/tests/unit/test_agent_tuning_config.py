@@ -92,3 +92,29 @@ def test_environment_override_rejects_non_boolean(monkeypatch):
     monkeypatch.setenv("AGENT_TUNING_RELAXED_PROMPT", "yes")
     with pytest.raises(ValueError):
         config_mod._apply_env_overrides({})
+
+
+# Round 2 (docs/KERNEL_DSH_COMPARISON_20261128.md section 21, table B: B3-B5).
+ROUND_TWO_SWITCHES = ("domain_intent_packs", "batch_tool_fetch", "resident_tool_promotion",
+                      "unified_skill_registry")
+
+
+def test_round_two_tool_exposure_and_skill_switches_exist_and_default_off(tuning):
+    tuning()
+    for name in ROUND_TWO_SWITCHES:
+        assert name in AgentTuningConfig.model_fields
+        assert agent_tuning_enabled(name, "ws_any") is False
+
+
+@pytest.mark.parametrize("name", ROUND_TWO_SWITCHES)
+def test_round_two_switches_follow_the_workspace_list(tuning, name):
+    tuning(**{name: True}, workspaces=["ws_internal"])
+    assert agent_tuning_enabled(name, "ws_internal") is True
+    assert agent_tuning_enabled(name, "ws_customer") is False
+    assert agent_tuning_enabled(name, None) is False
+
+
+def test_round_two_switch_environment_override(monkeypatch):
+    monkeypatch.setenv("AGENT_TUNING_UNIFIED_SKILL_REGISTRY", "true")
+    data = config_mod._apply_env_overrides({})
+    assert data["agent_tuning"] == {"unified_skill_registry": True}

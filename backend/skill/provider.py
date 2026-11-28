@@ -444,7 +444,8 @@ class SkillRegistry:
             raise ValueError("max_cache_entries must be a positive integer")
         self._providers: dict[str, SkillProvider] = {}
         self._cache: OrderedDict[tuple[Any, ...], _CacheEntry] = OrderedDict()
-        self._lkg: OrderedDict[ScopeKey, SkillCatalogSnapshot] = OrderedDict()
+        # Keyed by scope (legacy rule) or (scope, rule); see _lkg_key.
+        self._lkg: OrderedDict[Any, SkillCatalogSnapshot] = OrderedDict()
         self._inflight: dict[tuple[Any, ...], asyncio.Task[SkillCatalogSnapshot]] = {}
         self._epoch = 0
         self._ttl_seconds = ttl_seconds
@@ -526,7 +527,10 @@ class SkillRegistry:
         for key in [key for key in self._cache if key[0] == scope]:
             self._cache.pop(key, None)
         if drop_lkg:
-            self._lkg.pop(scope, None)
+            from skill.precedence import PRECEDENCES
+
+            for precedence in PRECEDENCES:
+                self._lkg.pop(self._lkg_key(scope, precedence), None)
 
     async def dispose(self) -> None:
         if self._disposed:
@@ -574,11 +578,27 @@ class SkillRegistry:
                 revisions.append((provider_id, result))
         return tuple(revisions), tuple(diagnostics)
 
-    async def snapshot(self, scope: ScopeKey) -> SkillCatalogSnapshot:
+    @staticmethod
+    def _lkg_key(scope: ScopeKey, precedence: str) -> Any:
+        # Legacy keeps its historical key; each rule keeps its own LKG because
+        # the same observations select different winners.
+        return scope if precedence == "legacy" else (scope, precedence)
+
+    async def snapshot(self, scope: ScopeKey, *, precedence: str = "legacy") -> SkillCatalogSnapshot:
+        """The merged catalogue for ``scope``.
+
+        ``precedence`` is the override rule for same-name Skills
+        (skill/precedence.py): "legacy", or "unified" while
+        ``agent_tuning.unified_skill_registry`` is on.
+        """
         if self._disposed:
             raise RuntimeError("SkillRegistry is disposed")
         if not isinstance(scope, ScopeKey):
             raise TypeError("scope must be a ScopeKey")
+        from skill.precedence import PRECEDENCES
+
+        if precedence not in PRECEDENCES:
+            raise ValueError(f"unknown Skill precedence: {precedence!r}")
         epoch: int | None = None
         revisions: tuple[tuple[str, str], ...] = ()
         revision_diagnostics: tuple[SkillDiagnostic, ...] = ()
@@ -593,9 +613,10 @@ class SkillRegistry:
                 code="registry_revision_raced",
                 message="Skill provider registry kept changing during revision observation",
             )
-            lkg = self._lkg.get(scope)
+            lkg_key = self._lkg_key(scope, precedence)
+            lkg = self._lkg.get(lkg_key)
             if lkg is not None:
-                self._lkg.move_to_end(scope)
+                self._lkg.move_to_end(lkg_key)
                 return replace(
                     lkg,
                     complete=False,
@@ -612,7 +633,7 @@ class SkillRegistry:
                 stale=True,
             )
 
-        key = (scope, epoch, revisions)
+        key = (scope, epoch, revisions) if precedence == "legacy" else (scope, epoch, revisions, precedence)
         cached = self._cache.get(key)
         if cached is not None and self._clock() < cached.expires_at:
             self._cache.move_to_end(key)
@@ -621,7 +642,7 @@ class SkillRegistry:
         task = self._inflight.get(key)
         if task is None:
             task = asyncio.create_task(
-                self._collect(scope, revisions, revision_diagnostics, epoch)
+                self._collect(scope, revisions, revision_diagnostics, epoch, precedence)
             )
             self._inflight[key] = task
         try:
@@ -630,8 +651,8 @@ class SkillRegistry:
             if self._inflight.get(key) is task and task.done():
                 self._inflight.pop(key, None)
 
-    async def list(self, scope: ScopeKey) -> list[SkillDefinition]:
-        snapshot = await self.snapshot(scope)
+    async def list(self, scope: ScopeKey, *, precedence: str = "legacy") -> list[SkillDefinition]:
+        snapshot = await self.snapshot(scope, precedence=precedence)
         if not snapshot.available:
             raise SkillCatalogueUnavailable(
                 "; ".join(diagnostic.message for diagnostic in snapshot.diagnostics)
@@ -645,6 +666,7 @@ class SkillRegistry:
         expected_revisions: tuple[tuple[str, str], ...],
         revision_diagnostics: tuple[SkillDiagnostic, ...],
         epoch: int,
+        precedence: str = "legacy",
     ) -> SkillCatalogSnapshot:
         providers = [(provider_id, self._providers[provider_id]) for provider_id in sorted(self._providers)]
         results = await asyncio.gather(
@@ -724,7 +746,7 @@ class SkillRegistry:
             )
 
         try:
-            selected, merge_diagnostics = self._merge(scope, observations)
+            selected, merge_diagnostics = self._merge(scope, observations, precedence=precedence)
         except Exception as exc:
             selected = {}
             merge_diagnostics = (
@@ -754,10 +776,11 @@ class SkillRegistry:
             diagnostics=tuple(diagnostics),
         )
 
+        lkg_key = self._lkg_key(scope, precedence)
         if not complete:
-            lkg = self._lkg.get(scope)
+            lkg = self._lkg.get(lkg_key)
             if lkg is not None:
-                self._lkg.move_to_end(scope)
+                self._lkg.move_to_end(lkg_key)
                 return replace(
                     lkg,
                     complete=False,
@@ -778,7 +801,7 @@ class SkillRegistry:
                 if provider.id in self._fallback_provider_ids
                 and observation.complete and observation.available
                 and observation.revision == dict(expected_revisions).get(provider.id)
-            ])
+            ], precedence=precedence)
             if fallback and epoch == self._epoch:
                 return self._materialize(
                     scope, fallback, complete=False, available=True, stale=True,
@@ -787,11 +810,13 @@ class SkillRegistry:
                 )
             return replace(fresh, skills=(), _selections=(), available=False)
 
-        self._lkg[scope] = fresh
-        self._lkg.move_to_end(scope)
+        self._lkg[lkg_key] = fresh
+        self._lkg.move_to_end(lkg_key)
         while len(self._lkg) > self._max_cache_entries:
             self._lkg.popitem(last=False)
         key = (scope, self._epoch, expected_revisions)
+        if precedence != "legacy":
+            key = (*key, precedence)
         self._cache[key] = _CacheEntry(
             snapshot=fresh,
             expires_at=self._clock() + self._ttl_seconds,
@@ -805,8 +830,13 @@ class SkillRegistry:
         self,
         scope: ScopeKey,
         observations: Sequence[tuple[SkillProvider, SkillProviderSnapshot]],
+        *,
+        precedence: str = "legacy",
     ) -> tuple[dict[str, _Selection], tuple[SkillDiagnostic, ...]]:
-        by_name: dict[str, list[tuple[int, int, str, str, SkillCandidate, str]]] = {}
+        """Select one candidate per name by the override rule (skill/precedence.py)."""
+        from skill.precedence import provider_layer, selection_key, shadow_reason
+
+        by_name: dict[str, list[tuple[tuple, int, int, str, SkillCandidate, str, str]]] = {}
         diagnostics: list[SkillDiagnostic] = []
         candidate_count = 0
         for provider, observation in observations:
@@ -832,37 +862,51 @@ class SkillRegistry:
                         )
                     )
                     continue
+                layer = provider_layer(provider, specificity)
                 by_name.setdefault(candidate.name, []).append(
                     (
-                        -specificity,
+                        selection_key(
+                            precedence,
+                            layer=layer,
+                            specificity=specificity,
+                            rank=provider.rank,
+                            provider_id=provider.id,
+                            stable_id=candidate.stable_id,
+                        ),
+                        specificity,
                         provider.rank,
                         provider.id,
-                        candidate.stable_id,
                         candidate,
                         observation.revision,
+                        layer,
                     )
                 )
 
         selected: dict[str, _Selection] = {}
         for name in sorted(by_name):
-            contenders = sorted(by_name[name], key=lambda item: item[:4])
+            contenders = sorted(by_name[name], key=lambda item: item[0])
             winner = contenders[0]
             selected[name] = _Selection(
                 candidate=winner[4],
-                provider_id=winner[2],
-                provider_rank=winner[1],
+                provider_id=winner[3],
+                provider_rank=winner[2],
                 provider_revision=winner[5],
             )
             for loser in contenders[1:]:
-                same_scope = loser[0] == winner[0]
+                reason = shadow_reason(
+                    precedence,
+                    winner_layer=winner[6],
+                    loser_layer=loser[6],
+                    same_scope=loser[1] == winner[1],
+                )
                 diagnostics.append(
                     SkillDiagnostic(
                         code="skill_conflict",
-                        provider_id=loser[2],
+                        provider_id=loser[3],
                         skill=name,
                         message=(
-                            f"Skill {name!r} from provider {loser[2]!r} was shadowed "
-                            f"by {winner[2]!r} ({'rank/provider-id' if same_scope else 'nearer scope'})"
+                            f"Skill {name!r} from provider {loser[3]!r} was shadowed "
+                            f"by {winner[3]!r} ({reason})"
                         ),
                     )
                 )
@@ -1029,9 +1073,13 @@ class HostFilesystemSkillProvider:
         *,
         roots: Sequence[Path] = (),
         project: bool = False,
+        layer: str | None = None,
     ) -> None:
         self.id = provider_id
         self.rank = rank
+        # Override layer under the unified rule (skill/precedence.py); None
+        # lets the candidate scope decide.
+        self.layer = layer
         self._roots = tuple(Path(root) for root in roots)
         self._project = project
         self._invalidations: dict[ScopeKey, int] = {}
@@ -1254,6 +1302,9 @@ def _remote_catalogue_row(row: Mapping[str, Any]) -> dict[str, Any]:
 class SandboxCatalogueSkillProvider:
     """Tenant-scoped WUYING/Action-Server Skill catalogue provider."""
 
+    #: The user's container Skills (skill/precedence.py).
+    layer = "user"
+
     def __init__(self, sandbox, *, provider_id: str = "wuying-scoped", rank: int = 400):
         self.id = provider_id
         self.rank = rank
@@ -1475,6 +1526,9 @@ class SandboxCatalogueSkillProvider:
 class PersonalLibrarySkillProvider:
     """Owner-filtered durable personal library projected through the sandbox."""
 
+    #: The user's own library (skill/precedence.py).
+    layer = "user"
+
     def __init__(
         self,
         sandbox_provider: SandboxCatalogueSkillProvider,
@@ -1618,8 +1672,10 @@ def create_default_skill_registry(
         ttl_seconds=ttl_seconds,
         fallback_provider_ids=("host-global", "host-builtin", "host-project"),
     )
+    # Layers of the unified override rule (skill/precedence.py): the
+    # checkout's built-ins are the platform layer, ~/.config the global one.
     registry.register(
-        HostFilesystemSkillProvider("host-global", 600, roots=host_roots[:2])
+        HostFilesystemSkillProvider("host-global", 600, roots=host_roots[:2], layer="global")
     )
     registry.register(
         HostFilesystemSkillProvider(
@@ -1627,6 +1683,7 @@ def create_default_skill_registry(
             200,
             roots=host_roots[2:],
             project=True,
+            layer="platform",
         )
     )
     registry.register(
@@ -1634,6 +1691,7 @@ def create_default_skill_registry(
             "host-project",
             100,
             project=True,
+            layer="project",
         )
     )
     if sandbox is not None:

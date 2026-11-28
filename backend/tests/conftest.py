@@ -46,12 +46,14 @@ def _production_kernel_extensions():
     from memory.plugin import MemoryCleanup, MemoryPlugin
     from sandbox.plugin import SandboxPlugin
     from tool.builtin_catalog import BuiltinToolsPlugin
+    from tool.domain_packs import PlatformToolPacks
     from tool.product_plugin import ProductToolsPlugin
     from trajectory.plugin import TrajectoryPlugin
+    from video.tool_pack import VideoToolPacks
     return (KernelExtensions()
             .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
             .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin())
-            .add(LightPromptPlugin()))
+            .add(LightPromptPlugin()).add(PlatformToolPacks()).add(VideoToolPacks()))
 
 
 @pytest.fixture(autouse=True)

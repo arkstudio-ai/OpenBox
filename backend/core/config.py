@@ -181,6 +181,19 @@ class AgentTuningConfig(BaseModel):
     #: instead of the system prompt (agent/prompts/layout.py), so the system
     #: prompt and the history before them stay byte-stable across steps.
     stable_prompt_prefix: bool = False
+    #: B3: preload intent packs from the declarations of the platform's
+    #: domain tool packs (agent/intent_packs.py) instead of the kernel's
+    #: built-in table. Members must be platform-plane built-ins.
+    domain_intent_packs: bool = False
+    #: B4: capability_search fetches several deferred tools by exact name in
+    #: one call and answers each name in one line.
+    batch_tool_fetch: bool = False
+    #: B4: keep the most-used deferred built-ins resident while the resident
+    #: definitions (with the A3 listing) stay within resident_hard_chars.
+    resident_tool_promotion: bool = False
+    #: B5: one Skill override rule for every listing: built-in names are
+    #: reserved, then project > user > host-global (skill/precedence.py).
+    unified_skill_registry: bool = False
     workspaces: list[str] = []
 
 

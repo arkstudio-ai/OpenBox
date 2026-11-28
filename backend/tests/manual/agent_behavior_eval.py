@@ -908,7 +908,11 @@ def eval_extensions():
 
     Also the product-form persona section (light/persona.py), which renders
     nothing while unified_base_prompt is off
-    (docs/kernel-refactor/prompt-structure.md).
+    (docs/kernel-refactor/prompt-structure.md), and the domain tool packs
+    main.py registers: they declare intent packs and resident candidates, add
+    no tools and are read only while domain_intent_packs or
+    resident_tool_promotion is on, so runs with those off are unchanged
+    (docs/kernel-refactor/tool-exposure-round2.md).
     """
     from agent.extensions import KernelExtensions
     from assistant.plugin import AssistantPlugin
@@ -916,9 +920,12 @@ def eval_extensions():
     from memory.plugin import MemoryCleanup
     from sandbox.plugin import SandboxPlugin
     from tool.builtin_catalog import BuiltinToolsPlugin
+    from tool.domain_packs import PlatformToolPacks
     from tool.product_plugin import ProductToolsPlugin
+    from video.tool_pack import VideoToolPacks
     return (KernelExtensions().add(BuiltinToolsPlugin()).add(MemoryCleanup()).add(SandboxPlugin())
-            .add(AssistantPlugin()).add(ProductToolsPlugin()).add(LightPromptPlugin()))
+            .add(AssistantPlugin()).add(ProductToolsPlugin()).add(LightPromptPlugin())
+            .add(PlatformToolPacks()).add(VideoToolPacks()))
 
 
 def ensure_builtin_tools() -> None:

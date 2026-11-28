@@ -1262,16 +1262,22 @@ async def build_skill_tools_with_listing(
 ) -> tuple[ToolInfo, ToolInfo | None]:
     """Build the Skill loader and its conditional, same-step search companion.
 
-    ``workspace_id`` only selects agent_tuning switches (A4, A7); it never
-    widens the permission-filtered directory.
+    ``workspace_id`` only selects agent_tuning switches (A4, A7, and B5's
+    override rule); it never widens the permission-filtered directory.
     """
     snapshot = None
     active_registry = registry
     if scope_key is not None:
+        from skill.precedence import precedence_for
         from skill.provider import SkillCatalogueUnavailable, skill_registry_for
 
         active_registry = active_registry or skill_registry_for(sandbox)
-        snapshot = await active_registry.snapshot(scope_key)
+        # The loader below loads from this snapshot's selections, so listing,
+        # search and load all follow the same override rule. The legacy call
+        # is unchanged so registries without the keyword keep working.
+        precedence = precedence_for(workspace_id)
+        snapshot = await (active_registry.snapshot(scope_key) if precedence == "legacy"
+                          else active_registry.snapshot(scope_key, precedence=precedence))
         if not snapshot.available:
             raise SkillCatalogueUnavailable(
                 "; ".join(item.message for item in snapshot.diagnostics)

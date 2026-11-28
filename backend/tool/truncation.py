@@ -9,7 +9,6 @@ import asyncio
 import os
 import time
 from dataclasses import dataclass
-from pathlib import Path
 
 from core.log import create_logger
 
@@ -225,11 +224,3 @@ def start_cleanup_task():
     if _cleanup_task is None or _cleanup_task.done():
         _cleanup_task = asyncio.create_task(_cleanup_loop())
         log.info("Started truncation cleanup task")
-
-
-def stop_cleanup_task():
-    """Stop the periodic cleanup task."""
-    global _cleanup_task
-    if _cleanup_task and not _cleanup_task.done():
-        _cleanup_task.cancel()
-        _cleanup_task = None

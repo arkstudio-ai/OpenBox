@@ -68,7 +68,9 @@ plugins: `trajectory/plugin.py`, `memory/plugin.py`.
 | Text the model should read in every system prompt for some sessions | Prompt section (`PromptSection.render`) | a new `system.append` in `run_loop` |
 | A group of tools, when they are available, checks before a call | Tool pack (`ToolPack.tools` / `admit` / `before_call`) | name checks in `process_step` or `define_tool` |
 | React to facts the kernel commits (turns, steps, tool calls, messages) | Turn observer (`TurnObserver.record`, delivered after commit, at most once) | a call into your package from `loop.py` |
-| Wrap a model call or a tool body (capture, metering, timing) | Call wrapper (`CallWrapper`) / timing port | code around `stream_llm` or inside `define_tool` |
+| Wrap a model call or a tool body (capture, timing) | Call wrapper (`CallWrapper`) / timing port | code around `stream_llm` or inside `define_tool` |
+| Admit, meter and settle every model call (credits) | Model meter (`ModelMeter`, one per process; `billing/plugin.py`) | an import of `billing` in `agent/llm.py` |
+| Check a user's answer to a durable question before it is applied (a priced plan) | Answer gate (`AnswerGate.check` / `accepted_locked`) | an import in `question/question.py` |
 | Refuse, admit, wrap or post-process every tool body (holds, budgets, fences, deadlines) | Tool stages (`ToolGuard` / `ToolAdmission` / `ToolWrapper` / `ToolFinisher`, `docs/kernel-refactor/tool-pipeline.md`) | an import in `define_tool` or `ToolContext` |
 | A built-in tool | `tool/builtin_catalog.py` (or the owning package's tool pack) | an import in `tool/registry.py` |
 | A new durable question continuation kind, answer reading or card kind | `ContinuationHandler` / `AnswerInterpreter` / `add_card_kind` | a branch in `question/continuation.py` or an import in `question/cards.py` |

@@ -30,7 +30,7 @@ from sqlalchemy import event
 import db.base as database
 from tests.unit.test_durable_questions import state  # noqa: F401  (migration-backed database)
 from tests.unit.test_kernel_turn_sql_budget import (  # noqa: F401
-    EchoArgs, _harness, _text_provider, _tool_provider, no_network, sqlite_only)
+    EchoArgs, _harness, _text_provider, _tool_provider, no_network, settle_inbox_wake, sqlite_only)
 
 TURNS = int(os.environ.get("KERNEL_TURN_BENCH_TURNS", "100"))
 
@@ -82,6 +82,7 @@ async def test_turn_wall_time(scenario, kind, state, no_network, monkeypatch):
             started = time.perf_counter()
             assert await harness.loop.run_loop("s1", user_id="u1") is not None
             finished = time.perf_counter()
+            await settle_inbox_wake()
             rows.append({
                 "scenario": scenario, "kind": kind, "turn": turn,
                 "statements": seen.statements - statements, "commits": seen.commits - commits,

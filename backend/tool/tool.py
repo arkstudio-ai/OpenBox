@@ -156,9 +156,12 @@ class ToolContext:
 
     def __post_init__(self, origin_session_id, guided_video_render, production_output_language,
                       _assistant_context, memory_turn, memory_read_budget, transient_output) -> None:
-        values = (origin_session_id, guided_video_render, production_output_language, _assistant_context,
-                  memory_turn, memory_read_budget, transient_output)
-        for (key, default), value in zip(PLUGIN_FIELDS.values(), values):
+        values = {"origin_session_id": origin_session_id, "guided_video_render": guided_video_render,
+                  "production_output_language": production_output_language,
+                  "_assistant_context": _assistant_context, "memory_turn": memory_turn,
+                  "memory_read_budget": memory_read_budget, "transient_output": transient_output}
+        for name, (key, default) in PLUGIN_FIELDS.items():
+            value = values[name]
             if value is _UNSET:
                 continue
             # A default for a key never set adds nothing (dataclasses.replace passes every field).

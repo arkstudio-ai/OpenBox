@@ -63,6 +63,7 @@ from agent.model_responses import (  # noqa: F401 - re-exported
     build_responses_input,
     ensure_fc_id,
     responses_event_error,
+    unified_channel_rules_for,
 )
 from agent.extensions import start_model_meter
 from agent.timing import provider_wait
@@ -778,11 +779,21 @@ async def _stream_responses_api(
             record_capability=native_record_capability,
             portable=portable,
         )
-    request = _model_request(
-        model_id, system, messages, tools, variant=variant, tool_choice=tool_choice,
-        trace_ctx=trace_ctx, purpose=purpose, cache_key=cache_key,
-        max_output_tokens=max_output_tokens, native=native,
-    )
+    try:
+        request = _model_request(
+            model_id, system, messages, tools, variant=variant, tool_choice=tool_choice,
+            trace_ctx=trace_ctx, purpose=purpose, cache_key=cache_key,
+            max_output_tokens=max_output_tokens, native=native,
+        )
+    except Exception as e:
+        # agent_tuning.unified_model_channel_rules: as on the Chat Completions
+        # channel, a request that cannot be resolved is an error event. Off, it
+        # raises, as it always did.
+        if not unified_channel_rules_for(trace_ctx):
+            raise
+        log.error(f"Responses API error: {e}")
+        yield {"type": "error", "error": e}
+        return
     async with aclosing(_adapter_stream(RESPONSES, request)) as events:
         async for event in events:
             yield event

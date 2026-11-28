@@ -176,10 +176,15 @@ def responses_event_error(data: dict) -> str | None:
 
 def unified_channel_rules(request: ModelRequest) -> bool:
     """Whether agent_tuning ``unified_model_channel_rules`` is on for this request's workspace."""
+    return unified_channel_rules_for(request.trace_ctx)
+
+
+def unified_channel_rules_for(trace_ctx: Any) -> bool:
+    """The same switch for a call whose request is not built yet: the trace context's workspace."""
     from core.config import agent_tuning_enabled
     try:
         return agent_tuning_enabled(
-            "unified_model_channel_rules", getattr(request.trace_ctx, "workspace_id", None) or None)
+            "unified_model_channel_rules", getattr(trace_ctx, "workspace_id", None) or None)
     except Exception:
         # A configuration that cannot be read keeps today's channel.
         return False

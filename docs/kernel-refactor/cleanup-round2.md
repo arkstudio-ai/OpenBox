@@ -85,7 +85,7 @@
 
 为了网关观测，`Observation.chunks` 多一个可选的“什么算进展”参数（默认仍是原来读 Chat Completions chunk 的规则），Responses 的连接池加了和 SDK 池一样的 request 钩子。钩子只在有观测正在派发时记录传输阶段，否则什么都不做；关着时线缆不变。
 
-门面那一半（`agent/llm.py` 的 `_stream_responses_api` 在 `_model_request` 出错时直接抛）不在我的范围里，列在上面的候选表里。
+门面那一半（`agent/llm.py` 的 `_stream_responses_api` 在 `_model_request` 出错时直接抛）不在我的范围里，列在上面的候选表里。（合并时已改：开关打开时门面同样产出 `error` 事件，关着时照旧抛出，见 `round2-wave2.md`。）
 
 **关着时逐字节不变**：`tests/unit/test_model_adapter_wire.py` 的 48 个录制场景原样通过，录制文件没动。**开着时**：`tests/unit/test_unified_model_channel_rules.py` 把录制里除两个分歧场景外的 17 个 Responses 场景和 3 个原生 Tool Search 场景在开关打开时再跑一遍，要求和录制完全相同；另有截断保留（流式、成批）、无文字截断、截断的工具参数、压缩截断、压缩未完成、其他未完成原因、构造出错（两态）、网关观测（两态）、空闲期限触发 `GatewayTimeout` 的用例。
 
@@ -139,6 +139,6 @@
 - 沙箱溢出文件的清理；子任务的超长结果也写进父会话的沙箱（出箱投影在事务里，要挪到事务外做），说明里指向子会话而不是“缩小输出再跑一次”。
 - `filetime._trackers`、`instruction._claims` 只增不减：在会话结束和消息完成时调用已有的清理函数。
 - `ensure_desktop_subagent_schema` 是不是漏接线，要在桌面版上核实。
-- `agent/llm.py` 门面里 Responses 请求解析出错仍直接抛出（见候选表）。
+- ~~`agent/llm.py` 门面里 Responses 请求解析出错仍直接抛出（见候选表）。~~ 合并时已改，见 `round2-wave2.md`。
 - 两条 prompt 入口的真正收敛（见第 5 节）。
 - 两个开关都要先在内部工作区打开、过评测再全量；全量之后按 `AgentTuningConfig` 的约定删掉开关和旧路径。

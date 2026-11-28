@@ -186,6 +186,80 @@ async def test_request_build_error(unified, monkeypatch, on):
     assert result["sent"] == []
 
 
+def _unresolvable(_model):
+    raise ValueError("no provider binding")
+
+
+@pytest.mark.parametrize("on", [False, True])
+async def test_facade_request_resolution_error(unified, monkeypatch, on):
+    """The facade half: resolving the request (``agent.llm._model_request``) fails before any adapter runs."""
+    unified(on)
+    sent: list = []
+    monkeypatch.setattr("agent.gateway.responses_client", lambda: _Client([], sent))
+    monkeypatch.setattr(llm, "_get_provider_kwargs", _unresolvable)
+    wrapper = _Wrapper()
+
+    async def run(channel):
+        with use(_registry(wrapper)):
+            return [event async for event in channel(GPT, ["s"], [{"role": "user", "content": "hi"}], {})]
+
+    if not on:
+        with pytest.raises(ValueError, match="no provider binding"):
+            await run(llm._stream_responses_api)
+    else:
+        events = _events(await run(llm._stream_responses_api))
+        assert events == [{"type": "error", "error": {"type": "ValueError", "message": "no provider binding"}}]
+        # The event the Chat Completions channel gives for the same failure.
+        assert _events(await run(llm._stream_litellm_direct)) == events
+    assert sent == [] and wrapper.log == []
+
+
+@pytest.mark.parametrize("on", [False, True])
+async def test_stream_llm_settles_an_unresolvable_responses_request(unified, monkeypatch, on):
+    """Through ``stream_llm``: on, the error event settles the meter and reaches the caller; off, it raises."""
+    unified(on)
+    monkeypatch.setattr(llm, "_get_provider_kwargs", _unresolvable)
+    metered: list = []
+
+    class Meter:
+        finished = False
+
+        async def finish(self, usage):
+            self.finished = True
+            metered.append(("finish", usage))
+            return None
+
+    class Metering:
+        name = "test.meter"
+
+        async def start(self, **kwargs):
+            metered.append(("start", kwargs["kind"]))
+            return Meter()
+
+        def long_context_cutoff(self, _model_id):
+            return None
+
+    registry = _registry(_Wrapper())
+    registry.set_model_meter(Metering())
+    ctx = SimpleNamespace(session_id=None, user_id=None, message_id="m1", abort=None, workspace_id=None,
+                          _native_tool_plan=None, _native_portable_tools=None, _native_portable_system=None,
+                          _native_record_capability=None)
+
+    async def run():
+        with use(registry):
+            return [event async for event in llm.stream_llm(
+                SimpleNamespace(name="build"), ["s"], [{"role": "user", "content": "hi"}], {}, GPT, ctx)]
+
+    if not on:
+        with pytest.raises(ValueError, match="no provider binding"):
+            await run()
+    else:
+        events = _events(await run())
+        assert events == [{"type": "error", "error": {"type": "ValueError", "message": "no provider binding"}}]
+    # Settled exactly once either way: by the error event (on) or by the facade's finally (off).
+    assert metered == [("start", "chat"), ("finish", None)]
+
+
 class _Observations:
     def __init__(self, monkeypatch):
         import agent.gateway as gateway

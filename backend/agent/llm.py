@@ -64,6 +64,7 @@ from agent.model_responses import (  # noqa: F401 - re-exported
     responses_event_error,
 )
 from agent.timing import provider_wait
+from agent.usage import normalize_usage
 from agent.recording import active_request, begin_model_call, bind_model_billing, capture_billing, chunk_blocks
 from tool.tool import ToolContext, ToolInfo
 from core.log import create_logger
@@ -682,7 +683,6 @@ def provider_tool_binding(
 # -- One request on one channel ------------------------------------------------
 
 def _normalize_usage(raw: Any) -> dict:
-    from billing.pricing import normalize_usage
     return normalize_usage(raw)
 
 

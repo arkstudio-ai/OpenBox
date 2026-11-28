@@ -1029,43 +1029,46 @@ async def claim_inbox_boundary(
             )
 
 
-async def run_has_claimed_turn(lease) -> bool:
+async def run_has_claimed_turn(lease, *, db=None) -> bool:
     """Whether this logical driver already started its one logical turn.
 
     A wake can begin with only ``next-step`` input (for example an idle
     ``steer``).  That still closes the generation's turn boundary: a followup
     accepted after the claim is busy input for the *next* generation, not a
-    late addition to this one.
+    late addition to this one. ``db``: read in the caller's transaction
+    instead of a new one.
     """
-    async with get_db_session() as db:
-        if (
-            await db.execute(
-                select(AgentInboxItem.id)
-                .where(
-                    AgentInboxItem.session_id == lease.session_id,
-                    AgentInboxItem.user_id == lease.user_id,
-                    AgentInboxItem.run_id == lease.run_id,
-                    AgentInboxItem.generation == lease.generation,
-                    AgentInboxItem.state == "claimed",
-                )
-                .limit(1)
+    if db is None:
+        async with get_db_session() as own:
+            return await run_has_claimed_turn(lease, db=own)
+    if (
+        await db.execute(
+            select(AgentInboxItem.id)
+            .where(
+                AgentInboxItem.session_id == lease.session_id,
+                AgentInboxItem.user_id == lease.user_id,
+                AgentInboxItem.run_id == lease.run_id,
+                AgentInboxItem.generation == lease.generation,
+                AgentInboxItem.state == "claimed",
             )
-        ).scalar_one_or_none() is not None:
-            return True
-        trigger = (
-            await db.execute(
-                select(AgentDriverState.trigger_message_id).where(
-                    AgentDriverState.session_id == lease.session_id,
-                    AgentDriverState.user_id == lease.user_id,
-                    AgentDriverState.run_id == lease.run_id,
-                    AgentDriverState.generation == lease.generation,
-                )
+            .limit(1)
+        )
+    ).scalar_one_or_none() is not None:
+        return True
+    trigger = (
+        await db.execute(
+            select(AgentDriverState.trigger_message_id).where(
+                AgentDriverState.session_id == lease.session_id,
+                AgentDriverState.user_id == lease.user_id,
+                AgentDriverState.run_id == lease.run_id,
+                AgentDriverState.generation == lease.generation,
             )
-        ).scalar_one_or_none()
-        # An exact claimed row above identifies an Inbox-started turn. Any
-        # remaining bound trigger is explicit (regenerate/plan/command) and
-        # owns the turn even when it points at a historical Inbox Message.
-        return trigger is not None
+        )
+    ).scalar_one_or_none()
+    # An exact claimed row above identifies an Inbox-started turn. Any
+    # remaining bound trigger is explicit (regenerate/plan/command) and
+    # owns the turn even when it points at a historical Inbox Message.
+    return trigger is not None
 
 
 async def has_pending_next_step(session_id: str, *, user_id: str) -> bool:

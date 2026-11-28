@@ -141,6 +141,7 @@ from bus.events import (
     SESSION_STATUS, SESSION_ERROR, SESSION_UPDATED,
     SESSION_FINALIZING, MESSAGE_CREATED, MESSAGE_TEXT_DELTA,
 )
+from db.read_memo import ReadMemo, reading as reading_memo
 from models.message import (
     SessionStatus, MessageWithParts, TextPart, ReasoningPart, ToolPartData, ToolStatus,
     StepStartPart, RetryPart,
@@ -354,7 +355,7 @@ class _Run:
         "step_traces", "step_times", "last_step_requests", "step_attempts", "finished_steps",
         "run_context", "abort", "lease_task", "failed", "completed", "interrupted",
         "run_message_ids", "suggestion_target", "assistant_budget", "main_budget", "ctx",
-        "budget_context", "context_runs",
+        "budget_context", "context_runs", "run_finished",
         # first set in _start_run
         "session", "inherited_authority", "run_fence", "sandbox_manager", "task_hold",
         "sandbox_error", "sandbox", "sandbox_directory_prepared", "remote_catalogue_requested",
@@ -365,6 +366,8 @@ class _Run:
         "used_tool_ids", "exposure_user", "context_stall", "run_id",
         "pressure",  # agent.context_pressure.ContextPressure: compaction counters and band
         "last_step_info", "inbox_turn_boundary_closed", "task_continuation",
+        # set by _run_steps for each step
+        "step_reads",
         # first set in _claim_step_inputs
         "parent_id", "model_surface", "msgs", "compaction_pending", "scan", "last_user",
         "last_assistant",
@@ -463,14 +466,36 @@ async def run_loop(
 
 
 async def _run_steps(r: _Run) -> None:
-    """Take provider steps until a phase ends the turn (``_STEP_PHASES``, in order)."""
+    """Take provider steps until a phase ends the turn (``_STEP_PHASES``, in order).
+
+    Preparing a step's request reads the todo list and the user's preferences
+    more than once; while it runs (``_REQUEST_PREPARATION_PHASES`` and the first
+    provider attempt's freeze) each is read once (``db.read_memo``). The memo is
+    closed when the first attempt starts, before any tool runs, so tool bodies,
+    retries and later steps read afresh.
+    """
     while True:
-        for phase in _STEP_PHASES:
-            flow = await phase(r)
-            if flow is not None:
-                break
+        r.step_reads = ReadMemo()
+        try:
+            for phase in _STEP_PHASES:
+                if phase in _REQUEST_PREPARATION_PHASES:
+                    with reading_memo(r.step_reads):
+                        flow = await phase(r)
+                else:
+                    flow = await phase(r)
+                if flow is not None:
+                    break
+        finally:
+            _close_step_reads(r)
         if flow is _StepFlow.BREAK:
             return
+
+
+def _close_step_reads(r: _Run) -> None:
+    """End the step's read memo (see ``_run_steps``); later reads go to the database."""
+    if r.step_reads is not None:
+        r.step_reads.close()
+        r.step_reads = None
 
 
 async def _open_run(r: _Run) -> bool:
@@ -556,6 +581,10 @@ async def _open_run(r: _Run) -> bool:
     r.failed = False
     r.completed = False
     r.interrupted = False
+    # True once question_runtime.finish_run has returned for r.ticket: the
+    # ticket no longer owns its execution row, so finishing it again is a
+    # transaction that changes nothing.
+    r.run_finished = False
     r.run_message_ids = set()
     r.suggestion_target = None
     from assistant import budget as assistant_budget
@@ -683,9 +712,7 @@ async def _start_run(r: _Run) -> bool:
     # Honour it only while the deployment still offers it, and write the
     # replacement back so the fallback happens once rather than every step.
     from agent.model_resolve import resolve as resolve_model
-    from session.surface_log import regeneration_model
 
-    r.retry_choice = await regeneration_model(r.session_id, r.user_id, r.lease.run_id)
     r.session_model_id, replaced_from = resolve_model(
         r.session.model,
         r.config,
@@ -722,8 +749,6 @@ async def _start_run(r: _Run) -> bool:
     r.used_tool_ids = set()
     r.exposure_user = None
     r.context_stall = ContextStallDetector()
-    for seen in await recent_step_input_tokens(r.session_id, r.context_stall.window):
-        r.context_stall.observe(seen)
     r.run_id = r.lease.run_id
     # Cleanup is scoped to this generation.  A legacy overlapping worker
     # must never mark another generation's pending tool cards as aborted.
@@ -733,14 +758,19 @@ async def _start_run(r: _Run) -> bool:
 
     r.last_step_info = None  # Persists an explicit aborted boundary between steps.
     from agent.inbox import run_has_claimed_turn
-
-    # A logical turn consumes at most one next-turn item. The wake path may
-    # already have materialized it; direct regenerate/command triggers also
-    # own their turn and therefore must not absorb a queued followup.
-    r.inbox_turn_boundary_closed = await run_has_claimed_turn(r.lease)
     from assistant.control import resume_binding_locked
     from db.base import get_db_session
+    from session.surface_log import regeneration_model
+
+    # The run's starting facts are plain reads; one transaction reads them all.
     async with get_db_session() as db:
+        r.retry_choice = await regeneration_model(r.session_id, r.user_id, r.lease.run_id, db=db)
+        for seen in await recent_step_input_tokens(r.session_id, r.context_stall.window, db=db):
+            r.context_stall.observe(seen)
+        # A logical turn consumes at most one next-turn item. The wake path may
+        # already have materialized it; direct regenerate/command triggers also
+        # own their turn and therefore must not absorb a queued followup.
+        r.inbox_turn_boundary_closed = await run_has_claimed_turn(r.lease, db=db)
         r.task_continuation = await resume_binding_locked(db, r.session_id, r.lease.run_id, r.lease.generation)
     return True
 
@@ -2243,12 +2273,17 @@ async def _before_provider_attempt(r: _Run):
     # still performs a fresh SQL evidence check, rebuilding the
     # candidate if anything changed. Avoid validating the same
     # full lineage both here and at that final boundary.
-    await _prepare_provider_attempt(r, refresh_memory=False)
+    # The first attempt freezes the request the step prepared, from the same
+    # reads (the memo is already closed for a retry).
+    with reading_memo(r.step_reads):
+        await _prepare_provider_attempt(r, refresh_memory=False)
 
 
 async def _attempt_provider_step(r: _Run):
     """One provider attempt: final checks, then process_step on the frozen request."""
     from session.todo import acknowledge_notices
+    # Tools may run from here on: nothing below reads through the step's memo.
+    _close_step_reads(r)
     if r.candidate_error is not None:
         return StepResult(outcome=StepOutcome.ERROR, error=r.candidate_error["message"])
     if r.candidate_compaction:
@@ -2596,19 +2631,14 @@ async def _record_step_reply(r: _Run) -> "_StepFlow | None":
     r.assistant_info.finish = r.finish_reason
     last_finished_tokens = step_token_usage(r.total_usage)
     r.assistant_info.tokens = last_finished_tokens
+    # The step's finish and its addition to the session-level token_usage (for
+    # ContextPanel) commit in one fenced transaction: they were adjacent writes
+    # at the step's end, and recovery reads neither counter.
     await update_message_info(
         r.assistant_info,
         user_id=r.user_id,
         run_fence=r.run_fence,
-    )
-
-    # Accumulate into session-level token_usage for ContextPanel
-    from session.session import update_session_tokens
-    await update_session_tokens(
-        r.session_id,
-        last_finished_tokens,
-        user_id=r.user_id,
-        run_fence=r.run_fence,
+        session_tokens=last_finished_tokens,
     )
 
     # Only a step that would carry on is stopped for stalling: a stop, a
@@ -2781,6 +2811,7 @@ async def _finalize_run(r: _Run):
         await _roll_assistant_history(r)
         await r.lease.assert_current()
     await question_runtime.finish_run(r.ticket, failed=r.failed, completed=r.completed, aborted=run_aborted)
+    r.run_finished = True
     final_session = await get_session(r.session_id, user_id=r.user_id)
     await _settle_run_status(
         r.lease,
@@ -2900,6 +2931,7 @@ async def _on_plan_review_changed(r: _Run, e: Exception):
         await settle_claimed_inbox_items(r.lease, result_message_id=r.last_step_info.id,
             outcome="error", error=r.last_step_info.error)
         await question_runtime.finish_run(r.ticket, failed=True)
+        r.run_finished = True
         await _settle_run_status(r.lease, session_id=r.session_id, user_id=r.user_id, status=SessionStatus.ERROR)
         bus.publish(SESSION_ERROR, {"userId": r.user_id, "sessionId": r.session_id,
             "generation": r.lease.generation, "error": r.last_step_info.error})
@@ -2965,9 +2997,15 @@ async def _close_run(r: _Run):
                 "duration_ms": (time.monotonic() - r.step_times[unfinished_step]) * 1000,
                 "timing_source": "producer_monotonic",
             }, context=r.step_traces[unfinished_step])
-        await question_runtime.finish_run(r.ticket, failed=r.failed, interrupted=r.interrupted, completed=r.completed,
-                                          aborted=r.abort.is_set() and not r.interrupted and not (
-                                              r.main_budget is not None and r.main_budget.error))
+        if not r.run_finished:
+            # The run ended without its own settlement (an error, a revocation,
+            # a cancellation): finish the ticket here. A ticket already finished
+            # no longer owns its execution, and finishing it again would change
+            # nothing, so that transaction is skipped.
+            await question_runtime.finish_run(r.ticket, failed=r.failed, interrupted=r.interrupted,
+                                              completed=r.completed,
+                                              aborted=r.abort.is_set() and not r.interrupted and not (
+                                                  r.main_budget is not None and r.main_budget.error))
     except LookupError:
         pass  # The owner deleted this session while its run was stopping.
     finally:
@@ -3049,6 +3087,9 @@ _STEP_PHASES = (
     _record_step_reply,
     _next_step,
 )
+#: The phases that prepare the step's request before any provider attempt or
+#: tool: they run with the step's read memo (``_run_steps``).
+_REQUEST_PREPARATION_PHASES = frozenset(_STEP_PHASES[:_STEP_PHASES.index(_run_provider_step)])
 
 
 @latency_measured_span("context.system_prompt")

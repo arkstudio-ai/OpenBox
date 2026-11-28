@@ -1072,6 +1072,30 @@ async def get_db_session() -> AsyncIterator[AsyncSession]:
         await session.close()
 
 
+# SQLAlchemy's identity map holds rows weakly: once the code that loaded a
+# row drops it, a later ``db.get`` of the same key in the same transaction
+# sends the SELECT again. These rows are kept until the transaction ends.
+_HELD_ROWS = "openbox.held_rows"
+
+
+def hold_for_transaction(db: Any, row: Any) -> None:
+    """Keep ``row`` in ``db``'s identity map until the current transaction ends.
+
+    For a row read under a lock the transaction keeps (the owned Session
+    row's): another ``db.get`` of it in the same transaction then returns
+    the row already read instead of selecting it again. A later
+    transaction of the same session reads afresh, as without the hold.
+    """
+    session = getattr(db, "sync_session", db)
+    session.info.setdefault(_HELD_ROWS, []).append(row)
+
+
+@sa.event.listens_for(sa.orm.Session, "after_transaction_end")
+def _release_held_rows(session, transaction) -> None:
+    if transaction.parent is None:
+        session.info.pop(_HELD_ROWS, None)
+
+
 async def close_engine() -> None:
     """Close the engine and release all connections."""
     global _engine, _session_factory

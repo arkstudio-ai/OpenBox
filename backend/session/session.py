@@ -28,7 +28,9 @@ async def _assert_run_fence(
     *,
     session_id: str,
     user_id: str,
+    session_locked: bool = False,
 ) -> None:
+    """``session_locked``: the caller already holds the owned Session row lock."""
     if run_fence is None:
         return
     fence_session_id, run_id, generation = run_fence
@@ -36,6 +38,12 @@ async def _assert_run_fence(
         from agent.driver import LeaseLostError
 
         raise LeaseLostError("agent transcript fence targets another session")
+    if session_locked:
+        from agent.driver import _assert_owned_driver_fence_locked
+
+        await _assert_owned_driver_fence_locked(
+            db, session_id=session_id, user_id=user_id, run_id=run_id, generation=generation)
+        return
     from agent.driver import assert_run_fence_locked
 
     await assert_run_fence_locked(
@@ -85,6 +93,11 @@ class Session(BaseModel):
     light_production: dict | None = Field(default=None, exclude=True)
 
 
+def _stored_token_usage(value) -> TokenUsage | None:
+    """A ``sessions.token_usage`` column value as the Session model reads it."""
+    return TokenUsage(**value) if value and isinstance(value, dict) and any(value.values()) else None
+
+
 def _orm_to_session(row: SessionORM) -> Session:
     """Convert a SessionORM row to a Pydantic Session model."""
     from light.production_title import production_title
@@ -106,7 +119,7 @@ def _orm_to_session(row: SessionORM) -> Session:
         additions=row.additions or 0,
         deletions=row.deletions or 0,
         files_changed=row.files_changed or 0,
-        token_usage=TokenUsage(**row.token_usage) if row.token_usage and isinstance(row.token_usage, dict) and any(row.token_usage.values()) else None,
+        token_usage=_stored_token_usage(row.token_usage),
         slug=row.slug or "",
         project_id=row.project_id or "default",
         parent_id=row.parent_id,
@@ -650,7 +663,32 @@ async def update_session(
     manual_title: bool = False,
     **kwargs,
 ) -> Session | None:
-    """Update session fields."""
+    """Update session fields and return the session as it now is.
+
+    ``only_untitled`` returns None when the session already had a title.
+    """
+    if not await _write_session_fields(session_id, user_id, run_fence=run_fence,
+                                       only_untitled=only_untitled, manual_title=manual_title, **kwargs):
+        return None
+    # Re-fetch to return the updated session
+    return await get_session(session_id, user_id=user_id)
+
+
+async def _write_session_fields(
+    session_id: str,
+    user_id: str,
+    *,
+    run_fence: RunFence | None = None,
+    only_untitled: bool = False,
+    manual_title: bool = False,
+    **kwargs,
+) -> bool:
+    """``update_session`` without reading the session back.
+
+    For callers that drop the result (status and token counters): the
+    write and its transaction are the same, only the read after it goes.
+    False when ``only_untitled`` matched no row.
+    """
     # Serialize TokenUsage to dict for JSON column
     if "token_usage" in kwargs and kwargs["token_usage"] is not None:
         tu = kwargs["token_usage"]
@@ -712,15 +750,13 @@ async def update_session(
             if reason is not None:
                 raise runtime.RunRevoked(ticket, reason, "session")
         if only_untitled and not result.rowcount:
-            return None
+            return False
         if setting_keys and previous is not None and previous.user_id == user_id:
             # This write holds no session row lock: it leaves the recording markers
             # alone and records nothing while they report a pause.
             await record_projection_in_tx(db, session_id, user_id, "session.settings_changed",
                 {"before": before, "after": {key: kwargs[key] for key in setting_keys}}, locked=False)
-
-    # Re-fetch to return the updated session
-    return await get_session(session_id, user_id=user_id)
+    return True
 
 
 async def set_session_status(
@@ -732,9 +768,9 @@ async def set_session_status(
     run_fence: RunFence | None = None,
 ) -> None:
     """Update session status and broadcast SSE event."""
-    await update_session(
+    await _write_session_fields(
         session_id,
-        user_id=user_id,
+        user_id,
         status=status,
         run_fence=run_fence,
     )
@@ -769,13 +805,41 @@ async def update_session_tokens(
     *,
     run_fence: RunFence | None = None,
 ) -> None:
-    """Accumulate step-level tokens into session-level token_usage and broadcast."""
-    session = await get_session(session_id, user_id=user_id)
-    if not session:
-        return
+    """Accumulate step-level tokens into session-level token_usage and broadcast.
 
+    The counters are read and written back in one transaction: the read
+    takes the Session row lock the run fence takes anyway (Session, then
+    Driver), so no other writer of the row lands between them. Without a
+    fence, SQLite's write lock is taken before the read. A missing or
+    deleted session is left alone, as before, without checking the fence.
+    Token counters record consumption that already happened, so a revoked
+    run's ticket does not refuse them (``update_session`` exempts them too).
+    """
+    async with get_db_session() as db:
+        if run_fence is None:
+            from session.internal_parts import begin_session_write
+            await begin_session_write(db)
+        stored = (await db.execute(
+            select(SessionORM.token_usage, SessionORM.model, SessionORM.is_deleted).where(
+                SessionORM.id == session_id,
+                SessionORM.user_id == user_id,
+            ).with_for_update()
+        )).one_or_none()
+        if stored is None or stored.is_deleted:
+            return
+        await _assert_run_fence(db, run_fence, session_id=session_id, user_id=user_id, session_locked=True)
+        cu = await _add_step_tokens_locked(db, session_id, user_id, stored.token_usage, stored.model, step_tokens)
+    _publish_session_tokens(session_id, user_id, cu, run_fence)
+
+
+async def _add_step_tokens_locked(db, session_id: str, user_id: str, stored_usage, model: str | None,
+                                  step_tokens: TokenUsage) -> TokenUsage:
+    """Write the session's counters plus one step's usage; the caller holds the Session row lock.
+
+    ``stored_usage`` and ``model`` are the row's columns as read under that lock.
+    """
     # Get or initialize cumulative usage
-    cu = session.token_usage or TokenUsage()
+    cu = _stored_token_usage(stored_usage) or TokenUsage()
     cu.input += step_tokens.input
     cu.output += step_tokens.output
     cu.cache += step_tokens.cache
@@ -790,15 +854,17 @@ async def update_session_tokens(
 
     # Always update limit based on current model (supports model switching)
     from agent.compaction import get_model_context_limit
-    cu.limit = get_model_context_limit(session.model) if session.model else 200_000
+    cu.limit = get_model_context_limit(model) if model else 200_000
 
-    await update_session(
-        session_id,
-        user_id=user_id,
-        run_fence=run_fence,
-        token_usage=cu,
-    )
+    await db.execute(update(SessionORM).where(
+        SessionORM.id == session_id,
+        SessionORM.user_id == user_id,
+    ).values(token_usage=cu.model_dump(), updated_at=datetime.now(timezone.utc))
+        .execution_options(synchronize_session=False))
+    return cu
 
+
+def _publish_session_tokens(session_id: str, user_id: str, cu: TokenUsage, run_fence: RunFence | None) -> None:
     from bus.events import SESSION_UPDATED
     payload = {
         "userId": user_id,
@@ -828,7 +894,7 @@ async def update_session_context(
     cu.context = context
     cu.limit = limit
 
-    await update_session(session_id, user_id=user_id, token_usage=cu)
+    await _write_session_fields(session_id, user_id, token_usage=cu)
 
     from bus.events import SESSION_UPDATED
     bus.publish(SESSION_UPDATED, {
@@ -1590,8 +1656,15 @@ async def update_message_info(
     user_id: str = "default",
     *,
     run_fence: RunFence | None = None,
+    session_tokens: TokenUsage | None = None,
 ) -> None:
-    """Update a message's info in the database."""
+    """Update a message's info in the database.
+
+    ``session_tokens``: also add this step's usage to the session's counters
+    (``update_session_tokens``) in the same transaction, under the Session
+    row lock it already holds. The step's finish and its usage then commit
+    together; nothing reads the counters to recover a step.
+    """
     from session.agent_event_log import sanitize_message_error
 
     values: dict = {}
@@ -1611,6 +1684,7 @@ async def update_message_info(
         values["structured"] = info.structured
 
     report_parts: list[dict] = []
+    session_usage: TokenUsage | None = None
     if values:
         async with get_db_session() as db:
             from session.agent_event_log import (
@@ -1626,19 +1700,15 @@ async def update_message_info(
                 run_fence=run_fence,
             )
             await ensure_surface_seed_locked(db, session_row)
-            await db.execute(
+            # The updated row comes back from the UPDATE itself (RETURNING, as the
+            # driver's lease renewal uses), not from a second SELECT.
+            row = (await db.execute(
                 update(MessageORM).where(
                     MessageORM.id == info.id,
                     MessageORM.session_id == info.session_id,
                     MessageORM.user_id == user_id,
-                ).values(**values)
-            )
-            row = (await db.execute(
-                select(MessageORM).where(
-                    MessageORM.id == info.id,
-                    MessageORM.session_id == info.session_id,
-                    MessageORM.user_id == user_id,
-                )
+                ).values(**values).returning(MessageORM)
+                .execution_options(synchronize_session=False, populate_existing=True)
             )).scalar_one_or_none()
             if row is None:
                 raise LookupError("message not found")
@@ -1664,6 +1734,9 @@ async def update_message_info(
                 await record_projection_in_tx(db, info.session_id, user_id, "context.replaced",
                     {"reason": "compaction", "summary_message_id": info.id,
                      "boundary_message_id": info.parent_id, "applied": True}, message_id=info.id)
+            if session_tokens is not None:
+                session_usage = await _add_step_tokens_locked(
+                    db, info.session_id, user_id, session_row.token_usage, session_row.model, session_tokens)
 
     from bus.events import MESSAGE_UPDATED, PART_CREATED
     # The media, canonical events and processed receipt have now committed.
@@ -1689,6 +1762,11 @@ async def update_message_info(
     if run_fence is not None:
         payload["generation"] = run_fence[2]
     bus.publish(MESSAGE_UPDATED, payload)
+    if session_usage is not None:
+        _publish_session_tokens(info.session_id, user_id, session_usage, run_fence)
+    elif session_tokens is not None:
+        # Nothing on the message changed, so there was no transaction to share.
+        await update_session_tokens(info.session_id, session_tokens, user_id=user_id, run_fence=run_fence)
 
 
 async def save_part(

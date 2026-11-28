@@ -186,6 +186,18 @@ class ToolContext:
         await check_tool_guards(self)
 
     @property
+    def files(self):
+        """The call's file system (agent.execution_space.FileSystem); ``sandbox`` unless a plugin chose another."""
+        from agent.execution_space import files_of
+        return files_of(self)
+
+    @property
+    def processes(self):
+        """The call's process runner (agent.execution_space.ProcessRunner); ``sandbox`` unless a plugin chose another."""
+        from agent.execution_space import processes_of
+        return processes_of(self)
+
+    @property
     def run_fence(self) -> tuple[str, str, int] | None:
         if not self.session_id or not self.run_id or self.run_generation <= 0:
             return None

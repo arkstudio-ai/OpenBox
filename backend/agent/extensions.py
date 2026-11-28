@@ -500,6 +500,8 @@ class KernelExtensions:
     answer_interpreters: tuple[AnswerInterpreter, ...] = ()
     #: ``question.cards.CardKind`` by kind.
     card_kinds: Mapping[str, Any] = field(default_factory=dict)
+    #: ``agent.execution_space.ExecutionSpace``; None means every call uses ``ctx.sandbox``.
+    execution_space: Any = None
     plugins: tuple[Plugin, ...] = ()
     _sealed: bool = field(default=False, repr=False)
 
@@ -580,6 +582,12 @@ class KernelExtensions:
         if card.kind in self.card_kinds:
             raise ValueError(f"card kind {card.kind!r} is already registered")
         self.card_kinds = {**self.card_kinds, card.kind: card}
+
+    def set_execution_space(self, space: Any) -> None:
+        self._open()
+        if self.execution_space is not None:
+            raise ValueError("one execution space is supported")
+        self.execution_space = space
 
     def seal(self) -> None:
         self._sealed = True

@@ -9,9 +9,11 @@ no plugin at all.
 """
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Callable, ContextManager, Iterator, Mapping, Protocol, runtime_checkable
+from typing import (Any, AsyncIterator, Awaitable, Callable, ContextManager, Iterator, Mapping, Protocol, Sequence,
+                    runtime_checkable)
 
 from core.log import create_logger
 
@@ -154,7 +156,8 @@ class PromptRequest:
     project_id: str = ""
     workspace_id: str = ""
     session_kind: str | None = None
-    # Still decided by the agent loop this round (docs/KERNEL_DSH_COMPARISON_20261128.md 9.1).
+    # The agent loop fills these from the registered isolation policies and the
+    # step's context contributions (docs/kernel-refactor/memory-stage2-3.md).
     memory_isolated: bool = False
     include_user_memory: bool = True
 
@@ -297,6 +300,187 @@ class AnswerInterpreter(Protocol):
     order: int
 
     async def interpret_locked(self, db, session, row, answer: AnsweredQuestion) -> dict | None: ...
+
+
+# Per-turn context (docs/kernel-refactor/memory-stage2-3.md). A context provider
+# adds a step's per-turn input: text on the newest user message, the account
+# settings in the system prompt, and the turn's read scope. A contribution is
+# ephemeral: rebuilt each step, re-authorized before each request is frozen and
+# again close to dispatch, never saved as history, never shown to compaction.
+
+#: ``ContextProvider.failure``: what an exception or the time limit of ``contribute`` does.
+CONTEXT_FAILURE_SKIP = "skip"        # the step goes on without this provider
+CONTEXT_FAILURE_STATUS = "status"    # the provider's ``unavailable`` contribution: a status the model discloses
+CONTEXT_FAILURE_RAISE = "raise"      # the error reaches the run, which ends the turn
+CONTEXT_FAILURES = frozenset({CONTEXT_FAILURE_SKIP, CONTEXT_FAILURE_STATUS, CONTEXT_FAILURE_RAISE})
+
+
+@dataclass(frozen=True, slots=True)
+class ReadScope:
+    """How much of the conversation a step's requests carry: a hard gate the kernel applies and logs."""
+
+    #: False: every request of the step starts at the turn's newest user message.
+    history: bool = True
+    #: Why, for the log (for example ``read_policy:no_history``).
+    reason: str = ""
+
+
+FULL_HISTORY = ReadScope()
+
+
+@dataclass(frozen=True, slots=True)
+class ContextTurn:
+    """A turn as a context provider sees it once its newest user message is known."""
+
+    session: Any
+    session_id: str
+    user_id: str
+    run_id: str
+    #: The model the run would use now (a step may still change it).
+    model_id: str
+    user_message: Any
+    #: The model surface the turn was claimed from (``MessageWithParts``).
+    history: Sequence[Any]
+    #: ``core.config.OpenBoxConfig``.
+    config: Any
+
+
+@dataclass(frozen=True, slots=True)
+class ContextStep:
+    """One step of a turn: the turn and the step's ``ToolContext``."""
+
+    turn: ContextTurn
+    ctx: Any
+    step: int
+
+
+class Contribution(Protocol):
+    """One provider's input to a step's requests. Ephemeral: never persisted as history."""
+
+    #: Prepended to the newest user message of each request the step sends; never to compaction's.
+    fragment: str
+    #: The contribution carries the person's context for the turn, so the system prompt
+    #: leaves out the legacy static user context (``PromptRequest.include_user_memory``).
+    replaces_user_context: bool
+
+    def carries_settings(self) -> bool:
+        """The account settings ride on ``system()``; the prompt leaves its own settings section out."""
+
+    def read_scope(self) -> ReadScope: ...
+
+    def render(self) -> None:
+        """Render ``fragment`` (once the step's system prompt is built)."""
+
+    def system(self, parts: list[str]) -> list[str]:
+        """The system prompt parts this request is frozen with."""
+
+    async def refresh(self) -> None:
+        """Re-authorize before a request is frozen; ``fragment`` and ``system`` follow the result."""
+
+    async def verify(self, *, model_id: str, step: int, rebuild: Callable[[], Awaitable[None]]) -> None:
+        """The final check close to dispatch; calls ``rebuild()`` when the frozen request is stale."""
+
+
+class ContextRun(Protocol):
+    """One provider's state for one run: opened with the run, closed when it ends."""
+
+    def prefetch(self, turn: ContextTurn) -> None:
+        """Start the turn's work early, at most once per turn. Must not block."""
+
+    async def contribute(self, step: ContextStep) -> Contribution | None: ...
+
+    async def unavailable(self, step: ContextStep, error: BaseException) -> Contribution | None:
+        """What a ``status`` provider contributes when ``contribute`` failed or ran out of time."""
+
+    def close(self) -> None: ...
+
+
+class ContextProvider(Protocol):
+    """Registered once; the kernel opens one ``ContextRun`` per agent run.
+
+    ``failure`` is one of ``CONTEXT_FAILURES``. ``time_limit`` (seconds) bounds
+    ``contribute``; None leaves the bound to the provider. Optional:
+    ``claimed(lease, batch)`` when a woken run claims its input, before it starts.
+    """
+
+    name: str
+    failure: str
+    time_limit: float | None
+
+    def open_run(self, session_id: str) -> ContextRun: ...
+
+
+class ContextIsolation(Protocol):
+    """A persistent session policy that cuts a session off from the person's own context.
+
+    An isolated session gets none of ``withheld`` (tool names or ids), and the
+    kernel leaves the person's account identity out of what it builds for it.
+    """
+
+    name: str
+    withheld: frozenset[str]
+
+    def isolated(self, session) -> bool: ...
+
+
+class TransientOutput(Protocol):
+    """Tool results whose text is only ever read fresh: history keeps references, never the text.
+
+    Applies to records saved before the rule too, so it is registered with the
+    obligations that stay when the feature that writes such results is left out.
+    """
+
+    name: str
+
+    def operation(self, tool: Any, part: Mapping[str, Any]) -> str | None:
+        """The transient read a tool part (or a batch of calls) performed, or None."""
+
+    def guard(self, part: dict, *, verified: bool) -> dict:
+        """A request's copy of ``part``: unchanged only when ``verified`` by a history projection."""
+
+
+class HistoryProjection(Protocol):
+    """Re-reads transient tool evidence of a request's history under current permissions.
+
+    Returns detached messages; saved history is never changed. Called with the
+    step's ``ctx``, or (compaction) with the session and user only.
+    """
+
+    name: str
+
+    async def project(self, messages: list, *, ctx=None, session_id: str | None = None,
+                      user_id: str | None = None, for_compaction: bool = False) -> list: ...
+
+    def needs_refresh(self, messages: Sequence[Any]) -> bool:
+        """The projected history holds evidence that must be re-read again close to dispatch."""
+
+
+@dataclass(frozen=True, slots=True)
+class Settlement:
+    """One driver generation's Inbox settlement, inside the transaction that settles it."""
+
+    #: The Session row, locked for this write.
+    session: Any
+    lease: Any
+    result_message_id: str | None
+    #: The settled ``AgentInboxItem`` rows, in claim order.
+    inbox_rows: list
+    outcome: str
+    #: A completed logical turn: it succeeded, finished with "stop" and has a result Message.
+    turn_completed: bool
+    now: Any
+
+
+class SettlementParticipant(Protocol):
+    """Runs inside the kernel's settlement transaction, after the kernel's own writes.
+
+    It writes only through ``db``. Its exception reaches the caller and rolls
+    the settlement back, as the kernel's own failures do.
+    """
+
+    name: str
+
+    async def settled_locked(self, db, settlement: Settlement) -> None: ...
 
 
 class Plugin(Protocol):
@@ -516,6 +700,11 @@ class KernelExtensions:
     card_kinds: Mapping[str, Any] = field(default_factory=dict)
     #: ``agent.execution_space.ExecutionSpace``; None means every call uses ``ctx.sandbox``.
     execution_space: Any = None
+    context_providers: tuple[ContextProvider, ...] = ()
+    context_isolations: tuple[ContextIsolation, ...] = ()
+    transient_outputs: tuple[TransientOutput, ...] = ()
+    history_projections: tuple[HistoryProjection, ...] = ()
+    settlement_participants: tuple[SettlementParticipant, ...] = ()
     plugins: tuple[Plugin, ...] = ()
     _sealed: bool = field(default=False, repr=False)
 
@@ -606,6 +795,33 @@ class KernelExtensions:
         if self.execution_space is not None:
             raise ValueError("one execution space is supported")
         self.execution_space = space
+
+    def add_context_provider(self, provider: ContextProvider) -> None:
+        self._open()
+        if provider.failure not in CONTEXT_FAILURES:
+            raise ValueError(f"context provider {provider.name!r} declares an unknown failure policy")
+        self.context_providers = (*self.context_providers,
+                                  _unique(self.context_providers, provider, "context provider"))
+
+    def add_context_isolation(self, isolation: ContextIsolation) -> None:
+        self._open()
+        self.context_isolations = (*self.context_isolations,
+                                   _unique(self.context_isolations, isolation, "context isolation"))
+
+    def add_transient_output(self, declaration: TransientOutput) -> None:
+        self._open()
+        self.transient_outputs = (*self.transient_outputs,
+                                  _unique(self.transient_outputs, declaration, "transient output"))
+
+    def add_history_projection(self, projection: HistoryProjection) -> None:
+        self._open()
+        self.history_projections = (*self.history_projections,
+                                    _unique(self.history_projections, projection, "history projection"))
+
+    def add_settlement_participant(self, participant: SettlementParticipant) -> None:
+        self._open()
+        self.settlement_participants = (*self.settlement_participants,
+                                        _unique(self.settlement_participants, participant, "settlement participant"))
 
     def seal(self) -> None:
         self._sealed = True
@@ -835,6 +1051,133 @@ def answer_interpreters() -> tuple[AnswerInterpreter, ...]:
 
 def card_kinds() -> Mapping[str, Any]:
     return extensions().card_kinds
+
+
+# ---------------------------------------------------------------------------
+# Per-turn context: the kernel's call points (agent/loop.py, agent/inbox.py)
+# ---------------------------------------------------------------------------
+
+
+def claim_context(lease, batch) -> None:
+    """A woken run claimed its input: providers may start the turn's work before the run starts."""
+    for provider in extensions().context_providers:
+        claimed = getattr(provider, "claimed", None)
+        if claimed is not None:
+            claimed(lease, batch)
+
+
+def open_context_runs(session_id: str) -> tuple:
+    """``(provider, run)`` for every provider, in registration order."""
+    return tuple((provider, provider.open_run(session_id)) for provider in extensions().context_providers)
+
+
+def prefetch_context(runs: Sequence, turn: ContextTurn) -> None:
+    for _provider, run in runs:
+        run.prefetch(turn)
+
+
+async def _contribution(provider, run, step: ContextStep):
+    try:
+        if provider.time_limit is None:
+            return await run.contribute(step)
+        return await asyncio.wait_for(run.contribute(step), provider.time_limit)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # the time limit included
+        log.warning("Context provider failed provider=%s policy=%s error_type=%s",
+                    provider.name, provider.failure, type(exc).__name__)
+        if provider.failure == CONTEXT_FAILURE_SKIP:
+            return None
+        if provider.failure == CONTEXT_FAILURE_STATUS:
+            return await run.unavailable(step, exc)
+        raise
+
+
+async def gather_context(runs: Sequence, step: ContextStep) -> tuple:
+    """Every provider's contribution to this step, gathered concurrently, in registration order.
+
+    Each provider's failure policy applies to its own exception or time limit;
+    an exception the policy lets through (``raise``, or ``unavailable`` failing)
+    reaches the caller.
+    """
+    if not runs:
+        return ()
+    if len(runs) == 1:
+        found = [await _contribution(*runs[0], step)]
+    else:
+        found = await asyncio.gather(*(_contribution(provider, run, step) for provider, run in runs))
+    return tuple(contribution for contribution in found if contribution is not None)
+
+
+def close_context_runs(runs: Sequence) -> None:
+    """End each provider's run state; one failure never stops the rest or the run's own release."""
+    for provider, run in runs:
+        try:
+            run.close()
+        except Exception:
+            log.exception("Context run not closed provider=%s", provider.name)
+
+
+def context_read_scope(contributions: Sequence) -> ReadScope:
+    """The step's read scope: full history only when every contribution allows it."""
+    for contribution in contributions:
+        scope = contribution.read_scope()
+        if not scope.history:
+            return scope
+    return FULL_HISTORY
+
+
+def context_isolated(session) -> bool:
+    """Whether a registered isolation policy cuts this session off from the person's context."""
+    return any(isolation.isolated(session) for isolation in extensions().context_isolations)
+
+
+def withheld_tools(session) -> frozenset[str]:
+    """Tool names and ids this session never gets under its persistent isolation policies."""
+    withheld: frozenset[str] = frozenset()
+    for isolation in extensions().context_isolations:
+        if isolation.isolated(session):
+            withheld |= isolation.withheld
+    return withheld
+
+
+def transient_operation(tool: Any, part: Mapping[str, Any]) -> str | None:
+    """The transient read a tool part performed, or None; a declaration that fails counts as one (fail closed)."""
+    for declaration in extensions().transient_outputs:
+        try:
+            operation = declaration.operation(tool, part)
+        except Exception:
+            log.exception("Transient output check failed declaration=%s", declaration.name)
+            return "unknown"
+        if operation:
+            return operation
+    return None
+
+
+def guard_transient_part(part: dict, *, verified: bool) -> dict:
+    """A request's copy of a history part after every transient-output guard."""
+    for declaration in extensions().transient_outputs:
+        part = declaration.guard(part, verified=verified)
+    return part
+
+
+async def project_history(messages: list, *, ctx=None, session_id: str | None = None, user_id: str | None = None,
+                          for_compaction: bool = False) -> list:
+    """A request's history after every history projection; unchanged when none is registered."""
+    for projection in extensions().history_projections:
+        messages = await projection.project(messages, ctx=ctx, session_id=session_id, user_id=user_id,
+                                            for_compaction=for_compaction)
+    return messages
+
+
+def history_needs_refresh(messages: Sequence[Any]) -> bool:
+    return any(projection.needs_refresh(messages) for projection in extensions().history_projections)
+
+
+async def settle_participants_locked(db, settlement: Settlement) -> None:
+    """Every settlement participant, in registration order, inside the caller's transaction."""
+    for participant in extensions().settlement_participants:
+        await participant.settled_locked(db, settlement)
 
 
 # ---------------------------------------------------------------------------

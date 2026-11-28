@@ -352,6 +352,198 @@ class AnswerGate(Protocol):
     def accepted_locked(self, session, questions: list, answers: list) -> None: ...
 
 
+# Question and approval interaction (docs/kernel-refactor/assistant-interaction.md).
+# A product takes part in a durable question's life without the kernel importing
+# it: it binds a question when it is asked, filters what is read, may take a reply
+# over, verifies and settles its decision around the continuation, keeps a
+# decision across a new turn, holds the saved answers or queues their resume.
+# Permission requests and the question runtime's run ends have their own two
+# small interfaces. Every hook runs exactly where the kernel used to call the
+# product, in the same transaction and after the same locks.
+
+
+@dataclass(frozen=True, slots=True)
+class RecordedDecision:
+    """A product's record of the reply that decided a question (``QuestionInteraction.verify_locked``)."""
+
+    command_id: str
+    reply_id: str
+    #: The reply's source kind, saved as ``origin`` in the tool result's ``reply_ref``.
+    origin: str
+    #: The product's own record of the decision. It is handed back to the same
+    #: interaction once the row applied, and to continuation handlers as
+    #: ``AnsweredQuestion.command``.
+    record: Any = None
+
+
+class QuestionInteraction(Protocol):
+    """A product's part in the life of a durable question (``question/``).
+
+    Every method is optional: at each call point the kernel calls, in registration
+    order, every registered interaction that defines it. Methods ending in
+    ``_locked`` run inside the kernel transaction that locked the question's
+    Session row (``question.runtime.transaction``, or the transaction a
+    ``take_reply`` opened before it called ``resolve_locked``). They write only
+    through ``db``; never commit or open another database session; lock only the
+    product's own rows, after the Session row (Session, then product rows, then
+    the Driver state). Their exceptions reach the caller and roll the transaction
+    back. A product keeps its data on the row under its own ``row.continuation``
+    keys; the kernel merges what a method returns.
+    """
+
+    name: str
+
+    async def bind_locked(self, db, session, execution, row) -> Mapping[str, Any] | None:
+        """``ask``: right after the row is inserted, before it is recorded.
+
+        Returns keys merged into ``row.continuation``; raising refuses the question.
+        """
+
+    async def waiting_locked(self, db, session, row) -> None:
+        """``ask``: at the end of that transaction, once the card is shown and the status set."""
+
+    def deadline_changed(self, row) -> Mapping[str, Any] | None:
+        """The kernel brought ``row.expires_at`` forward (``fold``): keys merged into ``row.continuation``."""
+
+    async def changed_locked(self, db, row, event: str) -> None:
+        """Before the kernel records a change of the row (``question.asked``, ``question.resolved``,
+        ``question.draft_saved``, ``question.cancelled``), and after an apply failed
+        (``question.apply_failed``)."""
+
+    async def check_read(self, db, row) -> None:
+        """A detail read, a reply (both before any lock) or a draft save (under the lock): raise to refuse it."""
+
+    async def visible(self, db, row) -> bool:
+        """The pending list, in its own read: False leaves the row out."""
+
+    async def take_reply(self, row, *, answers, attachments, **binding) -> dict | None:
+        """After the answer gates, before the kernel locks anything.
+
+        A receipt when the product took the reply over (it locks in its own
+        transaction and calls ``question.question.resolve_locked``); None when it
+        is not the product's row. ``binding`` is the reply's remaining keywords.
+        """
+
+    async def owns_reply_locked(self, db, row) -> bool:
+        """In the kernel's own reply transaction: True refuses the reply (the row became the product's)."""
+
+    async def resolved_locked(self, db, row) -> None:
+        """``resolve_locked``: after the resolution was recorded, before the turn resumes."""
+
+    def detachable(self, row, session) -> bool:
+        """Whether the product keeps this decision alive across a new turn (``row.detached``)."""
+
+    async def finish_detached_locked(self, db, session, execution, row, *, enqueue: bool) -> None:
+        """``resolve_locked`` of a detached row the product keeps: apply the saved choice."""
+
+    async def superseded_locked(self, db, session, execution, row) -> bool:
+        """``invalidate_locked`` for a new turn: True when the product kept the row (the kernel leaves it)."""
+
+    async def invalidated_locked(self, db, row) -> None:
+        """``invalidate_locked``: the kernel is about to cancel or supersede the row (its status is unchanged)."""
+
+    async def defer_answers_locked(self, db, session) -> bool:
+        """``apply_answers``, before any row: True keeps every saved answer pending, applied later."""
+
+    async def verify_locked(self, db, session, execution, row) -> RecordedDecision | None:
+        """``apply_answers``, before the row applies: the decision it applies with, or None.
+
+        Raise ``question.question.QuestionGone`` to void the row (no answer applies).
+        """
+
+    async def apply_failed_locked(self, db, row, error_code: str) -> bool:
+        """The row's saved answer will not apply: settle the product's decision; True when it had one."""
+
+    async def applied_locked(self, db, row, decision: RecordedDecision) -> None:
+        """After the row applied with the decision this interaction verified."""
+
+    def resumes_through_inbox(self, session) -> bool:
+        """An answered turn of this session resumes through an Inbox input, not a direct run."""
+
+    async def queue_resume_locked(self, db, session, execution, generation: int) -> None:
+        """Queue that input (``agent.inbox.accept_inbox_item_locked``); the kernel wakes the Inbox after commit."""
+
+
+class AnswerExtra(Protocol):
+    """A named value a reply may carry beside its answers: ``question.reply(..., <name>=value)``.
+
+    None means not given. The methods run in the reply's order: ``check`` before
+    the reply is taken over or locked, the others inside ``resolve_locked``.
+    ``ValueError`` refuses the reply.
+    """
+
+    #: The keyword the reply carries it as.
+    name: str
+
+    def check(self, row, value) -> None:
+        """Before the answer gates: whether this row takes the value at all."""
+
+    def prepare(self, row, answers: list | None, value) -> Any:
+        """Right after the answers were validated: the value to keep."""
+
+    def same(self, row, prepared) -> bool:
+        """The row was already resolved: whether it kept this value (False is a conflict)."""
+
+    def continuation(self, row, prepared) -> Mapping[str, Any]:
+        """Keys merged into ``row.continuation`` with the answer."""
+
+
+class RunParticipant(Protocol):
+    """Takes part in the question runtime's run transitions (``question/runtime.py``).
+
+    Both methods are optional; they run in the transaction that locked the Session
+    row, under the rules of ``QuestionInteraction``'s ``_locked`` methods.
+    """
+
+    name: str
+
+    async def cancel_requested_locked(self, db, session, *, expected_run_id: str) -> None:
+        """A stop of this exact run (``cancel_session``), before the kernel records it and ends the turn."""
+
+    async def finished_locked(self, db, session, ticket, *, failed: bool) -> None:
+        """A run ended in error or completed idle (``finish_run``), or a lost lease ended it in error."""
+
+
+class ApprovalInteraction(Protocol):
+    """A product's part in a permission request's life (``permission/permission.py``).
+
+    Every method is optional (registration order). None runs in a kernel
+    transaction; each opens its own. A request a product bound carries the
+    binding in ``request.assistant`` and waits on ``consume`` instead of a reply
+    in this process.
+    """
+
+    name: str
+
+    async def register(self, request) -> Any:
+        """Before the request is published: the request to wait on, or None to keep it."""
+
+    async def waiting(self, request, ticket) -> None:
+        """The person is being asked. A failure is logged; the wait goes on."""
+
+    async def resolved(self, request_id: str, user_id: str) -> None:
+        """The wait ended, decided or not. A failure is logged."""
+
+    async def take_reply(self, request_id: str, action: str, message: str | None, user_id: str,
+                         **binding) -> dict | None:
+        """Before the kernel reads its own copy: a receipt when the product took the reply over."""
+
+    async def refuse_reply(self, request) -> None:
+        """A reply the product did not take: raise to refuse it."""
+
+    async def consume(self, request) -> dict | None:
+        """A bound request's wait polls this: the decision once there is one.
+
+        Raise ``permission.permission.PermissionUnavailableError`` when it can no
+        longer be decided; any other exception is retried after ``application_failed``.
+        """
+
+    async def application_failed(self, request) -> None: ...
+
+    async def close(self, request) -> None:
+        """A bound request's wait ended without a decision."""
+
+
 # Per-turn context (docs/kernel-refactor/memory-stage2-3.md). A context provider
 # adds a step's per-turn input: text on the newest user message, the account
 # settings in the system prompt, and the turn's read scope. A contribution is
@@ -758,6 +950,10 @@ class KernelExtensions:
     #: None: model calls are neither admitted by credit nor metered.
     model_meter: ModelMeter | None = None
     answer_gates: tuple[AnswerGate, ...] = ()
+    question_interactions: tuple[QuestionInteraction, ...] = ()
+    answer_extras: tuple[AnswerExtra, ...] = ()
+    run_participants: tuple[RunParticipant, ...] = ()
+    approval_interactions: tuple[ApprovalInteraction, ...] = ()
     plugins: tuple[Plugin, ...] = ()
     _sealed: bool = field(default=False, repr=False)
 
@@ -885,6 +1081,25 @@ class KernelExtensions:
     def add_answer_gate(self, gate: AnswerGate) -> None:
         self._open()
         self.answer_gates = (*self.answer_gates, _unique(self.answer_gates, gate, "answer gate"))
+
+    def add_question_interaction(self, interaction: QuestionInteraction) -> None:
+        self._open()
+        self.question_interactions = (*self.question_interactions,
+                                      _unique(self.question_interactions, interaction, "question interaction"))
+
+    def add_answer_extra(self, extra: AnswerExtra) -> None:
+        self._open()
+        self.answer_extras = (*self.answer_extras, _unique(self.answer_extras, extra, "answer extra"))
+
+    def add_run_participant(self, participant: RunParticipant) -> None:
+        self._open()
+        self.run_participants = (*self.run_participants,
+                                 _unique(self.run_participants, participant, "run participant"))
+
+    def add_approval_interaction(self, interaction: ApprovalInteraction) -> None:
+        self._open()
+        self.approval_interactions = (*self.approval_interactions,
+                                      _unique(self.approval_interactions, interaction, "approval interaction"))
 
     def seal(self) -> None:
         self._sealed = True
@@ -1272,6 +1487,219 @@ async def check_answer_gates(session_id: str, questions: list, answers: list) ->
 def accept_answer_locked(session, questions: list, answers: list) -> None:
     for gate in extensions().answer_gates:
         gate.accepted_locked(session, questions, answers)
+
+
+# ---------------------------------------------------------------------------
+# Question and approval interaction: the kernel's call points (question/,
+# permission/). Each calls, in registration order, every registered interaction
+# that defines the method; an exception reaches the caller unchanged.
+# ---------------------------------------------------------------------------
+
+
+_INTERACTION_STUBS = frozenset(
+    stub for protocol in (QuestionInteraction, RunParticipant, ApprovalInteraction)
+    for stub in vars(protocol).values() if callable(stub))
+
+
+def _defining(items, method: str) -> list[tuple[Any, Callable]]:
+    """``(item, bound method)`` for the items that implement ``method`` (a Protocol's own stub does not count)."""
+    found = []
+    for item in items:
+        hook = getattr(item, method, None)
+        if hook is not None and getattr(hook, "__func__", None) not in _INTERACTION_STUBS:
+            found.append((item, hook))
+    return found
+
+
+def _merge_continuation(row, changes: Mapping[str, Any] | None) -> None:
+    if changes:
+        row.continuation = {**row.continuation, **changes}
+
+
+async def bind_question_locked(db, session, execution, row) -> None:
+    """``question.ask``, right after the row is inserted (``QuestionInteraction.bind_locked``)."""
+    for _item, bind in _defining(extensions().question_interactions, "bind_locked"):
+        _merge_continuation(row, await bind(db, session, execution, row))
+
+
+async def question_waiting_locked(db, session, row) -> None:
+    for _item, waiting in _defining(extensions().question_interactions, "waiting_locked"):
+        await waiting(db, session, row)
+
+
+def question_deadline_changed(row) -> None:
+    for _item, changed in _defining(extensions().question_interactions, "deadline_changed"):
+        _merge_continuation(row, changed(row))
+
+
+async def question_changed_locked(db, row, event: str) -> None:
+    for _item, changed in _defining(extensions().question_interactions, "changed_locked"):
+        await changed(db, row, event)
+
+
+async def check_question_read(db, row) -> None:
+    for _item, check in _defining(extensions().question_interactions, "check_read"):
+        await check(db, row)
+
+
+async def question_visible(db, row) -> bool:
+    for _item, visible in _defining(extensions().question_interactions, "visible"):
+        if not await visible(db, row):
+            return False
+    return True
+
+
+async def take_question_reply(row, *, answers, attachments, **binding) -> dict | None:
+    """The first receipt of an interaction that took the reply over, or None for the kernel's own reply."""
+    for _item, take in _defining(extensions().question_interactions, "take_reply"):
+        receipt = await take(row, answers=answers, attachments=attachments, **binding)
+        if receipt is not None:
+            return receipt
+    return None
+
+
+async def question_reply_owned_locked(db, row) -> bool:
+    for _item, owns in _defining(extensions().question_interactions, "owns_reply_locked"):
+        if await owns(db, row):
+            return True
+    return False
+
+
+async def question_resolved_locked(db, row) -> None:
+    for _item, resolved in _defining(extensions().question_interactions, "resolved_locked"):
+        await resolved(db, row)
+
+
+def detached_keeper(row, session) -> QuestionInteraction | None:
+    """The interaction that keeps this decision across a new turn, or None."""
+    for item, detachable in _defining(extensions().question_interactions, "detachable"):
+        if detachable(row, session):
+            return item
+    return None
+
+
+async def question_superseded_locked(db, session, execution, row) -> bool:
+    """Whether an interaction kept the row a new turn supersedes (the first that did stops the rest)."""
+    for _item, superseded in _defining(extensions().question_interactions, "superseded_locked"):
+        if await superseded(db, session, execution, row):
+            return True
+    return False
+
+
+async def question_invalidated_locked(db, row) -> None:
+    for _item, invalidated in _defining(extensions().question_interactions, "invalidated_locked"):
+        await invalidated(db, row)
+
+
+async def answers_deferred_locked(db, session) -> bool:
+    """Whether an interaction holds every saved answer of this session (the first that does stops the rest)."""
+    for _item, defer in _defining(extensions().question_interactions, "defer_answers_locked"):
+        if await defer(db, session):
+            return True
+    return False
+
+
+async def verify_decisions_locked(db, session, execution, row) -> tuple[tuple[Any, RecordedDecision], ...]:
+    """``(interaction, decision)`` for every interaction that verified a decision for this row."""
+    found = []
+    for item, verify in _defining(extensions().question_interactions, "verify_locked"):
+        decision = await verify(db, session, execution, row)
+        if decision is not None:
+            found.append((item, decision))
+    return tuple(found)
+
+
+async def decision_failed_locked(db, row, error_code: str, *, announce: str | None = None) -> tuple[Any, ...]:
+    """The interactions that had a decision for this row and settled it as failed.
+
+    With ``announce``, each of them hears that change (``changed_locked``) right after it settled.
+    """
+    failed = []
+    for item, fail in _defining(extensions().question_interactions, "apply_failed_locked"):
+        if await fail(db, row, error_code):
+            failed.append(item)
+            if announce is not None:
+                for _same, changed in _defining((item,), "changed_locked"):
+                    await changed(db, row, announce)
+    return tuple(failed)
+
+
+async def decisions_applied_locked(db, row, decisions: Sequence[tuple[Any, RecordedDecision]]) -> None:
+    for item, decision in decisions:
+        await item.applied_locked(db, row, decision)
+
+
+def inbox_resumer(session) -> QuestionInteraction | None:
+    """The interaction whose sessions resume an answered turn through an Inbox input, or None."""
+    for item, resumes in _defining(extensions().question_interactions, "resumes_through_inbox"):
+        if resumes(session):
+            return item
+    return None
+
+
+def answer_extras() -> tuple[AnswerExtra, ...]:
+    return extensions().answer_extras
+
+
+async def run_cancel_requested_locked(db, session, *, expected_run_id: str) -> None:
+    for _item, cancel in _defining(extensions().run_participants, "cancel_requested_locked"):
+        await cancel(db, session, expected_run_id=expected_run_id)
+
+
+async def run_finished_locked(db, session, ticket, *, failed: bool) -> None:
+    for _item, finished in _defining(extensions().run_participants, "finished_locked"):
+        await finished(db, session, ticket, failed=failed)
+
+
+async def register_approval(request):
+    """The request to wait on after every interaction registered it."""
+    for _item, register in _defining(extensions().approval_interactions, "register"):
+        registered = await register(request)
+        if registered is not None:
+            request = registered
+    return request
+
+
+async def approval_waiting(request, ticket) -> None:
+    for _item, waiting in _defining(extensions().approval_interactions, "waiting"):
+        await waiting(request, ticket)
+
+
+async def approval_resolved(request_id: str, user_id: str) -> None:
+    for _item, resolved in _defining(extensions().approval_interactions, "resolved"):
+        await resolved(request_id, user_id)
+
+
+async def take_approval_reply(request_id: str, action: str, message: str | None, user_id: str,
+                              **binding) -> dict | None:
+    for _item, take in _defining(extensions().approval_interactions, "take_reply"):
+        receipt = await take(request_id, action, message, user_id, **binding)
+        if receipt is not None:
+            return receipt
+    return None
+
+
+async def refuse_approval_reply(request) -> None:
+    for _item, refuse in _defining(extensions().approval_interactions, "refuse_reply"):
+        await refuse(request)
+
+
+async def consume_approval(request) -> dict | None:
+    for _item, consume in _defining(extensions().approval_interactions, "consume"):
+        decision = await consume(request)
+        if decision is not None:
+            return decision
+    return None
+
+
+async def approval_application_failed(request) -> None:
+    for _item, failed in _defining(extensions().approval_interactions, "application_failed"):
+        await failed(request)
+
+
+async def close_approval(request) -> None:
+    for _item, close in _defining(extensions().approval_interactions, "close"):
+        await close(request)
 
 
 # ---------------------------------------------------------------------------

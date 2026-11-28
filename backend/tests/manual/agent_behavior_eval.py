@@ -682,6 +682,14 @@ def install_runtime(config, patches: Patches) -> None:
         return []
 
     patches.set(core.config, "_config", config)
+    # The product-form persona (unified_base_prompt) is a plugin prompt section;
+    # it renders nothing while that switch is off. Memory stays off, so its
+    # plugin is not installed.
+    from agent import extensions
+    from light.persona import LightPromptPlugin
+    registry = extensions.KernelExtensions().add(LightPromptPlugin())
+    registry.seal()
+    patches.set(extensions, "_installed", registry)
     patches.set(loop, "_ensure_title", nothing)
     patches.set("agent.suggestions", "generate_suggestions", no_suggestions)
     patches.set("agent.inbox", "schedule_inbox_wake", lambda *_args, **_kwargs: None)
@@ -837,6 +845,11 @@ async def _seed_normal(env: TaskEnv, task, model: str) -> None:
     suffix = uuid.uuid4().hex[:10]
     user = await PgUserRepo().create(id=f"eval-{suffix}", username=f"eval-{suffix}", password_hash="unused")
     env.user_id, env.workspace_id = user["id"], user["default_workspace_id"]
+    if task.light_entry:
+        # Light entries are opened from Light mode; the Light fragment reads the
+        # same either way, the product-form persona (unified_base_prompt) does not.
+        from light.mode import set_ui_mode
+        await set_ui_mode(env.user_id, "light")
     project = await create_project(env.user_id, env.workspace_id, task.project_name, slug=task.project_slug,
                                    description=task.project_description or None)
     env.project_id, env.project_slug = project.id, project.slug

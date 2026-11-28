@@ -333,12 +333,6 @@ def provider_http_error(status_code: int, message: str, headers: Mapping[str, st
 
 # -- Error classification ----------------------------------------------------------
 
-#: Stable codes, independent of the provider's wording.
-MODEL_ERROR_CODES = frozenset({
-    "context_overflow", "output_limit", "deadline", "interrupted", "rate_limit", "unavailable",
-    "network", "timeout", "auth", "invalid_request", "native_unsupported", "provider_error",
-})
-
 _RETRY_LABEL_CODES = {"Rate limited": "rate_limit", "Network error": "network", "Timeout": "timeout"}
 
 

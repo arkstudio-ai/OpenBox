@@ -10,7 +10,6 @@ from agent.context_budget import RequestPrefix, count_payload, measure_request, 
 
 log = create_logger("compaction")
 
-COMPACTION_BUFFER = 20_000  # tokens
 PRUNE_MINIMUM = 20_000  # tokens
 PRUNE_PROTECT = 40_000  # tokens
 # Today's rule. With agent_tuning.prune_stale_skill_copies on, the pruner reads

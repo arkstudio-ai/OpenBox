@@ -20,7 +20,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from core.log import create_logger
-from question.cards import CardKind, CardOption, ask_card, register
+from question.cards import CardKind, CardOption, ask_card
 from tool.tool import ToolContext, ToolResult, define_tool
 
 log = create_logger("tool.example_pick")
@@ -213,7 +213,8 @@ async def _apply(db, session, row, payload: dict, option: dict | None) -> dict[s
             "metadata": {"example_id": chosen.id, "example_title": chosen.title}}
 
 
-register(CardKind(kind=KIND, voice_label="挑样例", apply=_apply, voice_answerable=False, present="inline"))
+#: Registered at startup by tool/product_plugin.py (question.cards).
+CARD = CardKind(kind=KIND, voice_label="挑样例", apply=_apply, voice_answerable=False, present="inline")
 
 
 EXAMPLE_PICK_DESCRIPTION = """\

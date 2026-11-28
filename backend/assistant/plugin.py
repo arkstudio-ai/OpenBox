@@ -9,7 +9,10 @@ continuation path used to import from it:
 - the tool admission that counts one tool call against the turn budget
   (``assistant.budget.admit_tool``);
 - the tool wrapper that stops a stalled body at the turn deadline
-  (``assistant.budget.run_tool_deadline``), inside the sandbox resource scope.
+  (``assistant.budget.run_tool_deadline``), inside the sandbox resource scope;
+- the ``plan_exit`` question continuation (``assistant.plans.apply_review``)
+  and three answer interpreters, in this order: Task setup choices, placement,
+  confirmation cards.
 
 Each method resolves the assistant function when it is called, as the kernel
 call sites did, so the same function runs with the same arguments in the same
@@ -71,6 +74,89 @@ class TurnDeadline:
         return await run_tool_deadline(call.ctx, proceed)
 
 
+# ---------------------------------------------------------------------------
+# Question continuations (question/continuation.py), applied in the caller's
+# transaction with its db, exactly where the kernel applied them before.
+# ---------------------------------------------------------------------------
+
+#: Answer interpreters of an answered ``kind == "question"`` row, in the order
+#: question/continuation.py tried them; the desktop takeover (400) comes last.
+TASK_SETUP_ORDER, PLACEMENT_ORDER, CONFIRMATION_ORDER = 100, 200, 300
+
+
+class PlanReviewContinuation:
+    """An exact-plan review (``plan_exit``) the user approved or declined."""
+
+    kind = "plan_exit"
+
+    async def apply_locked(self, db, session, row, answer):
+        from assistant.plans import apply_review
+        from question.continuation import switch_plan_agent
+        events = []
+        approved, content, plan_events = await apply_review(db, session, row)
+        events.extend(plan_events)
+        events.extend(await switch_plan_agent(db, session, row, "build" if approved else "plan", content,
+                                              answer.reply_ref))
+        return {"title": "Plan approved" if approved else "Plan not approved", "output": content,
+                "metadata": {**answer.metadata, "approved": approved,
+                             "plan_part_id": row.continuation["plan_part_id"]}}, events
+
+
+class TaskSetupAnswer:
+    """The model or work-type choices of a Task setup card."""
+
+    name = "assistant.task_setup"
+    order = TASK_SETUP_ORDER
+
+    async def interpret_locked(self, db, session, row, answer):
+        from assistant.model_choices import KIND as SETUP_KIND, result as setup_result
+        if setup := (row.continuation or {}).get(SETUP_KIND):
+            value = setup_result(setup, answer.answers)
+            value["metadata"] = {**answer.metadata, **value["metadata"]}
+            return value
+        return None
+
+
+class PlacementAnswer:
+    """Where the user placed new work (project choice card)."""
+
+    name = "assistant.placement"
+    order = PLACEMENT_ORDER
+
+    async def interpret_locked(self, db, session, row, answer):
+        from assistant.placement import KIND as PLACEMENT_KIND, result as placement_result
+        if placement := (row.continuation or {}).get(PLACEMENT_KIND):
+            value = placement_result(placement, answer.answers)
+            value["metadata"] = {**answer.metadata, **value["metadata"]}
+            return value
+        return None
+
+
+class ConfirmationAnswer:
+    """A confirmation card only records the decision; the next call does the action."""
+
+    name = "assistant.confirmation"
+    order = CONFIRMATION_ORDER
+
+    async def interpret_locked(self, db, session, row, answer):
+        from assistant.confirmations import CONFIRM, confirmation_card
+        card = confirmation_card(row.continuation)
+        if not card:
+            return None
+        metadata = answer.metadata
+        # The card only records the user's decision; the action itself is
+        # the assistant's next call with exactly the same input.
+        confirmed = answer.answers[:1] == [[card.get("confirm", CONFIRM)]]
+        metadata["confirmation"] = "confirmed" if confirmed else "declined"
+        return {"title": "Confirmed" if confirmed else "Not confirmed",
+                "output": ("The user confirmed on the card. Nothing has been done yet: call the same tool "
+                           "again now with exactly the same arguments to carry it out." if confirmed else
+                           "The user declined on the card (on screen, or by voice in a call). Do not do it; say "
+                           "in one line that it was not done. If they ask for it again, call the tool again: it "
+                           "shows a new card, which they can confirm on screen or by voice."),
+                "metadata": metadata}
+
+
 class AssistantPlugin:
     name = "assistant"
 
@@ -79,3 +165,6 @@ class AssistantPlugin:
         registry.add_tool_guard(TurnBudgetGuard())
         registry.add_tool_admission(TurnBudgetAdmission())
         registry.add_tool_wrapper(TurnDeadline())
+        registry.add_question_continuation(PlanReviewContinuation())
+        for interpreter in (TaskSetupAnswer(), PlacementAnswer(), ConfirmationAnswer()):
+            registry.add_answer_interpreter(interpreter)

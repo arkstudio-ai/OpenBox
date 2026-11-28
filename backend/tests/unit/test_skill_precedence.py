@@ -184,3 +184,31 @@ def test_the_app_listing_follows_the_same_rule():
     assert [(row["name"], row["description"], row.get("shadowed_by")) for row in unified] == [
         ("dev-browser", "built-in", None), ("mine", "mine", None), ("ops", "operator only", None),
         ("dev-browser", "user copy", "builtin")]
+
+
+@pytest.mark.parametrize("enabled_for, expected", [
+    (None, [("dev-browser", "user copy", None), ("ops", "operator only", None)]),
+    (["ws_other"], [("dev-browser", "user copy", None), ("ops", "operator only", None)]),
+    (["ws_1"], [("dev-browser", "built-in", None), ("ops", "operator only", None),
+                ("dev-browser", "user copy", "builtin")]),
+])
+async def test_the_skill_page_uses_the_unified_rule_only_where_the_switch_is_on(
+        tuning, monkeypatch, enabled_for, expected):
+    """api/metadata.list_skills: the container row wins unless unified_skill_registry is on for the workspace."""
+    from unittest.mock import AsyncMock
+
+    from api import metadata
+    if enabled_for is None:
+        tuning()
+    else:
+        tuning(unified_skill_registry=True, workspaces=enabled_for)
+    client = SimpleNamespace(list_skills=AsyncMock(return_value=[
+        {"name": "dev-browser", "description": "user copy", "source": "container"}]))
+    monkeypatch.setattr("light.video_templates.legacy_skill_names", AsyncMock(return_value=set()))
+    monkeypatch.setattr("skill.user_library.list_owned_skills", AsyncMock(side_effect=RuntimeError("no db")))
+    monkeypatch.setattr("sandbox.manager.sandbox_manager.get_client_any", AsyncMock(return_value=client))
+    monkeypatch.setattr("skill.skill.list_skills", AsyncMock(return_value=[
+        SimpleNamespace(name="dev-browser", description="built-in", source="project"),
+        SimpleNamespace(name="ops", description="operator only", source="global")]))
+    listed = await metadata.list_skills({"user_id": "u1", "workspace_id": "ws_1"}, surface="workspace")
+    assert [(row["name"], row["description"], row.get("shadowed_by")) for row in listed] == expected

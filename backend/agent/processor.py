@@ -20,8 +20,7 @@ import hashlib
 import json
 import re
 import time
-from dataclasses import dataclass, field
-from enum import Enum
+from dataclasses import dataclass
 from typing import Mapping
 
 from agent.agent import get_agent
@@ -31,6 +30,7 @@ from agent.driver import LeaseLostError
 from agent.hooks import ToolHooks
 from agent.llm import provider_tool_binding, stream_llm
 from agent.retry import ContextOverflowError, is_context_overflow, is_retryable, retry_delay
+from agent.step_result import StepOutcome, StepResult  # noqa: F401 - re-exported for the loop and tests
 from assistant.scheduling import TaskSchedulingHeld
 from agent.tool_scheduler import (
     DEFAULT_TOOL_BODY_TIMEOUT_SECONDS,
@@ -391,40 +391,6 @@ def _tool_part_runtime_identity(
         "provider_dialect": provider_dialect,
         "stream_seq": stream_seq,
     }
-
-
-class StepOutcome(str, Enum):
-    """What the loop should do next."""
-
-    CONTINUE = "continue"   # turn completed; the loop re-evaluates termination
-    COMPACT = "compact"     # context overflowed; compaction has been requested
-    RETRY = "retry"         # transient LLM failure; the loop owns the budget
-    ERROR = "error"         # unrecoverable; the run ends
-
-
-@dataclass
-class StepResult:
-    """Everything the loop needs to know about one turn."""
-
-    outcome: StepOutcome
-    finish_reason: str = "unknown"
-    text: str = ""
-    reasoning: str = ""
-    usage: dict = field(default_factory=lambda: {"input": 0, "output": 0, "total": 0})
-    # Completed tool parts from this step, appended to the loop's doom-loop
-    # history. Returned rather than mutated so the step owns no shared state.
-    completed_tool_parts: list = field(default_factory=list)
-    agent_switch: str | None = None
-    retry_reason: str | None = None
-    # Kept in-process only so the loop can honour provider Retry-After headers.
-    # Public events receive the bounded retry_reason/error strings, never the
-    # exception object or its request headers.
-    retry_error: Exception | None = None
-    #: A stable code carried by the failing exception (``AssistantError``,
-    #: ``RuntimePreparationUncertain``); the loop prefers it to ``LLM_ERROR``.
-    error_code: str | None = None
-    error: str | None = None
-    duration: float = 0.0
 
 
 @dataclass

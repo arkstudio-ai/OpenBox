@@ -118,3 +118,27 @@ def test_round_two_switch_environment_override(monkeypatch):
     monkeypatch.setenv("AGENT_TUNING_UNIFIED_SKILL_REGISTRY", "true")
     data = config_mod._apply_env_overrides({})
     assert data["agent_tuning"] == {"unified_skill_registry": True}
+
+
+# Round 2 wave 2 cleanup (docs/kernel-refactor/cleanup-round2.md).
+CLEANUP_SWITCHES = ("tool_output_overflow_in_sandbox",)
+
+
+@pytest.mark.parametrize("name", CLEANUP_SWITCHES)
+def test_cleanup_switches_default_off_and_follow_the_workspace_list(tuning, name):
+    tuning()
+    assert AgentTuningConfig.model_fields[name].default is False
+    assert agent_tuning_enabled(name, "ws_any") is False
+    tuning(**{name: True})
+    assert agent_tuning_enabled(name, "ws_any") is True
+    tuning(**{name: True}, workspaces=["ws_internal"])
+    assert agent_tuning_enabled(name, "ws_internal") is True
+    assert agent_tuning_enabled(name, "ws_customer") is False
+    assert agent_tuning_enabled(name, None) is False
+
+
+@pytest.mark.parametrize("name", CLEANUP_SWITCHES)
+def test_cleanup_switches_have_environment_overrides(monkeypatch, name):
+    monkeypatch.setenv(f"AGENT_TUNING_{name.upper()}", "true")
+    data = config_mod._apply_env_overrides({})
+    assert data["agent_tuning"] == {name: True}

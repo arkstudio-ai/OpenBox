@@ -169,11 +169,12 @@ class ToolHooks(ToolPermissionPolicy):
             except BaseException as exc:
                 from question.question import QuestionSuspended
                 from question.runtime import RunRevoked
-                from assistant.scheduling import TaskSchedulingHeld
-                from assistant.budget import AssistantBudgetExceeded
-                # A revoked run's tool stops like an aborted one.
+                from agent.extensions import tool_control_exceptions
+                # A registered stage's refusal (Task hold, turn budget) stops
+                # the tool like an aborted one, as a revoked run does.
+                control = tool_control_exceptions()
                 status = "waiting" if isinstance(exc, QuestionSuspended) else (
-                    "cancelled" if isinstance(exc, (asyncio.CancelledError, RunRevoked, TaskSchedulingHeld, AssistantBudgetExceeded)) else "failed")
+                    "cancelled" if isinstance(exc, (asyncio.CancelledError, RunRevoked, *control)) else "failed")
                 await stream.close()
                 await record("tool.finished", {
                     "tool": tool_id, "status": status,
@@ -181,7 +182,7 @@ class ToolHooks(ToolPermissionPolicy):
                     "total_duration_ms": (time.monotonic() - started) * 1000,
                     "duration_ms": (time.monotonic() - ctx._body_started) * 1000 if ctx._body_started is not None else None,
                     "result_availability": "pending" if status == "waiting" else (
-                        "not_started" if isinstance(exc, (TaskSchedulingHeld, AssistantBudgetExceeded))
+                        "not_started" if isinstance(exc, control)
                         and ctx._body_started is None else "unknown"),
                     "timing_source": "producer_monotonic",
                 }, context=context)
@@ -441,8 +442,11 @@ class ToolHooks(ToolPermissionPolicy):
         ctx = prepared.run_ctx
         await ctx.assert_dispatch_allowed()
         await ctx.assert_run_current()
-        from assistant.budget import admit_tool, run_tool_body
-        await admit_tool(ctx, part_id)
+        # The registered admissions and body wrappers, as define_tool runs them
+        # (docs/kernel-refactor/tool-pipeline.md).
+        from agent.extensions import ToolCall, admit_tool_call, run_tool_call, tool_control_exceptions
+        call = ToolCall(tool_id, args, ctx, part_id)
+        await admit_tool_call(call)
 
         # Execute. A capable sandbox adds end-to-end trace headers here.
         try:
@@ -455,10 +459,9 @@ class ToolHooks(ToolPermissionPolicy):
             if not getattr(execute_fn, "_validates_arguments", False):
                 ctx._body_started = start_time
             request_context = getattr(ctx.sandbox, "request_context", None)
-            from sandbox.resource_operation import run_tool_resource_scope
 
             async def run_body():
-                return await run_tool_body(ctx, prepared.execute_fn, prepared.args)
+                return await run_tool_call(call, lambda: prepared.execute_fn(prepared.args, ctx))
 
             if request_context is not None:
                 async with request_context(
@@ -466,14 +469,12 @@ class ToolHooks(ToolPermissionPolicy):
                     tool_call_id=part_id,
                     operation=tool_id,
                 ):
-                    result = await run_tool_resource_scope(ctx, tool_id, args, run_body)
+                    result = await run_body()
             else:
-                result = await run_tool_resource_scope(ctx, tool_id, args, run_body)
+                result = await run_body()
         except Exception as e:
             from agent.driver import LeaseLostError
-            from assistant.scheduling import TaskSchedulingHeld
-            from assistant.budget import AssistantBudgetExceeded
-            if isinstance(e, (RunRevoked, LeaseLostError, TaskSchedulingHeld, AssistantBudgetExceeded)):
+            if isinstance(e, (RunRevoked, LeaseLostError, *tool_control_exceptions())):
                 raise
             from question.question import QuestionSuspended
             if isinstance(e, QuestionSuspended):
@@ -693,20 +694,20 @@ class ToolHooks(ToolPermissionPolicy):
         still owns confinement at execution time, while this preflight makes a
         pre-existing symlink unable to hide a target from permission rules.
         """
-        from sandbox.client import PathResolveTarget
+        from agent.execution_space import PathTarget
 
         sandbox = getattr(ctx, "sandbox", None)
         resolver = getattr(sandbox, "resolve_paths", None)
         if not callable(resolver):
             raise RuntimeError("sandbox does not support canonical path resolution")
 
-        targets: list[PathResolveTarget]
+        targets: list[PathTarget]
         if tool_id in {"read", "write", "edit", "multiedit"}:
             execution_path = ctx.resolve_file_path(
                 str(args.get("file_path") or ""),
                 allow_user_scope=(tool_id == "read"),
             )
-            targets = [PathResolveTarget(
+            targets = [PathTarget(
                 path=execution_path,
                 allow_missing=(tool_id == "write"),
                 allow_scoped_skills=(tool_id == "read"),
@@ -715,7 +716,7 @@ class ToolHooks(ToolPermissionPolicy):
             from tool.apply_patch import parse_patch
 
             targets = [
-                PathResolveTarget(
+                PathTarget(
                     path=ctx.resolve_file_path(operation["path"]),
                     allow_missing=(operation["type"] in {"add", "delete"}),
                 )
@@ -726,7 +727,7 @@ class ToolHooks(ToolPermissionPolicy):
                 str(args.get("path") or "/workspace"),
                 allow_user_scope=True,
             )
-            targets = [PathResolveTarget(
+            targets = [PathTarget(
                 path=execution_path,
                 allow_scoped_skills=True,
             )]

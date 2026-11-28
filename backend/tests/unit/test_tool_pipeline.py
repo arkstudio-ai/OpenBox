@@ -101,6 +101,65 @@ async def test_define_tool_runs_the_assistant_and_sandbox_stages_in_the_original
     ]
 
 
+async def test_tool_hooks_dispatch_runs_the_admission_and_wrappers_inside_the_request_context(monkeypatch):
+    """ToolHooks admits once and runs the body in the registered wrappers, the sandbox request context outside."""
+    from contextlib import asynccontextmanager
+    from agent.hooks import ToolHooks
+    calls = []
+
+    async def require_runnable(*_args, **_kwargs):
+        return None
+
+    async def admit_tool(context, part_id):
+        calls.append(("admit_tool", part_id))
+
+    async def run_tool_resource_scope(context, tool_id, args, operation):
+        calls.append(("resource_scope", tool_id, args))
+        try:
+            return await operation()
+        finally:
+            calls.append(("resource_scope_closed",))
+
+    async def run_tool_deadline(context, operation):
+        calls.append(("deadline",))
+        return await operation()
+
+    monkeypatch.setattr("assistant.scheduling.require_runnable", require_runnable)
+    monkeypatch.setattr("assistant.budget.admit_tool", admit_tool)
+    monkeypatch.setattr("assistant.budget.run_tool_deadline", run_tool_deadline)
+    monkeypatch.setattr("sandbox.resource_operation.run_tool_resource_scope", run_tool_resource_scope)
+
+    class Sandbox:
+        @asynccontextmanager
+        async def request_context(self, *, session_id, tool_call_id, operation):
+            calls.append(("request_context", session_id, tool_call_id, operation))
+            yield
+            calls.append(("request_context_closed",))
+
+    async def body(args, ctx):
+        calls.append(("body", args))
+        return ToolResult(title="t", output="ok")
+
+    async def allow(*_args):
+        return None
+
+    hooks = ToolHooks("s", "u")
+    monkeypatch.setattr(hooks, "authorize_tool", allow)
+    ctx = ToolContext(session_id="s", user_id="u", part_id="part-1", sandbox=Sandbox())
+    result = await hooks.wrap_execute("raw", body, {"text": "hi"}, ctx, part_id="part-1")
+
+    assert result.output == "ok"
+    assert calls == [
+        ("admit_tool", "part-1"),
+        ("request_context", "s", "part-1", "raw"),
+        ("resource_scope", "raw", {"text": "hi"}),
+        ("deadline",),
+        ("body", {"text": "hi"}),
+        ("resource_scope_closed",),
+        ("request_context_closed",),
+    ]
+
+
 async def test_a_held_task_refuses_before_admission_and_the_body():
     calls = []
     registry = ext.KernelExtensions()
@@ -263,10 +322,11 @@ async def test_batch_reraises_a_stage_refusal_instead_of_reporting_it_as_a_child
     assert broken_result.output == "[broken] Error in broken\nordinary failure"
     with pytest.raises(TaskSchedulingHeld):
         await batch("held")
-    # Without the assistant plugin nothing declares the hold a control exception.
+    # Without the assistant plugin nothing declares the hold a control exception:
+    # ToolHooks and batch both report it like the ordinary failure above.
     with ext.use(ext.KernelExtensions()):
         result = await batch("held")
-    assert result.output.startswith("[held] Error: ")
+    assert result.output.startswith("[held] Error in held\n")
 
 
 def test_builtin_tools_come_from_the_catalog_then_the_packs(monkeypatch):

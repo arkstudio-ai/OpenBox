@@ -271,9 +271,9 @@ async def _write_overflow(files, text: str) -> str | None:
         await asyncio.wait_for(files.write_file(path, text), SANDBOX_WRITE_TIMEOUT_S)
     except Exception as exc:
         from agent.driver import LeaseLostError
-        from agent.extensions import tool_control_exceptions
+        from agent.extensions import stops_tool_call
         from question.runtime import RunRevoked
-        if isinstance(exc, (RunRevoked, LeaseLostError, *tool_control_exceptions())):
+        if isinstance(exc, (RunRevoked, LeaseLostError)) or stops_tool_call(exc):
             raise
         log.warning(f"Could not write the tool output overflow to the sandbox: {type(exc).__name__}")
         return None

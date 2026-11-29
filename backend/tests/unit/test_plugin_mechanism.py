@@ -178,3 +178,92 @@ async def test_a_raising_classifier_does_not_replace_the_runs_error(state, loop_
     assert result is None
     driver = await get_driver_state("s1")
     assert driver.phase != "idle" and driver.generation == lease.generation
+
+
+# ---------------------------------------------------------------------------
+# Item 7: generic tool error handlers re-raise what stops the call
+# ---------------------------------------------------------------------------
+
+
+class _Held(Exception):
+    pass
+
+
+class _HoldClassifier:
+    name = "probe.hold"
+
+    def classify(self, error):
+        return ext.Refusal(ext.Outcome.ABORT, "HELD", str(error)) if isinstance(error, _Held) else None
+
+
+def _stopping_registry():
+    """Two plugin exceptions that stop a call; no stage declares either in ``propagates``."""
+    return _classifiers(_HoldClassifier(), _SpentClassifier())
+
+
+def _allowing_hooks():
+    from agent.hooks import ToolHooks
+    hooks = ToolHooks("s", "u")
+
+    async def allow(*_args, **_kwargs):
+        return None
+    hooks.authorize_tool = allow
+    return hooks
+
+
+@pytest.mark.parametrize("stop", [_Held, _Spent])
+async def test_tool_hooks_re_raise_an_exception_whose_outcome_stops_the_call(stop):
+    from tool.tool import ToolContext
+
+    async def body(args, ctx):
+        raise stop("stopped by a plugin")
+
+    with ext.use(_stopping_registry()):
+        with pytest.raises(stop):
+            await _allowing_hooks().wrap_execute("probe", body, {}, ToolContext(session_id="s", user_id="u"),
+                                                 part_id="part-1")
+        # An exception with no such outcome is still the tool's own error.
+
+        async def broken(args, ctx):
+            raise RuntimeError("ordinary failure")
+        result = await _allowing_hooks().wrap_execute("probe", broken, {}, ToolContext(session_id="s", user_id="u"),
+                                                      part_id="part-2")
+    assert result.title == "Error in probe" and result.output == "ordinary failure"
+
+
+async def test_batch_re_raises_a_childs_exception_whose_outcome_stops_the_call():
+    from pydantic import BaseModel
+    from tool.batch import batch_tool
+    from tool.tool import ToolContext, define_tool
+
+    class Args(BaseModel):
+        pass
+
+    async def held(args, ctx):
+        raise _Held("child held")
+
+    ctx = ToolContext(session_id="s", user_id="u")
+    ctx._tool_execution_lookup = {"held": define_tool("held", description="x", parameters=Args, execute=held,
+                                                      sandbox_required=False)}
+
+    async def allow(*_args):
+        return None
+    ctx._authorize_tool = allow
+    with ext.use(_stopping_registry()), pytest.raises(_Held):
+        await batch_tool.execute({"invocations": [{"tool": "held", "parameters": {}}]}, ctx)
+
+
+async def test_the_overflow_write_re_raises_an_exception_whose_outcome_stops_the_call():
+    from tool import truncation
+
+    class Files:
+        async def write_file(self, path, text):
+            raise _Held("held during the overflow write")
+
+    with ext.use(_stopping_registry()), pytest.raises(_Held):
+        await truncation._write_overflow(Files(), "long output")
+
+    class Broken:
+        async def write_file(self, path, text):
+            raise OSError("disk full")
+    assert await truncation._write_overflow(Broken(), "long output") is None

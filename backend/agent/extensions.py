@@ -1848,6 +1848,21 @@ def tool_control_exceptions() -> tuple[type[BaseException], ...]:
     return tuple(found)
 
 
+#: The outcomes that stop a tool call where it is (a held Task, a spent turn
+#: budget), wherever the exception is raised: in a stage or in the body itself.
+STOPS_TOOL_CALL = frozenset({Outcome.ABORT, Outcome.END_TURN})
+
+
+def stops_tool_call(error: BaseException) -> bool:
+    """Whether a generic tool error handler re-raises ``error`` instead of reporting it as the tool's error.
+
+    True for a type a registered stage declares (``propagates``) and for any
+    exception whose outcome stops the call (``STOPS_TOOL_CALL``), so a plugin's
+    hold or spent budget reaches the loop however it was raised.
+    """
+    return isinstance(error, tool_control_exceptions()) or outcome_of(error) in STOPS_TOOL_CALL
+
+
 # ---------------------------------------------------------------------------
 # Question continuations: lookups (question/continuation.py, question/cards.py)
 # ---------------------------------------------------------------------------

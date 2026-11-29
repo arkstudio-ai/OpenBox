@@ -82,6 +82,46 @@ async def test_head_direction_keeps_only_the_beginning():
     assert result.content.count("\n") + 1 == 5
 
 
+@pytest.mark.asyncio
+async def test_the_default_note_suggests_no_second_call():
+    """Most tools have side effects: running bash again repeats the command, a Task a paid child."""
+    result = await truncate_output("\n".join(f"line {i}" for i in range(100)), max_lines=10)
+    assert "omitted from the middle of this output" in result.content
+    assert "not available to you" in result.content
+    assert "again" not in result.content and "narrower" not in result.content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("narrowable", [False, True])
+async def test_only_a_narrowable_tool_is_told_to_call_it_again(narrowable):
+    from pydantic import BaseModel
+
+    from tool.tool import ToolContext, ToolResult, define_tool
+
+    class Args(BaseModel):
+        pass
+
+    async def body(_args, _ctx):
+        return ToolResult(output="\n".join(f"line {i}" for i in range(5000)))
+
+    tool = define_tool("t", description="d", parameters=Args, execute=body, sandbox_required=False,
+                       narrowable_output=narrowable)
+    result = await tool.execute({}, ToolContext())
+    assert result.metadata["truncated"] is True
+    assert ("call this tool again with a narrower range or filter" in result.output) is narrowable
+    assert "not available to you" in result.output
+
+
+def test_the_narrowing_advice_goes_to_read_grep_and_glob_only(monkeypatch):
+    import tool.registry as registry
+
+    monkeypatch.setattr(registry, "_tools", {})
+    registry.register_builtin_tools(load_custom=False)
+    assert {"bash", "task", "web_fetch", "read", "grep", "glob"} <= set(registry._tools)
+    assert {tool_id for tool_id, info in registry._tools.items() if info.narrowable_output} == {
+        "read", "grep", "glob"}
+
+
 def _note_counts(content: str) -> list[tuple[int, int]]:
     return [(int(lines), int(size)) for lines, size in re.findall(r"\[\.\.\. (\d+) lines \((\d+) bytes\)", content)]
 

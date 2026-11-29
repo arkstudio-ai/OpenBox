@@ -53,13 +53,21 @@ class TruncateResult:
 TAIL_SHARE = 0.2
 
 # The full output is stored on the backend host, which the model's file tools
-# (they run in the sandbox) cannot reach, so the note only suggests things the
-# model can do itself.
+# (they run in the sandbox) cannot reach, so a note never points there.
+#: What a cut result says by default. It suggests nothing: calling the tool
+#: again would repeat what it did (a second bash command, a new paid Task
+#: child), and bash already says when not to rerun a command.
 OMITTED_NOTE = (
     "[... {lines} lines ({bytes} bytes) omitted from the middle of this output. "
-    "The omitted part is not available to you; if you need it, run the tool "
-    "again with narrower output (filter it, or select a range with "
-    "offset/limit, head, tail or sed -n). ...]"
+    "The omitted part is not available to you. ...]"
+)
+#: For a read-only tool that takes a range or filter (``define_tool``'s
+#: ``narrowable_output``: read, grep, glob), calling it again narrower is safe.
+NARROWING_NOTE = (
+    "[... {lines} lines ({bytes} bytes) omitted from the middle of this output. "
+    "The omitted part is not available to you; if you need it, call this tool "
+    "again with a narrower range or filter (offset/limit, a more specific "
+    "pattern or path). ...]"
 )
 
 
@@ -138,21 +146,23 @@ async def truncate_output(
     max_lines: int = MAX_LINES,
     max_bytes: int = MAX_BYTES,
     direction: str = "both",
+    note: str = OMITTED_NOTE,
 ) -> TruncateResult:
     """Truncate tool output to stay within limits.
 
     ``direction`` is ``"both"`` (keep the beginning and the end, the default),
-    ``"head"`` or ``"tail"``. The full output is still saved on the backend
-    host, but the model is not pointed at it: none of its tools can read
-    that location.
+    ``"head"`` or ``"tail"``; ``note`` (``OMITTED_NOTE`` or ``NARROWING_NOTE``)
+    goes where the omitted part was. The full output is still saved on the
+    backend host, but the model is not pointed at it: none of its tools can
+    read that location.
     """
     if not text:
         return TruncateResult(content="", truncated=False)
-    cut = _cut(text, max_lines, max_bytes, direction, OMITTED_NOTE)
+    cut = _cut(text, max_lines, max_bytes, direction, note)
     if cut is None:
         return TruncateResult(content=text, truncated=False)
     return TruncateResult(
-        content=_join(cut, OMITTED_NOTE),
+        content=_join(cut, note),
         truncated=True,
         output_path=_save_full_output(text),
     )
@@ -229,13 +239,17 @@ SANDBOX_NOTE = (
 )
 
 
-async def bound_tool_output(text: str, ctx=None) -> TruncateResult:
+async def bound_tool_output(text: str, ctx=None, *, narrowable: bool = False) -> TruncateResult:
     """Bound a tool result to what the model is shown; the one entry point for it.
 
     ``define_tool`` passes the call's ``ToolContext``. The two outbox
     projections of a child's result (``agent.task_handoff``,
     ``agent.subagent_runtime``) pass none: they run inside a database
     transaction and must not reach a sandbox.
+
+    ``narrowable`` (a read-only tool that takes a range or filter) chooses
+    ``NARROWING_NOTE``; every other result gets ``OMITTED_NOTE``, which
+    suggests no second call.
 
     With ``agent_tuning.tool_output_overflow_in_sandbox`` on for the call's
     workspace, a result over the limits is also written to the call's file
@@ -257,7 +271,7 @@ async def bound_tool_output(text: str, ctx=None) -> TruncateResult:
                     output_path=_save_full_output(text),
                     sandbox_path=path,
                 )
-    return await truncate_output(text)
+    return await (truncate_output(text, note=NARROWING_NOTE) if narrowable else truncate_output(text))
 
 
 def _overflow_files(ctx):

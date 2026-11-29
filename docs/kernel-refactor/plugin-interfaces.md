@@ -218,3 +218,58 @@ class AnswerGate(Protocol):            # 用户对持久化提问的答复；按
 | 模型计量 `long_context_cutoff` | `context_budget.stage_summary_threshold` | 异常原样抛出；没注册时是 None | — |
 | 答复闸门 `check` | `question._resolve` 收到答案（不含拒绝）时、交给助理接管和应用之前；不在事务里 | 抛出即拒绝这次答复，异常到调用方 | 注册顺序，第一个拒绝生效 |
 | 答复闸门 `accepted_locked` | `resolve_locked` 接受答案时，在锁住会话的那个事务里 | 只许改传进来的会话行，不做 I/O；异常原样抛出 | 注册顺序 |
+
+## 带类型的结局、Task 挂起检查、运行参与者、回合策略（助理搬迁第三波，2026-11-29）
+
+助理搬出内核时加的五个接口，都在 `agent/extensions.py`，现在唯一的使用者是 `assistant/plugin.py`。每个调用点怎样落实每种结局、挂起检查在哪个事务里、改动前后的对照，见 `docs/kernel-refactor/assistant-outcomes.md`。
+
+```python
+class Outcome(StrEnum): ABORT; END_TURN; FAIL_TURN; FAIL_STEP   # REFUSALS = {ABORT, FAIL_TURN, FAIL_STEP}
+
+@dataclass(frozen=True)
+class Refusal:                          # 内核读到的一个异常：结局、稳定代码、公开消息，外加工具卡的标题和两种错误文字
+    outcome: Outcome; code: str; message: str; plugin: str = ""
+    title: str = ""; not_started: str | None = None; started: str | None = None
+
+class StepRefused(Exception): ...       # 内核自己拒绝一次请求（FAIL_STEP），带代码
+
+class OutcomeClassifier(Protocol):      # 注册顺序，第一个非 None 生效；不抛异常、不做 I/O
+    name: str
+    def classify(self, error) -> Refusal | None: ...
+
+class HoldPoint(StrEnum): RUN_RESERVE; RUN_RECOVER; CHECKPOINT; INPUT_CLAIM; ANSWER_APPLY; RUN_START; STEP; MODEL_REQUEST; ATTACHMENTS; HEARTBEAT
+
+@dataclass(frozen=True)
+class Claim: plugin: str; kind: str; id: str = ""      # 插件发、插件认，内核经 reserve_run(claims=...) 透传
+
+class HoldCheck(Protocol):             # *_locked 在调用方事务里、内核锁住 session 之后；只锁插件自己的行，不提交
+    name: str
+    async def held_locked(self, db, session, point, *, lock=False, claims=()) -> Any: ...
+    async def require_locked(self, db, session, point, *, lock=False, claims=()) -> None: ...
+    async def held(self, session_id, user_id, point) -> Any: ...
+    async def require(self, session_id, user_id, point, *, abort=None) -> None: ...
+
+class RunParticipant(Protocol):        # 在驱动的预留、接管、释放事务里，内核自己的写之后
+    name: str
+    async def reserved_locked(self, db, session, state, claims) -> None: ...
+    async def recovered_locked(self, db, session, state, record) -> None: ...
+    async def released_locked(self, db, session, ending_run) -> None: ...
+
+class AgentChoice(Protocol):           # 第一个非 None 生效
+    name: str
+    async def agent_for_turn(self, session, user_message_id) -> str | None: ...
+
+class FollowThrough(Protocol):         # 只在循环本来会再走一步时被问；第一个提醒生效
+    name: str
+    async def reminder(self, reply: StoppedReply) -> str | None: ...
+```
+
+| 接口 | 何时调用 | 失败策略 | 顺序 |
+|---|---|---|---|
+| 结局分类 | 内核捕获异常的约二十处，经 `refusal_of` / `outcome_of` / `refused` | 分类器本身不抛异常；分不出来（None）就按普通异常处理 | 注册顺序，第一个回答生效；内核自己的 `StepRefused` 先于任何插件 |
+| 挂起检查 | 见 `HoldPoint` 的十个点 | `require*` 抛插件自己的异常，`require` 先置 `abort`；`held*` 返回挂起对象或 None | `require*` 按注册顺序全部执行，第一个抛出生效；`held*` 第一个非 None 生效 |
+| 运行参与者 | `reserve_run` 写完并 flush 驱动状态之后；`reserve_recovered_run` 追加 `turn.recovered` 之后（只在 `reserved`）；`RunLease.release` 释放了这一代之后、写会话状态之前 | 异常回滚整个事务，和内核自己的失败一样；只经 `db` 写，不提交；只有恢复认领可以改驱动状态的 `trigger_message_id` | 注册顺序 |
+| 选 agent | `_resolve_step_agent` 解析出本轮 agent 之后、同步到会话之前 | 异常到运行 | 注册顺序，第一个非 None 生效 |
+| 再走一步 | `_record_step_reply`：回复以 stop 结束且有文字、没中止、还有步数和请求次数、本轮还没提醒过 | 异常到运行 | 注册顺序，第一个提醒生效 |
+
+不注册任何插件时：没有异常有结局（内核的 `StepRefused` 除外），没有挂起，没有参与者，agent 由用户消息决定，不会多走一步。

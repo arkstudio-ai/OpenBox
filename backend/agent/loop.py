@@ -98,7 +98,7 @@ from agent.tool_runtime import (
     enforce_serialized_payload_limits,
 )
 from agent.exposure_signals import collect_exposure_signals
-from agent.tool_exposure import continuation_ids, preferred_editor_id, step_requested_ids
+from agent.tool_exposure import RevealBudgetExceeded, continuation_ids, preferred_editor_id, step_requested_ids
 from agent.prompt_visibility import build_tool_visibility_fragment
 from agent.retry import ContextOverflowError, is_context_overflow, is_retryable, retry_delay
 from agent.message_projection import project_messages
@@ -1416,7 +1416,7 @@ async def _commit_reveals(
         exposure_config=r.config.tool_exposure,
     )
     if not promised <= next_runtime.step_executable_ids:
-        raise ValueError("Requested tool schemas cannot fit the next step's definition budget; no tools were revealed. Narrow the capability request.")
+        raise RevealBudgetExceeded("Requested tool schemas cannot fit the next step's definition budget; no tools were revealed. Narrow the capability request.")
     from session.internal_parts import ToolRevealEvent, commit_tool_reveals
 
     from agent.hooks import current_tool_context

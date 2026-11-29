@@ -57,6 +57,10 @@ _TURN_RESEARCH_TOOLS = frozenset({
 })
 BROWSER_ACTION_CHILD_IDS = frozenset({"bash", "view_image"})
 
+
+class RevealBudgetExceeded(ValueError):
+    """The requested tools do not fit the next step's definition budget; nothing was revealed."""
+
 AGENT_RESIDENT_IDS: Mapping[str, frozenset[str]] = MappingProxyType({
     "build": BUILD_RESIDENT_IDS,
     "plan": frozenset({"bash", "read", "glob", "grep", "question", "plan_exit", "memory_prepare", "memory_search", "memory_read_sources", "memory_read_more", "current_task_state"}),

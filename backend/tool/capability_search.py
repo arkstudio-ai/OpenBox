@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import inspect
 import re
+from itertools import combinations
 
 from pydantic import BaseModel, Field, field_validator
 
-from agent.tool_exposure import EligibleCatalog
+from agent.tool_exposure import EligibleCatalog, RevealBudgetExceeded
 from tool.tool import ToolContext, ToolResult, define_tool
 
 
@@ -104,9 +105,9 @@ def _rank(
 #: Description of the logical discovery slot while the switch is on.
 BATCH_FETCH_DESCRIPTION = (
     "Fetch OpenBox capabilities whose definitions are not supplied yet. When you know the names "
-    "(for example from the built-in tool list), pass every tool the task will need in names, in one "
-    "call; each name is answered in one line and fetched definitions are supplied on the next step. "
-    "Otherwise describe the capability in query."
+    "(for example from the built-in tool list), pass the tools the task will need in names, up to 5 "
+    "in one call; each name is answered in one line and fetched definitions are supplied on the next "
+    "step. Otherwise describe the capability in query."
 )
 _BATCH_HINT_CHARS = 100
 
@@ -133,28 +134,34 @@ def _already_callable(catalogue: EligibleCatalog, ctx: ToolContext, name: str) -
     return None
 
 
-async def _commit_largest_prefix(commit, selected: list[str], catalogue: EligibleCatalog):
-    """Reveal as many requested tools, in the order asked, as the next step can hold.
+async def _commit_largest_fit(commit, selected: list[str], catalogue: EligibleCatalog):
+    """Reveal the largest set of the requested tools the next step can hold.
 
     The commit callback checks that the whole set fits the next step's
     definition budget before it records anything, so a refused attempt has
-    no effect. Returns the revealed ids; re-raises when even one does not fit.
+    no effect. Sets are tried from the largest down, and within one size in
+    the order asked (at most 31 attempts for the five names a call carries),
+    so a first name too large for the budget no longer blocks the names after
+    it. Only a budget refusal is retried: a stale catalogue or a changed
+    schema propagates at once. Re-raises the refusal when not even one fits.
     """
+    refusal: RevealBudgetExceeded | None = None
     for size in range(len(selected), 0, -1):
-        chosen = tuple(selected[:size])
-        try:
-            outcome = commit(
-                chosen,
-                catalogue.generation,
-                {tool_id: catalogue.entries[tool_id].schema_digest for tool_id in chosen},
-            )
-            if inspect.isawaitable(outcome):
-                await outcome
-        except ValueError:
-            if size == 1:
-                raise
-            continue
-        return list(chosen)
+        for chosen in combinations(selected, size):
+            try:
+                outcome = commit(
+                    chosen,
+                    catalogue.generation,
+                    {tool_id: catalogue.entries[tool_id].schema_digest for tool_id in chosen},
+                )
+                if inspect.isawaitable(outcome):
+                    await outcome
+            except RevealBudgetExceeded as exc:
+                refusal = exc
+                continue
+            return list(chosen)
+    if refusal is not None:
+        raise refusal
     return []
 
 
@@ -195,8 +202,8 @@ async def _execute_batch_fetch(
                 output="Matches were found, but reveal state could not be committed safely.",
                 metadata={"blocked": True},
             )
-        fetched = await _commit_largest_prefix(commit, candidates, catalogue)
-    did_not_fit = [catalogue.entries[tool_id].provider_name for tool_id in candidates[len(fetched):]]
+        fetched = await _commit_largest_fit(commit, candidates, catalogue)
+    did_not_fit = [catalogue.entries[tool_id].provider_name for tool_id in candidates if tool_id not in fetched]
     over_limit_names = [catalogue.entries[tool_id].provider_name for tool_id in over_limit]
 
     lines: list[str] = []

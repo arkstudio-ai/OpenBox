@@ -683,12 +683,11 @@ async def recover_controls(*, task_id=None, launch=True, limit=50):
         if task_id:
             query = query.where(AssistantCommand.target_id == task_id)
         commands = list((await db.scalars(query.order_by(AssistantCommand.created_at, AssistantCommand.id).limit(limit))).all())
-    from assistant.plugin import resume_claim
     leases = []
     for command in commands:
         try:
             lease = await reserve_run(command.receipt["execution_session_id"], command.actor_user_id,
-                                      claims=(resume_claim(command.id),))
+                                      assistant_resume_command_id=command.id)
         except AssistantError as exc:
             try:
                 await block_resume(command, exc.code)

@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session as SyncSession
 
 from bus import bus
 from core.log import create_logger
-from db.base import get_db_session, hold_for_transaction
+from db.base import get_db_session
 from db.models.question import QuestionCheckpoint, SessionExecution
 from session.internal_parts import begin_session_write, lock_owned_session, session_exposure_lock
 
@@ -285,7 +285,7 @@ async def assert_current(boundary: str, *, progress: bool = False) -> None:
 
 async def run_auxiliary(ticket: RunTicket, purpose: str, work):
     """Await work that may outlive its run but never its turn (title, suggestions)."""
-    from agent.timing import current as current_timing
+    from agent.latency import current as current_timing
     # create_task copies ContextVars. This work is never awaited by the
     # foreground reply, so its model wait is not on that reply's critical
     # path and must not erase concurrent SQL/CPU time from its latency.
@@ -339,7 +339,7 @@ def _discard_after_rollback(session, previous_transaction) -> None:
 
 async def get_run_trace(ticket: RunTicket):
     """Load the accepted task identity; never infer it from the latest message."""
-    from agent.recording import enabled, parse_identity
+    from trajectory import TraceContext, enabled
     if not enabled(ticket.user_id):
         return None
     async with get_db_session() as db:
@@ -347,14 +347,15 @@ async def get_run_trace(ticket: RunTicket):
         if (execution is None or execution.user_id != ticket.user_id
                 or not execution.trace_context):
             return None
-        context = parse_identity(execution.trace_context)
+        context = TraceContext.parse(execution.trace_context)
         if context is None or context.run_id != ticket.run_id or context.generation != ticket.generation:
             return None
         return context
 
 
 async def _record_run_started(db, session, execution, ticket, *, resumed: bool):
-    from agent.recording import activity_identity as activity_context, current, markers, record
+    from trajectory import current, record
+    from trajectory.producers import activity_context, markers
     inherited = current()
     saved = execution.trace_context
     if inherited and inherited.user_id == ticket.user_id and (
@@ -399,12 +400,12 @@ def _remember_run_start(run_id: str) -> None:
 
 async def _record_run_terminal(db, execution, ticket, *, status: str, reason: str | None = None,
                                event_type: str = "run.finished"):
-    from agent.recording import enabled, parse_identity, record
+    from trajectory import TraceContext, enabled, record
     # The first terminal path takes the start time, whether or not it records a fact.
     started = _trace_run_started.pop(ticket.run_id, None)
     if not enabled(ticket.user_id) or not execution.trace_context:
         return
-    context = parse_identity(execution.trace_context)
+    context = TraceContext.parse(execution.trace_context)
     if context is None or context.run_id != ticket.run_id:
         return
     # One terminal fact per run, whichever of finish, invalidation and recovery
@@ -457,19 +458,13 @@ async def lock_for_write(db, session_id: str, user_id: str, *, fence: bool = Tru
 
 
 async def execution_locked(db, session_id: str, user_id: str) -> SessionExecution:
-    """Caller must already hold the owned session row's write lock.
-
-    The row stays loaded for the rest of the transaction, so later reads of
-    it under the same lock (recording markers, admission) do not select it
-    again.
-    """
+    """Caller must already hold the owned session row's write lock."""
     execution = await db.get(SessionExecution, session_id)
     if execution is None:
         execution = SessionExecution(session_id=session_id, user_id=user_id, generation=0,
                                      run_progress=False, resume_pending=False, updated_at=now())
         db.add(execution)
         await db.flush()
-    hold_for_transaction(db, execution)
     return execution
 
 
@@ -670,16 +665,16 @@ async def finish_run(ticket: RunTicket, *, failed: bool = False, interrupted: bo
         session.status = status
         execution.updated_at = now()
         if status == "error" or (status == "idle" and completed and not interrupted):
-            from agent.extensions import run_finished_locked
-            await run_finished_locked(db, session, ticket, failed=status == "error")
+            from notifications.events import task_finished
+            await task_finished(db, session, ticket, failed=status == "error")
         # An abort signal (user stop, shutdown, revocation) is not a completion.
         trace_status = ("cancelled" if interrupted or aborted else "failed" if failed else
                         "waiting" if status in ("waiting_input", "queued") else "completed")
         await _record_run_terminal(db, execution, ticket, status=trace_status,
                                    reason="interrupted" if interrupted else "aborted" if aborted else None)
         if completed and not interrupted and not aborted and status == "idle" and execution.trace_context:
-            from agent.recording import parse_identity, record
-            context = parse_identity(execution.trace_context)
+            from trajectory import TraceContext, record
+            context = TraceContext.parse(execution.trace_context)
             # A regenerated reply or an accepted plan completes the same turn again.
             if (context is not None and context.session_id == ticket.session_id and session.kind != "cron"
                     and _claim_once(db, _finished_turns, str(context.turn_id))):
@@ -699,7 +694,6 @@ async def invalidate_locked(db, execution: SessionExecution, status: str = "supe
         QuestionCheckpoint.status.in_(("pending", "answered", "rejected")),
     ))).all()
     from question import surface
-    from agent.extensions import question_invalidated_locked, question_superseded_locked
     if rows:
         from db.models.session import Session
         session = await db.get(Session, execution.session_id)
@@ -708,11 +702,18 @@ async def invalidate_locked(db, execution: SessionExecution, status: str = "supe
         from question.question import checkpoint_context, record_checkpoint
         # Adopt a legacy pending question before changing its persisted state.
         await checkpoint_context(db, row, execution)
-        if status == "superseded" and await question_superseded_locked(db, session, execution, row):
-            # Conversation generations are not task identities: a product kept
-            # its exact decision alive while a new topic gets its own run.
+        from assistant.pending import detachable, detach_locked, finish_locked
+        if status == "superseded" and detachable(row, session):
+            # Conversation generations are not task identities. Keep the exact
+            # preparation/confirmation alive while a new topic gets its own run.
+            if row.status in ("answered", "rejected"):
+                row.detached = True
+                await finish_locked(db, session, execution, row)
+            else:
+                await detach_locked(db, session, row)
             continue
-        await question_invalidated_locked(db, row)
+        from notifications.events import cancel_event
+        await cancel_event(db, row.user_id, f"question:{row.id}")
         row.status = status
         row.updated_at = now()
         await record_checkpoint(db, row, execution, "question.cancelled",
@@ -758,12 +759,12 @@ async def cancel_session(session_id: str, user_id: str, *, expected_run_id: str 
     async with transaction(session_id, user_id, fence=False) as (db, session, execution):
         if expected_run_id is not None and execution.run_id != expected_run_id:
             return
-        if expected_run_id is not None:
-            from agent.extensions import run_cancel_requested_locked
-            await run_cancel_requested_locked(db, session, expected_run_id=expected_run_id)
+        if expected_run_id is not None and session.kind == "assistant":
+            from assistant.report_stop import stop_report_locked
+            await stop_report_locked(db, session, expected_run_id=expected_run_id)
         if execution.run_id and execution.trace_context:
-            from agent.recording import parse_identity, record
-            context = parse_identity(execution.trace_context)
+            from trajectory import TraceContext, record
+            context = TraceContext.parse(execution.trace_context)
             if context is not None:
                 await record("run.cancel_requested", {"reason": "user_cancel"}, db=db, context=context)
         rows = await invalidate_locked(db, execution, "cancelled")
@@ -796,8 +797,8 @@ async def _recover_expired_run(session_id: str, user_id: str) -> None:
         session.status = status
         if status == "error":
             execution.resume_error = "Execution interrupted. Your answers are saved; send a message to continue."
-            from agent.extensions import run_finished_locked
-            await run_finished_locked(db, session, expired, failed=True)
+            from notifications.events import task_finished
+            await task_finished(db, session, expired, failed=True)
         resume_error = execution.resume_error
         _after_commit(db, lambda: revoke(expired.run_id, "lease_lost"))
     await publish_status(session_id, user_id, status, error=(

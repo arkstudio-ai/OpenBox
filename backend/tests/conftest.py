@@ -4,24 +4,10 @@ import atexit
 import os
 import shutil
 import tempfile
-from types import SimpleNamespace
 
-# Hermetic configuration, before anything below imports core.config, litellm or main.
-# A test sees only the config it sets up: no developer's private backend/openbox.json
-# (the working directory's project file), ~/.config/openbox/openbox.json, OPENBOX_CONFIG
-# or inline OPENBOX_CONFIG_CONTENT, and no backend/.env, which main.py loads on import
-# and litellm in its DEV mode (find_dotenv from site-packages up to the checkout).
-# Subprocesses a test starts inherit all of it. A test that needs file-based config
-# uses the ``config_files`` fixture (or sets OPENBOX_CONFIG itself).
-for _name in ("OPENBOX_CONFIG", "OPENAGENT_CONFIG", "OPENBOX_CONFIG_CONTENT", "OPENAGENT_CONFIG_CONTENT"):
-    os.environ.pop(_name, None)
-os.environ["OPENBOX_CONFIG_DISCOVERY"] = "off"
-os.environ["PYTHON_DOTENV_DISABLED"] = "1"
-os.environ["LITELLM_MODE"] = "PRODUCTION"
-
-import pytest  # noqa: E402
-from db.base import Base, init_engine, close_engine, get_db_session  # noqa: E402
-from tests.offline_wuying import pytest_runtest_protocol  # noqa: E402,F401
+import pytest
+from db.base import Base, init_engine, close_engine, get_db_session
+from tests.offline_wuying import pytest_runtest_protocol  # noqa: F401
 
 # The spool is the default recording sink. Unless the shell picked a spool
 # directory, whatever tests emit lands in a throwaway one, never under
@@ -31,41 +17,12 @@ if not os.environ.get("TRAJECTORY_SPOOL_DIR"):
     os.environ["TRAJECTORY_SPOOL_DIR"] = _TEST_SPOOL_DIR
     atexit.register(shutil.rmtree, _TEST_SPOOL_DIR, ignore_errors=True)
 
-# Recording switches from the shell that started pytest. Before .env loading was
-# switched off above, importing litellm or main.py loaded backend/.env for the rest
-# of the run, and TRAJECTORY_RECORDING_ENABLED=true there turned recording on for
-# tests written against the default; a test that sets one must not leak it either.
+# Recording switches from the shell that started pytest. Importing litellm (in
+# its default DEV mode) or main.py loads backend/.env for the rest of the run,
+# and TRAJECTORY_RECORDING_ENABLED=true there would turn recording on for tests
+# written against the default; they then fail with ownership errors depending
+# on which module happened to be imported first.
 _SHELL_TRAJECTORY_ENV = {k: v for k, v in os.environ.items() if k.startswith("TRAJECTORY_")}
-
-
-def _production_kernel_extensions():
-    """The plugins main.py registers; a test that wants none uses ``agent.extensions.use``."""
-    from agent.extensions import KernelExtensions
-    from assistant.plugin import AssistantPlugin
-    from billing.plugin import BillingPlugin
-    from light.persona import LightPromptPlugin
-    from memory.plugin import MemoryCleanup, MemoryPlugin
-    from notifications.plugin import NotificationsPlugin
-    from project.plugin import ProjectPlugin
-    from sandbox.plugin import SandboxPlugin
-    from tool.builtin_catalog import BuiltinToolsPlugin
-    from tool.domain_packs import PlatformToolPacks
-    from tool.product_plugin import ProductToolsPlugin
-    from trajectory.plugin import TrajectoryPlugin
-    from video.tool_pack import VideoToolPacks
-    return (KernelExtensions()
-            .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
-            .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin())
-            .add(LightPromptPlugin()).add(PlatformToolPacks()).add(VideoToolPacks())
-            .add(BillingPlugin()).add(ProjectPlugin()).add(NotificationsPlugin()))
-
-
-@pytest.fixture(autouse=True)
-def kernel_extensions():
-    """Every test starts with the production plugin set installed and leaves it installed."""
-    from agent.extensions import use
-    with use(_production_kernel_extensions()) as registry:
-        yield registry
 
 
 @pytest.fixture(autouse=True)
@@ -119,22 +76,6 @@ def event_loop():
 
 
 @pytest.fixture(autouse=True)
-async def settle_inbox_wakes():
-    """Let the local Inbox wake a finished run schedules end inside the test that ran it.
-
-    ``agent.inbox.schedule_inbox_wake`` starts it as a fire-and-forget task. On the
-    session-wide event loop it would otherwise run into the next test, which may
-    already use another database (the in-memory one loses its tables if the
-    shared connection is replaced under it).
-    """
-    yield
-    pending = [task for task in asyncio.all_tasks()
-               if task.get_name().startswith("agent-inbox-dispatch:") and not task.done()]
-    if pending:
-        await asyncio.wait(pending, timeout=10)
-
-
-@pytest.fixture(autouse=True)
 async def ensure_test_db():
     """Ensure a test database engine exists for every test.
 
@@ -153,28 +94,6 @@ async def db_session():
     """Get a test database session."""
     async with get_db_session() as session:
         yield session
-
-
-@pytest.fixture
-def config_files(tmp_path, monkeypatch):
-    """Opt in to file-based config, found in this test's own directories, never the developer's.
-
-    Discovery of the global and project files is on again: ``global_file`` is
-    ``$XDG_CONFIG_HOME/openbox/openbox.json`` and the working directory is ``project_dir``,
-    whose ``openbox.json`` is the project file. The test writes whichever it needs (and may
-    set OPENBOX_CONFIG or OPENBOX_CONFIG_CONTENT too); the cached config is dropped, so the
-    next ``get_config()`` reads them, and restored afterwards.
-    """
-    import core.config
-    home, project = tmp_path / "xdg-config", tmp_path / "project"
-    (home / "openbox").mkdir(parents=True)
-    project.mkdir()
-    monkeypatch.delenv("OPENBOX_CONFIG_DISCOVERY", raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(home))
-    monkeypatch.chdir(project)
-    monkeypatch.setattr(core.config, "_config", None)
-    return SimpleNamespace(global_file=home / "openbox" / "openbox.json", project_dir=project,
-                           project_file=project / "openbox.json")
 
 
 @pytest.fixture

@@ -3,7 +3,7 @@
 Waiting for headers includes gateway queuing and model work; it is not a
 measurement of model compute alone. Never log request bodies, headers or URLs.
 The body span is elapsed stream lifetime (including consumer pauses); exact
-external wait versus application time still comes from agent.timing.
+external wait versus application time still comes from agent.latency.
 """
 import asyncio
 import inspect
@@ -24,7 +24,6 @@ CAPTION_FIRST_PROGRESS_SECONDS = 30.0
 IDLE_PROGRESS_SECONDS = 60.0
 _current = ContextVar("gateway_observation", default=None)
 _clients = weakref.WeakKeyDictionary()
-_responses_clients = weakref.WeakKeyDictionary()
 
 
 class GatewayTimeout(ModelResponseDeadline):
@@ -107,14 +106,8 @@ class Observation:
                 and self.failure_phase in {"connect", "tls"}):
             error._openbox_pre_dispatch = PreDispatchFailure(self.failure_phase)
 
-    async def chunks(self, stream, progress=None):
-        """``stream`` under the progress deadlines; ``progress(chunk)`` says whether a chunk is model progress.
-
-        The default reads Chat Completions chunks; the Responses adapter passes
-        its own rule for SSE events.
-        """
+    async def chunks(self, stream):
         iterator = stream.__aiter__()
-        is_progress = progress or _chat_progress
         while True:
             try:
                 async with asyncio.timeout_at(self.deadline):
@@ -123,7 +116,11 @@ class Observation:
                 return
             except TimeoutError as exc:
                 raise GatewayTimeout("first_progress" if self.first_progress_ms is None else "stream_idle") from exc
-            if is_progress(chunk):
+            # Role-only chunks and SSE heartbeats do not prove model progress.
+            choices = getattr(chunk, "choices", []) or []
+            if any(getattr(c, "finish_reason", None) or any(
+                    getattr(getattr(c, "delta", None), field, None)
+                    for field in ("content", "reasoning_content", "tool_calls", "function_call")) for c in choices):
                 if self.first_progress_ms is None:
                     self.first_progress_ms = (time.monotonic() - self.started) * 1000
                 self.deadline = asyncio.get_running_loop().time() + self.idle_seconds
@@ -151,27 +148,10 @@ class Observation:
         }, ensure_ascii=False))
 
 
-def _chat_progress(chunk) -> bool:
-    # Role-only chunks and SSE heartbeats do not prove model progress.
-    choices = getattr(chunk, "choices", []) or []
-    return any(getattr(c, "finish_reason", None) or any(
-        getattr(getattr(c, "delta", None), field, None)
-        for field in ("content", "reasoning_content", "tool_calls", "function_call")) for c in choices)
-
-
 async def _on_request(request):
     observation = _current.get()
     if observation is not None:
         await observation.on_request(request)
-
-
-def _pooled(clients, create):
-    """The HTTP pool of the running event loop, created again once closed."""
-    loop = asyncio.get_running_loop()
-    client = clients.get(loop)
-    if client is None or getattr(client, "is_closed", False):
-        client = clients[loop] = create()
-    return client
 
 
 def sdk_client(provider, timeout):
@@ -180,9 +160,12 @@ def sdk_client(provider, timeout):
         return None  # preserve SDK/environment resolution for unconfigured routes
     from openai import AsyncOpenAI
     from agent.sse_transport import preserve_completed_sse
-    client = _pooled(_clients, lambda: httpx.AsyncClient(
-        timeout=timeout, event_hooks={"request": [_on_request], "response": [preserve_completed_sse]},
-        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=30)))
+    loop = asyncio.get_running_loop()
+    client = _clients.get(loop)
+    if client is None or client.is_closed:
+        client = _clients[loop] = httpx.AsyncClient(
+            timeout=timeout, event_hooks={"request": [_on_request], "response": [preserve_completed_sse]},
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=30))
     return AsyncOpenAI(api_key=provider["api_key"], base_url=provider["api_base"],
                        organization=provider.get("organization"), http_client=client,
                        max_retries=0, timeout=timeout)
@@ -206,27 +189,7 @@ async def close_stream(stream):
             await result
 
 
-def responses_client():
-    """The Responses adapter's HTTP pool for the running event loop.
-
-    It replaces a client per request, so it keeps that client's behaviour:
-    no cap on concurrent connections, and timeouts passed per request.
-    Completed SSE bodies are drained (as for the SDK pool) so the
-    connection goes back to the pool; a cancelled or unfinished stream
-    closes its connection instead. ``close_clients`` closes it on shutdown.
-    The request hook traces transport phases only while an ``Observation``
-    dispatches (agent_tuning ``unified_model_channel_rules``); otherwise it
-    does nothing.
-    """
-    from agent.sse_transport import preserve_completed_sse
-    return _pooled(_responses_clients, lambda: httpx.AsyncClient(
-        event_hooks={"request": [_on_request], "response": [preserve_completed_sse]},
-        limits=httpx.Limits(max_connections=None, max_keepalive_connections=20, keepalive_expiry=30)))
-
-
 async def close_clients():
-    loop = asyncio.get_running_loop()
-    for clients in (_clients, _responses_clients):
-        client = clients.pop(loop, None)
-        if client is not None and getattr(client, "aclose", None) is not None:
-            await client.aclose()
+    client = _clients.pop(asyncio.get_running_loop(), None)
+    if client is not None:
+        await client.aclose()

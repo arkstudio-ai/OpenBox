@@ -37,7 +37,7 @@ async def probes(gateway, monkeypatch):
     async def allow(**kwargs):
         permissions.append((kwargs, current_tool_context().part_id))
 
-    monkeypatch.setattr("agent.tool_permission.perm_mod.ask", allow)
+    monkeypatch.setattr("agent.hooks.perm_mod.ask", allow)
 
     async def respond(request):
         await transport(request)  # SQL must already contain submitting + resource identity.
@@ -136,7 +136,7 @@ async def test_control_change_while_waiting_for_approval_still_blocks_body(probe
         row, = await effects_for(ctx)
         assert row.state == "succeeded"
         await close(resource)
-    monkeypatch.setattr("agent.tool_permission.perm_mod.ask", allow_after_close)
+    monkeypatch.setattr("agent.hooks.perm_mod.ask", allow_after_close)
     hooks, prepared = await prepare(ctx, "write", args, write_tool.execute)
     assert prepared.blocked_result is None
     result = await dispatch(hooks, prepared)
@@ -255,7 +255,7 @@ async def test_real_v2_server_probes_then_executes_with_distinct_pinned_receipts
     await new_tool_call(ctx, tool.id, args)
     async def allow(**_kwargs):
         return None
-    monkeypatch.setattr("agent.tool_permission.perm_mod.ask", allow)
+    monkeypatch.setattr("agent.hooks.perm_mod.ask", allow)
     hooks, prepared = await prepare(ctx, tool.id, args, tool.execute)
     assert prepared.blocked_result is None
     result = await dispatch(hooks, prepared)

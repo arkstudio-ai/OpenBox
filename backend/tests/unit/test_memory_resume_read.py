@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from memory import recall_ahead
+from agent import recall_ahead
 from models.message import MessageWithParts, TextPart, ToolPartData
 from tests.unit.test_memory_lazy_read import preparation_args
 from tests.unit.test_memory_read_protocol import context

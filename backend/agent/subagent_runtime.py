@@ -407,7 +407,8 @@ async def accept_spawn(
             trigger_now = cloned["next_created_at"]
         descriptor_id = ascending("subagent")
         activation_id = ascending("activation")
-        from agent.recording import activity_identity as activity_context, bind, record
+        from trajectory import bind, record
+        from trajectory.producers import activity_context
         parent_trace = await activity_context(db, user_id, parent_session_id,
             call_id=parent_part_id, part_id=parent_part_id, message_id=parent_message_id)
         child_trace = parent_trace.derive(source_session_id=child_row.id, agent_id=descriptor_id,
@@ -1297,9 +1298,9 @@ def _error_result(
 
 async def _project_result(raw: dict) -> dict:
     """Store only a bounded, public ToolResult projection in the outbox."""
-    from tool.truncation import bound_tool_output
+    from tool.truncation import truncate_output
 
-    truncated = await bound_tool_output(str(raw.get("output") or ""))
+    truncated = await truncate_output(str(raw.get("output") or ""))
     raw_metadata = raw.get("metadata")
     raw_metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
     metadata: dict[str, Any] = {}
@@ -1395,7 +1396,8 @@ async def _complete_locked(
             descriptor.settled_at = now
         descriptor.updated_at = now
     from db.models.question import SessionExecution
-    from agent.recording import activity_identity as activity_context, record
+    from trajectory import record
+    from trajectory.producers import activity_context
     execution = await db.get(SessionExecution, activation.child_session_id)
     context = await activity_context(db, activation.user_id, activation.child_session_id,
         saved=execution.trace_context if execution is not None else None)

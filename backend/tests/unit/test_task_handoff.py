@@ -22,17 +22,16 @@ from agent.task_handoff import (
     TASK_CHILD_INTERRUPTED,
     TASK_CHILD_NO_TERMINAL_RESULT,
     TaskHandoffFenceError,
-    TaskHandoffRef,
     bind_task_handoff_child,
     complete_task_handoff_from_transcript,
+    create_task_handoff,
     recover_task_handoff_outboxes,
     unbound_task_handoffs,
 )
-from core.identifier import ascending
 from db.base import Base, close_engine, get_db_session, init_engine
 from db.models.agent_driver import AgentDriverState
 from db.models.message import Message
-from db.models.part import Part, public_part_data
+from db.models.part import Part
 from db.models.project import Project
 from db.models.session import Session
 from db.models.task_handoff import TaskHandoff
@@ -51,81 +50,6 @@ async def _isolate_task_handoff_rows(ensure_test_db, tmp_path):
         await connection.run_sync(Base.metadata.create_all)
     yield
     await close_engine()
-
-
-async def _write_legacy_handoff(
-    *,
-    user_id: str,
-    parent_session_id: str,
-    parent_message_id: str,
-    parent_part_id: str,
-    parent_run_id: str,
-    parent_generation: int,
-    child_session_id: str,
-    child_trigger_message_id: str,
-    task_title: str,
-    subagent_type: str,
-) -> TaskHandoffRef:
-    """A handoff row as the retired ``create_task_handoff`` wrote it.
-
-    Production no longer creates handoffs (Task children go through
-    ``agent.subagent_runtime``); recovery still binds, completes and rejoins
-    the rows that exist. This writes the same row, parent-part pointer and
-    canonical part event, without the live-parent checks the writer made.
-    """
-    from session.agent_event_log import append_part_event_locked, ensure_surface_seed_locked
-    from session.internal_parts import begin_session_write
-
-    handoff_id = ascending("handoff")
-    now = datetime.now(timezone.utc)
-    async with get_db_session() as db:
-        await begin_session_write(db)
-        parent = (await db.execute(select(Session).where(
-            Session.id == parent_session_id).with_for_update())).scalar_one()
-        await db.execute(select(AgentDriverState).where(
-            AgentDriverState.session_id == parent_session_id).with_for_update())
-        parent_message = (await db.execute(select(Message).where(
-            Message.id == parent_message_id))).scalar_one()
-        part = (await db.execute(select(Part).where(
-            Part.id == parent_part_id).with_for_update())).scalar_one()
-        await ensure_surface_seed_locked(db, parent)
-        part_data = dict(part.data or {})
-        part_data["metadata"] = {
-            **dict(part_data.get("metadata") or {}),
-            "child_session_id": child_session_id,
-            "subagent_type": subagent_type,
-            "task_handoff_id": handoff_id,
-        }
-        part.data = public_part_data(part_data)
-        db.add(TaskHandoff(
-            id=handoff_id,
-            user_id=user_id,
-            parent_session_id=parent_session_id,
-            parent_message_id=parent_message_id,
-            parent_part_id=parent_part_id,
-            parent_run_id=parent_run_id,
-            parent_generation=parent_generation,
-            child_session_id=child_session_id,
-            child_trigger_message_id=child_trigger_message_id,
-            state="accepted",
-            task_title=task_title[:255],
-            subagent_type=subagent_type,
-            created_at=now,
-            updated_at=now,
-        ))
-        await db.flush()
-        await append_part_event_locked(
-            db, parent, part, parent_message, operation="updated",
-            run_fence=(parent_session_id, parent_run_id, parent_generation),
-        )
-    return TaskHandoffRef(
-        id=handoff_id,
-        user_id=user_id,
-        parent_session_id=parent_session_id,
-        parent_part_id=parent_part_id,
-        child_session_id=child_session_id,
-        child_trigger_message_id=child_trigger_message_id,
-    )
 
 
 async def _seed_handoff():
@@ -231,7 +155,7 @@ async def _seed_handoff():
 
     parent_lease = await reserve_run(parent_session_id, user_id)
     await parent_lease.set_phase("running")
-    handoff = await _write_legacy_handoff(
+    handoff = await create_task_handoff(
         user_id=user_id,
         parent_session_id=parent_session_id,
         parent_message_id=parent_message_id,
@@ -291,6 +215,48 @@ async def _add_child_answer(
             },
             created_at=now,
         ))
+
+
+@pytest.mark.asyncio
+async def test_descriptor_and_parent_pointer_are_persisted_under_parent_fence():
+    seed = await _seed_handoff()
+    try:
+        async with get_db_session() as db:
+            row = (
+                await db.execute(
+                    select(TaskHandoff).where(TaskHandoff.id == seed["handoff"].id)
+                )
+            ).scalar_one()
+            part = (
+                await db.execute(
+                    select(Part).where(Part.id == seed["parent_part_id"])
+                )
+            ).scalar_one()
+
+        assert row.parent_run_id == seed["parent_lease"].run_id
+        assert row.parent_generation == seed["parent_lease"].generation
+        assert row.state == "accepted"
+        assert part.data["metadata"] == {
+            "child_session_id": seed["child_session_id"],
+            "subagent_type": "explore",
+            "task_handoff_id": seed["handoff"].id,
+        }
+
+        with pytest.raises(TaskHandoffFenceError, match="no longer live"):
+            await create_task_handoff(
+                user_id="another-user",
+                parent_session_id=seed["parent_session_id"],
+                parent_message_id=seed["parent_message_id"],
+                parent_part_id=seed["parent_part_id"],
+                parent_run_id=seed["parent_lease"].run_id,
+                parent_generation=seed["parent_lease"].generation,
+                child_session_id=seed["child_session_id"],
+                child_trigger_message_id=seed["child_trigger_id"],
+                task_title="cross tenant",
+                subagent_type="explore",
+            )
+    finally:
+        await seed["parent_lease"].release(session_status="error")
 
 
 @pytest.mark.asyncio

@@ -319,11 +319,11 @@ async def test_changed_report_does_not_hide_a_committed_note_or_answer_and_its_o
         assert [note["decision_id"] for note in (await context(ctx))["decisions"]] == [first]
         surface = await load_canonical_model_surface(ctx.session_id, user_id=ctx.user_id, run_fence=ctx.run_fence)
         projected = await project_main_messages(list(surface.messages), ctx=ctx)
-        wire = json.dumps(_to_llm_messages(projected, projected_kind="assistant"))
+        wire = json.dumps(_to_llm_messages(projected, assistant_projection_verified=True))
         assert "NOTE_FROM_HUMAN_WORDS" in wire and "ANSWER_AFTER_READING_THE_REPORT" in wire
         # The earlier history.read observation is not replayed; the model must read again.
         assert original_report.id not in wire and "CHANGED_REPORT_TEXT" not in wire
-        stubbed = json.dumps(_to_llm_messages(list(surface.messages), projected_kind="assistant"))
+        stubbed = json.dumps(_to_llm_messages(list(surface.messages), assistant_projection_verified=True))
         assert "Browser verification is still untested" not in stubbed and "fresh_read_required" in stubbed
     finally:
         await lease.release(session_status="idle")

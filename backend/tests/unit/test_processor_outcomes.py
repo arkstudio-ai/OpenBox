@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from agent import context_pressure, processor as P
+from agent import processor as P
 from agent.agent import AgentDef
 from agent.processor import StepOutcome, process_step
 from agent.retry import ContextOverflowError, RetryableError
@@ -60,7 +60,7 @@ def stub_side_effects(monkeypatch):
     monkeypatch.setattr(P, "save_part", anoop)
     monkeypatch.setattr(P, "update_message_info", anoop)
     monkeypatch.setattr(P, "update_session", anoop)
-    monkeypatch.setattr(context_pressure, "create_compaction", anoop)
+    monkeypatch.setattr(P, "create_compaction", anoop)
     monkeypatch.setattr(P, "_history_for_compaction", anoop)
     monkeypatch.setattr(P.bus, "publish", lambda *a, **k: None)
     # A stream that breaks off part-way is replayed; do not wait between tries.
@@ -243,12 +243,9 @@ async def test_deadline_keeps_partial_reasoning_and_does_not_retry(monkeypatch):
 
 
 async def test_empty_stream_still_returns_a_result(monkeypatch):
-    """Nothing at all came back: not an answer, so the loop retries (c272faea)."""
     result = await run(monkeypatch, events=[])
-    assert result.outcome is StepOutcome.RETRY
+    assert result.outcome is StepOutcome.CONTINUE
     assert result.finish_reason == "unknown"
-    assert result.retry_reason == "Empty model response"
-    assert result.error == "The model returned an empty response"
 
 
 # ── failure classification ──

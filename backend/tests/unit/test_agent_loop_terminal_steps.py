@@ -9,7 +9,7 @@ import uuid
 import pytest
 from sqlalchemy import select
 
-from agent import context_pressure, loop
+from agent import loop
 from agent.driver import reserve_run
 from agent.inbox import accept_inbox_item
 from agent.processor import StepOutcome, StepResult
@@ -181,7 +181,7 @@ def _patch_real_loop_runtime(monkeypatch, *, config, process_step) -> None:
     monkeypatch.setattr(loop, "resolve_images", _messages)
     monkeypatch.setattr(loop.snapshot, "track", _snapshot)
     monkeypatch.setattr(loop, "is_overflow", _not_overflow)
-    monkeypatch.setattr(context_pressure, "prune_tool_outputs", _none)
+    monkeypatch.setattr(loop, "prune_tool_outputs", _none)
     monkeypatch.setattr(loop, "get_model_context_limit", lambda *_args: 128_000)
     monkeypatch.setattr(loop, "process_step", process_step)
     monkeypatch.setattr(loop.bus, "publish", lambda *_args, **_kwargs: None)

@@ -79,7 +79,7 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
             metadata={"error": True, "blocked": True})
 
     from tool.registry import get_tool as registry_tool
-    from agent.extensions import transient_operation
+    from memory.transient_tools import memory_operation
 
     def get_tool(tool_id):
         lookup = ctx._tool_execution_lookup
@@ -88,9 +88,9 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
     async def run_one(inv: Invocation) -> str:
         import copy
         from agent.hooks import ToolHooks
-        from agent import recording
-        from agent.recording import bind, context_for_tool, public_value, record, tool_schema
+        from agent.trajectory import context_for_tool, public_value, tool_schema
         from core.identifier import ascending
+        from trajectory import bind, record
         child = copy.copy(ctx)
         child._capability_revealed_ids = set(ctx._capability_revealed_ids)
         child.part_id = ascending("call")
@@ -100,7 +100,7 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
         trace = await context_for_tool(ctx)
         if trace is not None:
             trace = trace.derive(parent_call_id=trace.call_id, call_id=child.part_id, part_id=None)
-        recording.attach(child, trace)
+        child.trace_context = trace
         tool = get_tool(inv.tool)
         with bind(trace):
             await record("tool.requested", {
@@ -115,7 +115,7 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
                 rejection = "Tool is not available to the current agent."
             elif not tool:
                 rejection = "Tool not found"
-            elif transient_operation(inv.tool, {"input": inv.parameters}):
+            elif memory_operation(inv.tool, {"input": inv.parameters}):
                 rejection = "Call memory and task reads directly so their temporary results retain authorization and version checks."
             elif tool.parallel_safe is False and not getattr(tool, "batch_serial_safe", False):
                 rejection = "Tool is not safe for parallel execution."
@@ -137,11 +137,10 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
                 raise
             except Exception as e:
                 from agent.driver import LeaseLostError
-                from agent.extensions import tool_control_exceptions
                 from question.runtime import RunRevoked
-                # A registered stage's refusal (a Task hold, an exhausted turn
-                # budget) stops the run; it is not this child's error text.
-                if isinstance(e, (RunRevoked, LeaseLostError, *tool_control_exceptions())):
+                from assistant.scheduling import TaskSchedulingHeld
+                from assistant.budget import AssistantBudgetExceeded
+                if isinstance(e, (RunRevoked, LeaseLostError, TaskSchedulingHeld, AssistantBudgetExceeded)):
                     raise
                 return f"[{inv.tool}] Error: {e}"
 

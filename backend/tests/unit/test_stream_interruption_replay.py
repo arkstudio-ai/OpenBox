@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent import context_pressure, processor as P
+from agent import processor as P
 from tool.tool import ToolResult
 
 
@@ -73,7 +73,7 @@ async def _run_step(monkeypatch, attempts, *, saved, executed=None):
 
     monkeypatch.setattr(P, "update_message_info", noop)
     monkeypatch.setattr(P, "update_session", noop)
-    monkeypatch.setattr(context_pressure, "create_compaction", noop)
+    monkeypatch.setattr(P, "create_compaction", noop)
     monkeypatch.setattr(P.bus, "publish", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(P, "retry_delay", lambda *_args, **_kwargs: 0.0)
     monkeypatch.setattr(P, "save_part", capture)

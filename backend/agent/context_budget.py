@@ -34,9 +34,8 @@ class ContextBudget:
 
 
 def stage_summary_threshold(model_id: str) -> int | None:
-    from agent.extensions import long_context_cutoff
+    from billing.pricing import long_context_cutoff
 
-    # The price step of the registered model meter (agent.extensions.ModelMeter).
     cutoff = long_context_cutoff(model_id)
     # Leave about 8% for the next tool result and tokenizer estimation error.
     # Round down to whole thousands (250k for the 272k price step).
@@ -96,7 +95,7 @@ def measure_request(model_id: str, messages: list[dict], prefix: RequestPrefix,
                     *, max_output_tokens: int | None = None,
                     observed_tokens: int = 0) -> ContextBudget:
     from agent.compaction import get_model_context_limit
-    from agent.timing import span
+    from agent.latency import span
     from agent.llm import request_output_tokens
 
     with span("request.measure_context"):

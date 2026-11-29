@@ -9,7 +9,6 @@ from agent import inbox
 from agent.driver import RecoveredDriver, reserve_recovered_run, reserve_run
 from assistant.commands import accept_task_command
 from assistant.control import accept_control_command, recover_controls
-from assistant.plugin import resume_claim
 from assistant.policy import AssistantError
 from assistant.scheduling import TaskSchedulingHeld
 from db.base import get_db_session
@@ -527,7 +526,7 @@ async def test_resume_claim_and_command_application_roll_back_atomically(monkeyp
         raise RuntimeError('before driver commit')
     monkeypatch.setattr(controls, '_bind_resume_locked', fail)
     with pytest.raises(RuntimeError, match='before driver commit'):
-        await reserve_run(created['execution_session_id'], args['user_id'], claims=(resume_claim(receipt['command_id']),))
+        await reserve_run(created['execution_session_id'], args['user_id'], assistant_resume_command_id=receipt['command_id'])
     async with get_db_session() as db:
         assert (await db.get(AgentDriverState, created['execution_session_id'])).phase == 'idle'
         assert (await db.get(AssistantCommand, receipt['command_id'])).state == 'accepted'

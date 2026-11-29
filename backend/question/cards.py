@@ -18,9 +18,7 @@ the suspended tool call) applies unchanged:
 A kind registers once: how to apply the answer, whether the voice call may pick
 an option on the user's spoken word, and its short spoken label. The voice call
 lists and answers registered cards from the registry; nothing else needs a new
-branch per kind. The product that owns a kind registers it at startup
-(``KernelExtensions.add_card_kind``, e.g. ``tool/product_plugin.py``); the
-kernel imports no card module.
+branch per kind.
 """
 from __future__ import annotations
 
@@ -62,12 +60,11 @@ class CardOption:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-#: Kinds registered at run time outside the startup registry (tests, scripts).
 _KINDS: dict[str, CardKind] = {}
 
 
 def register(card: CardKind) -> CardKind:
-    existing = kinds().get(card.kind)
+    existing = _KINDS.get(card.kind)
     if existing is not None and existing is not card:
         raise ValueError(f"Card kind {card.kind!r} is already registered")
     _KINDS[card.kind] = card
@@ -75,13 +72,19 @@ def register(card: CardKind) -> CardKind:
 
 
 def get(kind: str | None) -> CardKind | None:
-    return kinds().get(kind or "")
+    _load()
+    return _KINDS.get(kind or "")
 
 
 def kinds() -> dict[str, CardKind]:
-    """The kinds the installed registry carries, then any registered at run time."""
-    from agent.extensions import card_kinds
-    return {**card_kinds(), **_KINDS}
+    _load()
+    return dict(_KINDS)
+
+
+def _load() -> None:
+    """Import the modules that register kinds; registration is a side effect of import."""
+    import tool.video_model_card  # noqa: F401
+    import tool.example_pick  # noqa: F401
 
 
 def card_of(continuation: dict | None) -> dict | None:

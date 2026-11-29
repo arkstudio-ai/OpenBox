@@ -453,11 +453,10 @@ async def fork_session(
         if project is None:
             raise ValueError("Fork source project is missing or no longer available")
 
-        from agent.extensions import session_created_locked, session_kind
         from session.session import _new_session_record
 
-        if not (source_policy := session_kind(source_row)).forkable:
-            raise ValueError(source_policy.refusal("fork"))
+        if source_row.kind == "assistant":
+            raise ValueError("The fixed personal assistant cannot be forked into an execution session")
         destination_row, new_session = _new_session_record(
             model=source_row.model or "",
             agent=source_row.agent or "build",
@@ -475,7 +474,8 @@ async def fork_session(
         db.add(destination_row)
         await db.flush()
 
-        await session_created_locked(db, destination_row, source_session_id=source_row.id)
+        from assistant.linking import record_isolation_birth_locked
+        await record_isolation_birth_locked(db, destination_row, source_session_id=source_row.id)
 
         copied = await clone_stable_event_prefix_locked(
             db,
@@ -484,8 +484,8 @@ async def fork_session(
             frozen=frozen,
             now=now,
         )
-        from agent.recording import baseline_candidate_in_tx, enabled, new_identity, record
-        from agent.recording import session_identity as session_context
+        from trajectory import TraceContext, enabled, record
+        from trajectory.producers import baseline_candidate_in_tx, session_context
 
         source_context = await session_context(db, user_id, source_session_id) if enabled(user_id) else None
         if source_context is not None:
@@ -497,7 +497,7 @@ async def fork_session(
                         "copied_messages": copied["message_id_map"], "history_mode": "baseline_only"}
             await record("history.forked", {**relation, "direction": "outgoing"},
                          context=source_context, db=db, event_id=f"fork:{new_session.id}:source")
-            destination_context = new_identity(user_id, new_session.id, workspace_id=source.workspace_id)
+            destination_context = TraceContext(user_id, new_session.id, workspace_id=source.workspace_id)
             await baseline_candidate_in_tx(db, user_id=user_id, session_id=new_session.id,
                                            context=destination_context)
             await record("history.forked", {**relation, "direction": "incoming"},

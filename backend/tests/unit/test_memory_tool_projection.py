@@ -21,7 +21,7 @@ from session.agent_event_log import load_canonical_model_surface
 from session.session import create_assistant_message, get_messages, save_part, update_message_info
 from tests.unit.test_memory_pipeline import _finish_turn, pipeline_database  # noqa: F401
 from tests.unit.test_memory_tools import manual_memory, seed_tools, tool_context
-from memory import tools
+from tool import memory_tools as tools
 from tool import batch
 from tool.creator_context import CreatorContextArgs, execute_creator_context
 
@@ -93,7 +93,7 @@ def run_fence(lease):
 
 
 async def tool_history(seed, operation, args):
-    accepted, lease, _ = await _finish_turn(seed, release=False, turn_completed=False)
+    accepted, lease, _ = await _finish_turn(seed, release=False, memory_success=False)
     from agent.inbox import get_inbox_item
     trigger = (await get_inbox_item(accepted.id, user_id=seed[0])).message_id
     assistant = await create_assistant_message(seed[3], trigger, user_id=seed[0], run_fence=run_fence(lease))

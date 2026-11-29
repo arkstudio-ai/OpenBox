@@ -12,7 +12,6 @@ from datetime import datetime, timezone
 
 from bus import bus
 from bus.events import TODO_UPDATED
-from db.read_memo import forget, memoized
 from models.message import TodoItem, TodoList
 from storage import storage
 
@@ -36,12 +35,8 @@ def session_lock(session_id: str) -> asyncio.Lock:
 
 
 async def get_todo(session_id: str) -> TodoList:
-    """Get todo list for a session.
-
-    Read once per key inside an open ``db.read_memo`` (a step's request
-    preparation); ``save_todo`` forgets it.
-    """
-    data = await memoized(("todo", session_id), lambda: storage.read(["todo", session_id]))
+    """Get todo list for a session."""
+    data = await storage.read(["todo", session_id])
     if data:
         return TodoList(**data)
     return TodoList()
@@ -55,7 +50,6 @@ async def save_todo(
     generation: int | None = None,
 ) -> None:
     """Save todo list and broadcast update."""
-    forget(("todo", session_id))
     await storage.write(["todo", session_id], todo.model_dump())
     payload = {
             "userId": user_id,

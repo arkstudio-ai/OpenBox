@@ -109,10 +109,8 @@ def _compaction_policy(model_id: str, variants: list[str]) -> dict:
 def _chat_models(config, *, context_limit, supports_vision) -> list[dict]:
     """Frontend chat-model catalogue with route-owned reasoning controls."""
 
-    from agent.llm import reasoning_profile, request_output_tokens
+    from agent.llm import reasoning_profile
 
-    # max_tokens is the per-response cap actually sent (catalogue value
-    # clamped to the built-in allowance), not the raw catalogue field.
     declared = list(config.models or [])
     if not declared:
         profile = reasoning_profile(config.model)
@@ -120,7 +118,7 @@ def _chat_models(config, *, context_limit, supports_vision) -> list[dict]:
             "id": config.model,
             "name": config.model.split("/")[-1],
             "provider": config.model.split("/")[0] if "/" in config.model else "",
-            "max_tokens": request_output_tokens(config.model),
+            "max_tokens": 200000,
             "context_limit": context_limit(config.model),
             "vision": supports_vision(config.model),
             "variants": list(profile.variants),
@@ -134,7 +132,7 @@ def _chat_models(config, *, context_limit, supports_vision) -> list[dict]:
             "id": model.id,
             "name": model.name or model.id.split("/")[-1],
             "provider": model.provider or (model.id.split("/")[0] if "/" in model.id else ""),
-            "max_tokens": request_output_tokens(model.id),
+            "max_tokens": model.max_tokens,
             "context_limit": context_limit(model.id),
             "vision": supports_vision(model.id),
             "variants": list(profile.variants),
@@ -382,20 +380,12 @@ async def list_skills(current_user: dict = Depends(get_current_user), surface: L
         pass
 
     try:
-        from skill.precedence import merge_listing, precedence_for
         from skill.skill import list_skills
-        precedence = precedence_for(workspace_id)
-        if precedence == "unified":
-            # unified_skill_registry (B5): the agent's override rule, a built-in
-            # keeps its reserved name and the replaced package gets its own
-            # shadowed_by row (skill/precedence.py).
-            merged = merge_listing(merged, await list_skills(), precedence=precedence)
-        else:
-            seen = {s.get("name") for s in merged}
-            for s in await list_skills():
-                if s.name in seen:
-                    continue
-                merged.append({"name": s.name, "description": s.description, "source": s.source})
+        seen = {s.get("name") for s in merged}
+        for s in await list_skills():
+            if s.name in seen:
+                continue
+            merged.append({"name": s.name, "description": s.description, "source": s.source})
     except ImportError:
         pass
 

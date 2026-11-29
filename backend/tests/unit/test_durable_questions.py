@@ -103,13 +103,6 @@ async def state(tmp_path, monkeypatch):
     try:
         yield events
     finally:
-        # A finished run leaves its suggestions (or title) work running in the
-        # background (agent.loop._background_tasks). On PostgreSQL it would still
-        # hold row locks in this schema while DROP SCHEMA waits for them: a deadlock.
-        from agent import loop
-        background = [task for task in loop._background_tasks if not task.done()]
-        if background:
-            await asyncio.wait(background, timeout=10)
         await engine.dispose()
         if admin is not None:
             async with admin.begin() as connection:
@@ -393,7 +386,7 @@ async def test_forget_card_changes_nothing_unless_confirmed_on_the_shown_memory(
 @pytest.mark.parametrize("decision", ["忘记", "保留", None])
 async def test_forget_tool_asks_on_a_card_and_refuses_unknown_memories(state, decision):
     from memory import service as memories
-    from memory.tools import MemoryForgetArgs, execute_memory_forget
+    from tool.memory_tools import MemoryForgetArgs, execute_memory_forget
     from tool.tool import ToolContext
     note = await memories.create_note(user_id="u1", workspace_id="w1", project_id="p1", summary="用户对菠萝过敏。")
     ctx = ToolContext(user_id="u1", workspace_id="w1", project_id="p1", session_id="s1", message_id="m-p9", part_id="p9")

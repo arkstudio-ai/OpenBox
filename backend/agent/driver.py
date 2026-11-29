@@ -19,20 +19,9 @@ import weakref
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Sequence
 
 from sqlalchemy import func, select, text, update
 
-from agent.extensions import (
-    Claim,
-    HoldPoint,
-    hold_of,
-    require_unheld_locked,
-    run_cancel_requested_locked,
-    run_recovered_locked,
-    run_released_locked,
-    run_reserved_locked,
-)
 from bus import bus
 from bus.events import SESSION_STATUS
 from core.log import create_logger
@@ -147,6 +136,35 @@ def current_run_fence() -> tuple[str, str, int] | None:
     if lease is None or lease._closed:
         return None
     return lease.session_id, lease.run_id, lease.generation
+
+
+def current_run_transport_lease() -> tuple[str, str, int, datetime] | None:
+    """Return the exact live lease receipt carried to the execution plane.
+
+    Unlike :func:`current_run_fence`, a bound-but-closed/lost/uninitialized
+    lease is an error rather than a control-plane request.  Silently dropping
+    the headers in that state would let stale Agent work bypass Action Server
+    fencing by masquerading as an ordinary administrative call.
+    """
+    lease = _current_lease.get()
+    if lease is None:
+        return None
+    if (
+        lease._closed
+        or lease._lost
+        or lease._transport_revoked
+        or lease._lease_expires_at is None
+    ):
+        raise LeaseLostError(
+            f"agent transport lease unavailable for {lease.session_id} "
+            f"generation {lease.generation}"
+        )
+    return (
+        lease.session_id,
+        lease.run_id,
+        lease.generation,
+        lease._lease_expires_at,
+    )
 
 
 def _session_lock(session_id: str) -> asyncio.Lock:
@@ -573,7 +591,8 @@ class RunLease:
             return True
         if not observe_hold:
             return False
-        return await hold_of(self.session_id, self.user_id, HoldPoint.HEARTBEAT) is not None
+        from assistant.scheduling import observe_task_hold
+        return await observe_task_hold(self.session_id, self.user_id) is not None
 
     async def assert_tool_current(self) -> None:
         """Check both live fences in one fresh statement for Agent tools."""
@@ -799,8 +818,11 @@ class RunLease:
                     matched = bool(result.rowcount)
                     result.close()
                     if matched and session is not None:
-                        await run_released_locked(db, session, {
+                        from assistant.steering import expire_task_steers_locked
+                        await expire_task_steers_locked(db, session, ending_run={
                             "run_id": self.run_id, "generation": self.generation})
+                        from assistant.control import converge_session_locked
+                        await converge_session_locked(db, session)
                     if session_status is not None and matched and session is not None:
                         session.status = session_status
                         session.updated_at = database_now
@@ -937,21 +959,14 @@ async def reserve_run(
     run_id: str | None = None,
     trigger_message_id: str | None = None,
     initial_phase: str = "reserved",
-    claims: Sequence[Claim] = (),
+    assistant_resume_command_id: str | None = None,
+    require_unlinked: bool = False,
 ) -> RunLease:
-    """Synchronously reserve the running phase before any background wake.
-
-    ``claims`` are plugin tokens for this reservation (``agent.extensions.Claim``):
-    the hold checks read them inside the transaction (a Task resume command is
-    exempt from its own Task's "resuming" hold; an unlinked prompt route refuses
-    a linked conversation), and the run participants consume them after the
-    driver state is written. Only a reservation that starts ``reserved`` takes any.
-    """
+    """Synchronously reserve the running phase before any background wake."""
     if initial_phase not in {"reserved", "running", "finalizing"}:
         raise ValueError(f"invalid initial agent phase: {initial_phase}")
-    claims = tuple(claims)
-    if claims and initial_phase != "reserved":
-        raise ValueError("A claimed reservation must reserve before running")
+    if assistant_resume_command_id is not None and initial_phase != "reserved":
+        raise ValueError("Task continuation must reserve before running")
     async with _agent_quota_transaction(
         user_id,
         session_id=session_id,
@@ -971,9 +986,14 @@ async def reserve_run(
             raise LookupError(f"session {session_id} not found")
 
         if initial_phase != "finalizing":
-            # Session row locked above, driver state below: the hold checks
-            # lock only their own rows in between (docs/kernel-refactor/assistant-outcomes.md).
-            await require_unheld_locked(db, session, HoldPoint.RUN_RESERVE, lock=True, claims=claims)
+            from assistant.scheduling import require_runnable_locked
+            await require_runnable_locked(db, session, lock=True, resume_command_id=assistant_resume_command_id)
+
+        if require_unlinked:
+            from db.models.assistant import AssistantTask
+            if await db.scalar(select(AssistantTask.id).where(AssistantTask.execution_session_id == session_id)):
+                from assistant.policy import AssistantError
+                raise AssistantError(409, "ASSISTANT_LINK_CHANGED", "Conversation was linked; retry through its task")
 
         state_result = await db.execute(
             select(AgentDriverState)
@@ -1047,7 +1067,9 @@ async def reserve_run(
         session.updated_at = now
         await db.flush()
 
-        await run_reserved_locked(db, session, state, claims)
+        if assistant_resume_command_id is not None:
+            from assistant.control import claim_resume_locked
+            await claim_resume_locked(db, session, state, assistant_resume_command_id)
 
     _publish_reserved_status(session_id, user_id, generation)
     return _activate_local_lease(
@@ -1096,7 +1118,8 @@ async def reserve_recovered_run(
             raise LookupError(f"session {record.session_id} not found")
 
         if initial_phase != "finalizing":
-            await require_unheld_locked(db, session, HoldPoint.RUN_RECOVER, lock=True)
+            from assistant.scheduling import require_runnable_locked
+            await require_runnable_locked(db, session, lock=True)
 
         state_result = await db.execute(
             select(AgentDriverState)
@@ -1155,7 +1178,8 @@ async def reserve_recovered_run(
                 payload={"trigger_message_id": record.trigger_message_id,
                     "from_run_id": record.run_id, "from_generation": record.generation},
                 run_fence=(session.id, state.run_id, state.generation), turn_id=record.trigger_message_id)
-            await run_recovered_locked(db, session, state, record)
+            from assistant.control import rebind_resume_locked
+            await rebind_resume_locked(db, session, state, record)
 
     _publish_reserved_status(record.session_id, record.user_id, generation)
     return _activate_local_lease(
@@ -1322,12 +1346,12 @@ async def request_abort(
         )
         matched = bool(result.rowcount)
         result.close()
-        if matched and stopped_session is not None:
-            # A run participant may close the stopped run itself in this transaction
-            # (the assistant's report run); the stop then ends that run here.
-            target_run = await run_cancel_requested_locked(db, stopped_session, expected_run_id=expected_run_id)
-            if target_run is not None:
-                from question import runtime
+        if matched and stopped_session is not None and stopped_session.kind == "assistant":
+            from assistant.report_stop import stop_report_locked
+            from question import runtime
+            target_run = expected_run_id or await db.scalar(select(AgentDriverState.run_id).where(
+                AgentDriverState.session_id == session_id))
+            if await stop_report_locked(db, stopped_session, expected_run_id=target_run):
                 execution = await runtime.execution_locked(db, session_id, user_id)
                 if execution.run_id in {None, target_run}:
                     rows = await runtime.invalidate_locked(db, execution, "cancelled")
@@ -1539,3 +1563,13 @@ async def recover_expired_driver_records() -> list[RecoveredDriver]:
                 session.status = "error"
                 session.updated_at = now
         return recovered
+
+
+async def recover_expired_driver_sessions() -> list[str]:
+    """Compatibility facade returning expired session ids."""
+    return [record.session_id for record in await recover_expired_driver_records()]
+
+
+async def recover_expired_drivers() -> int:
+    """Compatibility/count facade for startup and focused tests."""
+    return len(await recover_expired_driver_sessions())

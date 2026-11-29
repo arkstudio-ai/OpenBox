@@ -60,7 +60,7 @@ async def _seed(monkeypatch):
     return user_id, workspace_id, project_id, session_id
 
 
-async def _finish_turn(seed, *, text="我喜欢简短的中文回复", finish="stop", turn_completed=True, release=True):
+async def _finish_turn(seed, *, text="我喜欢简短的中文回复", finish="stop", memory_success=True, release=True):
     user_id, _workspace, _project, session_id = seed
     accepted = await inbox.accept_inbox_item(session_id=session_id, user_id=user_id,
         delivery="followup", prompt=text, client_id=uuid4().hex,
@@ -76,7 +76,7 @@ async def _finish_turn(seed, *, text="我喜欢简短的中文回复", finish="s
     assistant.finish = finish
     await update_message_info(assistant, user_id=user_id, run_fence=fence)
     await inbox.settle_claimed_inbox_items(lease, result_message_id=assistant.id,
-                                           outcome="succeeded", turn_completed=turn_completed)
+                                           outcome="succeeded", memory_success=memory_success)
     if release:
         await lease.release(session_status="idle")
     return accepted, lease, assistant
@@ -100,7 +100,7 @@ async def test_completion_is_atomic_idempotent_and_frozen(monkeypatch):
     accepted, lease, assistant = await _finish_turn(seed, release=False)
     try:
         await inbox.settle_claimed_inbox_items(lease, result_message_id=assistant.id,
-                                               outcome="succeeded", turn_completed=True)
+                                               outcome="succeeded", memory_success=True)
         async with get_db_session() as db:
             receipts = list((await db.scalars(select(MemoryTurnCompletion).where(MemoryTurnCompletion.session_id == seed[3]))).all())
             rows = list((await db.scalars(select(MemoryExtractionJob).where(MemoryExtractionJob.session_id == seed[3]))).all())
@@ -148,7 +148,7 @@ async def test_waiting_is_not_success_and_old_history_is_not_backfilled(monkeypa
     async with get_db_session() as db:
         enrollment = await db.get(MemoryPipelineEnrollment, (seed[0], seed[1], jobs.PIPELINE_VERSION))
         enrollment.eligible_since = datetime.now(timezone.utc) + timedelta(seconds=20)
-    await _finish_turn(seed, turn_completed=False)
+    await _finish_turn(seed, memory_success=False)
     assert await jobs.recover_extraction_jobs() == 0
     assert await _job(seed) is None
 
@@ -251,7 +251,7 @@ async def test_direct_regeneration_freezes_original_user_on_new_branch(monkeypat
         assistant.finish = "stop"
         await update_message_info(assistant, user_id=seed[0], run_fence=fence)
         assert await inbox.settle_claimed_inbox_items(lease, result_message_id=assistant.id,
-                                                       outcome="succeeded", turn_completed=True) == ()
+                                                       outcome="succeeded", memory_success=True) == ()
     finally:
         await lease.release(session_status="idle")
     async with get_db_session() as db:

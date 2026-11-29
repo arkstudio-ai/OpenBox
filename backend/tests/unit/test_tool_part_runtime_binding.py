@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent import context_pressure, processor as P
+from agent import processor as P
 from agent.llm import build_responses_input, provider_tool_binding
 from agent.loop import _legacy_tool_aliases, _to_llm_messages
 from core.config import ProviderConfig
@@ -57,7 +57,7 @@ def _no_external_side_effects(monkeypatch):
 
     monkeypatch.setattr(P, "update_message_info", noop)
     monkeypatch.setattr(P, "update_session", noop)
-    monkeypatch.setattr(context_pressure, "create_compaction", noop)
+    monkeypatch.setattr(P, "create_compaction", noop)
     monkeypatch.setattr(P.bus, "publish", lambda *_args, **_kwargs: None)
 
 

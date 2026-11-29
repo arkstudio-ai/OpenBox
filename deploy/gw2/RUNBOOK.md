@@ -4,6 +4,10 @@
 > Scope: the Alibaba Cloud production host gw2 (`/opt/openbox`, cn-shanghai). The AWS development host uses the same files.
 > Companions: [docs/DEPLOY.md §五](../../docs/DEPLOY.md) (Chinese summary; the release log stays there),
 > [SPEC](../../docs/trajectory-rearch/SPEC.md) §8, §12, §13.
+>
+> **A backend release also changes desktops.** Every desktop the backend assigns afterwards gets the image's
+> `/container` code. Build it with the desktop release's `container/` and check it before switching:
+> [Desktop code in the backend image](#desktop-code-in-the-backend-image).
 
 Every production step below follows the existing release rules of docs/DEPLOY.md ("发布可用性要求"):
 back up first, change one service at a time with `--no-deps`, never a bare `docker compose up -d`,
@@ -20,6 +24,38 @@ This restores public file and directory permissions even when the host extracts 
 Start the candidate on a private port and run `docker exec <container> /usr/local/bin/check-frontend-assets`
 before switching traffic. Set the frontend Compose healthcheck to run the same command.
 After activation, open an existing session URL in a browser and verify that the workspace or login screen renders.
+
+### Desktop code in the backend image
+
+The backend image carries the desktop-side code in `/container`: `container/*.py` (the Action Server and its
+modules) and `container/dev-browser/`. When the backend assigns a desktop, channel installation
+(`backend/sandbox/channel.py`) puts that code on it: `sandbox/cache_runtime.py` reinstalls the seven Action Server
+modules in `/opt/action_server` when a digest differs (managed cache on), `sandbox/stream_runtime.py` patches the
+stream receipt into `action_server.py`, and `sandbox/browser_runtime.py` reinstalls `dev-browser` when the desktop's
+browser runtime fails its check. An image whose `container/` is ahead of the desktops therefore rolls that code out
+to every newly assigned desktop, outside the desktop procedure
+([WUYING_SANDBOX.md](../../docs/WUYING_SANDBOX.md#wuying-latency-rollout)). On 2026-11-29 the running backend's
+`/container` is that of `main@75b6af0f`, kept there on purpose (docs/DEPLOY.md, 11:18 entry); `v2` differs from it
+in `container/action_server.py` (B5 digest cache) and `container/dev-browser/SKILL.md` (B2).
+
+Unless the desktops are moved to the release's `container/` by their own procedure:
+
+1. Build from the release commit's backend and the `container/` of the desktop release, the commit the running
+   backend's `/container` came from:
+
+   ```bash
+   ctx=$(mktemp -d)
+   git archive <release commit> .dockerignore backend mobile/assets/light_production | tar -x -C "$ctx"
+   git archive <desktop release commit> container | tar -x -C "$ctx"
+   docker build --platform linux/amd64 --pull --no-cache -f "$ctx/backend/Dockerfile" -t openbox-backend:$TAG "$ctx"
+   ```
+
+   The Dockerfile's checks (`runtime_files()`, `stream_nodes`) then run the new backend code against that desktop
+   code. A patch image built `FROM` the running tag that replaces only `/app` files keeps `/container` too.
+2. Before switching, on gw2: `deploy/gw2/scripts/check-desktop-container.sh openbox-backend:$TAG` compares every
+   file under the new image's `/container` with the running backend's and exits 1 listing what differs (where no
+   backend runs, name the reference image as the second argument). Switch with a difference only when the desktops
+   already run exactly those files.
 
 ## 1. Topology
 
@@ -115,6 +151,7 @@ Code changes and editing this overlay do not apply these production changes by t
 | `scripts/setup-alarms.sh` | operator machine | CloudMonitor alarm rules, dry run unless `--execute`. |
 | `scripts/restore-check.sh` | gw2 | Restores a backup into a scratch database and drops it (§10), dry run unless `--execute`. |
 | `scripts/drill-*.sh`, `scripts/rebuild-trace-db.sh` | gw2 | Drills (§11), dry run unless `--execute`. |
+| `scripts/check-desktop-container.sh` | gw2 | Compares the desktop code (`/container`) of a new backend image with the running backend's before a switch ([Desktop code in the backend image](#desktop-code-in-the-backend-image)); read-only. |
 | `backend/trajectory/ops/{cms,backup,lifecycle,rebuild,deletion,latency,turns_backfill}.py` | worker image / operator | Python side of the scripts and of the release comparison (§5 step 9); `python -m trajectory.ops.<module> --help`. |
 
 Every script prints its usage with `--help`. Scripts on gw2 read `OPENBOX_DIR` (default `/opt/openbox`).
@@ -224,6 +261,9 @@ docker compose config --images     # trajectory-worker has the backend's tag
     `/app/policies/deletion-boundary.md`, in `instructions`. Without an entry for it (or for a copy of the same
     text) no model receives the policy. How to check what is listed now and how to change it:
     [docs/DELETION_BOUNDARY.md](../../docs/DELETION_BOUNDARY.md#deployment-decision-for-the-operator).
+11. The new backend image carries the running backend's desktop code: `deploy/gw2/scripts/check-desktop-container.sh
+    openbox-backend:<TAG>` exits 0, or every file it lists already runs on the desktops
+    ([Desktop code in the backend image](#desktop-code-in-the-backend-image)).
 
 ## 5. Release procedure (SPEC §12.1)
 
@@ -239,6 +279,8 @@ Keep a terminal probing the public site during every switch, as in previous rele
    docker run --rm --entrypoint python openbox-backend:$TAG -c 'import orjson, zstandard'   # new dependencies present
    ```
 
+   The backend build takes `container/` from the build context: build from a context whose `container/` is the
+   desktop release's ([Desktop code in the backend image](#desktop-code-in-the-backend-image)).
    Build the `deploy/gw2` bundle (§3).
 2. **Transfer and load** through OSS `_deploy-tmp/`, `docker load`, keep previous tags; unpack the bundle.
 3. **Back up** into `/opt/openbox/backups/<TAG>/activation-<UTC stamp>/` (0700): `.env`, `config/backend.env`,

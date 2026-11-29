@@ -829,12 +829,19 @@ class Claim:
 
     ``reserve_run(claims=...)`` hands it to the hold checks and the run
     participants of that reservation (for example, the Task resume command that
-    is exempt from its own Task's "resuming" hold).
+    is exempt from its own Task's "resuming" hold). The hold check or run
+    participant that carries a claim out declares its ``(plugin, kind)`` in
+    ``claim_kinds``; ``reserve_run`` refuses a claim none of them declares
+    (``UnhandledClaim``), since nothing would act on it.
     """
 
     plugin: str
     kind: str
     id: str = ""
+
+
+class UnhandledClaim(ValueError):
+    """A reservation carries a claim no registered hold check or run participant carries out."""
 
 
 class HoldCheck(Protocol):
@@ -845,6 +852,8 @@ class HoldCheck(Protocol):
     ``db``, and never commit. The others open their own transaction. ``held*``
     return the hold (any object; None when not held); ``require*`` raise the
     plugin's exception for it, ``require`` setting ``abort`` first when given.
+    All four are required. Optional ``claim_kinds``: the ``(plugin, kind)`` of
+    each ``Claim`` this check carries out (one it only reads is not one).
     """
 
     name: str
@@ -898,6 +907,9 @@ class RunParticipant(Protocol):
 
     - ``finished_locked``: a run ended in error or completed idle
       (``finish_run``), or a lost lease ended it in error.
+
+    Optional ``claim_kinds``: the ``(plugin, kind)`` of each ``Claim`` this
+    participant carries out (``reserved_locked`` consumes it).
     """
 
     name: str
@@ -1453,9 +1465,11 @@ _INTERFACES: dict[str, _Interface] = {
     "model meter": _Interface("ModelMeter", ("name",), ("start", "long_context_cutoff")),
     "answer gate": _Interface("AnswerGate", ("name",), ("check", "accepted_locked")),
     "outcome classifier": _Interface("OutcomeClassifier", ("name",), ("classify",)),
-    "hold check": _Interface("HoldCheck", ("name",), ("held_locked", "require_locked", "held", "require")),
+    "hold check": _Interface("HoldCheck", ("name",), ("held_locked", "require_locked", "held", "require"),
+                             optional=("claim_kinds",)),
     "run participant": _Interface("RunParticipant", ("name",), optional=(
-        "reserved_locked", "recovered_locked", "released_locked", "cancel_requested_locked", "finished_locked")),
+        "reserved_locked", "recovered_locked", "released_locked", "cancel_requested_locked", "finished_locked",
+        "claim_kinds")),
     "agent choice": _Interface("AgentChoice", ("name",), ("agent_for_turn",)),
     "follow-through": _Interface("FollowThrough", ("name",), ("reminder",)),
     "question interaction": _Interface("QuestionInteraction", ("name",), optional=(
@@ -1514,6 +1528,12 @@ def _checked(item, what: str):
         if not isinstance(kinds, (tuple, list, frozenset, set)) or not all(
                 isinstance(kind, type) and issubclass(kind, BaseException) for kind in kinds):
             raise IncompleteRegistration(f"{what} {_label(item)!r}: propagates must list exception types")
+    if "claim_kinds" in interface.optional:
+        kinds = getattr(item, "claim_kinds", frozenset())
+        if not isinstance(kinds, (tuple, list, frozenset, set)) or not all(
+                isinstance(kind, tuple) and len(kind) == 2 and all(isinstance(part, str) for part in kind)
+                for kind in kinds):
+            raise IncompleteRegistration(f"{what} {_label(item)!r}: claim_kinds must list (plugin, kind) pairs")
     return item
 
 
@@ -2267,6 +2287,23 @@ def refused(error: BaseException) -> Refusal | None:
     """``error`` as a refusal a site closes its own operation on (``REFUSALS``), else None."""
     refusal = refusal_of(error)
     return refusal if refusal is not None and refusal.outcome in REFUSALS else None
+
+
+def handled_claim_kinds() -> frozenset[tuple[str, str]]:
+    """The ``(plugin, kind)`` of every claim a registered hold check or run participant carries out."""
+    registry = extensions()
+    return frozenset(kind for item in (*registry.hold_checks, *registry.run_participants)
+                     for kind in getattr(item, "claim_kinds", ()))
+
+
+def require_handled_claims(claims) -> None:
+    """UnhandledClaim when a claim's ``(plugin, kind)`` is carried out by no registered check or participant."""
+    handled = handled_claim_kinds()
+    unhandled = [claim for claim in claims if (claim.plugin, claim.kind) not in handled]
+    if unhandled:
+        raise UnhandledClaim("No registered hold check or run participant carries out the claim "
+                             + ", ".join(f"{claim.plugin}/{claim.kind}" for claim in unhandled)
+                             + "; nothing would act on it (agent.extensions.Claim)")
 
 
 async def hold_locked(db, session, point: HoldPoint, *, lock: bool = False, claims=()) -> Any:

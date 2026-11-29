@@ -348,3 +348,32 @@ def test_every_production_registration_is_complete():
     import kernel_plugins
     registry = kernel_plugins.production_extensions()
     assert [plugin.name for plugin in registry.plugins][0] == "tool.builtin"
+
+
+# ---------------------------------------------------------------------------
+# Item 14: a claim nothing carries out is refused
+# ---------------------------------------------------------------------------
+
+
+async def test_a_claim_no_registered_participant_carries_out_is_refused_before_anything_is_written():
+    from agent.driver import get_driver_state, reserve_run
+    _user_id, _project_id, session_id, _other = await _seed()
+    with ext.use(ext.KernelExtensions()), pytest.raises(ValueError, match="probe/unknown"):
+        await reserve_run(session_id, _user_id, claims=(ext.Claim("probe", "unknown", "x"),))
+    assert await get_driver_state(session_id) is None
+
+
+async def test_a_task_resume_claim_without_the_task_participant_is_refused():
+    import kernel_plugins
+    from agent.driver import get_driver_state, reserve_run
+    from assistant.plugin import UNLINKED, resume_claim
+    with ext.use(kernel_plugins.production_extensions()):
+        assert ext.handled_claim_kinds() >= {(UNLINKED.plugin, UNLINKED.kind), ("assistant", "task_resume")}
+    production = kernel_plugins.production_extensions()
+    production.run_participants = tuple(item for item in production.run_participants
+                                        if item.name != "assistant.control")
+    _user_id, _project_id, session_id, _other = await _seed()
+    # Without it the command would stay accepted and every recovery pass would reserve it again.
+    with ext.use(production), pytest.raises(ValueError, match="assistant/task_resume"):
+        await reserve_run(session_id, _user_id, claims=(resume_claim("command-1"),))
+    assert await get_driver_state(session_id) is None

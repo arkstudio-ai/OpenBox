@@ -171,6 +171,34 @@ def set_call_state(ctx, key: str, value) -> None:
     set_plugin_state(ctx, _CALL_STATE_KEYS[key], value)
 
 
+#: The recording state of the request a context last made and of the tool call it
+#: runs: the provider attempt, the billing event, that request's media, its image
+#: capture, the call's request metadata. The execution identity (``context``) and
+#: the running call's output recorder (``output_stream``, ``full_output``) are not
+#: in it and carry over to a derived context.
+_REQUEST_STATE = frozenset(_CALL_STATE_KEYS[key] for key in (
+    "tool_metadata", "request_schemas", "active_request", "billing_event_id", "attempt",
+    "media_sources", "inline_media", "media_urls", "image_request_id", "image_capture",
+))
+
+
+def sub_request_context(ctx, **changes):
+    """``dataclasses.replace(ctx, **changes)`` for a sub-request, which records like a fresh call.
+
+    A tool body that asks for its own requests (a Light frame, segment or
+    transcription) derives a context for each. ``replace`` copies the plugin
+    state, so each of those requests recorded the attempt, billing event and
+    media sources of the provider request its parent last made. That state used
+    to be per-instance attributes, which such a copy left behind; it is left
+    behind again. The parent context is unchanged.
+    """
+    from dataclasses import replace
+    derived = replace(ctx, **changes)
+    state = getattr(derived, "_plugin_state", None) or {}
+    derived._plugin_state = {key: value for key, value in state.items() if key not in _REQUEST_STATE}
+    return derived
+
+
 def _not_recorded(reason: str, exc: BaseException | None = None) -> None:
     """Log once per reason: a capture failure never reaches the business path."""
     if reason not in _warned:

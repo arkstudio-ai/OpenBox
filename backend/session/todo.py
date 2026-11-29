@@ -240,6 +240,21 @@ async def pending_notices(session_id: str) -> list[str]:
     return list(data.get("notices", [])) if data else []
 
 
+async def notice_snapshot(session_id: str) -> list[str]:
+    """The pending notices one request carries, read before the list it paces from.
+
+    A user's edit saves the list, then queues its notice. A step's read memo
+    can hold the list from before that edit (it is first read while the step's
+    tools are chosen), so while notices are pending the next read of the list
+    goes to storage again, after them: a request never tells the model an item
+    was dropped and also asks it to start that item.
+    """
+    notices = await pending_notices(session_id)
+    if notices:
+        forget(("todo", session_id))
+    return notices
+
+
 async def add_notice(session_id: str, notice: str) -> None:
     """Queue one line to hand the model at the start of its next step.
 

@@ -8,7 +8,6 @@ import io
 import json
 import math
 from contextlib import asynccontextmanager
-from dataclasses import replace
 
 import httpx
 from PIL import Image, ImageDraw, ImageFont
@@ -32,6 +31,7 @@ from light.remake import (
 from light.wan_remake import _on_set, _still
 from tool import video_compose
 from tool import video_production as vp
+from trajectory.capture import sub_request_context
 from video.media_probe import ensure_meta
 
 REVIEW_VERSION = "cast-v3"
@@ -792,7 +792,7 @@ async def render(ctx, form, run, plan):
     from light import reference_quality as quality
 
     prefix = run["job_prefix"]
-    segment_ctx = replace(ctx, message_id="", sandbox=None, _on_output=None)
+    segment_ctx = sub_request_context(ctx, message_id="", sandbox=None, _on_output=None)
     run = await begin_reference_edit(ctx, prefix, REVIEW_VERSION)
     await remake_stage(ctx, prefix, "remake_frames")
     materials = await _material_refs(ctx, form["asset_ids"])

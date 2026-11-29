@@ -1,7 +1,6 @@
 """Film the reference commercial as 28 independently editable, fully moving shots."""
 
 import asyncio
-from dataclasses import replace
 from io import BytesIO
 import hashlib
 import json
@@ -27,9 +26,10 @@ from light.shortcut_review import FrameCheck
 from light.wan_remake import _still
 from tool import video_production as vp
 from tool.video_runninghub import MODEL
+from trajectory.capture import sub_request_context
 
 
-GUIDES = Path(__file__).parent / "remake_assets" / "commercial-reference" / "visual"
+GUIDES =Path(__file__).parent / "remake_assets" / "commercial-reference" / "visual"
 MATCH_IN = {12: 11, 18: 17, 24: 23}
 # Dependencies use real photographed and reviewed frames, never a proposed storyboard frame.
 DEPENDENCIES = {3: (2,), 9: (8,), 12: (11,), 18: (17,), 24: (23,), 26: (25,), 27: (26,), 28: (22, 27)}
@@ -2950,7 +2950,7 @@ async def render(ctx, form, run, plan):
     from light.production import begin_reference_edit, remake_stage, save_reference_cut, save_wan_edit
 
     prefix = run["job_prefix"]
-    task = replace(ctx, message_id="", sandbox=None, _on_output=None)
+    task = sub_request_context(ctx, message_id="", sandbox=None, _on_output=None)
     run = await begin_reference_edit(ctx, prefix, recipe.REVIEW)
     if run.get("commercial_carry_calibration"):
         plan = recipe.Plan.model_validate(run["remake_adaptation"])

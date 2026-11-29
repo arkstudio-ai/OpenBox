@@ -1,7 +1,6 @@
 """Prepare, film and checkpoint the approved brand story."""
 
 import asyncio
-from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -27,6 +26,7 @@ from light.soda_story import _transcript
 from light.wan_remake import _on_set, _still
 from tool import video_production as vp
 from tool.video_runninghub import MODEL
+from trajectory.capture import sub_request_context
 from video.media_probe import ensure_meta
 
 REVIEW = "product-story-dialogue-v1"
@@ -342,7 +342,7 @@ async def render(ctx, form, run, plan):
 
     post.require_tools()
     prefix = run["job_prefix"]
-    task = replace(ctx, message_id="", sandbox=None, _on_output=None)
+    task = sub_request_context(ctx, message_id="", sandbox=None, _on_output=None)
     adaptive = isinstance(plan, recipe.BrandPlan)
     locked = isinstance(plan, recipe.ContinuityPlan)
     review = recipe.VISUAL_REVIEW if locked else BRAND_REVIEW if adaptive else REVIEW

@@ -24,6 +24,7 @@ from agent.model_adapter import (
     tool_call_event,
     tool_call_start,
 )
+from agent.model_capabilities import THINKING_OUTPUT_RESERVE
 from agent.timing import provider_wait
 from agent.tool_payload import build_tool_definitions
 from core.log import create_logger
@@ -156,6 +157,14 @@ class ChatCompletionsAdapter:
             # on a message is ineffective because the OpenAI transformer
             # strips message cache metadata.
             call_kwargs["prompt_cache_key"] = request.cache_key
+        # Provider options (provider.<slot>.options.max_tokens) are merged
+        # after the allowance and may lower it again. Anthropic draws the
+        # thinking budget OUT of max_tokens and rejects a request whose
+        # max_tokens does not exceed it, so the merged value is checked here.
+        thinking = direct_kwargs.get("thinking")
+        budget = thinking.get("budget_tokens") if isinstance(thinking, dict) else None
+        if budget and call_kwargs["max_tokens"] <= budget:
+            call_kwargs["max_tokens"] = budget + THINKING_OUTPUT_RESERVE
         tool_choice = sent_tool_choice(request.tool_choice, tool_schemas)
         if tool_choice:
             call_kwargs["tool_choice"] = tool_choice

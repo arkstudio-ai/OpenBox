@@ -229,7 +229,7 @@ class TaskHoldCheck:
         hold = await held_task_locked(db, session, lock=lock, resume_command_id=_resume_command_id(claims))
         if point is HoldPoint.ANSWER_APPLY and hold is not None and hold.state not in ANSWER_DEFERRING_STATES:
             # Only a pause keeps saved answers pending; under any other hold they
-            # apply, and the run that would resume them is refused when reserved.
+            # apply, as they always did (the hold still stops the work after them).
             return None
         return hold
 

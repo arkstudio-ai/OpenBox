@@ -22,6 +22,9 @@ def _agent_run(*, kind="normal", agent="build"):
     r = loop._Run("session", "user", SimpleNamespace(run_id="run", generation=1), None)
     r.session = SimpleNamespace(id="session", kind=kind, agent=agent, parent_id=None, title="Named",
                                 memory_policy=None)
+    # Set in _start_run (session kind merge): what the session's kind decides.
+    from agent.extensions import session_kind
+    r.kind_policy = session_kind(r.session)
     r.main_budget = None
     r.last_user = SimpleNamespace(id="message-1", agent=agent, model=None)
     r.retry_choice = {}

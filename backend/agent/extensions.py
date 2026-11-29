@@ -194,10 +194,19 @@ class PromptRequest:
     # step's context contributions (docs/kernel-refactor/memory-stage2-3.md).
     memory_isolated: bool = False
     include_user_memory: bool = True
+    #: A step contribution carries the account settings (``Contribution.carries_settings``).
+    carries_settings: bool = False
+    #: The kernel's calendar line (date, time zone, accepted time) and the device language.
+    calendar: str = ""
+    language: str | None = None
 
 
 class PromptSection(Protocol):
-    """A system prompt section rendered per assembly; None or "" adds nothing."""
+    """A system prompt section rendered per assembly; None or "" adds nothing.
+
+    Optional ``required = True``: the section's exception reaches the caller
+    instead of skipping the section.
+    """
 
     name: str
     order: int
@@ -926,6 +935,231 @@ class FollowThrough(Protocol):
     async def reminder(self, reply: StoppedReply) -> str | None: ...
 
 
+# Session kinds (docs/kernel-refactor/assistant-session-kind.md). What the kernel
+# decides differently for one ``Session.kind`` is asked of that kind's policy,
+# registered by the package that owns the kind. A kind nobody registered
+# (``normal``, ``cron``) gets ``PLAIN_SESSION_KIND``: a plain build session.
+
+
+@dataclass(frozen=True, slots=True)
+class SessionDefaults:
+    """What every session of a kind is created with, whatever the caller asked for."""
+
+    agent: str
+    visibility: str
+    memory_policy: str
+
+
+@dataclass(frozen=True, slots=True)
+class KindStep:
+    """One step of a run, as ``SessionKindPolicy.step_view`` sees it."""
+
+    session: Any
+    session_id: str
+    user_id: str
+    run_id: str
+    generation: int
+
+
+class SessionKindPolicy(Protocol):
+    """How the kernel treats sessions of one kind. ``PlainSessionKind`` is the default.
+
+    Audience and identity:
+
+    - ``bound_agent``: the only agent a session of this kind runs, and an agent
+      no other kind may run (``reserved_agents``); None: any agent.
+      ``agent_definition()`` is that agent's ``AgentDef`` and ``system_prompt``
+      assembles its whole system prompt (the kernel adds nothing to it).
+    - ``owner_only``: only the owner ever sees it, whatever its visibility
+      column says, and every child is private (``owner_only_kinds``).
+    - ``defaults``: the agent, visibility and memory policy it is created with.
+    - ``deletable`` / ``forkable``: through the ordinary deletion and fork
+      services. ``fixed_project``: its project never changes.
+    - ``refusal(code)``: the error text when one of these refuses
+      (``delete``, ``fork``, ``container``, ``profile``, ``agent``, ``reserved``).
+
+    Runs:
+
+    - ``uses_sandbox``: a run prepares the session's sandbox; when False it never
+      does and attachments stay asset references.
+    - ``auto_title``: the first step generates a title.
+    - ``turn_budget``: a run opens a turn budget before its first step.
+    - ``rolling_summary``: an answered ordinary turn folds old history afterwards
+      with ``summary_instructions``, which compaction also uses.
+    - ``protects_current_input``: compaction keeps this run's human input verbatim.
+    - ``interruption_note_opens_turn``: the server's note about an earlier stop
+      starts a turn; ``interruption_marker`` adds the note's message fields.
+    - ``reserved_tools``: tool ids no session of another kind is offered.
+
+    Steps: ``step_view`` is the kind's view of a step (None: none, and the
+    kernel treats the step as a plain one). With a view the kernel asks the
+    ``view_*`` methods, ``project_history``, ``request_built``,
+    ``request_context``, ``single_candidate`` and ``ends_turn``; without one it
+    asks none of them. ``guard_history_part`` runs on every request's history
+    parts of every session, ``verified`` when this kind's view projected it.
+
+    Transactions: ``select_turn_locked`` (None: the kernel's own Inbox order),
+    ``claimed_locked`` and ``message_finished_locked`` run inside the caller's
+    transaction with the session row locked; they write only through ``db``
+    and their exceptions roll it back. ``model_request_context`` is what a
+    provider checkpoint records of ``request_context``.
+    """
+
+    kind: str
+    bound_agent: str | None
+    owner_only: bool
+    defaults: SessionDefaults | None
+    deletable: bool
+    forkable: bool
+    fixed_project: bool
+    uses_sandbox: bool
+    auto_title: bool
+    turn_budget: bool
+    rolling_summary: bool
+    protects_current_input: bool
+    interruption_note_opens_turn: bool
+    reserved_tools: frozenset[str]
+    summary_instructions: str | None
+
+    def refusal(self, code: str) -> str: ...
+    def agent_definition(self) -> Any: ...
+    async def system_prompt(self, request: PromptRequest) -> list[str] | None: ...
+    def interruption_marker(self, *, reason: str, run_id: str | None, generation: int | None) -> dict: ...
+    async def step_view(self, step: KindStep) -> Any: ...
+    def view_tools(self, view: Any) -> frozenset[str] | None: ...
+    def view_fragments(self, view: Any) -> list[str]: ...
+    async def project_history(self, view: Any, messages: list, *, ctx, for_compaction: bool) -> list: ...
+    def guard_history_part(self, part: dict, *, verified: bool) -> dict: ...
+    def request_built(self, view: Any, ctx, messages: list) -> None: ...
+    def request_context(self, view: Any, ctx) -> Any: ...
+    def model_request_context(self, context: Any) -> dict | None: ...
+    def single_candidate(self, view: Any) -> bool: ...
+    async def ends_turn(self, view: Any, ctx) -> bool: ...
+    async def select_turn_locked(self, db, owner, *, include_next_turn: bool) -> list | None: ...
+    async def claimed_locked(self, db, owner, rows: list, *, run_fence, turn_id: str) -> None: ...
+    async def message_finished_locked(self, db, session_row, row, info, *, run_fence,
+                                      created_parts: list | None) -> None: ...
+
+
+class PlainSessionKind:
+    """A plain build session: the kernel's own behaviour, and the base a kind's policy may extend."""
+
+    kind = "normal"
+    bound_agent: str | None = None
+    owner_only = False
+    defaults: SessionDefaults | None = None
+    deletable = True
+    forkable = True
+    fixed_project = False
+    uses_sandbox = True
+    auto_title = True
+    turn_budget = False
+    rolling_summary = False
+    protects_current_input = False
+    interruption_note_opens_turn = True
+    reserved_tools: frozenset[str] = frozenset()
+    summary_instructions: str | None = None
+
+    def refusal(self, code: str) -> str:
+        return f"A {self.kind} session refuses this ({code})"
+
+    def agent_definition(self) -> Any:
+        return None
+
+    async def system_prompt(self, request: PromptRequest) -> list[str] | None:
+        return None
+
+    def interruption_marker(self, *, reason: str, run_id: str | None, generation: int | None) -> dict:
+        return {}
+
+    async def step_view(self, step: KindStep) -> Any:
+        return None
+
+    def view_tools(self, view: Any) -> frozenset[str] | None:
+        return None
+
+    def view_fragments(self, view: Any) -> list[str]:
+        return []
+
+    async def project_history(self, view: Any, messages: list, *, ctx, for_compaction: bool) -> list:
+        return messages
+
+    def guard_history_part(self, part: dict, *, verified: bool) -> dict:
+        return part
+
+    def request_built(self, view: Any, ctx, messages: list) -> None:
+        return None
+
+    def request_context(self, view: Any, ctx) -> Any:
+        return None
+
+    def model_request_context(self, context: Any) -> dict | None:
+        return None
+
+    def single_candidate(self, view: Any) -> bool:
+        return False
+
+    async def ends_turn(self, view: Any, ctx) -> bool:
+        return False
+
+    async def select_turn_locked(self, db, owner, *, include_next_turn: bool) -> list | None:
+        return None
+
+    async def claimed_locked(self, db, owner, rows: list, *, run_fence, turn_id: str) -> None:
+        return None
+
+    async def message_finished_locked(self, db, session_row, row, info, *, run_fence,
+                                      created_parts: list | None) -> None:
+        return None
+
+
+PLAIN_SESSION_KIND = PlainSessionKind()
+
+
+class SessionCreation(Protocol):
+    """Runs when a session row is created (``create_session``, a fork), in that transaction.
+
+    It writes only through ``db``; its exception rolls the creation back.
+    ``source_session_id`` names the session a fork copied.
+    """
+
+    name: str
+
+    async def created_locked(self, db, row, *, source_session_id: str | None = None) -> None: ...
+
+
+class ToolRestriction(Protocol):
+    """A mode a run's earlier tool results put it in, narrowing the tools it may call.
+
+    ``state(parts)`` reads the run's completed tool parts (None or falsy: not
+    in this mode). While in it, the step offers only the tools ``admits``,
+    its run-state fragments carry ``instruction(state)``, and a call that
+    ``admits_call`` refuses is answered with ``refusal(state)``:
+    ``(title, text, failure_code)``, before permission. Registration order.
+    """
+
+    name: str
+
+    def state(self, parts: Sequence[Any]) -> Any: ...
+    def admits(self, state: Any, tool_id: str) -> bool: ...
+    def admits_call(self, state: Any, tool_id: str, arguments: Any) -> bool: ...
+    def instruction(self, state: Any) -> str: ...
+    def refusal(self, state: Any) -> tuple[str, str, str]: ...
+
+
+class AuxiliaryContext(Protocol):
+    """Text an auxiliary model call of the kernel adds to its system prompt (next-step suggestions).
+
+    Asked only for a session no isolation policy cuts off from the person's own
+    context (``context_isolated``); None adds nothing. Registration order; an
+    exception reaches the caller.
+    """
+
+    name: str
+
+    async def suggestions(self, user_id: str) -> str | None: ...
+
+
 class Plugin(Protocol):
     """A first-party module registered once at startup.
 
@@ -1160,6 +1394,13 @@ class KernelExtensions:
     question_interactions: tuple[QuestionInteraction, ...] = ()
     answer_extras: tuple[AnswerExtra, ...] = ()
     approval_interactions: tuple[ApprovalInteraction, ...] = ()
+    #: ``SessionKindPolicy`` by ``Session.kind``; an unregistered kind is ``PLAIN_SESSION_KIND``.
+    session_kinds: Mapping[str, SessionKindPolicy] = field(default_factory=dict)
+    session_creations: tuple[SessionCreation, ...] = ()
+    tool_restrictions: tuple[ToolRestriction, ...] = ()
+    auxiliary_contexts: tuple[AuxiliaryContext, ...] = ()
+    #: Why a person may say a reply was not helpful ("down" reactions); none without a plugin.
+    reaction_reasons: frozenset[str] = frozenset()
     plugins: tuple[Plugin, ...] = ()
     _sealed: bool = field(default=False, repr=False)
 
@@ -1324,6 +1565,34 @@ class KernelExtensions:
         self.approval_interactions = (*self.approval_interactions,
                                       _unique(self.approval_interactions, interaction, "approval interaction"))
 
+    def add_session_kind(self, policy: SessionKindPolicy) -> None:
+        self._open()
+        if policy.kind in self.session_kinds:
+            raise ValueError(f"session kind {policy.kind!r} is already registered")
+        bound = policy.bound_agent
+        if bound is not None and any(other.bound_agent == bound for other in self.session_kinds.values()):
+            raise ValueError(f"agent {bound!r} is already bound to another session kind")
+        self.session_kinds = {**self.session_kinds, policy.kind: policy}
+
+    def add_session_creation(self, participant: SessionCreation) -> None:
+        self._open()
+        self.session_creations = (*self.session_creations,
+                                  _unique(self.session_creations, participant, "session creation"))
+
+    def add_tool_restriction(self, restriction: ToolRestriction) -> None:
+        self._open()
+        self.tool_restrictions = (*self.tool_restrictions,
+                                  _unique(self.tool_restrictions, restriction, "tool restriction"))
+
+    def add_auxiliary_context(self, context: AuxiliaryContext) -> None:
+        self._open()
+        self.auxiliary_contexts = (*self.auxiliary_contexts,
+                                   _unique(self.auxiliary_contexts, context, "auxiliary context"))
+
+    def add_reaction_reasons(self, reasons) -> None:
+        self._open()
+        self.reaction_reasons = self.reaction_reasons | frozenset(reasons)
+
     def seal(self) -> None:
         self._sealed = True
 
@@ -1421,7 +1690,8 @@ async def render_prompt_sections(request: PromptRequest, *, start: int | None = 
                                  stop: int | None = None) -> list[str]:
     """Registered sections with ``start <= order < stop``, by order then registration.
 
-    A section that fails is skipped and logged; the prompt is still built.
+    A section that fails is skipped and logged and the prompt is still built,
+    unless it is ``required``: then its exception reaches the caller.
     """
     chosen = [(section.order, index, section) for index, section in enumerate(extensions().prompt_sections)
               if (start is None or section.order >= start) and (stop is None or section.order < stop)]
@@ -1430,6 +1700,8 @@ async def render_prompt_sections(request: PromptRequest, *, start: int | None = 
         try:
             text = await section.render(request)
         except Exception as exc:
+            if getattr(section, "required", False):
+                raise
             log.warning("Prompt section skipped section=%s error_type=%s",
                         getattr(section, "name", type(section).__name__), type(exc).__name__)
             continue
@@ -2016,6 +2288,83 @@ async def approval_application_failed(request) -> None:
 async def close_approval(request) -> None:
     for _item, close in _defining(extensions().approval_interactions, "close"):
         await close(request)
+
+
+# ---------------------------------------------------------------------------
+# Session kinds, session creation and tool restrictions: the kernel's lookups.
+# A policy's exception always reaches the caller unchanged.
+# ---------------------------------------------------------------------------
+
+
+def session_kind(subject: Any) -> SessionKindPolicy:
+    """The policy of a kind (a ``Session.kind`` value, or anything with ``.kind``); plain when unregistered."""
+    kind = subject if isinstance(subject, str) or subject is None else getattr(subject, "kind", None)
+    return extensions().session_kinds.get(kind or "normal", PLAIN_SESSION_KIND)
+
+
+def agent_session_kind(agent_name: str | None) -> SessionKindPolicy | None:
+    """The registered kind that binds this agent, or None."""
+    if not agent_name:
+        return None
+    for policy in extensions().session_kinds.values():
+        if policy.bound_agent == agent_name:
+            return policy
+    return None
+
+
+def reserved_agents() -> frozenset[str]:
+    """Agents bound to a registered kind: no session of another kind runs them."""
+    return frozenset(policy.bound_agent for policy in extensions().session_kinds.values()
+                     if policy.bound_agent is not None)
+
+
+def owner_only_kinds() -> tuple[str, ...]:
+    """Kinds only their owner ever sees, in registration order."""
+    return tuple(kind for kind, policy in extensions().session_kinds.items() if policy.owner_only)
+
+
+def reserved_tools(kind: str | None) -> frozenset[str]:
+    """Tool ids reserved to registered kinds other than ``kind``."""
+    reserved: frozenset[str] = frozenset()
+    for other, policy in extensions().session_kinds.items():
+        if other != (kind or "normal"):
+            reserved |= policy.reserved_tools
+    return reserved
+
+
+def guard_history_part(part: dict, *, projected_kind: str | None = None) -> dict:
+    """A request's copy of a history part after every kind's guard.
+
+    ``projected_kind``: the kind whose step view projected this history; only
+    that kind's guard sees it as ``verified``.
+    """
+    for kind, policy in extensions().session_kinds.items():
+        part = policy.guard_history_part(part, verified=projected_kind == kind)
+    return part
+
+
+async def session_created_locked(db, row, *, source_session_id: str | None = None) -> None:
+    """Every session creation participant, in registration order, inside the caller's transaction."""
+    for participant in extensions().session_creations:
+        await participant.created_locked(db, row, source_session_id=source_session_id)
+
+
+def tool_restrictions() -> tuple[ToolRestriction, ...]:
+    return extensions().tool_restrictions
+
+
+async def suggestion_context(user_id: str) -> list[str]:
+    """Every auxiliary context's text for next-step suggestions, in registration order."""
+    parts = []
+    for context in extensions().auxiliary_contexts:
+        text = await context.suggestions(user_id)
+        if text:
+            parts.append(text)
+    return parts
+
+
+def reaction_reasons() -> frozenset[str]:
+    return extensions().reaction_reasons
 
 
 # ---------------------------------------------------------------------------

@@ -453,10 +453,11 @@ async def fork_session(
         if project is None:
             raise ValueError("Fork source project is missing or no longer available")
 
+        from agent.extensions import session_created_locked, session_kind
         from session.session import _new_session_record
 
-        if source_row.kind == "assistant":
-            raise ValueError("The fixed personal assistant cannot be forked into an execution session")
+        if not (source_policy := session_kind(source_row)).forkable:
+            raise ValueError(source_policy.refusal("fork"))
         destination_row, new_session = _new_session_record(
             model=source_row.model or "",
             agent=source_row.agent or "build",
@@ -474,8 +475,7 @@ async def fork_session(
         db.add(destination_row)
         await db.flush()
 
-        from assistant.linking import record_isolation_birth_locked
-        await record_isolation_birth_locked(db, destination_row, source_session_id=source_row.id)
+        await session_created_locked(db, destination_row, source_session_id=source_row.id)
 
         copied = await clone_stable_event_prefix_locked(
             db,

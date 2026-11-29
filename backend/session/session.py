@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, or_, select, tuple_, update
 
+from agent.extensions import agent_session_kind, session_created_locked, session_kind
 from bus import bus
 from bus.events import SESSION_STATUS, SESSION_TITLE
 from db.base import get_db_session
@@ -214,12 +215,12 @@ async def create_session(
             ))
             if parent is None:
                 raise LookupError("parent session is missing or no longer available")
-            if parent.visibility == "private" or parent.kind == "assistant":
+            if parent.visibility == "private" or session_kind(parent).owner_only:
                 visibility = "private"
             if parent.memory_policy != "standard":
                 memory_policy = parent.memory_policy
-        if kind == "assistant":
-            agent, visibility, memory_policy = "assistant", "private", "assistant_isolated"
+        if (defaults := session_kind(kind).defaults) is not None:
+            agent, visibility, memory_policy = defaults.agent, defaults.visibility, defaults.memory_policy
         row = SessionORM(
             id=session_id,
             user_id=user_id,
@@ -248,10 +249,7 @@ async def create_session(
             await db.flush()
             await on_created(db, row)
 
-        if visibility == "private" and memory_policy == "assistant_isolated":
-            from assistant.linking import record_isolation_birth_locked
-            await db.flush()
-            await record_isolation_birth_locked(db, row)
+        await session_created_locked(db, row)
 
     session = Session(
         id=session_id,
@@ -316,8 +314,8 @@ def _new_session_record(
     # its own localized "untitled" placeholder, and a raw ISO string leaking
     # into the sidebar reads as garbage. The title generator fills it in.
     final_title = title or ""
-    if kind == "assistant":
-        agent, visibility, memory_policy = "assistant", "private", "assistant_isolated"
+    if (defaults := session_kind(kind).defaults) is not None:
+        agent, visibility, memory_policy = defaults.agent, defaults.visibility, defaults.memory_policy
     row = SessionORM(
         id=actual_session_id,
         user_id=user_id,
@@ -592,8 +590,8 @@ async def delete_session(
                 return False
             if workspace_id and row.workspace_id != workspace_id:
                 return False
-            if row.kind == "assistant":
-                raise ValueError("The fixed personal assistant cannot be deleted through session deletion")
+            if not (policy := session_kind(row)).deletable:
+                raise ValueError(policy.refusal("delete"))
             from question import runtime
             execution = await runtime.execution_locked(db, session_id, user_id)
             invalidated_questions = await runtime.invalidate_locked(db, execution, "cancelled")
@@ -704,13 +702,14 @@ async def _write_session_fields(
                 kwargs["metadata_"] = {**(previous.metadata_ or {}), "manual_title": True}
             if any(kwargs[key] != getattr(previous, key) for key in protected_keys.intersection(kwargs)):
                 raise ValueError("Session audience and memory policy require their dedicated service")
-            if previous.kind == "assistant" and (
-                kwargs.get("agent", previous.agent) != "assistant"
-                or kwargs.get("project_id", previous.project_id) != previous.project_id
-            ):
-                raise ValueError("The fixed personal assistant profile and container cannot change")
-            if previous.kind != "assistant" and kwargs.get("agent") == "assistant":
-                raise ValueError("The assistant profile requires the fixed personal session")
+            policy = session_kind(previous)
+            if (policy.bound_agent is not None and kwargs.get("agent", previous.agent) != policy.bound_agent
+                    or policy.fixed_project
+                    and kwargs.get("project_id", previous.project_id) != previous.project_id):
+                raise ValueError(policy.refusal("container"))
+            bound = agent_session_kind(kwargs.get("agent"))
+            if bound is not None and bound.kind != previous.kind:
+                raise ValueError(bound.refusal("profile"))
         before = {key: getattr(previous, key, None) for key in setting_keys} if previous else {}
         statement = update(SessionORM).where(
             SessionORM.id == session_id,
@@ -1119,10 +1118,12 @@ async def _insert_user_message_locked(
     elif owner.id != session_id or owner.user_id != user_id:
         raise ValueError("user message Session owner mismatch")
     internal_compaction = agent == "compaction" and origin == "system_recovery" and synthetic
-    if owner.kind == "assistant" and agent != "assistant" and not internal_compaction:
-        raise ValueError("the personal assistant profile is immutable")
-    if owner.kind != "assistant" and agent == "assistant":
-        raise ValueError("assistant is reserved for the fixed private entry")
+    policy = session_kind(owner)
+    if policy.bound_agent is not None and agent != policy.bound_agent and not internal_compaction:
+        raise ValueError(policy.refusal("agent"))
+    bound = agent_session_kind(agent)
+    if bound is not None and bound.kind != owner.kind:
+        raise ValueError(bound.refusal("reserved"))
     await ensure_surface_seed_locked(db, owner)
     from question import runtime
     from agent.recording import mark_recording_in_tx, markers, saved_identity as identity
@@ -1427,15 +1428,11 @@ async def update_message_info(
             )).scalar_one_or_none()
             if row is None:
                 raise LookupError("message not found")
-            if session_row.kind == "assistant" and run_fence is not None:
-                from assistant.reporting import finalize_report_locked
-                if await finalize_report_locked(db, session_row, row, run_fence=run_fence,
-                                                created_parts=report_parts):
-                    info.finish, info.error = row.finish, row.error
-                from assistant.continuation import finalize_coordination_locked
-                await finalize_coordination_locked(db, session_row, row, run_fence=run_fence)
-                from assistant.decisions import record_decisions_locked
-                await record_decisions_locked(db, session_row, row, run_fence=run_fence)
+            if run_fence is not None:
+                # The kind's own settlement of a finished message (the assistant's
+                # report, coordination and decisions), before its canonical event.
+                await session_kind(session_row).message_finished_locked(
+                    db, session_row, row, info, run_fence=run_fence, created_parts=report_parts)
             await append_message_events_locked(
                 db,
                 session_row,
@@ -2072,13 +2069,14 @@ async def set_message_reaction(
 ) -> None:
     """Persist thumbs up/down feedback for an assistant message.
 
-    A "down" may say why (assistant/style.py REACTION_REASONS); reasons that
-    keep coming back shape how the assistant talks to this user.
+    A "down" may say why, from the registered reasons (assistant/style.py
+    REACTION_REASONS); reasons that keep coming back shape how the assistant
+    talks to this user.
     """
-    from assistant.style import REACTION_REASONS
+    from agent.extensions import reaction_reasons
     if reaction not in {None, "up", "down"}:
         raise ValueError("invalid message reaction")
-    if reason is not None and (reaction != "down" or reason not in REACTION_REASONS):
+    if reason is not None and (reaction != "down" or reason not in reaction_reasons()):
         raise ValueError("invalid reaction reason")
     async with get_db_session() as db:
         from session.agent_event_log import (

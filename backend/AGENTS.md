@@ -84,12 +84,15 @@ plugins: `trajectory/plugin.py`, `memory/plugin.py`.
 | A write that must commit with a run's reservation, takeover, release, explicit stop or end; a token your caller passes through | Run participant (`RunParticipant`, every method optional: the driver's `reserved_locked` / `recovered_locked` / `released_locked`, the question runtime's `cancel_requested_locked` / `finished_locked`) and `reserve_run(claims=...)` (`Claim`) | a product parameter on `reserve_run`, an import in `driver.py` or `question/runtime.py` |
 | Choosing a turn's agent; one corrective step after a stopped reply | `AgentChoice` / `FollowThrough` | a call into your package from `loop.py` |
 | Work that must resume after a restart | Recovery hook (`RecoveryHook.recover`, runs after the kernel's fixed order) | a new branch in `agent/recovery_service.py` |
+| Behaviour that differs by session kind (agent, audience, sandbox, title, prompt, step view, compaction rules) | The owning package's `SessionKindPolicy` (`add_session_kind`, base `PlainSessionKind`; `docs/kernel-refactor/assistant-session-kind.md`) | a `kind == "..."` branch in the kernel |
+| A mode a run's own tool results put it in, narrowing its tools | Tool restriction (`ToolRestriction`) | name checks in `run_loop` or `process_step` |
 | Workers, routes and warm-up at startup | The plugin's startup / background hooks | `main.py` lifespan code |
 | A prompt, visibility or skill-loading change that alters agent behaviour | An `agent_tuning` switch (`core/config.py`), off by default, checked with the replay tests and the eval set (`tests/manual/agent_behavior_eval.py`) | an unconditional edit to the prompts |
 
 Not covered yet, so ask before adding: anything that must run inside a kernel
 transaction other than the Inbox settlement, the hold checks, the run
-participants and the question hooks above (the assistant's other `_locked`
-calls), and admission decisions that can postpone rather than refuse.
+participants, the question hooks, session creation and the session kind's
+three `_locked` hooks above (the assistant's other `_locked` calls), and
+admission decisions that can postpone rather than refuse.
 `docs/kernel-refactor/assistant-probe.md` lists the proposed interfaces for
 those.

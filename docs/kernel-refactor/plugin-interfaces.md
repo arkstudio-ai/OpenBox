@@ -112,7 +112,7 @@ class ToolPack(Protocol):              # 工具包（记忆第一段起有使用
 | 调用包装 | 模型调用：发请求前 `begin_model_call`，之后流、用量、结束各一次。工具：hooks 分派时 `begin_tool_body`，`define_tool` 校验通过后取 `tool_body`，体结束后 `finish`/`close` | 记录失败只记一次日志（`_not_recorded`），从不让请求或令牌等录制；流式块不等入队 | 和被包住的调用同序；一个调用一个观察者。这一轮只允许一个，计费计量以后作为第二个时再定扇出顺序 |
 | 计时端口 | `run_loop` 进入时开一个计时器，退出时写四行日志；预取任务开子计时器，被等待时转发外部等待 | 没有端口时计时器为空，全部操作是空操作 | 只有一个 |
 | 恢复周期 | `recover_agent_work_once` 跑完内核自己的固定顺序（过期 Driver、中断和子任务 outbox、历史修复、预约任务、Inbox、external effects，`docs/AGENT_KERNEL_ARCHITECTURE.md:97-98`）之后，按注册顺序逐个调用 | 每个钩子单独 `try`，出错记日志，不影响内核的恢复和后面的钩子 | 内核在前，插件在后，按注册顺序。记忆的补排（`memory.extraction_jobs`）原来排在 effects 之前，记忆第一段起是钩子，排在 effects 之后 |
-| 提示词段落 | `_build_system_prompt` 组装非助理 agent 的提示词时渲染两次：`order < 500` 的在内核静态段落和账号身份之后、项目简介之前；其余在项目简介之后，放在最后。助理 agent 的提示词由助理自己组装，不经过插件段落 | 出错跳过该段并记日志（`Prompt section skipped`） | `order` 升序，同序按注册顺序 |
+| 提示词段落 | `_build_system_prompt` 组装非助理 agent 的提示词时渲染两次：`order < 500` 的在内核静态段落之后、项目简介之前（账号设置段 order 0，排在最前，见 `assistant-session-kind.md`）；其余在项目简介之后，放在最后。绑定在会话类型上的 agent（助理）的提示词由那个类型的策略整份组装，不经过插件段落 | 出错跳过该段并记日志（`Prompt section skipped`）；声明了 `required = True` 的段落出错时异常到调用方 | `order` 升序，同序按注册顺序 |
 | 工具包 | `tools()`：`register_builtin_tools()` 注册完内置工具后注册进同一个注册表，按 id 查工具的内核代码（批量、嵌套调用、压缩）照常找得到。`admit()`：`resolve_step_tools` 取出 agent 的工具之后收窄这一步的工具集。`before_call()`：`ToolHooks.authorize_tool` 里、权限策略之前 | `tools()` 出错，这个包的工具不注册；`admit()` 出错，这一步去掉这个包自己的工具（失败即关闭）；`before_call()` 的异常照原样抛给调用方，从不当作放行 | 注册顺序；重名报错；第一个拒绝结果生效 |
 | 后台服务 | `start_background(app)`：内核自己的后台服务（恢复、提问 worker、平台插件监视）启动之后。`stop_background(app)`：返回按名字的停止操作，入口把它们和自己的放进同一次并行停止 | 和入口自己的服务一样：每个停止操作单独记日志，出错不影响别的 | 启动按注册顺序；停止一起发出；名字重复报错。`shutdown(app)` 在 agent 循环排空、worker 停止之后 |
 
@@ -279,3 +279,7 @@ class FollowThrough(Protocol):         # 只在循环本来会再走一步时被
 ## 提问、审批和运行收尾的交互（第三波，2026-11-29）
 
 四个接口：`QuestionInteraction`（提问时绑定、读的可见性、接管回复、应用前复核和应用后结算、脱离代际的决定、应用答案前的挂起、经 Inbox 续跑）、`AnswerExtra`（答复带的有名字的值）、`RunParticipant`（`cancel_session` 的停止、`finish_run` 的收尾；和上一节驱动的预留、接管、释放是同一个接口，合并时并成一个，见 `round2-wave3.md`）、`ApprovalInteraction`（权限请求的登记、接管回复、等待持久决定、关闭）。每个方法都可选，按注册顺序调用；`_locked` 结尾的在内核锁住会话行的事务里运行。使用者是 `AssistantPlugin`（`assistant/interaction.py`）和新的 `NotificationsPlugin`（`notifications/plugin.py`）。调用点、事务、加锁顺序和锁竞争测试见 `docs/kernel-refactor/assistant-interaction.md`。`question/`、`permission/` 对上层的 import 为 0。
+
+## 会话类型策略（第二轮第三波，2026-11-29）
+
+助理搬出内核用的接口，都在 `agent/extensions.py`：`SessionKindPolicy`（默认 `PlainSessionKind`，按 `Session.kind` 注册）、`SessionCreation`、`ToolRestriction`、`AuxiliaryContext`、反馈原因，以及 `PromptSection.required` 和 `PromptRequest` 的 `calendar`、`language`、`carries_settings`。成员、调用点、事务和助理注册的值见 `docs/kernel-refactor/assistant-session-kind.md`。

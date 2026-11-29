@@ -823,3 +823,86 @@ async def test_the_memory_cards_still_save_their_workspace(state):
     request_id = await checkpoint(tool="memory_forget", continuation={"kind": "memory_forget", "memory_id": "m1"})
     assert (await read(QuestionCheckpoint, request_id)).continuation == {
         "kind": "memory_forget", "memory_id": "m1", "workspace_id": "w1"}
+
+
+# ---------------------------------------------------------------------------
+# Item 13: the turn budget is the session kind's own
+# ---------------------------------------------------------------------------
+
+
+class _ProbeBudget:
+    turn_id = "probe-turn"
+    mode = "ordinary"
+    error = None
+    limits = {"model_requests": 20, "tool_calls": 20, "wall_time_seconds": 60}
+    slowest_step_seconds = 0
+
+    def __init__(self, log):
+        self.log = log
+
+    def check(self):
+        self.log.append("check")
+
+    async def admit(self, kind, identity):
+        self.log.append(("admit", kind))
+
+    def needs_reply(self, step):
+        return False
+
+    async def reconcile_error(self):
+        return None
+
+    async def close(self):
+        self.log.append("close")
+
+
+def _budgeted_kind(log, *, opens=True):
+    class Budgeted(ext.PlainSessionKind):
+        kind = "probe_budgeted"
+        turn_budget = True
+
+        if opens:
+            async def open_turn_budget(self, lease):
+                log.append(("open", lease.session_id))
+                return _ProbeBudget(log)
+    return Budgeted()
+
+
+def test_a_kind_with_a_turn_budget_must_open_it_itself():
+    with pytest.raises(TypeError, match="sets turn_budget without its own open_turn_budget"):
+        ext.KernelExtensions().add_session_kind(_budgeted_kind([], opens=False))
+
+
+async def test_another_session_kind_runs_its_turns_with_its_own_budget(state, loop_harness, monkeypatch):
+    import litellm
+    from unittest.mock import AsyncMock
+    from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices
+    from sqlalchemy import update
+    import db.base as database
+    from agent import llm
+    from db.models.session import Session
+    from session.session import create_user_message, get_messages
+
+    async def completion(**_kwargs):
+        async def chunks():
+            yield ModelResponseStream(choices=[StreamingChoices(index=0, finish_reason=None,
+                                                                delta=Delta(content="done"))])
+            yield ModelResponseStream(choices=[StreamingChoices(index=0, finish_reason="stop", delta=Delta())])
+        return chunks()
+
+    monkeypatch.setattr(litellm, "acompletion", completion)
+    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
+    monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock(return_value=[]))
+    async with database.get_db_session() as db:
+        await db.execute(update(Session).where(Session.id == "s1").values(kind="probe_budgeted",
+                                                                          model="openai/gpt-4o"))
+    log = []
+    registry = ext.KernelExtensions().add(_Plugin("probe.kind", lambda r: r.add_session_kind(_budgeted_kind(log))))
+    await create_user_message("s1", "hello", model="openai/gpt-4o", user_id="u1")
+    with ext.use(registry):
+        await loop_harness.loop.run_loop("s1", user_id="u1")
+    replies = [message for message in await get_messages("s1", user_id="u1") if message.role == "assistant"]
+    # The assistant's budget no longer refuses the turn as foreign input (ASSISTANT_INPUT_REQUIRED);
+    # the kind's own budget ran it.
+    assert replies and [message.error for message in replies if message.error] == []
+    assert log[0] == ("open", "s1") and "close" in log

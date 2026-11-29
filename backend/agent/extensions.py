@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import (Any, AsyncIterator, Awaitable, Callable, ContextManager, Iterator, Mapping, Protocol, Sequence,
@@ -991,6 +992,47 @@ class SessionDefaults:
     memory_policy: str
 
 
+class TurnBudget(Protocol):
+    """What the agent loop uses of a run's turn budget (``SessionKindPolicy.open_turn_budget``).
+
+    ``check`` raises once the turn's limit is spent (an exception the kind's
+    plugin classifies as ``Outcome.END_TURN``); ``admit`` counts one model
+    request (``kind`` ``"request"``) by its identity; ``needs_reply`` asks
+    for the final answer instead of another round; ``error`` (a step error's
+    ``code``/``message``) is set once spent, and ``reconcile_error`` may
+    rewrite it; ``close`` stops its clock and may be called more than once.
+    """
+
+    turn_id: str
+    mode: str
+    error: dict | None
+    limits: Mapping[str, Any]
+    slowest_step_seconds: float
+
+    def check(self) -> None: ...
+    async def admit(self, kind: str, identity: str) -> None: ...
+    def needs_reply(self, step: int) -> bool: ...
+    async def reconcile_error(self) -> None: ...
+    async def close(self) -> None: ...
+
+
+#: The current run's turn budget, bound by the agent loop for the run's task: None
+#: outside a run and for a kind without one. Plugins' tool stages and compaction read it.
+current_turn_budget: ContextVar[Any] = ContextVar("turn_budget", default=None)
+
+
+class TurnInputRefused(Exception):
+    """A session kind refuses the turn's input before anything runs (``open_turn_budget``).
+
+    The loop closes the turn once, with ``code`` and ``message`` as the error of
+    a step that dispatches nothing; recovery does not retry it.
+    """
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
 @dataclass(frozen=True, slots=True)
 class KindStep:
     """One step of a run, as ``SessionKindPolicy.step_view`` sees it."""
@@ -1024,7 +1066,10 @@ class SessionKindPolicy(Protocol):
     - ``uses_sandbox``: a run prepares the session's sandbox; when False it never
       does and attachments stay asset references.
     - ``auto_title``: the first step generates a title.
-    - ``turn_budget``: a run opens a turn budget before its first step.
+    - ``turn_budget``: a run opens a turn budget before its first step:
+      ``open_turn_budget(lease)`` returns it (``TurnBudget``), or raises
+      ``TurnInputRefused`` to close the turn without dispatch. A kind that
+      sets ``turn_budget`` implements it; ``PlainSessionKind`` opens none.
     - ``rolling_summary``: an answered ordinary turn folds old history afterwards
       with ``summary_instructions``, which compaction also uses.
     - ``protects_current_input``: compaction keeps this run's human input verbatim.
@@ -1064,6 +1109,7 @@ class SessionKindPolicy(Protocol):
 
     def refusal(self, code: str) -> str: ...
     def agent_definition(self) -> Any: ...
+    async def open_turn_budget(self, lease) -> TurnBudget | None: ...
     async def system_prompt(self, request: PromptRequest) -> list[str] | None: ...
     def interruption_marker(self, *, reason: str, run_id: str | None, generation: int | None) -> dict: ...
     async def step_view(self, step: KindStep) -> Any: ...
@@ -1105,6 +1151,9 @@ class PlainSessionKind:
         return f"A {self.kind} session refuses this ({code})"
 
     def agent_definition(self) -> Any:
+        return None
+
+    async def open_turn_budget(self, lease) -> TurnBudget | None:
         return None
 
     async def system_prompt(self, request: PromptRequest) -> list[str] | None:
@@ -1513,7 +1562,8 @@ _INTERFACES: dict[str, _Interface] = {
         "kind", "bound_agent", "owner_only", "defaults", "deletable", "forkable", "fixed_project", "uses_sandbox",
         "auto_title", "turn_budget", "rolling_summary", "protects_current_input", "interruption_note_opens_turn",
         "reserved_tools", "summary_instructions"), (
-        "refusal", "agent_definition", "system_prompt", "interruption_marker", "step_view", "view_tools",
+        "refusal", "agent_definition", "open_turn_budget", "system_prompt", "interruption_marker", "step_view",
+        "view_tools",
         "view_fragments", "project_history", "guard_history_part", "request_built", "request_context",
         "model_request_context", "single_candidate", "ends_turn", "select_turn_locked", "claimed_locked",
         "message_finished_locked")),
@@ -1808,6 +1858,9 @@ class KernelExtensions:
     def add_session_kind(self, policy: SessionKindPolicy) -> None:
         self._open()
         _checked(policy, "session kind")
+        if policy.turn_budget and _member(policy, "open_turn_budget") is vars(PlainSessionKind)["open_turn_budget"]:
+            raise IncompleteRegistration(f"session kind {policy.kind!r} sets turn_budget without its own "
+                                         "open_turn_budget: its runs would open no budget")
         if policy.kind in self.session_kinds:
             raise ValueError(f"session kind {policy.kind!r} is already registered")
         bound = policy.bound_agent

@@ -9,6 +9,17 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 该手册说明目标盘点、执行服务补丁、视频技能同步、验收和回滚；须先完成旧桌面兼容更新，
 再发布依赖新回执的 Web 后端。手册不是生产已发布记录。
 
+## 2026-11-29 01:46 gw2 → `20261129-hotfix-33b2dd48`（只发 backend），找回 19 日热修，修项目目录回收
+
+- 内容：分支 `hotfix/gw2-20261128`（`33b2dd48`），从线上正在跑的 `main@d395d1d7` 开出，只带紧急修复：① 项目目录回收只比对本台桌面所属工作区的项目，说不清归属就整轮跳过；回收站按移入时间算 14 天（原来按目录自己的修改时间，用户删的项目会在下一轮被永久删除）；② 19 日的四个热修，11-28 那次从 main 全量构建时丢了：云桌面磁盘满时给出明确提示并把准备记为失败、权限请求 300 秒过期、提示模型把中间文件放在 `$TMPDIR`、pip / npm 缓存放进任务临时目录（`container/cache_api.py`；这次只进镜像，桌面端 02:00–02:35 另行下发）；③ `memory.update` 对不存在的记忆返回 404；④ 英文、越南语推送标题缩到锁屏 24 字符以内，旧记录仍能翻译。这些修复随 PR #242 进过 main，PR #248 把内核重构移出 main 时一起撤掉，PR #256 单独合回：`main@2ac12010` 与 `33b2dd48` 逐文件一致。
+- 之后：03:17 和 11:18 两次发布把 gw2 后端换成了内核重构的版本，截至 11-29 下午跑的是 `20261129-kernel-19702f65`。这些代码在 `v2` 分支，不在 main；这两次发布和 02:00–02:35 的云桌面下发都记录在 `v2` 分支的本文件里。在重构合回 main 之前，从 main 构建发布 backend 会把线上的重构版本换掉。
+- 部署记录缺 11-23 到 11-28 的几次发布（`20261127-*`、`20261128-media-templates-b39556a2`、`20261128-retire-soda-b18b3a47`、`20261128-bossip-feedback-d395d1d7`），不是本次做的，这里没有补。
+- 镜像：backend `openbox-backend:20261129-hotfix-33b2dd48` = `FROM openbox-backend:20261128-bossip-feedback-d395d1d7` 叠 9 个文件（`cron/reaper.py`、`memory/commands.py`、`notifications/templates.py`、`permission/permission.py`、`project/reclaim.py`、`sandbox/manager.py`、`sandbox/runtime_operation.py`、`tool/bash.py`、`/container/cache_api.py`）。叠之前核对线上容器和底镜像里这 9 个文件与 `d395d1d7` 逐字节一致；新镜像里这 9 个文件与 `33b2dd48` 一致，其余文件与底镜像一致；8 个模块可导入。构建目录 `/opt/openbox/releases/20261129-hotfix-33b2dd48/patch/`（`base.sha`、`release.sha`）。trajectory-worker（`20261125-chat-retry-5b822d02-worker`，里面本来就是热修版本）和 frontend 不动。
+- 迁移：无，业务库仍是 `mt8b4e6c1a2d`。配置文件未动。
+- 过程：持有发布锁；空闲门禁第一次即通过（运行中的对话 0、通话 0、3 分钟内用户消息 0）；`pg_dump` 638M 存 `/opt/openbox/backups/20261129-hotfix-33b2dd48/activation-20261128T174525Z.dump`；只切 backend，healthy；切换后核对运行中容器的 9 个文件与 `release.sha` 一致，`/api/auth/logto/config` 200，worker 和 frontend 的镜像与启动时间都没变。
+- 验证：启动后 3 分钟内有 6 个 traceback，全部是 `sandbox.desktop_activation` 的 `PurchaseUncertain: retained desktop missing from ECD`，来自 6 个 `desktop_activations.state = needs_attention` 的工作区，它们从 11-11 / 11-17 起已经重试 410–639 次，跟本次发布无关（这个文件没改）。没有在线上触发一次目录回收或权限过期来验收。
+- 回滚：持有 `/opt/openbox/.deployment.lock`，把 `releases/20261129-hotfix-33b2dd48/before-20261128T174525Z/docker-compose.override.yml` 写回，`docker compose up -d --no-deps --timeout 70 backend`；无库回滚。切换脚本 `releases/20261129-hotfix-33b2dd48/activate-backend.sh <新tag> <旧tag> [--no-gate]`。
+
 ## 2026-11-22 15:06 gw2 → `20261122-examplesheet-153a613c`（backend + trajectory-worker + frontend），样例引用策略与视频剪辑清单
 
 - 内容：`main@153a613c`（PR #229、#230）。**引用策略**：老板在样例卡上多选一；提示词里一次只给一条样例（自动匹配由 3 条改为 1 条）；样例有参考卡就只给参考卡，没有才退回「样子说明」或做法截断；不再带成品链接；有参考卡的样例不再读「样子说明」。**视频剪辑清单**：视频样例读卡时按成片找到对应的剪辑作业（`video_jobs.request_data` 的 `timeline` / `soundtrack`），整理成清单交给模型，参考卡多出「字体与字幕」「转场与特效」「配乐与配音」三节；清单存 `card_meta.edit` / `edit_lines`，后台样例页可展开看；抽帧改为每秒一张（8–32 张）并补各镜头中点，转写带句子时间。

@@ -117,6 +117,8 @@ class MemoryRecallRun:
         # Captured now: the step model is resolved later in the step.
         inputs = recall_ahead.recall_inputs(turn.session, user_message, turn.history, user_id=turn.user_id,
             assistant_scope=assistant_scope, run_id=turn.run_id, model_id=turn.model_id)
+        if recall_ahead.nothing_to_recall(inputs.query, turn.user_id, turn.config.memory):
+            return
         # A woken run may have started exactly this recall when it claimed the input.
         task = recall_ahead.adopt(turn.session_id, user_message.id, inputs)
         if task is None:
@@ -143,6 +145,11 @@ class MemoryRecallRun:
             return None
         contribution = MemoryContribution(memory_config)
         last_user = turn.user_message
+        from agent.request_messages import _visible_text
+        from memory import recall_ahead
+        if recall_ahead.nothing_to_recall(_visible_text(last_user), turn.user_id, memory_config):
+            # The contribution its failed recall gave: no recall, and no legacy user context.
+            return contribution
         try:
             from db.base import get_db_session
             from memory.policy import resolve_access_scope

@@ -51,6 +51,22 @@ class _Early:
 _early: dict[tuple[str, str], _Early] = {}
 
 
+def nothing_to_recall(query: str, user_id: str, config) -> bool:
+    """Whether a turn has no text of its own for the router and the search.
+
+    A newest user message with only synthetic text (a cron prompt, a plan
+    accept or reject) gives the query "". The legacy recall asks the router
+    for it and then refuses the empty search ("query must not be empty"), so
+    the step's recall failed: the model got no memory and lost the legacy user
+    context, with a warning, a router call and debug-run rows on every step.
+    Such a turn skips the router and the search and contributes what that
+    failure did. Semantic recall reads an empty query without failing, and
+    with routing off the legacy path calls neither; both are left as they are.
+    """
+    return (not query.strip() and not config.enabled("semantic_recall", user_id)
+            and config.enabled("route_jev", user_id))
+
+
 def recall_inputs(session, user_message, history, *, user_id: str, assistant_scope: bool,
                   run_id: str, model_id: str) -> RecallInputs:
     from agent.request_messages import _recent_exchange, _visible_text
@@ -143,6 +159,8 @@ async def _recall_claimed(entry: _Early, lease, message_id: str) -> dict[str, An
     model_id, _ = resolve_model(session.model, config, context=f"session {lease.session_id}")
     entry.inputs = recall_inputs(session, user_message, history, user_id=user_id,
         assistant_scope=assistant_scope, run_id=lease.run_id, model_id=model_id)
+    if nothing_to_recall(entry.inputs.query, user_id, config.memory):
+        return None
     return await recall(entry.inputs, session_id=lease.session_id, turn_id=message_id, config=config.memory)
 
 

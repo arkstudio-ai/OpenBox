@@ -1,4 +1,6 @@
 """Test new config fields are present and have correct defaults."""
+import io
+import os
 from pathlib import Path
 
 import pytest
@@ -161,3 +163,14 @@ def test_emergency_eager_requires_the_separate_safety_switch():
 def test_native_wire_ceiling_cannot_be_configured_above_128k():
     with pytest.raises(ValidationError, match="less than or equal to 128000"):
         ToolExposureConfig(native_wire_hard_chars=128_001)
+
+
+# --- the test session loads no .env (tests/conftest.py) -----------------------------------------
+
+
+def test_dotenv_files_are_not_loaded_into_the_test_process():
+    """main.py and litellm (in its DEV mode) would otherwise load backend/.env on import."""
+    from dotenv import load_dotenv
+    assert os.environ["LITELLM_MODE"] == "PRODUCTION"
+    assert load_dotenv(stream=io.StringIO("OPENBOX_DOTENV_CANARY=1\n")) is False
+    assert "OPENBOX_DOTENV_CANARY" not in os.environ

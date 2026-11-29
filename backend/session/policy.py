@@ -1,6 +1,7 @@
 """Shared SQL audience rules for session metadata and transcript read surfaces."""
 from sqlalchemy import and_, exists, or_, select
 
+from agent.extensions import owner_only_kinds
 from db.models.session import Session
 from db.models.workspace import Workspace, WorkspaceMember
 
@@ -16,11 +17,16 @@ def active_membership(user_id: str, workspace_id):
     ))
 
 
+def shared_kind(session=Session) -> list:
+    """Conditions that keep owner-only kinds (``SessionKindPolicy.owner_only``) from workspace peers."""
+    return [session.kind != kind for kind in owner_only_kinds()]
+
+
 def session_audience(user_id: str, session=Session):
     """Include existence/title/counts, not only message bodies. Fail closed on kind."""
     return or_(
         session.user_id == user_id,
-        and_(session.visibility == "workspace", session.kind != "assistant"),
+        and_(session.visibility == "workspace", *shared_kind(session)),
     )
 
 
@@ -44,7 +50,7 @@ def asset_audience(user_id: str, asset):
         asset.session_id.is_(None),
         exists(select(Session.id).where(
             Session.id == asset.session_id, Session.workspace_id == asset.workspace_id,
-            Session.visibility == "workspace", Session.kind != "assistant", Session.is_deleted.is_(False),
+            Session.visibility == "workspace", *shared_kind(), Session.is_deleted.is_(False),
         )),
     ))
 
@@ -55,6 +61,6 @@ def usage_audience(user_id: str, usage):
         usage.user_id == user_id,
         exists(select(Session.id).where(
             Session.id == usage.session_id, Session.workspace_id == usage.workspace_id,
-            Session.visibility == "workspace", Session.kind != "assistant",
+            Session.visibility == "workspace", *shared_kind(),
         )).correlate(usage),
     ))

@@ -72,7 +72,9 @@ def offline_prompt(monkeypatch):
 
 async def _system(agent: str, *, tools=None, kind="normal", user_id="user_1", workspace_id="ws_1") -> list[str]:
     from agent.loop import _build_system_prompt
-    with ext.use(ext.KernelExtensions().add(persona.LightPromptPlugin())):
+    from assistant.plugin import AssistantPlugin
+    # The assistant plugin owns the assistant agent and its prompt (assistant/session_kind.py).
+    with ext.use(ext.KernelExtensions().add(AssistantPlugin()).add(persona.LightPromptPlugin())):
         return await _build_system_prompt(get_agent(agent), MODEL, user_id=user_id, workspace_id=workspace_id,
                                           session_kind=kind, prompt_tool_ids=tools)
 

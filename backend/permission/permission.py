@@ -384,33 +384,33 @@ async def _read_recorded_reply(request_id: str, pending: PendingPermission) -> b
 
 async def _push_waiting(request):
     try:
-        from notifications.events import permission_waiting
+        from agent.extensions import approval_waiting
         from question.runtime import current_run
-        await permission_waiting(request, current_run.get())
+        await approval_waiting(request, current_run.get())
     except Exception as error:
         log.warning("Permission notification deferred: %s", type(error).__name__)
 
 
 async def _push_resolved(request_id, user_id):
     try:
-        from notifications.events import permission_resolved
-        await permission_resolved(request_id, user_id)
+        from agent.extensions import approval_resolved
+        await approval_resolved(request_id, user_id)
     except Exception as error:
         log.warning("Permission notification cancellation deferred: %s", type(error).__name__)
 
 
 async def _wait_linked(pending):
-    from assistant import permission_requests as durable
-    from assistant.policy import AssistantError
+    """A bound request waits on the durable decision of the product that bound it (``ApprovalInteraction.consume``)."""
+    from agent.extensions import approval_application_failed, consume_approval
     while True:
         try:
-            decision = await durable.consume(pending.request)
-        except AssistantError as error:
-            raise PermissionUnavailableError() from error
+            decision = await consume_approval(pending.request)
+        except PermissionUnavailableError:
+            raise
         except Exception as error:
             log.warning("Permission application deferred: %s", type(error).__name__)
             try:
-                await durable.application_failed(pending.request)
+                await approval_application_failed(pending.request)
             except Exception:
                 pass
             decision = None
@@ -550,9 +550,10 @@ async def ask(
         expires_at=(created_at + timedelta(seconds=PERMISSION_REQUEST_TTL_SECONDS)).isoformat(),
     )
 
-    # A linked request comes back with the expiry frozen in its durable event.
-    from assistant.permission_requests import register
-    request = await register(request)
+    # A bound request comes back with the expiry frozen in its durable event
+    # (ApprovalInteraction.register).
+    from agent.extensions import register_approval
+    request = await register_approval(request)
     request_id = request.id
     trace = _trace_permission(request, "permission.requested", {"source_kind": "user"})
     pending = PendingPermission(request=request, trace_context=trace)
@@ -584,9 +585,9 @@ async def ask(
                 "status": "cancelled", "reason": "wait_ended_without_reply",
             }, saved=trace)
             if request.assistant:
-                from assistant.permission_requests import close
+                from agent.extensions import close_approval
                 try:
-                    await close(request)
+                    await close_approval(request)
                 except Exception as error:
                     log.warning("Permission closure deferred: %s", type(error).__name__)
         await _push_resolved(request_id, user_id)
@@ -630,8 +631,8 @@ async def reply(
     if action not in {"once", "always", "reject"}:
         raise ValueError("Invalid permission action")
 
-    from assistant.permission_requests import maybe_reply
-    receipt = await maybe_reply(request_id, action, message, user_id, **reply_binding)
+    from agent.extensions import refuse_approval_reply, take_approval_reply
+    receipt = await take_approval_reply(request_id, action, message, user_id, **reply_binding)
     if receipt is not None:
         return receipt
 
@@ -665,20 +666,12 @@ async def reply(
         if pending is not None
         else PermissionRequest.model_validate(request_data)
     )
-    # Legacy Redis-only requests cannot be retroactively bound to a Task run.
-    # This also blocks a missing SQL request from falling back to cached data.
-    if _use_db():
-        from db.base import get_db_session
-        from db.models.assistant import AssistantTask
-        from sqlalchemy import select
-        async with get_db_session() as db:
-            linked = await db.scalar(select(AssistantTask.id).where(AssistantTask.execution_session_id == request.session_id))
-        if linked or request.assistant:
-            from assistant.policy import AssistantError
-            raise AssistantError(410, "PERMISSION_GONE", "This legacy permission needs a fresh request")
+    # A product refuses a reply it did not take over for a request it owns
+    # (ApprovalInteraction.refuse_reply: a legacy request of a linked Task).
+    await refuse_approval_reply(request)
 
-    # Only unlinked requests reach this point; linked ones were answered by
-    # maybe_reply above or refused as legacy.
+    # Only unbound requests reach this point; bound ones were answered by
+    # their product above or refused as legacy.
     if _request_seconds_left(request) <= 0:
         raise KeyError("Permission request expired")
 

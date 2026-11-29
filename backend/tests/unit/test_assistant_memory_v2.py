@@ -432,7 +432,7 @@ async def test_update_and_forget_need_the_users_words_and_forgetting_is_not_retr
     try:
         surface = await load_canonical_model_surface(main.id, user_id=owner, run_fence=ctx.run_fence)
         projected = await project_main_messages(list(surface.messages), ctx=ctx)
-        rendered = json.dumps(_to_llm_messages(projected, user_id=owner, assistant_projection_verified=True),
+        rendered = json.dumps(_to_llm_messages(projected, user_id=owner, projected_kind="assistant"),
                               ensure_ascii=False)
         # Earlier answers are replayed as written; earlier runs' tool observations are not.
         assert "好的，已记住。" in rendered and "已经忘掉了。" in rendered
@@ -531,7 +531,7 @@ async def test_brief_read_is_used_only_by_its_run_while_the_memory_receipt_is_no
         await tool_call(ctx, "memory.remember", remember("用户希望用表格 RECEIPTSUMMARY", "以后都用表格"))
         surface = await load_canonical_model_surface(main.id, user_id=owner, run_fence=ctx.run_fence)
         current = json.dumps(_to_llm_messages(await project_main_messages(list(surface.messages), ctx=ctx),
-                             user_id=owner, assistant_projection_verified=True), ensure_ascii=False)
+                             user_id=owner, projected_kind="assistant"), ensure_ascii=False)
         assert "BRIEFCANARY" in current and "RECEIPTSUMMARY" in current  # The run that read it uses it.
         # A stored brief read replayed without the current-run marker is only a request to read again
         # (guard_assistant_read; projects.brief.read is now a read tool). The write receipt is not a read.
@@ -545,7 +545,7 @@ async def test_brief_read_is_used_only_by_its_run_while_the_memory_receipt_is_no
     try:
         surface = await load_canonical_model_surface(main.id, user_id=owner, run_fence=ctx.run_fence)
         later = json.dumps(_to_llm_messages(await project_main_messages(list(surface.messages), ctx=ctx),
-                           user_id=owner, assistant_projection_verified=True), ensure_ascii=False)
+                           user_id=owner, projected_kind="assistant"), ensure_ascii=False)
     finally:
         await lease.release(session_status="idle")
     # A later run keeps the earlier answer's text but none of that run's tool observations.

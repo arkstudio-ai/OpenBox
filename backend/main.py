@@ -90,6 +90,7 @@ def _build_kernel_extensions(config):
     from billing.plugin import BillingPlugin
     from light.persona import LightPromptPlugin
     from memory.plugin import MemoryCleanup, MemoryPlugin
+    from notifications.plugin import NotificationsPlugin
     from project.plugin import ProjectPlugin
     from sandbox.plugin import SandboxPlugin
     from tool.builtin_catalog import BuiltinToolsPlugin
@@ -109,11 +110,14 @@ def _build_kernel_extensions(config):
     # BillingPlugin admits and meters every model call and gates priced plan
     # confirmations, in every BILLING_MODE; ProjectPlugin adds the owner's project
     # brief to the system prompt (docs/kernel-refactor/billing-plugin.md).
+    # AssistantPlugin also takes part in durable questions, approvals and run
+    # ends, and NotificationsPlugin sends their push notices
+    # (docs/kernel-refactor/assistant-interaction.md).
     return (KernelExtensions()
             .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
             .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin())
             .add(LightPromptPlugin()).add(PlatformToolPacks()).add(VideoToolPacks())
-            .add(BillingPlugin()).add(ProjectPlugin()))
+            .add(BillingPlugin()).add(ProjectPlugin()).add(NotificationsPlugin()))
 
 
 async def _stop_background_services(**services) -> None:

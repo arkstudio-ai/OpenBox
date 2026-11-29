@@ -18,11 +18,42 @@ Each method resolves the assistant function when it is called, as the kernel
 call sites did, so the same function runs with the same arguments in the same
 order and a test that patches the function still reaches it. Every stage opens
 its own transaction, as before; none runs in the caller's.
+
+The last wave (docs/kernel-refactor/assistant-outcomes.md) adds what the rest
+of the kernel used to import:
+
+- the outcome classifier: a Task hold aborts, an exhausted turn budget ends the
+  turn, a changed plan review fails the turn, any other ``AssistantError``
+  fails the step;
+- the Task hold check at every kernel hold point (``assistant.scheduling``),
+  in the caller's transaction where the kernel already locked the Session;
+- the run participant: the Task resume claim inside ``reserve_run``, its rebind
+  on takeover, and the steering expiry and Task convergence on release;
+- the agent choice of an applied plan decision and the follow-through reminders.
 """
 from __future__ import annotations
 
+from agent.extensions import Claim, HoldPoint, Outcome, Refusal
 from assistant.budget import AssistantBudgetExceeded
+from assistant.policy import AssistantError
 from assistant.scheduling import TaskSchedulingHeld
+
+#: ``reserve_run(claims=(UNLINKED,))``: refuse the reservation once a Task owns
+#: the conversation (the prompt routes of an ordinary session).
+UNLINKED = Claim("assistant", "unlinked")
+
+#: The Task hold states that keep a session's saved answers pending (HoldPoint.ANSWER_APPLY):
+#: saving an answer never bypasses a Task pause.
+ANSWER_DEFERRING_STATES = frozenset({"paused", "resuming"})
+
+
+def resume_claim(command_id: str) -> Claim:
+    """``reserve_run(claims=(resume_claim(id),))``: the accepted Task resume command this run applies."""
+    return Claim("assistant", "task_resume", command_id)
+
+
+def _resume_command_id(claims) -> str | None:
+    return next((claim.id for claim in claims if claim.plugin == "assistant" and claim.kind == "task_resume"), None)
 
 #: Where the turn deadline sits among tool wrappers: inside the sandbox resource
 #: scope (sandbox.plugin.RESOURCE_SCOPE_ORDER), directly around the body.
@@ -157,6 +188,129 @@ class ConfirmationAnswer:
                 "metadata": metadata}
 
 
+# ---------------------------------------------------------------------------
+# Typed outcomes, Task holds, run participants and turn policies
+# (docs/kernel-refactor/assistant-outcomes.md)
+# ---------------------------------------------------------------------------
+
+#: A held tool call's card, as processor._held_outcome wrote it.
+HELD_TITLE = "Task scheduling held"
+HELD_NOT_STARTED = "Task paused before dispatch."
+HELD_STARTED = "Task paused during this tool; verify its outcome."
+SPENT_TITLE = "Assistant budget exhausted"
+
+
+class AssistantOutcomes:
+    """What the assistant's exceptions mean to the kernel."""
+
+    name = "assistant"
+
+    def classify(self, error):
+        if isinstance(error, TaskSchedulingHeld):
+            return Refusal(Outcome.ABORT, error.code, str(error), plugin=self.name, title=HELD_TITLE,
+                           not_started=HELD_NOT_STARTED, started=HELD_STARTED)
+        if isinstance(error, AssistantBudgetExceeded):
+            from assistant.budget import CODE
+            return Refusal(Outcome.END_TURN, CODE, str(error), plugin=self.name, title=SPENT_TITLE)
+        if isinstance(error, AssistantError):
+            from assistant.plans import PlanReviewChanged
+            outcome = Outcome.FAIL_TURN if isinstance(error, PlanReviewChanged) else Outcome.FAIL_STEP
+            return Refusal(outcome, error.code, str(error), plugin=self.name)
+        return None
+
+
+class TaskHoldCheck:
+    """A paused, canceled or unavailable Task holds its lineage at every kernel hold point."""
+
+    name = "assistant.scheduling"
+
+    async def held_locked(self, db, session, point, *, lock=False, claims=()):
+        from assistant.scheduling import held_task_locked
+        hold = await held_task_locked(db, session, lock=lock, resume_command_id=_resume_command_id(claims))
+        if point is HoldPoint.ANSWER_APPLY and hold is not None and hold.state not in ANSWER_DEFERRING_STATES:
+            # Only a pause keeps saved answers pending; under any other hold they
+            # apply, as they always did (the hold still stops the work after them).
+            return None
+        return hold
+
+    async def require_locked(self, db, session, point, *, lock=False, claims=()):
+        from assistant.scheduling import require_runnable_locked
+        await require_runnable_locked(db, session, lock=lock, resume_command_id=_resume_command_id(claims))
+        if UNLINKED in claims:
+            from sqlalchemy import select
+            from db.models.assistant import AssistantTask
+            if await db.scalar(select(AssistantTask.id).where(AssistantTask.execution_session_id == session.id)):
+                raise AssistantError(409, "ASSISTANT_LINK_CHANGED", "Conversation was linked; retry through its task")
+
+    async def held(self, session_id, user_id, point):
+        from assistant import scheduling
+        if point is HoldPoint.HEARTBEAT:
+            # The monitor only requests cancellation; it never admits anything.
+            return await scheduling.observe_task_hold(session_id, user_id)
+        return await scheduling.task_hold(session_id, user_id)
+
+    async def require(self, session_id, user_id, point, *, abort=None):
+        from assistant.scheduling import require_runnable
+        await require_runnable(session_id, user_id, abort=abort)
+
+
+class TaskRunParticipant:
+    """The Task side of a run's reservation, takeover and release, in the driver's transaction."""
+
+    name = "assistant.control"
+
+    async def reserved_locked(self, db, session, state, claims):
+        command_id = _resume_command_id(claims)
+        if command_id is not None:
+            from assistant.control import claim_resume_locked
+            await claim_resume_locked(db, session, state, command_id)
+
+    async def recovered_locked(self, db, session, state, record):
+        from assistant.control import rebind_resume_locked
+        await rebind_resume_locked(db, session, state, record)
+
+    async def released_locked(self, db, session, ending_run):
+        from assistant.steering import expire_task_steers_locked
+        await expire_task_steers_locked(db, session, ending_run=ending_run)
+        from assistant.control import converge_session_locked
+        await converge_session_locked(db, session)
+
+
+class PlanAgentChoice:
+    """An applied plan decision switches the turn's mode without inventing a human turn."""
+
+    name = "assistant.plans"
+
+    async def agent_for_turn(self, session, user_message_id):
+        from assistant.plans import agent_for_turn
+        return await agent_for_turn(session, user_message_id)
+
+
+class FollowThroughReminders:
+    """A reply that promised later work nothing will do gets one corrective step."""
+
+    name = "assistant.follow_through"
+
+    async def reminder(self, reply):
+        from assistant import follow_through
+        reminder = None
+        if reply.view is not None and reply.view["mode"] == "ordinary":
+            reminder = await follow_through.unfinished_revision(reply.ctx, reply.message_ids)
+            if reminder is None:
+                reminder = await follow_through.unfinished_batch(reply.ctx, reply.message_ids)
+        if reminder is None:
+            reminder = await follow_through.unverified_publication(reply.ctx, reply.message_ids)
+        if reminder is None and await follow_through.handover_failed(
+                session_kind=reply.session_kind, text=reply.text, session_id=reply.session_id,
+                user_id=reply.user_id, message_ids=reply.message_ids):
+            reminder = follow_through.HANDOVER_REMINDER
+        if reminder is None and await follow_through.needs_another_step(
+                session_kind=reply.session_kind, text=reply.text, session_id=reply.session_id,
+                user_id=reply.user_id, message_ids=reply.message_ids):
+            reminder = follow_through.REMINDER
+        return reminder
+
+
 class AssistantPlugin:
     name = "assistant"
 
@@ -168,3 +322,48 @@ class AssistantPlugin:
         registry.add_question_continuation(PlanReviewContinuation())
         for interpreter in (TaskSetupAnswer(), PlacementAnswer(), ConfirmationAnswer()):
             registry.add_answer_interpreter(interpreter)
+        # --- Outcomes: exception outcomes, the Task hold check, the run reservation
+        # participant and the two turn policies (docs/kernel-refactor/assistant-outcomes.md).
+        registry.add_outcome_classifier(AssistantOutcomes())
+        registry.add_hold_check(TaskHoldCheck())
+        registry.add_run_participant(TaskRunParticipant())
+        registry.add_agent_choice(PlanAgentChoice())
+        registry.add_follow_through(FollowThroughReminders())
+        # --- Interaction: question and approval hooks, the answer-time Task hold and the
+        # main session's resume through its Inbox (assistant/interaction.py,
+        # docs/kernel-refactor/assistant-interaction.md). Keep this block separate.
+        # Its run participant (the report stop) is a second ``RunParticipant``
+        # beside ``TaskRunParticipant``: they define different methods.
+        from assistant.interaction import register_interaction
+        register_interaction(registry)
+        # --- Session kind: the assistant's SessionKindPolicy and the registrations beside it
+        # (assistant/session_kind.py, docs/kernel-refactor/assistant-session-kind.md).
+        # The three blocks register into different slots (the two run participants
+        # define different methods), so their order changes no call point.
+        _register_session_kind(registry)
+
+
+# ---------------------------------------------------------------------------
+# Session kind (docs/kernel-refactor/assistant-session-kind.md): the kernel's
+# ``kind == "assistant"`` branches, the assistant agent and its prompt, the
+# account settings section of the user's own chats, the identity next-step
+# suggestions keep to, the reaction reasons, the isolated session's
+# birth record and the two tool restrictions. Implementations are in
+# assistant/session_kind.py.
+# ---------------------------------------------------------------------------
+
+
+def _register_session_kind(registry) -> None:
+    from assistant.session_kind import (
+        AccountSettingsSection, AssistantSessionKind, IsolationBirth, ReviewRepair, SuggestionIdentity,
+        TaskRecovery,
+    )
+    from assistant.style import REACTION_REASONS
+    registry.add_session_kind(AssistantSessionKind())
+    registry.add_prompt_section(AccountSettingsSection())
+    registry.add_session_creation(IsolationBirth())
+    # The order process_step checked them in: proposal repair first, then task recovery.
+    registry.add_tool_restriction(ReviewRepair())
+    registry.add_tool_restriction(TaskRecovery())
+    registry.add_auxiliary_context(SuggestionIdentity())
+    registry.add_reaction_reasons(REACTION_REASONS)

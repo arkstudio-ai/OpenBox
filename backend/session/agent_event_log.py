@@ -35,7 +35,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import delete, event as sa_event, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.extensions import transient_operation
+from agent.extensions import session_kind, transient_operation
 from core.identifier import ascending
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
@@ -776,7 +776,7 @@ async def append_message_events_locked(
     # A server interruption note records the prior stop. It is context for the
     # next prompt, not another accepted prompt requiring an Assistant answer.
     assistant_stop_note = False
-    if (session_row.kind == "assistant" and message.role == "user"
+    if (not session_kind(session_row).interruption_note_opens_turn and message.role == "user"
             and str(message.client_message_id or "").startswith("tabort:")):
         bodies = list((await db.scalars(select(Part.data).where(Part.message_id == message.id,
             Part.session_id == session_row.id, Part.user_id == session_row.user_id, Part.type == "text"))).all())
@@ -3077,7 +3077,7 @@ async def checkpoint_model_request(
     turn_id: str | None = None,
     step_id: str | None = None,
     message_id: str | None = None,
-    assistant_context: dict | None = None,
+    kind_context: dict | None = None,
     resource_desktop_id: str | None = None,
     resource_images: list[dict] | None = None,
 ) -> CanonicalModelSurface:
@@ -3109,8 +3109,8 @@ async def checkpoint_model_request(
             user_id=user_id,
             run_fence=run_fence,
         )
-        from assistant.scheduling import require_runnable_locked
-        await require_runnable_locked(db, session_row)
+        from agent.extensions import HoldPoint, require_unheld_locked
+        await require_unheld_locked(db, session_row, HoldPoint.CHECKPOINT)
         await ensure_surface_seed_locked(db, session_row)
         await ensure_model_seed_locked(db, session_row)
         fold = await load_event_fold_locked(db, session_row)
@@ -3140,10 +3140,9 @@ async def checkpoint_model_request(
             "tool_schema_digest": tool_schema_digest.lower(),
             "prompt_shape_digest": prompt_shape_digest.lower(),
         }
-        if session_row.kind == "assistant" and assistant_context:
-            # V2 records the turn mode only; nothing is re-validated here.
-            payload["assistant_context"] = {key: assistant_context[key] for key in
-                                            ("version", "mode", "continuation_ref") if key in assistant_context}
+        if kind_context:
+            # What the session's kind records of its step view (agent.extensions.SessionKindPolicy).
+            payload.update(session_kind(session_row).model_request_context(kind_context) or {})
         if resource_desktop_id is not None:
             if not isinstance(resource_desktop_id, str) or not 1 <= len(resource_desktop_id) <= 128:
                 raise ValueError("Invalid provider desktop identity")

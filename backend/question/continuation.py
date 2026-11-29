@@ -25,6 +25,7 @@ from db.base import get_db_session
 from db.models.message import Message
 from db.models.part import Part
 from db.models.question import QuestionCheckpoint, SessionExecution
+from agent import extensions as ext
 from agent.extensions import AnsweredQuestion, answer_interpreters, question_continuation
 from question import runtime
 
@@ -64,14 +65,16 @@ async def switch_plan_agent(db, session, row, agent, content, reply_ref):
         {"type": "session.updated", "data": {"userId": row.user_id, "sessionId": row.session_id, "agent": agent}}]
 
 
-async def _apply(db, session, row: QuestionCheckpoint, *, command=None) -> tuple[dict, list[dict]]:
+async def _apply(db, session, row: QuestionCheckpoint, *,
+                 decision: ext.RecordedDecision | None = None) -> tuple[dict, list[dict]]:
     questions = [q["question"] for q in row.questions]
     answers = row.answers or [[] for _ in questions]
     metadata = {"questions": questions, "answers": answers, "question_id": row.id,
                 "question_status": row.status}
-    reply_ref = {"command_id": command.id, "reply_id": command.idempotency_key} if command else {}
+    reply_ref = {"command_id": decision.command_id, "reply_id": decision.reply_id} if decision else {}
     if reply_ref:
-        metadata["reply_ref"] = {**reply_ref, "request_id": row.id, "origin": command.source_ref["kind"]}
+        metadata["reply_ref"] = {**reply_ref, "request_id": row.id, "origin": decision.origin}
+    command = decision.record if decision else None
     events = []
     kind = row.continuation.get("kind")
     handler = question_continuation(kind)
@@ -148,55 +151,27 @@ async def _apply(db, session, row: QuestionCheckpoint, *, command=None) -> tuple
 
 
 async def resume_main_through_inbox(session_id: str, user_id: str, generation: int) -> bool:
-    """Resume the assistant main session with one queued input, not a raw run.
+    """Resume an answered turn with one queued input, not a raw run, where a product asks for it.
 
-    Every main turn binds exactly one claimed input (assistant.budget), so an
-    answered card there continues through the Inbox: the answer is already in
-    the waiting tool call's output and this platform input only resumes it.
+    A session whose every turn binds exactly one claimed input (the assistant
+    main session) continues through the Inbox: the answer is already in the
+    waiting tool call's output and the product's platform input only resumes it
+    (``QuestionInteraction.resumes_through_inbox`` / ``queue_resume_locked``).
     Returns False for every other session, which resumes directly.
     """
-    from agent.inbox import accept_inbox_item_locked, schedule_inbox_wake
-    from assistant.identities import inbox_key
     async with runtime.transaction(session_id, user_id, fence=False) as (db, session, execution):
-        if session.kind != "assistant":
+        resumer = ext.inbox_resumer(session)
+        if resumer is None:
             return False
         if execution.generation != generation or not execution.resume_pending:
             return True
         execution.resume_pending = False
         execution.next_attempt_at = None
         execution.updated_at = runtime.now()
-        voice = await _voice_turn(db, session_id, user_id, generation)
-        await accept_inbox_item_locked(db, session, delivery="followup",
-            prompt="The user answered the question card above; the answer is in that tool call's result. Continue.",
-            client_id=inbox_key("question-answer", session_id, generation, runtime.now().isoformat()),
-            agent="assistant", model=voice.model if voice else session.model,
-            variant=voice.variant if voice else session.variant, origin="system_recovery",
-            origin_ref={"entrypoint": "question_answer", "actor_user_id": user_id, "generation": generation,
-                        **({"voice": True} if voice else {})})
+        await resumer.queue_resume_locked(db, session, execution, generation)
+    from agent.inbox import schedule_inbox_wake
     schedule_inbox_wake(session_id, user_id)
     return True
-
-
-async def _voice_turn(db, session_id: str, user_id: str, generation: int) -> Message | None:
-    """The user message of a voice turn the answered card belongs to, or None.
-
-    A voice turn runs on its own faster model (VoiceConfig.turn_model); after
-    a card answered in the call it goes on with that model, so the caller
-    hears the outcome as soon as a typed turn would show it. A continuation
-    of such a turn is marked ``voice`` and keeps it too.
-    """
-    row = await db.scalar(select(QuestionCheckpoint).where(
-        QuestionCheckpoint.session_id == session_id, QuestionCheckpoint.user_id == user_id,
-        QuestionCheckpoint.generation == generation, QuestionCheckpoint.status.in_(("answered", "rejected")))
-        .order_by(QuestionCheckpoint.updated_at.desc(), QuestionCheckpoint.id.desc()).limit(1))
-    reply = await db.get(Message, row.message_id) if row is not None and row.message_id else None
-    turn = await db.get(Message, reply.parent_id) if reply is not None and reply.parent_id else None
-    if turn is None or turn.role != "user" or turn.session_id != session_id or not turn.model:
-        return None
-    part = await db.scalar(select(Part).where(Part.message_id == turn.id, Part.type == "text")
-                           .order_by(Part.created_at, Part.id).limit(1))
-    origin = ((part.data or {}).get("origin_ref") or {}) if part is not None else {}
-    return turn if origin.get("entrypoint") == "assistant_voice" or origin.get("voice") else None
 
 
 async def apply_answers(session_id: str, user_id: str) -> int | None:
@@ -205,11 +180,9 @@ async def apply_answers(session_id: str, user_id: str) -> int | None:
     async with runtime.transaction(session_id, user_id, fence=False) as (db, session, execution):
         if not execution.resume_pending or runtime.is_live(execution):
             return None
-        from assistant.scheduling import held_task_locked
-        hold = await held_task_locked(db, session, lock=True)
-        if hold is not None and hold.state in {"paused", "resuming"}:
-            # Saving an answer never bypasses a Task pause. Keep its durable
-            # outbox pending; any later run must still pass the binding guard.
+        if await ext.hold_locked(db, session, ext.HoldPoint.ANSWER_APPLY, lock=True) is not None:
+            # Saving an answer never bypasses a product's hold (a paused Task).
+            # Keep its durable outbox pending; any later run must still pass the binding guard.
             return None
         rows = (await db.scalars(select(QuestionCheckpoint).where(
             QuestionCheckpoint.session_id == session_id, QuestionCheckpoint.user_id == user_id,
@@ -218,19 +191,16 @@ async def apply_answers(session_id: str, user_id: str) -> int | None:
             QuestionCheckpoint.applied == False,  # noqa: E712
         ).order_by(QuestionCheckpoint.created_at))).all()
         from question import surface
-        from assistant.requests import apply_guard, decision_for, emit_question_change, finish_decision
-        from assistant.policy import AssistantError
         from question.question import QuestionGone
         decisions = {}
         for row in rows:
             try:
-                decisions[row.id] = await apply_guard(db, session, execution, row)
-            except (AssistantError, QuestionGone):
-                command = await decision_for(db, row.id)
-                if command is not None and command.state == "accepted":
-                    finish_decision(command, "failed", error_code="QUESTION_GONE")
+                # A product re-verifies the decision it recorded (QuestionInteraction.verify_locked).
+                decisions[row.id] = await ext.verify_decisions_locked(db, session, execution, row)
+            except QuestionGone:
+                await ext.decision_failed_locked(db, row, "QUESTION_GONE")
                 row.status, row.applied, row.updated_at = "superseded", True, runtime.now()
-                await emit_question_change(db, row, "question.apply_failed")
+                await ext.question_changed_locked(db, row, "question.apply_failed")
                 execution.resume_pending = False
                 execution.resume_error = "The original question is no longer available; no answer was applied."
                 session.status = "error"
@@ -246,7 +216,9 @@ async def apply_answers(session_id: str, user_id: str) -> int | None:
         for row in rows:
             from question.question import checkpoint_context
             context = await checkpoint_context(db, row, execution)
-            result, extra_events = await _apply(db, session, row, command=decisions[row.id])
+            # The first verified decision is the reply the tool result refers to.
+            decision = decisions[row.id][0][1] if decisions[row.id] else None
+            result, extra_events = await _apply(db, session, row, decision=decision)
             events.extend(extra_events)
             if row.part_id:
                 part = await db.get(Part, row.part_id)
@@ -289,9 +261,7 @@ async def apply_answers(session_id: str, user_id: str) -> int | None:
                                      db=db, context=context)
             row.applied = True
             row.updated_at = runtime.now()
-            if decisions[row.id] is not None:
-                finish_decision(decisions[row.id], "applied")
-                await emit_question_change(db, row, "question.applied")
+            await ext.decisions_applied_locked(db, row, decisions[row.id])
         await db.flush()
         pending = await db.scalar(select(QuestionCheckpoint.id).where(
             QuestionCheckpoint.session_id == session_id,
@@ -415,15 +385,12 @@ class QuestionContinuationWorker:
                 execution.resume_pending = False
                 execution.resume_error = str(exc)
                 session.status = "error"
-                from assistant.requests import decision_for, emit_question_change, finish_decision
                 rows = (await db.scalars(select(QuestionCheckpoint).where(
                     QuestionCheckpoint.session_id == session_id, QuestionCheckpoint.generation == execution.generation,
                     QuestionCheckpoint.status.in_(("answered", "rejected")), QuestionCheckpoint.applied.is_(False)))).all()
                 for row in rows:
-                    command = await decision_for(db, row.id)
-                    if command is not None and command.state == "accepted":
-                        finish_decision(command, "failed", error_code="QUESTION_RESUME_FAILED")
-                        await emit_question_change(db, row, "question.apply_failed")
+                    await ext.decision_failed_locked(db, row, "QUESTION_RESUME_FAILED",
+                                                     announce="question.apply_failed")
             await runtime.publish_status(session_id, user_id, "error", error={
                 "code": "QUESTION_RESUME_FAILED",
                 "message": "Your answers are saved, but continuation failed. Send a message to continue.",

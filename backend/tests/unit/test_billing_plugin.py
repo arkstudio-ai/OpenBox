@@ -135,8 +135,11 @@ class _Wrapper(ext._NullCallWrapper):
 
 
 def _registry(log, *, billing=True):
+    """The traced call wrapper and the assistant's Task hold check (the run check before the meter)."""
+    from assistant.plugin import TaskHoldCheck
     registry = ext.KernelExtensions()
     registry.set_call_wrapper(_Wrapper(log))
+    registry.add_hold_check(TaskHoldCheck())
     if billing:
         registry.add(BillingPlugin())
     return registry

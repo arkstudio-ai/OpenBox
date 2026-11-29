@@ -79,11 +79,14 @@ plugins: `trajectory/plugin.py`, `memory/plugin.py`.
 | Sessions that must not see a person's own context; tool results kept as references only; re-reading them per request | `ContextIsolation` / `TransientOutput` / `HistoryProjection` | name checks in `loop.py`, `batch.py` or `agent_event_log.py` |
 | A write that must commit with the Inbox settlement | Settlement participant (`SettlementParticipant.settled_locked`, inside the settlement transaction) | an import in `agent/inbox.py` |
 | Work that must resume after a restart | Recovery hook (`RecoveryHook.recover`, runs after the kernel's fixed order) | a new branch in `agent/recovery_service.py` |
+| Behaviour that differs by session kind (agent, audience, sandbox, title, prompt, step view, compaction rules) | The owning package's `SessionKindPolicy` (`add_session_kind`, base `PlainSessionKind`; `docs/kernel-refactor/assistant-session-kind.md`) | a `kind == "..."` branch in the kernel |
+| A mode a run's own tool results put it in, narrowing its tools | Tool restriction (`ToolRestriction`) | name checks in `run_loop` or `process_step` |
 | Workers, routes and warm-up at startup | The plugin's startup / background hooks | `main.py` lifespan code |
 | A prompt, visibility or skill-loading change that alters agent behaviour | An `agent_tuning` switch (`core/config.py`), off by default, checked with the replay tests and the eval set (`tests/manual/agent_behavior_eval.py`) | an unconditional edit to the prompts |
 
 Not covered yet, so ask before adding: anything that must run inside a kernel
-transaction other than the Inbox settlement (claims, the assistant's `_locked`
+transaction other than the Inbox settlement, session creation and the session
+kind's three `_locked` hooks (claims, the assistant's other `_locked`
 calls), admission
 decisions that can postpone rather than refuse, typed exception outcomes, and
 question/approval interception (binding at ask time, read visibility, taking

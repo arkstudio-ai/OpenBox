@@ -252,6 +252,16 @@ class ToolPack(Protocol):
 # Tool pipeline (docs/kernel-refactor/tool-pipeline.md). One tool body runs as:
 # guards -> admissions -> (body clock starts) -> wrappers around the body -> finishers.
 # Every stage runs in its own transaction or none, never in the caller's.
+#
+# Each runs once per call, wherever the call comes from. ``define_tool`` runs
+# all four for a call nobody dispatched (a direct call). ``ToolHooks``, which
+# dispatches every model, Batch and nested call, runs them itself
+# (``staged_tool_call``): the guards when it prepares the call (an early
+# refusal, before permission is asked) and again right before the admissions
+# (a hold committed while permission was asked still refuses the body), the
+# admissions once, the wrappers around the body once, and the finishers on a
+# body that has none of its own; a ``define_tool`` body it calls runs only its
+# finishers, on its own result before truncation.
 
 
 @dataclass(frozen=True, slots=True)
@@ -2155,6 +2165,49 @@ async def finish_tool_call(call: ToolCall, result: Any) -> Any:
     for finisher in extensions().tool_finishers:
         result = await finisher.finish(call, result)
     return result
+
+
+@dataclass(slots=True, eq=False)
+class _StagedCall:
+    ctx: Any
+    part_id: str
+    open: bool = True
+    claimed: bool = False
+
+
+_staged_call: ContextVar[_StagedCall | None] = ContextVar("staged_tool_call", default=None)
+
+
+@contextmanager
+def staged_tool_call(ctx, part_id: str) -> Iterator[_StagedCall]:
+    """A dispatcher runs this call's stages itself around the body it calls in this block.
+
+    The body claims the call (``claim_staged_call``) when it runs a pipeline of
+    its own (``define_tool``): it then runs only its finishers. After the body,
+    ``claimed`` tells the dispatcher whether to run the finishers itself.
+    """
+    state = _StagedCall(ctx, part_id)
+    token = _staged_call.set(state)
+    try:
+        yield state
+    finally:
+        state.open = False
+        _staged_call.reset(token)
+
+
+def claim_staged_call(ctx) -> bool:
+    """``define_tool``: whether a dispatcher staged exactly this call, and nothing claimed it yet.
+
+    True claims it, so its body runs only the finishers. False means nobody
+    staged this call (a direct call, or a body's own nested call): the body runs
+    every stage itself.
+    """
+    state = _staged_call.get()
+    if (state is None or not state.open or state.claimed or state.ctx is not ctx
+            or state.part_id != getattr(ctx, "part_id", None)):
+        return False
+    state.claimed = True
+    return True
 
 
 def tool_control_exceptions() -> tuple[type[BaseException], ...]:

@@ -444,11 +444,14 @@ class ToolHooks(ToolPermissionPolicy):
         execute_fn, args = prepared.execute_fn, prepared.args
         part_id = prepared.part_id
         ctx = prepared.run_ctx
+        # The guards again (they ran when the call was prepared): a hold committed
+        # while permission was asked still refuses the body.
         await ctx.assert_dispatch_allowed()
         await ctx.assert_run_current()
-        # The registered admissions and body wrappers, as define_tool runs them
-        # (docs/kernel-refactor/tool-pipeline.md).
-        from agent.extensions import ToolCall, admit_tool_call, run_tool_call, stops_tool_call
+        # This call's admissions, wrappers and finishers, once each; a define_tool
+        # body runs none of them again but its finishers (agent.extensions.staged_tool_call).
+        from agent.extensions import (ToolCall, admit_tool_call, finish_tool_call, run_tool_call,
+                                      staged_tool_call, stops_tool_call)
         call = ToolCall(tool_id, args, ctx, part_id)
         await admit_tool_call(call)
 
@@ -464,18 +467,21 @@ class ToolHooks(ToolPermissionPolicy):
                 ctx._body_started = start_time
             request_context = getattr(ctx.sandbox, "request_context", None)
 
-            async def run_body():
-                return await run_tool_call(call, lambda: prepared.execute_fn(prepared.args, ctx))
+            with staged_tool_call(ctx, part_id) as staged:
+                async def run_body():
+                    result = await run_tool_call(call, lambda: prepared.execute_fn(prepared.args, ctx))
+                    # A body with its own pipeline (define_tool) finished its result itself.
+                    return result if staged.claimed else await finish_tool_call(call, result)
 
-            if request_context is not None:
-                async with request_context(
-                    session_id=self.session_id,
-                    tool_call_id=part_id,
-                    operation=tool_id,
-                ):
+                if request_context is not None:
+                    async with request_context(
+                        session_id=self.session_id,
+                        tool_call_id=part_id,
+                        operation=tool_id,
+                    ):
+                        result = await run_body()
+                else:
                     result = await run_body()
-            else:
-                result = await run_body()
         except Exception as e:
             from agent.driver import LeaseLostError
             # A refusal that stops the call (agent.extensions.stops_tool_call) is

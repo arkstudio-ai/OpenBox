@@ -34,9 +34,9 @@ from typing import Mapping
 
 from agent.agent import get_agent
 from agent.context_pressure import compact_after_overflow
-from agent.extensions import Outcome, outcome_of, refusal_of
 from agent.doom_loop import DOOM_LOOP_THRESHOLD, is_repeat_of_recent
 from agent.driver import LeaseLostError
+from agent.extensions import Outcome, outcome_of, refusal_of
 from agent.hooks import ToolHooks
 from agent.llm import provider_tool_binding, stream_llm
 from agent.provider_retry import (  # noqa: F401 - the replay limits are re-exported for tests

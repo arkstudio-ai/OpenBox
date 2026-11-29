@@ -110,7 +110,10 @@ from agent.provider_request import (  # noqa: F401 - re-exported for callers and
     _freeze_provider_tools,
     _prepare_checkpointed_provider_attempt,
 )
-from agent.extensions import HoldPoint, Outcome, StepRefused, hold_of, outcome_of, refused
+from agent.extensions import (
+    HoldPoint, Outcome, StepRefused, StoppedReply, choose_agent, follow_through_reminder, hold_of, outcome_of,
+    refused,
+)
 from agent.provider_retry import run_provider_attempts
 from agent.request_messages import (  # noqa: F401 - re-exported for callers and tests
     MAX_STEPS_PROMPT,
@@ -977,7 +980,6 @@ async def _resolve_step_agent(r: _Run) -> "_StepFlow | None":
     r.agent_name = resolve_agent_name(
         r.last_user, r.session, is_child=bool(getattr(r.session, "parent_id", None))
     )
-    from agent.extensions import choose_agent
     plan_agent = await choose_agent(r.session, r.last_user.id)
     if plan_agent is not None:
         r.agent_name = plan_agent
@@ -2595,7 +2597,6 @@ async def _record_step_reply(r: _Run) -> "_StepFlow | None":
             and r.follow_through_nudge is None and r.collected_text.strip()
             and r.step < r.agent_def.max_steps
             and (r.main_budget is None or r.step + 1 < r.main_budget.limits["model_requests"])):
-        from agent.extensions import StoppedReply, follow_through_reminder
         reminder = await follow_through_reminder(StoppedReply(
             ctx=r.ctx, session_kind=r.session.kind, session_id=r.session_id, user_id=r.user_id,
             text=r.collected_text, message_ids=r.run_message_ids, view=r.assistant_view))

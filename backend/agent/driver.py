@@ -26,8 +26,10 @@ from sqlalchemy import func, select, text, update
 from agent.extensions import (
     Claim,
     HoldPoint,
+    hold_of,
     require_unheld_locked,
     run_recovered_locked,
+    run_released_locked,
     run_reserved_locked,
 )
 from bus import bus
@@ -570,7 +572,6 @@ class RunLease:
             return True
         if not observe_hold:
             return False
-        from agent.extensions import HoldPoint, hold_of
         return await hold_of(self.session_id, self.user_id, HoldPoint.HEARTBEAT) is not None
 
     async def assert_tool_current(self) -> None:
@@ -797,7 +798,6 @@ class RunLease:
                     matched = bool(result.rowcount)
                     result.close()
                     if matched and session is not None:
-                        from agent.extensions import run_released_locked
                         await run_released_locked(db, session, {
                             "run_id": self.run_id, "generation": self.generation})
                     if session_status is not None and matched and session is not None:

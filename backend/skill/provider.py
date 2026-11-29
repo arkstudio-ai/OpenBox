@@ -1542,7 +1542,6 @@ class PersonalLibrarySkillProvider:
         self._sandbox_provider = sandbox_provider
         self._list_owned = list_owned
         self._epoch = 0
-        self._owned_cache: dict[ScopeKey, tuple[str, tuple[Mapping[str, Any], ...]]] = {}
         self._disposed = False
 
     async def _owned(self, scope: ScopeKey) -> tuple[str, tuple[Mapping[str, Any], ...]]:
@@ -1581,9 +1580,7 @@ class PersonalLibrarySkillProvider:
                 for row in detached
             ]
         )
-        result = (f"{revision}:{self._epoch}", detached)
-        self._owned_cache[scope.user_scope()] = result
-        return result
+        return f"{revision}:{self._epoch}", detached
 
     async def revision(self, scope: ScopeKey) -> str:
         if self._disposed:
@@ -1646,15 +1643,11 @@ class PersonalLibrarySkillProvider:
         )
 
     def invalidate(self, scope: ScopeKey | None = None) -> None:
+        # Every revision embeds the epoch, so a bump retires all of them.
         self._epoch += 1
-        if scope is None:
-            self._owned_cache.clear()
-        else:
-            self._owned_cache.pop(scope.user_scope(), None)
 
     async def dispose(self) -> None:
         self._disposed = True
-        self._owned_cache.clear()
 
 
 def create_default_skill_registry(

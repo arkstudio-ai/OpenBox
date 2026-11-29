@@ -28,7 +28,9 @@ async def _assert_run_fence(
     *,
     session_id: str,
     user_id: str,
+    session_locked: bool = False,
 ) -> None:
+    """``session_locked``: the caller already holds the owned Session row lock."""
     if run_fence is None:
         return
     fence_session_id, run_id, generation = run_fence
@@ -36,6 +38,12 @@ async def _assert_run_fence(
         from agent.driver import LeaseLostError
 
         raise LeaseLostError("agent transcript fence targets another session")
+    if session_locked:
+        from agent.driver import _assert_owned_driver_fence_locked
+
+        await _assert_owned_driver_fence_locked(
+            db, session_id=session_id, user_id=user_id, run_id=run_id, generation=generation)
+        return
     from agent.driver import assert_run_fence_locked
 
     await assert_run_fence_locked(
@@ -85,6 +93,11 @@ class Session(BaseModel):
     light_production: dict | None = Field(default=None, exclude=True)
 
 
+def _stored_token_usage(value) -> TokenUsage | None:
+    """A ``sessions.token_usage`` column value as the Session model reads it."""
+    return TokenUsage(**value) if value and isinstance(value, dict) and any(value.values()) else None
+
+
 def _orm_to_session(row: SessionORM) -> Session:
     """Convert a SessionORM row to a Pydantic Session model."""
     from light.production_title import production_title
@@ -106,7 +119,7 @@ def _orm_to_session(row: SessionORM) -> Session:
         additions=row.additions or 0,
         deletions=row.deletions or 0,
         files_changed=row.files_changed or 0,
-        token_usage=TokenUsage(**row.token_usage) if row.token_usage and isinstance(row.token_usage, dict) and any(row.token_usage.values()) else None,
+        token_usage=_stored_token_usage(row.token_usage),
         slug=row.slug or "",
         project_id=row.project_id or "default",
         parent_id=row.parent_id,
@@ -367,24 +380,6 @@ async def project_id_for(session_id: str) -> str:
         return (await db.execute(
             select(SessionORM.project_id).where(SessionORM.id == session_id)
         )).scalar_one_or_none() or ""
-
-
-async def workspace_identity_for(session_id: str) -> tuple[str, str]:
-    """Return ``(user_id, project_id)`` for internal path resolution.
-
-    This does not grant access; callers already own a session/sandbox handle.
-    Keeping both values together prevents a project lookup fallback from ever
-    silently moving one tenant's snapshots into another tenant's namespace.
-    """
-    async with get_db_session() as db:
-        row = (await db.execute(
-            select(SessionORM.user_id, SessionORM.project_id).where(
-                SessionORM.id == session_id
-            )
-        )).one_or_none()
-    if not row:
-        return "default", "default"
-    return (row[0] or "default", row[1] or "default")
 
 
 async def get_session(
@@ -650,7 +645,32 @@ async def update_session(
     manual_title: bool = False,
     **kwargs,
 ) -> Session | None:
-    """Update session fields."""
+    """Update session fields and return the session as it now is.
+
+    ``only_untitled`` returns None when the session already had a title.
+    """
+    if not await _write_session_fields(session_id, user_id, run_fence=run_fence,
+                                       only_untitled=only_untitled, manual_title=manual_title, **kwargs):
+        return None
+    # Re-fetch to return the updated session
+    return await get_session(session_id, user_id=user_id)
+
+
+async def _write_session_fields(
+    session_id: str,
+    user_id: str,
+    *,
+    run_fence: RunFence | None = None,
+    only_untitled: bool = False,
+    manual_title: bool = False,
+    **kwargs,
+) -> bool:
+    """``update_session`` without reading the session back.
+
+    For callers that drop the result (status and token counters): the
+    write and its transaction are the same, only the read after it goes.
+    False when ``only_untitled`` matched no row.
+    """
     # Serialize TokenUsage to dict for JSON column
     if "token_usage" in kwargs and kwargs["token_usage"] is not None:
         tu = kwargs["token_usage"]
@@ -712,15 +732,13 @@ async def update_session(
             if reason is not None:
                 raise runtime.RunRevoked(ticket, reason, "session")
         if only_untitled and not result.rowcount:
-            return None
+            return False
         if setting_keys and previous is not None and previous.user_id == user_id:
             # This write holds no session row lock: it leaves the recording markers
             # alone and records nothing while they report a pause.
             await record_projection_in_tx(db, session_id, user_id, "session.settings_changed",
                 {"before": before, "after": {key: kwargs[key] for key in setting_keys}}, locked=False)
-
-    # Re-fetch to return the updated session
-    return await get_session(session_id, user_id=user_id)
+    return True
 
 
 async def set_session_status(
@@ -732,9 +750,9 @@ async def set_session_status(
     run_fence: RunFence | None = None,
 ) -> None:
     """Update session status and broadcast SSE event."""
-    await update_session(
+    await _write_session_fields(
         session_id,
-        user_id=user_id,
+        user_id,
         status=status,
         run_fence=run_fence,
     )
@@ -769,13 +787,41 @@ async def update_session_tokens(
     *,
     run_fence: RunFence | None = None,
 ) -> None:
-    """Accumulate step-level tokens into session-level token_usage and broadcast."""
-    session = await get_session(session_id, user_id=user_id)
-    if not session:
-        return
+    """Accumulate step-level tokens into session-level token_usage and broadcast.
 
+    The counters are read and written back in one transaction: the read
+    takes the Session row lock the run fence takes anyway (Session, then
+    Driver), so no other writer of the row lands between them. Without a
+    fence, SQLite's write lock is taken before the read. A missing or
+    deleted session is left alone, as before, without checking the fence.
+    Token counters record consumption that already happened, so a revoked
+    run's ticket does not refuse them (``update_session`` exempts them too).
+    """
+    async with get_db_session() as db:
+        if run_fence is None:
+            from session.internal_parts import begin_session_write
+            await begin_session_write(db)
+        stored = (await db.execute(
+            select(SessionORM.token_usage, SessionORM.model, SessionORM.is_deleted).where(
+                SessionORM.id == session_id,
+                SessionORM.user_id == user_id,
+            ).with_for_update()
+        )).one_or_none()
+        if stored is None or stored.is_deleted:
+            return
+        await _assert_run_fence(db, run_fence, session_id=session_id, user_id=user_id, session_locked=True)
+        cu = await _add_step_tokens_locked(db, session_id, user_id, stored.token_usage, stored.model, step_tokens)
+    _publish_session_tokens(session_id, user_id, cu, run_fence)
+
+
+async def _add_step_tokens_locked(db, session_id: str, user_id: str, stored_usage, model: str | None,
+                                  step_tokens: TokenUsage) -> TokenUsage:
+    """Write the session's counters plus one step's usage; the caller holds the Session row lock.
+
+    ``stored_usage`` and ``model`` are the row's columns as read under that lock.
+    """
     # Get or initialize cumulative usage
-    cu = session.token_usage or TokenUsage()
+    cu = _stored_token_usage(stored_usage) or TokenUsage()
     cu.input += step_tokens.input
     cu.output += step_tokens.output
     cu.cache += step_tokens.cache
@@ -790,15 +836,17 @@ async def update_session_tokens(
 
     # Always update limit based on current model (supports model switching)
     from agent.compaction import get_model_context_limit
-    cu.limit = get_model_context_limit(session.model) if session.model else 200_000
+    cu.limit = get_model_context_limit(model) if model else 200_000
 
-    await update_session(
-        session_id,
-        user_id=user_id,
-        run_fence=run_fence,
-        token_usage=cu,
-    )
+    await db.execute(update(SessionORM).where(
+        SessionORM.id == session_id,
+        SessionORM.user_id == user_id,
+    ).values(token_usage=cu.model_dump(), updated_at=datetime.now(timezone.utc))
+        .execution_options(synchronize_session=False))
+    return cu
 
+
+def _publish_session_tokens(session_id: str, user_id: str, cu: TokenUsage, run_fence: RunFence | None) -> None:
     from bus.events import SESSION_UPDATED
     payload = {
         "userId": user_id,
@@ -828,7 +876,7 @@ async def update_session_context(
     cu.context = context
     cu.limit = limit
 
-    await update_session(session_id, user_id=user_id, token_usage=cu)
+    await _write_session_fields(session_id, user_id, token_usage=cu)
 
     from bus.events import SESSION_UPDATED
     bus.publish(SESSION_UPDATED, {
@@ -948,273 +996,6 @@ async def baseline_snapshot(db, context, session_row) -> dict:
 
 # --- Message Operations ---
 
-
-class CronInjectionDeferred(RuntimeError):
-    """The main session is actively owned by an Agent run."""
-
-
-async def inject_cron_message_pair_once(
-    session_id: str,
-    user_id: str,
-    *,
-    delivery_id: str,
-    user_message_id: str,
-    user_part_id: str,
-    assistant_message_id: str,
-    assistant_part_id: str,
-    user_text: str,
-    result_text: str,
-    created_at: datetime,
-    run_fence: RunFence | None = None,
-) -> bool:
-    """Atomically inject one idempotent Cron user/assistant message pair.
-
-    The outbox persists all four stable row IDs.  A retry after an ambiguous
-    process crash either observes the complete committed pair or inserts the
-    complete pair in one transaction; it can never create a second copy or a
-    partial transcript.  Without an Agent run fence this control-plane writer
-    only mutates an idle session.
-
-    Returns ``True`` when this call inserted the pair and ``False`` for an
-    idempotent replay of the already-committed receipt.
-    """
-    import hashlib
-    from datetime import timedelta
-
-    from session.agent_event_log import (
-        append_message_events_locked,
-        append_part_event_locked,
-        ensure_surface_seed_locked,
-        prepare_agent_event_write,
-    )
-
-    receipt = "cron:" + hashlib.sha256(delivery_id.encode("utf-8")).hexdigest()[:48]
-    if len({user_message_id, assistant_message_id}) != 2:
-        raise ValueError("Cron delivery message IDs must be distinct")
-    if len({user_part_id, assistant_part_id}) != 2:
-        raise ValueError("Cron delivery part IDs must be distinct")
-
-    user_part_data = {
-        "type": "text",
-        "id": user_part_id,
-        "text": user_text,
-        "channel": None,
-        "session_id": session_id,
-        "message_id": user_message_id,
-        "synthetic": True,
-        "ignored": False,
-    }
-    assistant_part_data = {
-        "type": "text",
-        "id": assistant_part_id,
-        "text": result_text,
-        "channel": "final",
-        "session_id": session_id,
-        "message_id": assistant_message_id,
-        "synthetic": False,
-        "ignored": False,
-    }
-    assistant_created_at = created_at + timedelta(microseconds=1)
-
-    inserted = False
-    async with get_db_session() as db:
-        session_row = await prepare_agent_event_write(
-            db,
-            session_id=session_id,
-            user_id=user_id,
-            run_fence=run_fence,
-        )
-        if run_fence is None and session_row.status in {
-            SessionStatus.BUSY.value,
-            SessionStatus.RETRY.value,
-            SessionStatus.COMPACTING.value,
-        }:
-            raise CronInjectionDeferred(
-                f"session {session_id} is active; Cron delivery deferred"
-            )
-
-        messages = list((await db.execute(
-            select(MessageORM).where(
-                MessageORM.id.in_([user_message_id, assistant_message_id])
-            )
-        )).scalars().all())
-        parts = list((await db.execute(
-            select(PartORM).where(
-                PartORM.id.in_([user_part_id, assistant_part_id])
-            )
-        )).scalars().all())
-
-        if messages or parts:
-            by_message = {row.id: row for row in messages}
-            by_part = {row.id: row for row in parts}
-            user_row = by_message.get(user_message_id)
-            assistant_row = by_message.get(assistant_message_id)
-            user_part = by_part.get(user_part_id)
-            assistant_part = by_part.get(assistant_part_id)
-            valid = bool(
-                user_row
-                and assistant_row
-                and user_part
-                and assistant_part
-                and user_row.session_id == session_id
-                and user_row.user_id == user_id
-                and user_row.role == "user"
-                and user_row.client_message_id == receipt
-                and assistant_row.session_id == session_id
-                and assistant_row.user_id == user_id
-                and assistant_row.role == "assistant"
-                and assistant_row.parent_id == user_message_id
-                and assistant_row.agent == "cron"
-                and assistant_row.finish == "stop"
-                and user_part.message_id == user_message_id
-                and user_part.session_id == session_id
-                and user_part.user_id == user_id
-                and user_part.data == user_part_data
-                and assistant_part.message_id == assistant_message_id
-                and assistant_part.session_id == session_id
-                and assistant_part.user_id == user_id
-                and assistant_part.data == assistant_part_data
-            )
-            if not valid:
-                raise ValueError("Cron delivery receipt conflicts with transcript rows")
-            return False
-
-        await ensure_surface_seed_locked(db, session_row)
-        user_row = MessageORM(
-            id=user_message_id,
-            session_id=session_id,
-            user_id=user_id,
-            role="user",
-            client_message_id=receipt,
-            agent="cron",
-            created_at=created_at,
-        )
-        user_part = PartORM(
-            id=user_part_id,
-            message_id=user_message_id,
-            session_id=session_id,
-            user_id=user_id,
-            type="text",
-            data=user_part_data,
-            created_at=created_at,
-        )
-        assistant_row = MessageORM(
-            id=assistant_message_id,
-            session_id=session_id,
-            user_id=user_id,
-            role="assistant",
-            parent_id=user_message_id,
-            agent="cron",
-            created_at=assistant_created_at,
-        )
-        assistant_part = PartORM(
-            id=assistant_part_id,
-            message_id=assistant_message_id,
-            session_id=session_id,
-            user_id=user_id,
-            type="text",
-            data=assistant_part_data,
-            created_at=assistant_created_at,
-        )
-        db.add_all([user_row, user_part, assistant_row, assistant_part])
-        await db.flush()
-
-        await append_message_events_locked(
-            db, session_row, user_row, operation="created", run_fence=run_fence
-        )
-        await append_part_event_locked(
-            db,
-            session_row,
-            user_part,
-            user_row,
-            operation="created",
-            run_fence=run_fence,
-        )
-        await append_message_events_locked(
-            db,
-            session_row,
-            assistant_row,
-            operation="created",
-            run_fence=run_fence,
-        )
-        await append_part_event_locked(
-            db,
-            session_row,
-            assistant_part,
-            assistant_row,
-            operation="created",
-            run_fence=run_fence,
-        )
-        assistant_row.finish = "stop"
-        await db.flush()
-        await append_message_events_locked(
-            db,
-            session_row,
-            assistant_row,
-            operation="updated",
-            run_fence=run_fence,
-        )
-        inserted = True
-
-    if inserted:
-        from bus.events import MESSAGE_CREATED, MESSAGE_UPDATED, PART_CREATED
-
-        generation = run_fence[2] if run_fence is not None else None
-        base = {"userId": user_id, "sessionId": session_id}
-        user_payload = {
-            **base,
-            "message": {
-                "id": user_message_id,
-                "session_id": session_id,
-                "role": "user",
-                "parts": [user_part_data],
-                "created_at": created_at.isoformat(),
-                "client_message_id": receipt,
-                "agent": "cron",
-            },
-        }
-        assistant_payload = {
-            **base,
-            "message": {
-                "id": assistant_message_id,
-                "session_id": session_id,
-                "role": "assistant",
-                "parts": [],
-                "created_at": assistant_created_at.isoformat(),
-                "parent_id": user_message_id,
-                "agent": "cron",
-            },
-        }
-        part_payload = {
-            **base,
-            "messageId": assistant_message_id,
-            "part": {
-                key: value
-                for key, value in assistant_part_data.items()
-                if key not in {"session_id", "message_id"}
-            },
-        }
-        finish_payload = {
-            **base,
-            "message": {
-                "id": assistant_message_id,
-                "role": "assistant",
-                "finish": "stop",
-            },
-        }
-        if generation is not None:
-            for payload in (
-                user_payload,
-                assistant_payload,
-                part_payload,
-                finish_payload,
-            ):
-                payload["generation"] = generation
-        bus.publish(MESSAGE_CREATED, user_payload)
-        bus.publish(MESSAGE_CREATED, assistant_payload)
-        bus.publish(PART_CREATED, part_payload)
-        bus.publish(MESSAGE_UPDATED, finish_payload)
-    return inserted
 
 async def create_user_message(
     session_id: str,
@@ -1590,8 +1371,15 @@ async def update_message_info(
     user_id: str = "default",
     *,
     run_fence: RunFence | None = None,
+    session_tokens: TokenUsage | None = None,
 ) -> None:
-    """Update a message's info in the database."""
+    """Update a message's info in the database.
+
+    ``session_tokens``: also add this step's usage to the session's counters
+    (``update_session_tokens``) in the same transaction, under the Session
+    row lock it already holds. The step's finish and its usage then commit
+    together; nothing reads the counters to recover a step.
+    """
     from session.agent_event_log import sanitize_message_error
 
     values: dict = {}
@@ -1611,6 +1399,7 @@ async def update_message_info(
         values["structured"] = info.structured
 
     report_parts: list[dict] = []
+    session_usage: TokenUsage | None = None
     if values:
         async with get_db_session() as db:
             from session.agent_event_log import (
@@ -1626,19 +1415,15 @@ async def update_message_info(
                 run_fence=run_fence,
             )
             await ensure_surface_seed_locked(db, session_row)
-            await db.execute(
+            # The updated row comes back from the UPDATE itself (RETURNING, as the
+            # driver's lease renewal uses), not from a second SELECT.
+            row = (await db.execute(
                 update(MessageORM).where(
                     MessageORM.id == info.id,
                     MessageORM.session_id == info.session_id,
                     MessageORM.user_id == user_id,
-                ).values(**values)
-            )
-            row = (await db.execute(
-                select(MessageORM).where(
-                    MessageORM.id == info.id,
-                    MessageORM.session_id == info.session_id,
-                    MessageORM.user_id == user_id,
-                )
+                ).values(**values).returning(MessageORM)
+                .execution_options(synchronize_session=False, populate_existing=True)
             )).scalar_one_or_none()
             if row is None:
                 raise LookupError("message not found")
@@ -1664,6 +1449,9 @@ async def update_message_info(
                 await record_projection_in_tx(db, info.session_id, user_id, "context.replaced",
                     {"reason": "compaction", "summary_message_id": info.id,
                      "boundary_message_id": info.parent_id, "applied": True}, message_id=info.id)
+            if session_tokens is not None:
+                session_usage = await _add_step_tokens_locked(
+                    db, info.session_id, user_id, session_row.token_usage, session_row.model, session_tokens)
 
     from bus.events import MESSAGE_UPDATED, PART_CREATED
     # The media, canonical events and processed receipt have now committed.
@@ -1689,6 +1477,11 @@ async def update_message_info(
     if run_fence is not None:
         payload["generation"] = run_fence[2]
     bus.publish(MESSAGE_UPDATED, payload)
+    if session_usage is not None:
+        _publish_session_tokens(info.session_id, user_id, session_usage, run_fence)
+    elif session_tokens is not None:
+        # Nothing on the message changed, so there was no transaction to share.
+        await update_session_tokens(info.session_id, session_tokens, user_id=user_id, run_fence=run_fence)
 
 
 async def save_part(
@@ -2320,16 +2113,6 @@ async def set_message_reaction(
             operation="updated",
             run_fence=None,
         )
-
-
-async def get_parts_for_message(message_id: str) -> list[dict]:
-    """Get all parts for a specific message, ordered by creation time."""
-    async with get_db_session() as db:
-        result = await db.execute(
-            select(PartORM).where(PartORM.message_id == message_id)
-            .order_by(PartORM.created_at)
-        )
-        return [public_part_data(p.data) for p in result.scalars().all()]
 
 
 async def update_part_data_locked(

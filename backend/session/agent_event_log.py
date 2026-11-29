@@ -35,6 +35,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import delete, event as sa_event, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent.extensions import transient_operation
 from core.identifier import ascending
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
@@ -42,9 +43,8 @@ from db.models.internal_part import InternalPart
 from db.models.message import Message
 from db.models.part import Part, PRIVATE_TOOL_PART_FIELDS, public_part_data
 from db.models.session import Session
-from memory.transient_tools import memory_operation
 from models.message import MessageWithParts
-from session.internal_parts import begin_session_write, lock_owned_session
+from session.internal_parts import begin_session_write
 
 
 EVENT_SCHEMA_VERSION = 1
@@ -261,7 +261,7 @@ def strip_memory_text(data: dict[str, Any]) -> dict[str, Any]:
                 if "questions" in container["metadata"]:
                     container["metadata"]["questions"] = ["确认是否忘记这条记忆。"]
         return data
-    if not memory_operation(data.get("tool"), data):
+    if not transient_operation(data.get("tool"), data):
         return data
     data = dict(data)
     if data.get("output"):
@@ -2206,21 +2206,6 @@ async def _load_events_locked(
     ).order_by(AgentEvent.sequence))).scalars().all())
 
 
-async def _project_loaded_events(projector, events: Sequence[AgentEvent], *args):
-    """Project under the caller's lock without running long CPU work on ASGI."""
-    if len(events) < PROJECTION_THREAD_MIN_EVENTS:
-        return projector(events, *args)
-    # Only eagerly loaded values cross the thread boundary, never a Session,
-    # connection or ORM object. Event payloads are immutable and projectors
-    # detach anything returned to their caller. Cancellation discards the
-    # pure computation; the thread cannot append or commit database changes.
-    values = [
-        {field: getattr(event, field) for field in _PROJECTION_FIELDS}
-        for event in events
-    ]
-    return await asyncio.to_thread(projector, values, *args)
-
-
 # Process-local folds of recently used long Sessions. A fold is reused only
 # after its last event is found unchanged at the same sequence (event ids are
 # unique), and published only after the transaction that read it commits.
@@ -2394,6 +2379,92 @@ def _step_balance(parts: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, An
         elif part_type == "step-finish":
             finishes += 1
     return starts, finishes
+
+
+#: Recovery codes on a tool part closed by tail repair.
+TOOL_NOT_STARTED = "tool_not_started"
+TOOL_OUTCOME_UNKNOWN = "tool_outcome_unknown"
+RECOVERY_ERRORS = {
+    TOOL_NOT_STARTED: "Tool was not started before recovery. It was not executed.",
+    TOOL_OUTCOME_UNKNOWN: (
+        "Tool outcome is unknown after recovery. Do not retry automatically; "
+        "inspect external state or ask the user."
+    ),
+}
+
+
+async def close_open_parts_locked(
+    db: AsyncSession,
+    session_row: Session,
+    message_row: Message,
+    part_rows: Sequence[Part],
+    *,
+    run_fence: RunFence | None,
+    now: datetime,
+) -> tuple[int, int]:
+    """Close one Assistant Message's open parts; ``(repaired tools, closed steps)``.
+
+    The one tail-repair step both repairs share (the canonical tail below and
+    the Task rejoin in ``agent.recovery``): a pending tool becomes an error
+    that says it was not started, a running one an error whose outcome is
+    unknown (never replayed), and every step-start without a step-finish gets
+    one. Each change appends its part event under ``run_fence``, in part
+    order, then the closing step-finishes. Whether the Message itself is
+    closed, and its event, is the caller's rule.
+    """
+    starts: list[dict[str, Any]] = []
+    finishes = 0
+    repaired_tools = 0
+    for part_row in part_rows:
+        data = deepcopy(part_row.data or {})
+        part_type = data.get("type") or part_row.type
+        if part_type == "step-start":
+            starts.append(data)
+        elif part_type == "step-finish":
+            finishes += 1
+        elif part_type == "tool":
+            status = getattr(data.get("status"), "value", data.get("status"))
+            if status not in {"pending", "running"}:
+                continue
+            code = TOOL_NOT_STARTED if status == "pending" else TOOL_OUTCOME_UNKNOWN
+            metadata = dict(data.get("metadata") or {})
+            metadata.update({"recovery_code": code, "recovered_at": now.isoformat()})
+            data.update({"status": "error", "error": RECOVERY_ERRORS[code], "metadata": metadata})
+            part_row.data = data
+            await append_part_event_locked(
+                db, session_row, part_row, message_row,
+                operation="updated", run_fence=run_fence,
+            )
+            repaired_tools += 1
+    closed_steps = 0
+    for start in starts[finishes:]:
+        from models.message import StepFinishPart
+
+        finish = StepFinishPart(
+            id=ascending("part"),
+            step=int(start.get("step") or 0),
+            session_id=session_row.id,
+            message_id=message_row.id,
+            duration=0.0,
+            snapshot=start.get("snapshot"),
+        )
+        finish_row = Part(
+            id=finish.id,
+            message_id=message_row.id,
+            session_id=session_row.id,
+            user_id=session_row.user_id,
+            type="step-finish",
+            data=finish.model_dump(),
+            created_at=now,
+        )
+        db.add(finish_row)
+        await db.flush()
+        await append_part_event_locked(
+            db, session_row, finish_row, message_row,
+            operation="created", run_fence=run_fence,
+        )
+        closed_steps += 1
+    return repaired_tools, closed_steps
 
 
 async def repair_canonical_tail_locked(
@@ -2820,8 +2891,6 @@ async def _repair_projected_tail_locked(
                 Part.session_id == session_row.id,
                 Part.user_id == session_row.user_id,
             ).order_by(Part.created_at, Part.id))).scalars().all())
-            starts: list[dict[str, Any]] = []
-            finish_count = 0
             touched = False
             if legacy_implicit_parent and not row.parent_id:
                 # The legacy grouping above already established this parent.
@@ -2829,64 +2898,12 @@ async def _repair_projected_tail_locked(
                 # read can validate the same relationship without guessing.
                 row.parent_id = str(last_user["id"])
                 touched = True
-            for part_row in part_rows:
-                data = deepcopy(part_row.data or {})
-                part_type = data.get("type") or part_row.type
-                if part_type == "step-start":
-                    starts.append(data)
-                elif part_type == "step-finish":
-                    finish_count += 1
-                elif part_type == "tool":
-                    status = getattr(data.get("status"), "value", data.get("status"))
-                    if status not in {"pending", "running"}:
-                        continue
-                    code = "tool_not_started" if status == "pending" else "tool_outcome_unknown"
-                    metadata = dict(data.get("metadata") or {})
-                    metadata.update({"recovery_code": code, "recovered_at": now.isoformat()})
-                    data.update({
-                        "status": "error",
-                        "error": (
-                            "Tool was not started before recovery. It was not executed."
-                            if status == "pending"
-                            else "Tool outcome is unknown after recovery. Do not retry automatically; inspect external state or ask the user."
-                        ),
-                        "metadata": metadata,
-                    })
-                    part_row.data = data
-                    await append_part_event_locked(
-                        db, session_row, part_row, row,
-                        operation="updated", run_fence=logical_fence,
-                    )
-                    repaired_tools += 1
-                    touched = True
-            for start in starts[finish_count:]:
-                from models.message import StepFinishPart
-
-                finish = StepFinishPart(
-                    id=ascending("part"),
-                    step=int(start.get("step") or 0),
-                    session_id=session_row.id,
-                    message_id=row.id,
-                    duration=0.0,
-                    snapshot=start.get("snapshot"),
-                )
-                finish_row = Part(
-                    id=finish.id,
-                    message_id=row.id,
-                    session_id=session_row.id,
-                    user_id=session_row.user_id,
-                    type="step-finish",
-                    data=finish.model_dump(),
-                    created_at=now,
-                )
-                db.add(finish_row)
-                await db.flush()
-                await append_part_event_locked(
-                    db, session_row, finish_row, row,
-                    operation="created", run_fence=logical_fence,
-                )
-                closed_steps += 1
-                touched = True
+            row_tools, row_steps = await close_open_parts_locked(
+                db, session_row, row, part_rows, run_fence=logical_fence, now=now,
+            )
+            repaired_tools += row_tools
+            closed_steps += row_steps
+            touched = touched or bool(row_tools or row_steps)
             if row is rows[-1] and not _terminal_message_state(messages_by_id[str(row.id)]):
                 row.finish = "aborted"
                 touched = True

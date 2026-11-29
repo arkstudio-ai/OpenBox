@@ -68,17 +68,23 @@ plugins: `trajectory/plugin.py`, `memory/plugin.py`.
 | Text the model should read in every system prompt for some sessions | Prompt section (`PromptSection.render`) | a new `system.append` in `run_loop` |
 | A group of tools, when they are available, checks before a call | Tool pack (`ToolPack.tools` / `admit` / `before_call`) | name checks in `process_step` or `define_tool` |
 | React to facts the kernel commits (turns, steps, tool calls, messages) | Turn observer (`TurnObserver.record`, delivered after commit, at most once) | a call into your package from `loop.py` |
-| Wrap a model call or a tool body (capture, metering, timing) | Call wrapper (`CallWrapper`) / timing port | code around `stream_llm` or inside `define_tool` |
+| Wrap a model call or a tool body (capture, timing) | Call wrapper (`CallWrapper`) / timing port | code around `stream_llm` or inside `define_tool` |
+| Admit, meter and settle every model call (credits) | Model meter (`ModelMeter`, one per process; `billing/plugin.py`) | an import of `billing` in `agent/llm.py` |
+| Check a user's answer to a durable question before it is applied (a priced plan) | Answer gate (`AnswerGate.check` / `accepted_locked`) | an import in `question/question.py` |
 | Refuse, admit, wrap or post-process every tool body (holds, budgets, fences, deadlines) | Tool stages (`ToolGuard` / `ToolAdmission` / `ToolWrapper` / `ToolFinisher`, `docs/kernel-refactor/tool-pipeline.md`) | an import in `define_tool` or `ToolContext` |
 | A built-in tool | `tool/builtin_catalog.py` (or the owning package's tool pack) | an import in `tool/registry.py` |
 | A new durable question continuation kind, answer reading or card kind | `ContinuationHandler` / `AnswerInterpreter` / `add_card_kind` | a branch in `question/continuation.py` or an import in `question/cards.py` |
 | Per-call state of a product on `ToolContext` | `agent.extensions.plugin_state` (or `PLUGIN_FIELDS` for an existing attribute) | a new `ToolContext` field |
+| Per-turn input to the model (recalled context, its read scope, settings it carries) | Context provider (`ContextProvider` / `Contribution`, `docs/kernel-refactor/memory-stage2-3.md`): ephemeral, never saved as history; declare a failure policy | a recall call or a history cut in `run_loop` |
+| Sessions that must not see a person's own context; tool results kept as references only; re-reading them per request | `ContextIsolation` / `TransientOutput` / `HistoryProjection` | name checks in `loop.py`, `batch.py` or `agent_event_log.py` |
+| A write that must commit with the Inbox settlement | Settlement participant (`SettlementParticipant.settled_locked`, inside the settlement transaction) | an import in `agent/inbox.py` |
 | Work that must resume after a restart | Recovery hook (`RecoveryHook.recover`, runs after the kernel's fixed order) | a new branch in `agent/recovery_service.py` |
 | Workers, routes and warm-up at startup | The plugin's startup / background hooks | `main.py` lifespan code |
 | A prompt, visibility or skill-loading change that alters agent behaviour | An `agent_tuning` switch (`core/config.py`), off by default, checked with the replay tests and the eval set (`tests/manual/agent_behavior_eval.py`) | an unconditional edit to the prompts |
 
 Not covered yet, so ask before adding: anything that must run inside a kernel
-transaction (settlement, claims, the assistant's `_locked` calls), admission
+transaction other than the Inbox settlement (claims, the assistant's `_locked`
+calls), admission
 decisions that can postpone rather than refuse, typed exception outcomes, and
 question/approval interception (binding at ask time, read visibility, taking
 over a reply, verifying and settling a decision around the continuation).

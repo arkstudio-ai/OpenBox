@@ -6,7 +6,10 @@ there is no sandbox, and the system prompt and tool catalogue are stubbed. The
 statement and commit counts are deterministic, unlike wall time, so they are
 the gate (docs/KERNEL_DSH_COMPARISON_20261128.md, sections 13 and 25.2, 0-3).
 Timer-driven SQL (abort polling, hold observation, streaming checkpoints) is
-held off so that only the turn's own work is counted. Part of `make check-kernel`.
+held off so that only the turn's own work is counted. The local Inbox wake a
+finished run schedules is a task of its own; the turn waits for it, so its
+statements count with the turn that scheduled it however soon run_loop
+returns. Part of `make check-kernel`.
 
 Two scenarios, each measured on a text-only turn and on a turn with one tool call:
 
@@ -26,6 +29,7 @@ change description. To see which statements changed, set
 KERNEL_SQL_BUDGET_DUMP=<directory> before and after the change and diff the
 per-turn files it writes.
 """
+import asyncio
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,19 +43,29 @@ from sqlalchemy import event
 import db.base as database
 from tests.unit.test_durable_questions import state  # noqa: F401  (migration-backed database)
 
-# (SQL statements, commits) for the measured turn. Measured 2026-11-28 on
-# kernel-refactor/round1 (a9da02c8).
+# (SQL statements, commits) for the measured turn. First measured 2026-11-28 on
+# kernel-refactor/round1 (a9da02c8) at 236/66, 374/109, 275/74, 414/118; lowered
+# 2026-11-29 by the round 2 wave 2 performance work
+# (docs/kernel-refactor/performance-round2.md).
 BUDGET = {
-    ("baseline", "text"): (236, 66),
-    ("baseline", "tool"): (374, 109),
-    ("production", "text"): (275, 74),
-    ("production", "tool"): (414, 118),
+    ("baseline", "text"): (216, 54),
+    ("baseline", "tool"): (341, 93),
+    ("production", "text"): (255, 62),
+    ("production", "tool"): (381, 102),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2
 
 PRODUCTION_MEMORY = dict(v2_write=True, auto_extract=True, index_sync=True, retrieval_v2=True,
                          route_jev=True, rerank=True, wiki=True, backfill=True, semantic_recall=False)
+
+
+async def settle_inbox_wake() -> None:
+    """Wait for the local Inbox wake run_loop leaves behind (agent.inbox.schedule_inbox_wake)."""
+    pending = [task for task in asyncio.all_tasks()
+               if task.get_name().startswith("agent-inbox-dispatch:") and not task.done()]
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 @pytest.fixture(autouse=True)
@@ -216,6 +230,7 @@ async def test_turn_sql_within_budget(scenario, kind, counted, no_network, monke
         await create_user_message("s1", f"第 {turn} 轮：请简单回答。", model="openai/gpt-4o", user_id="u1")
         statements, commits = counted.statements, counted.commits
         assert await harness.loop.run_loop("s1", user_id="u1") is not None
+        await settle_inbox_wake()
         per_turn.append((counted.statements - statements, counted.commits - commits))
         if dump:
             # One statement per line, for diffing a turn before and after a change.

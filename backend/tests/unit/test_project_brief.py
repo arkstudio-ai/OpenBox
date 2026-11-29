@@ -128,3 +128,59 @@ async def test_brief_block_is_injected_into_ordinary_sessions_only():
     assert block in await prompt(session_kind="normal")
     for parts in (await prompt(session_kind="cron"), await prompt(), await prompt(name="assistant", session_kind="normal")):
         assert not any("<project_brief>" in part for part in parts)
+
+
+class _Marker:
+    def __init__(self, name, order):
+        self.name, self.order = name, order
+
+    async def render(self, request):
+        return f"<{self.name}/>"
+
+
+class _Markers:
+    """Sections on both sides of the brief's place (agent.extensions.PROMPT_ORDER_PROJECT_BRIEF)."""
+
+    name = "test.markers"
+
+    def register(self, registry):
+        registry.add_prompt_section(_Marker("below", 499))
+        registry.add_prompt_section(_Marker("above", 501))
+
+
+async def test_the_brief_keeps_its_place_between_the_plugin_sections(monkeypatch):
+    from agent import extensions as ext
+    from project.plugin import ProjectPlugin
+
+    user, workspace, project = await owner_with_project()
+    await brief.update_brief(user_id=user, workspace_id=workspace, project_id=project, content=GOALS,
+                             expected_revision=0, updated_by="user")
+    block = await brief.brief_block(user_id=user, project_id=project)
+
+    async def prompt():
+        return await _build_system_prompt(AgentDef(name="build", description=""), "test/model", user_id=user,
+                                          project_id=project, workspace_id=workspace, include_user_memory=False,
+                                          session_kind="normal")
+    with ext.use(ext.KernelExtensions().add(_Markers()).add(ProjectPlugin())):
+        parts = await prompt()
+    at = parts.index(block)
+    assert parts[at - 1:at + 2] == ["<below/>", block, "<above/>"]
+    # Registered before the markers it still renders between them: order decides, not registration.
+    with ext.use(ext.KernelExtensions().add(ProjectPlugin()).add(_Markers())):
+        assert await prompt() == parts
+
+    async def broken(**kwargs):
+        raise RuntimeError("database unavailable")
+    monkeypatch.setattr(brief, "brief_block", broken)
+    with ext.use(ext.KernelExtensions().add(_Markers()).add(ProjectPlugin())):
+        assert await prompt() == parts[:at] + parts[at + 1:]
+
+
+def test_the_entry_point_the_tests_and_the_eval_register_the_brief_section(kernel_extensions):
+    import main
+    from agent.extensions import PROMPT_ORDER_PROJECT_BRIEF
+    from tests.manual.agent_behavior_eval import eval_extensions
+
+    for registry in (main._build_kernel_extensions(None), kernel_extensions, eval_extensions()):
+        sections = [(section.name, section.order) for section in registry.prompt_sections]
+        assert ("project.brief", PROMPT_ORDER_PROJECT_BRIEF) in sections

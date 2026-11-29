@@ -1,12 +1,15 @@
-"""Session compaction: context window management helpers.
+"""The message-level compaction filter, kept as a test oracle.
 
-Implements filter_compacted which detects compaction boundaries
-and truncates older messages to keep context within limits.
+This was ``session.compaction.filter_compacted``. Production never called it:
+the model context comes from the canonical event surface
+(``session.agent_event_log.load_canonical_model_surface``). Tests use it to
+check that the public Message rows a compaction leaves behind still describe
+the same boundary, summary and preserved tail.
 """
 from models.message import MessageWithParts
 from core.log import create_logger
 
-log = create_logger("session.compaction")
+log = create_logger("tests.compaction_filter_oracle")
 
 
 async def filter_compacted(messages: list[MessageWithParts]) -> list[MessageWithParts]:
@@ -161,8 +164,3 @@ def _replacement_descriptor(part: dict) -> dict | None | bool:
     ):
         return False
     return fields
-
-
-def _has_compaction_part(msg: MessageWithParts) -> bool:
-    """Check if a message has a compaction part."""
-    return _compaction_part(msg) is not None

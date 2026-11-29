@@ -55,7 +55,8 @@ def test_the_entry_point_registers_memory_cleanup_and_the_feature_plugin():
     registry = main._build_kernel_extensions(None)
     assert [plugin.name for plugin in registry.plugins] == ["tool.builtin", "trajectory", "memory.cleanup", "memory",
                                                             "sandbox", "assistant", "tool.products",
-                                                            "light.prompt", "platform.tool_packs", "video"]
+                                                            "light.prompt", "platform.tool_packs", "video",
+                                                            "billing", "project"]
     memory_sections = [section for section in registry.prompt_sections if section.name.startswith("memory.")]
     assert [(section.name, section.order) for section in memory_sections] == [
         ("memory.use_guidance", 400), ("memory.automatic_saving", 410), ("memory.user_context", 900)]

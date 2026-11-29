@@ -12,15 +12,12 @@ from agent.native_tool_search import (
     NativeCapabilityCache,
     NativeCapabilityKey,
     NativeFeatureUnsupported,
-    NativeHTTPError,
     NativeProtocolError,
     OpenAIResponsesNativeNormalizer,
-    build_openai_native_replay_input,
+    build_openai_native_replay_sequence,
     build_openai_responses_native_plan,
     decide_native_adapter,
     is_explicit_native_unsupported,
-    stream_openai_responses_json,
-    stream_with_native_fallback,
 )
 from agent import llm as LLM
 from agent.tool_exposure import ExposurePlan, build_eligible_catalog
@@ -638,15 +635,23 @@ def test_official_openai_default_endpoint_is_shared_by_wire_binding_and_gate(
     assert decision.probe is True
 
 
-def test_capability_cache_projects_to_private_session_state_and_expires():
+def test_capability_cache_entries_expire():
     cache = NativeCapabilityCache()
     key = NativeCapabilityKey("adapter", "a" * 64, "cfg")
     cache.record("s1", key, "unsupported", now=100.0, ttl_seconds=30, reason="no entitlement")
-    projected = cache.project_session_state("s1", {"version": 1}, now=110.0)
-    restored = NativeCapabilityCache()
-    restored.load_session_state("s1", projected, now=120.0)
-    assert restored.get("s1", key, now=120.0).status == "unsupported"
-    assert restored.get("s1", key, now=131.0) is None
+    assert cache.get("s1", key, now=120.0).status == "unsupported"
+    assert cache.get("s1", key, now=131.0) is None
+
+
+def test_only_an_explicit_tool_search_rejection_counts_as_unsupported():
+    assert not is_explicit_native_unsupported(
+        400,
+        "Unknown parameter max_output_tokens; request contains tool_search",
+    )
+    assert is_explicit_native_unsupported(
+        400,
+        '{"error":{"param":"tools[1].defer_loading","code":"unknown_parameter"}}',
+    )
 
 
 def test_replay_preserves_exact_order_and_rejects_orphans():
@@ -667,10 +672,13 @@ def test_replay_preserves_exact_order_and_rejects_orphans():
         {"stream_seq": 2, "data": output},
         {"stream_seq": 1, "data": call},
     ]
-    assert build_openai_native_replay_input(records) == [call, output]
+    assert build_openai_native_replay_sequence(records) == [
+        {"stream_seq": 1, "item": call},
+        {"stream_seq": 2, "item": output},
+    ]
 
     with pytest.raises(NativeProtocolError, match="orphan"):
-        build_openai_native_replay_input([{"stream_seq": 1, "data": output}])
+        build_openai_native_replay_sequence([{"stream_seq": 1, "data": output}])
 
 
 class _FakeResponse:
@@ -693,16 +701,6 @@ class _FakeResponse:
             yield line
 
 
-class _FakeClient:
-    def __init__(self, response):
-        self.response = response
-        self.requests = []
-
-    def stream(self, method, url, **kwargs):
-        self.requests.append((method, url, kwargs))
-        return self.response
-
-
 class _FakeAsyncClient:
     def __init__(self, responses, captures):
         self._responses = responses
@@ -719,118 +717,6 @@ class _FakeAsyncClient:
         if not self._responses:
             raise AssertionError("unexpected extra Responses request")
         return self._responses.pop(0)
-
-
-@pytest.mark.asyncio
-async def test_http_wire_capture_and_pre_stream_error_classification():
-    client = _FakeClient(
-        _FakeResponse(
-            200,
-            lines=(
-                'data: {"type":"response.created","response":{"id":"r1"}}',
-                "data: [DONE]",
-            ),
-        )
-    )
-    payload = {"model": "gpt-5.4", "tools": [{"type": "tool_search"}]}
-    received = [
-        event
-        async for event in stream_openai_responses_json(
-            client,
-            url="https://api.openai.com/v1/responses",
-            headers={"Authorization": "Bearer hidden"},
-            payload=payload,
-        )
-    ]
-    assert received == [{"type": "response.created", "response": {"id": "r1"}}]
-    assert client.requests[0][2]["json"] == payload
-
-    unsupported = _FakeClient(
-        _FakeResponse(400, body=b"tool_search is not supported for this model")
-    )
-    with pytest.raises(NativeFeatureUnsupported):
-        _ = [
-            event
-            async for event in stream_openai_responses_json(
-                unsupported,
-                url="https://api.openai.com/v1/responses",
-                headers={},
-                payload=payload,
-            )
-        ]
-
-    ordinary_schema_error = _FakeClient(
-        _FakeResponse(400, body=b"Invalid schema: required field is missing")
-    )
-    with pytest.raises(NativeHTTPError):
-        _ = [
-            event
-            async for event in stream_openai_responses_json(
-                ordinary_schema_error,
-                url="https://api.openai.com/v1/responses",
-                headers={},
-                payload=payload,
-            )
-        ]
-
-    assert not is_explicit_native_unsupported(
-        400,
-        "Unknown parameter max_output_tokens; request contains tool_search",
-    )
-    assert is_explicit_native_unsupported(
-        400,
-        '{"error":{"param":"tools[1].defer_loading","code":"unknown_parameter"}}',
-    )
-
-
-@pytest.mark.asyncio
-async def test_native_fallback_happens_once_only_before_first_event():
-    cache = NativeCapabilityCache()
-    key = NativeCapabilityKey("adapter", "b" * 64, "cfg")
-    calls = {"native": 0, "portable": 0}
-
-    async def unsupported():
-        calls["native"] += 1
-        raise NativeFeatureUnsupported("unsupported defer_loading")
-        yield  # pragma: no cover
-
-    async def portable():
-        calls["portable"] += 1
-        yield {"type": "finish", "reason": "stop"}
-
-    events = [
-        event
-        async for event in stream_with_native_fallback(
-            session_id="s1",
-            key=key,
-            cache=cache,
-            native_factory=unsupported,
-            portable_factory=portable,
-        )
-    ]
-    assert events == [{"type": "finish", "reason": "stop"}]
-    assert calls == {"native": 1, "portable": 1}
-    assert cache.get("s1", key).status == "unsupported"
-
-    calls = {"native": 0, "portable": 0}
-
-    async def partial_then_fails():
-        calls["native"] += 1
-        yield {"type": "text_delta", "text": "started"}
-        raise NativeFeatureUnsupported("late failure")
-
-    with pytest.raises(NativeFeatureUnsupported, match="late failure"):
-        _ = [
-            event
-            async for event in stream_with_native_fallback(
-                session_id="s2",
-                key=key,
-                cache=cache,
-                native_factory=partial_then_fails,
-                portable_factory=portable,
-            )
-        ]
-    assert calls == {"native": 1, "portable": 0}
 
 
 @pytest.mark.asyncio

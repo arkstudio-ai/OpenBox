@@ -335,7 +335,7 @@ def define_tool(
     same_response_safe: bool = False,
 ) -> ToolInfo:
     """Factory function to create a tool with automatic validation and truncation."""
-    from tool.truncation import truncate_output
+    from tool.truncation import bound_tool_output
 
     async def wrapped_execute(args: dict, ctx: ToolContext) -> ToolResult:
         ctx = ctx or ToolContext()
@@ -391,7 +391,7 @@ def define_tool(
                                 duration_ms=round(duration * 1000, 3))
 
         # Truncate output
-        truncated = await truncate_output(result.output)
+        truncated = await bound_tool_output(result.output, ctx)
         return ToolResult(
             title=result.title,
             output=truncated.content,

@@ -567,7 +567,3 @@ def apply_exposure_budget(
         budgets=active_budgets,
         promoted_chars=promoted_chars,
     )
-
-
-# A noun-first alias reads better at call sites that already have a plan.
-budget_exposure_plan = apply_exposure_budget

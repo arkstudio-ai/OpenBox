@@ -30,16 +30,21 @@ SurfaceEventKind = Literal["regenerate", "dismiss"]
 SURFACE_SNAPSHOT_VERSION = 1
 
 
-async def regeneration_model(session_id: str, user_id: str, run_id: str) -> dict:
-    """The retry's selected model, bound to the same original message and run on recovery."""
-    from db.base import get_db_session
+async def regeneration_model(session_id: str, user_id: str, run_id: str, *, db=None) -> dict:
+    """The retry's selected model, bound to the same original message and run on recovery.
 
-    async with get_db_session() as db:
-        snapshot = type_coerce(SessionSurfaceEvent.public_snapshot, JSON)
-        choice = await db.scalar(select(snapshot["retry_model"]).where(
-            SessionSurfaceEvent.session_id == session_id, SessionSurfaceEvent.user_id == user_id,
-            SessionSurfaceEvent.kind == "regenerate", SessionSurfaceEvent.replacement_run_id == run_id,
-        ).order_by(SessionSurfaceEvent.sequence.desc()).limit(1))
+    ``db``: read in the caller's transaction instead of a new one.
+    """
+    if db is None:
+        from db.base import get_db_session
+
+        async with get_db_session() as own:
+            return await regeneration_model(session_id, user_id, run_id, db=own)
+    snapshot = type_coerce(SessionSurfaceEvent.public_snapshot, JSON)
+    choice = await db.scalar(select(snapshot["retry_model"]).where(
+        SessionSurfaceEvent.session_id == session_id, SessionSurfaceEvent.user_id == user_id,
+        SessionSurfaceEvent.kind == "regenerate", SessionSurfaceEvent.replacement_run_id == run_id,
+    ).order_by(SessionSurfaceEvent.sequence.desc()).limit(1))
     return choice if isinstance(choice, dict) else {}
 
 

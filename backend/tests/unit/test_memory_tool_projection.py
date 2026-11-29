@@ -93,7 +93,7 @@ def run_fence(lease):
 
 
 async def tool_history(seed, operation, args):
-    accepted, lease, _ = await _finish_turn(seed, release=False, memory_success=False)
+    accepted, lease, _ = await _finish_turn(seed, release=False, turn_completed=False)
     from agent.inbox import get_inbox_item
     trigger = (await get_inbox_item(accepted.id, user_id=seed[0])).message_id
     assistant = await create_assistant_message(seed[3], trigger, user_id=seed[0], run_fence=run_fence(lease))

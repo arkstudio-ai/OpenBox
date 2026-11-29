@@ -129,6 +129,16 @@ def _tail_start(text: str, max_lines: int, max_bytes: int, floor: int) -> int:
     return start
 
 
+def head_within(text: str, max_lines: int, max_bytes: int) -> str:
+    """The longest beginning of ``text`` within ``max_lines`` and ``max_bytes`` (UTF-8).
+
+    It ends on a line boundary unless not even the first line fits. A tool
+    that bounds its own output to a head this way, within MAX_LINES and
+    MAX_BYTES, is never cut again by ``bound_tool_output``.
+    """
+    return text[:_head_end(text, max_lines, max_bytes)]
+
+
 def _save_full_output(text: str) -> str | None:
     try:
         from core.identifier import ascending

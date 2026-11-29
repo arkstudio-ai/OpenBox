@@ -273,13 +273,14 @@ async def test_the_overflow_write_re_raises_an_exception_whose_outcome_stops_the
         async def write_file(self, path, text):
             raise _Held("held during the overflow write")
 
+    directory = "/tmp/openbox-tool-output/session_1"
     with ext.use(_stopping_registry()), pytest.raises(_Held):
-        await truncation._write_overflow(Files(), "long output")
+        await truncation._write_overflow(Files(), "long output", directory)
 
     class Broken:
         async def write_file(self, path, text):
             raise OSError("disk full")
-    assert await truncation._write_overflow(Broken(), "long output") is None
+    assert await truncation._write_overflow(Broken(), "long output", directory) is None
 
 
 # ---------------------------------------------------------------------------

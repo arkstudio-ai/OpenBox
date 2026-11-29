@@ -255,11 +255,14 @@ def build_tool_visibility_fragment(
     strategy: str,
     deferred_count: int = 0,
     listing: Iterable[tuple[str, str]] = (),
+    stable: bool = False,
 ) -> str:
     """Describe tool access using the provider payload as the portable frontier.
 
     ``listing`` (A3) is rendered in portable mode only; pass the output of
-    tool_name_listing, which is empty while its switch is off.
+    tool_name_listing, which is empty while its switch is off. ``stable``
+    (B6, see ``stable_tool_visibility``) says that ``visible_tool_names`` is
+    the session's static set, which one step may narrow.
     """
     visible = frozenset(visible_tool_names)
     if not visible:
@@ -274,6 +277,14 @@ def build_tool_visibility_fragment(
         # Reprinting the active schema names here rewrote the system message
         # every time the portable planner added or removed an optional tool.
         lines = ["<tool_visibility>", *_PORTABLE_POLICY]
+    elif stable:
+        lines = [
+            "<tool_visibility>",
+            "Tools you can be given in this session: " + ", ".join(sorted(visible)) + ". "
+            + STABLE_NARROWING_SENTENCE,
+            "Any generic instruction elsewhere that names a tool outside this list is conditional; "
+            "do not call or simulate an unavailable tool.",
+        ]
     else:
         lines = [
             "<tool_visibility>",
@@ -308,3 +319,87 @@ def build_tool_visibility_fragment(
         lines.append("Use todo_write for genuinely complex multi-step work, not trivial answers.")
     lines.append("</tool_visibility>")
     return "\n".join(lines)
+
+
+# --- B6: a visibility fragment that does not change between steps ----------
+# (switch ``stable_prompt_prefix``, agent/prompts/layout.py). The fragment is
+# the last part of the system prompt. Built from one step's provider tools it
+# changed whenever a mode narrowed them: the review repair offers only
+# ``question`` ("correct") or nothing ("reply"), task recovery its task tools,
+# the assistant's report_only turn its report tools. Every such step then
+# rewrote the system message and lost the provider cache B6 is for. With the
+# switch on the fragment is built from the session's static tool set, the
+# same whitelist after permissions that A2 and A3 read, and the one thing a
+# step changes about it travels in the platform context instead.
+
+#: In the stable fragment of the eager strategies, after the static names.
+STABLE_NARROWING_SENTENCE = (
+    "A step may offer fewer; the platform context then names the tools callable in it."
+)
+STEP_NO_TOOLS = (
+    "No tools are callable in this step. Answer in text only; an instruction that names a tool does not "
+    "apply now."
+)
+STEP_NO_FETCH = (
+    "No other tool can be fetched in this step: use only the tools whose definitions are supplied."
+)
+STEP_ONLY_TOOLS = "In this step only these tools are callable: "
+
+
+def static_tool_names(tools: Mapping[str, object], synthetic: Iterable[str] = ()) -> frozenset[str]:
+    """Provider names of the static ``tools`` (lookup name -> ToolInfo) and the turn's synthetic tools."""
+    return frozenset(_infer_identity(name, tool)[1] for name, tool in tools.items()) | frozenset(synthetic)
+
+
+def static_deferred_count(tools: Mapping[str, object], *, agent_name: str, model_id: str) -> int:
+    """How many of the static ``tools`` portable_plan defers by default (resident, slots and editor are not)."""
+    direct = _direct_ids(agent_name, preferred_editor_id(model_id, tools))
+    return sum(1 for name, tool in tools.items() if _infer_identity(name, tool)[0] not in direct)
+
+
+def step_visibility_note(
+    static_names: Iterable[str],
+    step_names: Iterable[str],
+    *,
+    strategy: str,
+    static_deferred_count: int,
+    deferred_count: int,
+) -> str:
+    """The platform-context line for what this step changes about the static fragment; "" for nothing."""
+    static, visible = frozenset(static_names), frozenset(step_names)
+    if not visible:
+        return STEP_NO_TOOLS if static else ""
+    if strategy == "portable":
+        fetch_in_static = bool(static_deferred_count) and "capability_search" in static
+        fetch_now = bool(deferred_count) and "capability_search" in visible
+        return STEP_NO_FETCH if fetch_in_static and not fetch_now else ""
+    return STEP_ONLY_TOOLS + ", ".join(sorted(visible)) + "." if visible != static else ""
+
+
+def stable_tool_visibility(
+    static_tools: Mapping[str, object],
+    step_tool_names: Iterable[str],
+    *,
+    strategy: str,
+    deferred_count: int,
+    agent_name: str,
+    model_id: str,
+    synthetic_names: Iterable[str] = (),
+    listing: Iterable[tuple[str, str]] = (),
+) -> tuple[str, str]:
+    """(system fragment, platform-context line) for one step under ``stable_prompt_prefix``.
+
+    ``static_tools`` is the loop's ``prompt_tools`` (never one step's
+    narrowing); ``step_tool_names`` and ``deferred_count`` are this step's
+    provider tools and deferred frontier. The fragment depends on the
+    static set only; the line, "" when the step offers what the fragment
+    says, is the step's narrowing.
+    """
+    static = static_tool_names(static_tools, synthetic_names)
+    static_deferred = (static_deferred_count(static_tools, agent_name=agent_name, model_id=model_id)
+                       if strategy == "portable" else 0)
+    fragment = build_tool_visibility_fragment(static, strategy=strategy, deferred_count=static_deferred,
+                                              listing=listing, stable=True)
+    note = step_visibility_note(static, step_tool_names, strategy=strategy,
+                                static_deferred_count=static_deferred, deferred_count=deferred_count)
+    return fragment, note

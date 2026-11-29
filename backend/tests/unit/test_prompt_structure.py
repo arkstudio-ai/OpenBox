@@ -426,7 +426,7 @@ async def test_system_prompt_and_history_stay_byte_stable_across_steps(tuning, o
 async def test_without_the_switch_the_state_rewrites_the_system_prompt(tuning, offline_prompt, eligible, state):
     offline_prompt("light")
     (first, sent_first), (second, sent_second) = await _requests(state, enabled=False, eligible=eligible)
-    assert first.step_context == second.step_context == ""
+    assert first.step_context is None and second.step_context is None
     assert sent_first[0] != sent_second[0]  # the cache stops at the system message
     assert sent_second[1:len(HISTORY) + 1] == HISTORY
 
@@ -434,16 +434,17 @@ async def test_without_the_switch_the_state_rewrites_the_system_prompt(tuning, o
 def test_switch_off_layout_is_todays_order():
     system, fragments, tail = ["base", "env"], ["guided", "", "repair"], ["visibility", "structured"]
     assert L.place_step_fragments(system, fragments, tail, enabled=False) == L.PromptLayout(
-        ["base", "env", "guided", "", "repair", "visibility", "structured"], "")
+        ["base", "env", "guided", "", "repair", "visibility", "structured"], None)
     on = L.place_step_fragments(system, fragments, tail, enabled=True)
-    assert on.system == ["base", "env", "visibility", "structured"]  # the visibility fragment stays at -2/-1
+    # The block's rules go in front of the tail; the visibility fragment stays at -2/-1.
+    assert on.system == ["base", "env", L.STEP_CONTEXT_RULES, "visibility", "structured"]
     assert on.step_context == "\n".join([L.STEP_CONTEXT_OPEN, L.STEP_CONTEXT_HEADER, "", "guided\n\nrepair",
                                          L.STEP_CONTEXT_CLOSE])
 
 
 def test_layout_follows_the_switch_and_its_workspace_list(tuning):
     tuning(stable_prompt_prefix=True, workspaces=["ws_internal"])
-    assert L.place_step_fragments(["a"], ["b"], workspace_id="ws_internal").system == ["a"]
+    assert L.place_step_fragments(["a"], ["b"], workspace_id="ws_internal").system == ["a", L.STEP_CONTEXT_RULES]
     assert L.place_step_fragments(["a"], ["b"], workspace_id="ws_customer").system == ["a", "b"]
 
 

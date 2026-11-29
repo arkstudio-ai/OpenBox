@@ -9,6 +9,17 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 该手册说明目标盘点、执行服务补丁、视频技能同步、验收和回滚；须先完成旧桌面兼容更新，
 再发布依赖新回执的 Web 后端。手册不是生产已发布记录。
 
+## 2026-11-29 11:18 gw2 → `20261129-kernel-19702f65`（只发 backend），内核重构第二轮；内部工作区多开 6 个开关
+
+- 内容：`main@19702f65`，即 PR #244、#245、#246 加一个日志提交（计划 `docs/KERNEL_DSH_COMPARISON_20261128.md` 第 27 节）。默认行为不变的部分：`run_loop` 拆分、模型层适配器、工具流水线的阶段、记忆第二三段和计费改成插件、每轮 SQL 减少（生产配置下纯文本一轮 275 → 255 条、提交 74 → 62）、没有调用方的代码删除、助理的结局 / 交互 / 会话类型改走插件接口。记忆预取失败的警告现在带异常内容的前 200 个字符（上一版每步都报 `ValueError`，看不出原因）。没有表结构改动，没有依赖改动。
+- **开关**：`config/openbox.json` 的 `agent_tuning` 在原来 8 个之外再打开 6 个：`unified_base_prompt`（B1）、`stable_prompt_prefix`（B6）、`domain_intent_packs`（B3）、`batch_tool_fetch`、`resident_tool_promotion`（B4）、`unified_skill_registry`（B5）。`workspaces` 仍是那 4 个内部工作区，容器内核对过名单外读到 false、名单内读到 true。没打开的：`browser_prompt_on_demand`（B2，要先把 `dev-browser` 的 `SKILL.md` 发到桌面）；`tool_output_overflow_in_sandbox`、`unified_model_channel_rules`（评测里没有输出被截断，MiniMax 不走 Responses 通道，评测没测到它们）。
+- 评测依据：同一镜像在 gw2 上用 `openai/MiniMax-M3.1-Flash` 跑了三轮，20 道自动判定题 × 3 遍，不含资料查询题（不耗生产的 Tavily 额度），结果在 `docs/kernel-refactor/eval-results/minimax-19702f65-*.json`：开关全关 52/60、8 个开关 54/60、14 个开关 55/60；对第一轮两次基线（49/60、53/60）和对这次的全关轮，25.5 的四条规则都通过。全关轮落在第一轮两次基线之间，说明第二轮代码本身没有让结果变差。
+- 镜像：`openbox-backend:20261129-kernel-19702f65` = `FROM 20261129-kernel-75b6af0f` 叠 `75b6af0f..19702f65` 间 109 个后端文件、删 2 个旧文件（`agent/recall_ahead.py`、`session/compaction.py`）和它们的字节码，再编译 `/app`。镜像和运行中容器的 `/app` 与 `main@19702f65` 按 `.dockerignore` 应有的 1,268 个文件逐字节一致（`releases/20261129-kernel-19702f65/patch/expected-app.sha`）。**`/container` 有意保持 `75b6af0f` 的版本**：后端会把 `/container` 下的文件推到桌面（托管缓存运行时比对 `/opt/action_server` 的摘要后重装、浏览器修复会装 `dev-browser`），主干上 `container/action_server.py`（B5 的摘要缓存）和 `container/dev-browser/SKILL.md`（B2）的改动不能随后端发布顺带推到桌面，要按桌面手册单独发。trajectory-worker、frontend 不动。
+- 迁移：无，业务库仍是 `mt8b4e6c1a2d`。
+- 过程：空闲门禁一次通过；`pg_dump` 639M 存 `backups/20261129-kernel-19702f65/activation-20261129T031659Z.dump`；先写开关，用新镜像读一遍改过的 `openbox.json`（14 个开关、4 个工作区）再切 backend；healthy，restarts 0。
+- 验证：启动后的 traceback 和 ERROR 只有那 6 个 `needs_attention` 工作区的 `PurchaseUncertain`；WARNING 是 6 台桌面"有受保护的缓存文件待复核"（隔离的缓存条目 2–373 个，本次之前就有，其中 3 台的 `cache_api.py` 在上一条桌面同步里本来就是新版本）。上线时没有内部工作区的真实对话，**新开关还没有真实会话验证**。
+- 回滚：持有 `/opt/openbox/.deployment.lock`，把 `releases/20261129-kernel-19702f65/before-20261129T031659Z/` 里的 `docker-compose.override.yml` 和 `config/openbox.json` 写回，`docker compose up -d --no-deps --timeout 70 backend`（回 `20261129-kernel-75b6af0f` 和 8 个开关）；无库回滚。只关新开关：从 `agent_tuning` 删掉那 6 个键再重启 backend。脚本 `releases/20261129-kernel-19702f65/activate-final.sh <新tag> <旧tag> [--no-gate]`。
+
 ## 2026-11-29 03:17 gw2 → `20261129-kernel-75b6af0f`（只发 backend），内核重构第一轮；评测过的开关只对内部工作区打开
 
 - 内容：`main@75b6af0f`（PR #242，内核重构第 0 到 2 步，计划 `docs/KERNEL_DSH_COMPARISON_20261128.md` 第 26 节）。默认行为不变的部分：依赖方向护栏、接口骨架、轨迹和记忆第一段改成插件、7 项缺陷修复（截断提示、`max_tokens` 只能调低、长度截断、摘要上限、结构化输出校验、格式化路径、`invalid` 工具）、Responses 通道复用连接、压缩后保留最新提问，以及上一条热修的全部内容。`video-production` 的 `SKILL.md` 拆成核心流程加两份参考文件（A8，不受开关控制；云桌面已先同步，见下一条）。

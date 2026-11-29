@@ -426,6 +426,50 @@ async def test_tool_definition_budget_refusal_closes_one_visible_error_step(
     assert driver.phase == "idle" and driver.run_id is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("truncated", [False, True])
+async def test_a_reply_cut_at_the_output_limit_is_not_a_completed_turn(ensure_test_db, monkeypatch, truncated):
+    """Memory extraction reads completed turns only (``turn_completed`` of the Inbox settlement).
+
+    A reply the provider stopped at the output limit is kept as the chat's
+    answer (finish ``stop``, no error), but it is not a completed turn: before
+    the cut reply was kept, its ``length`` finish failed the turn, so nothing
+    was extracted from it.
+    """
+    from unittest.mock import AsyncMock
+
+    import agent.inbox as inbox
+    from agent.model_adapter import TRUNCATED_REPLY_NOTE
+    from models.message import TextPart
+
+    config = _loop_config()
+    user_id, _project_id, session_id, _user, lease = await _seed_session(model=config.model, output_format=None)
+    text = "The first half of the answer" + TRUNCATED_REPLY_NOTE
+
+    async def reply(**kwargs):
+        await loop.save_part(TextPart(text=text, channel="final", truncated=truncated, session_id=session_id,
+            message_id=kwargs["assistant_info"].id), is_new=True, user_id=user_id,
+            run_fence=(session_id, lease.run_id, lease.generation))
+        result = StepResult(outcome=StepOutcome.CONTINUE, finish_reason="stop", text=text, duration=0.1)
+        result.truncated = truncated
+        return result
+
+    settled = []
+    settle = inbox.settle_claimed_inbox_items
+
+    async def recording_settle(*args, **kwargs):
+        settled.append(kwargs.get("turn_completed"))
+        return await settle(*args, **kwargs)
+
+    _patch_real_loop_runtime(monkeypatch, config=config, process_step=reply)
+    monkeypatch.setattr(inbox, "settle_claimed_inbox_items", recording_settle)
+    monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock())
+    assert await loop.run_loop(session_id, user_id=user_id, lease=lease) is not None
+    [assistant] = await _assert_balanced_steps(session_id, user_id, 1)
+    assert assistant.finish == "stop" and assistant.error is None
+    assert settled == [not truncated]
+
+
 async def _empty_then(answer_after, monkeypatch):
     """A real run whose provider returns empty responses before ``answer_after`` (None: never answers)."""
     config = _loop_config()

@@ -186,6 +186,40 @@ async def test_reasoning_is_collected_separately(monkeypatch):
     assert result.text == "answer"
 
 
+@pytest.mark.parametrize("truncated", [False, True])
+async def test_a_reply_cut_at_the_output_limit_is_recorded_on_the_stored_answer(monkeypatch, truncated):
+    """The adapters keep a cut chat reply as a ``stop`` marked ``truncated``.
+
+    The step stores that mark on the final text part and reports it, so a Task
+    parent and memory extraction can tell the answer is partial, while the
+    chat keeps showing it as the final answer.
+    """
+    from agent.model_adapter import TRUNCATED_REPLY_NOTE
+
+    saved = []
+
+    async def capture(part, *args, **kwargs):
+        saved.append(part)
+
+    monkeypatch.setattr(P, "save_part", capture)
+    finish = {"type": "finish", "reason": "stop", "usage": {}}
+    if truncated:
+        finish["truncated"] = True
+    result = await run(monkeypatch, events=[
+        {"type": "text_delta", "text": "Part one"},
+        *([{"type": "text_delta", "text": TRUNCATED_REPLY_NOTE}] if truncated else []),
+        finish,
+    ])
+
+    assert result.outcome is StepOutcome.CONTINUE
+    assert result.finish_reason == "stop"
+    assert result.truncated is truncated
+    final = saved[-1]
+    assert (final.type, final.channel) == ("text", "final")
+    # Only a cut reply carries the key; every other text part is stored as before.
+    assert final.model_dump().get("truncated", "absent") == (True if truncated else "absent")
+
+
 async def test_streaming_parts_are_checkpointed_before_final_completion(monkeypatch):
     saved = []
 

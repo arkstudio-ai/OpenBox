@@ -2773,7 +2773,7 @@ async def _finalize_run(r: _Run):
         # the canonical terminal and exact frozen user-source boundary.
         turn_completed=(
             r.inbox_outcome == "succeeded" and not r.failed and not r.abort.is_set()
-            and last_finish == "stop" and inbox_result_id is not None
+            and last_finish == "stop" and inbox_result_id is not None and not getattr(r.result, "truncated", False)
         ),
     )
     run_aborted = r.abort.is_set() and not (r.main_budget is not None and r.main_budget.error)

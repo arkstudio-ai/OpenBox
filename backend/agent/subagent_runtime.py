@@ -50,6 +50,13 @@ TERMINAL_OUTCOMES = frozenset({
     OUTCOME_UNKNOWN,
     OUTCOME_ERROR,
 })
+#: The child's terminal answer stopped at its model's output limit. The child's
+#: chat keeps it as the answer; the parent gets an error, as before the cut
+#: reply was kept (a ``length`` finish then failed the child's turn).
+SUBAGENT_OUTPUT_TRUNCATED = "subagent_output_truncated"
+_TRUNCATED_ANSWER = (
+    "Subagent's answer stopped at its model's output limit. Partial output was not reported as success."
+)
 _activation_claim_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
     weakref.WeakValueDictionary()
 )
@@ -1522,6 +1529,7 @@ async def _result_from_transcript(
             raise SubagentFenceError("subagent descriptor not found")
         outcome = forced_outcome
         text = ""
+        cut = False
         structured_result: dict[str, Any] | None = None
         if outcome is None:
             child_status = (
@@ -1562,6 +1570,10 @@ async def _result_from_transcript(
                     data = dict(part.data or {})
                     if data.get("text"):
                         text = str(data["text"])
+                        # The child's chat keeps a reply cut at the output
+                        # limit as its answer (TextPart.truncated); for the
+                        # parent it is partial output, never a success.
+                        cut = data.get("truncated") is True
                         break
                 from agent.subagent_authority import (
                     SubagentAuthorityError,
@@ -1578,7 +1590,10 @@ async def _result_from_transcript(
                     authority.composition.output_schema
                     if authority.composition is not None else None
                 )
-                if schema is not None:
+                if cut:
+                    outcome = OUTCOME_ERROR
+                    recovery_code = SUBAGENT_OUTPUT_TRUNCATED
+                elif schema is not None:
                     from agent.subagent_composition import (
                         SubagentCompositionError,
                         validate_structured_result,
@@ -1649,7 +1664,8 @@ async def _result_from_transcript(
                 activation,
                 descriptor,
                 outcome=outcome,
-                message=messages[outcome],
+                message=(_TRUNCATED_ANSWER if recovery_code == SUBAGENT_OUTPUT_TRUNCATED
+                         else messages[outcome]),
                 recovery_code=recovery_code or f"subagent_{outcome}",
             )
         return outcome, raw

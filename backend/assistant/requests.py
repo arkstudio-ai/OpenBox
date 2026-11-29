@@ -50,9 +50,13 @@ def _revision(row, binding):
 
 
 async def bind_question(db, session, execution, row):
+    """The binding a linked Task's question saves when asked (``{"assistant_request": ...}``), or None.
+
+    The kernel merges it into ``row.continuation`` (QuestionInteraction.bind_locked).
+    """
     linked = await question_task(db, row)
     if linked is None:
-        return
+        return None
     task, _ = linked
     if row.continuation.get("kind") == "plan_exit":
         from assistant.plans import validate_review
@@ -66,7 +70,7 @@ async def bind_question(db, session, execution, row):
         "run_id": driver.run_id, "generation": driver.generation,
         "options_hash": command_digest({"questions": row.questions})}
     binding["request_revision"] = _revision(row, binding)
-    row.continuation = {**row.continuation, "assistant_request": binding}
+    return {"assistant_request": binding}
 
 
 async def validate_question_read(db, row):

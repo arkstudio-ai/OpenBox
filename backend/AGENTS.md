@@ -74,23 +74,22 @@ plugins: `trajectory/plugin.py`, `memory/plugin.py`.
 | Refuse, admit, wrap or post-process every tool body (holds, budgets, fences, deadlines) | Tool stages (`ToolGuard` / `ToolAdmission` / `ToolWrapper` / `ToolFinisher`, `docs/kernel-refactor/tool-pipeline.md`) | an import in `define_tool` or `ToolContext` |
 | A built-in tool | `tool/builtin_catalog.py` (or the owning package's tool pack) | an import in `tool/registry.py` |
 | A new durable question continuation kind, answer reading or card kind | `ContinuationHandler` / `AnswerInterpreter` / `add_card_kind` | a branch in `question/continuation.py` or an import in `question/cards.py` |
+| Take part in a question's or a permission request's life (bind when asked, read visibility, take a reply over, verify and settle a decision around the continuation, hold saved answers, resume through the Inbox), a value a reply carries | `QuestionInteraction` / `AnswerExtra` / `ApprovalInteraction` (`docs/kernel-refactor/assistant-interaction.md`; `_locked` methods run in the kernel's transaction, after its Session lock) | an import in `question/` or `permission/` |
 | Per-call state of a product on `ToolContext` | `agent.extensions.plugin_state` (or `PLUGIN_FIELDS` for an existing attribute) | a new `ToolContext` field |
 | Per-turn input to the model (recalled context, its read scope, settings it carries) | Context provider (`ContextProvider` / `Contribution`, `docs/kernel-refactor/memory-stage2-3.md`): ephemeral, never saved as history; declare a failure policy | a recall call or a history cut in `run_loop` |
 | Sessions that must not see a person's own context; tool results kept as references only; re-reading them per request | `ContextIsolation` / `TransientOutput` / `HistoryProjection` | name checks in `loop.py`, `batch.py` or `agent_event_log.py` |
 | A write that must commit with the Inbox settlement | Settlement participant (`SettlementParticipant.settled_locked`, inside the settlement transaction) | an import in `agent/inbox.py` |
 | What your exception means to the loop (stop the run, end or fail the turn, fail the step) | Outcome classifier (`OutcomeClassifier.classify` returning a `Refusal`; sites ask `refusal_of` / `outcome_of` / `refused`, `docs/kernel-refactor/assistant-outcomes.md`) | an `except` naming your exception type in the kernel |
 | Persisted state that holds a Session's automatic work (a paused Task) | Hold check (`HoldCheck` at a `HoldPoint`; the `*_locked` methods run in the caller's transaction after the kernel locked the Session) | an import in `driver.py`, `loop.py` or `llm.py` |
-| A write that must commit with a run's reservation, takeover or release; a token your caller passes through | Run participant (`RunParticipant`) and `reserve_run(claims=...)` (`Claim`) | a product parameter on `reserve_run` |
+| A write that must commit with a run's reservation, takeover, release, explicit stop or end; a token your caller passes through | Run participant (`RunParticipant`, every method optional: the driver's `reserved_locked` / `recovered_locked` / `released_locked`, the question runtime's `cancel_requested_locked` / `finished_locked`) and `reserve_run(claims=...)` (`Claim`) | a product parameter on `reserve_run`, an import in `driver.py` or `question/runtime.py` |
 | Choosing a turn's agent; one corrective step after a stopped reply | `AgentChoice` / `FollowThrough` | a call into your package from `loop.py` |
 | Work that must resume after a restart | Recovery hook (`RecoveryHook.recover`, runs after the kernel's fixed order) | a new branch in `agent/recovery_service.py` |
 | Workers, routes and warm-up at startup | The plugin's startup / background hooks | `main.py` lifespan code |
 | A prompt, visibility or skill-loading change that alters agent behaviour | An `agent_tuning` switch (`core/config.py`), off by default, checked with the replay tests and the eval set (`tests/manual/agent_behavior_eval.py`) | an unconditional edit to the prompts |
 
 Not covered yet, so ask before adding: anything that must run inside a kernel
-transaction other than the Inbox settlement, the hold checks and a run's
-reservation, takeover and release (the assistant's other `_locked` calls),
-admission decisions that can postpone rather than refuse, and
-question/approval interception (binding at ask time, read visibility, taking
-over a reply, verifying and settling a decision around the continuation).
+transaction other than the Inbox settlement, the hold checks, the run
+participants and the question hooks above (the assistant's other `_locked`
+calls), and admission decisions that can postpone rather than refuse.
 `docs/kernel-refactor/assistant-probe.md` lists the proposed interfaces for
 those.

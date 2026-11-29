@@ -221,7 +221,7 @@ class AnswerGate(Protocol):            # 用户对持久化提问的答复；按
 
 ## 带类型的结局、Task 挂起检查、运行参与者、回合策略（助理搬迁第三波，2026-11-29）
 
-助理搬出内核时加的五个接口，都在 `agent/extensions.py`，现在唯一的使用者是 `assistant/plugin.py`。每个调用点怎样落实每种结局、挂起检查在哪个事务里、改动前后的对照，见 `docs/kernel-refactor/assistant-outcomes.md`。
+助理搬出内核时加的五个接口，都在 `agent/extensions.py`，使用者是 `assistant/plugin.py`（运行参与者另有 `assistant/interaction.py` 的汇报停止和 `notifications/plugin.py` 的运行结束通知）。每个调用点怎样落实每种结局、挂起检查在哪个事务里、改动前后的对照，见 `docs/kernel-refactor/assistant-outcomes.md`。
 
 ```python
 class Outcome(StrEnum): ABORT; END_TURN; FAIL_TURN; FAIL_STEP   # REFUSALS = {ABORT, FAIL_TURN, FAIL_STEP}
@@ -249,11 +249,13 @@ class HoldCheck(Protocol):             # *_locked 在调用方事务里、内核
     async def held(self, session_id, user_id, point) -> Any: ...
     async def require(self, session_id, user_id, point, *, abort=None) -> None: ...
 
-class RunParticipant(Protocol):        # 在驱动的预留、接管、释放事务里，内核自己的写之后
+class RunParticipant(Protocol):        # 运行归属变化的那个事务里；每个方法都可选（和提问那组一样按"定义了才调"）
     name: str
-    async def reserved_locked(self, db, session, state, claims) -> None: ...
-    async def recovered_locked(self, db, session, state, record) -> None: ...
-    async def released_locked(self, db, session, ending_run) -> None: ...
+    async def reserved_locked(self, db, session, state, claims) -> None: ...      # 驱动：预留
+    async def recovered_locked(self, db, session, state, record) -> None: ...     # 驱动：接管
+    async def released_locked(self, db, session, ending_run) -> None: ...         # 驱动：释放
+    async def cancel_requested_locked(self, db, session, *, expected_run_id) -> None: ...  # 停止这一次运行
+    async def finished_locked(self, db, session, ticket, *, failed) -> None: ...  # 提问运行时：运行结束
 
 class AgentChoice(Protocol):           # 第一个非 None 生效
     name: str
@@ -268,8 +270,12 @@ class FollowThrough(Protocol):         # 只在循环本来会再走一步时被
 |---|---|---|---|
 | 结局分类 | 内核捕获异常的约二十处，经 `refusal_of` / `outcome_of` / `refused` | 分类器本身不抛异常；分不出来（None）就按普通异常处理 | 注册顺序，第一个回答生效；内核自己的 `StepRefused` 先于任何插件 |
 | 挂起检查 | 见 `HoldPoint` 的十个点 | `require*` 抛插件自己的异常，`require` 先置 `abort`；`held*` 返回挂起对象或 None | `require*` 按注册顺序全部执行，第一个抛出生效；`held*` 第一个非 None 生效 |
-| 运行参与者 | `reserve_run` 写完并 flush 驱动状态之后；`reserve_recovered_run` 追加 `turn.recovered` 之后（只在 `reserved`）；`RunLease.release` 释放了这一代之后、写会话状态之前 | 异常回滚整个事务，和内核自己的失败一样；只经 `db` 写，不提交；只有恢复认领可以改驱动状态的 `trigger_message_id` | 注册顺序 |
+| 运行参与者 | `reserve_run` 写完并 flush 驱动状态之后；`reserve_recovered_run` 追加 `turn.recovered` 之后（只在 `reserved`）；`RunLease.release` 释放了这一代之后、写会话状态之前；`cancel_session` 带 `expected_run_id` 时记录取消之前；`finish_run` 出错或空闲结束、租约丢失出错时（后两个见下一节） | 异常回滚整个事务，和内核自己的失败一样；只经 `db` 写，不提交；只有恢复认领可以改驱动状态的 `trigger_message_id` | 注册顺序 |
 | 选 agent | `_resolve_step_agent` 解析出本轮 agent 之后、同步到会话之前 | 异常到运行 | 注册顺序，第一个非 None 生效 |
 | 再走一步 | `_record_step_reply`：回复以 stop 结束且有文字、没中止、还有步数和请求次数、本轮还没提醒过 | 异常到运行 | 注册顺序，第一个提醒生效 |
 
 不注册任何插件时：没有异常有结局（内核的 `StepRefused` 除外），没有挂起，没有参与者，agent 由用户消息决定，不会多走一步。
+
+## 提问、审批和运行收尾的交互（第三波，2026-11-29）
+
+四个接口：`QuestionInteraction`（提问时绑定、读的可见性、接管回复、应用前复核和应用后结算、脱离代际的决定、应用答案前的挂起、经 Inbox 续跑）、`AnswerExtra`（答复带的有名字的值）、`RunParticipant`（`cancel_session` 的停止、`finish_run` 的收尾；和上一节驱动的预留、接管、释放是同一个接口，合并时并成一个，见 `round2-wave3.md`）、`ApprovalInteraction`（权限请求的登记、接管回复、等待持久决定、关闭）。每个方法都可选，按注册顺序调用；`_locked` 结尾的在内核锁住会话行的事务里运行。使用者是 `AssistantPlugin`（`assistant/interaction.py`）和新的 `NotificationsPlugin`（`notifications/plugin.py`）。调用点、事务、加锁顺序和锁竞争测试见 `docs/kernel-refactor/assistant-interaction.md`。`question/`、`permission/` 对上层的 import 为 0。

@@ -145,6 +145,34 @@ async def test_every_run_participant_runs_in_registration_order():
     assert log[0][3] == (Claim("p", "k"),)
 
 
+async def test_a_run_participant_defines_only_the_methods_it_needs():
+    """One interface for the driver's reservation hooks and the question runtime's run ends."""
+    log = []
+
+    class _RunEnds:
+        name = "ends"
+
+        async def finished_locked(self, db, session, ticket, *, failed):
+            log.append(("finished", failed))
+
+    class _Stub(ext.RunParticipant):
+        name = "stub"
+
+        async def released_locked(self, db, session, ending_run):
+            log.append(("released", dict(ending_run)))
+
+    registry = ext.KernelExtensions()
+    registry.add_run_participant(_RunEnds())
+    registry.add_run_participant(_Stub())
+    with ext.use(registry):
+        await ext.run_reserved_locked("db", "session", "state", ())
+        await ext.run_recovered_locked("db", "session", "state", "record")
+        await ext.run_released_locked("db", "session", {"run_id": "r"})
+        await ext.run_cancel_requested_locked("db", "session", expected_run_id="r")
+        await ext.run_finished_locked("db", "session", "ticket", failed=True)
+    assert log == [("released", {"run_id": "r"}), ("finished", True)]
+
+
 async def test_the_first_agent_choice_and_the_first_reminder_win():
     class _Choice:
         def __init__(self, name, agent):
@@ -197,6 +225,8 @@ def test_the_assistant_registers_one_of_each_in_the_production_registry(kernel_e
     registry = kernel_extensions
     assert [item.name for item in registry.outcome_classifiers] == ["assistant"]
     assert [item.name for item in registry.hold_checks] == ["assistant.scheduling"]
-    assert [item.name for item in registry.run_participants] == ["assistant.control"]
+    # One RunParticipant interface: the interaction's report stop and the run notices follow it.
+    assert [item.name for item in registry.run_participants] == [
+        "assistant.control", "assistant.report_stop", "notifications.runs"]
     assert [item.name for item in registry.agent_choices] == ["assistant.plans"]
     assert [item.name for item in registry.follow_throughs] == ["assistant.follow_through"]

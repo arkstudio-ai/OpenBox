@@ -313,8 +313,17 @@ class AssistantPlugin:
         registry.add_question_continuation(PlanReviewContinuation())
         for interpreter in (TaskSetupAnswer(), PlacementAnswer(), ConfirmationAnswer()):
             registry.add_answer_interpreter(interpreter)
+        # --- Outcomes: exception outcomes, the Task hold check, the run reservation
+        # participant and the two turn policies (docs/kernel-refactor/assistant-outcomes.md).
         registry.add_outcome_classifier(AssistantOutcomes())
         registry.add_hold_check(TaskHoldCheck())
         registry.add_run_participant(TaskRunParticipant())
         registry.add_agent_choice(PlanAgentChoice())
         registry.add_follow_through(FollowThroughReminders())
+        # --- Interaction: question and approval hooks, the answer-time Task hold and the
+        # main session's resume through its Inbox (assistant/interaction.py,
+        # docs/kernel-refactor/assistant-interaction.md). Keep this block separate.
+        # Its run participant (the report stop) is a second ``RunParticipant``
+        # beside ``TaskRunParticipant``: they define different methods.
+        from assistant.interaction import register_interaction
+        register_interaction(registry)

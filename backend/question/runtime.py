@@ -670,8 +670,8 @@ async def finish_run(ticket: RunTicket, *, failed: bool = False, interrupted: bo
         session.status = status
         execution.updated_at = now()
         if status == "error" or (status == "idle" and completed and not interrupted):
-            from notifications.events import task_finished
-            await task_finished(db, session, ticket, failed=status == "error")
+            from agent.extensions import run_finished_locked
+            await run_finished_locked(db, session, ticket, failed=status == "error")
         # An abort signal (user stop, shutdown, revocation) is not a completion.
         trace_status = ("cancelled" if interrupted or aborted else "failed" if failed else
                         "waiting" if status in ("waiting_input", "queued") else "completed")
@@ -699,6 +699,7 @@ async def invalidate_locked(db, execution: SessionExecution, status: str = "supe
         QuestionCheckpoint.status.in_(("pending", "answered", "rejected")),
     ))).all()
     from question import surface
+    from agent.extensions import question_invalidated_locked, question_superseded_locked
     if rows:
         from db.models.session import Session
         session = await db.get(Session, execution.session_id)
@@ -707,18 +708,11 @@ async def invalidate_locked(db, execution: SessionExecution, status: str = "supe
         from question.question import checkpoint_context, record_checkpoint
         # Adopt a legacy pending question before changing its persisted state.
         await checkpoint_context(db, row, execution)
-        from assistant.pending import detachable, detach_locked, finish_locked
-        if status == "superseded" and detachable(row, session):
-            # Conversation generations are not task identities. Keep the exact
-            # preparation/confirmation alive while a new topic gets its own run.
-            if row.status in ("answered", "rejected"):
-                row.detached = True
-                await finish_locked(db, session, execution, row)
-            else:
-                await detach_locked(db, session, row)
+        if status == "superseded" and await question_superseded_locked(db, session, execution, row):
+            # Conversation generations are not task identities: a product kept
+            # its exact decision alive while a new topic gets its own run.
             continue
-        from notifications.events import cancel_event
-        await cancel_event(db, row.user_id, f"question:{row.id}")
+        await question_invalidated_locked(db, row)
         row.status = status
         row.updated_at = now()
         await record_checkpoint(db, row, execution, "question.cancelled",
@@ -764,9 +758,9 @@ async def cancel_session(session_id: str, user_id: str, *, expected_run_id: str 
     async with transaction(session_id, user_id, fence=False) as (db, session, execution):
         if expected_run_id is not None and execution.run_id != expected_run_id:
             return
-        if expected_run_id is not None and session.kind == "assistant":
-            from assistant.report_stop import stop_report_locked
-            await stop_report_locked(db, session, expected_run_id=expected_run_id)
+        if expected_run_id is not None:
+            from agent.extensions import run_cancel_requested_locked
+            await run_cancel_requested_locked(db, session, expected_run_id=expected_run_id)
         if execution.run_id and execution.trace_context:
             from agent.recording import parse_identity, record
             context = parse_identity(execution.trace_context)
@@ -802,8 +796,8 @@ async def _recover_expired_run(session_id: str, user_id: str) -> None:
         session.status = status
         if status == "error":
             execution.resume_error = "Execution interrupted. Your answers are saved; send a message to continue."
-            from notifications.events import task_finished
-            await task_finished(db, session, expired, failed=True)
+            from agent.extensions import run_finished_locked
+            await run_finished_locked(db, session, expired, failed=True)
         resume_error = execution.resume_error
         _after_commit(db, lambda: revoke(expired.run_id, "lease_lost"))
     await publish_status(session_id, user_id, status, error=(

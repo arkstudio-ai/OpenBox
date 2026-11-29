@@ -452,8 +452,9 @@ class QuestionInteraction(Protocol):
     async def invalidated_locked(self, db, row) -> None:
         """``invalidate_locked``: the kernel is about to cancel or supersede the row (its status is unchanged)."""
 
-    async def defer_answers_locked(self, db, session) -> bool:
-        """``apply_answers``, before any row: True keeps every saved answer pending, applied later."""
+    # A product hold that keeps every saved answer pending is a ``HoldCheck`` at
+    # ``HoldPoint.ANSWER_APPLY``, asked at the same place (``apply_answers``,
+    # before any row).
 
     async def verify_locked(self, db, session, execution, row) -> RecordedDecision | None:
         """``apply_answers``, before the row applies: the decision it applies with, or None.
@@ -803,7 +804,10 @@ class HoldPoint(StrEnum):
     CHECKPOINT = "checkpoint"
     #: Inbox claims (``agent.inbox``): the claim transaction, Session locked.
     INPUT_CLAIM = "input_claim"
-    #: A durable question's answer (``question.continuation``): the apply transaction.
+    #: A durable question's saved answers (``question.continuation.apply_answers``):
+    #: the apply transaction, after the Session row lock and before any question
+    #: row is read (``lock=True``). A hold keeps every saved answer pending, applied
+    #: later, so a check returns one here only for a state that defers answers.
     ANSWER_APPLY = "answer_apply"
     #: ``loop._start_run``: own transaction; a hold aborts the run before its sandbox.
     RUN_START = "run_start"
@@ -2162,14 +2166,6 @@ async def question_superseded_locked(db, session, execution, row) -> bool:
 async def question_invalidated_locked(db, row) -> None:
     for _item, invalidated in _defining(extensions().question_interactions, "invalidated_locked"):
         await invalidated(db, row)
-
-
-async def answers_deferred_locked(db, session) -> bool:
-    """Whether an interaction holds every saved answer of this session (the first that does stops the rest)."""
-    for _item, defer in _defining(extensions().question_interactions, "defer_answers_locked"):
-        if await defer(db, session):
-            return True
-    return False
 
 
 async def verify_decisions_locked(db, session, execution, row) -> tuple[tuple[Any, RecordedDecision], ...]:

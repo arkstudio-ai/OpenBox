@@ -86,11 +86,7 @@ class AssistantQuestions:
             await detach_locked(db, session, row)
         return True
 
-    async def defer_answers_locked(self, db, session):
-        from assistant.scheduling import held_task_locked
-        hold = await held_task_locked(db, session, lock=True)
-        # Saving an answer never bypasses a Task pause.
-        return hold is not None and hold.state in {"paused", "resuming"}
+    # The answer-time Task hold is TaskHoldCheck at HoldPoint.ANSWER_APPLY (assistant.plugin).
 
     async def verify_locked(self, db, session, execution, row):
         from assistant.policy import AssistantError

@@ -116,7 +116,7 @@ REFUSALS = {ABORT, FAIL_TURN, FAIL_STEP}   # "在自己这里收尾"的调用点
 | `driver.RunLease.abort_was_requested`（租约监视） | `HEARTBEAT` | 自开，只观察，只会请求取消 | `observe_task_hold(...)` | `hold_of(..., HEARTBEAT)` → `observe_task_hold` |
 | 工具体 | — | 自开 | 上一轮已是 `ToolGuard`（`assistant.plugin.TaskHoldGuard`） | 没动 |
 | `agent/inbox.py` 的两处认领、附件投递 | `INPUT_CLAIM`、`ATTACHMENTS` | 认领事务里 / 自开 | `held_task_locked`、`require_runnable` | **没改**：Inbox 的续跑路径归提问那一组；点已经定义好，改法是 `hold_locked(db, owner, HoldPoint.INPUT_CLAIM)`、`require_unheld(..., HoldPoint.ATTACHMENTS, abort=lease.abort)` |
-| `question/continuation.py` 应用答案 | `ANSWER_APPLY` | 应用事务里 | `held_task_locked` | **没改**：归提问那一组 |
+| `question/continuation.py` 应用答案 | `ANSWER_APPLY` | 应用事务里 | `held_task_locked` | **合并时已改**：`hold_locked(db, session, ANSWER_APPLY, lock=True)`；只有 `paused`/`resuming` 返回挂起（`round2-wave3.md`） |
 
 加锁顺序的证据：`tests/unit/test_assistant_hold_sites.py` 记录每条 SQL 和每次挂起检查，断言三个在事务里的点：检查拿到的就是那个事务的 `db`，在它之前最后一条读的是 `sessions`，之后第一条读的是 `agent_driver_states`；预留时恢复命令的认领在驱动状态 flush 之后、同一个 `db`；接管时 rebind 在追加 `turn.recovered` 之后；`finalizing` 的预留不检查。同一个文件设了 `ASSISTANT_TEST_DATABASE_URL` 时在 PostgreSQL 上跑，另外断言前后那两条读都带 `FOR UPDATE`。
 
@@ -206,7 +206,7 @@ REFUSALS = {ABORT, FAIL_TURN, FAIL_STEP}   # "在自己这里收尾"的调用点
 | 事项 | 原因 |
 |---|---|
 | `agent/inbox.py` 的 5 条 `assistant.scheduling`（两处认领时的挂起、附件投递前的挂起、`_reserve_and_claim` 和附件投递里对 `TaskSchedulingHeld` 的判断） | Inbox 的续跑路径归提问那一组。接口和点（`INPUT_CLAIM`、`ATTACHMENTS`，结局用 `outcome_of(exc) is Outcome.ABORT`）都已就绪，改法见第 2 节的表 |
-| `question/continuation.py` 应用答案前的挂起（`ANSWER_APPLY`） | 归提问那一组；它要的"暂缓"按挂起对象的 `state` 判断 |
+| `question/continuation.py` 应用答案前的挂起（`ANSWER_APPLY`） | 合并时已改走 `HoldCheck`（`round2-wave3.md`）；"暂缓"按挂起对象的 `state` 判断，判断在助理的 `TaskHoldCheck` 里 |
 | `loop._resolve_step_agent` 里回合预算启动失败的那一支（`AssistantError` 且代码是 `ASSISTANT_BUDGET_INPUT`） | 在 `kind == "assistant"` 的分支里，归会话类型那一组；回合预算本身（开始、每次请求和工具的准入、截止时间、结算时改写错误）是试探里的 `RunGuard`，这一轮没做 |
 | `compaction._summary_stream` 对 `assistant.budget.current` 的 1 条 | 摘要请求计入回合预算，同属 `RunGuard`；异常的判断已经改走分类器 |
 | `processor` 的 `review_repair`、`task_recovery` 两条，`loop` 里对应的两条 | 修复模式和任务恢复模式下的工具限制，是工具准入，不是异常或挂起；可以做成工具包的 `admit`/`before_call`，但两者在 `_prepare_tool_call` 里排在校验和重复调用检测之间，搬走会改变拒绝的先后 |

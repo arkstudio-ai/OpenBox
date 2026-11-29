@@ -278,7 +278,7 @@ class FollowThrough(Protocol):         # 只在循环本来会再走一步时被
 
 ## 提问、审批和运行收尾的交互（第三波，2026-11-29）
 
-四个接口：`QuestionInteraction`（提问时绑定、读的可见性、接管回复、应用前复核和应用后结算、脱离代际的决定、应用答案前的挂起、经 Inbox 续跑）、`AnswerExtra`（答复带的有名字的值）、`RunParticipant`（`cancel_session` 的停止、`finish_run` 的收尾；和上一节驱动的预留、接管、释放是同一个接口，合并时并成一个，见 `round2-wave3.md`）、`ApprovalInteraction`（权限请求的登记、接管回复、等待持久决定、关闭）。每个方法都可选，按注册顺序调用；`_locked` 结尾的在内核锁住会话行的事务里运行。使用者是 `AssistantPlugin`（`assistant/interaction.py`）和新的 `NotificationsPlugin`（`notifications/plugin.py`）。调用点、事务、加锁顺序和锁竞争测试见 `docs/kernel-refactor/assistant-interaction.md`。`question/`、`permission/` 对上层的 import 为 0。
+四个接口：`QuestionInteraction`（提问时绑定、读的可见性、接管回复、应用前复核和应用后结算、脱离代际的决定、经 Inbox 续跑；应用答案前的挂起合并时改成了上一节 `HoldCheck` 的 `ANSWER_APPLY` 点）、`AnswerExtra`（答复带的有名字的值）、`RunParticipant`（`cancel_session` 的停止、`finish_run` 的收尾；和上一节驱动的预留、接管、释放是同一个接口，合并时并成一个，见 `round2-wave3.md`）、`ApprovalInteraction`（权限请求的登记、接管回复、等待持久决定、关闭）。每个方法都可选，按注册顺序调用；`_locked` 结尾的在内核锁住会话行的事务里运行。使用者是 `AssistantPlugin`（`assistant/interaction.py`）和新的 `NotificationsPlugin`（`notifications/plugin.py`）。调用点、事务、加锁顺序和锁竞争测试见 `docs/kernel-refactor/assistant-interaction.md`。`question/`、`permission/` 对上层的 import 为 0。
 
 ## 会话类型策略（第二轮第三波，2026-11-29）
 

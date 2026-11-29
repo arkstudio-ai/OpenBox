@@ -96,10 +96,6 @@ class Recorder:
         self.calls.append(("superseded",))
         return False
 
-    async def defer_answers_locked(self, db, session):
-        self.calls.append(("defer",))
-        return False
-
     async def verify_locked(self, db, session, execution, row):
         self.calls.append(("verify", row.status))
         return ext.RecordedDecision(command_id="c1", reply_id="r1", origin="human_card", record="record")
@@ -112,10 +108,33 @@ class Recorder:
         return False
 
 
+class HoldRecorder:
+    """The answer-time hold check (HoldPoint.ANSWER_APPLY), recorded into the same call list."""
+
+    name = "hold.recorder"
+
+    def __init__(self, calls, hold=None):
+        self.calls, self.hold = calls, hold
+
+    async def held_locked(self, db, session, point, *, lock=False, claims=()):
+        self.calls.append(("hold", point, lock, db.in_transaction()))
+        return self.hold
+
+    async def require_locked(self, db, session, point, *, lock=False, claims=()):
+        return None
+
+    async def held(self, session_id, user_id, point):
+        return None
+
+    async def require(self, session_id, user_id, point, *, abort=None):
+        return None
+
+
 async def test_each_hook_runs_at_its_point_of_a_plain_question(state):
     recorder = Recorder()
     registry = ext.KernelExtensions()
     registry.add_question_interaction(recorder)
+    registry.add_hold_check(HoldRecorder(recorder.calls))
     with ext.use(registry):
         request_id = await checkpoint()
         row = await read(QuestionCheckpoint, request_id)
@@ -131,7 +150,9 @@ async def test_each_hook_runs_at_its_point_of_a_plain_question(state):
                                   ("owns_reply",), ("changed", "question.resolved"), ("resolved", "answered")]
         recorder.calls.clear()
         assert await apply_answers("s1", "u1") == 0
-        assert recorder.calls == [("defer",), ("verify", "answered"), ("applied", True, "record")]
+        # The answer-time hold is a hold check at ANSWER_APPLY, in the apply transaction, before any row.
+        assert recorder.calls == [("hold", ext.HoldPoint.ANSWER_APPLY, True, True), ("verify", "answered"),
+                                  ("applied", True, "record")]
         part = await read(Part, "p1")
         assert part.data["metadata"]["reply_ref"] == {"command_id": "c1", "reply_id": "r1",
                                                       "request_id": request_id, "origin": "human_card"}
@@ -158,18 +179,14 @@ async def test_a_new_turn_asks_before_it_supersedes_and_a_cancel_does_not(state)
 
 
 async def test_a_held_answer_stays_saved_and_pending(state):
-    class Hold:
-        name = "hold"
-
-        async def defer_answers_locked(self, db, session):
-            return True
-
+    calls = []
     registry = ext.KernelExtensions()
-    registry.add_question_interaction(Hold())
+    registry.add_hold_check(HoldRecorder(calls, hold="paused"))
     with ext.use(registry):
         request_id = await checkpoint()
         await q.reply(request_id, [["Yes"]], "u1")
         assert await apply_answers("s1", "u1") is None
+    assert calls == [("hold", ext.HoldPoint.ANSWER_APPLY, True, True)]
     assert not (await read(QuestionCheckpoint, request_id)).applied
     assert (await read(SessionExecution, "s1")).resume_pending
 
@@ -184,3 +201,26 @@ async def test_the_kernel_alone_asks_answers_and_applies(state):
         assert await resume_main_through_inbox("s1", "u1", 0) is False
     row = await read(QuestionCheckpoint, request_id)
     assert row.applied and "assistant_request" not in row.continuation
+
+
+@pytest.mark.parametrize("state, deferred", [
+    ("paused", True), ("resuming", True), ("canceled", False), ("unavailable", False), ("continuation_expired", False),
+])
+async def test_the_assistant_holds_saved_answers_only_while_its_task_is_paused(state, deferred, monkeypatch):
+    """TaskHoldCheck at ANSWER_APPLY: the same lookup the answer-time hold made (lock=True, no exemption)."""
+    from assistant.plugin import TaskHoldCheck
+    from assistant.scheduling import TaskHold
+    asked = []
+    hold = TaskHold("task-1", state, 3)
+
+    async def held_task_locked(db, session, *, lock=False, resume_command_id=None, replacing_continuation=False):
+        asked.append((db, session, lock, resume_command_id))
+        return hold
+
+    monkeypatch.setattr("assistant.scheduling.held_task_locked", held_task_locked)
+    check = TaskHoldCheck()
+    found = await check.held_locked("db", "session", ext.HoldPoint.ANSWER_APPLY, lock=True)
+    assert found is (hold if deferred else None)
+    # Every other point still sees the hold whatever its state.
+    assert await check.held_locked("db", "session", ext.HoldPoint.INPUT_CLAIM, lock=True) is hold
+    assert asked == [("db", "session", True, None)] * 2

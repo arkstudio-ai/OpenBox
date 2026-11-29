@@ -180,7 +180,7 @@ async def apply_answers(session_id: str, user_id: str) -> int | None:
     async with runtime.transaction(session_id, user_id, fence=False) as (db, session, execution):
         if not execution.resume_pending or runtime.is_live(execution):
             return None
-        if await ext.answers_deferred_locked(db, session):
+        if await ext.hold_locked(db, session, ext.HoldPoint.ANSWER_APPLY, lock=True) is not None:
             # Saving an answer never bypasses a product's hold (a paused Task).
             # Keep its durable outbox pending; any later run must still pass the binding guard.
             return None

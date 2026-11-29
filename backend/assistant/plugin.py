@@ -42,6 +42,10 @@ from assistant.scheduling import TaskSchedulingHeld
 #: the conversation (the prompt routes of an ordinary session).
 UNLINKED = Claim("assistant", "unlinked")
 
+#: The Task hold states that keep a session's saved answers pending (HoldPoint.ANSWER_APPLY):
+#: saving an answer never bypasses a Task pause.
+ANSWER_DEFERRING_STATES = frozenset({"paused", "resuming"})
+
 
 def resume_claim(command_id: str) -> Claim:
     """``reserve_run(claims=(resume_claim(id),))``: the accepted Task resume command this run applies."""
@@ -222,7 +226,12 @@ class TaskHoldCheck:
 
     async def held_locked(self, db, session, point, *, lock=False, claims=()):
         from assistant.scheduling import held_task_locked
-        return await held_task_locked(db, session, lock=lock, resume_command_id=_resume_command_id(claims))
+        hold = await held_task_locked(db, session, lock=lock, resume_command_id=_resume_command_id(claims))
+        if point is HoldPoint.ANSWER_APPLY and hold is not None and hold.state not in ANSWER_DEFERRING_STATES:
+            # Only a pause keeps saved answers pending; under any other hold they
+            # apply, and the run that would resume them is refused when reserved.
+            return None
+        return hold
 
     async def require_locked(self, db, session, point, *, lock=False, claims=()):
         from assistant.scheduling import require_runnable_locked

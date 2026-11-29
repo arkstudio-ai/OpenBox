@@ -37,7 +37,7 @@
 | `detachable` / `finish_detached_locked` | `resolve_locked`：脱离了代际的行只在有插件留着它时还能答；答了由它应用 | 答复事务 | 助理：`pending.detachable` / `finish_locked` |
 | `superseded_locked` | `invalidate_locked`（新回合）：True 即插件留下了这一行，内核不动它 | 接受新消息的那个事务 | 助理：准备卡和确认卡脱离代际（`detach_locked` / `finish_locked`） |
 | `invalidated_locked` | `invalidate_locked`：内核改状态之前 | 同上 | 通知：`cancel_event` |
-| `defer_answers_locked` | `apply_answers`：锁住会话之后、读任何行之前。True 即全部答案留着不应用 | 应用事务 | 助理：`held_task_locked(lock=True)` 是 `paused`/`resuming` |
+| ~~`defer_answers_locked`~~（合并时已改：`HoldCheck` 在 `HoldPoint.ANSWER_APPLY`，见 `round2-wave3.md`） | `apply_answers`：锁住会话之后、读任何行之前。挂起即全部答案留着不应用 | 应用事务 | 助理：`TaskHoldCheck.held_locked`，`held_task_locked(lock=True)` 是 `paused`/`resuming` 时才返回挂起 |
 | `verify_locked` | `apply_answers`：每行应用之前复核决定，返回 `RecordedDecision` 或 None；抛 `QuestionGone` 即作废 | 应用事务 | 助理：`apply_guard`（`AssistantError` 换成 `QuestionGone`） |
 | `apply_failed_locked` | 作废之后、`_resume_candidate` 的续跑失败之后：把插件的决定标为失败 | 应用事务 / 失败后的事务 | 助理：`decision_for` + `finish_decision(failed)` |
 | `applied_locked` | 每行应用之后，交还同一个插件复核过的决定 | 应用事务 | 助理：`finish_decision(applied)` + `emit_question_change(question.applied)` |

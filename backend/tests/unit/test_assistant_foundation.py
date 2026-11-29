@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import Column, DateTime, MetaData, Table, Text, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.engine import make_url
 
@@ -41,9 +41,24 @@ async def assistant_database(tmp_path, monkeypatch):
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
         if engine.dialect.name == "postgresql":
+            await connection.run_sync(_create_kv_store)
             await _delete_every_row(connection)
     yield
     await close_engine()
+
+
+def _create_kv_store(connection):
+    """``kv_store`` as PostgreSQL deployments have it, from the initial Alembic migration.
+
+    The table predates the ORM (db/migrations/versions/ea9d90d96835_initial_tables.py),
+    so ``create_all`` never makes it. On SQLite the app creates it in
+    ``db.base._ensure_single_user_legacy_tables``, which the tests that need it call.
+    """
+    Table("kv_store", MetaData(),
+          Column("key", Text(), primary_key=True),
+          Column("value", Text(), nullable=False),
+          Column("updated_at", DateTime(timezone=True), server_default=text("now()"), nullable=True),
+          ).create(connection, checkfirst=True)
 
 
 async def _delete_every_row(connection):

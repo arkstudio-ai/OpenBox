@@ -74,7 +74,7 @@
 | `agent/inbox.py:504` | 关联了 Task 的普通会话只能经任务输入，否则 `AssistantError` | 结局组 | 留下：是调用方事务里的准入拒绝（试探 (i) 的 `LockedAdmissionGuard`），不是助理类型自己的行为 |
 | `agent/inbox.py:759` | 主会话的输入顺序 | 本组 | 已改：`select_turn_locked` |
 | `agent/inbox.py:1906` | 附件只留引用 | 本组 | 已改：`uses_sandbox` |
-| `agent/driver.py:1320` | 停止时结算汇报 | 结局组 | 留下（`driver.py`） |
+| `agent/driver.py:1320` | 停止时结算汇报 | 结局组 | 留下（`driver.py`）；**合并时已改**：`RunParticipant.cancel_requested_locked`（`round2-wave3.md`） |
 | `question/runtime.py:767` | 取消会话时结算汇报 | 交互组 | 留下（`question/**`） |
 | `question/continuation.py:161` | 主会话的答复经 Inbox 续跑 | 交互组 | 留下（Inbox 续跑） |
 | `session/abort.py:263` | 中断说明以助理身份写 | 本组 | 已改：`interruption_marker` |

@@ -211,7 +211,7 @@ REFUSALS = {ABORT, FAIL_TURN, FAIL_STEP}   # "在自己这里收尾"的调用点
 | `compaction._summary_stream` 对 `assistant.budget.current` 的 1 条 | 摘要请求计入回合预算，同属 `RunGuard`；异常的判断已经改走分类器 |
 | `processor` 的 `review_repair`、`task_recovery` 两条，`loop` 里对应的两条 | 修复模式和任务恢复模式下的工具限制，是工具准入，不是异常或挂起；可以做成工具包的 `admit`/`before_call`，但两者在 `_prepare_tool_call` 里排在校验和重复调用检测之间，搬走会改变拒绝的先后 |
 | `loop` 里 `assistant.continuation.terminal_decision`（协调模式下提前结束） | 不是那 2 个名字之一，属于回合收尾，而且在 `assistant_view["mode"]` 的分支里 |
-| `driver.request_abort` 里的 `assistant.report_stop` | `kind == "assistant"` 的分支 |
+| `driver.request_abort` 里的 `assistant.report_stop` | `kind == "assistant"` 的分支。**合并时已改**：走 `RunParticipant.cancel_requested_locked`（`round2-wave3.md`） |
 | `loop._start_run` 里的 `assistant.control.resume_binding_locked`（恢复的续跑强制走第一步）、`recovery.py` 和 `attachment_delivery.py` 里的同一个函数 | 读恢复绑定，属于续跑；和"再走一步"相近，但它决定的是第一步要不要跳过终止判断，留给续跑那一组一起定 |
 | `hooks.py` 剩下的 `authorize_assistant_tool`、`failure_metadata` | 工具准入和桌面诊断，异常的判断已经改走分类器 |
 

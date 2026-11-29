@@ -12,6 +12,7 @@ from __future__ import annotations
 from sqlalchemy import select
 
 from agent.extensions import RecordedDecision
+from db.models.agent_driver import AgentDriverState
 from db.models.message import Message
 from db.models.part import Part
 from db.models.question import QuestionCheckpoint
@@ -187,9 +188,12 @@ class AssistantRuns:
 
     async def cancel_requested_locked(self, db, session, *, expected_run_id):
         if session.kind != "assistant":
-            return
+            return None
         from assistant.report_stop import stop_report_locked
-        await stop_report_locked(db, session, expected_run_id=expected_run_id)
+        # The driver's interactive stop names no run: the one it just asked to abort.
+        target_run = expected_run_id or await db.scalar(select(AgentDriverState.run_id).where(
+            AgentDriverState.session_id == session.id))
+        return target_run if await stop_report_locked(db, session, expected_run_id=target_run) else None
 
 
 class AssistantApprovals:

@@ -882,10 +882,19 @@ class RunParticipant(Protocol):
     The driver state row they are handed is the kernel's: only a resume claim
     may set its ``trigger_message_id`` (the resumed turn's trigger).
 
-    The question runtime's run ends (``question/runtime.py``):
+    A stop of a run, in the stop's transaction:
 
-    - ``cancel_requested_locked``: a stop of this exact run (``cancel_session``
-      with ``expected_run_id``), before the kernel records it and ends the turn.
+    - ``cancel_requested_locked``: the question runtime's ``cancel_session``
+      with ``expected_run_id``, before the kernel records the cancel and ends
+      the turn (it ends the turn whatever this returns); and the driver's
+      ``request_abort(reason="user_stop")``, right after the abort request was
+      written (``expected_run_id`` None: the Session's current run). It returns
+      the id of the run it closed itself (the assistant's report run), else
+      None; the driver then invalidates that run's questions, revokes it and
+      sets the Session idle in the same transaction.
+
+    The question runtime's run end (``question/runtime.py``):
+
     - ``finished_locked``: a run ended in error or completed idle
       (``finish_run``), or a lost lease ended it in error.
     """
@@ -898,7 +907,7 @@ class RunParticipant(Protocol):
 
     async def released_locked(self, db, session, ending_run: Mapping[str, Any]) -> None: ...
 
-    async def cancel_requested_locked(self, db, session, *, expected_run_id: str) -> None: ...
+    async def cancel_requested_locked(self, db, session, *, expected_run_id: str | None) -> str | None: ...
 
     async def finished_locked(self, db, session, ticket, *, failed: bool) -> None: ...
 
@@ -2225,9 +2234,14 @@ async def run_released_locked(db, session, ending_run: Mapping[str, Any]) -> Non
         await released(db, session, ending_run)
 
 
-async def run_cancel_requested_locked(db, session, *, expected_run_id: str) -> None:
+async def run_cancel_requested_locked(db, session, *, expected_run_id: str | None) -> str | None:
+    """Every participant hears the stop; the first run id one of them closed itself, or None."""
+    closed = None
     for _item, cancel in _defining(extensions().run_participants, "cancel_requested_locked"):
-        await cancel(db, session, expected_run_id=expected_run_id)
+        run_id = await cancel(db, session, expected_run_id=expected_run_id)
+        if closed is None:
+            closed = run_id
+    return closed
 
 
 async def run_finished_locked(db, session, ticket, *, failed: bool) -> None:

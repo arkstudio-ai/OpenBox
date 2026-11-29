@@ -53,7 +53,7 @@
 
 | 方法 | 调用点 | 已注册的 |
 |---|---|---|
-| `cancel_requested_locked` | `cancel_session` 带 `expected_run_id` 时，记录取消和作废回合之前 | 助理：主会话的汇报运行被明确停止时在同一事务里收尾（`stop_report_locked`）；会话类型判断从内核挪进了插件 |
+| `cancel_requested_locked` | `cancel_session` 带 `expected_run_id` 时，记录取消和作废回合之前；合并后也在 `driver.request_abort(reason="user_stop")` 写完停止请求之后（`round2-wave3.md`） | 助理：主会话的汇报运行被明确停止时在同一事务里收尾（`stop_report_locked`）；会话类型判断从内核挪进了插件 |
 | `finished_locked` | `finish_run` 出错或正常结束空闲时；`_recover_expired_run` 租约丢失出错时 | 通知：`task_finished` |
 
 ### `ApprovalInteraction`（`permission/permission.py`）
@@ -150,7 +150,7 @@
 
 - **`agent/inbox.py` 对上层的 27 条 import 没有动。** 经 Inbox 续跑走的是内核的公开函数 `accept_inbox_item_locked` / `schedule_inbox_wake`，这条路径本身已经不碰助理。inbox 里剩下的是另外几类挂点：受理输入时的语音绑定、审稿基线绑定、链接改变的拒绝（`accept_inbox_item_locked`）；认领时的引导过期、Task 挂起检查、主会话的选轮和认领记录（`_claim_inbox_boundary_once`、`_has_waking_input`）；结算、取消、投递失败时的助理命令和结果记录。它们是"受理/认领/结算/取消的事务参与者"和 `kind == "assistant"` 分支，属于另外两个包的范围（见"重叠"）。
 - **内核里还按名字认识助理的几处字符串**，不是 import：`QuestionRequest.assistant` 读 `continuation["assistant_request"]`、`PermissionRequest.assistant` 字段（都是 API 的形状，前端在读）；`_apply` 里"由个人助理代答"那段（`answered_by.kind == "assistant"`，可以挪成一个 order 900 的 `AnswerInterpreter`，要改 `test_question_continuations` 里钉住的名单，这次没做）；`QUESTION_TOOL_CONTINUATIONS` 里助理工具的名字。
-- **`agent/driver.py:1321` 的 `stop_report_locked`**：驱动自己的停止路径，和 `cancel_session` 用的是同一个助理函数，但在 `agent/` 里，不在这次范围。可以改调 `run_cancel_requested_locked`。
+- **`agent/driver.py:1321` 的 `stop_report_locked`**：驱动自己的停止路径，和 `cancel_session` 用的是同一个助理函数，但在 `agent/` 里，不在这次范围。可以改调 `run_cancel_requested_locked`。（合并时已改，见 `round2-wave3.md`。）
 - **探针提议的形状没有全照搬**：插件数据还是放在 `row.continuation` 的助理键下，没有新的 `plugin_data[name]` 列（要改结构）；回复接管还是插件直接调内核的 `resolve_locked`、`runtime.execution_locked`、`_check_pending`（没有单独的 `LockedInteractionOps` 对象），这几个名字原来就是助理在 import 的。脱离代际时助理还是直接设 `row.detached`（`pending.detach_locked` 原来就这样）。
 - **真实模型评测没跑**（本地没有模型密钥）。假模型评测（`OPENBOX_CONFIG_DISCOVERY=off python -m tests.manual.agent_behavior_eval --fake-model --repeats 1`，评测的插件名单加了通知插件）两边一样：24 次，20/20 完成，4 个等人工，每次 2.92 步，20,314 token。
 

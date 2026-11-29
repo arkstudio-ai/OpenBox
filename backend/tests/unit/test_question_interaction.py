@@ -224,3 +224,73 @@ async def test_the_assistant_holds_saved_answers_only_while_its_task_is_paused(s
     # Every other point still sees the hold whatever its state.
     assert await check.held_locked("db", "session", ext.HoldPoint.INPUT_CLAIM, lock=True) is hold
     assert asked == [("db", "session", True, None)] * 2
+
+
+@pytest.mark.parametrize("closes", [False, True])
+async def test_an_interactive_stop_asks_the_run_participants_after_its_abort_request(state, closes, monkeypatch):
+    """``driver.request_abort(reason="user_stop")``: the cancel hook runs in the stop's transaction.
+
+    It runs after the abort request was written, with no run named (the
+    Session's current run). A participant that closed the run returns its id,
+    and the driver then cancels the run's questions, revokes it and sets the
+    Session idle in that transaction; otherwise the driver only records the stop.
+    """
+    from sqlalchemy import select
+    from agent import driver
+    from db.models.agent_driver import AgentDriverState
+    from db.models.session import Session
+    calls, revoked = [], []
+
+    class Stop:
+        name = "stop"
+
+        async def cancel_requested_locked(self, db, session, *, expected_run_id):
+            row = await db.scalar(select(AgentDriverState).where(AgentDriverState.session_id == session.id))
+            calls.append((db.in_transaction(), session.id, expected_run_id, row.abort_requested_at is not None))
+            return row.run_id if closes else None
+
+    monkeypatch.setattr(runtime, "revoke", lambda run_id, status: revoked.append((run_id, status)))
+    registry = ext.KernelExtensions()
+    registry.add_run_participant(Stop())
+    with ext.use(registry):
+        lease = await driver.reserve_run("s1", "u1")
+        try:
+            async with runtime.transaction("s1", "u1", fence=False) as (_db, session, _execution):
+                session.status = "busy"
+            assert await driver.request_abort("s1", "u1", reason="user_stop")
+            status = (await read(Session, "s1")).status
+        finally:
+            await lease.release()
+    assert calls == [(True, "s1", None, True)]
+    assert revoked == ([(lease.run_id, "cancelled")] if closes else [])
+    assert status == ("idle" if closes else "busy")
+
+
+@pytest.mark.parametrize("kind, expected_run_id, stopped, result, reads", [
+    ("normal", None, True, None, 0),           # not the assistant: no statement at all
+    ("assistant", None, True, "current", 1),   # the driver's interactive stop: the current run, read once
+    ("assistant", None, False, None, 1),
+    ("assistant", "run-1", True, "run-1", 0),  # an exact stop (cancel_session or a fenced abort)
+])
+async def test_the_assistant_closes_only_its_own_report_run(kind, expected_run_id, stopped, result, reads,
+                                                           monkeypatch):
+    from types import SimpleNamespace
+    from assistant.interaction import AssistantRuns
+    stops = []
+
+    class Db:
+        scalars = 0
+
+        async def scalar(self, _statement):
+            Db.scalars += 1
+            return "current"
+
+    async def stop_report_locked(db, main, *, expected_run_id):
+        stops.append(expected_run_id)
+        return stopped
+
+    monkeypatch.setattr("assistant.report_stop.stop_report_locked", stop_report_locked)
+    session = SimpleNamespace(id="s1", kind=kind)
+    assert await AssistantRuns().cancel_requested_locked(Db(), session, expected_run_id=expected_run_id) == result
+    assert Db.scalars == reads
+    assert stops == ([] if kind != "assistant" else [expected_run_id or "current"])

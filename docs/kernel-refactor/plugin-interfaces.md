@@ -254,7 +254,7 @@ class RunParticipant(Protocol):        # 运行归属变化的那个事务里；
     async def reserved_locked(self, db, session, state, claims) -> None: ...      # 驱动：预留
     async def recovered_locked(self, db, session, state, record) -> None: ...     # 驱动：接管
     async def released_locked(self, db, session, ending_run) -> None: ...         # 驱动：释放
-    async def cancel_requested_locked(self, db, session, *, expected_run_id) -> None: ...  # 停止这一次运行
+    async def cancel_requested_locked(self, db, session, *, expected_run_id) -> str | None: ...  # 停止：提问运行时和驱动；返回自己收掉的运行
     async def finished_locked(self, db, session, ticket, *, failed) -> None: ...  # 提问运行时：运行结束
 
 class AgentChoice(Protocol):           # 第一个非 None 生效
@@ -270,7 +270,7 @@ class FollowThrough(Protocol):         # 只在循环本来会再走一步时被
 |---|---|---|---|
 | 结局分类 | 内核捕获异常的约二十处，经 `refusal_of` / `outcome_of` / `refused` | 分类器本身不抛异常；分不出来（None）就按普通异常处理 | 注册顺序，第一个回答生效；内核自己的 `StepRefused` 先于任何插件 |
 | 挂起检查 | 见 `HoldPoint` 的十个点 | `require*` 抛插件自己的异常，`require` 先置 `abort`；`held*` 返回挂起对象或 None | `require*` 按注册顺序全部执行，第一个抛出生效；`held*` 第一个非 None 生效 |
-| 运行参与者 | `reserve_run` 写完并 flush 驱动状态之后；`reserve_recovered_run` 追加 `turn.recovered` 之后（只在 `reserved`）；`RunLease.release` 释放了这一代之后、写会话状态之前；`cancel_session` 带 `expected_run_id` 时记录取消之前；`finish_run` 出错或空闲结束、租约丢失出错时（后两个见下一节） | 异常回滚整个事务，和内核自己的失败一样；只经 `db` 写，不提交；只有恢复认领可以改驱动状态的 `trigger_message_id` | 注册顺序 |
+| 运行参与者 | `reserve_run` 写完并 flush 驱动状态之后；`reserve_recovered_run` 追加 `turn.recovered` 之后（只在 `reserved`）；`RunLease.release` 释放了这一代之后、写会话状态之前；`cancel_session` 带 `expected_run_id` 时记录取消之前，`driver.request_abort(reason="user_stop")` 写完停止请求之后（返回了运行 id 的，驱动在同一事务里作废提问、撤销运行、会话置空闲）；`finish_run` 出错或空闲结束、租约丢失出错时（后两个见下一节） | 异常回滚整个事务，和内核自己的失败一样；只经 `db` 写，不提交；只有恢复认领可以改驱动状态的 `trigger_message_id` | 注册顺序 |
 | 选 agent | `_resolve_step_agent` 解析出本轮 agent 之后、同步到会话之前 | 异常到运行 | 注册顺序，第一个非 None 生效 |
 | 再走一步 | `_record_step_reply`：回复以 stop 结束且有文字、没中止、还有步数和请求次数、本轮还没提醒过 | 异常到运行 | 注册顺序，第一个提醒生效 |
 

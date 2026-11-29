@@ -28,6 +28,7 @@ from agent.extensions import (
     HoldPoint,
     hold_of,
     require_unheld_locked,
+    run_cancel_requested_locked,
     run_recovered_locked,
     run_released_locked,
     run_reserved_locked,
@@ -1321,12 +1322,12 @@ async def request_abort(
         )
         matched = bool(result.rowcount)
         result.close()
-        if matched and stopped_session is not None and stopped_session.kind == "assistant":
-            from assistant.report_stop import stop_report_locked
-            from question import runtime
-            target_run = expected_run_id or await db.scalar(select(AgentDriverState.run_id).where(
-                AgentDriverState.session_id == session_id))
-            if await stop_report_locked(db, stopped_session, expected_run_id=target_run):
+        if matched and stopped_session is not None:
+            # A run participant may close the stopped run itself in this transaction
+            # (the assistant's report run); the stop then ends that run here.
+            target_run = await run_cancel_requested_locked(db, stopped_session, expected_run_id=expected_run_id)
+            if target_run is not None:
+                from question import runtime
                 execution = await runtime.execution_locked(db, session_id, user_id)
                 if execution.run_id in {None, target_run}:
                     rows = await runtime.invalidate_locked(db, execution, "cancelled")

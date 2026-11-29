@@ -1,0 +1,112 @@
+# 工具流水线、提问续跑注册表和执行空间接口（第二轮，2026-11-29）
+
+依据：`docs/KERNEL_DSH_COMPARISON_20261128.md` 第 6、8 节，第 10 节"其余几个内核接口"里的三项（工具流水线的三个阶段和守卫；文件和进程两个执行接口；提问续跑的注册表），第 16 节。接口都在 `agent/extensions.py`（执行空间在 `agent/execution_space.py`），注册都在入口 `main._build_kernel_extensions`，测试用的同一套在 `tests/conftest.py`。
+
+这一轮不改行为：顺序、事务和 SQL 都和改动前一样，`make check-kernel` 的 SQL 条数和回放逐字节不变。
+
+## 1. 工具流水线
+
+`define_tool` 包装器原来直接 import `assistant.scheduling`、`assistant.budget`、`sandbox.resource_operation`。现在它只做校验和内核自己的几步，其余按阶段调用注册表：
+
+| 顺序 | 阶段 | 接口 | 内核调用点 | 现在注册的（按顺序） |
+|---|---|---|---|---|
+| 1 | 沙箱不可用、参数校验、`tool.started` | 内核 | `define_tool` | — |
+| 2 | 守卫（只能拒绝） | `ToolGuard.check(ctx)` | `ToolContext.assert_dispatch_allowed()` → `check_tool_guards` | `assistant.scheduling`（Task 挂起，`require_runnable`）、`assistant.budget`（回合预算，`check_tool`） |
+| 3 | 准入（pre-execute） | `ToolAdmission.admit(call)` | `admit_tool_call` | `assistant.budget`（计一次工具调用，`admit_tool`） |
+| 4 | 工具体计时开始、`retain_full_output` | 内核 | `define_tool` | — |
+| 5 | 包住工具体（execute） | `ToolWrapper.wrap(call, proceed)`，`order` 小的在外 | `run_tool_call` | `sandbox.resource_scope`（100，资源围栏）→ `assistant.budget.deadline`（200，回合截止时间）→ 工具体 |
+| 6 | 工具体之后（post-execute） | `ToolFinisher.finish(call, result)` | `finish_tool_call` | 无 |
+| 7 | 录制输出、截断 | 内核 | `define_tool` | — |
+
+- `ToolCall` 是一次调用的只读描述：`tool_id`、模型发来的原始 `args`、`ctx`、`part_id`。
+- 守卫、准入按注册顺序；包装按 `order`，同序按注册顺序。名字重复报错，注册表装好后封口。
+- 失败策略：阶段抛出的异常原样到调用方，从不当作放行。工具体抛异常时不调 finisher。
+- 事务：现在注册的五个阶段都自开事务（和改动前一样），没有一个在调用方事务里；它们的签名里也没有 `db`。
+- 控制异常：阶段可以声明 `propagates`（它拒绝时抛的异常类型）。`tool_control_exceptions()` 返回已注册阶段声明的全部类型，通用捕获处据此原样抛出，不变成工具报错文字。`tool/batch.py` 已经改用它（原来直接 import 助理的两个异常类型）。
+- 内核自己的运行栅栏 `ToolContext.assert_run_current()`（`question.runtime.assert_current`）不是阶段：`question` 是内核包，这道栅栏不能因为少注册一个插件就消失。
+- 不注册任何插件时，`define_tool` 只做第 1、4、7 步。
+- 顺序由 `tests/unit/test_tool_pipeline.py` 钉住；同一个顺序测试（把截止时间换成原来的 `run_tool_body`）在 `main@75b6af0f` 上也通过。
+
+**`agent/hooks.py` 还在直接调用同样的函数**（它不在这一轮的改动范围里）。用上这些接口的改法，行为不变（合并时已按此改，见 `round2-wave1.md`）：
+
+```python
+# _dispatch_execute_body：准入和包装
+from agent.extensions import ToolCall, admit_tool_call, run_tool_call
+call = ToolCall(tool_id, args, ctx, part_id)
+await admit_tool_call(call)                     # 代替 assistant.budget.admit_tool(ctx, part_id)
+...
+async def run_body():
+    return await run_tool_call(call, lambda: prepared.execute_fn(prepared.args, ctx))
+# 代替 run_tool_resource_scope(ctx, tool_id, args, lambda: run_tool_body(ctx, execute_fn, args))；
+# 外层的 request_context 不动。
+
+# 两处通用捕获（约 224 行的轨迹分类、约 526 行的原样抛出）
+from agent.extensions import tool_control_exceptions
+isinstance(e, (RunRevoked, LeaseLostError, *tool_control_exceptions()))
+
+# _canonical_permission_patterns
+from agent.execution_space import PathTarget    # 代替 sandbox.client.PathResolveTarget，字段相同
+```
+
+这样 `agent/hooks.py` 对上层的 import 还能再少 7 条（`assistant.budget` 3、`assistant.scheduling` 2、`sandbox.resource_operation` 1、`sandbox.client` 1）。`agent/processor.py` 按两种异常分出不同结局，这是"结局类型"的问题（`assistant-probe.md` 第 (ii) 节），这个接口不解决。
+
+## 2. 内置工具目录
+
+`tool/registry.py` 原来自己 import 42 个工具模块。现在这张表原样（同样的工具、同样的顺序、同样在 `register_builtin_tools()` 里才 import）放在 `tool/builtin_catalog.py`，由入口注册成 `ToolCatalog`。`register_builtin_tools()` 先注册各目录的工具，再注册工具包的。目录列不出工具时异常照样抛出，和原来 import 失败一样。
+
+## 3. ToolContext 瘦身
+
+7 个产品字段不再是内核的 dataclass 字段，而是 `_plugin_state` 上的属性（`tool/tool.py` 的 `PLUGIN_FIELDS`）：
+
+| 属性 | 插件状态键 | 归属 |
+|---|---|---|
+| `origin_session_id` | `cron.origin_session_id` | 定时任务 |
+| `guided_video_render`、`production_output_language` | `video.guided_render`、`video.output_language` | 视频 |
+| `transient_output` | `media.transient_output` | 出图、出视频 |
+| `_assistant_context` | `assistant.context` | 助理 |
+| `memory_turn`、`memory_read_budget` | `memory.turn`、`memory.read_budget` | 记忆 |
+
+构造参数、读写属性、`dataclasses.replace`、`copy.copy` 的语义都和原来一样（`InitVar` 加属性），调用方一个没改。字段数 57 → 50。
+
+剩下的 50 个：调用身份 12 个；服务和控制 8 个（含 `sandbox`、`sandbox_error`、`_plugin_state`）；内核的每次调用状态 8 个；工具暴露子系统 18 个（`_capability_*`、`_native_*`，属于另一组改动的范围，没动）；其余 4 个：`_resource_image_inputs`、`_image_input_uris`（`assistant/review_guard.py` 会读）、`_subagent_authority_snapshot`（task 工具）、`_history_view`（Skill 工具）。按"是否因产品而不同"算，还带产品色彩的是 `sandbox`/`sandbox_error`（执行空间，工具改用 `ctx.files`/`ctx.processes` 之后可以收起）和 `_image_input_uris`。
+
+## 4. 提问续跑注册表
+
+`question/continuation.py` 原来按 `continuation["kind"]` 写死分支，import 助理、记忆和桌面接管。现在：
+
+- 内核只认 `question` 和 `plan_enter` 两种（`KERNEL_CONTINUATIONS`），其余种类由产品注册 `ContinuationHandler.apply_locked(db, session, row, answer)`，答复和拒绝都交给它。
+- 答复了的 `question` 先按 `order` 交给 `AnswerInterpreter.interpret_locked`，第一个非 None 的结果生效；都不认领时用内核原来的文字。
+- 卡片种类（`question/cards.py`）从注册表读；`cards.register()` 还在，只给运行时登记（测试）用。
+
+| 注册 | 内容 | 谁注册 |
+|---|---|---|
+| 续跑种类 `plan_exit` | `assistant.plans.apply_review` + 切换 agent | `AssistantPlugin` |
+| 续跑种类 `memory_proposal` | 确认、改写或拒绝记忆提议 | `MemoryPlugin` |
+| 续跑种类 `memory_forget` | 用户在卡片上确认的遗忘 | `MemoryCleanup`（删除义务，不注册功能插件时也要生效） |
+| 解读 100 / 200 / 300 | Task 准备的选择、放置位置、确认卡 | `AssistantPlugin` |
+| 解读 400 | 桌面接管卡 | `ProductToolsPlugin`（`tool/product_plugin.py`） |
+| 卡片种类 | `video_model_switch`、`light_example_pick` | `ProductToolsPlugin` |
+
+顺序就是原来分支的顺序。所有处理器都在锁住会话的那个事务里运行，拿到的是同一个 `db`，调用位置和原来完全一样；代码是原样搬过去的（`memory/continuations.py`、`assistant/plugin.py`、`tool/desktop_takeover.py`）。没注册的种类：拒绝时得到通用的"Question skipped"，答复时报"Unknown saved question continuation"，和原来遇到未知种类一样。
+
+`question/` 里剩下的上层依赖都属于 `assistant-probe.md` 第 (iii) 节的"交互插件"：提问时绑定和刷新版本摘要、读时的可见性、回复的接管、应用前复核和应用后结算（`apply_guard`、`decision_for`、`finish_decision`、`emit_question_change`）、助理主会话经 Inbox 续跑，以及应用答案前在调用方事务里带锁的挂起检查（第 (i) 节的 `ANSWER_APPLY`）。这些涉及加锁顺序，验收要在 PostgreSQL 上跑锁竞争测试，这一轮没做。
+
+## 5. 文件和进程两个执行接口
+
+`agent/execution_space.py`：`FileSystem`（`read_file`、`read_file_if_exists`、`write_file`、`list_files`、`glob`、`grep`、`resolve_paths`）、`ProcessRunner`（`execute`、`execute_stream`、`kill_command`）、结果的结构类型和 `PathTarget`。方法名、参数和默认值和 `SandboxClient` 现有的方法逐一相同（测试逐个比对签名），所以沙箱客户端不改就符合，Action Server 协议不变。
+
+工具通过 `ctx.files`、`ctx.processes` 取服务：注册了 `ExecutionSpace`（`KernelExtensions.set_execution_space`）就用它给的，没注册就是 `ctx.sandbox`，也就是现在每个工具在用的那个。资源围栏在沙箱客户端的传输层里，不属于接口，换别的实现要自带。
+
+这一轮没有改工具：用到沙箱文件和进程的都是通用工具（`bash`、`read`、`write`、`edit`、`multiedit`、`apply_patch`、`glob`、`grep`、`view_image`、`share_file`，加上 `image_gen`、`video_analyze`、`computer`、`mcp_tool`），不在这组改动的范围里。改法是把 `ctx.sandbox.<方法>` 换成 `ctx.files.<方法>` 或 `ctx.processes.<方法>`，行为不变。
+
+## 6. 数字
+
+| 指标 | 改动前（`main@75b6af0f`） | 现在 |
+|---|---|---|
+| 内核对上层的 import（总数） | 296 | 237 |
+| 其中跨包 | 254 | 237 |
+| 其中 `tool/` 内部（registry 引工具） | 42 | 0 |
+| 按层：exec+ext / memory / platform-services / products | 61 / 30 / 26 / 179 | 38 / 26 / 26 / 147 |
+| `tool/` 框架文件对上层 | 49（registry 42、tool.py 4、batch.py 3） | 1（`batch.py` 对 `memory.transient_tools`，第一轮有意留在内核） |
+| `question/` 对上层 | 37 | 26 |
+| `ToolContext` 字段 | 57 | 50 |

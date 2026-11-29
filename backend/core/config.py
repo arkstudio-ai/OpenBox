@@ -166,6 +166,34 @@ class AgentTuningConfig(BaseModel):
     #: Render the request-accepted time outside the system prompt so the
     #: system prompt stays byte-identical across turns.
     accepted_time_outside_system_prompt: bool = False
+    #: B1: one model-agnostic base prompt for the build and plan agents
+    #: instead of the six model-family variants; tool and feature text only
+    #: for eligible tools; the persona comes from the product form's prompt
+    #: section (light/persona.py). Subsumes relaxed_prompt and
+    #: consistent_prompt_rules for those agents.
+    unified_base_prompt: bool = False
+    #: B2: the ~4.3K browser and captcha manual leaves the base prompt. A
+    #: short browser section appears only when a browser-driving tool is
+    #: eligible; the details live in the dev-browser Skill.
+    browser_prompt_on_demand: bool = False
+    #: B6: guided-production, repair, recovery, assistant-report and other
+    #: per-run fragments go into one trailing platform-context message
+    #: instead of the system prompt (agent/prompts/layout.py), so the system
+    #: prompt and the history before them stay byte-stable across steps.
+    stable_prompt_prefix: bool = False
+    #: B3: preload intent packs from the declarations of the platform's
+    #: domain tool packs (agent/intent_packs.py) instead of the kernel's
+    #: built-in table. Members must be platform-plane built-ins.
+    domain_intent_packs: bool = False
+    #: B4: capability_search fetches several deferred tools by exact name in
+    #: one call and answers each name in one line.
+    batch_tool_fetch: bool = False
+    #: B4: keep the most-used deferred built-ins resident while the resident
+    #: definitions (with the A3 listing) stay within resident_hard_chars.
+    resident_tool_promotion: bool = False
+    #: B5: one Skill override rule for every listing: built-in names are
+    #: reserved, then project > user > host-global (skill/precedence.py).
+    unified_skill_registry: bool = False
     workspaces: list[str] = []
 
 

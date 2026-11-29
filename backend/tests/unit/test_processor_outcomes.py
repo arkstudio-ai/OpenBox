@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from agent import processor as P
+from agent import context_pressure, processor as P
 from agent.agent import AgentDef
 from agent.processor import StepOutcome, process_step
 from agent.retry import ContextOverflowError, RetryableError
@@ -60,7 +60,7 @@ def stub_side_effects(monkeypatch):
     monkeypatch.setattr(P, "save_part", anoop)
     monkeypatch.setattr(P, "update_message_info", anoop)
     monkeypatch.setattr(P, "update_session", anoop)
-    monkeypatch.setattr(P, "create_compaction", anoop)
+    monkeypatch.setattr(context_pressure, "create_compaction", anoop)
     monkeypatch.setattr(P, "_history_for_compaction", anoop)
     monkeypatch.setattr(P.bus, "publish", lambda *a, **k: None)
     # A stream that breaks off part-way is replayed; do not wait between tries.

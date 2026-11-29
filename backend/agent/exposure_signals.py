@@ -319,12 +319,16 @@ async def collect_exposure_signals(
     *,
     session_id: str,
     user_id: str,
+    workspace_id: str | None = None,
 ) -> "ExposureSignals":
     """Collect one immutable exposure snapshot with independent fault domains.
 
     A failed product-state probe may reuse only that probe's most recent,
     unexpired boolean for the same user and session.  A successful result,
     including an explicit ``False``, always replaces the fallback.
+    ``workspace_id`` is carried through only to select agent_tuning switches
+    (``domain_intent_packs``, ``resident_tool_promotion``); it is read
+    nowhere else and queries nothing.
     """
 
     from agent.tool_exposure import ExposureSignals
@@ -398,4 +402,5 @@ async def collect_exposure_signals(
         browser_workflow_active=_browser_workflow_active(),
         deliverable_asset_ids=tuple(assets) if isinstance(assets, tuple) else (),
         signal_errors=tuple(errors),
+        workspace_id=str(workspace_id or ""),
     )

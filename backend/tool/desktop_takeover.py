@@ -222,3 +222,44 @@ desktop_takeover_tool = define_tool(
     sandbox_required=False,
     parallel_safe=False,
 )
+
+
+#: Among the answer interpreters of an answered question (agent.extensions),
+#: after the assistant's three (assistant.plugin): question/continuation.py
+#: tried the takeover last, before its plain answer text.
+TAKEOVER_ANSWER_ORDER = 400
+
+
+async def takeover_detail(db, row) -> dict | None:
+    """The takeover card's detail when this question was filed by desktop_takeover itself."""
+    from db.models.part import Part
+    detail = next(((question.get("detail") or {}) for question in row.questions or []
+                   if (question.get("detail") or {}).get("kind") == "desktop_takeover"), None)
+    part = await db.get(Part, row.part_id) if detail is not None and row.part_id else None
+    if part is None or (part.canonical_tool_id or (part.data or {}).get("tool")) != "desktop_takeover":
+        return None
+    return dict(detail)
+
+
+class TakeoverAnswer:
+    """A durable answer to the takeover card, applied in the caller's transaction (question/continuation.py)."""
+
+    name = "desktop_takeover"
+    order = TAKEOVER_ANSWER_ORDER
+
+    async def interpret_locked(self, db, session, row, answer):
+        takeover = await takeover_detail(db, row)
+        if takeover is None:
+            return None
+        answers, metadata = answer.answers, answer.metadata
+        by_assistant = ((row.continuation or {}).get("answered_by") or {}).get("kind") == "assistant"
+        # The suspended desktop_takeover resumes with its own instruction:
+        # a person changed the page, so the model re-checks it first.
+        title, output = resume_result(answers[0][0] if answers and answers[0] else "",
+                                      str(takeover.get("page") or ""))
+        metadata["takeover"] = takeover
+        if by_assistant:
+            metadata["answered_by"] = "assistant"
+            return {"title": "由个人助理代答", "output": "The user's personal assistant answered for the "
+                    "user, on the user's own word that they finished. " + output, "metadata": metadata}
+        return {"title": title, "output": output, "metadata": metadata}

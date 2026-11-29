@@ -13,7 +13,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from agent import effect_ledger as effects, loop
+from agent import effect_ledger as effects, image_window, loop
 from assistant.policy import AssistantError
 from db.base import close_engine, get_db_session, get_engine, init_engine
 from db.models.agent_event import AgentEvent
@@ -62,7 +62,7 @@ async def screen(resource, monkeypatch):
     monkeypatch.setattr("sandbox.assets._use_internal_oss", lambda _: False)
     monkeypatch.setattr("core.oss.get_oss", lambda: SimpleNamespace(head=head,
         presign_put=lambda *_a, **_kw: "https://fixture.invalid/image"))
-    monkeypatch.setattr(loop, "_IMAGE_CACHE", {})
+    monkeypatch.setattr(image_window, "_IMAGE_CACHE", {})
     client = SandboxClient("screen.invalid", 80, "fixture-key", desktop_id=enrollment["desktop_id"],
         workspace_id=enrollment["workspace_id"], reuse_connections=True)
     client._transport = httpx.MockTransport(transport)
@@ -84,7 +84,7 @@ async def observed(screen):
         event = await db.scalar(select(AgentEvent).where(AgentEvent.session_id == ctx.session_id,
             AgentEvent.kind == "resource.observed").order_by(AgentEvent.sequence.desc()).limit(1))
         assert event is not None
-        loop._IMAGE_CACHE[event.payload["asset_id"]] = "data:image/png;base64," + base64.b64encode(screen.raw).decode()
+        image_window._IMAGE_CACHE[event.payload["asset_id"]] = "data:image/png;base64," + base64.b64encode(screen.raw).decode()
     return event
 
 
@@ -144,7 +144,7 @@ async def test_capture_actual_image_checkpoint_and_click_use_durable_geometry_af
 async def test_tool_cannot_use_an_image_absent_from_its_actual_provider_input(screen, missing):
     event = await observed(screen)
     if missing == "changed_bytes":
-        loop._IMAGE_CACHE[event.payload["asset_id"]] = "data:image/png;base64,Y2hhbmdlZA=="
+        image_window._IMAGE_CACHE[event.payload["asset_id"]] = "data:image/png;base64,Y2hhbmdlZA=="
     args, request, wire = await call(screen, images=missing != "omitted",
         model="openai/deepseek-v4-flash" if missing == "text_only" else None)
     assert request.payload["resource_context"]["observation"] is None
@@ -463,7 +463,7 @@ async def test_catalogue_refresh_at_a_real_step_boundary_keeps_the_screenshot_ac
     monkeypatch.setattr(loop, "resolve_step_tools", real[0])
     monkeypatch.setattr(loop, "resolve_images", real[1])
     monkeypatch.setattr(loop, "_resolve_history_tool_names", real[2])
-    monkeypatch.setattr(loop, "_IMAGE_CACHE", Frames())
+    monkeypatch.setattr(image_window, "_IMAGE_CACHE", Frames())
 
     async def desktop_client(*_args, **_kwargs):
         return client

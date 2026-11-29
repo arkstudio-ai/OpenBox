@@ -1,0 +1,711 @@
+"""The OpenAI Responses API adapter (GPT-5.x reasoning), over httpx.
+
+The Chat Completions API does NOT return reasoning content for GPT-5.x. This
+adapter calls the Responses API endpoint directly, parsing the SSE event
+stream into the kernel's standard events. It is also the only adapter that can
+carry OpenAI's native Tool Search (``agent.native_tool_search``).
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+from collections.abc import Mapping
+from contextlib import aclosing
+from typing import Any, AsyncIterator
+
+from agent.model_adapter import (
+    COMPACTION_PURPOSES,
+    ChannelRun,
+    ModelRequest,
+    OutputLimitReached,
+    WireRequest,
+    classify_model_error,
+    finish_event,
+    incomplete_reply,
+    is_run_revoked,
+    joined_system,
+    message_images,
+    parse_tool_arguments,
+    provider_http_error,
+    sent_tool_choice,
+    tool_call_args_delta,
+    tool_call_event,
+    tool_call_start,
+)
+from agent.timing import ProviderStream, provider_wait
+from agent.tool_payload import build_tool_definitions
+from core.log import create_logger
+
+log = create_logger("agent.llm")
+
+RESPONSES_API_VERSION = "2025-03-01-preview"
+
+
+#: What the Responses API actually accepts for an item id: `fc_`, then up to 61
+#: more characters, the last of which must be alphanumeric. Total length 4..64.
+#:
+#: This is a POSITIVE pattern on purpose. The rules were previously enumerated
+#: as "not too long" and then "no illegal characters", and each time a
+#: conversation that had changed providers found a third rule we had not
+#: listed. The API's own error message is no help — a trailing underscore is
+#: reported as "Expected an ID that contains letters, numbers, underscores, or
+#: dashes, but this value contained additional characters", which describes a
+#: charset violation the value does not have. The rule below was established by
+#: probing the API directly (see tests): `fc_abcDEF_` is rejected while
+#: `fc_abcDEF-`, `fc__abcDEF` and `fc_abcDEF` are all accepted.
+#:
+#: Anything that does not match is replaced wholesale rather than repaired, so
+#: a rule we still have not discovered cannot slip through.
+_FC_ID_OK = re.compile(r"fc_[A-Za-z0-9_-]{0,60}[A-Za-z0-9]")
+
+
+def ensure_fc_id(raw_id: str) -> str:
+    """A stable, Responses-API-legal id for a function call.
+
+    Must be a pure function of `raw_id`: the same call reaches this twice —
+    once as the assistant's `function_call` and once as its
+    `function_call_output` — and the API pairs the two by id. Hashing keeps
+    that pairing intact where truncation would collide, since ids from a
+    provider that packs a signature into them share long common prefixes.
+
+    The hashed form is `fc_` + 32 hex characters, which satisfies the pattern
+    by construction: hex digits are alphanumeric, so it can never end on a
+    separator, and 35 characters is well inside the limit.
+    """
+    fc_id = raw_id if raw_id.startswith("fc_") else f"fc_{raw_id.replace('call_', '')}"
+    if _FC_ID_OK.fullmatch(fc_id):
+        return fc_id
+    return f"fc_{hashlib.sha256(raw_id.encode()).hexdigest()[:32]}"
+
+
+def build_responses_input(messages: list[dict], system: list[str] | None = None) -> list[dict]:
+    """Convert internal chat history into OpenAI Responses API input items.
+
+    Module-level and pure so it can be tested against directly. It used to live
+    inside the stream function, which meant the only way to cover it was to
+    re-implement it in the test file — and a test that mirrors the code it
+    checks stays green while the real thing drifts. That is exactly how the
+    trailing-underscore id bug shipped.
+
+    Every id is re-derived through `ensure_fc_id` rather than trusted: history
+    recorded under another provider carries that provider's ids, and Gemini
+    packs an encrypted thought signature into them.
+    """
+    items: list[dict] = []
+    if system:
+        items.append({"role": "system", "content": joined_system(system)})
+
+    for msg in messages:
+        replay_items = msg.get("_responses_input_items")
+        if isinstance(replay_items, list):
+            # These opaque items came from the exact provider binding's
+            # API-hidden transcript store.  They are never constructed from
+            # public message content or sent through LiteLLM.
+            items.extend(copy.deepcopy(replay_items))
+            continue
+        role = msg.get("role", "")
+        content = msg.get("content", "")
+
+        if role == "tool":
+            items.append({
+                "type": "function_call_output",
+                "call_id": ensure_fc_id(msg.get("tool_call_id", "")),
+                "output": content if isinstance(content, str) else json.dumps(content),
+            })
+            continue
+
+        if role == "assistant" and msg.get("tool_calls"):
+            # A turn that said something *and* then called a tool arrives as one
+            # message carrying both. Emitting only the calls drops the model's
+            # own stated reasoning from the replayed context — silently, since
+            # nothing rejects a shorter history. Narration first, in the order
+            # it was produced.
+            if isinstance(content, str) and content.strip():
+                items.append({"role": "assistant", "content": content})
+            for tc in msg["tool_calls"]:
+                fc_id = ensure_fc_id(tc.get("id", ""))
+                items.append({
+                    "type": "function_call",
+                    "id": fc_id,
+                    "call_id": fc_id,
+                    "name": tc.get("function", {}).get("name", ""),
+                    "arguments": tc.get("function", {}).get("arguments", "{}"),
+                })
+            continue
+
+        # The Responses API image form differs from Chat Completions.
+        images = message_images(msg)
+        if role == "user" and images:
+            parts: list[dict] = []
+            if isinstance(content, str) and content:
+                parts.append({"type": "input_text", "text": content})
+            parts.extend({"type": "input_image", "image_url": u} for u in images)
+            items.append({"role": role, "content": parts})
+        else:
+            items.append({"role": role, "content": content})
+
+    return items
+
+
+def responses_event_error(data: dict) -> str | None:
+    """Turn terminal Responses SSE failures into an actionable error string.
+
+    These events arrive on an HTTP 200 stream. Ignoring them made a failed
+    vision/tool continuation look like a successful empty assistant turn.
+    """
+    event_type = data.get("type", "")
+    if event_type == "error":
+        error = data.get("error") or data
+    elif event_type == "response.failed":
+        error = (data.get("response") or {}).get("error") or data.get("error") or data
+    elif event_type == "response.incomplete":
+        response = data.get("response") or {}
+        error = response.get("incomplete_details") or response.get("error") or data
+    else:
+        return None
+    if isinstance(error, dict):
+        code = error.get("code") or error.get("reason") or event_type
+        message = error.get("message") or error.get("detail") or json.dumps(error)
+        return f"{code}: {message}"
+    return f"{event_type}: {error}"
+
+
+_SENSITIVE_HEADER = re.compile(
+    r"(?:authorization|api[-_]?key|token|secret|password|credential|cookie)",
+    re.IGNORECASE,
+)
+_HEADER_NAME = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+
+
+def _wire_capability_headers(options: Mapping[str, Any]) -> dict[str, str]:
+    """Return only bounded, non-secret beta/version headers for the wire."""
+
+    selected: dict[str, tuple[str, str]] = {}
+
+    def add(name: object, raw_value: object) -> None:
+        header_name = str(name).strip()
+        lowered = header_name.lower()
+        if (
+            not header_name
+            or not _HEADER_NAME.fullmatch(header_name)
+            or _SENSITIVE_HEADER.search(header_name)
+            or (
+                "beta" not in lowered
+                and lowered not in {"openai-version", "api-version"}
+            )
+        ):
+            return
+        if isinstance(raw_value, (list, tuple, set)):
+            value = ",".join(str(item) for item in raw_value)
+        else:
+            value = str(raw_value)
+        if not value or "\r" in value or "\n" in value or len(value) > 4_096:
+            return
+        selected[lowered] = (header_name, value)
+
+    for option_name in ("beta_headers", "extra_headers", "default_headers", "headers"):
+        value = options.get(option_name)
+        if isinstance(value, dict):
+            for name, header_value in value.items():
+                add(name, header_value)
+        elif value not in (None, "") and "beta" in option_name:
+            add("OpenAI-Beta", value)
+
+    anthropic_beta = options.get("anthropic_beta")
+    if anthropic_beta not in (None, ""):
+        add("Anthropic-Beta", anthropic_beta)
+    return {
+        original: value
+        for _lowered, (original, value) in sorted(selected.items())
+    }
+
+
+class ResponsesAdapter:
+    """``POST {api_base}/v1/responses`` with ``stream: true`` on the shared HTTP pool."""
+
+    channel = "responses"
+
+    def build_request(self, request: ModelRequest, run: ChannelRun | None = None) -> WireRequest:
+        model_id = request.model_id
+        provider_kwargs = request.provider_kwargs
+        # base_url is conventionally written with the /v1 suffix already (that is
+        # what every OpenAI-compatible provider documents), so appending another
+        # one produced /v1/v1/responses and a 404 that reads like a missing model.
+        root = provider_kwargs.get("api_base", "").rstrip("/")
+        if not root.endswith("/v1"):
+            root = f"{root}/v1"
+        url = f"{root}/responses?api-version={RESPONSES_API_VERSION}"
+
+        variant_kwargs = request.variant_kwargs
+        effort = variant_kwargs.get("reasoning_effort", "medium")
+        if variant_kwargs:
+            log.info(f"Responses API reasoning for {model_id}: effort={effort}")
+
+        # Production serialization is shared with budget measurement and the
+        # LiteLLM adapter; do not build a provider-shaped near-copy here.
+        api_tools = (
+            [dict(definition) for definition in request.native.plan.tools]
+            if request.native is not None
+            else build_tool_definitions(request.tools, "responses")
+        )
+        payload: dict[str, Any] = {
+            "model": model_id.split("/", 1)[1] if "/" in model_id else model_id,
+            "input": build_responses_input(request.messages, request.system),
+            "reasoning": {"effort": effort, "summary": "detailed"},
+            "stream": True,
+            "max_output_tokens": request.output_tokens,
+        }
+        if request.cache_key:
+            # Responses cache affinity is request-level. The value is already a
+            # salted tenant/session digest; no raw identity crosses the provider
+            # boundary.
+            payload["prompt_cache_key"] = request.cache_key
+        if api_tools:
+            payload["tools"] = api_tools
+            # Structured output is enforced by forcing a tool call, not by asking
+            # nicely in the prompt; the forced choice must reach this wire too.
+            tool_choice = sent_tool_choice(request.tool_choice, api_tools)
+            if tool_choice:
+                payload["tool_choice"] = tool_choice
+
+        headers = {
+            "Authorization": f"Bearer {provider_kwargs.get('api_key', '')}",
+            "Content-Type": "application/json",
+        }
+        headers.update(_wire_capability_headers(provider_kwargs))
+        return WireRequest(payload, url=url, headers=headers)
+
+    def classify_error(self, error: BaseException) -> str:
+        from agent.native_tool_search import NativeFeatureUnsupported
+        if isinstance(error, NativeFeatureUnsupported):
+            return "native_unsupported"
+        return classify_model_error(error)
+
+    async def stream(self, request: ModelRequest, run: ChannelRun) -> AsyncIterator[dict]:
+        model_id = request.model_id
+        provider_kwargs = request.provider_kwargs
+        if not provider_kwargs.get("api_key", ""):
+            provider_name = model_id.split("/", 1)[0] if "/" in model_id else "openai"
+            log.error("No api_key configured for Responses API provider %s", provider_name)
+            yield {
+                "type": "error",
+                "error": Exception(f"No API key configured for provider '{provider_name}'"),
+            }
+            return
+        if not provider_kwargs.get("api_base", ""):
+            log.error("No api_base configured for Responses API")
+            yield {"type": "error", "error": Exception("No api_base configured")}
+            return
+
+        wire = self.build_request(request, run)
+        native = request.native
+        tools = request.tools
+        try:
+            tool_calls: list[dict] = []
+            stream_usage: dict = {}
+            response_completed = False
+            had_streaming_text = False
+            had_streaming_reasoning = False
+            response_chain_id = ""
+            native_call_decisions: dict[str, Any] = {}
+            native_normalizer = None
+            if native is not None:
+                from agent.native_tool_search import (
+                    NativeProtocolError,
+                    OpenAIResponsesNativeNormalizer,
+                )
+
+                if native.discovery_state is None:
+                    raise NativeProtocolError(
+                        "native Responses request has no step discovery budget state"
+                    )
+                native_normalizer = OpenAIResponsesNativeNormalizer(
+                    native.plan,
+                    budget_state=native.discovery_state,
+                )
+
+            def protocol_error(message: str) -> Exception:
+                return NativeProtocolError(message) if native is not None else RuntimeError(message)
+
+            def capture_final_function_call(item: Mapping[str, Any]) -> tuple[int, bool, str]:
+                """Upsert authoritative done/summary arguments without silent drift."""
+
+                item_id = str(item.get("id") or item.get("item_id") or "")
+                call_id = str(item.get("call_id") or "")
+                name = str(item.get("name") or "")
+                existing = None
+                tc_index = -1
+                for index, candidate in enumerate(tool_calls):
+                    if (
+                        (item_id and candidate.get("item_id") == item_id)
+                        or (not item_id and call_id and candidate.get("call_id") == call_id)
+                    ):
+                        existing = candidate
+                        tc_index = index
+                        break
+                is_new = existing is None
+                if existing is None:
+                    existing = {
+                        "item_id": item_id,
+                        "call_id": call_id,
+                        "name": name,
+                        "args": "",
+                        "finalized": False,
+                    }
+                    tool_calls.append(existing)
+                    tc_index = len(tool_calls) - 1
+
+                def conflict(field: str) -> None:
+                    raise protocol_error(f"Responses function call {field} changed before completion")
+
+                for field, final_value in (("call_id", call_id), ("name", name)):
+                    previous = str(existing.get(field) or "")
+                    if previous and final_value and previous != final_value:
+                        conflict(field)
+                    if final_value:
+                        existing[field] = final_value
+
+                emitted_delta = ""
+                if "arguments" in item:
+                    final_args = item.get("arguments")
+                    if not isinstance(final_args, str):
+                        conflict("arguments")
+                    previous_args = str(existing.get("args") or "")
+                    if previous_args and previous_args != final_args:
+                        conflict("arguments")
+                    if not previous_args and final_args:
+                        emitted_delta = final_args
+                    existing["args"] = final_args
+                    existing["finalized"] = True
+                return tc_index, is_new, emitted_delta
+
+            def final_call_events(item: Mapping[str, Any]) -> list[dict]:
+                """Events for a function call the provider reports as complete."""
+                tc_index, is_new, final_delta = capture_final_function_call(item)
+                if native is not None:
+                    return []
+                captured = tool_calls[tc_index]
+                events = []
+                if is_new and captured.get("name"):
+                    events.append(tool_call_start(tc_index, captured["name"], captured.get("call_id", "")))
+                if final_delta:
+                    events.append(tool_call_args_delta(tc_index, final_delta))
+                return events
+
+            await run.open(wire.body, capture_level="provider_wire")
+            limits = run.progress_limits()
+            # One pooled client per event loop (agent.gateway); the response, not
+            # the client, is closed when this request ends or is cancelled.
+            from contextlib import nullcontext
+            from agent.gateway import responses_client
+            timeout = run.transport_timeout(limits)
+            async with nullcontext(responses_client()) as client:
+                async with ProviderStream(client.stream("POST", wire.url, headers=wire.headers,
+                                                        json=wire.body, timeout=timeout)) as resp:
+                    if resp.status_code != 200:
+                        with provider_wait():
+                            body = await resp.aread()
+                        body_text = body.decode("utf-8", errors="replace")
+                        await run.capture.finish("failed", reason=f"http_{resp.status_code}",
+                                                 error=RuntimeError(body_text))
+                        if native is not None:
+                            from agent.native_tool_search import is_explicit_native_unsupported
+
+                            if is_explicit_native_unsupported(resp.status_code, body_text):
+                                if native.record_capability is not None:
+                                    try:
+                                        await native.record_capability(
+                                            "unsupported",
+                                            f"pre_stream_http_{resp.status_code}",
+                                        )
+                                    except Exception:
+                                        # A private-state write failure must not
+                                        # turn a safe pre-stream portable fallback
+                                        # into an outage. The callback records the
+                                        # process-local sticky state before its DB
+                                        # write, so this remains fail-closed within
+                                        # the current worker.
+                                        log.warning(
+                                            "Could not persist native unsupported state",
+                                            exc_info=True,
+                                        )
+                                # Exactly one replay is allowed, and only before
+                                # any SSE event. The portable request has no
+                                # native plan, so it cannot fall back a second time.
+                                await run.capture.route_changed("native_feature_unsupported")
+                                async for event in native.portable():
+                                    yield event
+                                return
+                        log.error(
+                            "Responses API error %s: %s",
+                            resp.status_code,
+                            body_text[:500],
+                        )
+                        message = f"Responses API {resp.status_code}: {body_text[:200]}"
+                        yield {"type": "error",
+                               "error": provider_http_error(resp.status_code, message, resp.headers)}
+                        return
+
+                    async def decoded_events():
+                        async for line in resp.aiter_lines():
+                            if not line.startswith("data: "):
+                                continue
+                            data_str = line[6:]
+                            if data_str == "[DONE]":
+                                break
+                            try:
+                                yield json.loads(data_str)
+                            except json.JSONDecodeError as exc:
+                                if native is not None:
+                                    raise NativeProtocolError("native Responses stream emitted malformed JSON") from exc
+                                yield {"type": "malformed_sse", "message": data_str}
+
+                    async with aclosing(run.chunks(decoded_events())) as chunks:
+                        async for data in chunks:
+                            etype = data.get("type", "")
+
+                            # Capture provider usage before protocol/content handling can
+                            # fail. Incomplete Responses may still contain billable usage.
+                            raw_usage = (data.get("response") or {}).get("usage")
+                            if raw_usage:
+                                stream_usage = run.normalize_usage(raw_usage)
+                                yield await run.usage(stream_usage)
+
+                            if etype in {"response.created", "response.completed"}:
+                                candidate_response_id = str(
+                                    (data.get("response") or {}).get("id") or ""
+                                )
+                                if (
+                                    candidate_response_id
+                                    and response_chain_id
+                                    and candidate_response_id != response_chain_id
+                                ):
+                                    raise protocol_error("Responses stream changed response id before completion")
+                                if candidate_response_id:
+                                    response_chain_id = candidate_response_id
+
+                            terminal_error = responses_event_error(data)
+                            if terminal_error:
+                                await run.capture.finish("failed", error=RuntimeError(terminal_error))
+                                log.error(f"Responses API stream failed: {terminal_error[:500]}")
+                                incomplete = ((data.get("response") or {}).get("incomplete_details") or {})
+                                error_type = (OutputLimitReached if etype == "response.incomplete"
+                                              and incomplete.get("reason") == "max_output_tokens" else Exception)
+                                yield {"type": "error", "error": error_type(terminal_error)}
+                                return
+
+                            if native_normalizer is not None:
+                                normalized = native_normalizer.feed_sse(data)
+                                for native_event in normalized:
+                                    if not response_chain_id:
+                                        raise NativeProtocolError(
+                                            "native Tool Search event preceded response.created"
+                                        )
+                                    if native_event.type == "tool_call":
+                                        native_call_decisions[
+                                            str(native_event.call_id or "")
+                                        ] = native_event
+                                        continue
+                                    yield {
+                                        "type": f"native_{native_event.type}",
+                                        "stream_seq": native_event.stream_seq,
+                                        "raw_item": dict(native_event.raw_item),
+                                        "canonical_tool_id": native_event.canonical_tool_id,
+                                        "wire_tool_name": native_event.wire_tool_name,
+                                        "same_response_executable": (
+                                            native_event.same_response_executable
+                                        ),
+                                        "response_chain_id": response_chain_id,
+                                    }
+
+                            # Reasoning summary text (the readable thinking content)
+                            if etype == "response.reasoning_summary_text.delta":
+                                delta = data.get("delta", "")
+                                if delta:
+                                    had_streaming_reasoning = True
+                                    yield {"type": "reasoning_delta", "text": delta}
+
+                            # Output text
+                            elif etype == "response.output_text.delta":
+                                delta = data.get("delta", "")
+                                if delta:
+                                    had_streaming_text = True
+                                    yield {"type": "text_delta", "text": delta}
+
+                            # Function call: output_item.added creates the entry,
+                            # then function_call_arguments.delta accumulates args.
+                            # IMPORTANT: delta events use "item_id" (= item.id),
+                            # NOT "call_id". We key by item_id for matching.
+                            elif etype == "response.output_item.added":
+                                item = data.get("item", {})
+                                if item.get("type") == "function_call":
+                                    tc_index = len(tool_calls)
+                                    tool_calls.append({
+                                        "item_id": item.get("id", ""),
+                                        "call_id": item.get("call_id", ""),
+                                        "name": item.get("name", ""),
+                                        "args": "",
+                                        "finalized": False,
+                                    })
+                                    # Emit tool_call_start so frontend shows card immediately
+                                    if item.get("name") and native is None:
+                                        yield tool_call_start(tc_index, item["name"], item.get("call_id", ""))
+
+                            elif etype == "response.function_call_arguments.delta":
+                                item_id = data.get("item_id", "")
+                                delta = data.get("delta", "")
+                                existing = None
+                                tc_index = -1
+                                for i, tc in enumerate(tool_calls):
+                                    if tc["item_id"] == item_id:
+                                        existing = tc
+                                        tc_index = i
+                                        break
+                                if existing:
+                                    if existing.get("finalized"):
+                                        raise RuntimeError(
+                                            "Responses emitted arguments after function call completion"
+                                        )
+                                    existing["args"] += delta
+                                else:
+                                    # Fallback: create entry if output_item.added was missed
+                                    tc_index = len(tool_calls)
+                                    tool_calls.append({
+                                        "item_id": item_id,
+                                        "call_id": data.get("call_id", ""),
+                                        "name": data.get("name", ""),
+                                        "args": delta,
+                                        "finalized": False,
+                                    })
+                                # Stream argument delta to frontend for live preview.
+                                # Native deferred calls are not exposed to the public
+                                # processor until the ordered Tool Search normalizer
+                                # has seen their reveal.  Emitting an args delta here
+                                # would reference a pending card that intentionally
+                                # was not created above.
+                                if delta and native is None:
+                                    yield tool_call_args_delta(tc_index, delta)
+
+                            elif etype in {
+                                "response.output_item.done",
+                                "response.function_call_arguments.done",
+                            }:
+                                item = (
+                                    data.get("item", {})
+                                    if etype == "response.output_item.done"
+                                    else {
+                                        "item_id": data.get("item_id", ""),
+                                        "call_id": data.get("call_id", ""),
+                                        "name": data.get("name", ""),
+                                        "arguments": data.get("arguments", ""),
+                                    }
+                                )
+                                if isinstance(item, dict) and item.get("type", "function_call") == "function_call":
+                                    for event in final_call_events(item):
+                                        yield event
+
+                            # Response completed — extract usage + non-streamed content
+                            # GPT-5.4 does NOT stream tool calls or reasoning; everything
+                            # arrives in response.completed.output as a batch.
+                            elif etype == "response.completed":
+                                response_completed = True
+                                resp_data = data.get("response", {})
+
+                                # Extract content from response.output for models
+                                # that don't stream individual events (e.g. GPT-5.4).
+                                # Only extract items that weren't already streamed.
+                                for output_item in resp_data.get("output", []):
+                                    item_type = output_item.get("type", "")
+
+                                    if item_type == "reasoning" and not had_streaming_reasoning:
+                                        for summary in output_item.get("summary", []):
+                                            text = summary.get("text", "")
+                                            if text:
+                                                yield {"type": "reasoning_delta", "text": text}
+
+                                    elif item_type == "function_call":
+                                        for event in final_call_events(output_item):
+                                            yield event
+
+                                    elif item_type == "message" and not had_streaming_text:
+                                        for content_part in output_item.get("content", []):
+                                            if content_part.get("type") == "output_text":
+                                                text = content_part.get("text", "")
+                                                if text:
+                                                    yield {"type": "text_delta", "text": text}
+
+            if request.purpose in COMPACTION_PURPOSES and not response_completed:
+                raise RuntimeError("Compaction response ended before response.completed")
+            if native_normalizer is not None:
+                native_normalizer.finalize()
+            if not response_completed:
+                raise incomplete_reply(None)
+            if native is not None and native.record_capability is not None:
+                try:
+                    await native.record_capability("supported", "request_completed")
+                except Exception:
+                    # The provider response has already completed; capability
+                    # bookkeeping cannot discard or duplicate its tool calls.
+                    log.warning(
+                        "Could not persist native supported state",
+                        exc_info=True,
+                    )
+            log.info(f"Responses API usage for {model_id}: {stream_usage}")
+
+            await run.complete("tool_calls" if tool_calls else "stop")
+
+            if tool_calls:
+                for tc in tool_calls:
+                    call_id = tc.get("call_id") or tc.get("item_id", "")
+                    if native is None:
+                        yield tool_call_event(tc["name"], tc["args"], call_id, tools)
+                        continue
+                    decision = native_call_decisions.get(str(call_id or ""))
+                    if decision is None:
+                        raise NativeProtocolError(
+                            "native function call lacks an ordered authorization decision"
+                        )
+                    yield {
+                        "type": "tool_call",
+                        "tool": tc["name"],
+                        "wire_tool": tc["name"],
+                        "args": parse_tool_arguments(tc["args"]),
+                        "arguments_raw": tc["args"],
+                        "call_id": call_id,
+                        "stream_seq": decision.stream_seq,
+                        "native_same_response_executable": (
+                            decision.same_response_executable
+                        ),
+                        "native_error_code": decision.error_code,
+                    }
+                yield finish_event("tool_calls", stream_usage)
+            else:
+                yield finish_event("stop", stream_usage)
+
+        except Exception as e:
+            if is_run_revoked(e):
+                raise
+            if native is not None and native.record_capability is not None:
+                from agent.native_tool_search import NativeProtocolError
+
+                if isinstance(e, NativeProtocolError):
+                    try:
+                        await native.record_capability(
+                            "unsupported",
+                            f"protocol_violation:{type(e).__name__}",
+                        )
+                    except Exception:
+                        log.warning(
+                            "Could not persist native protocol fallback",
+                            exc_info=True,
+                        )
+            event = await run.fail(e)
+            log.error("Responses API error [%s] (%s): %s", self.classify_error(e), type(e).__name__, e)
+            yield event
+        finally:
+            await run.close()
+
+
+RESPONSES = ResponsesAdapter()

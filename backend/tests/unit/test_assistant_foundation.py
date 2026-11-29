@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.engine import make_url
 
@@ -40,8 +40,36 @@ async def assistant_database(tmp_path, monkeypatch):
     engine = init_engine(url or f"sqlite+aiosqlite:///{tmp_path / 'assistant.db'}")
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
+        if engine.dialect.name == "postgresql":
+            await _delete_every_row(connection)
     yield
     await close_engine()
+
+
+async def _delete_every_row(connection):
+    """Start a PostgreSQL test as empty as a new SQLite file.
+
+    The database outlives the test, so without this the tests of one file
+    share rows: their fixed ids collide, and counts and "latest row" reads
+    see the earlier tests' rows. Rows a previous test (or an interrupted
+    run) left behind are deleted here, before the test, rather than after.
+
+    One DELETE statement for every table: PostgreSQL checks foreign keys
+    when the statement ends, when every table is empty, so the reference
+    cycles (users and workspaces) need no ordering. A TRUNCATE of every
+    table does the same but replaces all their files; on a local
+    PostgreSQL 18 it added about 120 ms to each test's setup, this
+    statement 30 to 45 ms. ``alembic_version`` is kept, for a database
+    that was migrated rather than created by ``create_all``.
+    """
+    names = (await connection.execute(text(
+        "SELECT format('%I.%I', schemaname, tablename) FROM pg_tables "
+        "WHERE schemaname = current_schema() AND tablename <> 'alembic_version' ORDER BY tablename"))).scalars().all()
+    if names:
+        # A transaction an earlier test left open can hold row locks: fail rather than wait forever.
+        await connection.execute(text("SET LOCAL lock_timeout = '10s'"))
+        await connection.execute(text("WITH " + ", ".join(
+            f"deleted_{index} AS (DELETE FROM {name})" for index, name in enumerate(names)) + " SELECT 1"))
 
 
 async def accounts():

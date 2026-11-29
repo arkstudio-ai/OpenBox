@@ -27,6 +27,7 @@ from agent.extensions import (
     Claim,
     HoldPoint,
     hold_of,
+    require_handled_claims,
     require_unheld_locked,
     run_cancel_requested_locked,
     run_recovered_locked,
@@ -945,13 +946,16 @@ async def reserve_run(
     the hold checks read them inside the transaction (a Task resume command is
     exempt from its own Task's "resuming" hold; an unlinked prompt route refuses
     a linked conversation), and the run participants consume them after the
-    driver state is written. Only a reservation that starts ``reserved`` takes any.
+    driver state is written. Only a reservation that starts ``reserved`` takes any,
+    and one carrying a claim that no registered check or participant carries out
+    is refused before anything is written (``UnhandledClaim``).
     """
     if initial_phase not in {"reserved", "running", "finalizing"}:
         raise ValueError(f"invalid initial agent phase: {initial_phase}")
     claims = tuple(claims)
     if claims and initial_phase != "reserved":
         raise ValueError("A claimed reservation must reserve before running")
+    require_handled_claims(claims)
     async with _agent_quota_transaction(
         user_id,
         session_id=session_id,

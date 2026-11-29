@@ -79,16 +79,30 @@ async def _cleanup_infrastructure(config):
         log.warning(f"Error closing cache: {e}")
 
 
+#: The names the lifespan stops its own background services under (below). A
+#: plugin's stop operation may not take one (``Plugin.background_services``).
+_BACKGROUND_SERVICES = frozenset({
+    "recovery", "questions", "cron", "desktop_activation", "plugins", "pricing", "fold_warmup",
+    "asset_descriptions", "inbox_janitor", "push",
+})
+
+
 def _build_kernel_extensions(config):
     """The kernel's plugins for this process, checked for what the product needs.
 
     The list is backend/kernel_plugins.py (docs/kernel-refactor/plugin-interfaces.md).
     Built once per app and installed by the lifespan; the kernel reaches it
-    through ``agent.extensions.extensions()``. A required role that is missing
-    stops startup here.
+    through ``agent.extensions.extensions()``. A required role that is missing,
+    or a plugin background service named like one of the lifespan's own, stops
+    startup here.
     """
     from kernel_plugins import production_extensions, verify
-    return verify(production_extensions())
+    registry = verify(production_extensions())
+    taken = registry.background_services() & _BACKGROUND_SERVICES
+    if taken:
+        raise RuntimeError("Plugin background services reuse the entry point's own names: "
+                           + ", ".join(sorted(taken)) + ". Rename them in the plugin.")
+    return registry
 
 
 async def _stop_background_services(**services) -> None:
@@ -259,7 +273,7 @@ async def lifespan(app: FastAPI):
         wuying_desktop_service.stop_patrol()
 
     from cron.service import cron_service
-    await _stop_background_services(
+    own_services = dict(
         recovery=agent_recovery_service.stop(),
         questions=question_worker.stop(),
         cron=cron_service.stop(),
@@ -270,7 +284,11 @@ async def lifespan(app: FastAPI):
         asset_descriptions=asset_description_worker.stop(),
         inbox_janitor=inbox_janitor.stop(),
         push=push_worker.stop(),
-        **kernel_extensions.stop_background(app),
+    )
+    # A plugin's stop keeps its own name; one that takes another's is renamed, never dropped.
+    await _stop_background_services(
+        **own_services,
+        **kernel_extensions.stop_background(app, reserved=frozenset(own_services) | _BACKGROUND_SERVICES),
     )
 
     # Abort active agent loops

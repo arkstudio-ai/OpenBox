@@ -37,6 +37,10 @@ from __future__ import annotations
 import asyncio
 
 from core.log import create_logger
+# The handlers import the memory functions they call only when they run.
+from memory.continuations import MemoryForgetContinuation, MemoryProposalContinuation
+# Dependency-free (memory/transient_tools.py): chat persistence reads it on every part.
+from memory.transient_tools import COVERED_TOOL_IDS
 
 log = create_logger("memory.plugin")
 # These lines kept the loggers they had at their kernel call sites.
@@ -124,6 +128,13 @@ class MemoryTools:
     name = "memory"
     capability = "memory"
 
+    @property
+    def withholds(self) -> frozenset[str]:
+        """Every id ``admit`` may withhold, the assistant's two memory reads included."""
+        from memory.tools import (MEMORY_ASSISTANT_TOOL_IDS, MEMORY_PREPARE_TOOL_IDS, MEMORY_TOOL_IDS,
+                                  MEMORY_WRITE_TOOL_IDS)
+        return MEMORY_TOOL_IDS | MEMORY_WRITE_TOOL_IDS | MEMORY_PREPARE_TOOL_IDS | MEMORY_ASSISTANT_TOOL_IDS
+
     def tools(self):
         from memory import tools as memory_tools
         return {tool.id: tool for tool in (
@@ -188,6 +199,30 @@ class ExtractionJobRecovery:
 
 
 # ---------------------------------------------------------------------------
+# The memory cards' continuations (agent.extensions.ContinuationHandler)
+# ---------------------------------------------------------------------------
+
+
+class _AskedInItsWorkspace:
+    """A memory card is applied in the workspace it was asked in, saved with its continuation."""
+
+    def asked(self, session) -> dict:
+        return {"workspace_id": session.workspace_id}
+
+
+class MemoryForgetCard(_AskedInItsWorkspace, MemoryForgetContinuation):
+    """The forget card's continuation, asked from memory_forget's own call."""
+
+    tools = frozenset({"memory_forget"})
+
+
+class MemoryProposalCard(_AskedInItsWorkspace, MemoryProposalContinuation):
+    """The proposal card's continuation: creator_context's propose_memory and the assistant's memory.remember."""
+
+    tools = frozenset({"creator_context", "memory.remember"})
+
+
+# ---------------------------------------------------------------------------
 # Obligations that stay without the feature (registered by MemoryCleanup)
 # ---------------------------------------------------------------------------
 
@@ -219,9 +254,12 @@ class MemoryTransientReads:
     strips and what Batch and nested calls refuse to run; ``guard`` is the
     request serializer's fail-closed check (memory/tool_projection.py). Both
     apply to records saved before the rule, with or without ``MemoryPlugin``.
+    ``tool_ids`` are the tools it is asked about (and fails closed for).
     """
 
     name = "memory.transient_reads"
+    # A constant: it is read for every saved and replayed tool part.
+    tool_ids = COVERED_TOOL_IDS
 
     def operation(self, tool, part):
         from memory.transient_tools import memory_operation
@@ -307,6 +345,7 @@ class MemoryCleanup:
     """Deletion, revocation and retention work that runs whether or not ``MemoryPlugin`` is registered."""
 
     name = "memory.cleanup"
+    background_services = frozenset({"documents", "memory_index"})
 
     def __init__(self) -> None:
         self._index_worker = None
@@ -315,8 +354,7 @@ class MemoryCleanup:
     def register(self, registry) -> None:
         # A forget the user confirmed on a card is a deletion: it is applied
         # with or without the feature plugin (memory/continuations.py).
-        from memory.continuations import MemoryForgetContinuation
-        registry.add_question_continuation(MemoryForgetContinuation())
+        registry.add_question_continuation(MemoryForgetCard())
         # Privacy boundaries and the paused-saving record (stage two): they
         # hold for records and sessions that exist whether or not the feature
         # is registered.
@@ -353,6 +391,7 @@ class MemoryPlugin:
     """The long-term memory feature."""
 
     name = "memory"
+    background_services = frozenset({"transport_warmup", "wiki", "wiki_organization", "memory_extraction"})
 
     def __init__(self) -> None:
         self._extraction_worker = None
@@ -366,8 +405,7 @@ class MemoryPlugin:
             registry.add_prompt_section(section)
         registry.add_tool_pack(MemoryTools())
         registry.add_recovery_hook(ExtractionJobRecovery())
-        from memory.continuations import MemoryProposalContinuation
-        registry.add_question_continuation(MemoryProposalContinuation())
+        registry.add_question_continuation(MemoryProposalCard())
         # Per-turn recall and the same-turn re-read of memory tool results (stage two).
         from memory.turn_context import MemoryRecall
         registry.add_context_provider(MemoryRecall())

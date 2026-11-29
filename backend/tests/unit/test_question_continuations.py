@@ -31,17 +31,22 @@ def test_the_forget_card_stays_with_the_cleanup_unit():
     assert set(registry.question_continuations) == {"memory_forget"}
 
 
+async def _apply_nothing(db, session, row, answer):
+    return {}, []
+
+
 def test_kernel_kinds_and_duplicates_cannot_be_registered():
     registry = ext.KernelExtensions()
     for kind in sorted(ext.KERNEL_CONTINUATIONS):
         with pytest.raises(ValueError):
-            registry.add_question_continuation(SimpleNamespace(kind=kind))
-    registry.add_question_continuation(SimpleNamespace(kind="custom"))
+            registry.add_question_continuation(SimpleNamespace(kind=kind, apply_locked=_apply_nothing))
+    registry.add_question_continuation(SimpleNamespace(kind="custom", apply_locked=_apply_nothing))
     with pytest.raises(ValueError):
-        registry.add_question_continuation(SimpleNamespace(kind="custom"))
-    registry.add_card_kind(SimpleNamespace(kind="card"))
+        registry.add_question_continuation(SimpleNamespace(kind="custom", apply_locked=_apply_nothing))
+    card = SimpleNamespace(kind="card", voice_label="card", apply=_apply_nothing)
+    registry.add_card_kind(card)
     with pytest.raises(ValueError):
-        registry.add_card_kind(SimpleNamespace(kind="card"))
+        registry.add_card_kind(card)
 
 
 @pytest.mark.parametrize("status", ["answered", "rejected"])

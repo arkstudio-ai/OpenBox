@@ -16,6 +16,7 @@ from agent import extensions as ext
 from assistant.budget import AssistantBudgetExceeded
 from assistant.scheduling import TaskHold, TaskSchedulingHeld
 from tool.tool import ToolContext, ToolResult, define_tool
+from tests.unit.test_durable_questions import state  # noqa: F401
 
 
 class Args(BaseModel):
@@ -280,13 +281,19 @@ async def test_invalid_arguments_never_reach_a_stage():
 
 
 def test_stage_names_are_unique_and_registration_is_closed_once_installed():
+    async def check(ctx):
+        return None
+
+    async def wrap(call, proceed):
+        return await proceed()
+
     registry = ext.KernelExtensions()
-    guard = SimpleNamespace(name="g", check=None)
+    guard = SimpleNamespace(name="g", check=check)
     registry.add_tool_guard(guard)
     with pytest.raises(ValueError):
-        registry.add_tool_guard(SimpleNamespace(name="g", check=None))
+        registry.add_tool_guard(SimpleNamespace(name="g", check=check))
     with ext.use(registry), pytest.raises(RuntimeError):
-        registry.add_tool_wrapper(SimpleNamespace(name="w", order=1, wrap=None))
+        registry.add_tool_wrapper(SimpleNamespace(name="w", order=1, wrap=wrap))
 
 
 async def test_batch_reraises_a_stage_refusal_instead_of_reporting_it_as_a_child_error(monkeypatch):
@@ -352,6 +359,12 @@ def test_builtin_tools_come_from_the_catalog_then_the_packs(monkeypatch):
         def tools(self):
             return {"c": SimpleNamespace(id="c")}
 
+        def admit(self, tools, *, user_id):
+            return tools
+
+        async def before_call(self, tool_id, args, ctx):
+            return None
+
     registered = []
     monkeypatch.setattr(tool_registry, "register", lambda tool: registered.append(tool.id))
     registry = ext.KernelExtensions()
@@ -384,3 +397,143 @@ def test_the_guard_does_not_run_inside_the_callers_transaction():
                           (sandbox_plugin.ToolResourceScope, "wrap")):
         assert "db" not in inspect.signature(getattr(stage, method)).parameters
         assert asyncio.iscoroutinefunction(getattr(stage, method))
+
+
+# ---------------------------------------------------------------------------
+# Each stage once per call, on every path a call takes
+# ---------------------------------------------------------------------------
+#
+# A call ToolHooks dispatches runs the guards at its two refusal points: when it
+# is prepared (before permission is asked) and right before its admissions (a
+# hold committed meanwhile still refuses the body). The admissions, the wrappers
+# and the finishers run once. A call nobody dispatches runs each stage once.
+# Guards see only the context (prepared on the caller's, before the call's part
+# id is set on it), so they are counted per run; the others per call.
+
+DISPATCHED = {"guard": 2, "admission": 1, "wrapper": 1, "finisher": 1}
+DIRECT = {"guard": 1, "admission": 1, "wrapper": 1, "finisher": 1}
+
+
+@pytest.fixture
+def counted():
+    """A registry whose four stages record each call they see."""
+    from collections import Counter
+    seen = {"guard": Counter(), "admission": Counter(), "wrapper": Counter(), "finisher": Counter()}
+
+    class Guard:
+        name = "count.guard"
+
+        async def check(self, ctx):
+            seen["guard"]["run"] += 1
+
+    class Admission:
+        name = "count.admission"
+
+        async def admit(self, call):
+            seen["admission"][call.part_id] += 1
+
+    class Wrapper:
+        name, order = "count.wrapper", 100
+
+        async def wrap(self, call, proceed):
+            seen["wrapper"][call.part_id] += 1
+            return await proceed()
+
+    class Finisher:
+        name = "count.finisher"
+
+        async def finish(self, call, result):
+            seen["finisher"][call.part_id] += 1
+            return result
+
+    class Counting:
+        name = "count"
+
+        def register(self, registry):
+            registry.add_tool_guard(Guard())
+            registry.add_tool_admission(Admission())
+            registry.add_tool_wrapper(Wrapper())
+            registry.add_tool_finisher(Finisher())
+
+    with ext.use(ext.KernelExtensions().add(Counting())):
+        yield seen
+
+
+def _totals(seen):
+    return {stage: sum(counts.values()) for stage, counts in seen.items()}
+
+
+def _once_per_call(seen, parts):
+    """Each of ``parts`` was admitted, wrapped and finished exactly once, and nothing else was."""
+    return all(dict(seen[stage]) == dict.fromkeys(parts, 1) for stage in ("admission", "wrapper", "finisher"))
+
+
+def _hooks():
+    from agent.hooks import ToolHooks
+    hooks = ToolHooks("s1", "u1")
+
+    async def allow(*_args, **_kwargs):
+        return None
+    hooks.authorize_tool = allow
+    return hooks
+
+
+def _plain_tool():
+    from tool.tool import ToolInfo
+
+    async def body(args, ctx):
+        return ToolResult(title="plain", output="plain")
+    # The way MCP tools are built: no define_tool pipeline of its own.
+    return ToolInfo(id="plain", description="plain", parameters=Args, execute=body)
+
+
+async def test_a_define_tool_call_dispatched_by_tool_hooks_runs_each_stage_once(counted):
+    result = await _hooks().wrap_execute("echo", _echo_tool([]).execute, {"text": "x"},
+                                         ToolContext(session_id="s1", user_id="u1"), part_id="part-define")
+    assert result.output == "x"
+    assert _totals(counted) == DISPATCHED and _once_per_call(counted, ["part-define"])
+
+
+async def test_a_plain_tool_info_runs_each_stage_once_its_finishers_included(counted):
+    result = await _hooks().wrap_execute("plain", _plain_tool().execute, {},
+                                         ToolContext(session_id="s1", user_id="u1"), part_id="part-plain")
+    assert result.output == "plain"
+    assert _totals(counted) == DISPATCHED and _once_per_call(counted, ["part-plain"])
+
+
+async def test_a_direct_define_tool_call_runs_each_stage_once(counted):
+    await _echo_tool([]).execute({"text": "x"}, ToolContext(session_id="s1", user_id="u1", part_id="part-direct"))
+    assert _totals(counted) == DIRECT and _once_per_call(counted, ["part-direct"])
+
+
+async def test_a_batch_child_runs_each_stage_once(counted):
+    from tool.batch import batch_tool
+    ctx = ToolContext(session_id="s1", user_id="u1", part_id="part-batch")
+    ctx._tool_execution_lookup = {"echo": _echo_tool([]), "plain": _plain_tool()}
+
+    async def allow(*_args):
+        return None
+    ctx._authorize_tool = allow
+    result = await batch_tool.execute({"invocations": [{"tool": "echo", "parameters": {"text": "a"}},
+                                                       {"tool": "plain", "parameters": {}}]}, ctx)
+    assert "[echo]" in result.output and "[plain]" in result.output
+    # The batch itself is a direct call here; ToolHooks dispatches each child.
+    children = [part for part in counted["admission"] if part != "part-batch"]
+    assert len(children) == 2 and _once_per_call(counted, ["part-batch", *children])
+    assert counted["guard"]["run"] == DIRECT["guard"] + 2 * DISPATCHED["guard"]
+
+
+async def test_a_nested_durable_call_runs_each_stage_once(state, counted):
+    import db.base as database
+    from agent.nested_tool_runtime import NestedToolRuntime
+    from db.models.message import Message
+    from question import runtime
+    async with database.get_db_session() as db:
+        db.add(Message(id="m-nested", session_id="s1", user_id="u1", role="assistant", created_at=runtime.now()))
+    ctx = ToolContext(session_id="s1", user_id="u1", message_id="m-nested", part_id="part-parent")
+    ctx._tool_execution_lookup = {"echo": _echo_tool([]), "plain": _plain_tool()}
+    results = await NestedToolRuntime(_hooks(), ctx).execute_batch([("echo", {"text": "a"}), ("plain", {})])
+    assert [result.output for result in results] == ["a", "plain"]
+    children = list(counted["admission"])
+    assert len(children) == 2 and "part-parent" not in children and _once_per_call(counted, children)
+    assert counted["guard"]["run"] == 2 * DISPATCHED["guard"]

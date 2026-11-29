@@ -359,7 +359,7 @@ class _Run:
         "lease_context", "ticket", "run_trace", "trace_scope", "step_trace_scope",
         "step_traces", "step_times", "last_step_requests", "step_attempts", "finished_steps",
         "run_context", "abort", "lease_task", "failed", "completed", "interrupted",
-        "run_message_ids", "suggestion_target", "assistant_budget", "main_budget", "ctx",
+        "run_message_ids", "suggestion_target", "main_budget", "ctx",
         "budget_context", "context_runs", "run_finished",
         # first set in _start_run
         "session", "kind_policy", "inherited_authority", "run_fence", "sandbox_manager",
@@ -452,6 +452,14 @@ async def run_loop(
     if not await _open_run(r):
         return None
     try:
+        # Per-turn context (memory recall) starts as soon as the turn's user
+        # message is known, so its routing call overlaps the tool, budget and
+        # prompt preparation instead of preceding the provider request. It is
+        # opened here, inside the guarded section: a provider that cannot open
+        # fails the run, and _close_run releases the lease, the heartbeat and
+        # the Session as for any other failure.
+        from agent.extensions import open_context_runs
+        r.context_runs = open_context_runs(r.session_id)
         if not await _start_run(r):
             return None
         await _run_steps(r)
@@ -595,16 +603,14 @@ async def _open_run(r: _Run) -> bool:
     r.run_finished = False
     r.run_message_ids = set()
     r.suggestion_target = None
-    from assistant import budget as assistant_budget
-    r.assistant_budget = assistant_budget
+    from agent.extensions import current_turn_budget
     r.main_budget = None
     r.ctx = None
-    r.budget_context = assistant_budget.current.set(None)
-    # Per-turn context (memory recall) starts as soon as the turn's user
-    # message is known, so its routing call overlaps the tool, budget and
-    # prompt preparation instead of preceding the provider request.
-    from agent.extensions import open_context_runs
-    r.context_runs = open_context_runs(r.session_id)
+    # This run sees no turn budget until its session kind opens one (_resolve_step_agent),
+    # whatever its caller's context holds.
+    r.budget_context = current_turn_budget.set(None)
+    # The context providers' runs are opened by run_loop, inside its guarded section.
+    r.context_runs = ()
     return True
 
 
@@ -803,6 +809,7 @@ async def _roll_assistant_history(r: _Run) -> None:
     ``agent.context_pressure.roll_assistant_history``.
     """
     from agent.driver import LeaseLostError
+    from agent.extensions import current_turn_budget
     from question import runtime as question_runtime
     try:
         await roll_assistant_history(
@@ -810,7 +817,7 @@ async def _roll_assistant_history(r: _Run) -> None:
             generation=r.lease.generation, model_id=r.model_id, prefix=r.request_prefix,
             build_messages=functools.partial(_compaction_messages, r),
             load_messages=functools.partial(_load_rolling_messages, r),
-            abort=r.abort, budget=r.assistant_budget.current, instructions=r.kind_policy.summary_instructions,
+            abort=r.abort, budget=current_turn_budget, instructions=r.kind_policy.summary_instructions,
         )
     except (question_runtime.RunRevoked, LeaseLostError, asyncio.CancelledError):
         raise
@@ -946,38 +953,38 @@ async def _claim_step_inputs(r: _Run) -> "_StepFlow | None":
 
 
 async def _resolve_step_agent(r: _Run) -> "_StepFlow | None":
-    """Start the assistant budget, resolve this step's agent and model, open its trace."""
+    """Open the session kind's turn budget, resolve this step's agent and model, open its trace."""
+    from agent.extensions import TurnInputRefused, current_turn_budget
     from agent.model_resolve import resolve as resolve_model
     from agent.model_resolve import resolve_step_model
     from agent.recording import bind as bind_trace
     from agent.recording import record as record_trace
     from question import runtime as question_runtime
     if r.kind_policy.turn_budget and r.main_budget is None:
-        from assistant.policy import AssistantError
         try:
-            r.main_budget = await r.assistant_budget.start(r.lease)
-        except AssistantError as exc:
-            if exc.code != "ASSISTANT_BUDGET_INPUT":
-                raise
-            # A legacy raw trigger may survive a deployment/recovery.
-            # Close it once without model/tool dispatch; preserving the
-            # marker as a transient failure would retry it indefinitely.
+            r.main_budget = await r.kind_policy.open_turn_budget(r.lease)
+        except TurnInputRefused as refusal:
+            # The kind refuses this input (the assistant: a legacy raw trigger
+            # surviving a deployment or recovery). Close it once without
+            # model/tool dispatch; preserving the marker as a transient
+            # failure would retry it indefinitely.
             r.failed = True
             r.step += 1
             r.last_step_info = await create_assistant_message(r.session_id, r.last_user.id,
-                agent="assistant", model_id=r.session_model_id, user_id=r.user_id, run_fence=r.run_fence)
+                agent=r.kind_policy.bound_agent or r.session.agent, model_id=r.session_model_id,
+                user_id=r.user_id, run_fence=r.run_fence)
             r.run_message_ids.add(r.last_step_info.id)
             await save_part(StepStartPart(id=ascending("part"), step=r.step,
                 session_id=r.session_id, message_id=r.last_step_info.id),
                 is_new=True, user_id=r.user_id, run_fence=r.run_fence)
             public_error = await _close_failed_provider_step(r.last_step_info, session_id=r.session_id,
                 user_id=r.user_id, run_fence=r.run_fence, step=r.step, start_snapshot=None, duration=0,
-                code="ASSISTANT_INPUT_REQUIRED", message="请通过助理入口发送新消息，或在任务的执行会话中继续。")
+                code=refusal.code, message=refusal.message)
             bus.publish(SESSION_ERROR, {"userId": r.user_id, "sessionId": r.session_id,
                 "generation": r.lease.generation, "error": public_error})
             r.last_assistant_msg = r.last_step_info
             return _StepFlow.BREAK
-        r.assistant_budget.current.set(r.main_budget)
+        current_turn_budget.set(r.main_budget)
 
     # Get agent definition (copy to avoid mutating global).
     # A child session is exactly where a subagent belongs, so the
@@ -3004,7 +3011,8 @@ async def _close_run(r: _Run):
         r.ctx._assistant_context = None
     if r.main_budget is not None:
         await r.main_budget.close()
-    r.assistant_budget.current.reset(r.budget_context)
+    from agent.extensions import current_turn_budget
+    current_turn_budget.reset(r.budget_context)
     suggest = r.suggestion_target is not None and not r.failed and not r.interrupted and not r.abort.is_set()
     try:
         r.lease_task.cancel()

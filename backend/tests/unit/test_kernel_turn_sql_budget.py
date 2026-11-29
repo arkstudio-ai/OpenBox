@@ -46,12 +46,14 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # (SQL statements, commits) for the measured turn. First measured 2026-11-28 on
 # kernel-refactor/round1 (a9da02c8) at 236/66, 374/109, 275/74, 414/118; lowered
 # 2026-11-29 by the round 2 wave 2 performance work
-# (docs/kernel-refactor/performance-round2.md).
+# (docs/kernel-refactor/performance-round2.md), and for the tool turns by the
+# hold read define_tool no longer repeats inside a dispatched call (each tool
+# stage once per call).
 BUDGET = {
     ("baseline", "text"): (216, 54),
-    ("baseline", "tool"): (341, 93),
+    ("baseline", "tool"): (339, 92),
     ("production", "text"): (255, 62),
-    ("production", "tool"): (381, 102),
+    ("production", "tool"): (379, 101),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2

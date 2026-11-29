@@ -759,8 +759,9 @@ async def _claim_inbox_boundary_once(
         )
         from assistant.steering import expire_task_steers_locked
         await expire_task_steers_locked(db, owner)
-        from assistant.scheduling import held_task_locked
-        if await held_task_locked(db, owner) is not None:
+        from agent.extensions import HoldPoint, hold_locked
+        # A product's hold (a paused Task) keeps the input accepted (agent.extensions.HoldCheck).
+        if await hold_locked(db, owner, HoldPoint.INPUT_CLAIM) is not None:
             return ClaimedBatch((), (), ())
         from agent.extensions import session_kind
         # A kind may order its own turns (the assistant's main queue); None keeps the Inbox order.
@@ -1317,8 +1318,8 @@ async def _has_waking_input(session_id: str, user_id: str) -> bool:
         if owner is None:
             return False
         await expire_task_steers_locked(db, owner)
-        from assistant.scheduling import held_task_locked
-        if await held_task_locked(db, owner) is not None:
+        from agent.extensions import HoldPoint, hold_locked
+        if await hold_locked(db, owner, HoldPoint.INPUT_CLAIM) is not None:
             return False
         return await runnable(db)
 
@@ -1327,12 +1328,17 @@ async def _reserve_and_claim(session_id: str, user_id: str):
     if not await _has_waking_input(session_id, user_id):
         return None
     from agent.driver import DriverBusyError, DriverRecoveryRequiredError, reserve_run
-    from assistant.scheduling import TaskSchedulingHeld
+    from agent.extensions import Outcome, outcome_of
 
     try:
         lease = await reserve_run(session_id, user_id)
-    except (DriverBusyError, DriverRecoveryRequiredError, TaskSchedulingHeld, LookupError):
+    except (DriverBusyError, DriverRecoveryRequiredError, LookupError):
         return None
+    except Exception as exc:
+        # A hold check's refusal (a paused Task) leaves the input accepted for a later wake.
+        if outcome_of(exc) is Outcome.ABORT:
+            return None
+        raise
     try:
         while True:
             try:
@@ -1867,13 +1873,13 @@ async def deliver_claimed_attachments(
     expected_asset_ids: Sequence[str] | None = None,
 ) -> AttachmentDeliveryResult:
     from agent.driver import bind_current_lease, reset_current_lease
-    from assistant.scheduling import require_runnable
+    from agent.extensions import HoldPoint, require_unheld
 
     # Delivery happens before run_loop binds its context. Bind this exact
     # owner so every desktop request also sees a hold committed mid-delivery.
     token = bind_current_lease(lease)
     try:
-        await require_runnable(lease.session_id, lease.user_id, abort=lease.abort)
+        await require_unheld(lease.session_id, lease.user_id, HoldPoint.ATTACHMENTS, abort=lease.abort)
         return await _deliver_claimed_attachments(lease, item_ids=item_ids,
             expected_asset_ids=expected_asset_ids)
     finally:
@@ -1957,8 +1963,9 @@ async def _deliver_claimed_attachments(
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            from assistant.scheduling import TaskSchedulingHeld
-            if isinstance(exc, TaskSchedulingHeld):
+            from agent.extensions import Outcome, outcome_of
+            # A hold (a paused Task) stops delivery without spending an attempt.
+            if outcome_of(exc) is Outcome.ABORT:
                 raise
             safe_error = _safe_delivery_failure(
                 exc,
@@ -2131,9 +2138,14 @@ async def claimable_inbox_sessions() -> list[tuple[str, str]]:
 
 
 async def resume_claimable_inbox_sessions() -> list[str]:
+    """Wake every session with claimable input; one session's failure is logged and the pass goes on."""
     resumed: list[str] = []
     for session_id, user_id in await claimable_inbox_sessions():
-        run_id = await wake_inbox_session(session_id, user_id)
+        try:
+            run_id = await wake_inbox_session(session_id, user_id)
+        except Exception:
+            log.exception("Inbox recovery wake failed session=%s", session_id)
+            continue
         if run_id is not None:
             resumed.append(session_id)
     return resumed

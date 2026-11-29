@@ -47,13 +47,17 @@ UNLINKED = Claim("assistant", "unlinked")
 ANSWER_DEFERRING_STATES = frozenset({"paused", "resuming"})
 
 
+#: The ``(plugin, kind)`` of a Task resume claim.
+TASK_RESUME = ("assistant", "task_resume")
+
+
 def resume_claim(command_id: str) -> Claim:
     """``reserve_run(claims=(resume_claim(id),))``: the accepted Task resume command this run applies."""
-    return Claim("assistant", "task_resume", command_id)
+    return Claim(*TASK_RESUME, command_id)
 
 
 def _resume_command_id(claims) -> str | None:
-    return next((claim.id for claim in claims if claim.plugin == "assistant" and claim.kind == "task_resume"), None)
+    return next((claim.id for claim in claims if (claim.plugin, claim.kind) == TASK_RESUME), None)
 
 #: Where the turn deadline sits among tool wrappers: inside the sandbox resource
 #: scope (sandbox.plugin.RESOURCE_SCOPE_ORDER), directly around the body.
@@ -119,6 +123,8 @@ class PlanReviewContinuation:
     """An exact-plan review (``plan_exit``) the user approved or declined."""
 
     kind = "plan_exit"
+    #: The tool whose own call asks it (question.ask checks the call's part).
+    tools = frozenset({"plan_exit"})
 
     async def apply_locked(self, db, session, row, answer):
         from assistant.plans import apply_review
@@ -223,6 +229,8 @@ class TaskHoldCheck:
     """A paused, canceled or unavailable Task holds its lineage at every kernel hold point."""
 
     name = "assistant.scheduling"
+    #: It refuses a linked conversation for UNLINKED; a resume claim it only reads (its exemption).
+    claim_kinds = frozenset({(UNLINKED.plugin, UNLINKED.kind)})
 
     async def held_locked(self, db, session, point, *, lock=False, claims=()):
         from assistant.scheduling import held_task_locked
@@ -258,6 +266,8 @@ class TaskRunParticipant:
     """The Task side of a run's reservation, takeover and release, in the driver's transaction."""
 
     name = "assistant.control"
+    #: The resume claim's command is claimed here (reserved_locked).
+    claim_kinds = frozenset({TASK_RESUME})
 
     async def reserved_locked(self, db, session, state, claims):
         command_id = _resume_command_id(claims)

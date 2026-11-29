@@ -29,21 +29,78 @@ def test_main_and_the_tests_install_that_same_list(kernel_extensions):
     assert _plugin_names(kernel_extensions) == _plugin_names(production)
 
 
-@pytest.mark.parametrize("dropped, role", [
-    ("billing", "model meter"),
-    ("assistant", "Task hold check"),
-    ("memory.cleanup", "transient memory output"),
-    ("sandbox", "resource fence"),
-    ("trajectory", "turn observer"),
-    ("tool.builtin", "built-in tool catalogue"),
-])
-def test_a_registry_without_a_required_plugin_does_not_start(dropped, role):
+def _without_plugin(dropped):
     registry = KernelExtensions()
     for plugin in kernel_plugins.production_extensions().plugins:
         if plugin.name != dropped:
             registry.add(type(plugin)())
+    return registry
+
+
+@pytest.mark.parametrize("dropped, role", [
+    ("billing", "model meter"),
+    ("assistant", "Task hold check"),
+    ("memory.cleanup", "transient memory output"),
+    ("memory.cleanup", "memory_forget"),
+    ("sandbox", "resource fence"),
+    ("trajectory", "turn observer"),
+    ("trajectory", "call wrapper"),
+    ("tool.builtin", "built-in tool catalogue"),
+    ("notifications", "notices of waiting cards"),
+    ("tool.products", "desktop takeover"),
+    ("light.prompt", "persona"),
+    ("project", "project brief"),
+    ("platform.tool_packs", "general tool packs"),
+    ("video", "video tool pack"),
+])
+def test_a_registry_without_a_required_plugin_does_not_start(dropped, role):
+    with pytest.raises(RuntimeError, match=role):
+        kernel_plugins.verify(_without_plugin(dropped))
+
+
+@pytest.mark.parametrize("slot, name, role", [
+    ("run_participants", "assistant.control", "Task run participant"),
+    ("run_participants", "assistant.report_stop", "report stop"),
+    ("run_participants", "notifications.runs", "notices of finished runs"),
+    ("question_interactions", "assistant.requests", "part in durable questions"),
+    ("question_interactions", "notifications.questions", "notices of waiting cards"),
+    ("approval_interactions", "assistant.permission_requests", "durable permission requests"),
+    ("approval_interactions", "notifications.approvals", "notices of waiting approvals"),
+    ("answer_interpreters", "assistant.placement", "answer interpreters"),
+    ("tool_wrappers", "assistant.budget.deadline", "tool stages"),
+    ("agent_choices", "assistant.plans", "plan decision"),
+    ("follow_throughs", "assistant.follow_through", "follow-through"),
+    ("tool_restrictions", "assistant.task_recovery", "tool restrictions"),
+])
+def test_a_role_a_plugin_stopped_registering_is_caught(slot, name, role):
+    """The review's probe: verify passed without the assistant's run participant and question interaction.
+
+    Roles are checked by name, so it does not help that another plugin's
+    registration still fills the same slot (the run participants, the
+    question and approval interactions, the interpreters, the wrappers).
+    """
+    registry = kernel_plugins.production_extensions()
+    kept = tuple(item for item in getattr(registry, slot) if item.name != name)
+    assert len(kept) == len(getattr(registry, slot)) - 1
+    setattr(registry, slot, kept)
     with pytest.raises(RuntimeError, match=role):
         kernel_plugins.verify(registry)
+
+
+@pytest.mark.parametrize("kind", ["plan_exit", "memory_forget"])
+def test_the_continuations_the_products_tools_ask_for_are_required(kind):
+    registry = kernel_plugins.production_extensions()
+    registry.question_continuations = {key: value for key, value in registry.question_continuations.items()
+                                       if key != kind}
+    with pytest.raises(RuntimeError, match=kind):
+        kernel_plugins.verify(registry)
+
+
+def test_the_memory_feature_stays_optional():
+    """MemoryCleanup carries what must keep running; nothing only MemoryPlugin registers is required."""
+    registry = _without_plugin("memory")
+    assert "memory_proposal" not in registry.question_continuations
+    assert kernel_plugins.verify(registry) is registry
 
 
 def _uninstalled():

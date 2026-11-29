@@ -415,7 +415,6 @@ async def test_a_budget_spent_while_the_reply_is_recorded_does_not_raise(kind, m
     r.collected_text = "done"
     r.abort = asyncio.Event()
     r.main_budget = _Budget()
-    r.assistant_budget = __import__("assistant.budget", fromlist=["budget"])
     r.assistant_info = SimpleNamespace(finish=None, tokens=None, error=None)
     r.total_usage = {"input": 1, "output": 1, "total": 2}
     r.context_stall = ContextStallDetector()

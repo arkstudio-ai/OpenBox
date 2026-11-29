@@ -1853,8 +1853,8 @@ async def _measure_tool_payload(r: _Run) -> "_StepFlow | None":
                 and r.prev_assistant_agent != "plan")
         )
     )
-    from session.todo import pending_notices
-    r.todo_notice_snapshot = tuple(await pending_notices(r.session_id))
+    from session.todo import notice_snapshot
+    r.todo_notice_snapshot = tuple(await notice_snapshot(r.session_id))
     r.llm_messages = []
     if not r.single_candidate:
         r.llm_messages = await _build_projected_llm_messages(r,

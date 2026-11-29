@@ -1870,16 +1870,38 @@ def card_kinds() -> Mapping[str, Any]:
 
 
 def claim_context(lease, batch) -> None:
-    """A woken run claimed its input: providers may start the turn's work before the run starts."""
+    """A woken run claimed its input: providers may start the turn's work before the run starts.
+
+    Only a head start: a provider whose ``claimed`` fails is logged and skipped,
+    the others still run, and its run does that work itself once it starts. The
+    claimed input and its lease always reach the run (``agent.inbox``).
+    """
     for provider in extensions().context_providers:
         claimed = getattr(provider, "claimed", None)
-        if claimed is not None:
+        if claimed is None:
+            continue
+        try:
             claimed(lease, batch)
+        except Exception:
+            log.exception("Context provider head start skipped provider=%s",
+                          getattr(provider, "name", type(provider).__name__))
 
 
 def open_context_runs(session_id: str) -> tuple:
-    """``(provider, run)`` for every provider, in registration order."""
-    return tuple((provider, provider.open_run(session_id)) for provider in extensions().context_providers)
+    """``(provider, run)`` for every provider, in registration order.
+
+    When a provider's ``open_run`` raises, the runs opened before it are closed
+    and the exception reaches the caller: ``run_loop`` opens them inside its
+    guarded section, so the run fails and releases what it holds.
+    """
+    runs = []
+    try:
+        for provider in extensions().context_providers:
+            runs.append((provider, provider.open_run(session_id)))
+    except BaseException:
+        close_context_runs(runs)
+        raise
+    return tuple(runs)
 
 
 def prefetch_context(runs: Sequence, turn: ContextTurn) -> None:

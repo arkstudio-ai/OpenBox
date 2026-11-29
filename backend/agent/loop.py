@@ -451,6 +451,14 @@ async def run_loop(
     if not await _open_run(r):
         return None
     try:
+        # Per-turn context (memory recall) starts as soon as the turn's user
+        # message is known, so its routing call overlaps the tool, budget and
+        # prompt preparation instead of preceding the provider request. It is
+        # opened here, inside the guarded section: a provider that cannot open
+        # fails the run, and _close_run releases the lease, the heartbeat and
+        # the Session as for any other failure.
+        from agent.extensions import open_context_runs
+        r.context_runs = open_context_runs(r.session_id)
         if not await _start_run(r):
             return None
         await _run_steps(r)
@@ -599,11 +607,8 @@ async def _open_run(r: _Run) -> bool:
     r.main_budget = None
     r.ctx = None
     r.budget_context = assistant_budget.current.set(None)
-    # Per-turn context (memory recall) starts as soon as the turn's user
-    # message is known, so its routing call overlaps the tool, budget and
-    # prompt preparation instead of preceding the provider request.
-    from agent.extensions import open_context_runs
-    r.context_runs = open_context_runs(r.session_id)
+    # The context providers' runs are opened by run_loop, inside its guarded section.
+    r.context_runs = ()
     return True
 
 

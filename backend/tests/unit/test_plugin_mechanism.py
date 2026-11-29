@@ -1,0 +1,124 @@
+"""Latent defects of the plugin mechanism found by the 2026-11-29 review, one section per item.
+
+Most need a second plugin, or a plugin with a bug, to show: each test registers
+a probe plugin into its own registry (``agent.extensions.use``) and shows what
+the kernel does with it. The production plugin set behaves as before.
+"""
+import pytest
+
+from agent import extensions as ext
+from tests.unit.test_agent_inbox import _seed
+from tests.unit.test_run_fencing_api import loop_harness, state  # noqa: F401
+
+
+class _Plugin:
+    """A probe plugin: ``register`` is the callable it is built with."""
+
+    def __init__(self, name, register):
+        self.name, self._register = name, register
+
+    def register(self, registry):
+        self._register(registry)
+
+
+# ---------------------------------------------------------------------------
+# Items 1 and 2: a context provider's open_run and claimed hooks
+# ---------------------------------------------------------------------------
+
+
+class _ContextRun:
+    def __init__(self, name, closed):
+        self.name, self.closed = name, closed
+
+    def prefetch(self, turn):
+        return None
+
+    async def contribute(self, step):
+        return None
+
+    async def unavailable(self, step, error):
+        return None
+
+    def close(self):
+        self.closed.append(self.name)
+
+
+class _Provider:
+    failure = ext.CONTEXT_FAILURE_SKIP
+    time_limit = None
+
+    def __init__(self, name, log, *, open_fails=False, claim_fails=False):
+        self.name, self.log = name, log
+        self.open_fails, self.claim_fails = open_fails, claim_fails
+
+    def open_run(self, session_id):
+        if self.open_fails:
+            raise RuntimeError(f"{self.name} cannot open")
+        return _ContextRun(self.name, self.log)
+
+    def claimed(self, lease, batch):
+        self.log.append(("claimed", self.name))
+        if self.claim_fails:
+            raise RuntimeError(f"{self.name} cannot start early")
+
+
+def _providers(*providers):
+    def register(registry):
+        for provider in providers:
+            registry.add_context_provider(provider)
+    return ext.KernelExtensions().add(_Plugin("probe.context", register))
+
+
+async def test_a_context_provider_that_cannot_open_fails_the_run_and_releases_what_it_holds(state, loop_harness):
+    from agent.driver import reserve_run
+    from session.session import create_user_message, get_session
+    closed = []
+    message = await create_user_message("s1", "hello", model="openai/gpt-4o", user_id="u1")
+    with ext.use(_providers(_Provider("opens", closed), _Provider("fails", closed, open_fails=True))):
+        lease = await reserve_run("s1", "u1", trigger_message_id=message.id)
+        try:
+            result = await loop_harness.loop.run_loop("s1", user_id="u1", lease=lease)
+            released = lease._closed
+        finally:
+            if not lease._closed:  # what the run left behind before the fix: a renewing lease
+                await lease.release(session_status="idle")
+    assert result is None and released
+    # The run the first provider opened is closed again; the Session is no longer busy.
+    assert closed == ["opens"]
+    assert (await get_session("s1", user_id="u1")).status != "busy"
+
+
+async def test_a_failing_claimed_hook_still_hands_the_claimed_input_to_its_run(monkeypatch):
+    from agent import inbox
+    user_id, _project_id, session_id, _other = await _seed()
+    receipt = await inbox.accept_inbox_item(session_id=session_id, user_id=user_id, delivery="followup",
+                                            prompt="wake")
+    log, driven, reserved = [], [], []
+    reserve_and_claim = inbox._reserve_and_claim
+
+    async def tracked(*args):
+        claimed = await reserve_and_claim(*args)
+        if claimed is not None:
+            reserved.append(claimed[0])
+        return claimed
+
+    async def drive(lease, batch):
+        driven.append(lease.run_id)
+        await inbox.settle_claimed_inbox_items(lease, result_message_id=None, outcome="succeeded")
+        await lease.release(session_status="idle")
+
+    monkeypatch.setattr(inbox, "_reserve_and_claim", tracked)
+    monkeypatch.setattr(inbox, "_drive_claimed", drive)
+    registry = _providers(_Provider("fails", log, claim_fails=True), _Provider("later", log))
+    try:
+        with ext.use(registry):
+            run_id = await inbox.wake_inbox_session(session_id, user_id)
+            await inbox.quiesce_inbox_tasks(timeout=5)
+    finally:
+        for lease in reserved:
+            if not lease._closed:  # before the fix the reservation leaked, still renewing
+                await lease.release(session_status="idle")
+    assert run_id is not None and driven == [run_id]
+    # One provider's failure skips only its own head start.
+    assert log == [("claimed", "fails"), ("claimed", "later")]
+    assert (await inbox.get_inbox_item(receipt.id, user_id=user_id)).state == "settled"

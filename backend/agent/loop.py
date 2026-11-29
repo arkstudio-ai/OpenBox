@@ -1766,8 +1766,8 @@ async def _build_projected_llm_messages(
         accepted_times = await _accepted_time_prefixes(
             projected_messages, user_id=r.user_id,
             timezone_name=r.device_locale.timezone, accepted_at=r.inbox_accepted_at)
-    result = _to_llm_messages(
-        projected_messages,
+    project = functools.partial(
+        _to_llm_messages,
         user_id=r.user_id,
         tool_replay_names=history_tool_names,
         provider_replay_by_message=provider_replay_by_message,
@@ -1775,6 +1775,7 @@ async def _build_projected_llm_messages(
         projected_kind=r.kind_policy.kind if r.assistant_view is not None else None,
         user_prefixes=accepted_times,
     )
+    result = project(projected_messages)
     # Before any reminder, so the recall block keeps one position
     # while this turn's steps add messages after it. Compaction
     # never sees it: a summary must not outlive a later forget.
@@ -1805,6 +1806,8 @@ async def _build_projected_llm_messages(
             user_id=r.user_id,
             run_fence=r.run_fence,
             preparation_step=r.step,
+            own_request_index=(await _own_request_index(r, projected_messages, result, project)
+                               if r.step > 1 else None),
         )
     result = _insert_todo_notice_snapshot(result, todo_notices)
     if not for_compaction:
@@ -3269,6 +3272,68 @@ def _to_llm_messages(
     )
 
 
+def _queued_request(message: dict) -> bool:
+    """A user message the queued-message reminder would wrap (``_insert_reminders``)."""
+    if message.get("role") != "user" or message.get("_synthetic") or message.get("_ignored"):
+        return False
+    text = message.get("content", "").strip()
+    return bool(text) and not text.startswith("<system-reminder>")
+
+
+async def _run_trigger_id(r: _Run) -> str | None:
+    """The message that started this run, as its Driver generation records it.
+
+    Read once per step while its request is prepared (``db.read_memo``).
+    """
+    from db.read_memo import memoized
+
+    async def read():
+        from agent.driver import get_driver_state
+        state = await get_driver_state(r.session_id)
+        if state is None or state.run_id != r.lease.run_id or state.generation != r.lease.generation:
+            return None
+        return state.trigger_message_id
+    return await memoized(("run_trigger", r.session_id, r.lease.run_id, r.lease.generation), read)
+
+
+async def _own_request_index(r: _Run, projected_messages, messages: list[dict], project) -> int | None:
+    """Where the run's own triggering message is in ``messages`` when it follows the last assistant one.
+
+    The queued-message reminder wraps the user messages after the last
+    assistant message. A compaction that keeps the newest request after its
+    summary puts the run's own request there, and it is not a queued message.
+    ``project`` is the projection that built ``messages``. The trigger is
+    read only when such a message is there to be wrapped.
+    """
+    last_assistant = max((i for i, message in enumerate(messages) if message.get("role") == "assistant"),
+                         default=-1)
+    if last_assistant < 0 or not any(_queued_request(message) for message in messages[last_assistant + 1:]):
+        return None
+    trigger = await _run_trigger_id(r)
+    position = next((i for i, message in enumerate(projected_messages) if message.id == trigger), None)
+    if position is None:
+        return None
+    later = projected_messages[position + 1:]
+
+    def tool_step(message) -> bool:
+        role = message.role if isinstance(message.role, str) else message.role.value
+        return role == "assistant" and getattr(message, "error", None) is None and any(
+            (part.get("type") if isinstance(part, dict) else getattr(part, "type", None)) == "tool"
+            for part in message.parts or ())
+    # A tool step of this run follows its request: the request is not after the
+    # last assistant message (and its tail is not worth projecting again).
+    if any(tool_step(message) for message in later):
+        return None
+    tail = project(projected_messages[position:])
+    if len(tail) != len(project(later)) + 1:
+        return None  # the request projects to no message of its own
+    index = len(messages) - len(tail)
+    own = str(tail[0].get("content") or "")
+    if index <= last_assistant or not str(messages[index].get("content") or "").endswith(own):
+        return None
+    return index
+
+
 async def _insert_reminders(
     messages: list[dict],
     agent_def: AgentDef,
@@ -3280,12 +3345,15 @@ async def _insert_reminders(
     user_id: str = "default",
     run_fence: tuple[str, str, int] | None = None,
     preparation_step: int = 0,
+    own_request_index: int | None = None,
 ) -> list[dict]:
     """Insert system-reminder tags into user messages.
 
     Matching opencode's pattern:
     - On step > 1, wrap queued user messages (sent after lastFinished)
       with <system-reminder> tags that say "The user sent the following message..."
+      The run's own request is never one (``own_request_index``, from
+      ``_own_request_index``), even where a compaction leaves it after its summary.
     - Add structured plan mode prompts (5-phase workflow or ongoing reminder)
     - Add plan→build transition prompt when switching agents
     """
@@ -3309,7 +3377,7 @@ async def _insert_reminders(
                 msg = result[i]
                 if msg.get("role") == "user":
                     # Skip synthetic/ignored messages (plan_enter/plan_exit transitions)
-                    if msg.get("_synthetic") or msg.get("_ignored"):
+                    if msg.get("_synthetic") or msg.get("_ignored") or i == own_request_index:
                         continue
                     text = msg.get("content", "").strip()
                     if text and not text.startswith("<system-reminder>"):

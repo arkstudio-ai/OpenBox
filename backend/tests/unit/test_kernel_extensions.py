@@ -70,6 +70,7 @@ async def test_background_hooks_start_in_order_and_stops_are_named_once():
     class Plugin:
         def __init__(self, name, stops):
             self.name, self.stops = name, stops
+            self.background_services = frozenset(stops)
 
         def register(self, registry):
             return None
@@ -83,9 +84,11 @@ async def test_background_hooks_start_in_order_and_stops_are_named_once():
     registry = ext.KernelExtensions().add(Plugin("a", ["x"])).add(Plugin("b", ["y", "z"]))
     await registry.start_background(None)
     assert calls == ["a", "b"]
+    assert registry.background_services() == {"x", "y", "z"}
     assert registry.stop_background(None) == {"x": "a", "y": "b", "z": "b"}
-    with pytest.raises(ValueError):
-        ext.KernelExtensions().add(Plugin("a", ["x"])).add(Plugin("b", ["x"])).stop_background(None)
+    # A name two plugins declare is refused when the second one registers.
+    with pytest.raises(ValueError, match="x"):
+        ext.KernelExtensions().add(Plugin("a", ["x"])).add(Plugin("b", ["x"]))
 
 
 def test_plugin_state_writes_never_reach_the_context_a_copy_came_from():

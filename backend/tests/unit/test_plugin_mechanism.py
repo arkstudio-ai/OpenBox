@@ -639,3 +639,95 @@ def test_a_failing_memory_admit_withholds_the_assistants_memory_reads(monkeypatc
         monkeypatch.setattr("core.config.get_config", unreadable)
         admitted = ext.admit_pack_tools(dict(tools), user_id="u")
     assert admitted == {"read": 4}
+
+
+# ---------------------------------------------------------------------------
+# Item 10: each plugin's lifecycle hook is isolated; stop names cannot collide
+# ---------------------------------------------------------------------------
+
+
+class _Lifecycle:
+    """A plugin whose lifecycle hooks record themselves, and fail when told to."""
+
+    def __init__(self, name, log, *, fails=(), stops=()):
+        self.name, self.log, self.fails = name, log, set(fails)
+        self.background_services = frozenset(stops)
+        self._stops = tuple(stops)
+
+    def register(self, registry):
+        return None
+
+    async def _hook(self, hook):
+        self.log.append((hook, self.name))
+        if hook in self.fails:
+            raise RuntimeError(f"{self.name} {hook} failed")
+
+    async def startup(self, app):
+        await self._hook("startup")
+
+    async def start_background(self, app):
+        await self._hook("start_background")
+
+    def stop_background(self, app):
+        if "stop_background" in self.fails:
+            raise RuntimeError(f"{self.name} cannot list its stops")
+        return {name: f"{self.name}:{name}" for name in self._stops}
+
+    async def shutdown(self, app):
+        await self._hook("shutdown")
+
+
+async def test_one_plugins_failing_lifecycle_hook_does_not_skip_the_others():
+    log = []
+    # Registered like trajectory (first) and memory.cleanup (after it): shutdown runs in reverse.
+    registry = ext.KernelExtensions().add(_Lifecycle("spool", log)).add(
+        _Lifecycle("pool", log, fails={"startup", "start_background", "shutdown"}))
+    await registry.startup(None)
+    await registry.start_background(None)
+    await registry.shutdown(None)
+    assert log == [("startup", "spool"), ("startup", "pool"), ("start_background", "spool"),
+                   ("start_background", "pool"), ("shutdown", "pool"), ("shutdown", "spool")]
+
+
+def test_background_stops_survive_a_failing_plugin_and_never_replace_another():
+    log = []
+    registry = ext.KernelExtensions().add(_Lifecycle("broken", log, fails={"stop_background"}, stops=("a",))).add(
+        _Lifecycle("worker", log, stops=("push", "worker_queue")))
+    stops = registry.stop_background(None, reserved=frozenset({"push"}))
+    # The entry point's own "push" keeps its name; the plugin's stop still runs, renamed.
+    assert stops == {"worker.push": "worker:push", "worker_queue": "worker:worker_queue"}
+
+
+def test_a_plugin_stop_needs_declared_names():
+    class Undeclared:
+        name = "probe.undeclared"
+
+        def register(self, registry):
+            return None
+
+        def stop_background(self, app):
+            return {}
+    with pytest.raises(TypeError, match="defines stop_background without background_services"):
+        ext.KernelExtensions().add(Undeclared())
+
+
+def test_the_entry_point_refuses_a_plugin_stop_named_like_its_own_service(monkeypatch):
+    import kernel_plugins
+    import main
+    production = kernel_plugins.production_extensions
+
+    def with_a_push_worker():
+        return production().add(_Lifecycle("probe.push", [], stops=("push",)))
+
+    monkeypatch.setattr(kernel_plugins, "production_extensions", with_a_push_worker)
+    with pytest.raises(RuntimeError, match="push"):
+        main._build_kernel_extensions(None)
+
+
+def test_the_entry_points_own_service_names_are_the_ones_it_stops():
+    import ast
+    import inspect
+    import main
+    stopped = next(node for node in ast.walk(ast.parse(inspect.getsource(main.lifespan)))
+                   if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "own_services")
+    assert {keyword.arg for keyword in stopped.value.keywords} == main._BACKGROUND_SERVICES

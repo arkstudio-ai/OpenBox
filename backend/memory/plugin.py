@@ -319,6 +319,7 @@ class MemoryCleanup:
     """Deletion, revocation and retention work that runs whether or not ``MemoryPlugin`` is registered."""
 
     name = "memory.cleanup"
+    background_services = frozenset({"documents", "memory_index"})
 
     def __init__(self) -> None:
         self._index_worker = None
@@ -365,6 +366,7 @@ class MemoryPlugin:
     """The long-term memory feature."""
 
     name = "memory"
+    background_services = frozenset({"transport_warmup", "wiki", "wiki_organization", "memory_extraction"})
 
     def __init__(self) -> None:
         self._extraction_worker = None

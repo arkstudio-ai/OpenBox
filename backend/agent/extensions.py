@@ -1203,7 +1203,13 @@ class Plugin(Protocol):
     is ready; ``start_background(app)`` runs after the kernel's own background
     services started; ``stop_background(app)`` returns named stop operations
     that the entry point runs together with its own; ``shutdown(app)`` runs
-    last, after agent loops drained.
+    last, after agent loops drained. A plugin's ``startup``,
+    ``start_background``, ``stop_background`` or ``shutdown`` that raises is
+    logged and the other plugins' go on.
+
+    A plugin with ``stop_background`` declares ``background_services``: every
+    name it may return. Names are unique across plugins, and the entry point
+    refuses at startup a name it uses for one of its own services.
     """
 
     name: str
@@ -1439,8 +1445,9 @@ _STAGE_OPTIONAL = ("propagates",)
 
 #: Every registration's interface, by the name its ``add_*``/``set_*`` method uses in messages.
 _INTERFACES: dict[str, _Interface] = {
-    "plugin": _Interface("Plugin", ("name",), ("register",),
-                         optional=("mount", "startup", "start_background", "stop_background", "shutdown")),
+    "plugin": _Interface("Plugin", ("name",), ("register",), optional=(
+        "mount", "startup", "start_background", "stop_background", "background_services", "shutdown"), pairs=(
+        ("stop_background", ("background_services",), "the names it may return are checked at startup"),)),
     "turn observer": _Interface("Recorder", methods=(
         "record", "record_stream", "emit", "emit_control", "enabled", "current", "bind", "new_identity",
         "parse_identity", "saved_identity", "markers", "session_identity", "activity_identity",
@@ -1537,6 +1544,10 @@ def _checked(item, what: str):
         if not isinstance(kinds, (tuple, list, frozenset, set)) or not all(
                 isinstance(kind, type) and issubclass(kind, BaseException) for kind in kinds):
             raise IncompleteRegistration(f"{what} {_label(item)!r}: propagates must list exception types")
+    if "background_services" in interface.optional and _implements(item, "stop_background"):
+        names = getattr(item, "background_services", ())
+        if not isinstance(names, (tuple, list, frozenset, set)) or not all(isinstance(name, str) for name in names):
+            raise IncompleteRegistration(f"{what} {_label(item)!r}: background_services must list names")
     if "claim_kinds" in interface.optional:
         kinds = getattr(item, "claim_kinds", frozenset())
         if not isinstance(kinds, (tuple, list, frozenset, set)) or not all(
@@ -1617,6 +1628,10 @@ class KernelExtensions:
         _checked(plugin, "plugin")
         if any(existing.name == plugin.name for existing in self.plugins):
             raise ValueError(f"plugin {plugin.name!r} is already registered")
+        taken = self.background_services() & _background_services(plugin)
+        if taken:
+            raise ValueError(f"plugin {plugin.name!r} declares background services another plugin declares: "
+                             + ", ".join(sorted(taken)))
         try:
             plugin.register(self)
         except IncompleteRegistration as error:
@@ -1809,6 +1824,10 @@ class KernelExtensions:
     def seal(self) -> None:
         self._sealed = True
 
+    def background_services(self) -> frozenset[str]:
+        """Every name a plugin declared for a background stop operation (``Plugin.background_services``)."""
+        return frozenset(name for plugin in self.plugins for name in _background_services(plugin))
+
     def mount(self, app) -> None:
         """Let plugins add their routes, at the position the entry point calls this."""
         for plugin in self.plugins:
@@ -1817,40 +1836,68 @@ class KernelExtensions:
                 mount(app)
 
     async def startup(self, app) -> None:
+        """Each plugin's ``startup``, in registration order; one that fails is logged and the rest go on."""
         for plugin in self.plugins:
-            start = getattr(plugin, "startup", None)
-            if start is not None:
-                await start(app)
+            await _lifecycle(plugin, "startup", app)
 
     async def start_background(self, app) -> None:
-        """Plugins' background workers, after the kernel's own background services started."""
-        for plugin in self.plugins:
-            start = getattr(plugin, "start_background", None)
-            if start is not None:
-                await start(app)
+        """Plugins' background workers, after the kernel's own background services started.
 
-    def stop_background(self, app) -> dict[str, Any]:
-        """Plugins' named stop operations, for the entry point to run alongside its own."""
+        One that fails to start is logged and the rest go on.
+        """
+        for plugin in self.plugins:
+            await _lifecycle(plugin, "start_background", app)
+
+    def stop_background(self, app, *, reserved: frozenset[str] = frozenset()) -> dict[str, Any]:
+        """Plugins' named stop operations, for the entry point to run alongside its own.
+
+        ``reserved`` are the entry point's own names. A plugin whose
+        ``stop_background`` fails is logged and the others still stop. A name
+        the plugin did not declare, or one already taken, is logged and kept
+        as ``<plugin>.<name>``, so every operation still runs and none replaces
+        another.
+        """
         stops: dict[str, Any] = {}
         for plugin in self.plugins:
             stop = getattr(plugin, "stop_background", None)
             if stop is None:
                 continue
-            for name, operation in stop(app).items():
-                if name in stops:
-                    raise ValueError(f"background service {name!r} is registered twice")
+            try:
+                operations = dict(stop(app))
+            except Exception:
+                log.exception("Plugin background stop not collected plugin=%s", plugin.name)
+                continue
+            declared = _background_services(plugin)
+            for name, operation in operations.items():
+                if name not in declared or name in stops or name in reserved:
+                    log.error("Plugin background stop renamed plugin=%s name=%s", plugin.name, name)
+                    name = f"{plugin.name}.{name}"
                 stops[name] = operation
         return stops
 
     async def shutdown(self, app) -> None:
+        """Each plugin's ``shutdown``, in reverse registration order; one that fails is logged and the rest go on."""
         for plugin in reversed(self.plugins):
-            stop = getattr(plugin, "shutdown", None)
-            if stop is not None:
-                await stop(app)
+            await _lifecycle(plugin, "shutdown", app)
 
 
 #: Continuation kinds the kernel applies itself (question/continuation.py).
 KERNEL_CONTINUATIONS = frozenset({"question", "plan_enter"})
+
+
+def _background_services(plugin) -> frozenset[str]:
+    return frozenset(getattr(plugin, "background_services", ()) or ())
+
+
+async def _lifecycle(plugin, hook: str, app) -> None:
+    """Run one plugin's lifecycle hook; its failure is logged and never stops another plugin's."""
+    call = getattr(plugin, hook, None)
+    if call is None:
+        return
+    try:
+        await call(app)
+    except Exception:
+        log.exception("Plugin %s failed plugin=%s", hook, plugin.name)
 
 
 def _unique(registered, item, what: str):

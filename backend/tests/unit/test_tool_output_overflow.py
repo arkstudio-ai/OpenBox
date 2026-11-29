@@ -10,10 +10,14 @@ session id, or for the outbox projections that pass no context, nothing
 changes.
 """
 import re
+import shlex
+import time
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
 from pydantic import BaseModel
+from ulid import ULID
 
 import core.config as config_mod
 import tool.truncation as truncation
@@ -207,3 +211,130 @@ async def test_simple_namespace_contexts_fall_back(tuning):
     tuning(tool_output_overflow_in_sandbox=True)
     result = await _bound(LONG, SimpleNamespace(workspace_id="ws_a", session_id=SESSION))
     assert result.sandbox_path is None
+
+
+# -- Cleanup of expired overflow files (fake sandbox only) -----------------------
+
+class _Desktop:
+    """A fake sandbox: files by absolute path with modification times; it runs only the cleanup's command."""
+
+    COMMAND = re.compile(r'\[ "\$\(realpath -e -- (?P<dir>\S+)\)" = (?P=dir) \] && rm -f -- (?P<paths>.+)')
+
+    def __init__(self, *, resolves: bool = True):
+        self.files: dict[str, tuple[str, float]] = {}
+        self.commands: list[str] = []
+        self.listed: list[str] = []
+        self.resolves = resolves
+
+    def put(self, path: str, *, age_days: float = 0.0, content: str = "x") -> None:
+        self.files[path] = (content, time.time() - age_days * 86400)
+
+    async def write_file(self, path: str, content: str) -> None:
+        self.files[path] = (content, time.time())
+
+    async def list_files(self, path: str = "/workspace") -> list[dict]:
+        self.listed.append(path)
+        children: dict[str, dict] = {}
+        for full, (content, mtime) in self.files.items():
+            if full.startswith(path + "/"):
+                name, _, rest = full[len(path) + 1:].partition("/")
+                children[name] = {"name": name, "is_dir": bool(rest), "size": None if rest else len(content),
+                                  "modified": datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()}
+        return [children[name] for name in sorted(children)]
+
+    async def execute(self, command: str, timeout: int = 120, workdir: str = "/workspace"):
+        self.commands.append(command)
+        match = self.COMMAND.fullmatch(command)
+        assert match is not None, command
+        if not self.resolves:  # the directory is, or sits under, a symlink
+            return SimpleNamespace(exit_code=1, stdout="", stderr="")
+        for path in shlex.split(match["paths"]):
+            self.files.pop(path, None)
+        return SimpleNamespace(exit_code=0, stdout="", stderr="")
+
+
+OURS = f"{SANDBOX_OVERFLOW_DIR}/{SESSION}"
+
+
+def _name(age_days: float) -> str:
+    return f"tool_{ULID.from_timestamp(time.time() - age_days * 86400)}.txt"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_prune_state(monkeypatch):
+    monkeypatch.setattr(truncation, "_overflow_pruned", {}, raising=False)
+    monkeypatch.setattr(truncation, "_overflow_prune_stopped", set(), raising=False)
+
+
+def _desktop_with_history(**kwargs) -> tuple[_Desktop, dict[str, str]]:
+    desktop = _Desktop(**kwargs)
+    paths = {
+        "expired": f"{OURS}/{_name(8)}",
+        "fresh": f"{OURS}/{_name(1)}",
+        "old_name_touched_since": f"{OURS}/{_name(8)}",
+        "user_file": f"{OURS}/notes.txt",
+        "similar_name": f"{OURS}/{_name(8)}.bak",
+        "other_session": f"{SANDBOX_OVERFLOW_DIR}/ses_other/{_name(8)}",
+        "workspace": f"/workspace/{_name(8)}",
+    }
+    for key, path in paths.items():
+        desktop.put(path, age_days=0.5 if key in {"fresh", "old_name_touched_since"} else 8)
+    # A directory named like an overflow file is not one.
+    desktop.put(f"{OURS}/{_name(9)}/inner", age_days=9)
+    return desktop, paths
+
+
+async def test_cleanup_deletes_only_expired_overflow_files_of_this_session(tuning):
+    tuning(tool_output_overflow_in_sandbox=True)
+    desktop, paths = _desktop_with_history()
+    before = set(desktop.files)
+    tool = define_tool("long_output", description="d", parameters=_Args, execute=_long_body)
+    result = await tool.execute({}, _ctx(desktop))
+
+    [written] = set(desktop.files) - before
+    assert written.startswith(OURS + "/") and written in result.output
+    # Exactly the one expired file of ours went, by its full path, behind the symlink guard.
+    assert set(before) - set(desktop.files) == {paths["expired"]}
+    [command] = desktop.commands
+    assert command == (f'[ "$(realpath -e -- {OURS})" = {OURS} ] && rm -f -- {paths["expired"]}')
+    # Listed only in this session's directory: once to freeze the targets, once to check.
+    assert desktop.listed == [OURS, OURS]
+
+
+async def test_cleanup_runs_at_most_once_per_interval(tuning):
+    tuning(tool_output_overflow_in_sandbox=True)
+    desktop, _paths = _desktop_with_history()
+    for _ in range(3):
+        await _bound(LONG, _ctx(desktop))
+    assert len(desktop.commands) == 1 and desktop.listed == [OURS, OURS]
+
+
+async def test_an_unconfirmed_cleanup_is_not_retried(tuning, monkeypatch):
+    """The guard refuses (a symlinked directory) and the file stays: logged, and never tried again here."""
+    tuning(tool_output_overflow_in_sandbox=True)
+    monkeypatch.setattr(truncation, "SANDBOX_PRUNE_INTERVAL_S", 0)
+    desktop, paths = _desktop_with_history(resolves=False)
+    for _ in range(3):
+        await _bound(LONG, _ctx(desktop))
+    assert len(desktop.commands) == 1
+    assert paths["expired"] in desktop.files
+
+
+async def test_nothing_is_deleted_without_expired_files_or_with_the_switch_off(tuning):
+    desktop = _Desktop()
+    desktop.put(f"{OURS}/{_name(1)}", age_days=1)
+    await _bound(LONG, _ctx(desktop))  # off
+    assert desktop.listed == [] and desktop.commands == []
+    tuning(tool_output_overflow_in_sandbox=True)
+    await _bound(LONG, _ctx(desktop))
+    assert desktop.listed == [OURS] and desktop.commands == []
+
+
+async def test_cleanup_needs_the_file_systems_own_process_runner(tuning, monkeypatch):
+    tuning(tool_output_overflow_in_sandbox=True)
+    desktop, paths = _desktop_with_history()
+    other = _Desktop()
+    monkeypatch.setattr(ToolContext, "processes", property(lambda self: other))
+    await _bound(LONG, _ctx(desktop))
+    assert desktop.commands == other.commands == []
+    assert paths["expired"] in desktop.files

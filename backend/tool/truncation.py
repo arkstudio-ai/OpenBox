@@ -148,7 +148,7 @@ async def truncate_output(
     """
     if not text:
         return TruncateResult(content="", truncated=False)
-    cut = _cut(text, max_lines, max_bytes, direction)
+    cut = _cut(text, max_lines, max_bytes, direction, OMITTED_NOTE)
     if cut is None:
         return TruncateResult(content=text, truncated=False)
     return TruncateResult(
@@ -166,21 +166,36 @@ class _Cut:
     omitted_bytes: int
 
 
-def _cut(text: str, max_lines: int, max_bytes: int, direction: str) -> _Cut | None:
-    """The kept beginning and end of ``text``; None when it is within the limits."""
+def _within(text: str, max_lines: int, max_bytes: int) -> bool:
+    return text.count("\n") + 1 <= max_lines and len(text.encode("utf-8")) <= max_bytes
+
+
+def _cut(text: str, max_lines: int, max_bytes: int, direction: str, note: str, **fields) -> _Cut | None:
+    """The kept beginning and end of ``text``; None when it is within the limits.
+
+    The kept text leaves room for ``note`` (formatted with ``fields``) and the
+    blank lines around it, so the joined result is itself within the limits:
+    a later pass over it (``define_tool`` bounds what a Task result already
+    bounded) leaves it, and the count in its note, unchanged.
+    """
     total_lines = text.count("\n") + 1
     total_bytes = len(text.encode("utf-8"))
     if total_lines <= max_lines and total_bytes <= max_bytes:
         return None
 
+    # The note is one line, joined to each kept side by a blank line. Its
+    # counts never exceed the totals, so this is the most it can take.
+    sides = 2 if direction not in ("head", "tail") else 1
+    note_lines = 1 + sides
+    note_bytes = len(note.format(lines=total_lines, bytes=total_bytes, **fields).encode("utf-8")) + 2 * sides
     if direction == "head":
         tail_lines = tail_bytes = 0
     elif direction == "tail":
-        tail_lines, tail_bytes = max_lines, max_bytes
+        tail_lines, tail_bytes = max_lines - note_lines, max_bytes - note_bytes
     else:
         tail_lines = int(max_lines * TAIL_SHARE)
         tail_bytes = int(max_bytes * TAIL_SHARE)
-    head_end = _head_end(text, max_lines - tail_lines, max_bytes - tail_bytes)
+    head_end = _head_end(text, max_lines - note_lines - tail_lines, max_bytes - note_bytes - tail_bytes)
     tail_start = _tail_start(text, tail_lines, tail_bytes, head_end)
     head = text[:head_end]
     tail = text[tail_start:]
@@ -230,19 +245,18 @@ async def bound_tool_output(text: str, ctx=None) -> TruncateResult:
     truncated exactly as before. The copy on the backend host is kept either
     way.
     """
-    if ctx is not None and text:
-        cut = _cut(text, MAX_LINES, MAX_BYTES, "both")
-        if cut is not None:
-            files = _overflow_files(ctx)
-            if files is not None:
-                path = await _write_overflow(files, text)
-                if path is not None:
-                    return TruncateResult(
-                        content=_join(cut, SANDBOX_NOTE, path=path),
-                        truncated=True,
-                        output_path=_save_full_output(text),
-                        sandbox_path=path,
-                    )
+    if ctx is not None and text and not _within(text, MAX_LINES, MAX_BYTES):
+        files = _overflow_files(ctx)
+        if files is not None:
+            path = await _write_overflow(files, text)
+            if path is not None:
+                cut = _cut(text, MAX_LINES, MAX_BYTES, "both", SANDBOX_NOTE, path=path)
+                return TruncateResult(
+                    content=_join(cut, SANDBOX_NOTE, path=path),
+                    truncated=True,
+                    output_path=_save_full_output(text),
+                    sandbox_path=path,
+                )
     return await truncate_output(text)
 
 

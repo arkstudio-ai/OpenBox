@@ -3,6 +3,8 @@
 The full output is saved on the backend host, which the model's file tools
 (sandbox only) cannot read, so the model-facing text must not name that file.
 """
+import re
+
 import pytest
 
 import tool.truncation as truncation
@@ -30,10 +32,13 @@ async def test_line_limit_keeps_head_and_tail_without_host_path(_data_dir):
 
     assert result.truncated is True
     lines = result.content.split("\n")
-    assert lines[:8] == [f"line {i}" for i in range(8)]
+    # Ten lines in all: five from the head, the note between two blank lines,
+    # and the two-line tail.
+    assert len(lines) == 10
+    assert lines[:5] == [f"line {i}" for i in range(5)]
     assert lines[-2:] == ["line 98", "line 99"]
     assert "line 50" not in result.content
-    assert "90 lines" in result.content
+    assert "93 lines" in result.content
     # The full output is still stored, but the model is not sent there.
     assert result.output_path is not None
     assert open(result.output_path, encoding="utf-8").read() == text
@@ -72,5 +77,66 @@ async def test_single_huge_line_keeps_both_ends():
 async def test_head_direction_keeps_only_the_beginning():
     text = "\n".join(str(i) for i in range(50))
     result = await truncate_output(text, max_lines=5, direction="head")
-    assert result.content.startswith("0\n1\n2\n3\n4\n\n[...")
+    assert result.content.startswith("0\n1\n2\n\n[...")
     assert result.content.endswith("...]")
+    assert result.content.count("\n") + 1 == 5
+
+
+def _note_counts(content: str) -> list[tuple[int, int]]:
+    return [(int(lines), int(size)) for lines, size in re.findall(r"\[\.\.\. (\d+) lines \((\d+) bytes\)", content)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    "\n".join(f"{i:08d}" for i in range(6000)),
+    "\n".join(f"{i:04d}" + "x" * 95 for i in range(1000)),
+    "\n".join(f"{i:04d}" + "测" * 300 for i in range(400)),
+], ids=["6000_lines", "short_lines_over_50KB", "three_byte_characters"])
+async def test_a_cut_result_fits_the_limits_its_note_included(text):
+    """The note and its blank lines are counted, so a second pass leaves a cut result alone.
+
+    A Task result is cut once when the child's answer is projected and passes
+    through ``define_tool`` again. The first cut used to keep 1,600 + 400
+    lines plus the note (2,003 lines), so the second cut dropped the first
+    note and reported its own three lines as what was omitted.
+    """
+    first = await truncate_output(text)
+    assert first.truncated is True
+    assert first.content.count("\n") + 1 <= truncation.MAX_LINES
+    assert len(first.content.encode()) <= truncation.MAX_BYTES
+    [(omitted_lines, omitted_bytes)] = _note_counts(first.content)
+    head, _, rest = first.content.partition("\n\n[...")
+    tail = rest.rsplit("...]\n\n", 1)[1]
+    assert omitted_lines == (text.count("\n") + 1) - (head.count("\n") + 1) - (tail.count("\n") + 1)
+    assert omitted_bytes == len(text.encode()) - len(head.encode()) - len(tail.encode())
+
+    second = await truncate_output(first.content)
+    assert (second.content, second.truncated) == (first.content, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    "\n".join(f"{i:08d}" for i in range(6000)),
+    "\n".join(f"{i:04d}" + "y" * 746 for i in range(400)),
+], ids=["6000_lines", "300KB_in_400_lines_not_cut_again"])
+async def test_a_task_result_is_not_cut_again_and_keeps_its_mark(text):
+    """The Task result a child's projection bounded reaches the parent as projected, marked truncated."""
+    from pydantic import BaseModel
+
+    from agent.subagent_runtime import _project_result
+    from tool.tool import ToolContext, ToolResult, define_tool
+
+    projected = await _project_result({"output": text, "metadata": {}})
+    assert projected["metadata"]["truncated"] is True
+
+    class Args(BaseModel):
+        pass
+
+    async def body(_args, _ctx):
+        return ToolResult.model_validate(projected)
+
+    task = define_tool("task", description="d", parameters=Args, execute=body, sandbox_required=False)
+    result = await task.execute({}, ToolContext())
+    assert result.output == projected["output"]
+    assert _note_counts(result.output) == _note_counts(projected["output"])
+    assert result.metadata["truncated"] is True

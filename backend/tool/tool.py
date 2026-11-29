@@ -390,12 +390,16 @@ def define_tool(
             await stream.finish(retained, title=result.title, metadata=result.metadata,
                                 duration_ms=round(duration * 1000, 3))
 
-        # Truncate output
+        # Truncate output. A result its body already bounded to these limits
+        # (a Task result) is left as it is; the body's own ``truncated`` mark
+        # is kept either way.
         truncated = await bound_tool_output(result.output, ctx)
         return ToolResult(
             title=result.title,
             output=truncated.content,
-            metadata={**result.metadata, "truncated": truncated.truncated, "duration": duration},
+            metadata={**result.metadata,
+                      "truncated": truncated.truncated or bool(result.metadata.get("truncated")),
+                      "duration": duration},
         )
 
     # The shared hooks defer the dispatch boundary until validation succeeds.

@@ -74,6 +74,7 @@ plugins: `trajectory/plugin.py`, `memory/plugin.py`.
 | Refuse, admit, wrap or post-process every tool body (holds, budgets, fences, deadlines) | Tool stages (`ToolGuard` / `ToolAdmission` / `ToolWrapper` / `ToolFinisher`, `docs/kernel-refactor/tool-pipeline.md`) | an import in `define_tool` or `ToolContext` |
 | A built-in tool | `tool/builtin_catalog.py` (or the owning package's tool pack) | an import in `tool/registry.py` |
 | A new durable question continuation kind, answer reading or card kind | `ContinuationHandler` / `AnswerInterpreter` / `add_card_kind` | a branch in `question/continuation.py` or an import in `question/cards.py` |
+| Take part in a question's or a permission request's life (bind when asked, read visibility, take a reply over, verify and settle a decision around the continuation, hold saved answers, resume through the Inbox), a value a reply carries, a run's stop or end | `QuestionInteraction` / `AnswerExtra` / `ApprovalInteraction` / `RunParticipant` (`docs/kernel-refactor/assistant-interaction.md`; `_locked` methods run in the kernel's transaction, after its Session lock) | an import in `question/` or `permission/` |
 | Per-call state of a product on `ToolContext` | `agent.extensions.plugin_state` (or `PLUGIN_FIELDS` for an existing attribute) | a new `ToolContext` field |
 | Per-turn input to the model (recalled context, its read scope, settings it carries) | Context provider (`ContextProvider` / `Contribution`, `docs/kernel-refactor/memory-stage2-3.md`): ephemeral, never saved as history; declare a failure policy | a recall call or a history cut in `run_loop` |
 | Sessions that must not see a person's own context; tool results kept as references only; re-reading them per request | `ContextIsolation` / `TransientOutput` / `HistoryProjection` | name checks in `loop.py`, `batch.py` or `agent_event_log.py` |
@@ -83,10 +84,8 @@ plugins: `trajectory/plugin.py`, `memory/plugin.py`.
 | A prompt, visibility or skill-loading change that alters agent behaviour | An `agent_tuning` switch (`core/config.py`), off by default, checked with the replay tests and the eval set (`tests/manual/agent_behavior_eval.py`) | an unconditional edit to the prompts |
 
 Not covered yet, so ask before adding: anything that must run inside a kernel
-transaction other than the Inbox settlement (claims, the assistant's `_locked`
-calls), admission
-decisions that can postpone rather than refuse, typed exception outcomes, and
-question/approval interception (binding at ask time, read visibility, taking
-over a reply, verifying and settling a decision around the continuation).
+transaction other than the Inbox settlement and the question and run hooks
+above (claims, the assistant's other `_locked` calls), admission
+decisions that can postpone rather than refuse, and typed exception outcomes.
 `docs/kernel-refactor/assistant-probe.md` lists the proposed interfaces for
 those.

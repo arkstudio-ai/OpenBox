@@ -218,3 +218,7 @@ class AnswerGate(Protocol):            # 用户对持久化提问的答复；按
 | 模型计量 `long_context_cutoff` | `context_budget.stage_summary_threshold` | 异常原样抛出；没注册时是 None | — |
 | 答复闸门 `check` | `question._resolve` 收到答案（不含拒绝）时、交给助理接管和应用之前；不在事务里 | 抛出即拒绝这次答复，异常到调用方 | 注册顺序，第一个拒绝生效 |
 | 答复闸门 `accepted_locked` | `resolve_locked` 接受答案时，在锁住会话的那个事务里 | 只许改传进来的会话行，不做 I/O；异常原样抛出 | 注册顺序 |
+
+## 提问、审批和运行收尾的交互（第三波，2026-11-29）
+
+四个接口：`QuestionInteraction`（提问时绑定、读的可见性、接管回复、应用前复核和应用后结算、脱离代际的决定、应用答案前的挂起、经 Inbox 续跑）、`AnswerExtra`（答复带的有名字的值）、`RunParticipant`（`cancel_session` 的停止、`finish_run` 的收尾）、`ApprovalInteraction`（权限请求的登记、接管回复、等待持久决定、关闭）。每个方法都可选，按注册顺序调用；`_locked` 结尾的在内核锁住会话行的事务里运行。使用者是 `AssistantPlugin`（`assistant/interaction.py`）和新的 `NotificationsPlugin`（`notifications/plugin.py`）。调用点、事务、加锁顺序和锁竞争测试见 `docs/kernel-refactor/assistant-interaction.md`。`question/`、`permission/` 对上层的 import 为 0。

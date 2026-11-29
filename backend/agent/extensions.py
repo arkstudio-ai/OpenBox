@@ -1659,12 +1659,37 @@ def _unique(registered, item, what: str):
     return item
 
 
+#: A kernel without plugins, installed on purpose (``install(None)``: tests, benchmarks).
 _EMPTY = KernelExtensions(_sealed=True)
+#: What a process sees before its entry point installed anything. It answers
+#: lookups like the empty registry, so observing code (recording, timing) stays
+#: a no-op in tools and scripts, but ``require_installed`` refuses it.
+_UNINSTALLED = KernelExtensions(_sealed=True)
 #: The registry the entry point installed; one slot, nothing appends to it.
-_installed: KernelExtensions = _EMPTY
+_installed: KernelExtensions = _UNINSTALLED
+
+
+class KernelExtensionsNotInstalled(RuntimeError):
+    """Kernel work that depends on the deployment's plugins ran before any were installed."""
 
 
 def extensions() -> KernelExtensions:
+    return _installed
+
+
+def require_installed(what: str) -> KernelExtensions:
+    """The installed registry; raises when this process never installed one.
+
+    Called where running on no registry would silently drop what the
+    deployment's plugins enforce: an agent turn, a model call (credit
+    admission and metering), registering the built-in tools. ``install(None)``
+    installs a deliberately empty kernel, which passes.
+    """
+    if _installed is _UNINSTALLED:
+        raise KernelExtensionsNotInstalled(
+            f"{what} needs the kernel extensions, and this process installed none. Install them "
+            "at startup with agent.extensions.install(...) and the deployment's list "
+            "(backend/kernel_plugins.py), or install(None) for a kernel without plugins.")
     return _installed
 
 
@@ -1975,7 +2000,7 @@ async def settle_participants_locked(db, settlement: Settlement) -> None:
 async def start_model_meter(*, model_id: str, session_id: str | None, user_id: str | None,
                             message_id: str | None, kind: str) -> Meter | None:
     """The call's open meter, None when it is not metered; raises when the call is refused."""
-    meter = extensions().model_meter
+    meter = require_installed("A model call").model_meter
     if meter is None:
         return None
     return await meter.start(model_id=model_id, session_id=session_id, user_id=user_id,

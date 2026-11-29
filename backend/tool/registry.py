@@ -100,7 +100,9 @@ def get_tools_for_agent(tool_ids: list[str]) -> dict[str, ToolInfo]:
 
 def register_builtin_tools(*, load_custom: bool = True) -> None:
     """Register all built-in tools: the registered catalogs' (tool/builtin_catalog.py), then the packs'."""
-    from agent.extensions import catalog_tools, pack_tools
+    from agent.extensions import catalog_tools, pack_tools, require_installed
+    # With no registry the catalogue is empty and this would register no tool at all.
+    require_installed("Registering the built-in tools")
     for tool in catalog_tools():
         register(tool)
     # Tools of registered plugins' tool packs (agent/extensions.py), after the built-ins.

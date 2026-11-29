@@ -112,7 +112,7 @@ from agent.provider_request import (  # noqa: F401 - re-exported for callers and
 )
 from agent.extensions import (
     HoldPoint, Outcome, StepRefused, StoppedReply, choose_agent, follow_through_reminder, hold_of, outcome_of,
-    refused,
+    refused, require_installed,
 )
 from agent.provider_retry import run_provider_attempts
 from agent.request_messages import (  # noqa: F401 - re-exported for callers and tests
@@ -444,6 +444,9 @@ async def run_loop(
     """
     from agent.driver import LeaseLostError
     from question import runtime as question_runtime
+    # Without the deployment's plugins a turn would run with no Task hold, no
+    # credit metering and plain session rules, and nothing would say so.
+    require_installed("An agent turn")
     r = _Run(session_id, user_id, lease, expected_generation)
     if not await _open_run(r):
         return None

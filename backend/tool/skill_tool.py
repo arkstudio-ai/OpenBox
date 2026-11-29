@@ -84,6 +84,12 @@ SKILL_MENTION_RULE = (
 #: characters) stays in skill_search results; the resident line only has to
 #: let the model recognise the workflow.
 RESIDENT_DESCRIPTION_CHARS = 160
+#: A4: the resident catalogue lives in the resident `skill` definition, which
+#: shares the 32,000-char definition gate with every other tool of the step.
+#: Its own cap is therefore far below the listing's: with memory on, the
+#: listing's 8,000 would let a few more built-in Skills push the resident
+#: definitions alone past the gate and fail every portable step.
+RESIDENT_CATALOGUE_HARD_CHARS = 3_000
 _RESIDENT_NOTICE = (
     "  <notice>Only built-in workflows are listed. Workflows installed on the cloud "
     "desktop are found with skill_search.</notice>"
@@ -909,16 +915,23 @@ def _render_resident_catalogue(
     lines = [head]
     spent = 0
     names_only = False
-    for name, description in _listing_entries(skills):
+    entries = list(_listing_entries(skills))
+    bare_lines = [f"  - {text(name)}" for name, _ in entries]
+
+    def fits(*more: str) -> bool:
+        return len("\n".join([*lines, *more, _RESIDENT_NOTICE, closing])) <= hard_chars
+
+    for index, (name, description) in enumerate(entries):
         hint = _clip(description, RESIDENT_DESCRIPTION_CHARS)
-        full = f"  - {text(name)}: {text(hint)}" if hint else f"  - {text(name)}"
+        bare = bare_lines[index]
+        full = f"{bare}: {text(hint)}" if hint else bare
         cost = token_estimate(full)
-        if names_only or spent + cost > budget:
+        # Descriptions stop at the token budget, and early enough that every
+        # later Skill still gets its name when the names alone fit.
+        if names_only or spent + cost > budget or not fits(full, *bare_lines[index + 1:]):
             names_only = True
-            line = f"  - {text(name)}"
-        else:
-            line = full
-        if len("\n".join([*lines, line, _RESIDENT_NOTICE, closing])) > hard_chars:
+        line = bare if names_only else full
+        if not fits(line):
             break
         lines.append(line)
         if not names_only:
@@ -952,7 +965,8 @@ async def resident_skill_catalogue(ruleset: list | None) -> str:
     permitted = _permitted(host, ruleset or [])
     if not permitted:
         return ""
-    return _render_resident_catalogue(permitted, hard_chars=_listing_hard_chars())
+    return _render_resident_catalogue(
+        permitted, hard_chars=min(_listing_hard_chars(), RESIDENT_CATALOGUE_HARD_CHARS))
 
 
 def compact_skill_description(*, catalogue: str = "", mention_rule: bool = False) -> str:

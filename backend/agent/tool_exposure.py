@@ -593,7 +593,12 @@ def portable_plan(
     # It also replaces a product-state reason: a pack's non-lead controls only
     # fill the soft target, so keeping that reason trimmed the very tool the
     # model had just been told it could load.
-    for tool_id in requested_ids:
+    requested = tuple(requested_ids)
+    if "browser_action" in requested and BROWSER_ACTION_CHILD_IDS <= eligible:
+        # browser_action refuses every call unless its children are in the same
+        # request, so asking for it asks for them (as turn reuse does below).
+        requested += tuple(sorted(BROWSER_ACTION_CHILD_IDS - set(requested)))
+    for tool_id in requested:
         if tool_id in eligible:
             direct.add(tool_id)
             if reasons.get(tool_id) not in {"resident", "model_editor"}:

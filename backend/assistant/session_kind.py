@@ -159,7 +159,8 @@ class AssistantSessionKind(PlainSessionKind):
 
     async def select_turn_locked(self, db, owner, *, include_next_turn):
         from assistant.queue import select_main_turn_locked
-        return await select_main_turn_locked(db, owner, include_next_turn=include_next_turn)
+        rows = await select_main_turn_locked(db, owner, include_next_turn=include_next_turn)
+        return [] if rows is None else rows  # the main queue's order is final: never fall back to the Inbox's
 
     async def claimed_locked(self, db, owner, rows, *, run_fence, turn_id) -> None:
         from assistant.queue import record_main_claim_locked

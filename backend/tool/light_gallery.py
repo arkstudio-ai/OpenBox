@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-from dataclasses import replace
 from functools import partial
 from typing import Annotated, Literal
 
@@ -139,6 +138,7 @@ def poster_prompt(shot: Shot, form: dict) -> str:
 
 async def prepare_poster(ctx: ToolContext, prefix: str, index: int, shot: Shot, form: dict) -> str:
     from light.remake import RemakeStopped, _check, _digest
+    from trajectory.capture import sub_request_context
 
     key = _digest(f"{prefix}:poster:{index}")
     filename = f"gallery-poster-{key}.png"
@@ -149,7 +149,8 @@ async def prepare_poster(ctx: ToolContext, prefix: str, index: int, shot: Shot, 
     if existing:
         return existing.id
     await _check(ctx)
-    image_ctx = replace(ctx, part_id=f"gallery-poster-{key}", sandbox=None, _on_output=None, transient_output=True)
+    image_ctx = sub_request_context(ctx, part_id=f"gallery-poster-{key}", sandbox=None, _on_output=None,
+                                    transient_output=True)
     result = await image_gen.execute(image_gen.ImageGenArgs(
         prompt=poster_prompt(shot, form), input_images=[form["asset_ids"][0]],
         filename=filename, size="864x1536", output_format="png", quality="high",
@@ -171,6 +172,7 @@ async def execute(args: Plan, ctx: ToolContext) -> ToolResult:
     from core.oss import get_oss
     from light import production, remake
     from tool.light_remake import _delivered
+    from trajectory.capture import sub_request_context
 
     language = "zh"
     progress = None
@@ -190,7 +192,7 @@ async def execute(args: Plan, ctx: ToolContext) -> ToolResult:
         ids = dict(zip(names, registered, strict=True))
         ids[PRODUCT] = form["asset_ids"][0]
         await progress.update(1, copy["materials"], "done")
-        job_ctx = replace(ctx, _on_output=None)
+        job_ctx = sub_request_context(ctx, _on_output=None)
 
         async def film(item):
             number, (shot, shot_refs) = item

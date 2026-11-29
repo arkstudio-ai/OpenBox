@@ -6,7 +6,6 @@ import hashlib
 import json
 import math
 import re
-from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -305,11 +304,12 @@ async def render(ctx, form, run, plan):
     from light.wan_remake import _still
     from light.silk_road_lettering import artwork
     from tool import video_compose, video_production
+    from trajectory.capture import sub_request_context
     from video.media_probe import ensure_meta
     from video.timeline import Timeline
 
     prefix = run["job_prefix"]
-    task = replace(ctx, message_id="", sandbox=None, _on_output=None)
+    task = sub_request_context(ctx, message_id="", sandbox=None, _on_output=None)
     run = await begin_reference_edit(ctx, prefix, FORMAT)
     cuts = {cut["shot"]: cut for cut in run.get("wan_cuts") or []}
     controls = run.get("silk_controls")

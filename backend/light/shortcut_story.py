@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-from dataclasses import replace
 from difflib import SequenceMatcher
 
 from light import shortcut_review, soda_story, wan_edit, wan_story
@@ -14,6 +13,7 @@ from light.shortcut_plan import HANDOFF, OPENING, PRODUCT, REVEAL, REVIEWED_SHOT
 from light.wan_remake import _on_set, _still
 from tool import video_compose, video_production as vp
 from tool.video_runninghub import MODEL
+from trajectory.capture import sub_request_context
 from video.media_probe import ensure_meta
 
 REVIEW = "shortcut-continuity-v3"
@@ -211,7 +211,7 @@ async def render(ctx, form, run, plan):
     from light.production import begin_reference_edit, remake_stage, save_reference_cut, save_wan_edit
 
     prefix = run["job_prefix"]
-    task = replace(ctx, message_id="", sandbox=None, _on_output=None)
+    task = sub_request_context(ctx, message_id="", sandbox=None, _on_output=None)
     run = await begin_reference_edit(ctx, prefix, REVIEW)
     cuts = {cut["shot"]: cut for cut in run.get("wan_cuts") or []}
     remaining = [index for index in range(1, len(plan.shots) + 1) if index not in cuts]

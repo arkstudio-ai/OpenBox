@@ -7,7 +7,6 @@ import hashlib
 import io
 import json
 import math
-from dataclasses import replace
 
 import httpx
 from PIL import Image, ImageOps
@@ -26,6 +25,7 @@ from light.wan_remake import _on_set, _still
 from tool import video_compose, video_production as vp
 from tool.footage_analyze import snapshot_url
 from tool.video_runninghub import MODEL
+from trajectory.capture import sub_request_context
 from video.media_probe import ensure_meta
 
 REVIEW = "soda-first-take-v1"
@@ -204,7 +204,7 @@ async def render(ctx, form, run, plan):
     from light.production import begin_reference_edit, remake_stage, save_reference_cut, save_soda_visual_review, save_wan_edit
 
     prefix = run["job_prefix"]
-    task = replace(ctx, message_id="", sandbox=None, _on_output=None)
+    task = sub_request_context(ctx, message_id="", sandbox=None, _on_output=None)
     run = await begin_reference_edit(ctx, prefix, REVIEW)
     cuts = {cut["shot"]: cut for cut in run.get("wan_cuts") or []}
     remaining = [(i, shot) for i, shot in enumerate(plan.shots, 1) if i not in cuts]

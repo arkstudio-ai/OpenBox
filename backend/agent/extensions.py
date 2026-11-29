@@ -167,7 +167,7 @@ class ModelMeter(Protocol):
 
 @runtime_checkable
 class RecoveryHook(Protocol):
-    """Runs after the kernel's fixed recovery order, in registration order."""
+    """Runs in registration order after the kernel's Driver, Inbox and Task recovery, before its effect scan."""
 
     name: str
 
@@ -1962,7 +1962,7 @@ def use(registry: KernelExtensions | None) -> Iterator[KernelExtensions]:
 
 
 async def run_recovery_hooks() -> int:
-    """Plugins' recovery, after the kernel's own fixed order; one failure never stops the rest."""
+    """Plugins' recovery, before the kernel's external-effect scan; one failure never stops the rest."""
     changed = 0
     for hook in extensions().recovery_hooks:
         try:

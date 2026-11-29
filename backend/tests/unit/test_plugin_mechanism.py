@@ -731,3 +731,46 @@ def test_the_entry_points_own_service_names_are_the_ones_it_stops():
     stopped = next(node for node in ast.walk(ast.parse(inspect.getsource(main.lifespan)))
                    if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "own_services")
     assert {keyword.arg for keyword in stopped.value.keywords} == main._BACKGROUND_SERVICES
+
+
+# ---------------------------------------------------------------------------
+# Item 11: plugin recovery runs before the external-effect scan
+# ---------------------------------------------------------------------------
+
+
+async def test_plugin_recovery_runs_before_the_external_effect_scan(monkeypatch):
+    from agent import recovery_service
+    from agent.effect_ledger import EffectRecoveryResult
+    calls = []
+
+    def phase(name, result):
+        async def run(*_args, **_kwargs):
+            calls.append(name)
+            return result
+        return run
+
+    for target, name, result in (
+            ("agent.driver.recover_expired_driver_records", "drivers", []),
+            ("agent.task_handoff.recover_task_handoff_outboxes", "outboxes", 0),
+            ("agent.recovery.reconcile_completed_task_handoffs", "rejoin", []),
+            ("agent.recovery.repair_expired_sessions", "repair", []),
+            ("agent.recovery.resume_reserved_prompts", "resume", ([], [])),
+            ("agent.recovery.resume_unbound_task_children", "unbound", []),
+            ("agent.inbox.settle_orphaned_claims", "inbox_settle", 0),
+            ("agent.inbox.resume_claimable_inbox_sessions", "inbox_resume", []),
+            ("agent.effect_ledger.recover_external_effects_once", "effects", EffectRecoveryResult())):
+        monkeypatch.setattr(target, phase(name, result))
+
+    class Receipts:
+        name = "probe.receipts"
+
+        async def recover(self):
+            calls.append("plugin")
+            return 2
+
+    def register(registry):
+        registry.add_recovery_hook(Receipts())
+    with ext.use(ext.KernelExtensions().add(_Plugin("probe.recovery", register))):
+        result = await recovery_service.recover_agent_work_once()
+    assert calls[-3:] == ["inbox_resume", "plugin", "effects"]
+    assert result.plugin_recovered == 2

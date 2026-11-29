@@ -203,6 +203,13 @@ def _sse_progress(data: Mapping[str, Any]) -> bool:
 _INCOMPLETE_FINISH = {"max_output_tokens": "length"}
 
 
+def _incomplete_details(data: Mapping[str, Any]) -> Mapping[str, Any]:
+    """A ``response.incomplete`` event's ``incomplete_details``; anything but an object reads as none."""
+    response = data.get("response")
+    details = response.get("incomplete_details") if isinstance(response, dict) else None
+    return details if isinstance(details, dict) else {}
+
+
 class _ObservedStream:
     """Enter an HTTP stream under the gateway observation's first-progress deadline."""
 
@@ -584,7 +591,7 @@ class ResponsesAdapter:
                             if terminal_error and unified and etype == "response.incomplete":
                                 # The shared end-of-stream rule (settle_finish, below)
                                 # decides, with what the response did produce.
-                                incomplete = ((data.get("response") or {}).get("incomplete_details") or {})
+                                incomplete = _incomplete_details(data)
                                 raw_reason = str(incomplete.get("reason") or "") or None
                                 incomplete_reason = _INCOMPLETE_FINISH.get(raw_reason, raw_reason)
                                 log.warning(f"Responses API stream incomplete: {terminal_error[:500]}")
@@ -595,7 +602,7 @@ class ResponsesAdapter:
                                 outcome = "failed"
                                 await run.capture.finish("failed", error=RuntimeError(terminal_error))
                                 log.error(f"Responses API stream failed: {terminal_error[:500]}")
-                                incomplete = ((data.get("response") or {}).get("incomplete_details") or {})
+                                incomplete = _incomplete_details(data)
                                 error_type = (OutputLimitReached if etype == "response.incomplete"
                                               and incomplete.get("reason") == "max_output_tokens" else Exception)
                                 yield {"type": "error", "error": error_type(terminal_error)}

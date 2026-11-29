@@ -161,6 +161,29 @@ async def test_unfinished_compaction_reads_as_litellm(unified, monkeypatch):
     assert result["events"][:-1] == recorded["events"][:-1]
 
 
+@pytest.mark.parametrize("on", [False, True])
+@pytest.mark.parametrize("details", ["max_output_tokens", ["max_output_tokens"], 7])
+async def test_incomplete_details_that_are_not_an_object_read_as_none(unified, monkeypatch, on, details):
+    """Both switch states used to call ``.get`` on them and fail with an AttributeError."""
+    unified(on)
+    result = await _run(monkeypatch, _sse(
+        CREATED, {"type": "response.output_text.delta", "delta": "x"},
+        {"type": "response.incomplete", "response": {"id": "resp_1", "usage": R_USAGE,
+                                                     "incomplete_details": details}}))
+    error = result["events"][-1]
+    assert error["type"] == "error"
+    if on:
+        # As for incomplete_details without a reason: the shared end-of-stream rule.
+        assert error["error"] == {"type": "RuntimeError", "message": "模型回复传输中断，未收到完整结束标记。请重试；已收到的片段不作为最终答复。"}
+    else:
+        assert error["error"] == {"type": "Exception", "message": f"response.incomplete: {details}"}
+    # The capture is finished once, as failed.
+    assert [entry for entry in result["wrapper"] if "finish" in entry] == [
+        {"finish": "failed", "reason": None, "error": {
+            "type": "RuntimeError",
+            "message": error["error"]["message"] if on else f"response.incomplete: {details}"}}]
+
+
 async def test_other_incomplete_reasons_follow_the_shared_rule(unified, monkeypatch):
     result = await _run(monkeypatch, _sse(
         CREATED, {"type": "response.output_text.delta", "delta": "x"}, _incomplete(reason="content_filter")))

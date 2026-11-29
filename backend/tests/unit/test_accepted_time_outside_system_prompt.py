@@ -24,6 +24,7 @@ from tests.unit.test_run_fencing_api import loop_harness  # noqa: F401
 
 REAL_SYSTEM_PROMPT = loop_module._build_system_prompt
 MARKER = "Local time when this user request was accepted"
+RECEIVED = "Local time when this message was received"
 ZONE = "Asia/Shanghai"
 
 
@@ -64,7 +65,7 @@ def _user(message_id, *, origin="human", created_at="2026-11-28T03:00:00+00:00",
                             parts=[TextPart(text="hi", origin=origin, origin_ref=reference or {})])
 
 
-async def test_prefixes_use_inbox_acceptance_frozen_zone_and_skip_non_requests():
+async def test_prefixes_use_inbox_acceptance_frozen_zone_and_time_other_inputs():
     cache = {"inbox_q": datetime(2026, 11, 28, 2, 50, tzinfo=timezone.utc)}
     messages = [
         # Queued: accepted 02:50, materialized (created_at) at 03:00.
@@ -73,7 +74,7 @@ async def test_prefixes_use_inbox_acceptance_frozen_zone_and_skip_non_requests()
         _user("m2", created_at="2026-11-28T04:00:00+00:00"),
         # The time zone frozen on the input wins over the turn's.
         _user("m3", reference={"device_locale": {"timezone": "Europe/London"}}),
-        # A task result is not a user request.
+        # A task result is not a user request, but its turn needs the time too.
         _user("m4", origin="task_result"),
     ]
     prefixes = await loop_module._accepted_time_prefixes(
@@ -82,6 +83,7 @@ async def test_prefixes_use_inbox_acceptance_frozen_zone_and_skip_non_requests()
         "m1": f"[{MARKER}: 2026-11-28T10:50+08:00]",
         "m2": f"[{MARKER}: 2026-11-28T12:00+08:00]",
         "m3": f"[{MARKER}: 2026-11-28T03:00+00:00]",
+        "m4": f"[{RECEIVED}: 2026-11-28T11:00+08:00]",
     }
     # No time zone known: nothing is rendered, as the system prompt did.
     assert await loop_module._accepted_time_prefixes(
@@ -115,6 +117,28 @@ async def test_prefixes_read_accepted_at_from_the_inbox_not_created_at():
     other = await loop_module._accepted_time_prefixes(
         [message], user_id="someone-else", timezone_name=ZONE, accepted_at={})
     assert other == {"m1": f"[{MARKER}: 2030-01-01T08:00+08:00]"}
+
+
+@pytest.mark.parametrize("origin", ["system_recovery", "task_result", "unknown"])
+async def test_a_turn_no_person_started_still_gets_the_time(origin):
+    """A scheduled run writes ``system_recovery``, a Task report ``task_result``,
+    a Task prompt ``unknown``. With the switch on the system prompt has no
+    time, so without this the model would know only the date."""
+    message = _user("cron", origin=origin, created_at="2026-11-28T01:00:00+00:00")
+    prefixes = await loop_module._accepted_time_prefixes(
+        [message], user_id="u1", timezone_name=ZONE, accepted_at={})
+    assert prefixes == {"cron": f"[{RECEIVED}: 2026-11-28T09:00+08:00]"}
+
+
+async def test_the_persons_text_decides_when_a_message_also_carries_platform_text():
+    message = MessageWithParts(id="m", session_id="s", role="user", created_at="2026-11-28T03:00:00+00:00", parts=[
+        TextPart(text="platform note", origin="unknown", synthetic=True),
+        TextPart(text="hi", origin="human", origin_ref={"inbox_id": "inbox_q"}),
+    ])
+    cache = {"inbox_q": datetime(2026, 11, 28, 2, 50, tzinfo=timezone.utc)}
+    prefixes = await loop_module._accepted_time_prefixes(
+        [message], user_id="u1", timezone_name=ZONE, accepted_at=cache)
+    assert prefixes == {"m": f"[{MARKER}: 2026-11-28T10:50+08:00]"}
 
 
 def test_to_llm_messages_prefixes_only_named_user_messages():
@@ -191,8 +215,10 @@ async def test_switch_on_stable_system_prompt_and_per_request_times(state, timed
     assert _user_content(second, "Second request") == f"[{MARKER}: {second_time}]\n\nSecond request"
     # An earlier request renders the same bytes on the next turn.
     assert _user_content(second, "First request") == _user_content(first, "First request")
-    # Seeded history without a request origin is left as it was.
-    assert _user_content(second, "问题 0") == "问题 0"
+    # Seeded history without a request origin shows when it was received.
+    seeded = _user_content(second, "问题 0")
+    assert seeded.startswith(f"[{RECEIVED}: ") and seeded.endswith("]\n\n问题 0")
+    assert seeded == _user_content(first, "问题 0")
 
     # Nothing of the rendering is stored.
     stored = [part.text for message in await get_messages("s1", user_id="u1")

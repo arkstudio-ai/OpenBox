@@ -3103,7 +3103,7 @@ async def _build_system_prompt(
     if locale.timezone:
         calendar += f"\nUser's time zone: {locale.timezone}."
         if _accepted_time_outside_system_prompt(workspace_id):
-            pass  # Each user request carries its own accepted time (_accepted_time_prefixes).
+            pass  # Each user message carries its own time (_accepted_time_prefixes).
         elif turn_started_at:
             try:
                 started = datetime.fromisoformat(turn_started_at)

@@ -383,6 +383,7 @@ class _Run:
         "session_workdir", "resolved_step_tools", "restrict_guided_tools", "turn_instruction",
         "guided_action", "assistant_view", "reserved_tools", "restrictions",
         "withheld_tools", "isolated", "prompt_tools", "tool_listing",
+        "resident_prompts",  # (provider name, text) of the static tools' resident prompt text (A4)
         "sandbox_catalogue_availability", "effective_authority", "structured", "output_schema",
         "synthetic_tools", "exposure_signals", "tool_scope", "editor_id", "preliminary_runtime",
         "revealed_ids", "runtime", "tools",
@@ -1180,12 +1181,24 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
                         if name not in r.withheld_tools and tool.id not in r.withheld_tools}
     # A3 is fitted to the resident budget from prompt_tools, and its
     # rendered size is measured with the resident definitions in the
-    # modes whose visibility fragment shows it (portable strategy).
-    from agent.prompt_visibility import rendered_listing_chars, tool_name_listing
+    # modes whose visibility fragment shows it (portable strategy). So is
+    # the tools' resident prompt text (A4's built-in Skill catalogue), which
+    # portable mode shows beside the listing instead of in a definition.
+    from agent.prompt_visibility import (
+        rendered_listing_chars,
+        rendered_prompt_chars,
+        resident_prompt_texts,
+        tool_name_listing,
+    )
+    from agent.tool_resolution import agent_ruleset
+    r.resident_prompts = (await resident_prompt_texts(
+        r.prompt_tools, ruleset=[*r.config_rules, *agent_ruleset(r.agent_def)],
+        workspace_id=r.session.workspace_id) if r.exposure_mode == "portable" else ())
+    prompt_chars = rendered_prompt_chars(r.resident_prompts)
     r.tool_listing = tool_name_listing(r.prompt_tools, agent_name=r.agent_name, model_id=r.model_id,
                                      workspace_id=r.session.workspace_id,
-                                     exposure_config=r.config.tool_exposure)
-    listing_chars = (rendered_listing_chars(r.tool_listing)
+                                     exposure_config=r.config.tool_exposure, prompt_chars=prompt_chars)
+    listing_chars = (rendered_listing_chars(r.tool_listing) + prompt_chars
                      if r.exposure_mode in {"portable", "native_auto"} else 0)
     r.sandbox_catalogue_availability = (
         r.resolved_step_tools.catalogue_availability
@@ -1542,6 +1555,7 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
             deferred_count=len(r.runtime.provider_plan.deferred_ids),
             agent_name=r.agent_name, model_id=r.model_id,
             synthetic_names=r.synthetic_tools.keys(), listing=r.tool_listing,
+            resident_prompts=r.resident_prompts,
         )
         if visibility_note:
             step_fragments.append(visibility_note)
@@ -1551,6 +1565,8 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
             strategy=r.runtime.provider_plan.strategy,
             deferred_count=len(r.runtime.provider_plan.deferred_ids),
             listing=r.tool_listing,
+            # A tool's text only while the step offers the tool, as when it was in its definition.
+            resident_prompts=[(name, text) for name, text in r.resident_prompts if name in r.tools],
         )
     system_tail = [visibility]
     if r.output_schema:

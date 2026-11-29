@@ -63,15 +63,19 @@ COMPACT_SKILL_DESCRIPTION = (
 )
 
 #: A4 (agent_tuning.resident_skill_catalogue): the compact wording when the
-#: built-in catalogue rides along, so the model picks a listed workflow
-#: without searching first.
+#: built-in catalogue is in the prompt, so the model picks a listed workflow
+#: without searching first. The catalogue itself is not in this definition:
+#: it is the tool's ``resident_prompt`` (``portable_skill_prompt``), which the
+#: loop puts in the prompt beside the A3 tool-name listing.
 CATALOGUE_SKILL_DESCRIPTION = (
-    "For a specialized task, choose from the built-in workflows listed below, or search other "
-    "permitted workflows with skill_search, before choosing a method or declaring a capability "
-    "unavailable. Load the selected workflow by exact name (args optional) and follow its "
-    "instructions. Reload for every new user request, including continued work or slash "
-    "commands; reuse within that request. Skills do not grant additional permissions."
+    "For a specialized task, choose from the built-in workflows the system prompt lists under "
+    "available_skills, or search other permitted workflows with skill_search, before choosing a "
+    "method or declaring a capability unavailable. Load the selected workflow by exact name (args "
+    "optional) and follow its instructions. Reload for every new user request, including continued "
+    "work or slash commands; reuse within that request. Skills do not grant additional permissions."
 )
+#: A4: the line in front of the catalogue in the prompt.
+RESIDENT_CATALOGUE_LEAD = "Built-in skills (load one by exact name with the skill tool):"
 
 #: A7 stage one (agent_tuning.skill_mention_rule). The composer inserts
 #: ``@skill:<name>`` as plain text; nothing on the backend parses it yet.
@@ -84,11 +88,11 @@ SKILL_MENTION_RULE = (
 #: characters) stays in skill_search results; the resident line only has to
 #: let the model recognise the workflow.
 RESIDENT_DESCRIPTION_CHARS = 160
-#: A4: the resident catalogue lives in the resident `skill` definition, which
-#: shares the 32,000-char definition gate with every other tool of the step.
-#: Its own cap is therefore far below the listing's: with memory on, the
-#: listing's 8,000 would let a few more built-in Skills push the resident
-#: definitions alone past the gate and fail every portable step.
+#: A4: the resident catalogue is prompt text beside the A3 listing, counted
+#: in the resident budget with the resident definitions (it used to sit in
+#: the `skill` definition, where it took the room of the deferred tools under
+#: the 32,000-char definition gate). It rides on every portable request, so
+#: its own cap stays far below the listing's 8,000.
 RESIDENT_CATALOGUE_HARD_CHARS = 3_000
 _RESIDENT_NOTICE = (
     "  <notice>Only built-in workflows are listed. Workflows installed on the cloud "
@@ -568,6 +572,11 @@ async def _deferred_skill_description(ruleset: list | None, workspace_id: str | 
     return await portable_skill_description(ruleset, workspace_id)
 
 
+async def _resident_skill_prompt(ruleset: list | None, workspace_id: str | None) -> str:
+    """``ToolInfo.resident_prompt`` of the Skill tool (A4); the work is ``portable_skill_prompt``."""
+    return await portable_skill_prompt(ruleset, workspace_id)
+
+
 def _skill_tool_for_snapshot(
     registry: "SkillRegistry",
     snapshot: "SkillCatalogSnapshot",
@@ -589,6 +598,7 @@ def _skill_tool_for_snapshot(
         never_prune=True,
         supersede_key="skill",
         deferred_description=_deferred_skill_description,
+        resident_prompt=_resident_skill_prompt,
     )
 
 
@@ -697,6 +707,7 @@ skill_tool = define_tool(
     never_prune=True,
     supersede_key="skill",
     deferred_description=_deferred_skill_description,
+    resident_prompt=_resident_skill_prompt,
 )
 
 
@@ -970,12 +981,15 @@ async def resident_skill_catalogue(ruleset: list | None) -> str:
 
 
 def compact_skill_description(*, catalogue: str = "", mention_rule: bool = False) -> str:
-    """Portable-mode loader description; today's text when both switches are off."""
+    """Portable-mode loader description; today's text when both switches are off.
+
+    A non-empty ``catalogue`` only selects the wording that points at it: the
+    catalogue goes in the prompt (``portable_skill_prompt``), not in the
+    definition.
+    """
     text = CATALOGUE_SKILL_DESCRIPTION if catalogue else COMPACT_SKILL_DESCRIPTION
     if mention_rule:
         text = f"{text} {SKILL_MENTION_RULE}"
-    if catalogue:
-        text = f"{text}\n\n{catalogue}"
     return text
 
 
@@ -992,6 +1006,21 @@ async def portable_skill_description(ruleset: list | None, workspace_id: str | N
         return None
     catalogue = await resident_skill_catalogue(ruleset) if with_catalogue else ""
     return compact_skill_description(catalogue=catalogue, mention_rule=mention_rule)
+
+
+async def portable_skill_prompt(ruleset: list | None, workspace_id: str | None) -> str:
+    """A4: the built-in catalogue as prompt text for portable mode; "" while the switch is off.
+
+    Rendered by the loop beside the A3 tool-name listing (the Skill tool's
+    ``resident_prompt``) and counted in the resident budget there, so the
+    catalogue no longer takes definition room from the deferred tools. Host
+    built-ins only and sorted, so the text is the same on every step, and the
+    same catalogue ``portable_skill_description`` words the definition for.
+    """
+    if not _tuning("resident_skill_catalogue", workspace_id):
+        return ""
+    catalogue = await resident_skill_catalogue(ruleset)
+    return f"{RESIDENT_CATALOGUE_LEAD}\n{catalogue}" if catalogue else ""
 
 
 def full_skill_description(*, mention_rule: bool = False) -> str:

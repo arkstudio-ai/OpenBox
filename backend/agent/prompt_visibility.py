@@ -200,6 +200,7 @@ def tool_name_listing(
     model_id: str,
     workspace_id: str | None = None,
     exposure_config=None,
+    prompt_chars: int = 0,
 ) -> tuple[tuple[str, str], ...]:
     """The A3 listing for ``tools`` fitted to the resident budget; () when ``tool_name_listing`` is off.
 
@@ -207,7 +208,9 @@ def tool_name_listing(
     do not fit beside the resident definitions, nothing is listed and a
     warning with the measured sizes is logged once per process.
     ``exposure_config`` is the ``ToolExposureConfig`` the step is budgeted
-    with (default: the loaded config's).
+    with (default: the loaded config's). ``prompt_chars`` is the other
+    resident prompt text measured with the definitions (the A4 catalogue,
+    ``rendered_prompt_chars``).
     """
     global _omission_logged
     if not agent_tuning_enabled("tool_name_listing", workspace_id):
@@ -216,7 +219,8 @@ def tool_name_listing(
     rows = deferred_builtin_listing(tools, agent_name=agent_name, editor_id=editor_id)
     if not rows:
         return ()
-    resident_chars = resident_definition_chars(tools, agent_name=agent_name, editor_id=editor_id)
+    resident_chars = (resident_definition_chars(tools, agent_name=agent_name, editor_id=editor_id)
+                      + max(0, prompt_chars))
     exposure = exposure_config or core_config.get_config().tool_exposure
     hard_chars = exposure.resident_hard_chars
     names_hard_chars = max(hard_chars, exposure.active_hard_chars)
@@ -249,6 +253,48 @@ def rendered_listing_chars(listing: Iterable[tuple[str, str]]) -> int:
     return len("\n".join(lines)) + 1 if lines else 0
 
 
+# --- A4: a tool's resident prompt text (the built-in Skill catalogue) -------
+# In portable mode a tool may add prompt text beside the listing through
+# ``ToolInfo.resident_prompt`` (the Skill tool's catalogue). It used to be part
+# of the resident ``skill`` definition, which shares the 32,000-char definition
+# gate with every tool of the step: with a browser workflow and a video job
+# active it left about 1,500 characters, too few to fetch computer,
+# desktop_publish, image_gen or cron. As prompt text it counts toward the
+# resident budget with the listing (``resident_prompt_chars``) and leaves the
+# gate to definitions. Read from the static whitelist, so it is stable.
+
+async def resident_prompt_texts(
+    tools: Mapping[str, object],
+    *,
+    ruleset: list | None,
+    workspace_id: str | None,
+) -> tuple[tuple[str, str], ...]:
+    """(provider name, text) for each of ``tools`` with resident prompt text, by name.
+
+    A tool whose hook fails adds nothing (the prompt is still built) and is
+    logged; the hook is the tool's own and never imported here.
+    """
+    texts = []
+    for name, tool in tools.items():
+        hook = getattr(tool, "resident_prompt", None)
+        if hook is None:
+            continue
+        provider_name = _infer_identity(name, tool)[1]
+        try:
+            text = await hook(ruleset, workspace_id)
+        except Exception as exc:
+            log.warning("resident prompt text skipped tool=%s error_type=%s", provider_name, type(exc).__name__)
+            continue
+        if text:
+            texts.append((provider_name, str(text)))
+    return tuple(sorted(texts))
+
+
+def rendered_prompt_chars(prompts: Iterable[tuple[str, str]]) -> int:
+    """Characters the resident prompt texts add to the visibility fragment, separators included."""
+    return sum(len(text) + 1 for _name, text in prompts)
+
+
 def build_tool_visibility_fragment(
     visible_tool_names: Iterable[str],
     *,
@@ -256,13 +302,15 @@ def build_tool_visibility_fragment(
     deferred_count: int = 0,
     listing: Iterable[tuple[str, str]] = (),
     stable: bool = False,
+    resident_prompts: Iterable[tuple[str, str]] = (),
 ) -> str:
     """Describe tool access using the provider payload as the portable frontier.
 
-    ``listing`` (A3) is rendered in portable mode only; pass the output of
-    tool_name_listing, which is empty while its switch is off. ``stable``
-    (B6, see ``stable_tool_visibility``) says that ``visible_tool_names`` is
-    the session's static set, which one step may narrow.
+    ``listing`` (A3) and ``resident_prompts`` (A4, ``resident_prompt_texts``)
+    are rendered in portable mode only; both are empty while their switches
+    are off. ``stable`` (B6, see ``stable_tool_visibility``) says that
+    ``visible_tool_names`` is the session's static set, which one step may
+    narrow.
     """
     visible = frozenset(visible_tool_names)
     if not visible:
@@ -305,7 +353,8 @@ def build_tool_visibility_fragment(
     if strategy == "portable":
         # The listing is a stable directory of names, not this step's
         # frontier: it does not depend on ``visible`` or ``deferred_count``.
-        return "\n".join([*lines, *render_tool_listing(listing), "</tool_visibility>"])
+        return "\n".join([*lines, *render_tool_listing(listing), *(text for _name, text in resident_prompts),
+                          "</tool_visibility>"])
     if "cron" in visible:
         lines.append("For recurring reminders or monitoring, call cron; do not write crontab/systemd code.")
     if {"web_search", "web_fetch"} & visible:
@@ -386,20 +435,22 @@ def stable_tool_visibility(
     model_id: str,
     synthetic_names: Iterable[str] = (),
     listing: Iterable[tuple[str, str]] = (),
+    resident_prompts: Iterable[tuple[str, str]] = (),
 ) -> tuple[str, str]:
     """(system fragment, platform-context line) for one step under ``stable_prompt_prefix``.
 
     ``static_tools`` is the loop's ``prompt_tools`` (never one step's
     narrowing); ``step_tool_names`` and ``deferred_count`` are this step's
     provider tools and deferred frontier. The fragment depends on the
-    static set only; the line, "" when the step offers what the fragment
-    says, is the step's narrowing.
+    static set only (with the static listing and resident prompt texts);
+    the line, "" when the step offers what the fragment says, is the step's
+    narrowing.
     """
     static = static_tool_names(static_tools, synthetic_names)
     static_deferred = (static_deferred_count(static_tools, agent_name=agent_name, model_id=model_id)
                        if strategy == "portable" else 0)
     fragment = build_tool_visibility_fragment(static, strategy=strategy, deferred_count=static_deferred,
-                                              listing=listing, stable=True)
+                                              listing=listing, stable=True, resident_prompts=resident_prompts)
     note = step_visibility_note(static, step_tool_names, strategy=strategy,
                                 static_deferred_count=static_deferred, deferred_count=deferred_count)
     return fragment, note

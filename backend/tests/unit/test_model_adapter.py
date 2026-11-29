@@ -133,6 +133,25 @@ def test_build_request_is_what_the_responses_adapter_sends(monkeypatch):
     assert wire.headers["Authorization"] == "Bearer k"
 
 
+@pytest.mark.parametrize("model_id,adapter", [("openai/gpt-4o", CHAT_COMPLETIONS), ("openai/gpt-5.4", RESPONSES)])
+def test_reprs_keep_credentials_out(monkeypatch, model_id, adapter):
+    """A logged request, or a traceback that shows its locals, must not show the key or the Authorization header."""
+    from agent.model_adapter import ChannelRun
+
+    secret = "sk-repr-test-secret"
+    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {
+        "api_key": secret, "api_base": f"https://user:{secret}@gw.invalid/v1",
+        "extra_headers": {"X-Api-Key": secret}})
+    request = _request(model_id)
+    wire = adapter.build_request(request, ChannelRun(request, llm._channel_deps(), adapter.channel))
+    # The wire does carry the credential (LiteLLM kwargs, or the header and URL)...
+    assert secret in repr(wire.body) + repr(wire.headers) + wire.url
+    # ...but neither object's repr shows it.
+    for value in (request, wire):
+        assert secret not in repr(value)
+    assert model_id in repr(request)
+
+
 def test_a_request_is_resolved_through_the_facade_names(monkeypatch):
     """Replacing agent.llm's resolution names still changes what is sent."""
     monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {"api_key": "patched"})

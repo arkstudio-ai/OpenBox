@@ -9,6 +9,36 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 该手册说明目标盘点、执行服务补丁、视频技能同步、验收和回滚；须先完成旧桌面兼容更新，
 再发布依赖新回执的 Web 后端。手册不是生产已发布记录。
 
+## 2026-11-29 03:17 gw2 → `20261129-kernel-75b6af0f`（只发 backend），内核重构第一轮；评测过的开关只对内部工作区打开
+
+- 内容：`main@75b6af0f`（PR #242，内核重构第 0 到 2 步，计划 `docs/KERNEL_DSH_COMPARISON_20261128.md` 第 26 节）。默认行为不变的部分：依赖方向护栏、接口骨架、轨迹和记忆第一段改成插件、7 项缺陷修复（截断提示、`max_tokens` 只能调低、长度截断、摘要上限、结构化输出校验、格式化路径、`invalid` 工具）、Responses 通道复用连接、压缩后保留最新提问，以及上一条热修的全部内容。`video-production` 的 `SKILL.md` 拆成核心流程加两份参考文件（A8，不受开关控制；云桌面已先同步，见下一条）。
+- **开关**：`config/openbox.json` 新增 `agent_tuning`，8 个开关为 true（`relaxed_prompt`、`consistent_prompt_rules`、`tool_name_listing`、`resident_skill_catalogue`、`skill_reload_dedupe`、`prune_stale_skill_copies`、`skill_mention_rule`、`accepted_time_outside_system_prompt`），`workspaces` 只列 4 个内部工作区（`cloud_desktops.pool = internal` 的工作区）。其余工作区行为与开关全关相同；容器内核对过名单外的工作区读到 false。按计划 25.5，内部开一段时间、看真实会话后再放开（删掉 `workspaces` 或改名单，重启 backend）。
+- 评测依据：同一镜像代码在 gw2 上用 `openai/MiniMax-M3.1-Flash` 跑了两轮基线和一轮开关全开（24 题 × 3 遍，隔离容器、`--network bridge`、不连生产库，结果在 `docs/kernel-refactor/eval-results/minimax-*.json`）：完成率 82.6%（57/69）对基线较低的 70.0%，步数加提问 7.36 对 8.28，格式错误 0，token 9.2 万对上限 11.9 万，四条规则全过。资料查询 4 题因评测容器没给搜索密钥全部作废，带密钥另行重跑。
+- 镜像：`openbox-backend:20261129-kernel-75b6af0f` = `FROM 20261129-hotfix-33b2dd48` 叠 `33b2dd48..75b6af0f` 间 83 个后端文件、删 3 个改名前的旧文件（`agent/trajectory.py`、`agent/latency.py`、`tool/memory_tools.py`）。依赖（`pyproject.toml`、`uv.lock`）没变。镜像和运行中容器的 `/app` 都与 `main@75b6af0f` 按 `.dockerignore` 应有的 1,228 个文件逐字节一致（`releases/20261129-kernel-75b6af0f/patch/expected-app.sha`），多出的只有 Dockerfile 复制的 15 个样例素材；`main.create_app()` 可构造。trajectory-worker、frontend 不动；worker 不挂 `openbox.json`。
+- 迁移：无，业务库仍是 `mt8b4e6c1a2d`。
+- 过程：**第一次（03:12）失败并自动回退**：切换脚本的文件核对引用了这个版本没有的 `patch/release.sha`，新容器健康、库版本不变，但核对报错，按回滚流程写回 override 和 `openbox.json` 并重启回 `20261129-hotfix-33b2dd48`（healthy，restarts 0）。两次重启都在空闲门禁通过后，期间没有运行中的对话。核对改成在容器里 `sha256sum -c expected-app.sha`（先在新镜像上通过、在热修镜像上不通过）后第二次（03:16）：门禁一次通过，`pg_dump` 638M 存 `backups/20261129-kernel-75b6af0f/activation-20261128T191607Z.dump`，写开关，切 backend，healthy。
+- 验证：切换后 tracebacks 4 个，全是上一条记录里那 6 个 `needs_attention` 工作区的 `PurchaseUncertain`；ERROR 日志也只有这一类。上线时是凌晨，切换后几分钟内没有真实对话，**线上还没有一轮真实对话验证**。
+- 回滚：持有 `/opt/openbox/.deployment.lock`，把 `releases/20261129-kernel-75b6af0f/before-20261128T191607Z/` 里的 `docker-compose.override.yml` 和 `config/openbox.json` 写回，`docker compose up -d --no-deps --timeout 70 backend`（回 `20261129-hotfix-33b2dd48`）；无库回滚。只关开关不回镜像：删 `openbox.json` 的 `agent_tuning` 再重启 backend。脚本 `releases/20261129-kernel-75b6af0f/activate-main.sh <新tag> <旧tag> [--no-gate]`。
+
+## 2026-11-29 02:00–02:35 云桌面：视频 Skill 12 个文件、`cache_api.py`
+
+- 目标：开发桌面（`.env.wuying-dev`）和 gw2 生产桌面。生产目标从 `cloud_desktops` 取 `pool_state` 为 assigned（且 `status=running`）或 reserve 的 35 台，再对照本机账号 `ecd describe-desktops` 的实际状态：14 台 Running 处理；19 台库里标着在用、ECD 上查不到，2 台 Expired，均未处理（库里的 19 台可能是 ECD 侧已不存在的记录，未查原因）。已退役（retired）的 16 台不在范围内。
+- 每台处理前在 gw2 库里确认该工作区没有活着的运行租约、3 分钟内没有用户消息，忙的等最多 6 分钟。
+- **视频 Skill**：按 [WUYING_SANDBOX.md](WUYING_SANDBOX.md#wuying-latency-rollout) 第 4 步的脚本，源码 `main@75b6af0f`，开发桌面 + 14 台全部同步，12 个文件安装后摘要逐个校验通过；原文件和清单在各桌面 `/opt/openbox/skill-backups/video_prep_<时间>/`。开发桌面上改动的有 `SKILL.md`、`scripts/lint_prompt.py` 和 5 个参考文件，新增 `references/workflow-plan.md`、`workflow-produce.md`；在开发桌面上跑过 `lint_prompt.py` 和全部脚本的语法检查。这一步不重启执行服务。
+- **`cache_api.py`**（pip / npm 缓存放进任务临时目录，19 日热修的桌面端那一半）：只在当前文件正是热修前版本（`77c9fbff…`）时替换成 `main@75b6af0f` 版本（`d783affb…`，与 19 日热修原件逐字节一致）；原文件和 `stat` 存 `/opt/action_server/releases/cache_api_<时间>/`。开发桌面和 7 台生产桌面替换后重启 `openbox-action-server`，`is-active` 且本机 `/alive` 200；3 台本来就是新版本，未动。
+- **4 台预热桌面出过一次问题，已恢复**：它们的执行服务是 disabled / inactive，`/etc/openbox/action.env` 要到分配时才写。脚本替换后 `systemctl restart` 把服务拉起，因缺环境文件每 3 秒失败重启，脚本按失败换回原文件，但服务仍在重启循环里（约 2 分钟、36–43 次）。随后 `systemctl stop` + `reset-failed` 恢复成原来的 inactive，再只替换文件、不重启（`releases/cache_api_<时间>_idle/`），分配时服务启动即用新版本。**以后对桌面重启服务前先看服务原来是不是在运行。**
+- 回滚：视频 Skill 用备份目录里的 `originals/` 和 `manifest.json` 的权限写回；`cache_api.py` 用 `original-cache_api.py` 按 `original-stat.txt` 的属主和权限写回，原来在运行的再 `systemctl restart openbox-action-server`。
+
+## 2026-11-29 01:46 gw2 → `20261129-hotfix-33b2dd48`（只发 backend），找回 19 日热修，修项目目录回收
+
+- 内容：分支 `hotfix/gw2-20261128`（`33b2dd48`），从线上正在跑的 `main@d395d1d7` 开出，只带紧急修复：① 项目目录回收只比对本台桌面所属工作区的项目，说不清归属就整轮跳过；回收站按移入时间算 14 天（原来按目录自己的修改时间，用户删的项目会在下一轮被永久删除）；② 19 日的四个热修，11-28 那次从 main 全量构建时丢了：云桌面磁盘满时给出明确提示并把准备记为失败、权限请求 300 秒过期、提示模型把中间文件放在 `$TMPDIR`、pip / npm 缓存放进任务临时目录（`container/cache_api.py`；这次只进镜像，桌面端见上一条）；③ `memory.update` 对不存在的记忆返回 404；④ 英文、越南语推送标题缩到锁屏 24 字符以内，旧记录仍能翻译。这些修复也都在 `main@75b6af0f`（PR #242）里。
+- 部署记录缺 11-23 到 11-28 的几次发布（`20261127-*`、`20261128-media-templates-b39556a2`、`20261128-retire-soda-b18b3a47`、`20261128-bossip-feedback-d395d1d7`），不是本次做的，这里没有补。
+- 镜像：backend `openbox-backend:20261129-hotfix-33b2dd48` = `FROM openbox-backend:20261128-bossip-feedback-d395d1d7` 叠 9 个文件（`cron/reaper.py`、`memory/commands.py`、`notifications/templates.py`、`permission/permission.py`、`project/reclaim.py`、`sandbox/manager.py`、`sandbox/runtime_operation.py`、`tool/bash.py`、`/container/cache_api.py`）。叠之前核对线上容器和底镜像里这 9 个文件与 `d395d1d7` 逐字节一致；新镜像里这 9 个文件与 `33b2dd48` 一致，其余文件与底镜像一致；8 个模块可导入。构建目录 `/opt/openbox/releases/20261129-hotfix-33b2dd48/patch/`（`base.sha`、`release.sha`）。trajectory-worker（`20261125-chat-retry-5b822d02-worker`，里面本来就是热修版本）和 frontend 不动。
+- 迁移：无，业务库仍是 `mt8b4e6c1a2d`。配置文件未动。
+- 过程：持有发布锁；空闲门禁第一次即通过（运行中的对话 0、通话 0、3 分钟内用户消息 0）；`pg_dump` 638M 存 `/opt/openbox/backups/20261129-hotfix-33b2dd48/activation-20261128T174525Z.dump`；只切 backend，healthy；切换后核对运行中容器的 9 个文件与 `release.sha` 一致，`/api/auth/logto/config` 200，worker 和 frontend 的镜像与启动时间都没变。
+- 验证：启动后 3 分钟内有 6 个 traceback，全部是 `sandbox.desktop_activation` 的 `PurchaseUncertain: retained desktop missing from ECD`，来自 6 个 `desktop_activations.state = needs_attention` 的工作区，它们从 11-11 / 11-17 起已经重试 410–639 次，跟本次发布无关（这个文件没改）。没有在线上触发一次目录回收或权限过期来验收。
+- 回滚：持有 `/opt/openbox/.deployment.lock`，把 `releases/20261129-hotfix-33b2dd48/before-20261128T174525Z/docker-compose.override.yml` 写回，`docker compose up -d --no-deps --timeout 70 backend`；无库回滚。切换脚本 `releases/20261129-hotfix-33b2dd48/activate-backend.sh <新tag> <旧tag> [--no-gate]`。
+
 ## 2026-11-22 15:06 gw2 → `20261122-examplesheet-153a613c`（backend + trajectory-worker + frontend），样例引用策略与视频剪辑清单
 
 - 内容：`main@153a613c`（PR #229、#230）。**引用策略**：老板在样例卡上多选一；提示词里一次只给一条样例（自动匹配由 3 条改为 1 条）；样例有参考卡就只给参考卡，没有才退回「样子说明」或做法截断；不再带成品链接；有参考卡的样例不再读「样子说明」。**视频剪辑清单**：视频样例读卡时按成片找到对应的剪辑作业（`video_jobs.request_data` 的 `timeline` / `soundtrack`），整理成清单交给模型，参考卡多出「字体与字幕」「转场与特效」「配乐与配音」三节；清单存 `card_meta.edit` / `edit_lines`，后台样例页可展开看；抽帧改为每秒一张（8–32 张）并补各镜头中点，转写带句子时间。

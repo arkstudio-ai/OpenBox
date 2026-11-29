@@ -1,5 +1,7 @@
 # 提示词结构（第二轮 B1、B2、B6，2026-11-29）
 
+> 2026-11-29 第二次审查之后的改动：B1 补回了各家族共有的几条规则；B6 把伪造的 `<platform_context>` 转义，系统提示词在修复和助理模式下也保持稳定；A4 的 Skill 目录移出工具定义，放进提示词。细节见 `docs/KERNEL_DSH_COMPARISON_20261128.md` 第 29 节，本文其余部分是当时的记录。
+
 依据：`docs/KERNEL_DSH_COMPARISON_20261128.md` 第 4、20、21 节（表 B 的 B1、B2、B6），第 26 节。代码在分支 `worktree-agent-a9478e47c2c3bfe7d`，从 `main@75b6af0f` 开出。
 
 ## 三个开关

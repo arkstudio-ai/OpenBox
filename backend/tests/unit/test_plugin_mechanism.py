@@ -774,3 +774,52 @@ async def test_plugin_recovery_runs_before_the_external_effect_scan(monkeypatch)
         result = await recovery_service.recover_agent_work_once()
     assert calls[-3:] == ["inbox_resume", "plugin", "effects"]
     assert result.plugin_recovered == 2
+
+
+# ---------------------------------------------------------------------------
+# Item 12: question.ask accepts the kernel's kinds and registered ones only
+# ---------------------------------------------------------------------------
+
+
+class _ProbeCard:
+    kind = "probe_card"
+    tools = frozenset({"probe_tool"})
+
+    def asked(self, session):
+        return {"asked_in": session.workspace_id}
+
+    async def apply_locked(self, db, session, row, answer):
+        return {"title": "probe", "output": "applied", "metadata": answer.metadata}, []
+
+
+async def test_a_registered_kind_can_be_asked_from_the_tools_its_handler_names(state):
+    from db.models.question import QuestionCheckpoint
+    from tests.unit.test_durable_questions import checkpoint, read
+
+    def register(registry):
+        registry.add_question_continuation(_ProbeCard())
+    with ext.use(ext.KernelExtensions().add(_Plugin("probe.cards", register))):
+        request_id = await checkpoint(tool="probe_tool", continuation={"kind": "probe_card", "ref": "r1"})
+    row = await read(QuestionCheckpoint, request_id)
+    assert row.continuation == {"kind": "probe_card", "ref": "r1", "asked_in": "w1"}
+
+
+async def test_a_kind_no_handler_applies_is_refused_when_it_is_asked(state):
+    from question import question as q
+    from tests.unit.test_durable_questions import checkpoint
+    # The assistant (plan_exit) and the memory feature (memory_proposal) are left out.
+    with ext.use(ext.KernelExtensions()):
+        with pytest.raises(ValueError, match="Unsupported question continuation"):
+            await checkpoint(tool="plan_exit", continuation={"kind": "plan_exit"})
+        with pytest.raises(ValueError, match="Unsupported question continuation"):
+            await checkpoint(part_id="p2", tool="memory.remember",
+                             continuation={"kind": "memory_proposal", "memory_id": "m1"})
+        assert await q.list_pending("u1") == []
+
+
+async def test_the_memory_cards_still_save_their_workspace(state):
+    from db.models.question import QuestionCheckpoint
+    from tests.unit.test_durable_questions import checkpoint, read
+    request_id = await checkpoint(tool="memory_forget", continuation={"kind": "memory_forget", "memory_id": "m1"})
+    assert (await read(QuestionCheckpoint, request_id)).continuation == {
+        "kind": "memory_forget", "memory_id": "m1", "workspace_id": "w1"}

@@ -123,6 +123,8 @@ class PlanReviewContinuation:
     """An exact-plan review (``plan_exit``) the user approved or declined."""
 
     kind = "plan_exit"
+    #: The tool whose own call asks it (question.ask checks the call's part).
+    tools = frozenset({"plan_exit"})
 
     async def apply_locked(self, db, session, row, answer):
         from assistant.plans import apply_review

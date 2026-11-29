@@ -331,6 +331,12 @@ class ContinuationHandler(Protocol):
 
     Returns ``(tool result, bus events to publish after commit)``. Raising
     ``ValueError`` fails the continuation (the caller reports it to the user).
+    ``question.ask`` accepts only the kernel's kinds and registered ones.
+
+    Optional: ``tools``, the tools whose own call may ask a question of this
+    kind (``question.ask`` checks the call's part against them; no other
+    handler may name the same tool); ``asked(session)``, keys saved with the
+    continuation when such a question is asked.
     """
 
     kind: str
@@ -1468,7 +1474,8 @@ _INTERFACES: dict[str, _Interface] = {
     "tool admission": _Interface("ToolAdmission", ("name",), ("admit",), optional=_STAGE_OPTIONAL),
     "tool wrapper": _Interface("ToolWrapper", ("name", "order"), ("wrap",), optional=_STAGE_OPTIONAL),
     "tool finisher": _Interface("ToolFinisher", ("name",), ("finish",), optional=_STAGE_OPTIONAL),
-    "question continuation": _Interface("ContinuationHandler", ("kind",), ("apply_locked",)),
+    "question continuation": _Interface("ContinuationHandler", ("kind",), ("apply_locked",),
+                                        optional=("tools", "asked")),
     "answer interpreter": _Interface("AnswerInterpreter", ("name", "order"), ("interpret_locked",)),
     "card kind": _Interface("question.cards.CardKind", ("kind", "voice_label", "apply")),
     "execution space": _Interface("agent.execution_space.ExecutionSpace", ("name",), ("files", "processes")),
@@ -1698,6 +1705,12 @@ class KernelExtensions:
         _checked(handler, "question continuation")
         if handler.kind in self.question_continuations or handler.kind in KERNEL_CONTINUATIONS:
             raise ValueError(f"question continuation {handler.kind!r} is already registered")
+        tools = getattr(handler, "tools", frozenset())
+        if not isinstance(tools, (tuple, list, frozenset, set)) or not all(isinstance(tool, str) for tool in tools):
+            raise IncompleteRegistration(f"question continuation {handler.kind!r}: tools must list tool ids")
+        for other in self.question_continuations.values():
+            if set(tools) & set(getattr(other, "tools", ())):
+                raise ValueError(f"question continuation {handler.kind!r} names a tool {other.kind!r} names")
         self.question_continuations = {**self.question_continuations, handler.kind: handler}
 
     def add_answer_interpreter(self, interpreter: AnswerInterpreter) -> None:
@@ -2125,6 +2138,14 @@ def stops_tool_call(error: BaseException) -> bool:
 
 def question_continuation(kind: str | None) -> ContinuationHandler | None:
     return extensions().question_continuations.get(kind or "")
+
+
+def continuation_asked_from(tool: str | None) -> str | None:
+    """The registered kind whose ``tools`` name this tool (its own call asks it), or None."""
+    for kind, handler in extensions().question_continuations.items():
+        if tool in getattr(handler, "tools", ()):
+            return kind
+    return None
 
 
 def answer_interpreters() -> tuple[AnswerInterpreter, ...]:

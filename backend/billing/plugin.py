@@ -1,0 +1,53 @@
+"""Billing as a kernel plugin (docs/kernel-refactor/billing-plugin.md).
+
+The kernel no longer imports this package. What it called directly is
+registered here and reached through ``agent.extensions``:
+
+- ``CreditMeter`` (the model meter): ``UsageMeter.start`` admits and opens the
+  meter of every model call, at the place ``agent.llm`` used to call it; the
+  kernel settles it with ``UsageMeter.finish``. The price step for compaction
+  is ``billing.pricing.long_context_cutoff``.
+- ``PlanConfirmationGate`` (an answer gate): the confirming answer of a priced
+  plan card is checked against the balance and the credit cap before anything
+  applies it, and the plan is stamped confirmed in the transaction that
+  accepts it (``billing.plan_quote``).
+
+``BILLING_MODE`` (off, shadow, enforce) is still read per call by
+``billing.service``, so the plugin is registered in every mode. Every name is
+looked up when it is called, so ``billing.service.UsageMeter.start`` and the
+``billing.plan_quote`` functions stay the places tests replace.
+"""
+from __future__ import annotations
+
+
+class CreditMeter:
+    name = "billing.usage_meter"
+
+    async def start(self, *, model_id, session_id, user_id, message_id, kind):
+        from billing.service import UsageMeter
+        return await UsageMeter.start(model_id=model_id, session_id=session_id,
+                                      user_id=user_id, message_id=message_id, kind=kind)
+
+    def long_context_cutoff(self, model_id):
+        from billing.pricing import long_context_cutoff
+        return long_context_cutoff(model_id)
+
+
+class PlanConfirmationGate:
+    name = "billing.plan_quote"
+
+    async def check(self, session_id, questions, answers):
+        from billing.plan_quote import gate_answer
+        await gate_answer(session_id, questions, answers)
+
+    def accepted_locked(self, session, questions, answers):
+        from billing.plan_quote import mark_confirmed
+        mark_confirmed(session, questions, answers)
+
+
+class BillingPlugin:
+    name = "billing"
+
+    def register(self, registry) -> None:
+        registry.set_model_meter(CreditMeter())
+        registry.add_answer_gate(PlanConfirmationGate())

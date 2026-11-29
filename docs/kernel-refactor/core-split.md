@@ -72,7 +72,7 @@
 
 ## 没做的
 
-- **输出截断的统一入口和溢出文件的存放位置。** 截断在 `tool/tool.py` 的 `define_tool`、`agent/task_handoff.py`、`agent/subagent_runtime.py` 三处调用 `tool/truncation.py`，不在这次拆分的三个函数里；`tool/tool.py` 这一轮归别的改动。把溢出文件写进沙箱会改变行为，要单独加 `agent_tuning` 开关。
+- **输出截断的统一入口和溢出文件的存放位置。** 截断在 `tool/tool.py` 的 `define_tool`、`agent/task_handoff.py`、`agent/subagent_runtime.py` 三处调用 `tool/truncation.py`，不在这次拆分的三个函数里；`tool/tool.py` 这一轮归别的改动。把溢出文件写进沙箱会改变行为，要单独加 `agent_tuning` 开关。（第二轮第二波已做：入口 `bound_tool_output`，开关 `tool_output_overflow_in_sandbox`，见 `cleanup-round2.md`。）
 - **带上层 import 的辅助没搬：** `_build_system_prompt`、`_insert_reminders`、`_report_candidate_identity` / `_assistant_admission_only`。搬走会让 import 基线逐条换文件（总数不变），留给助理、提示词段落那一波。
 - **原生工具搜索的绑定**（`_bind_provider_tools` 里约 130 行）不依赖上层，可以再拆成独立模块；这一轮没拆。
 - **产品逻辑没搬出内核：** 助理、记忆、Light、视频的调用点原样留在各阶段里。

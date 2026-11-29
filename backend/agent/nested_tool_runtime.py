@@ -116,8 +116,8 @@ class NestedToolRuntime:
                 "nested_batch_recursion",
             )
             return
-        from memory.transient_tools import memory_operation
-        if memory_operation(call.tool_id, {"input": call.args}):
+        from agent.extensions import transient_operation
+        if transient_operation(call.tool_id, {"input": call.args}):
             call.direct_result = _blocked(
                 "Nested source read unavailable",
                 "Call memory and task reads directly so their temporary results retain authorization and version checks.",

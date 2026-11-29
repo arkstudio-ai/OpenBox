@@ -3,13 +3,15 @@
 Truncates tool output to MAX_LINES/MAX_BYTES, keeping the beginning and the
 end, and saves the full output to a file on the backend host for operators.
 The model is not told about that file: its file tools run in the sandbox and
-cannot reach the backend host. Includes periodic cleanup of old files.
+cannot reach the backend host. ``bound_tool_output`` is the one entry point
+the kernel uses; with ``agent_tuning.tool_output_overflow_in_sandbox`` it also
+writes the full output into the session's sandbox and names that file.
+Includes periodic cleanup of old files on the backend host.
 """
 import asyncio
 import os
 import time
 from dataclasses import dataclass
-from pathlib import Path
 
 from core.log import create_logger
 
@@ -39,7 +41,10 @@ def _get_data_dir() -> str:
 class TruncateResult:
     content: str
     truncated: bool = False
+    #: The full output on the backend host, for operators; the model cannot read it.
     output_path: str | None = None
+    #: The full output in the session's sandbox, named in ``content`` (overflow switch on).
+    sandbox_path: str | None = None
 
 
 # Share of the line and byte budget kept from the end of the output when both
@@ -143,13 +148,30 @@ async def truncate_output(
     """
     if not text:
         return TruncateResult(content="", truncated=False)
+    cut = _cut(text, max_lines, max_bytes, direction)
+    if cut is None:
+        return TruncateResult(content=text, truncated=False)
+    return TruncateResult(
+        content=_join(cut, OMITTED_NOTE),
+        truncated=True,
+        output_path=_save_full_output(text),
+    )
 
+
+@dataclass(frozen=True)
+class _Cut:
+    head: str
+    tail: str
+    omitted_lines: int
+    omitted_bytes: int
+
+
+def _cut(text: str, max_lines: int, max_bytes: int, direction: str) -> _Cut | None:
+    """The kept beginning and end of ``text``; None when it is within the limits."""
     total_lines = text.count("\n") + 1
     total_bytes = len(text.encode("utf-8"))
-
-    # Check if within limits
     if total_lines <= max_lines and total_bytes <= max_bytes:
-        return TruncateResult(content=text, truncated=False)
+        return None
 
     if direction == "head":
         tail_lines = tail_bytes = 0
@@ -166,17 +188,96 @@ async def truncate_output(
         tail = tail[1:]
 
     kept_lines = (head.count("\n") + 1 if head else 0) + (tail.count("\n") + 1 if tail else 0)
-    note = OMITTED_NOTE.format(
-        lines=max(total_lines - kept_lines, 0),
-        bytes=total_bytes - len(head.encode("utf-8")) - len(tail.encode("utf-8")),
+    return _Cut(
+        head=head,
+        tail=tail,
+        omitted_lines=max(total_lines - kept_lines, 0),
+        omitted_bytes=total_bytes - len(head.encode("utf-8")) - len(tail.encode("utf-8")),
     )
-    content = "\n\n".join(part for part in (head, note, tail) if part)
 
-    return TruncateResult(
-        content=content,
-        truncated=True,
-        output_path=_save_full_output(text),
-    )
+
+def _join(cut: _Cut, note_template: str, **fields) -> str:
+    note = note_template.format(lines=cut.omitted_lines, bytes=cut.omitted_bytes, **fields)
+    return "\n\n".join(part for part in (cut.head, note, cut.tail) if part)
+
+
+#: Where the full output goes in the session's sandbox (agent_tuning
+#: ``tool_output_overflow_in_sandbox``). ``/tmp`` keeps it out of the user's
+#: project; the read and grep tools accept absolute paths there.
+SANDBOX_OVERFLOW_DIR = "/tmp/openbox-tool-output"
+#: A sandbox that does not take the file within this long gets today's note.
+SANDBOX_WRITE_TIMEOUT_S = 15.0
+SANDBOX_NOTE = (
+    "[... {lines} lines ({bytes} bytes) omitted from the middle of this output. "
+    "The full output is saved in the sandbox at {path}: read a range of it with "
+    "the read tool (offset/limit), or search it with grep. ...]"
+)
+
+
+async def bound_tool_output(text: str, ctx=None) -> TruncateResult:
+    """Bound a tool result to what the model is shown; the one entry point for it.
+
+    ``define_tool`` passes the call's ``ToolContext``. The two outbox
+    projections of a child's result (``agent.task_handoff``,
+    ``agent.subagent_runtime``) pass none: they run inside a database
+    transaction and must not reach a sandbox.
+
+    With ``agent_tuning.tool_output_overflow_in_sandbox`` on for the call's
+    workspace, a result over the limits is also written to the call's file
+    system (``ctx.files``, the sandbox unless an execution space chose
+    another) and the note names that path, so the model can read the omitted
+    part. Without a context, a file system or a working sandbox the result is
+    truncated exactly as before. The copy on the backend host is kept either
+    way.
+    """
+    if ctx is not None and text:
+        cut = _cut(text, MAX_LINES, MAX_BYTES, "both")
+        if cut is not None:
+            files = _overflow_files(ctx)
+            if files is not None:
+                path = await _write_overflow(files, text)
+                if path is not None:
+                    return TruncateResult(
+                        content=_join(cut, SANDBOX_NOTE, path=path),
+                        truncated=True,
+                        output_path=_save_full_output(text),
+                        sandbox_path=path,
+                    )
+    return await truncate_output(text)
+
+
+def _overflow_files(ctx):
+    """The call's file system when the switch is on and a sandbox is usable, else None."""
+    from core.config import agent_tuning_enabled
+    try:
+        enabled = agent_tuning_enabled("tool_output_overflow_in_sandbox", getattr(ctx, "workspace_id", None) or None)
+    except Exception:
+        # A configuration that cannot be read must not fail the tool call.
+        enabled = False
+    if not enabled or getattr(ctx, "sandbox_error", None):
+        return None
+    try:
+        files = ctx.files
+    except Exception:
+        return None
+    return files if getattr(files, "write_file", None) is not None else None
+
+
+async def _write_overflow(files, text: str) -> str | None:
+    """Write ``text`` to a new overflow file; its path, or None when the sandbox did not take it."""
+    from core.identifier import ascending
+    path = f"{SANDBOX_OVERFLOW_DIR}/{ascending('tool')}.txt"
+    try:
+        await asyncio.wait_for(files.write_file(path, text), SANDBOX_WRITE_TIMEOUT_S)
+    except Exception as exc:
+        from agent.driver import LeaseLostError
+        from agent.extensions import tool_control_exceptions
+        from question.runtime import RunRevoked
+        if isinstance(exc, (RunRevoked, LeaseLostError, *tool_control_exceptions())):
+            raise
+        log.warning(f"Could not write the tool output overflow to the sandbox: {type(exc).__name__}")
+        return None
+    return path
 
 
 async def cleanup_old_outputs() -> int:
@@ -225,11 +326,3 @@ def start_cleanup_task():
     if _cleanup_task is None or _cleanup_task.done():
         _cleanup_task = asyncio.create_task(_cleanup_loop())
         log.info("Started truncation cleanup task")
-
-
-def stop_cleanup_task():
-    """Stop the periodic cleanup task."""
-    global _cleanup_task
-    if _cleanup_task and not _cleanup_task.done():
-        _cleanup_task.cancel()
-        _cleanup_task = None

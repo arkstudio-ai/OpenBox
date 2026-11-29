@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session as SyncSession
 
 from bus import bus
 from core.log import create_logger
-from db.base import get_db_session
+from db.base import get_db_session, hold_for_transaction
 from db.models.question import QuestionCheckpoint, SessionExecution
 from session.internal_parts import begin_session_write, lock_owned_session, session_exposure_lock
 
@@ -457,13 +457,19 @@ async def lock_for_write(db, session_id: str, user_id: str, *, fence: bool = Tru
 
 
 async def execution_locked(db, session_id: str, user_id: str) -> SessionExecution:
-    """Caller must already hold the owned session row's write lock."""
+    """Caller must already hold the owned session row's write lock.
+
+    The row stays loaded for the rest of the transaction, so later reads of
+    it under the same lock (recording markers, admission) do not select it
+    again.
+    """
     execution = await db.get(SessionExecution, session_id)
     if execution is None:
         execution = SessionExecution(session_id=session_id, user_id=user_id, generation=0,
                                      run_progress=False, resume_pending=False, updated_at=now())
         db.add(execution)
         await db.flush()
+    hold_for_transaction(db, execution)
     return execution
 
 

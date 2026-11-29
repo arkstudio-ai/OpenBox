@@ -1297,9 +1297,9 @@ def _error_result(
 
 async def _project_result(raw: dict) -> dict:
     """Store only a bounded, public ToolResult projection in the outbox."""
-    from tool.truncation import truncate_output
+    from tool.truncation import bound_tool_output
 
-    truncated = await truncate_output(str(raw.get("output") or ""))
+    truncated = await bound_tool_output(str(raw.get("output") or ""))
     raw_metadata = raw.get("metadata")
     raw_metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
     metadata: dict[str, Any] = {}

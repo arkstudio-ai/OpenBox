@@ -875,7 +875,7 @@ async def _woken_assistant_turn(monkeypatch, prompt):
 
 async def test_a_woken_turn_adopts_the_recall_started_when_its_input_was_claimed(monkeypatch):
     """The routing call starts at the claim, while the run is still starting up."""
-    from agent import recall_ahead
+    from memory import recall_ahead
     callers, payloads = await _woken_assistant_turn(monkeypatch, "帮我安排一下今天的工作 CLAIMRECALL")
     # One recall for the turn: the one started at the claim, adopted by the run.
     assert len(callers) == 1 and callers[0].startswith("recall-ahead:")
@@ -886,7 +886,7 @@ async def test_a_woken_turn_adopts_the_recall_started_when_its_input_was_claimed
 async def test_a_claim_recall_that_asked_something_else_is_dropped(monkeypatch):
     """A different question at the claim never reaches the turn; the run recalls itself."""
     import asyncio
-    from agent import recall_ahead
+    from memory import recall_ahead
     real = recall_ahead.recall_inputs
     at_claim = []
 

@@ -90,6 +90,8 @@ class ModelAdapter(Protocol):
 - Responses 通道没有网关观测（`agent.gateway.Observation`）和它的首包/空闲期限，只有 `stream_llm` 的 `bounded_stream`。
 - 两条通道的压缩请求未完整结束时报错文字不同。
 
+（第二轮第二波：这四处放到了开关 `unified_model_channel_rules` 后面，打开时 Responses 通道按 LiteLLM 的规则走；门面里请求解析出错的那一半在合并时也放到了同一个开关后面（`round2-wave2.md`）。见 `cleanup-round2.md`。“两份尾部修复”也已收敛到一个原语，见同一文件。）
+
 ## 留给以后的
 
 - 上下文窗口和图片能力的族规则还在 `agent/compaction.py`、`agent/vision.py`，能力表调用它们。把规则搬进能力表、让这两个文件改读表，要改不归模型层的文件。

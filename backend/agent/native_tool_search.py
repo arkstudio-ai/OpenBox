@@ -18,7 +18,7 @@ import json
 import re
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -43,8 +43,6 @@ OPENAI_TOOL_SEARCH_PARAMETERS = {
     "required": ["query"],
     "additionalProperties": False,
 }
-NATIVE_CAPABILITY_STATE_KEY = "native_capabilities"
-NATIVE_CAPABILITY_STATE_VERSION = 1
 DEFAULT_NATIVE_CAPABILITY_TTL_SECONDS = 30 * 60
 
 
@@ -54,15 +52,6 @@ class NativeProtocolError(RuntimeError):
 
 class NativeFeatureUnsupported(RuntimeError):
     """A provider rejected Tool Search before emitting any response event."""
-
-
-class NativeHTTPError(RuntimeError):
-    """A non-feature HTTP error that must not trigger a portable replay."""
-
-    def __init__(self, status_code: int, body: str) -> None:
-        self.status_code = status_code
-        self.body = str(body)[:2_000]
-        super().__init__(f"Responses API {status_code}: {self.body[:200]}")
 
 
 @dataclass(frozen=True)
@@ -154,71 +143,10 @@ class NativeCapabilityCache:
                 self._records.pop(cache_key, None)
         return record
 
-    def load_session_state(
-        self,
-        session_id: str,
-        state: Mapping[str, Any] | None,
-        *,
-        now: float | None = None,
-    ) -> None:
-        """Load the private projection stored under session tool exposure state."""
 
-        current = time.time() if now is None else now
-        root = dict(state or {}).get(NATIVE_CAPABILITY_STATE_KEY)
-        if not isinstance(root, dict) or root.get("version") != NATIVE_CAPABILITY_STATE_VERSION:
-            return
-        entries = root.get("entries")
-        if not isinstance(entries, dict):
-            return
-        for key_digest, raw in entries.items():
-            if (
-                not isinstance(key_digest, str)
-                or len(key_digest) != 64
-                or not isinstance(raw, dict)
-                or raw.get("status") not in {"supported", "unsupported"}
-            ):
-                continue
-            try:
-                expires_at = float(raw.get("expires_at"))
-            except (TypeError, ValueError):
-                continue
-            record = NativeCapabilityRecord(
-                status=raw["status"],
-                expires_at=expires_at,
-                reason=str(raw.get("reason") or "")[:256],
-            )
-            if record.active(current):
-                self._records[(session_id, key_digest)] = record
-
-    def project_session_state(
-        self,
-        session_id: str,
-        state: Mapping[str, Any] | None,
-        *,
-        now: float | None = None,
-    ) -> dict[str, Any]:
-        """Return a copy suitable for the existing private session JSON column."""
-
-        current = time.time() if now is None else now
-        projected = json.loads(json.dumps(dict(state or {})))
-        entries: dict[str, dict[str, Any]] = {}
-        for (record_session, key_digest), record in sorted(self._records.items()):
-            if record_session != session_id or not record.active(current):
-                continue
-            entries[key_digest] = {
-                "status": record.status,
-                "expires_at": record.expires_at,
-                "reason": record.reason,
-            }
-        projected[NATIVE_CAPABILITY_STATE_KEY] = {
-            "version": NATIVE_CAPABILITY_STATE_VERSION,
-            "entries": entries,
-        }
-        return projected
-
-
-# Process-local hot cache. Durable session state remains authoritative and is
-# loaded into this cache by the loop before deciding a native request.
+# Process-local hot cache. Durable session state remains authoritative
+# (session.internal_parts provider fallback status) and is loaded into this
+# cache by the loop before deciding a native request.
 NATIVE_CAPABILITY_CACHE = NativeCapabilityCache()
 
 
@@ -826,91 +754,3 @@ def build_openai_native_replay_sequence(
     if search_stage == "called":
         raise NativeProtocolError("provider replay has an unfinished search call")
     return output
-
-
-def build_openai_native_replay_input(
-    records: Iterable[Mapping[str, Any]],
-) -> list[dict[str, Any]]:
-    """Rebuild only validated, ordered opaque Tool Search transcript items."""
-
-    return [
-        entry["item"]
-        for entry in build_openai_native_replay_sequence(records)
-    ]
-
-
-async def stream_openai_responses_json(
-    client: Any,
-    *,
-    url: str,
-    headers: Mapping[str, str],
-    payload: Mapping[str, Any],
-) -> AsyncIterator[dict[str, Any]]:
-    """Yield raw Responses SSE JSON while classifying only pre-stream 4xx.
-
-    ``client`` intentionally follows the small ``httpx.AsyncClient`` surface
-    instead of being constructed here.  The production adapter can reuse its
-    configured timeout/client, and tests capture the actual POST wire rather
-    than asserting kwargs passed to a higher-level SDK.
-    """
-
-    async with client.stream(
-        "POST",
-        url,
-        headers=dict(headers),
-        json=json.loads(json.dumps(dict(payload))),
-    ) as response:
-        if response.status_code != 200:
-            raw_body = await response.aread()
-            body = raw_body.decode("utf-8", errors="replace")
-            if is_explicit_native_unsupported(response.status_code, body):
-                raise NativeFeatureUnsupported(
-                    f"Responses native Tool Search unsupported ({response.status_code})"
-                )
-            raise NativeHTTPError(response.status_code, body)
-
-        async for line in response.aiter_lines():
-            if not line.startswith("data: "):
-                continue
-            data_text = line[6:]
-            if data_text == "[DONE]":
-                return
-            try:
-                data = json.loads(data_text)
-            except json.JSONDecodeError as exc:
-                raise NativeProtocolError("invalid Responses SSE JSON") from exc
-            if not isinstance(data, dict):
-                raise NativeProtocolError("Responses SSE data must be an object")
-            yield data
-
-
-async def stream_with_native_fallback(
-    *,
-    session_id: str,
-    key: NativeCapabilityKey,
-    cache: NativeCapabilityCache,
-    native_factory: Callable[[], AsyncIterator[dict[str, Any]]],
-    portable_factory: Callable[[], AsyncIterator[dict[str, Any]]],
-    ttl_seconds: int = DEFAULT_NATIVE_CAPABILITY_TTL_SECONDS,
-) -> AsyncIterator[dict[str, Any]]:
-    """Fallback once only when unsupported is proven before the first event."""
-
-    emitted = False
-    try:
-        async for event in native_factory():
-            emitted = True
-            yield event
-    except NativeFeatureUnsupported as exc:
-        if emitted:
-            raise
-        cache.record(
-            session_id,
-            key,
-            "unsupported",
-            ttl_seconds=ttl_seconds,
-            reason=str(exc),
-        )
-        async for event in portable_factory():
-            yield event
-        return
-    cache.record(session_id, key, "supported", ttl_seconds=ttl_seconds)

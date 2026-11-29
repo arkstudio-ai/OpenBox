@@ -107,8 +107,14 @@ class Observation:
                 and self.failure_phase in {"connect", "tls"}):
             error._openbox_pre_dispatch = PreDispatchFailure(self.failure_phase)
 
-    async def chunks(self, stream):
+    async def chunks(self, stream, progress=None):
+        """``stream`` under the progress deadlines; ``progress(chunk)`` says whether a chunk is model progress.
+
+        The default reads Chat Completions chunks; the Responses adapter passes
+        its own rule for SSE events.
+        """
         iterator = stream.__aiter__()
+        is_progress = progress or _chat_progress
         while True:
             try:
                 async with asyncio.timeout_at(self.deadline):
@@ -117,11 +123,7 @@ class Observation:
                 return
             except TimeoutError as exc:
                 raise GatewayTimeout("first_progress" if self.first_progress_ms is None else "stream_idle") from exc
-            # Role-only chunks and SSE heartbeats do not prove model progress.
-            choices = getattr(chunk, "choices", []) or []
-            if any(getattr(c, "finish_reason", None) or any(
-                    getattr(getattr(c, "delta", None), field, None)
-                    for field in ("content", "reasoning_content", "tool_calls", "function_call")) for c in choices):
+            if is_progress(chunk):
                 if self.first_progress_ms is None:
                     self.first_progress_ms = (time.monotonic() - self.started) * 1000
                 self.deadline = asyncio.get_running_loop().time() + self.idle_seconds
@@ -147,6 +149,14 @@ class Observation:
             "status": self.status, "error": (type(error).__name__ if error else self.error)
                 if outcome != "completed" else None,
         }, ensure_ascii=False))
+
+
+def _chat_progress(chunk) -> bool:
+    # Role-only chunks and SSE heartbeats do not prove model progress.
+    choices = getattr(chunk, "choices", []) or []
+    return any(getattr(c, "finish_reason", None) or any(
+        getattr(getattr(c, "delta", None), field, None)
+        for field in ("content", "reasoning_content", "tool_calls", "function_call")) for c in choices)
 
 
 async def _on_request(request):
@@ -204,10 +214,13 @@ def responses_client():
     Completed SSE bodies are drained (as for the SDK pool) so the
     connection goes back to the pool; a cancelled or unfinished stream
     closes its connection instead. ``close_clients`` closes it on shutdown.
+    The request hook traces transport phases only while an ``Observation``
+    dispatches (agent_tuning ``unified_model_channel_rules``); otherwise it
+    does nothing.
     """
     from agent.sse_transport import preserve_completed_sse
     return _pooled(_responses_clients, lambda: httpx.AsyncClient(
-        event_hooks={"response": [preserve_completed_sse]},
+        event_hooks={"request": [_on_request], "response": [preserve_completed_sse]},
         limits=httpx.Limits(max_connections=None, max_keepalive_connections=20, keepalive_expiry=30)))
 
 

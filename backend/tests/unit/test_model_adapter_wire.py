@@ -589,7 +589,12 @@ async def _run_facade(case: dict, monkeypatch) -> dict:
                           _native_tool_plan=None, _native_portable_tools=None, _native_portable_system=None,
                           _native_record_capability=None)
     wrapper = _Wrapper()
-    with use(_registry(wrapper)):
+    registry = _registry(wrapper)
+    # The meter the facade called directly before billing became a plugin; the
+    # recording (made before that change) pins it to the same calls.
+    from billing.plugin import CreditMeter
+    registry.set_model_meter(CreditMeter())
+    with use(registry):
         events = [event async for event in llm.stream_llm(
             SimpleNamespace(name="build"), ["System"], case["messages"], _tools() if case["tools"] else {},
             case["model"], ctx, variant=case.get("variant"), tool_choice=case.get("tool_choice"),

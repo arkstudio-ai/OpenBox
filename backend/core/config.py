@@ -194,6 +194,17 @@ class AgentTuningConfig(BaseModel):
     #: B5: one Skill override rule for every listing: built-in names are
     #: reserved, then project > user > host-global (skill/precedence.py).
     unified_skill_registry: bool = False
+    #: Section 11 defect: write the full output of a truncated tool result into
+    #: the session's sandbox, where the read and grep tools can reach it, and
+    #: point the model at that path (tool/truncation.py). Without a sandbox the
+    #: result is truncated as before.
+    tool_output_overflow_in_sandbox: bool = False
+    #: The Responses channel follows the Chat Completions channel's rules
+    #: (agent/model_responses.py): a reply cut at the output limit is kept
+    #: and marked truncated, a request that cannot be built is an error
+    #: event, an unfinished compaction reads the same, and the gateway
+    #: observation (timing log, first-progress and idle deadlines) applies.
+    unified_model_channel_rules: bool = False
     workspaces: list[str] = []
 
 

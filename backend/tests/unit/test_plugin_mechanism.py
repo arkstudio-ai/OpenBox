@@ -377,3 +377,140 @@ async def test_a_task_resume_claim_without_the_task_participant_is_refused():
     with ext.use(production), pytest.raises(ValueError, match="assistant/task_resume"):
         await reserve_run(session_id, _user_id, claims=(resume_claim("command-1"),))
     assert await get_driver_state(session_id) is None
+
+
+# ---------------------------------------------------------------------------
+# Item 4: the Inbox asks the registered hold checks, and recovery isolates sessions
+# ---------------------------------------------------------------------------
+
+
+class _InboxHold:
+    """A second product's hold check: held at the Inbox claim, refusing at reservation or delivery."""
+
+    name = "probe.inbox_hold"
+
+    def __init__(self, *, held_at_claim=(), refuse_reserve=None, refuse_delivery=None):
+        self.held_at_claim, self.refuse_reserve = set(held_at_claim), dict(refuse_reserve or {})
+        self.refuse_delivery = refuse_delivery
+        self.points = []
+
+    async def held_locked(self, db, session, point, *, lock=False, claims=()):
+        self.points.append(point)
+        return "held" if point is ext.HoldPoint.INPUT_CLAIM and session.id in self.held_at_claim else None
+
+    async def require_locked(self, db, session, point, *, lock=False, claims=()):
+        self.points.append(point)
+        if point is ext.HoldPoint.RUN_RESERVE and session.id in self.refuse_reserve:
+            raise self.refuse_reserve[session.id]
+
+    async def held(self, session_id, user_id, point):
+        return None
+
+    async def require(self, session_id, user_id, point, *, abort=None):
+        self.points.append(point)
+        if point is ext.HoldPoint.ATTACHMENTS and self.refuse_delivery is not None:
+            raise self.refuse_delivery
+
+
+def _holding(check):
+    def register(registry):
+        registry.add_hold_check(check)
+        registry.add_outcome_classifier(_HoldClassifier())
+    return ext.KernelExtensions().add(_Plugin("probe.holds", register))
+
+
+@pytest.fixture
+def fake_drive(monkeypatch):
+    """The Inbox driver task without the model: settle the claimed input and release."""
+    from agent import inbox
+    driven = []
+
+    async def drive(lease, batch):
+        driven.append(lease.session_id)
+        await inbox.settle_claimed_inbox_items(lease, result_message_id=None, outcome="succeeded")
+        await lease.release(session_status="idle")
+
+    monkeypatch.setattr(inbox, "_drive_claimed", drive)
+    return driven
+
+
+async def _accepted(prompt="wake"):
+    from agent import inbox
+    user_id, _project_id, session_id, _other = await _seed()
+    receipt = await inbox.accept_inbox_item(session_id=session_id, user_id=user_id, delivery="followup",
+                                            prompt=prompt)
+    return user_id, session_id, receipt
+
+
+async def test_a_second_hold_check_keeps_inbox_input_accepted(fake_drive):
+    from agent import inbox
+    user_id, session_id, receipt = await _accepted()
+    check = _InboxHold(held_at_claim={session_id})
+    with ext.use(_holding(check)):
+        assert await inbox.wake_inbox_session(session_id, user_id) is None
+        await inbox.quiesce_inbox_tasks(timeout=5)
+    assert fake_drive == [] and ext.HoldPoint.INPUT_CLAIM in check.points
+    assert (await inbox.get_inbox_item(receipt.id, user_id=user_id)).state == "accepted"
+
+
+async def test_a_hold_refusing_the_reservation_leaves_the_input_and_recovery_goes_on(fake_drive):
+    from agent import inbox
+    held_user, held_session, held_receipt = await _accepted("held")
+    broken_user, broken_session, _broken_receipt = await _accepted("broken")
+    free_user, free_session, free_receipt = await _accepted("free")
+    check = _InboxHold(refuse_reserve={held_session: _Held("paused elsewhere"),
+                                       broken_session: RuntimeError("hold check bug")})
+    with ext.use(_holding(check)):
+        assert await inbox.wake_inbox_session(held_session, held_user) is None
+        resumed = await inbox.resume_claimable_inbox_sessions()
+        await inbox.quiesce_inbox_tasks(timeout=5)
+    # The held session and the failing one are skipped; every other session still wakes.
+    assert free_session in resumed and held_session not in resumed and broken_session not in resumed
+    assert fake_drive == [free_session]
+    assert (await inbox.get_inbox_item(held_receipt.id, user_id=held_user)).state == "accepted"
+    assert (await inbox.get_inbox_item(free_receipt.id, user_id=free_user)).state == "settled"
+
+
+async def test_a_second_hold_check_stops_attachment_delivery(monkeypatch):
+    from agent import inbox
+    from agent.driver import reserve_run
+    user_id, session_id, _receipt = await _accepted()
+    check = _InboxHold(refuse_delivery=_Held("paused before delivery"))
+    with ext.use(_holding(check)):
+        lease = await reserve_run(session_id, user_id)
+        try:
+            with pytest.raises(_Held):
+                await inbox.deliver_claimed_attachments(lease)
+        finally:
+            await lease.release(session_status="idle")
+    assert check.points[-1] is ext.HoldPoint.ATTACHMENTS
+
+
+async def test_a_hold_raised_while_delivering_an_item_is_not_a_delivery_failure(monkeypatch):
+    from agent import inbox
+    from agent.driver import reserve_run
+    user_id, session_id, _receipt = await _accepted()
+    recorded = []
+
+    async def claimed_items(lease, *, item_ids):
+        return (inbox._ClaimedDeliveryItem(id="item-1", attachments=("asset-1",), origin_ref={},
+                                           delivery_attempts=0, delivery_last_error=None),)
+
+    async def deliver(*_args, **_kwargs):
+        raise _Held("paused while delivering")
+
+    async def record_failure(lease, *, item_id, error):
+        recorded.append(item_id)
+        return 1, False
+
+    monkeypatch.setattr(inbox, "_claimed_delivery_items", claimed_items)
+    monkeypatch.setattr("sandbox.assets.deliver_asset_ids", deliver)
+    monkeypatch.setattr(inbox, "_record_delivery_failure", record_failure)
+    with ext.use(_holding(_InboxHold())):
+        lease = await reserve_run(session_id, user_id)
+        try:
+            with pytest.raises(_Held):
+                await inbox._deliver_claimed_attachments(lease)
+        finally:
+            await lease.release(session_status="idle")
+    assert recorded == []

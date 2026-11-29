@@ -13,7 +13,7 @@ from memory import packet, readers, service
 from memory.policy import MemoryAccessDenied
 from memory.read_contract import check
 from tests.unit.test_memory_write_protocol import setup
-from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
+from tests.unit.test_assistant_foundation import assistant_database, stranger  # noqa: F401
 
 
 def allowed():
@@ -129,6 +129,8 @@ async def test_packet_state_batches_fresh_settings_clock_and_revocations(monkeyp
 async def test_authority_reads_current_session_even_if_identity_map_is_stale(monkeypatch, changed):
     from sqlalchemy import update
     _, turn = await context(monkeypatch)
+    if "user_id" in changed:  # someone real: PostgreSQL checks the new owner exists
+        changed = {"user_id": (await stranger()).user_id}
     async with get_db_session() as db:
         cached = await db.get(Session, turn.session_id)
         assert cached is not None

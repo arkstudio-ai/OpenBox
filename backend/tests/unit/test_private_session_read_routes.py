@@ -31,8 +31,9 @@ READ_ROUTES = ("todo", "diff", "diff/step", "plan")
 
 @pytest.fixture
 async def read_world(monkeypatch):
-    # Todo uses the pre-ORM kv_store. PG is migrated by the disposable-db
-    # runner; file SQLite needs the same legacy-table bootstrap as the app.
+    # Todo uses the pre-ORM kv_store. On PG the assistant_database fixture
+    # creates it as the migration does; file SQLite needs the same
+    # legacy-table bootstrap as the app.
     from db.base import _ensure_single_user_legacy_tables
     async with get_engine().begin() as connection:
         await connection.run_sync(_ensure_single_user_legacy_tables)

@@ -1,9 +1,12 @@
 """Rollout switches for the step-1 prompt and skill-loading changes."""
 
+import json
+
 import pytest
+from pydantic import ValidationError
 
 import core.config as config_mod
-from core.config import AgentTuningConfig, OpenBoxConfig, agent_tuning_enabled
+from core.config import AGENT_TUNING_SWITCHES, AgentTuningConfig, OpenBoxConfig, agent_tuning_enabled
 
 
 @pytest.fixture
@@ -18,9 +21,8 @@ def tuning(monkeypatch):
 
 def test_every_switch_defaults_off(tuning):
     tuning()
-    for name in AgentTuningConfig.model_fields:
-        if name == "workspaces":
-            continue
+    assert AGENT_TUNING_SWITCHES == set(AgentTuningConfig.model_fields) - {"workspaces", "rollout"}
+    for name in AGENT_TUNING_SWITCHES:
         assert agent_tuning_enabled(name, "ws_any") is False
 
 
@@ -45,6 +47,8 @@ def test_unknown_switch_fails_loudly(tuning):
         agent_tuning_enabled("relaxed_promt", "ws")
     with pytest.raises(KeyError):
         agent_tuning_enabled("workspaces", "ws")
+    with pytest.raises(KeyError):
+        agent_tuning_enabled("rollout", "ws")
 
 
 def test_environment_overrides(monkeypatch):
@@ -142,3 +146,103 @@ def test_cleanup_switches_have_environment_overrides(monkeypatch, name):
     monkeypatch.setenv(f"AGENT_TUNING_{name.upper()}", "true")
     data = config_mod._apply_env_overrides({})
     assert data["agent_tuning"] == {name: True}
+
+
+# Per-switch rollout lists: one switch at a time, in place of the shared ``workspaces``.
+
+#: What gw2 runs since 2026-11-29 11:18 (docs/DEPLOY.md): 14 switches and 4 internal workspaces, no rollout.
+PRODUCTION_SWITCHES = (
+    "relaxed_prompt", "consistent_prompt_rules", "tool_name_listing", "resident_skill_catalogue",
+    "skill_reload_dedupe", "prune_stale_skill_copies", "skill_mention_rule", "accepted_time_outside_system_prompt",
+    "unified_base_prompt", "stable_prompt_prefix", "domain_intent_packs", "batch_tool_fetch",
+    "resident_tool_promotion", "unified_skill_registry",
+)
+INTERNAL = ["ws_internal_1", "ws_internal_2", "ws_internal_3", "ws_internal_4"]
+
+
+def test_production_config_without_rollout_keeps_the_shared_workspace_list(config_files):
+    config_files.project_file.write_text(json.dumps(
+        {"agent_tuning": {**{name: True for name in PRODUCTION_SWITCHES}, "workspaces": INTERNAL}}))
+    assert config_mod.get_config().agent_tuning.rollout == {}
+    for name in AGENT_TUNING_SWITCHES:
+        on = name in PRODUCTION_SWITCHES
+        assert [agent_tuning_enabled(name, workspace) for workspace in INTERNAL] == [on] * 4
+        assert agent_tuning_enabled(name, "ws_customer") is False
+        assert agent_tuning_enabled(name, None) is False
+
+
+def test_rollout_list_gives_one_switch_its_own_workspaces(tuning):
+    tuning(relaxed_prompt=True, batch_tool_fetch=True, workspaces=["ws_internal"],
+           rollout={"batch_tool_fetch": ["ws_pilot", "ws_customer"]})
+    assert agent_tuning_enabled("batch_tool_fetch", "ws_pilot") is True
+    assert agent_tuning_enabled("batch_tool_fetch", "ws_customer") is True
+    assert agent_tuning_enabled("batch_tool_fetch", "ws_internal") is False  # its own list, not added to the shared one
+    assert agent_tuning_enabled("batch_tool_fetch", None) is False
+    assert agent_tuning_enabled("relaxed_prompt", "ws_internal") is True  # no entry: the shared list
+    assert agent_tuning_enabled("relaxed_prompt", "ws_pilot") is False
+
+
+def test_rollout_list_narrows_a_switch_of_a_deployment_wide_config(tuning):
+    tuning(relaxed_prompt=True, batch_tool_fetch=True, rollout={"batch_tool_fetch": ["ws_pilot"]})
+    assert agent_tuning_enabled("batch_tool_fetch", "ws_pilot") is True
+    assert agent_tuning_enabled("batch_tool_fetch", "ws_customer") is False
+    assert agent_tuning_enabled("relaxed_prompt", "ws_customer") is True
+    assert agent_tuning_enabled("relaxed_prompt", None) is True
+
+
+def test_rollout_all_opens_one_switch_everywhere(tuning):
+    tuning(relaxed_prompt=True, stable_prompt_prefix=True, workspaces=["ws_internal"],
+           rollout={"stable_prompt_prefix": "all"})
+    assert agent_tuning_enabled("stable_prompt_prefix", "ws_customer") is True
+    assert agent_tuning_enabled("stable_prompt_prefix", None) is True
+    assert agent_tuning_enabled("relaxed_prompt", "ws_customer") is False
+
+
+def test_a_rollout_entry_does_not_turn_its_switch_on(tuning):
+    tuning(workspaces=["ws_internal"], rollout={"batch_tool_fetch": "all", "relaxed_prompt": ["ws_internal"]})
+    assert agent_tuning_enabled("batch_tool_fetch", "ws_any") is False
+    assert agent_tuning_enabled("relaxed_prompt", "ws_internal") is False
+
+
+@pytest.mark.parametrize("rollout", [{"relaxed_promt": "all"}, {"workspaces": "all"}, {"rollout": ["ws_a"]}])
+def test_rollout_of_an_unknown_switch_fails_at_load(config_files, rollout):
+    config_files.project_file.write_text(json.dumps({"agent_tuning": {"relaxed_prompt": True, "rollout": rollout}}))
+    with pytest.raises(ValidationError, match="unknown switches: " + next(iter(rollout))):
+        config_mod.get_config()
+
+
+@pytest.mark.parametrize("scope", [[], "ALL", "ws_a", None, {"ws_a": True}])
+def test_rollout_scope_is_a_nonempty_list_or_all(scope):
+    with pytest.raises(ValidationError):
+        AgentTuningConfig(batch_tool_fetch=True, rollout={"batch_tool_fetch": scope})
+
+
+def test_rollout_environment_overrides_replace_one_entry_each(monkeypatch):
+    monkeypatch.setenv("AGENT_TUNING_ROLLOUT_BATCH_TOOL_FETCH", "ws_a, ws_b")
+    monkeypatch.setenv("AGENT_TUNING_ROLLOUT_STABLE_PROMPT_PREFIX", "all")
+    data = config_mod._apply_env_overrides({"agent_tuning": {"batch_tool_fetch": True, "rollout": {
+        "batch_tool_fetch": ["ws_file"], "unified_base_prompt": "all"}}})
+    assert data["agent_tuning"] == {"batch_tool_fetch": True, "rollout": {
+        "batch_tool_fetch": ["ws_a", "ws_b"], "unified_base_prompt": "all", "stable_prompt_prefix": "all"}}
+    assert OpenBoxConfig(**data).agent_tuning.rollout["batch_tool_fetch"] == ["ws_a", "ws_b"]
+
+
+def test_rollout_environment_override_of_an_unknown_switch_fails_at_load(monkeypatch):
+    monkeypatch.setenv("AGENT_TUNING_ROLLOUT_RELAXED_PROMT", "all")
+    data = config_mod._apply_env_overrides({})
+    assert data["agent_tuning"] == {"rollout": {"relaxed_promt": "all"}}
+    with pytest.raises(ValidationError, match="unknown switches: relaxed_promt"):
+        OpenBoxConfig(**data)
+
+
+@pytest.mark.parametrize("value", ["", " , "])
+def test_rollout_environment_override_without_workspaces_fails_at_load(monkeypatch, value):
+    monkeypatch.setenv("AGENT_TUNING_ROLLOUT_BATCH_TOOL_FETCH", value)
+    with pytest.raises(ValidationError, match="lists no workspace for batch_tool_fetch"):
+        OpenBoxConfig(**config_mod._apply_env_overrides({}))
+
+
+def test_the_whole_rollout_mapping_is_not_read_from_one_variable(monkeypatch):
+    monkeypatch.setenv("AGENT_TUNING_ROLLOUT", '{"batch_tool_fetch": "all"}')
+    with pytest.raises(ValueError, match="AGENT_TUNING_ROLLOUT_<SWITCH>"):
+        config_mod._apply_env_overrides({})

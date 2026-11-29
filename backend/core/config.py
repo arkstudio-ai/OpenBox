@@ -140,9 +140,21 @@ class AgentTuningConfig(BaseModel):
     workspaces first); an empty list means the whole deployment. Delete a
     switch, and its old code path, once the change is on everywhere.
 
+    ``rollout`` gives single switches their own scope, so they can be opened
+    one at a time: ``{"<switch>": ["ws_a", ...]}`` applies that switch in
+    those workspaces only, in place of ``workspaces``, and
+    ``{"<switch>": "all"}`` applies it in the whole deployment. An entry does
+    not turn its switch on; a switch without an entry follows
+    ``workspaces``. An unknown switch name, or an empty list (use ``"all"``),
+    fails at config load.
+
     Environment overrides use the ``AGENT_TUNING_`` prefix, for example
     ``AGENT_TUNING_RELAXED_PROMPT=true`` and
-    ``AGENT_TUNING_WORKSPACES=ws_a,ws_b``.
+    ``AGENT_TUNING_WORKSPACES=ws_a,ws_b``. A ``rollout`` entry has one
+    variable per switch, ``AGENT_TUNING_ROLLOUT_<SWITCH>``, holding a
+    comma-separated list or ``all``, for example
+    ``AGENT_TUNING_ROLLOUT_BATCH_TOOL_FETCH=ws_a`` (replaces that switch's
+    entry from the config files and leaves the other entries alone).
     """
 
     #: A1: drop the one-tool-per-message, line-count, minimise-output and
@@ -206,6 +218,25 @@ class AgentTuningConfig(BaseModel):
     #: observation (timing log, first-progress and idle deadlines) applies.
     unified_model_channel_rules: bool = False
     workspaces: list[str] = []
+    #: Per-switch scope in place of ``workspaces`` (see the class docstring).
+    rollout: dict[str, list[str] | Literal["all"]] = {}
+
+    @model_validator(mode="after")
+    def _check_rollout(self) -> "AgentTuningConfig":
+        switches = {name for name, field in type(self).model_fields.items() if field.annotation is bool}
+        unknown = sorted(set(self.rollout) - switches)
+        if unknown:
+            raise ValueError(f"agent_tuning.rollout names unknown switches: {', '.join(unknown)}")
+        empty = sorted(name for name, scope in self.rollout.items() if scope == [])
+        if empty:
+            raise ValueError(f"agent_tuning.rollout lists no workspace for {', '.join(empty)}; "
+                             'list workspace ids, or "all" for the whole deployment')
+        return self
+
+
+#: The switch names: the boolean fields (``workspaces`` and ``rollout`` only scope them).
+AGENT_TUNING_SWITCHES = frozenset(
+    name for name, field in AgentTuningConfig.model_fields.items() if field.annotation is bool)
 
 
 def agent_tuning_enabled(name: str, workspace_id: str | None = None) -> bool:
@@ -214,14 +245,13 @@ def agent_tuning_enabled(name: str, workspace_id: str | None = None) -> bool:
     An unknown name raises ``KeyError`` so a misspelt switch fails loudly
     instead of silently staying off.
     """
-    if name == "workspaces" or name not in AgentTuningConfig.model_fields:
+    if name not in AGENT_TUNING_SWITCHES:
         raise KeyError(f"unknown agent_tuning switch: {name}")
     tuning = get_config().agent_tuning
     if not getattr(tuning, name):
         return False
-    if not tuning.workspaces:
-        return True
-    return bool(workspace_id) and workspace_id in tuning.workspaces
+    scope = tuning.rollout.get(name, tuning.workspaces or "all")
+    return scope == "all" or (bool(workspace_id) and workspace_id in scope)
 
 
 class ToolExposureConfig(BaseModel):
@@ -1452,6 +1482,9 @@ def _apply_env_overrides(data: dict) -> dict:
         overrides = _prefixed_overrides(model, prefix)
         if overrides:
             data[section] = _deep_merge(data.get(section, {}), overrides)
+    rollout = _agent_tuning_rollout_overrides()
+    if rollout:
+        data["agent_tuning"] = _deep_merge(data.get("agent_tuning", {}), {"rollout": rollout})
 
     runninghub_enabled = os.getenv("RUNNINGHUB_VIDEO_ENABLED")
     if runninghub_enabled is not None:
@@ -1549,6 +1582,25 @@ def _prefixed_overrides(model: type[BaseModel], prefix: str) -> dict:
         else:
             overrides[name] = raw
     return overrides
+
+
+def _agent_tuning_rollout_overrides() -> dict:
+    """``agent_tuning.rollout`` entries from ``AGENT_TUNING_ROLLOUT_<SWITCH>`` variables.
+
+    The value is ``all`` or a comma-separated list, as for
+    ``AGENT_TUNING_WORKSPACES``. Unknown switches and empty lists are rejected
+    by AgentTuningConfig, as they are in a config file.
+    """
+    prefix = "AGENT_TUNING_ROLLOUT"
+    if prefix in os.environ:
+        raise ValueError(f"{prefix} is not read; set {prefix}_<SWITCH> for each switch")
+    entries = {}
+    for key, raw in os.environ.items():
+        if key.startswith(prefix + "_"):
+            value = raw.strip()
+            entries[key[len(prefix) + 1:].lower()] = (
+                "all" if value == "all" else [item.strip() for item in value.split(",") if item.strip()])
+    return entries
 
 
 # ---------------------------------------------------------------------------

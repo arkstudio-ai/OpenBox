@@ -10,6 +10,7 @@ Includes periodic cleanup of old files on the backend host.
 """
 import asyncio
 import os
+import re
 import time
 from dataclasses import dataclass
 
@@ -237,9 +238,22 @@ def _join(cut: _Cut, note_template: str, **fields) -> str:
 
 
 #: Where the full output goes in the session's sandbox (agent_tuning
-#: ``tool_output_overflow_in_sandbox``). ``/tmp`` keeps it out of the user's
-#: project; the read and grep tools accept absolute paths there.
+#: ``tool_output_overflow_in_sandbox``): one directory per session,
+#: ``<this>/<session id>/tool_<ULID>.txt``, since a desktop can be shared by
+#: the members of a workspace and the Action Server reads any absolute path.
+#: ``/tmp`` keeps it out of the user's project; the read and grep tools accept
+#: absolute paths there. The Action Server's write API takes no file mode, so
+#: a file has the desktop's default permissions.
 SANDBOX_OVERFLOW_DIR = "/tmp/openbox-tool-output"
+#: A session id that is one plain path component; any other gets no overflow file.
+_SESSION_DIR = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+def overflow_dir(session_id: str) -> str | None:
+    """The session's own overflow directory in its sandbox, or None for an id unsafe as a path component."""
+    return f"{SANDBOX_OVERFLOW_DIR}/{session_id}" if _SESSION_DIR.fullmatch(session_id or "") else None
+
+
 #: A sandbox that does not take the file within this long gets today's note.
 SANDBOX_WRITE_TIMEOUT_S = 15.0
 SANDBOX_NOTE = (
@@ -249,12 +263,14 @@ SANDBOX_NOTE = (
 )
 
 
-async def bound_tool_output(text: str, ctx=None, *, narrowable: bool = False) -> TruncateResult:
+async def bound_tool_output(text: str, ctx=None, *, narrowable: bool = False,
+                            runs_in_sandbox: bool = False) -> TruncateResult:
     """Bound a tool result to what the model is shown; the one entry point for it.
 
-    ``define_tool`` passes the call's ``ToolContext``. The two outbox
-    projections of a child's result (``agent.task_handoff``,
-    ``agent.subagent_runtime``) pass none: they run inside a database
+    ``define_tool`` passes the call's ``ToolContext``, and ``runs_in_sandbox``
+    for a tool that runs in the sandbox (its ``sandbox_required``). The two
+    outbox projections of a child's result (``agent.task_handoff``,
+    ``agent.subagent_runtime``) pass no context: they run inside a database
     transaction and must not reach a sandbox.
 
     ``narrowable`` (a read-only tool that takes a range or filter) chooses
@@ -262,17 +278,20 @@ async def bound_tool_output(text: str, ctx=None, *, narrowable: bool = False) ->
     suggests no second call.
 
     With ``agent_tuning.tool_output_overflow_in_sandbox`` on for the call's
-    workspace, a result over the limits is also written to the call's file
-    system (``ctx.files``, the sandbox unless an execution space chose
-    another) and the note names that path, so the model can read the omitted
-    part. Without a context, a file system or a working sandbox the result is
-    truncated exactly as before. The copy on the backend host is kept either
-    way.
+    workspace, the result of a tool that runs in the sandbox, when over the
+    limits, is also written to the call's file system (``ctx.files``, the
+    sandbox unless an execution space chose another), in the session's own
+    directory (``overflow_dir``), and the note names that path, so the model
+    can read the omitted part. A tool that does not run there (web_fetch,
+    memory and history reads) never writes to it. Without a context, a
+    session id, a file system or a working sandbox the result is truncated
+    exactly as before. The copy on the backend host is kept either way.
     """
-    if ctx is not None and text and not _within(text, MAX_LINES, MAX_BYTES):
-        files = _overflow_files(ctx)
+    if ctx is not None and runs_in_sandbox and text and not _within(text, MAX_LINES, MAX_BYTES):
+        directory = overflow_dir(str(getattr(ctx, "session_id", "") or ""))
+        files = _overflow_files(ctx) if directory is not None else None
         if files is not None:
-            path = await _write_overflow(files, text)
+            path = await _write_overflow(files, text, directory)
             if path is not None:
                 cut = _cut(text, MAX_LINES, MAX_BYTES, "both", SANDBOX_NOTE, path=path)
                 return TruncateResult(
@@ -301,10 +320,10 @@ def _overflow_files(ctx):
     return files if getattr(files, "write_file", None) is not None else None
 
 
-async def _write_overflow(files, text: str) -> str | None:
-    """Write ``text`` to a new overflow file; its path, or None when the sandbox did not take it."""
+async def _write_overflow(files, text: str, directory: str) -> str | None:
+    """Write ``text`` to a new overflow file in ``directory``; its path, or None when the sandbox did not take it."""
     from core.identifier import ascending
-    path = f"{SANDBOX_OVERFLOW_DIR}/{ascending('tool')}.txt"
+    path = f"{directory}/{ascending('tool')}.txt"
     try:
         await asyncio.wait_for(files.write_file(path, text), SANDBOX_WRITE_TIMEOUT_S)
     except Exception as exc:

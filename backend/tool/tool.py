@@ -398,8 +398,10 @@ def define_tool(
 
         # Truncate output. A result its body already bounded to these limits
         # (a Task result) is left as it is; the body's own ``truncated`` mark
-        # is kept either way.
-        truncated = await bound_tool_output(result.output, ctx, narrowable=narrowable_output)
+        # is kept either way. Only a tool that runs in the sandbox may have
+        # its full output written there.
+        truncated = await bound_tool_output(result.output, ctx, narrowable=narrowable_output,
+                                            runs_in_sandbox=needs_sandbox(sandbox_required, args))
         return ToolResult(
             title=result.title,
             output=truncated.content,

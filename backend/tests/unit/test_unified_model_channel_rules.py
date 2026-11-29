@@ -27,11 +27,14 @@ from agent.model_adapter import TRUNCATED_REPLY_NOTE
 from agent.model_responses import ResponsesAdapter
 from core.config import AgentTuningConfig, OpenBoxConfig
 from tests.unit.test_model_adapter_wire import (
+    COMPLETED,
     CREATED,
     NATIVE_CASES,
+    PROVIDER,
     R_USAGE,
     RESPONSES_CASES,
     _Client,
+    _native,
     _Response,
     _Wrapper,
     _events,
@@ -329,3 +332,130 @@ async def test_gateway_observation_applies_the_idle_deadline(unified, monkeypatc
             GPT, ["s"], [{"role": "user", "content": "hi"}], {})]
     assert _events(events)[-1]["error"]["type"] == "GatewayTimeout"
     assert observations.finished == [("failed", "GatewayTimeout")]
+
+
+@pytest.mark.parametrize("event,progress", [
+    ({"type": "response.created", "response": {"id": "resp_1"}}, False),
+    ({"type": "response.in_progress", "response": {"id": "resp_1"}}, False),
+    ({"type": "response.output_item.added", "item": {"type": "reasoning", "id": "rs_1"}}, False),
+    ({"type": "response.output_item.added", "item": {"type": "message", "id": "msg_1"}}, False),
+    ({"type": "response.content_part.added", "item_id": "msg_1"}, False),
+    ({"type": "response.reasoning_summary_part.added", "item_id": "rs_1"}, False),
+    ({"type": "response.output_item.done", "item": {"type": "reasoning", "id": "rs_1"}}, False),
+    ({"type": "malformed_sse", "message": "{not json"}, False),
+    ({"type": "response.output_text.delta", "delta": ""}, False),
+    ({"type": "response.output_text.delta", "delta": "Hi"}, True),
+    ({"type": "response.refusal.delta", "delta": "No"}, True),
+    ({"type": "response.reasoning_summary_text.delta", "delta": "plan"}, True),
+    ({"type": "response.reasoning_text.delta", "delta": "think"}, True),
+    ({"type": "response.function_call_arguments.delta", "item_id": "fc_1", "delta": "{"}, True),
+    ({"type": "response.output_item.added", "item": {"type": "function_call", "name": "read"}}, True),
+    (COMPLETED, True),
+    ({"type": "response.incomplete", "response": {"id": "resp_1"}}, True),
+])
+def test_only_model_output_is_progress(event, progress):
+    """Like the Chat rule: content, reasoning and tool-call deltas (and the end), not lifecycle events."""
+    from agent.model_responses import _sse_progress
+
+    assert _sse_progress(event) is progress
+
+
+class _SilentReasoning(_Response):
+    """A reasoning model: lifecycle events, then a silence longer than the idle deadline, then text."""
+
+    async def aiter_lines(self):
+        for event in (CREATED, {"type": "response.in_progress", "response": {"id": "resp_1"}},
+                      {"type": "response.output_item.added", "item": {"type": "reasoning", "id": "rs_1"}}):
+            yield "data: " + json.dumps(event)
+        await asyncio.sleep(0.3)
+        for event in ({"type": "response.output_text.delta", "delta": "Done"}, COMPLETED):
+            yield "data: " + json.dumps(event)
+        yield "data: [DONE]"
+
+
+async def test_a_silent_reasoning_phase_keeps_the_first_progress_deadline(unified, monkeypatch):
+    """output_item.added used to count as first progress and put the silence under the idle deadline."""
+    from agent.model_adapter import ChannelRun
+
+    monkeypatch.setattr(ChannelRun, "progress_limits",
+                        lambda self: SimpleNamespace(first_progress=2.0, idle=0.1))
+    observations = _Observations(monkeypatch)
+    monkeypatch.setattr("agent.gateway.responses_client", lambda: _Client([_SilentReasoning(200)], []))
+    monkeypatch.setattr(llm, "_get_provider_kwargs",
+                        lambda _model: {"api_key": "k", "api_base": "https://gw.invalid/v1"})
+    with use(_registry(_Wrapper())):
+        events = _events([event async for event in llm._stream_responses_api(
+            GPT, ["s"], [{"role": "user", "content": "hi"}], {})])
+    assert [e["text"] for e in events if e["type"] == "text_delta"] == ["Done"]
+    assert events[-1]["type"] == "finish" and events[-1]["reason"] == "stop"
+    assert observations.finished == [("completed", None)]
+
+
+async def _run_native_stream(monkeypatch, lines_for):
+    """One native Tool Search request whose SSE lines ``lines_for(native_plan)`` builds."""
+    tools, native_plan, budget = _native()
+    monkeypatch.setattr("agent.gateway.responses_client",
+                        lambda: _Client([_Response(200, lines_for(native_plan))], []))
+    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: dict(PROVIDER))
+    recorded: list = []
+
+    async def record(status, reason=""):
+        recorded.append([status, reason])
+
+    with use(_registry(_Wrapper())):
+        events = [event async for event in llm._stream_responses_api(
+            GPT, ["native system"], [{"role": "user", "content": "go"}], {"bash": tools["bash"]},
+            native_plan=native_plan, native_portable_tools=tools, native_portable_system=["portable system"],
+            native_record_capability=record, native_discovery_state=budget, tool_choice="auto")]
+    return _events(events), recorded
+
+
+def _search_call(**fields):
+    return {"id": "tsc_1", "type": "tool_search_call", "execution": "server", "status": "completed",
+            "arguments": {"query": "read"}, **fields}
+
+
+def _search_output(native_plan):
+    deferred = next(dict(t) for t in native_plan.tools if t.get("name") == "read")
+    return {"id": "tso_1", "type": "tool_search_output", "execution": "server", "status": "completed",
+            "tools": [deferred]}
+
+
+async def test_a_cut_reply_with_native_tool_search_finalizes_and_stays_supported(unified, monkeypatch):
+    """The normalizer used to see no terminal event, raise, and record the route unsupported for good."""
+    events, recorded = await _run_native_stream(monkeypatch, lambda _plan: _sse(
+        CREATED, {"type": "response.output_text.delta", "delta": "Partial answer"}, _incomplete()))
+    assert [e["text"] for e in events if e["type"] == "text_delta"] == ["Partial answer", TRUNCATED_REPLY_NOTE]
+    assert events[-1]["type"] == "finish" and events[-1]["truncated"] is True
+    assert recorded == [["supported", "request_completed"]]
+
+
+async def test_a_search_in_the_incomplete_response_is_delivered_in_order(unified, monkeypatch):
+    events, recorded = await _run_native_stream(monkeypatch, lambda plan: _sse(CREATED, _incomplete(output=[
+        _search_call(), _search_output(plan),
+        {"type": "message", "status": "incomplete", "content": [{"type": "output_text", "text": "Using read"}]},
+    ])))
+    assert [e["type"] for e in events if e["type"] != "usage"] == [
+        "native_search_started", "native_search_result", "native_tool_revealed",
+        "text_delta", "text_delta", "finish"]
+    assert events[-1]["truncated"] is True
+    assert recorded == [["supported", "request_completed"]]
+
+
+async def test_a_search_call_the_limit_cut_never_ran(unified, monkeypatch):
+    events, recorded = await _run_native_stream(monkeypatch, lambda _plan: _sse(
+        CREATED, {"type": "response.output_text.delta", "delta": "Looking"},
+        _incomplete(output=[_search_call(status="incomplete")])))
+    assert not [e for e in events if e["type"].startswith("native_")]
+    assert events[-1]["type"] == "finish" and events[-1]["truncated"] is True
+    assert recorded == [["supported", "request_completed"]]
+
+
+async def test_a_reply_cut_during_a_native_search_fails_without_marking_the_route(unified, monkeypatch):
+    """Like cut tool arguments, it is not a usable answer; it is not the route's protocol failure either."""
+    events, recorded = await _run_native_stream(monkeypatch, lambda _plan: _sse(
+        CREATED, {"type": "response.output_text.delta", "delta": "Looking"},
+        {"type": "response.output_item.done", "item": _search_call()}, _incomplete()))
+    assert events[-1] == {"type": "error", "error": {
+        "type": "RuntimeError", "message": "模型回复未完整结束（length）。请重试；已收到的片段不作为最终答复。"}}
+    assert recorded == []

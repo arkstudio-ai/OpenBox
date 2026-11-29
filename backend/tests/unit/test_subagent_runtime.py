@@ -322,6 +322,7 @@ async def _add_answer(
     error: dict | None = None,
     structured: dict | None = None,
     include_text: bool = True,
+    truncated: bool = False,
 ) -> None:
     now = datetime.now(timezone.utc)
     message_id = f"subagent-answer-{uuid.uuid4().hex[:12]}"
@@ -349,6 +350,7 @@ async def _add_answer(
                     "text": text,
                     "session_id": ref.child_session_id,
                     "message_id": message_id,
+                    **({"truncated": True} if truncated else {}),
                 },
                 created_at=now,
             ))
@@ -774,6 +776,43 @@ async def test_finish_stop_message_with_error_is_not_success():
         )
         assert result["metadata"]["subagent_outcome"] == OUTCOME_ERROR
         assert "must not escape as success" not in result["output"]
+    finally:
+        await parent["lease"].release(session_status="idle")
+
+
+@pytest.mark.asyncio
+async def test_answer_cut_at_the_output_limit_is_partial_not_success():
+    """A child reply stopped at the output limit finishes as ``stop``.
+
+    The child's chat keeps it, marked truncated on its text part; the parent
+    gets an error and no partial text, as when a ``length`` finish failed the
+    child's turn.
+    """
+    from agent.model_adapter import TRUNCATED_REPLY_NOTE
+
+    parent = await _parent_tool(user_prefix="cut-answer")
+    try:
+        ref = await _accept(parent)
+        claim = await claim_activation(ref.id, user_id=parent["user_id"])
+        assert claim is not None
+        child_lease = await reserve_run(
+            ref.child_session_id,
+            parent["user_id"],
+            trigger_message_id=ref.child_trigger_message_id,
+        )
+        assert await bind_claimed_activation(claim, child_lease)
+        await _add_answer(parent, ref, "half of the findings" + TRUNCATED_REPLY_NOTE, truncated=True)
+        await child_lease.release(session_status="idle")
+        result = await complete_activation_from_transcript(
+            ref.id,
+            child_run_id=child_lease.run_id,
+            child_generation=child_lease.generation,
+        )
+        assert result["metadata"]["subagent_outcome"] == OUTCOME_ERROR
+        assert result["metadata"]["error"] is True
+        assert result["metadata"]["recovery_code"] == "subagent_output_truncated"
+        assert "half of the findings" not in result["output"]
+        assert "Partial output was not reported as success." in result["output"]
     finally:
         await parent["lease"].release(session_status="idle")
 

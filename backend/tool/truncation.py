@@ -6,10 +6,12 @@ The model is not told about that file: its file tools run in the sandbox and
 cannot reach the backend host. ``bound_tool_output`` is the one entry point
 the kernel uses; with ``agent_tuning.tool_output_overflow_in_sandbox`` it also
 writes the full output into the session's sandbox and names that file.
-Includes periodic cleanup of old files on the backend host.
+Includes periodic cleanup of old files on the backend host and, with that
+switch, of this feature's own expired files in a session's sandbox directory.
 """
 import asyncio
 import os
+import re
 import time
 from dataclasses import dataclass
 
@@ -53,13 +55,21 @@ class TruncateResult:
 TAIL_SHARE = 0.2
 
 # The full output is stored on the backend host, which the model's file tools
-# (they run in the sandbox) cannot reach, so the note only suggests things the
-# model can do itself.
+# (they run in the sandbox) cannot reach, so a note never points there.
+#: What a cut result says by default. It suggests nothing: calling the tool
+#: again would repeat what it did (a second bash command, a new paid Task
+#: child), and bash already says when not to rerun a command.
 OMITTED_NOTE = (
     "[... {lines} lines ({bytes} bytes) omitted from the middle of this output. "
-    "The omitted part is not available to you; if you need it, run the tool "
-    "again with narrower output (filter it, or select a range with "
-    "offset/limit, head, tail or sed -n). ...]"
+    "The omitted part is not available to you. ...]"
+)
+#: For a read-only tool that takes a range or filter (``define_tool``'s
+#: ``narrowable_output``: read, grep, glob), calling it again narrower is safe.
+NARROWING_NOTE = (
+    "[... {lines} lines ({bytes} bytes) omitted from the middle of this output. "
+    "The omitted part is not available to you; if you need it, call this tool "
+    "again with a narrower range or filter (offset/limit, a more specific "
+    "pattern or path). ...]"
 )
 
 
@@ -121,6 +131,16 @@ def _tail_start(text: str, max_lines: int, max_bytes: int, floor: int) -> int:
     return start
 
 
+def head_within(text: str, max_lines: int, max_bytes: int) -> str:
+    """The longest beginning of ``text`` within ``max_lines`` and ``max_bytes`` (UTF-8).
+
+    It ends on a line boundary unless not even the first line fits. A tool
+    that bounds its own output to a head this way, within MAX_LINES and
+    MAX_BYTES, is never cut again by ``bound_tool_output``.
+    """
+    return text[:_head_end(text, max_lines, max_bytes)]
+
+
 def _save_full_output(text: str) -> str | None:
     try:
         from core.identifier import ascending
@@ -138,21 +158,23 @@ async def truncate_output(
     max_lines: int = MAX_LINES,
     max_bytes: int = MAX_BYTES,
     direction: str = "both",
+    note: str = OMITTED_NOTE,
 ) -> TruncateResult:
     """Truncate tool output to stay within limits.
 
     ``direction`` is ``"both"`` (keep the beginning and the end, the default),
-    ``"head"`` or ``"tail"``. The full output is still saved on the backend
-    host, but the model is not pointed at it: none of its tools can read
-    that location.
+    ``"head"`` or ``"tail"``; ``note`` (``OMITTED_NOTE`` or ``NARROWING_NOTE``)
+    goes where the omitted part was. The full output is still saved on the
+    backend host, but the model is not pointed at it: none of its tools can
+    read that location.
     """
     if not text:
         return TruncateResult(content="", truncated=False)
-    cut = _cut(text, max_lines, max_bytes, direction)
+    cut = _cut(text, max_lines, max_bytes, direction, note)
     if cut is None:
         return TruncateResult(content=text, truncated=False)
     return TruncateResult(
-        content=_join(cut, OMITTED_NOTE),
+        content=_join(cut, note),
         truncated=True,
         output_path=_save_full_output(text),
     )
@@ -166,21 +188,36 @@ class _Cut:
     omitted_bytes: int
 
 
-def _cut(text: str, max_lines: int, max_bytes: int, direction: str) -> _Cut | None:
-    """The kept beginning and end of ``text``; None when it is within the limits."""
+def _within(text: str, max_lines: int, max_bytes: int) -> bool:
+    return text.count("\n") + 1 <= max_lines and len(text.encode("utf-8")) <= max_bytes
+
+
+def _cut(text: str, max_lines: int, max_bytes: int, direction: str, note: str, **fields) -> _Cut | None:
+    """The kept beginning and end of ``text``; None when it is within the limits.
+
+    The kept text leaves room for ``note`` (formatted with ``fields``) and the
+    blank lines around it, so the joined result is itself within the limits:
+    a later pass over it (``define_tool`` bounds what a Task result already
+    bounded) leaves it, and the count in its note, unchanged.
+    """
     total_lines = text.count("\n") + 1
     total_bytes = len(text.encode("utf-8"))
     if total_lines <= max_lines and total_bytes <= max_bytes:
         return None
 
+    # The note is one line, joined to each kept side by a blank line. Its
+    # counts never exceed the totals, so this is the most it can take.
+    sides = 2 if direction not in ("head", "tail") else 1
+    note_lines = 1 + sides
+    note_bytes = len(note.format(lines=total_lines, bytes=total_bytes, **fields).encode("utf-8")) + 2 * sides
     if direction == "head":
         tail_lines = tail_bytes = 0
     elif direction == "tail":
-        tail_lines, tail_bytes = max_lines, max_bytes
+        tail_lines, tail_bytes = max_lines - note_lines, max_bytes - note_bytes
     else:
         tail_lines = int(max_lines * TAIL_SHARE)
         tail_bytes = int(max_bytes * TAIL_SHARE)
-    head_end = _head_end(text, max_lines - tail_lines, max_bytes - tail_bytes)
+    head_end = _head_end(text, max_lines - note_lines - tail_lines, max_bytes - note_bytes - tail_bytes)
     tail_start = _tail_start(text, tail_lines, tail_bytes, head_end)
     head = text[:head_end]
     tail = text[tail_start:]
@@ -202,9 +239,23 @@ def _join(cut: _Cut, note_template: str, **fields) -> str:
 
 
 #: Where the full output goes in the session's sandbox (agent_tuning
-#: ``tool_output_overflow_in_sandbox``). ``/tmp`` keeps it out of the user's
-#: project; the read and grep tools accept absolute paths there.
+#: ``tool_output_overflow_in_sandbox``): one directory per session,
+#: ``<this>/<session id>/tool_<ULID>.txt``, since a desktop can be shared by
+#: the members of a workspace and the Action Server reads any absolute path.
+#: ``/tmp`` keeps it out of the user's project; the read and grep tools accept
+#: absolute paths there. The Action Server's write API takes no file mode, so
+#: a file has the desktop's default permissions. A file older than
+#: ``SANDBOX_OVERFLOW_RETENTION_S`` is deleted by ``_prune_overflow``.
 SANDBOX_OVERFLOW_DIR = "/tmp/openbox-tool-output"
+#: A session id that is one plain path component; any other gets no overflow file.
+_SESSION_DIR = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+def overflow_dir(session_id: str) -> str | None:
+    """The session's own overflow directory in its sandbox, or None for an id unsafe as a path component."""
+    return f"{SANDBOX_OVERFLOW_DIR}/{session_id}" if _SESSION_DIR.fullmatch(session_id or "") else None
+
+
 #: A sandbox that does not take the file within this long gets today's note.
 SANDBOX_WRITE_TIMEOUT_S = 15.0
 SANDBOX_NOTE = (
@@ -214,36 +265,149 @@ SANDBOX_NOTE = (
 )
 
 
-async def bound_tool_output(text: str, ctx=None) -> TruncateResult:
+async def bound_tool_output(text: str, ctx=None, *, narrowable: bool = False,
+                            runs_in_sandbox: bool = False) -> TruncateResult:
     """Bound a tool result to what the model is shown; the one entry point for it.
 
-    ``define_tool`` passes the call's ``ToolContext``. The two outbox
-    projections of a child's result (``agent.task_handoff``,
-    ``agent.subagent_runtime``) pass none: they run inside a database
+    ``define_tool`` passes the call's ``ToolContext``, and ``runs_in_sandbox``
+    for a tool that runs in the sandbox (its ``sandbox_required``). The two
+    outbox projections of a child's result (``agent.task_handoff``,
+    ``agent.subagent_runtime``) pass no context: they run inside a database
     transaction and must not reach a sandbox.
 
+    ``narrowable`` (a read-only tool that takes a range or filter) chooses
+    ``NARROWING_NOTE``; every other result gets ``OMITTED_NOTE``, which
+    suggests no second call.
+
     With ``agent_tuning.tool_output_overflow_in_sandbox`` on for the call's
-    workspace, a result over the limits is also written to the call's file
-    system (``ctx.files``, the sandbox unless an execution space chose
-    another) and the note names that path, so the model can read the omitted
-    part. Without a context, a file system or a working sandbox the result is
-    truncated exactly as before. The copy on the backend host is kept either
-    way.
+    workspace, the result of a tool that runs in the sandbox, when over the
+    limits, is also written to the call's file system (``ctx.files``, the
+    sandbox unless an execution space chose another), in the session's own
+    directory (``overflow_dir``), and the note names that path, so the model
+    can read the omitted part. A tool that does not run there (web_fetch,
+    memory and history reads) never writes to it. Without a context, a
+    session id, a file system or a working sandbox the result is truncated
+    exactly as before. The copy on the backend host is kept either way.
     """
-    if ctx is not None and text:
-        cut = _cut(text, MAX_LINES, MAX_BYTES, "both")
-        if cut is not None:
-            files = _overflow_files(ctx)
-            if files is not None:
-                path = await _write_overflow(files, text)
-                if path is not None:
-                    return TruncateResult(
-                        content=_join(cut, SANDBOX_NOTE, path=path),
-                        truncated=True,
-                        output_path=_save_full_output(text),
-                        sandbox_path=path,
-                    )
-    return await truncate_output(text)
+    if ctx is not None and runs_in_sandbox and text and not _within(text, MAX_LINES, MAX_BYTES):
+        directory = overflow_dir(str(getattr(ctx, "session_id", "") or ""))
+        files = _overflow_files(ctx) if directory is not None else None
+        if files is not None:
+            path = await _write_overflow(files, text, directory)
+            if path is not None:
+                await _prune_overflow(ctx, files, directory)
+                cut = _cut(text, MAX_LINES, MAX_BYTES, "both", SANDBOX_NOTE, path=path)
+                return TruncateResult(
+                    content=_join(cut, SANDBOX_NOTE, path=path),
+                    truncated=True,
+                    output_path=_save_full_output(text),
+                    sandbox_path=path,
+                )
+    return await (truncate_output(text, note=NARROWING_NOTE) if narrowable else truncate_output(text))
+
+
+#: An overflow file older than this is deleted from its session's directory:
+#: the retention of the backend host's copy (RETENTION_MS). Only names
+#: ``_write_overflow`` creates, directly in a session's overflow directory,
+#: are ever deleted (an authorization boundary, backend/AGENTS.md).
+SANDBOX_OVERFLOW_RETENTION_S = RETENTION_MS / 1000
+#: A session's directory is pruned at most this often per process, after a write there.
+SANDBOX_PRUNE_INTERVAL_S = CLEANUP_INTERVAL_S
+#: At most this many files go in one deletion; any others wait for the next prune.
+SANDBOX_PRUNE_MAX_FILES = 100
+#: A prune (list, delete, list again) that takes longer is abandoned as uncertain.
+SANDBOX_PRUNE_TIMEOUT_S = 30.0
+#: The only names a prune deletes: ``tool_<ULID>.txt``, as ``_write_overflow`` names a file.
+_OVERFLOW_FILE = re.compile(r"tool_([0-9A-HJKMNP-TV-Z]{26})\.txt")
+_overflow_pruned: dict[str, float] = {}
+#: Directories whose last prune failed or left its result uncertain: this
+#: process does not delete in them again.
+_overflow_prune_stopped: set[str] = set()
+
+
+async def _prune_overflow(ctx, files, directory: str) -> None:
+    """Delete this feature's expired files from the session's overflow directory.
+
+    Runs after a write to ``directory`` (agent_tuning
+    ``tool_output_overflow_in_sandbox`` on), at most once per
+    ``SANDBOX_PRUNE_INTERVAL_S``, and only when the call's file system and
+    process runner are the same sandbox. It never fails the tool call. An
+    error, a timeout or a file left behind is logged and stops deletion in
+    that directory for this process: nothing is retried.
+    """
+    if directory in _overflow_prune_stopped:
+        return
+    now = time.monotonic()
+    if now - _overflow_pruned.get(directory, float("-inf")) < SANDBOX_PRUNE_INTERVAL_S:
+        return
+    if len(_overflow_pruned) > 10_000:
+        _overflow_pruned.clear()
+    _overflow_pruned[directory] = now
+    try:
+        processes = ctx.processes
+    except Exception:
+        return
+    if processes is not files or getattr(processes, "execute", None) is None:
+        return
+    try:
+        complete = await asyncio.wait_for(_delete_expired_overflow(files, processes, directory),
+                                          SANDBOX_PRUNE_TIMEOUT_S)
+    except Exception as exc:
+        from agent.driver import LeaseLostError
+        from agent.extensions import tool_control_exceptions
+        from question.runtime import RunRevoked
+        if isinstance(exc, (RunRevoked, LeaseLostError, *tool_control_exceptions())):
+            raise
+        log.warning(f"Tool output overflow cleanup in {directory} stopped, result unknown: {type(exc).__name__}")
+        complete = False
+    if not complete:
+        _overflow_prune_stopped.add(directory)
+
+
+def _expired_overflow(entry, cutoff: float) -> bool:
+    """A regular file named as ``_write_overflow`` names one, created and last modified before ``cutoff``."""
+    if not isinstance(entry, dict) or entry.get("is_dir") is not False:
+        return False
+    match = _OVERFLOW_FILE.fullmatch(str(entry.get("name") or ""))
+    if match is None:
+        return False
+    from datetime import datetime
+    from ulid import ULID
+    try:
+        created = ULID.from_str(match.group(1)).timestamp
+        modified = datetime.fromisoformat(str(entry.get("modified"))).timestamp()
+    except (TypeError, ValueError):
+        return False
+    return created < cutoff and modified < cutoff
+
+
+async def _delete_expired_overflow(files, processes, directory: str) -> bool:
+    """Freeze the exact expired paths, delete them in one command, then list again to check.
+
+    The command deletes nothing unless ``directory`` resolves to itself, so a
+    symlink cannot point the deletion at another directory; ``rm -f --``
+    takes only the frozen full paths. True when every frozen path is gone
+    (or there was none).
+    """
+    import shlex
+    cutoff = time.time() - SANDBOX_OVERFLOW_RETENTION_S
+    targets = sorted(f"{directory}/{entry['name']}" for entry in await files.list_files(directory)
+                     if _expired_overflow(entry, cutoff))[:SANDBOX_PRUNE_MAX_FILES]
+    if not targets:
+        return True
+    quoted = shlex.quote(directory)
+    result = await processes.execute(
+        f'[ "$(realpath -e -- {quoted})" = {quoted} ] && rm -f -- ' + " ".join(shlex.quote(p) for p in targets),
+        timeout=15, workdir="/")
+    present = {f"{directory}/{entry.get('name')}" for entry in await files.list_files(directory)
+               if isinstance(entry, dict)}
+    remaining = [path for path in targets if path in present]
+    if result.exit_code != 0 or remaining:
+        log.warning(f"Tool output overflow cleanup in {directory}: {len(remaining)} of {len(targets)} "
+                    f"expired files remain (exit code {result.exit_code}); not retried")
+        return False
+    log.info(f"Deleted {len(targets)} expired tool output overflow files from {directory}")
+    return True
 
 
 def _overflow_files(ctx):
@@ -263,10 +427,10 @@ def _overflow_files(ctx):
     return files if getattr(files, "write_file", None) is not None else None
 
 
-async def _write_overflow(files, text: str) -> str | None:
-    """Write ``text`` to a new overflow file; its path, or None when the sandbox did not take it."""
+async def _write_overflow(files, text: str, directory: str) -> str | None:
+    """Write ``text`` to a new overflow file in ``directory``; its path, or None when the sandbox did not take it."""
     from core.identifier import ascending
-    path = f"{SANDBOX_OVERFLOW_DIR}/{ascending('tool')}.txt"
+    path = f"{directory}/{ascending('tool')}.txt"
     try:
         await asyncio.wait_for(files.write_file(path, text), SANDBOX_WRITE_TIMEOUT_S)
     except Exception as exc:

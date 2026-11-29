@@ -49,4 +49,5 @@ glob_tool = define_tool(
     parameters=GlobArgs,
     execute=execute,
     parallel_safe=True,
+    narrowable_output=True,
 )

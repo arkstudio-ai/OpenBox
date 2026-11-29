@@ -190,17 +190,48 @@ def unified_channel_rules_for(trace_ctx: Any) -> bool:
         return False
 
 
-#: SSE events that show the model working; the lifecycle events alone do not.
-_NO_PROGRESS_EVENTS = frozenset({"response.created", "response.in_progress", "malformed_sse"})
+#: SSE deltas that carry model output: text, refusal, reasoning text and
+#: function-call arguments, the content, reasoning and tool-call deltas the
+#: Chat Completions rule counts (agent.gateway._chat_progress).
+_PROGRESS_DELTAS = frozenset({
+    "response.output_text.delta",
+    "response.refusal.delta",
+    "response.reasoning_summary_text.delta",
+    "response.reasoning_text.delta",
+    "response.function_call_arguments.delta",
+})
+#: The end of the response, as a finish reason is there.
+_TERMINAL_EVENTS = frozenset({"response.completed", "response.incomplete", "response.failed"})
 
 
 def _sse_progress(data: Mapping[str, Any]) -> bool:
-    return str(data.get("type") or "") not in _NO_PROGRESS_EVENTS
+    """Whether one SSE event is model progress for the gateway observation's deadlines.
+
+    Lifecycle events are not: a reasoning model sends response.in_progress
+    and an output_item.added for its reasoning item, then thinks without
+    sending anything, and that silence belongs to the first-progress
+    deadline, not the idle one. A function call's output_item.added names
+    the call, as the first Chat tool-call delta does, so it counts.
+    """
+    kind = str(data.get("type") or "")
+    if kind in _PROGRESS_DELTAS:
+        return bool(data.get("delta"))
+    if kind == "response.output_item.added":
+        item = data.get("item")
+        return isinstance(item, dict) and item.get("type") == "function_call"
+    return kind in _TERMINAL_EVENTS
 
 
 #: The Responses incomplete reason that means the output allowance ran out,
 #: as the Chat Completions finish reason the shared end-of-stream rule reads.
 _INCOMPLETE_FINISH = {"max_output_tokens": "length"}
+
+
+def _incomplete_details(data: Mapping[str, Any]) -> Mapping[str, Any]:
+    """A ``response.incomplete`` event's ``incomplete_details``; anything but an object reads as none."""
+    response = data.get("response")
+    details = response.get("incomplete_details") if isinstance(response, dict) else None
+    return details if isinstance(details, dict) else {}
 
 
 class _ObservedStream:
@@ -474,6 +505,30 @@ class ResponsesAdapter:
                                     received_text = True
                                     yield {"type": "text_delta", "text": text}
 
+            def native_events(data: Mapping[str, Any]):
+                """The native Tool Search events one SSE object carries, in stream order."""
+                for native_event in native_normalizer.feed_sse(data):
+                    if not response_chain_id:
+                        raise NativeProtocolError(
+                            "native Tool Search event preceded response.created"
+                        )
+                    if native_event.type == "tool_call":
+                        native_call_decisions[
+                            str(native_event.call_id or "")
+                        ] = native_event
+                        continue
+                    yield {
+                        "type": f"native_{native_event.type}",
+                        "stream_seq": native_event.stream_seq,
+                        "raw_item": dict(native_event.raw_item),
+                        "canonical_tool_id": native_event.canonical_tool_id,
+                        "wire_tool_name": native_event.wire_tool_name,
+                        "same_response_executable": (
+                            native_event.same_response_executable
+                        ),
+                        "response_chain_id": response_chain_id,
+                    }
+
             await run.open(wire.body, capture_level="provider_wire")
             limits = run.progress_limits()
             if unified:
@@ -584,10 +639,16 @@ class ResponsesAdapter:
                             if terminal_error and unified and etype == "response.incomplete":
                                 # The shared end-of-stream rule (settle_finish, below)
                                 # decides, with what the response did produce.
-                                incomplete = ((data.get("response") or {}).get("incomplete_details") or {})
+                                incomplete = _incomplete_details(data)
                                 raw_reason = str(incomplete.get("reason") or "") or None
                                 incomplete_reason = _INCOMPLETE_FINISH.get(raw_reason, raw_reason)
                                 log.warning(f"Responses API stream incomplete: {terminal_error[:500]}")
+                                if native_normalizer is not None:
+                                    # The incomplete response ends the native stream as
+                                    # response.completed does, so a kept reply finalizes
+                                    # it instead of reading as a protocol violation.
+                                    for event in native_events(data):
+                                        yield event
                                 for event in output_events(data.get("response") or {}):
                                     yield event
                                 break
@@ -595,35 +656,15 @@ class ResponsesAdapter:
                                 outcome = "failed"
                                 await run.capture.finish("failed", error=RuntimeError(terminal_error))
                                 log.error(f"Responses API stream failed: {terminal_error[:500]}")
-                                incomplete = ((data.get("response") or {}).get("incomplete_details") or {})
+                                incomplete = _incomplete_details(data)
                                 error_type = (OutputLimitReached if etype == "response.incomplete"
                                               and incomplete.get("reason") == "max_output_tokens" else Exception)
                                 yield {"type": "error", "error": error_type(terminal_error)}
                                 return
 
                             if native_normalizer is not None:
-                                normalized = native_normalizer.feed_sse(data)
-                                for native_event in normalized:
-                                    if not response_chain_id:
-                                        raise NativeProtocolError(
-                                            "native Tool Search event preceded response.created"
-                                        )
-                                    if native_event.type == "tool_call":
-                                        native_call_decisions[
-                                            str(native_event.call_id or "")
-                                        ] = native_event
-                                        continue
-                                    yield {
-                                        "type": f"native_{native_event.type}",
-                                        "stream_seq": native_event.stream_seq,
-                                        "raw_item": dict(native_event.raw_item),
-                                        "canonical_tool_id": native_event.canonical_tool_id,
-                                        "wire_tool_name": native_event.wire_tool_name,
-                                        "same_response_executable": (
-                                            native_event.same_response_executable
-                                        ),
-                                        "response_chain_id": response_chain_id,
-                                    }
+                                for event in native_events(data):
+                                    yield event
 
                             # Reasoning summary text (the readable thinking content)
                             if etype == "response.reasoning_summary_text.delta":
@@ -729,6 +770,10 @@ class ResponsesAdapter:
                 # with text and no tool calls, which is kept as truncated.
                 truncated = settle_finish(request.purpose, incomplete_reason,
                                           received_text=received_text, has_tool_calls=bool(tool_calls))
+                if truncated and native_normalizer is not None and native_normalizer.search_pending:
+                    # Cut during a native Tool Search, like cut tool arguments:
+                    # not a usable answer, and not the route's protocol failure.
+                    raise incomplete_reply(incomplete_reason)
             elif request.purpose in COMPACTION_PURPOSES and not response_completed:
                 raise RuntimeError("Compaction response ended before response.completed")
             if native_normalizer is not None:

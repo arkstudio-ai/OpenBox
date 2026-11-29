@@ -310,6 +310,11 @@ class ToolInfo:
     discovery_hint: str = ""
     pack: str | None = None
     same_response_safe: bool = False
+    # Read-only and takes a range or filter (read, grep, glob): when its
+    # result is cut, the note says to call it again narrower. Every other
+    # tool's note only says what was omitted, since a second call would
+    # repeat its side effects (another bash command, a new paid Task child).
+    narrowable_output: bool = False
 
 
 def define_tool(
@@ -333,6 +338,7 @@ def define_tool(
     discovery_hint: str = "",
     pack: str | None = None,
     same_response_safe: bool = False,
+    narrowable_output: bool = False,
 ) -> ToolInfo:
     """Factory function to create a tool with automatic validation and truncation."""
     from tool.truncation import bound_tool_output
@@ -390,12 +396,18 @@ def define_tool(
             await stream.finish(retained, title=result.title, metadata=result.metadata,
                                 duration_ms=round(duration * 1000, 3))
 
-        # Truncate output
-        truncated = await bound_tool_output(result.output, ctx)
+        # Truncate output. A result its body already bounded to these limits
+        # (a Task result) is left as it is; the body's own ``truncated`` mark
+        # is kept either way. Only a tool that runs in the sandbox may have
+        # its full output written there.
+        truncated = await bound_tool_output(result.output, ctx, narrowable=narrowable_output,
+                                            runs_in_sandbox=needs_sandbox(sandbox_required, args))
         return ToolResult(
             title=result.title,
             output=truncated.content,
-            metadata={**result.metadata, "truncated": truncated.truncated, "duration": duration},
+            metadata={**result.metadata,
+                      "truncated": truncated.truncated or bool(result.metadata.get("truncated")),
+                      "duration": duration},
         )
 
     # The shared hooks defer the dispatch boundary until validation succeeds.
@@ -420,6 +432,7 @@ def define_tool(
         discovery_hint=discovery_hint,
         pack=pack,
         same_response_safe=same_response_safe,
+        narrowable_output=narrowable_output,
     )
 
 

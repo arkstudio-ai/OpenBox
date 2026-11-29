@@ -133,6 +133,48 @@ def test_build_request_is_what_the_responses_adapter_sends(monkeypatch):
     assert wire.headers["Authorization"] == "Bearer k"
 
 
+@pytest.mark.parametrize("model_id,adapter", [("openai/gpt-4o", CHAT_COMPLETIONS), ("openai/gpt-5.4", RESPONSES)])
+def test_reprs_keep_credentials_out(monkeypatch, model_id, adapter):
+    """A logged request, or a traceback that shows its locals, must not show the key or the Authorization header."""
+    from agent.model_adapter import ChannelRun
+
+    secret = "sk-repr-test-secret"
+    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {
+        "api_key": secret, "api_base": f"https://user:{secret}@gw.invalid/v1",
+        "extra_headers": {"X-Api-Key": secret}})
+    request = _request(model_id)
+    wire = adapter.build_request(request, ChannelRun(request, llm._channel_deps(), adapter.channel))
+    # The wire does carry the credential (LiteLLM kwargs, or the header and URL)...
+    assert secret in repr(wire.body) + repr(wire.headers) + wire.url
+    # ...but neither object's repr shows it.
+    for value in (request, wire):
+        assert secret not in repr(value)
+    assert model_id in repr(request)
+
+
+@pytest.mark.parametrize("variant,options_max_tokens,sent", [
+    # Anthropic draws thinking.budget_tokens out of max_tokens and requires
+    # max_tokens to exceed it; a configured options.max_tokens below the
+    # budget is raised to the budget plus THINKING_OUTPUT_RESERVE (8,000).
+    ("medium", 4096, 10_000 + 8_000),
+    ("high", 4096, 16_000 + 8_000),
+    ("max", 4096, 32_000 + 8_000),
+    ("max", 32_000, 32_000 + 8_000),
+    # Above the budget, the configured value is sent as it is.
+    ("high", 20_000, 20_000),
+])
+def test_provider_max_tokens_is_raised_above_the_thinking_budget(monkeypatch, variant, options_max_tokens, sent):
+    from agent.model_adapter import ChannelRun
+
+    monkeypatch.setattr(llm, "_get_provider_kwargs",
+                        lambda _model: {"api_key": "k", "max_tokens": options_max_tokens})
+    request = _request("anthropic/claude-3-7-sonnet", variant=variant)
+    budget = request.variant_kwargs["thinking"]["budget_tokens"]
+    wire = CHAT_COMPLETIONS.build_request(request, ChannelRun(request, llm._channel_deps(), "litellm"))
+    assert wire.body["thinking"] == {"type": "enabled", "budget_tokens": budget}
+    assert wire.body["max_tokens"] == sent > budget
+
+
 def test_a_request_is_resolved_through_the_facade_names(monkeypatch):
     """Replacing agent.llm's resolution names still changes what is sent."""
     monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {"api_key": "patched"})

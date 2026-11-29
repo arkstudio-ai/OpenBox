@@ -42,6 +42,31 @@ def test_omitted_field_default_is_not_sent(catalogue):
     assert _get_max_output_tokens("openai/gpt-5.4") == 128_000
 
 
+def test_a_caller_allowance_is_capped_too(catalogue):
+    """Compaction asks for 8,192 and the example cards for 12,000; the configured cap applied only without one."""
+    from agent.llm import _model_request
+
+    catalogue(ModelConfig(id="openai/qwen3.8-flash", max_tokens=4096))
+    assert request_output_tokens("openai/qwen3.8-flash", None, 8192) == 4096
+    assert request_output_tokens("openai/qwen3.8-flash", None, 12_000) == 4096
+    assert request_output_tokens("openai/qwen3.8-flash", None, 2000) == 2000
+    request = _model_request("openai/qwen3.8-flash", [], [], {}, variant=None, tool_choice=None, trace_ctx=None,
+                             purpose="compaction", cache_key="", max_output_tokens=8192)
+    assert request.output_tokens == 4096
+
+
+def test_an_omitted_field_does_not_cap_a_caller_allowance(catalogue):
+    catalogue(ModelConfig(id="openai/gpt-5.4"))
+    assert request_output_tokens("openai/gpt-5.4", None, 8192) == 8192
+
+
+def test_the_thinking_budget_still_wins_over_the_cap(catalogue):
+    # Anthropic requires max_tokens above thinking.budget_tokens (16,000 for high).
+    catalogue(ModelConfig(id="anthropic/claude-3-7-sonnet", max_tokens=4096))
+    assert request_output_tokens("anthropic/claude-3-7-sonnet", "high", 8192) == 16_000 + 8_000
+    assert request_output_tokens("anthropic/claude-3-7-sonnet", "high") == 16_000 + 8_000
+
+
 def test_undeclared_model_uses_builtin(catalogue):
     catalogue(ModelConfig(id="openai/qwen3.8-flash", max_tokens=1000))
     assert _get_max_output_tokens("openai/other") == OUTPUT_TOKEN_MAX

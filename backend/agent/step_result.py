@@ -43,3 +43,6 @@ class StepResult:
     error_code: str | None = None
     error: str | None = None
     duration: float = 0.0
+    #: The reply stopped at the provider's output limit and was kept, marked
+    #: (``finish_reason`` stays ``stop``): shown as the answer, but partial.
+    truncated: bool = False

@@ -81,8 +81,9 @@ class ModelRequest:
     messages: list[dict]
     tools: Mapping[str, Any]
     capabilities: ModelCapabilities
-    #: Credentials and provider options. Secret-bearing: never log it.
-    provider_kwargs: dict[str, Any]
+    #: Credentials and provider options. Secret-bearing: never log it, and
+    #: kept out of ``repr`` so a logged request or traceback cannot show it.
+    provider_kwargs: dict[str, Any] = field(repr=False)
     variant: str | None
     #: ``variant`` lowered to provider parameters (empty when it has none).
     variant_kwargs: dict[str, Any]
@@ -98,11 +99,16 @@ class ModelRequest:
 
 @dataclass(frozen=True)
 class WireRequest:
-    """What an adapter sends: LiteLLM kwargs, or a Responses URL, headers and JSON body."""
+    """What an adapter sends: LiteLLM kwargs, or a Responses URL, headers and JSON body.
 
-    body: dict[str, Any]
-    url: str = ""
-    headers: dict[str, str] = field(default_factory=dict)
+    Everything that can carry a credential is kept out of ``repr``: the
+    LiteLLM kwargs hold ``api_key`` (and an SDK client), the headers hold
+    ``Authorization``, and the URL is built from a configured ``api_base``.
+    """
+
+    body: dict[str, Any] = field(repr=False)
+    url: str = field(default="", repr=False)
+    headers: dict[str, str] = field(default_factory=dict, repr=False)
     #: Progress limits the transport deadline was derived from, if any.
     limits: Any = None
 

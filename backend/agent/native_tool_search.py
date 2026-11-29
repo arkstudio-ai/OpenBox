@@ -489,6 +489,9 @@ class OpenAIResponsesNativeNormalizer:
         # ordinary id-less items remain distinct and consume their budgets.
         self._streamed_fingerprints: Counter[str] = Counter()
         self._saw_response_completed = False
+        # A response.incomplete the adapter kept (a reply cut at the output
+        # limit, agent_tuning.unified_model_channel_rules) ended the stream.
+        self._saw_response_incomplete = False
         self._finalized = False
 
     @property
@@ -518,7 +521,7 @@ class OpenAIResponsesNativeNormalizer:
         """Consume one SSE JSON object and preserve its output-item order."""
 
         event_type = str(event.get("type") or "")
-        if self._finalized or self._saw_response_completed:
+        if self._finalized or self._saw_response_completed or self._saw_response_incomplete:
             raise NativeProtocolError("Responses emitted an event after response.completed")
         if event_type == "response.output_item.added":
             item = event.get("item")
@@ -541,25 +544,53 @@ class OpenAIResponsesNativeNormalizer:
             output = response.get("output") if isinstance(response, dict) else None
             if not isinstance(output, list):
                 return ()
-            normalized: list[NativeNormalizedEvent] = []
-            for item in output:
-                if isinstance(item, dict):
-                    if not item.get("id"):
-                        fingerprint = _compact(item)
-                        if self._streamed_fingerprints[fingerprint] > 0:
-                            self._streamed_fingerprints[fingerprint] -= 1
-                            continue
-                    normalized.extend(self.feed_item(item))
+            normalized = self._feed_terminal_output(output)
             self._saw_response_completed = True
-            return tuple(normalized)
+            return normalized
+        if event_type == "response.incomplete":
+            # Fed only for a reply the adapter keeps although it was cut at
+            # the output limit. It ends the stream as response.completed
+            # does; an item it cut (status "incomplete") never ran, so it
+            # is passed over rather than read as a call or a search.
+            response = event.get("response")
+            output = response.get("output") if isinstance(response, dict) else None
+            normalized = self._feed_terminal_output(
+                [item for item in output if not (isinstance(item, dict) and item.get("status") == "incomplete")]
+                if isinstance(output, list) else [])
+            self._saw_response_incomplete = True
+            return normalized
         return ()
 
+    def _feed_terminal_output(self, output: list) -> tuple[NativeNormalizedEvent, ...]:
+        """The terminal response's items that output_item.done did not already deliver."""
+
+        normalized: list[NativeNormalizedEvent] = []
+        for item in output:
+            if isinstance(item, dict):
+                if not item.get("id"):
+                    fingerprint = _compact(item)
+                    if self._streamed_fingerprints[fingerprint] > 0:
+                        self._streamed_fingerprints[fingerprint] -= 1
+                        continue
+                normalized.extend(self.feed_item(item))
+        return tuple(normalized)
+
+    @property
+    def search_pending(self) -> bool:
+        """A Tool Search call has started and its output has not arrived."""
+
+        return self._search_stage == "called"
+
     def finalize(self) -> None:
-        """Require a terminal completed response and no unfinished search."""
+        """Require a terminal response and no unfinished search.
+
+        The terminal response is response.completed, or the response.incomplete
+        of a cut reply the adapter kept.
+        """
 
         if self._finalized:
             return
-        if not self._saw_response_completed:
+        if not (self._saw_response_completed or self._saw_response_incomplete):
             raise NativeProtocolError("native Responses stream ended before response.completed")
         if self._search_stage == "called":
             raise NativeProtocolError("native Responses stream ended with unfinished Tool Search")

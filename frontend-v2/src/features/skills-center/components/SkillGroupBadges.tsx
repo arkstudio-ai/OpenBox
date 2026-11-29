@@ -30,6 +30,17 @@ export function SkillGroupBadges({ group, chip }: { group: SkillGroup; chip: Lis
       ) : group.origin !== "container" ? (
         <Badge title={t(`badge.${group.origin}Hint`)}>{t(`badge.${group.origin}`)}</Badge>
       ) : null}
+      {/* A built-in keeps this name, so the row beside it with the same name is the
+          one the agent loads; this copy stays listed so it can be removed. */}
+      {group.shadowedBy ? (
+        <Badge tone="warn" title={t("badge.shadowedHint")}>
+          {t("badge.shadowed")}
+        </Badge>
+      ) : group.shadowedMembers?.length ? (
+        <Badge tone="warn" title={t("badge.shadowedHint")}>
+          {t("badge.shadowedCount", { count: group.shadowedMembers.length })}
+        </Badge>
+      ) : null}
     </>
   )
 }

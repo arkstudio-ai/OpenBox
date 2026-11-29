@@ -101,6 +101,58 @@ def test_unified_prompt_drops_the_coding_persona_and_the_command_line_rules(tuni
         assert kept in text, kept
 
 
+#: Rules each family variant had in some form and the unified prompt must keep for every
+#: persona (the 2026-11-29 review rendered the six families, switch off vs on): narration
+#: before tool calls and commands, scope, asking only without a safe default, asking before
+#: destructive, production, billing or security changes, security practice and review,
+#: and no commit, amend, push or revert unless asked.
+SHARED_RULES = (
+    "Before you call tools or run a command, tell the user in one short sentence what you are about to do and why",
+    "cannot safely pick a reasonable default",
+    "do not surprise the user with large changes they did not ask for",
+    "Do not run destructive or irreversible commands, touch production systems, or change billing or security "
+    "settings unless the user asked for that operation; when you cannot tell whether they did, ask first.",
+    "Follow security best practices in what you build",
+    "check your changes for security problems before you deliver them",
+    "Never commit, amend or push unless the user asks, and do not revert changes unless asked",
+)
+
+
+@pytest.mark.parametrize("family", sorted(FAMILY_MODEL))
+@pytest.mark.parametrize("on_demand", [False, True])
+def test_unified_prompt_keeps_the_rules_every_family_shared(eligible, family, on_demand):
+    for agent in ("build", "plan"):
+        text = S.compose_system_prompt(FAMILY_MODEL[family], unified=True, browser_on_demand=on_demand,
+                                       tool_ids=eligible[agent])
+        for rule in SHARED_RULES:
+            assert rule in text, (family, agent, rule)
+
+
+async def test_every_persona_gets_the_shared_rules(tuning, offline_prompt, eligible):
+    """The commit and revert rules were only in the professional persona: Light accounts had none."""
+    tuning(unified_base_prompt=True)
+    for mode, wanted in (("light", persona.CREATION), ("pro", persona.PRO)):
+        offline_prompt(mode)
+        parts = await _system("build", tools=eligible["build"])
+        assert wanted in parts
+        text = "\n\n".join(parts)
+        for rule in SHARED_RULES:
+            assert rule in text, (mode, rule)
+    assert "never commit" not in persona.PRO.lower()  # said once, in the base prompt
+
+
+async def test_persona_falls_back_to_the_professional_one_when_the_mode_cannot_be_read(
+        tuning, offline_prompt, eligible, monkeypatch):
+    tuning(unified_base_prompt=True)
+    offline_prompt("light")
+    monkeypatch.setattr("light.mode.ui_mode", AsyncMock(side_effect=RuntimeError("preference row unreadable")))
+    parts = await _system("build", tools=eligible["build"])
+    assert parts.count(persona.PRO) == 1 and persona.CREATION not in parts
+    section = persona.ProductPersona()
+    request = ext.PromptRequest(agent_name="build", model_id=MODEL, user_id="user_1", session_kind="normal")
+    assert await section.render(request) == persona.PRO
+
+
 def test_unified_prompt_keeps_the_validated_one_tool_patch(tuning, monkeypatch):
     tuning(unified_base_prompt=True)
     monkeypatch.setattr(S, "ONE_TOOL_PER_MESSAGE_MODELS", ("kimi",))
@@ -374,7 +426,7 @@ async def test_system_prompt_and_history_stay_byte_stable_across_steps(tuning, o
 async def test_without_the_switch_the_state_rewrites_the_system_prompt(tuning, offline_prompt, eligible, state):
     offline_prompt("light")
     (first, sent_first), (second, sent_second) = await _requests(state, enabled=False, eligible=eligible)
-    assert first.step_context == second.step_context == ""
+    assert first.step_context is None and second.step_context is None
     assert sent_first[0] != sent_second[0]  # the cache stops at the system message
     assert sent_second[1:len(HISTORY) + 1] == HISTORY
 
@@ -382,16 +434,17 @@ async def test_without_the_switch_the_state_rewrites_the_system_prompt(tuning, o
 def test_switch_off_layout_is_todays_order():
     system, fragments, tail = ["base", "env"], ["guided", "", "repair"], ["visibility", "structured"]
     assert L.place_step_fragments(system, fragments, tail, enabled=False) == L.PromptLayout(
-        ["base", "env", "guided", "", "repair", "visibility", "structured"], "")
+        ["base", "env", "guided", "", "repair", "visibility", "structured"], None)
     on = L.place_step_fragments(system, fragments, tail, enabled=True)
-    assert on.system == ["base", "env", "visibility", "structured"]  # the visibility fragment stays at -2/-1
+    # The block's rules go in front of the tail; the visibility fragment stays at -2/-1.
+    assert on.system == ["base", "env", L.STEP_CONTEXT_RULES, "visibility", "structured"]
     assert on.step_context == "\n".join([L.STEP_CONTEXT_OPEN, L.STEP_CONTEXT_HEADER, "", "guided\n\nrepair",
                                          L.STEP_CONTEXT_CLOSE])
 
 
 def test_layout_follows_the_switch_and_its_workspace_list(tuning):
     tuning(stable_prompt_prefix=True, workspaces=["ws_internal"])
-    assert L.place_step_fragments(["a"], ["b"], workspace_id="ws_internal").system == ["a"]
+    assert L.place_step_fragments(["a"], ["b"], workspace_id="ws_internal").system == ["a", L.STEP_CONTEXT_RULES]
     assert L.place_step_fragments(["a"], ["b"], workspace_id="ws_customer").system == ["a", "b"]
 
 

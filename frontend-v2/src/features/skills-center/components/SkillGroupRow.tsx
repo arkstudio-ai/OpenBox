@@ -131,6 +131,11 @@ export function SkillGroupRow({ group, unmetFor, actions }: Props) {
           {group.members.map((member) => (
             <li key={member.name} className="flex items-baseline gap-2 py-0.5">
               <span className="text-ink text-xs">{member.name}</span>
+              {member.shadowed_by ? (
+                <span className="text-n600 shrink-0 text-xs" title={t("badge.shadowedHint")}>
+                  {t("badge.shadowed")}
+                </span>
+              ) : null}
               <span className="text-n600 min-w-0 flex-1 truncate text-xs">{member.description}</span>
             </li>
           ))}

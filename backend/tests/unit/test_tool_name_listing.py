@@ -2,8 +2,9 @@
 
 docs/KERNEL_DSH_COMPARISON_20261128.md section 21 ("关于 A3"), under the
 rules of docs/TOOL_SCHEMA_DEFERRED_LOADING_PLAN.md: permission before
-catalogue, no sandbox-plane names, a list that does not change with per-step
-narrowing, a size that counts against the 24K resident budget, and an error
+catalogue, no sandbox-plane names, a list built from the static whitelist
+(the same in every ordinary step; a narrowed step lists only what it can
+fetch), a size that counts against the 24K resident budget, and an error
 that never confirms a hidden or denied tool exists.
 """
 import asyncio
@@ -452,7 +453,7 @@ async def test_error_adds_nothing_when_capability_search_is_not_callable(tuning,
 # --- the real loop: one listing across a narrowed step ------------------------
 
 @pytest.mark.parametrize("tier", ["full", "names"])
-async def test_loop_keeps_prompt_tools_and_listing_across_a_narrowed_step(ensure_test_db, monkeypatch, tier):
+async def test_loop_keeps_prompt_tools_and_lists_what_a_narrowed_step_can_fetch(ensure_test_db, monkeypatch, tier):
     import assistant.review_repair as repair
     from agent import loop
     from agent.processor import StepOutcome, StepResult
@@ -531,7 +532,9 @@ async def test_loop_keeps_prompt_tools_and_listing_across_a_narrowed_step(ensure
         assert "- cron: " in first["visibility"]
     else:
         assert "\n- cron\n" in first["visibility"] and "- cron: " not in first["visibility"]
-    assert first["visibility"] == narrowed["visibility"]
+    # The narrowed step can fetch web_search only (deferred in it); cron is outside its frontier.
+    rows = narrowed["visibility"].split(V._LISTING_HEADER, 1)[1].removesuffix("\n</tool_visibility>").split("\n")
+    assert [row.split(":")[0] for row in rows if row] == ["- web_search"]
     # The listing is measured with the resident definitions, at the same size in every step.
     block = first["visibility"].split(V._LISTING_HEADER, 1)[1].removesuffix("\n</tool_visibility>")
     listing_chars = len(V._LISTING_HEADER + block) + 1
@@ -558,3 +561,74 @@ def test_fit_listing_names_limit_is_separate():
     assert fit_listing(rows, resident_chars=500, hard_chars=400, names_hard_chars=500 + short) == names
     assert fit_listing(rows, resident_chars=500, hard_chars=400, names_hard_chars=500 + short - 1) == ()
     assert fit_listing(rows, resident_chars=100, hard_chars=100 + full, names_hard_chars=50) == rows
+
+
+# --- a narrowed step lists only what it can fetch (2026-11-29 review) -----------
+
+def test_step_listing_keeps_what_the_step_can_fetch_or_call():
+    rows = (("cron", "Schedule."), ("image_gen", "Make an image."), ("web_search", "Search."))
+    assert V.step_tool_listing(rows, step_tool_names={"capability_search", "read"},
+                               fetchable={"cron", "web_search", "image_gen"}) == rows
+    assert V.step_tool_listing(rows, step_tool_names={"capability_search", "image_gen"},
+                               fetchable={"cron"}) == (("cron", "Schedule."), ("image_gen", "Make an image."))
+    # Repair and recovery: no capability_search, so nothing to fetch and no fetch sentence.
+    assert V.step_tool_listing(rows, step_tool_names={"question"}, fetchable={"cron"}) == ()
+    assert V.step_tool_listing((), step_tool_names={"capability_search"}, fetchable={"cron"}) == ()
+
+
+def _guided_menu_render(static):
+    """A guided menu render step: capability_search and image_gen only (light/production_form.py)."""
+    from agent.tool_runtime import assemble_tool_runtime
+    from light import production_form as forms
+
+    session = SimpleNamespace(light_production=forms.initial_form("menu", "Bếp Nhà", ""), light_entry="menu",
+                              id="s1")
+    runtime = assemble_tool_runtime(restrict_guided_tools(static, session, "render"), mode="portable",
+                                    agent_name="build", editor_id="edit")
+    return runtime, V.fetchable_names(runtime.eligible_catalog, runtime.provider_plan.discovery_ids)
+
+
+def test_a_guided_step_lists_only_the_names_capability_search_can_fetch(tuning, build_tools):
+    from tool.capability_search import _rank
+
+    tuning(tool_name_listing=True)
+    static = build_tools()
+    listing = tool_name_listing(static, agent_name="build", model_id=QWEN)
+    runtime, fetchable = _guided_menu_render(static)
+    frontier = frozenset(runtime.provider_plan.discovery_ids)
+
+    def fetches(name):
+        return bool(_rank(runtime.eligible_catalog, "", [name], frontier))
+
+    # Before: the static listing pointed at names the step's frontier refuses ("Not available to you").
+    listed = {name for name, _hint in listing}
+    assert {"cron", "web_search", "video_generate"} <= listed
+    assert not any(fetches(name) for name in ("cron", "web_search", "video_generate"))
+    narrowed = V.step_tool_listing(listing, step_tool_names=runtime.provider_tools.keys(), fetchable=fetchable)
+    assert [name for name, _hint in narrowed] == ["image_gen"] and fetches("image_gen")
+    fragment = build_tool_visibility_fragment(runtime.provider_tools.keys(), strategy="portable",
+                                              deferred_count=len(runtime.provider_plan.deferred_ids),
+                                              listing=narrowed)
+    assert "- image_gen" in fragment and "- cron" not in fragment
+
+
+def test_with_a_stable_prefix_the_narrowing_goes_in_the_platform_context(tuning, build_tools):
+    tuning(tool_name_listing=True)
+    static = build_tools()
+    listing = tool_name_listing(static, agent_name="build", model_id=QWEN)
+    runtime, fetchable = _guided_menu_render(static)
+    ordinary, ordinary_note = V.stable_tool_visibility(
+        static, ["bash", "read", "capability_search", "skill", "question"], strategy="portable", deferred_count=20,
+        agent_name="build", model_id=QWEN, listing=listing, fetchable=fetchable | {"cron", "web_search"} | {
+            name for name, _hint in listing})
+    guided, guided_note = V.stable_tool_visibility(
+        static, runtime.provider_tools.keys(), strategy="portable",
+        deferred_count=len(runtime.provider_plan.deferred_ids), agent_name="build", model_id=QWEN,
+        listing=listing, fetchable=fetchable)
+    repair, repair_note = V.stable_tool_visibility(
+        static, ["question"], strategy="portable", deferred_count=30, agent_name="build", model_id=QWEN,
+        listing=listing, fetchable=fetchable)
+    assert ordinary == guided == repair and "- cron" in ordinary  # the system prompt keeps the static listing
+    assert ordinary_note == ""
+    assert guided_note == V.STEP_LISTED_FETCHABLE + "image_gen."
+    assert repair_note == V.STEP_NO_FETCH

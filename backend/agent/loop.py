@@ -383,6 +383,7 @@ class _Run:
         "session_workdir", "resolved_step_tools", "restrict_guided_tools", "turn_instruction",
         "guided_action", "assistant_view", "reserved_tools", "restrictions",
         "withheld_tools", "isolated", "prompt_tools", "tool_listing",
+        "resident_prompts",  # (provider name, text) of the static tools' resident prompt text (A4)
         "sandbox_catalogue_availability", "effective_authority", "structured", "output_schema",
         "synthetic_tools", "exposure_signals", "tool_scope", "editor_id", "preliminary_runtime",
         "revealed_ids", "runtime", "tools",
@@ -1180,12 +1181,24 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
                         if name not in r.withheld_tools and tool.id not in r.withheld_tools}
     # A3 is fitted to the resident budget from prompt_tools, and its
     # rendered size is measured with the resident definitions in the
-    # modes whose visibility fragment shows it (portable strategy).
-    from agent.prompt_visibility import rendered_listing_chars, tool_name_listing
+    # modes whose visibility fragment shows it (portable strategy). So is
+    # the tools' resident prompt text (A4's built-in Skill catalogue), which
+    # portable mode shows beside the listing instead of in a definition.
+    from agent.prompt_visibility import (
+        rendered_listing_chars,
+        rendered_prompt_chars,
+        resident_prompt_texts,
+        tool_name_listing,
+    )
+    from agent.tool_resolution import agent_ruleset
+    r.resident_prompts = (await resident_prompt_texts(
+        r.prompt_tools, ruleset=[*r.config_rules, *agent_ruleset(r.agent_def)],
+        workspace_id=r.session.workspace_id) if r.exposure_mode == "portable" else ())
+    prompt_chars = rendered_prompt_chars(r.resident_prompts)
     r.tool_listing = tool_name_listing(r.prompt_tools, agent_name=r.agent_name, model_id=r.model_id,
                                      workspace_id=r.session.workspace_id,
-                                     exposure_config=r.config.tool_exposure)
-    listing_chars = (rendered_listing_chars(r.tool_listing)
+                                     exposure_config=r.config.tool_exposure, prompt_chars=prompt_chars)
+    listing_chars = (rendered_listing_chars(r.tool_listing) + prompt_chars
                      if r.exposure_mode in {"portable", "native_auto"} else 0)
     r.sandbox_catalogue_availability = (
         r.resolved_step_tools.catalogue_availability
@@ -1493,13 +1506,14 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
     # Run-state fragments: in the system prompt, or with stable_prompt_prefix
     # in one trailing platform-context message (agent/prompts/layout.py).
     from agent.prompts.layout import place_step_fragments, stable_prefix_enabled
+    stable = stable_prefix_enabled(r.session.workspace_id)
     step_fragments: list[str] = []
     try:
         from light.prompt import light_mode_fragment
         r.light_fragment = await light_mode_fragment(
             r.user_id, r.session, lang=r.device_locale.language,
             look_context=r.ctx if r.step == 1 and r.guided_action == "render" else None,
-            step_parts=step_fragments if stable_prefix_enabled(r.session.workspace_id) else None,
+            step_parts=step_fragments if stable else None,
         )
     except Exception as exc:  # the guided chrome is optional; the chat must still run
         r.light_fragment = ""
@@ -1530,16 +1544,38 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
             + " Answer ordinary conversation normally. Do not claim to have executed sandbox tools."
             + " Cloud tools that need no desktop (video_generate, video_compose, image_gen, question)"
             " still work: use them when the task only needs them.")
-    system_tail = [build_tool_visibility_fragment(
-        r.tools.keys(),
-        strategy=r.runtime.provider_plan.strategy,
-        deferred_count=len(r.runtime.provider_plan.deferred_ids),
-        listing=r.tool_listing,
-    )]
+    # A3 names only what this step can fetch: guided, repair and recovery
+    # steps narrow the discovery frontier (agent/prompt_visibility.py).
+    from agent.prompt_visibility import fetchable_names, step_tool_listing
+    fetchable = fetchable_names(r.runtime.eligible_catalog, r.runtime.provider_plan.discovery_ids)
+    if stable:
+        # The fragment from the session's static tools, so a narrowed step
+        # (repair, recovery, report_only) leaves the system prompt as it was;
+        # what the step narrows goes in the platform context.
+        from agent.prompt_visibility import stable_tool_visibility
+        visibility, visibility_note = stable_tool_visibility(
+            r.prompt_tools, r.tools.keys(),
+            strategy=r.runtime.provider_plan.strategy,
+            deferred_count=len(r.runtime.provider_plan.deferred_ids),
+            agent_name=r.agent_name, model_id=r.model_id,
+            synthetic_names=r.synthetic_tools.keys(), listing=r.tool_listing,
+            resident_prompts=r.resident_prompts, fetchable=fetchable,
+        )
+        if visibility_note:
+            step_fragments.append(visibility_note)
+    else:
+        visibility = build_tool_visibility_fragment(
+            r.tools.keys(),
+            strategy=r.runtime.provider_plan.strategy,
+            deferred_count=len(r.runtime.provider_plan.deferred_ids),
+            listing=step_tool_listing(r.tool_listing, step_tool_names=r.tools.keys(), fetchable=fetchable),
+            # A tool's text only while the step offers the tool, as when it was in its definition.
+            resident_prompts=[(name, text) for name, text in r.resident_prompts if name in r.tools],
+        )
+    system_tail = [visibility]
     if r.output_schema:
         system_tail.append(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
-    prompt_layout = place_step_fragments(r.system, step_fragments, system_tail,
-                                         workspace_id=r.session.workspace_id)
+    prompt_layout = place_step_fragments(r.system, step_fragments, system_tail, enabled=stable)
     r.system, r.step_context = prompt_layout.system, prompt_layout.step_context
 
 
@@ -1812,9 +1848,9 @@ async def _build_projected_llm_messages(
     result = _insert_todo_notice_snapshot(result, todo_notices)
     if not for_compaction:
         result = await _insert_todo_pacing(result, r.session_id)
-    if not for_compaction and r.step_context:
-        # After the history, so the system prompt and every earlier message
-        # stay byte-identical from step to step (stable_prompt_prefix).
+    if not for_compaction and r.step_context is not None:
+        # stable_prompt_prefix: quoted platform tags are made inert, then the block goes after the
+        # history, so the system prompt and every earlier message stay byte-identical across steps.
         from agent.prompts.layout import with_step_context
         result = with_step_context(result, r.step_context)
     if (not for_compaction and r.follow_through_nudge is not None

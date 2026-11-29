@@ -621,3 +621,80 @@ def test_the_resident_skill_catalogue_has_its_own_small_cap():
     # Out of room for descriptions, later Skills still get their names.
     names_only = [line for line in rendered.splitlines() if line.startswith("  - ") and ": " not in line]
     assert names_only
+
+
+#: The switches gw2 runs for its internal workspaces (2026-11-29), and its memory flags.
+GW2_SWITCHES = (
+    "relaxed_prompt", "consistent_prompt_rules", "tool_name_listing", "resident_skill_catalogue",
+    "skill_reload_dedupe", "prune_stale_skill_copies", "skill_mention_rule",
+    "accepted_time_outside_system_prompt", "unified_base_prompt", "stable_prompt_prefix",
+    "domain_intent_packs", "batch_tool_fetch", "resident_tool_promotion", "unified_skill_registry",
+)
+GW2_MEMORY = dict(v2_write=True, auto_extract=True, index_sync=True, retrieval_v2=True, route_jev=True,
+                  rerank=True, wiki=True, backfill=True, semantic_recall=False, lazy_read_planning=False)
+
+
+async def test_the_skill_catalogue_no_longer_takes_definition_room(monkeypatch):
+    """Found 2026-11-29: the A4 catalogue sat in the resident skill definition, under the same
+    32,000-char gate as every definition. With a browser workflow and a video job active about
+    1,500 chars were left, and computer, desktop_publish, image_gen, cron and nine more tools could
+    not be fetched (all fit with the switch off). It is prompt text now, counted with the A3
+    listing in the resident budget (agent/loop.py _assemble_step_tools)."""
+    from pathlib import Path
+
+    import core.config as config_mod
+    import skill.skill as sk
+    from agent.agent import AGENTS
+    from agent.prompt_visibility import (
+        build_tool_visibility_fragment,
+        rendered_listing_chars,
+        rendered_prompt_chars,
+        resident_prompt_texts,
+        tool_name_listing,
+    )
+    from agent.tool_exposure import ExposureSignals, preferred_editor_id
+    from agent.tool_resolution import resolve_step_tools
+    from agent.tool_runtime import assemble_tool_runtime
+    from core.config import AgentTuningConfig, MemoryConfig, OpenBoxConfig
+    from light.production_form import restrict_guided_tools
+    from tool import registry
+
+    model, workspace = "openai/gpt-6.2-sol", "ws_internal"
+    cfg = OpenBoxConfig(agent_tuning=AgentTuningConfig(**dict.fromkeys(GW2_SWITCHES, True), workspaces=[workspace]),
+                        memory=MemoryConfig(**GW2_MEMORY))
+    cfg.model = model
+    monkeypatch.setattr(config_mod, "_config", cfg)
+    monkeypatch.setattr(registry, "_tools", {})
+    registry.register_builtin_tools(load_custom=False)
+    # The shipped built-in Skills of this checkout.
+    monkeypatch.chdir(Path(registry.__file__).resolve().parents[1])
+    for name, value in (("_skills", {}), ("_loaded", False), ("_fingerprint", ()), ("_last_check", 0.0)):
+        monkeypatch.setattr(sk, name, value)
+
+    resolved = await resolve_step_tools(
+        AGENTS["build"], None, [], user_id="u1", project_id="", workdir="/workspace", include_discovery=True,
+        return_catalogue_state=True, compact_skills=True, workspace_id=workspace)
+    tools = restrict_guided_tools(resolved.tools, SimpleNamespace(light_production=None), None)
+    prompts = await resident_prompt_texts(tools, ruleset=[], workspace_id=workspace)
+    assert [name for name, _text in prompts] == ["skill"] and "<available_skills>" in prompts[0][1]
+    assert "<available_skills>" not in tools["skill"].description
+    listing = tool_name_listing(tools, agent_name="build", model_id=model, workspace_id=workspace,
+                                exposure_config=cfg.tool_exposure, prompt_chars=rendered_prompt_chars(prompts))
+    resident_prompt_chars = rendered_listing_chars(listing) + rendered_prompt_chars(prompts)
+    fragment = build_tool_visibility_fragment(["capability_search", "skill"], strategy="portable",
+                                              deferred_count=3, listing=listing, resident_prompts=prompts)
+    assert prompts[0][1] in fragment
+
+    signals = ExposureSignals(workspace_id=workspace, user_task_text="继续", browser_workflow_active=True,
+                              has_active_video_job=True)
+    editor = preferred_editor_id(model, tools)
+    step = assemble_tool_runtime(tools, mode="portable", agent_name="build", signals=signals, editor_id=editor,
+                                 exposure_config=cfg.tool_exposure, resident_prompt_chars=resident_prompt_chars)
+    assert step.budget_result.visible_chars <= cfg.tool_exposure.active_hard_chars - 4_000
+    for tool_id in ("computer", "desktop_publish", "image_gen", "cron"):
+        assert tool_id in step.provider_plan.discovery_ids
+        # What _commit_reveals checks before it records a capability_search reveal.
+        following = assemble_tool_runtime(step.eligible_catalog, mode="portable", agent_name="build",
+                                          signals=signals, requested_ids={tool_id}, editor_id=editor,
+                                          exposure_config=cfg.tool_exposure)
+        assert tool_id in following.step_executable_ids, tool_id

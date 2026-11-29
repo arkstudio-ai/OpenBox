@@ -77,6 +77,11 @@ export interface InstalledSkill {
   /** Public catalogue record after publication, or the source catalogue entry for a store install. */
   catalog_id?: string | null
   published_at?: string | null
+  /** Set on an installed package whose name a built-in Skill keeps (backend
+   *  `skill/precedence.py` `merge_listing`, switch `unified_skill_registry`):
+   *  the agent loads the built-in, so this copy is inactive. It arrives as a
+   *  row of its own beside the built-in of the same name, still removable. */
+  shadowed_by?: string | null
 }
 
 export interface CatalogEnvField {

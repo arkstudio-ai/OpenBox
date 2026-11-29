@@ -220,6 +220,10 @@ docker compose config --images     # trajectory-worker has the backend's tag
    `deploy/gw2/.env`, which git ignores):
    `docker compose -f deploy/gw2/docker-compose.base.example.yml -f deploy/gw2/docker-compose.trajectory.yml -f deploy/gw2/docker-compose.override.example.yml config --quiet`
    and `cd backend && uv run pytest tests/unit/test_trajectory_ops_deploy_assets.py -q`.
+10. **Decision for the operator, not done:** whether `config/openbox.json` lists the image's deletion-boundary policy,
+    `/app/policies/deletion-boundary.md`, in `instructions`. Without an entry for it (or for a copy of the same
+    text) no model receives the policy. How to check what is listed now and how to change it:
+    [docs/DELETION_BOUNDARY.md](../../docs/DELETION_BOUNDARY.md#deployment-decision-for-the-operator).
 
 ## 5. Release procedure (SPEC §12.1)
 

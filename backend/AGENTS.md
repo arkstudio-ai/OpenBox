@@ -1,3 +1,7 @@
+<!-- The product's models get the Deletion boundary section from policies/deletion-boundary.md
+     when a deployment lists that file in `instructions`. Edit both;
+     tests/unit/test_deletion_boundary.py fails while they differ. -->
+
 # Deletion boundary / ECD 与浏览器统一删除边界
 
 Any action in an ECD cloud desktop or browser that deletes, clears, wipes, or

@@ -145,7 +145,11 @@ async def describe(ctx, *, asset_id=None, asset_ids=None, question):
                             raise event["error"]
                         raise AssistantError(503, "ASSISTANT_VISION_UNAVAILABLE", "Image inspection failed; do not infer its contents from the filename")
                     elif event["type"] == "finish":
-                        finished = event.get("reason") == "stop"
+                        # A chat reply cut at the output limit now arrives as a
+                        # "stop" marked truncated (agent/model_adapter.py). A cut
+                        # description may have lost the later images entirely, so
+                        # it is not an inspection result.
+                        finished = event.get("reason") == "stop" and not event.get("truncated")
     except (TimeoutError, GatewayTimeout) as exc:
         # This is a read-only vision request, not an uncertain sandbox action.
         raise AssistantError(503, "ASSISTANT_VISION_TIMEOUT",

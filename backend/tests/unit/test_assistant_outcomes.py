@@ -597,3 +597,74 @@ async def test_a_refused_sandbox_preparation_continues_without_a_sandbox(kind, m
         if getattr(r, "lease_context", None) is not None:
             reset_current_lease(r.lease_context)
         await lease.release(session_status="idle")
+
+
+# ---------------------------------------------------------------------------
+# 10. Before a tool body (agent.hooks): a refusal goes back to the model as the tool's result
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_refused_assistant_action_is_given_back_to_the_model(kind, monkeypatch):
+    error = raised(kind)
+
+    async def authorize(_ctx, _tool_id, _args):
+        raise error
+
+    monkeypatch.setattr("assistant.runtime.authorize_assistant_tool", authorize)
+    hooks = ToolHooks("session", "user")
+    ctx = ToolContext(session_id="session", user_id="user")
+    if kind in CANDIDATE_CAUGHT:
+        result = await hooks._admit_call("tool", {}, ctx)
+        assert (result.title, result.output, result.metadata) == (
+            "Assistant action unavailable", str(error), {"blocked": True, "error_code": error.code})
+        return
+    with pytest.raises(type(error)) as caught:
+        await hooks._admit_call("tool", {}, ctx)
+    assert caught.value is error
+
+
+@pytest.mark.parametrize("kind", [*KINDS, "ledger", "observation"])
+async def test_a_refused_desktop_preparation_is_given_back_to_the_model(kind, monkeypatch):
+    from agent.effect_ledger import EffectLedgerError
+    if kind == "ledger":
+        error = EffectLedgerError("The preparation outcome is unknown")
+    elif kind == "observation":
+        error = AssistantError(409, "RESOURCE_OBSERVATION_REQUIRED", "Read the screen first",
+                               details=None)
+        error.detail = {"reason": "stale", "observed_at": "now"}
+    else:
+        error = raised(kind)
+
+    async def prepare(_ctx, _args, *, part_id):
+        raise error
+
+    async def passes(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr("sandbox.resource_operation.prepare_desktop_tool", prepare)
+    hooks = ToolHooks("session", "user")
+    ctx = ToolContext(session_id="session", user_id="user")
+    monkeypatch.setattr(ctx, "assert_dispatch_allowed", passes)
+    monkeypatch.setattr(ctx, "assert_run_current", passes)
+
+    async def body(_args, _ctx):
+        pytest.fail("a refused desktop call never runs")
+
+    if kind in {"budget", "other"}:
+        with pytest.raises(type(error)) as caught:
+            await hooks._prepare_execute_impl("computer", body, {}, ctx, part_id="part-1")
+        assert caught.value is error
+        return
+    prepared = await hooks._prepare_execute_impl("computer", body, {}, ctx, part_id="part-1")
+    result = prepared.blocked_result
+    assert result.title == "Desktop operation unavailable"
+    if kind == "observation":
+        assert result.output == "Read the screen first"
+        assert result.metadata == {"blocked": True, "error_code": "RESOURCE_OBSERVATION_REQUIRED",
+                                   "observation_reason": "stale",
+                                   "observation_detail": {"reason": "stale", "observed_at": "now"}}
+    else:
+        assert result.output == ("This call cannot use its original resource control. "
+                                 "Read the current state before requesting a new operation.")
+        assert result.metadata == {"blocked": True, "error_code": "RESOURCE_CONTROL_HELD"}

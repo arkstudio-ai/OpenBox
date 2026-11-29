@@ -4,11 +4,15 @@ from agent.caching import apply_caching, session_cache_key
 
 
 def test_openai_cache_affinity_is_not_embedded_in_messages():
-    # OpenAI affinity is the request-level prompt_cache_key the adapters send;
-    # apply_caching does not even accept the key.
     messages = [{"role": "system", "content": "stable"}]
     assert apply_caching(deepcopy(messages), "openai/gpt-5") == messages
-    assert apply_caching(deepcopy(messages), "gpt-4o") == messages
+
+    cached = apply_caching(
+        deepcopy(messages),
+        "openai/gpt-5",
+        cache_key="a" * 64,
+    )
+    assert cached == messages
 
 
 def test_anthropic_and_bedrock_use_normalized_cache_control_without_mutating_input():

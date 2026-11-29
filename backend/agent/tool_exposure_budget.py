@@ -16,8 +16,7 @@ if TYPE_CHECKING:
     from core.config import ToolExposureConfig
 
 
-Priority = Literal["resident", "product_pinned", "requested", "explicit_intent", "revealed", "other", "turn_reuse",
-                   "promoted"]
+Priority = Literal["resident", "product_pinned", "requested", "explicit_intent", "revealed", "other", "turn_reuse"]
 CatalogueDecision = Literal[
     "ok",
     "warn",
@@ -34,8 +33,6 @@ _PRIORITY_ORDER: Mapping[Priority, int] = MappingProxyType({
     "revealed": 4,
     "other": 5,
     "turn_reuse": 6,
-    # B4 resident promotion: last, so it never displaces another selection.
-    "promoted": 7,
 })
 _NO_TRIM_STRATEGIES = frozenset({"legacy_eager", "shadow", "emergency_eager"})
 
@@ -132,8 +129,6 @@ class ExposureBudgetResult:
     warnings: tuple[str, ...]
     catalog_generation: str
     budgets: ExposureBudgets
-    # Definitions kept by resident promotion (B4); not part of resident_chars.
-    promoted_chars: int = 0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "deferred_reasons", _freeze(self.deferred_reasons))
@@ -144,8 +139,6 @@ def _priority(reason: str) -> Priority:
     normalized = (reason or "").strip().lower()
     if normalized == "turn_reuse":
         return "turn_reuse"
-    if normalized == "promoted" or normalized.startswith("promoted:"):
-        return "promoted"
     if normalized == "requested":
         return "requested"
     if normalized in {
@@ -181,17 +174,6 @@ def _priority(reason: str) -> Priority:
     if normalized == "revealed" or normalized.startswith("revealed:"):
         return "revealed"
     return "other"
-
-
-def _promotion_order(reason: str) -> int:
-    """Position of a promoted tool among the candidates (``promoted:<n>``); 0 otherwise."""
-    normalized = (reason or "").strip().lower()
-    if normalized.startswith("promoted:"):
-        try:
-            return int(normalized.split(":", 1)[1])
-        except ValueError:
-            return 0
-    return 0
 
 
 def _pack_name(reason: str, entry) -> str | None:
@@ -260,7 +242,6 @@ def _decision_reason(priority: Priority) -> str:
         "revealed": "selected_revealed",
         "other": "selected_other",
         "turn_reuse": "selected_turn_reuse",
-        "promoted": "selected_promoted",
     }[priority]
 
 
@@ -271,7 +252,6 @@ def apply_exposure_budget(
     *,
     budgets: ExposureBudgets | None = None,
     reserved_chars: int = 0,
-    resident_prompt_chars: int = 0,
 ) -> ExposureBudgetResult:
     """Return a whole-item budgeted plan without mutating either input.
 
@@ -286,10 +266,7 @@ def apply_exposure_budget(
     soft target. Already-used research tools fill only the hard-budget space
     left after all higher priorities. Anything removed is added to discovery with a
     machine-readable reason.  ``reserved_chars`` is request-local definitions
-    (structured output) that share the same boundary.  ``resident_prompt_chars``
-    is prompt text the resident budget also covers (the A3 tool-name listing,
-    agent/prompt_visibility.py): it is added to ``resident_chars`` and its
-    warnings and never trims a definition.
+    (structured output) that share the same boundary.
     """
 
     if config is not None and budgets is not None:
@@ -306,11 +283,7 @@ def apply_exposure_budget(
         )
     _validate_inputs(catalog, plan)
 
-    from agent.tool_exposure import BROWSER_ACTION_CHILD_IDS, LEGACY_INTENT_TABLE
-
-    # Rank pack members by the table the plan was routed with (B3).
-    pack_table = plan.pack_table or LEGACY_INTENT_TABLE
-    pack_rank, pack_precedence = pack_table.rank, pack_table.precedence
+    from agent.tool_exposure import BROWSER_ACTION_CHILD_IDS, pack_precedence, pack_rank
 
     original_reasons = dict(plan.reasons)
     classified = {
@@ -329,8 +302,6 @@ def apply_exposure_budget(
             _PRIORITY_ORDER[classified[tool_id]],
             # The reused composite can only run if its child schemas fit.
             classified[tool_id] == "turn_reuse" and tool_id == "browser_action",
-            # Promoted tools in the order their packs ranked them (B4).
-            _promotion_order(original_reasons.get(tool_id, "")),
             pack_rank(tool_id, packs[tool_id]),
             pack_precedence(packs[tool_id]),
             tool_id,
@@ -343,9 +314,6 @@ def apply_exposure_budget(
     trimmed: dict[str, str] = {}
     pack_totals: dict[str, int] = {}
     visible_chars = 0
-    # Resident definitions, the A3 listing and promoted tools so far (B4).
-    resident_running = max(0, resident_prompt_chars)
-    promoted_chars = 0
 
     for tool_id in candidates:
         entry = catalog.entries[tool_id]
@@ -353,20 +321,6 @@ def apply_exposure_budget(
         priority = classified[tool_id]
         required = priority in {"resident", "product_pinned"}
         pack = _pack_name(original_reasons.get(tool_id, ""), entry)
-
-        if priority == "promoted" and not no_trim:
-            # Promotion only uses room the resident budget has left after the
-            # real residents and the listing, and never the active hard gate.
-            if (size > active_budgets.single_tool_hard_chars
-                    or resident_running + size > active_budgets.resident_hard_chars
-                    or visible_chars + size > active_budgets.visible_hard_chars):
-                trimmed[tool_id] = "promoted_resident_limit"
-                continue
-            kept.add(tool_id)
-            visible_chars += size
-            resident_running += size
-            promoted_chars += size
-            continue
 
         if priority == "product_pinned" and not no_trim:
             # A workflow's lead control may use the whole hard boundary; its
@@ -382,8 +336,6 @@ def apply_exposure_budget(
         if no_trim or required:
             kept.add(tool_id)
             visible_chars += size
-            if priority == "resident":
-                resident_running += size
             if pack:
                 pack_totals[pack] = pack_totals.get(pack, 0) + size
             if priority == "product_pinned" and pack_rank(tool_id, pack) != 0:
@@ -461,7 +413,7 @@ def apply_exposure_budget(
         catalog.entries[tool_id].schema_chars
         for tool_id in budgeted_plan.direct_ids
         if _priority(original_reasons.get(tool_id, "")) == "resident"
-    ) + max(0, resident_prompt_chars)
+    )
     final_pack_totals: dict[str, int] = {}
     for tool_id in budgeted_plan.direct_ids:
         pack = _pack_name(original_reasons.get(tool_id, ""), catalog.entries[tool_id])
@@ -565,5 +517,8 @@ def apply_exposure_budget(
         warnings=tuple(sorted(set(warnings))),
         catalog_generation=catalog.generation,
         budgets=active_budgets,
-        promoted_chars=promoted_chars,
     )
+
+
+# A noun-first alias reads better at call sites that already have a plan.
+budget_exposure_plan = apply_exposure_budget

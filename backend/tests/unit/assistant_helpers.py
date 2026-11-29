@@ -115,7 +115,7 @@ async def events(ctx, kind):
 async def projected_request(ctx):
     surface = await load_canonical_model_surface(ctx.session_id, user_id=ctx.user_id, run_fence=ctx.run_fence)
     projected = await project_main_messages(list(surface.messages), ctx=ctx)
-    messages = _to_llm_messages(projected, user_id=ctx.user_id, projected_kind="assistant")
+    messages = _to_llm_messages(projected, user_id=ctx.user_id, assistant_projection_verified=True)
     return surface, messages
 
 
@@ -124,7 +124,7 @@ async def checkpoint(ctx, surface):
         request_id=f"knowledge:{ctx.message_id}:{surface.event_sequence}", model_id="test/model",
         provider_binding_digest="a" * 64, tool_schema_digest="b" * 64, prompt_shape_digest="c" * 64,
         expected_event_sequence=surface.event_sequence, expected_event_digest=surface.event_digest,
-        message_id=ctx.message_id, kind_context=ctx._assistant_context)
+        message_id=ctx.message_id, assistant_context=ctx._assistant_context)
 
 
 # --- Report and continuation turns (V2: a non-empty answer settles a report) ---
@@ -322,10 +322,7 @@ async def repeated_result():
                 "session_id": accepted["execution_session_id"], "message_ids": [report.id]})
             assert not output.metadata.get("error"), output.output
             await consume_context(ctx)
-            # Each later turn explicitly asks for another task with the same
-            # title; since 78fc6fa2 that needs new_despite_similar.
-            output, _, _ = await call_tool(ctx, "tasks.submit", {**arguments(ctx, answer), "destination_confirmed": True,
-                                                                 "new_despite_similar": index > 0})
+            output, _, _ = await call_tool(ctx, "tasks.submit", {**arguments(ctx, answer), "destination_confirmed": True})
             assert not output.metadata.get("error"), output.output
             accepted = json.loads(output.output)
             await finish(ctx, lease, answer, f"Accepted derived text task {index}.")

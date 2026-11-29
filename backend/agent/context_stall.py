@@ -53,24 +53,21 @@ class ContextStallDetector:
         return self.repeats >= self.threshold
 
 
-async def recent_step_input_tokens(session_id: str, limit: int = STALL_WINDOW, *, db=None) -> list[int]:
+async def recent_step_input_tokens(session_id: str, limit: int = STALL_WINDOW) -> list[int]:
     """Input token counts of the session's latest finished steps, oldest first.
 
     A run seeds its detector from these, so a stall that began before a
     question suspended the previous run is still recognised when the answer
     resumes it — each resume is a new run with its own step counter.
-    ``db``: read in the caller's transaction instead of a new one.
     """
     from db.base import get_db_session
     from db.models.part import Part
 
-    if db is None:
-        async with get_db_session() as own:
-            return await recent_step_input_tokens(session_id, limit, db=own)
-    rows = (await db.scalars(
-        select(Part.data)
-        .where(Part.session_id == session_id, Part.type == "step-finish")
-        .order_by(Part.created_at.desc(), Part.id.desc())
-        .limit(limit)
-    )).all()
+    async with get_db_session() as db:
+        rows = (await db.scalars(
+            select(Part.data)
+            .where(Part.session_id == session_id, Part.type == "step-finish")
+            .order_by(Part.created_at.desc(), Part.id.desc())
+            .limit(limit)
+        )).all()
     return [int((data or {}).get("input_tokens") or 0) for data in reversed(rows)]

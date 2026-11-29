@@ -1,7 +1,4 @@
-"""Tool execution hooks: permission checks, doom loop detection, SSE events.
-
-The permission decision is ``agent/tool_permission.py``.
-"""
+"""Tool execution hooks: permission checks, doom loop detection, SSE events."""
 import asyncio
 import copy
 import json
@@ -12,9 +9,10 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from urllib.parse import urlsplit
 
-from agent.tool_permission import ToolPermissionPolicy
+from agent.doom_loop import DOOM_LOOP_THRESHOLD, is_repeatable_poll
 from bus import bus
 from bus.events import TOOL_RUNNING, TOOL_COMPLETED, TOOL_ERROR
+from permission import permission as perm_mod
 from tool.tool import ToolResult, ToolContext
 from core.log import create_logger
 
@@ -109,23 +107,76 @@ class ToolDispatchOutcome:
     terminal_error: str = ""
 
 
-class ToolHooks(ToolPermissionPolicy):
-    """Wraps tool execution with permission checks, doom loop detection, and SSE events.
+class ToolHooks:
+    """Wraps tool execution with permission checks, doom loop detection, and SSE events."""
 
-    The permission decision itself is ``ToolPermissionPolicy`` (agent/tool_permission.py);
-    this class adds the product admission check and the tool- and sandbox-specific
-    permission subjects it needs, then stages each approved call's execution.
-    """
+    def __init__(
+        self,
+        session_id: str,
+        user_id: str = "default",
+        config_rules: list | None = None,
+        agent_rules: list | None = None,
+        guard_rules: list | None = None,
+        authority_rule_planes: list | tuple = (),
+        authority_guard_planes: list | tuple = (),
+        workdir: str = "/workspace",
+    ):
+        self.session_id = session_id
+        self.user_id = user_id
+        self.config_rules = config_rules or []
+        self.agent_rules = self._parse_agent_rules(agent_rules or [])
+        self.guard_rules = guard_rules or []
+        self.authority_rule_planes = self._parse_rule_planes(
+            authority_rule_planes
+        )
+        self.authority_guard_planes = self._parse_rule_planes(
+            authority_guard_planes
+        )
+        self.workdir = workdir or "/workspace"
+        self.call_history: list[tuple[str, str]] = []  # (tool_name, args_json)
+
+    @staticmethod
+    def _parse_agent_rules(raw_rules: list[dict]) -> list:
+        """Convert agent permission dicts to Rule objects."""
+        from permission.permission import Rule
+        rules = []
+        for r in raw_rules:
+            if isinstance(r, dict):
+                rules.append(Rule(
+                    permission=r.get("permission", "*"),
+                    pattern=r.get("pattern", "*"),
+                    action=r.get("action", "ask"),
+                ))
+        return rules
+
+    @staticmethod
+    def _parse_rule_planes(raw_planes) -> list[list]:
+        """Copy already-validated durable planes into call-local rulesets."""
+        from permission.permission import Rule
+
+        planes: list[list[Rule]] = []
+        for raw_plane in raw_planes or ():
+            plane: list[Rule] = []
+            for raw in raw_plane:
+                if isinstance(raw, Rule):
+                    plane.append(Rule.model_validate(raw.model_dump()))
+                elif isinstance(raw, dict):
+                    plane.append(Rule.model_validate(raw))
+                else:
+                    raise ValueError("invalid inherited authority rule")
+            if not plane:
+                raise ValueError("inherited authority plane cannot be empty")
+            planes.append(plane)
+        return planes
 
     async def wrap_execute(
         self, tool_id: str, execute_fn: Any, args: dict, ctx: ToolContext,
         part_id: str = "", *, tool_info=None, provider_call_id: str | None = None,
         arguments_raw: str | None = None, requested_recorded: bool = False,
     ) -> ToolResult:
-        from agent import recording
-        recording.note_tool_request(ctx, tool_info, provider_call_id, arguments_raw)
+        ctx._trajectory_tool_metadata = (tool_info, provider_call_id, arguments_raw)
         if requested_recorded:
-            ctx._requested_part_id = part_id
+            ctx._trajectory_requested_part = part_id
         return await self._wrap_execute_impl(tool_id, execute_fn, args, ctx, part_id, stream=None)
 
     async def dispatch_execute(self, prepared: PreparedToolExecution) -> ToolDispatchOutcome:
@@ -136,10 +187,11 @@ class ToolHooks(ToolPermissionPolicy):
         tool_info = None
         provider_call_id = None
         arguments_raw = None
-        requested_recorded = getattr(ctx, "_requested_part_id", None) == part_id
-        from agent import recording
-        from agent.recording import bind, context_for_tool, public_value, record, requested_tool_schema
+        requested_recorded = getattr(ctx, "_trajectory_requested_part", None) == part_id
+        from agent.trajectory import context_for_tool, public_value, requested_tool_schema
         from question.runtime import current_run, is_revoked
+        from trajectory import bind, record
+        from trajectory.tool_output import ToolOutputStream
         from core.identifier import ascending
         context = await context_for_tool(ctx)
         if context is not None:
@@ -147,12 +199,13 @@ class ToolHooks(ToolPermissionPolicy):
                 call_id=part_id or ascending("call"), part_id=part_id or None,
                 message_id=ctx.message_id or context.message_id,
             )
-            recording.attach(ctx, context)
-        ctx._body_started = None
+            ctx.trace_context = context
+        ctx._trajectory_execute_started = None
+        ctx._trajectory_full_tool_output = None
         # The call's tool.output recorder; a revoked run records no further output.
         ticket = current_run.get()
-        stream = recording.begin_tool_body(
-            ctx, context, tool=tool_id, owner=execute_fn,
+        stream = ctx._trajectory_output_stream = ToolOutputStream(
+            context, tool=tool_id, owner=execute_fn,
             stopped=(lambda: is_revoked(ticket.run_id)) if ticket is not None else None)
         started = time.monotonic()
         with bind(context), _bind_tool_context(ctx):
@@ -169,35 +222,34 @@ class ToolHooks(ToolPermissionPolicy):
             except BaseException as exc:
                 from question.question import QuestionSuspended
                 from question.runtime import RunRevoked
-                from agent.extensions import tool_control_exceptions
-                # A registered stage's refusal (Task hold, turn budget) stops
-                # the tool like an aborted one, as a revoked run does.
-                control = tool_control_exceptions()
+                from assistant.scheduling import TaskSchedulingHeld
+                from assistant.budget import AssistantBudgetExceeded
+                # A revoked run's tool stops like an aborted one.
                 status = "waiting" if isinstance(exc, QuestionSuspended) else (
-                    "cancelled" if isinstance(exc, (asyncio.CancelledError, RunRevoked, *control)) else "failed")
+                    "cancelled" if isinstance(exc, (asyncio.CancelledError, RunRevoked, TaskSchedulingHeld, AssistantBudgetExceeded)) else "failed")
                 await stream.close()
                 await record("tool.finished", {
                     "tool": tool_id, "status": status,
                     "error": {"type": type(exc).__name__, "message": str(exc)},
                     "total_duration_ms": (time.monotonic() - started) * 1000,
-                    "duration_ms": (time.monotonic() - ctx._body_started) * 1000 if ctx._body_started is not None else None,
+                    "duration_ms": (time.monotonic() - ctx._trajectory_execute_started) * 1000 if ctx._trajectory_execute_started is not None else None,
                     "result_availability": "pending" if status == "waiting" else (
-                        "not_started" if isinstance(exc, control)
-                        and ctx._body_started is None else "unknown"),
+                        "not_started" if isinstance(exc, (TaskSchedulingHeld, AssistantBudgetExceeded))
+                        and ctx._trajectory_execute_started is None else "unknown"),
                     "timing_source": "producer_monotonic",
                 }, context=context)
                 raise
-            if not getattr(execute_fn, "_validates_arguments", False) and not stream.finished:
-                duration = (time.monotonic() - ctx._body_started
-                            if ctx._body_started is not None else None)
+            if not getattr(execute_fn, "_trajectory_validates", False) and not stream.finished:
+                duration = (time.monotonic() - ctx._trajectory_execute_started
+                            if ctx._trajectory_execute_started is not None else None)
                 result.metadata["duration"] = duration
-                retained = recording.retained_output(ctx, result.output)
+                retained = ctx._trajectory_full_tool_output if ctx._trajectory_full_tool_output is not None else result.output
                 await stream.finish(retained, title=result.title, metadata=public_value(result.metadata),
                                     duration_ms=duration * 1000 if duration is not None else None)
             await stream.close()
             execution_duration = result.metadata.get("duration")
-            if execution_duration is None and ctx._body_started is not None:
-                execution_duration = time.monotonic() - ctx._body_started
+            if execution_duration is None and ctx._trajectory_execute_started is not None:
+                execution_duration = time.monotonic() - ctx._trajectory_execute_started
             status = "denied" if result.metadata.get("blocked") or result.metadata.get("rejected") else (
                 "failed" if result.metadata.get("error") else "completed")
             await record("tool.finished", {
@@ -237,22 +289,22 @@ class ToolHooks(ToolPermissionPolicy):
         self, tool_id: str, execute_fn: Any, args: dict, ctx: ToolContext,
         *, part_id: str = "", isolate_context: bool = False,
     ) -> PreparedToolExecution:
-        from agent import recording
-        from agent.recording import bind, context_for_tool, public_value, record, requested_tool_schema
+        from agent.trajectory import context_for_tool, public_value, requested_tool_schema
+        from trajectory import bind, record
 
         context = await context_for_tool(ctx)
         if context is not None:
             context = context.derive(call_id=part_id or None, part_id=part_id or None,
                                      message_id=ctx.message_id or context.message_id)
-        recording.attach(ctx, context)
+        ctx.trace_context = context
         with bind(context), _bind_tool_context(ctx):
-            if getattr(ctx, "_requested_part_id", None) != part_id:
-                tool_info, provider_call_id, arguments_raw = recording.pending_tool_request(ctx)
+            if getattr(ctx, "_trajectory_requested_part", None) != part_id:
+                tool_info, provider_call_id, arguments_raw = getattr(ctx, "_trajectory_tool_metadata", (None, None, None))
                 schema, schema_source = requested_tool_schema(ctx, tool_id, tool_info)
                 await record("tool.requested", {"tool": tool_id, "provider_call_id": provider_call_id,
                     "arguments_raw": arguments_raw, "requested_arguments": public_value(args),
                     "schema": schema, "schema_source": schema_source}, context=context)
-                ctx._requested_part_id = part_id
+                ctx._trajectory_requested_part = part_id
             prepared = await self._prepare_execute_impl(tool_id, execute_fn, args, ctx,
                 part_id=part_id, isolate_context=isolate_context)
             if prepared.blocked_result is not None:
@@ -284,6 +336,7 @@ class ToolHooks(ToolPermissionPolicy):
         authorizer = self.authorize_tool
         blocked = None
         if tool_id == "computer":
+            from assistant.policy import AssistantError
             from agent.effect_ledger import EffectLedgerError
             from pydantic import ValidationError
             from sandbox.resource_operation import prepare_desktop_tool
@@ -291,12 +344,7 @@ class ToolHooks(ToolPermissionPolicy):
                 await prepare_desktop_tool(ctx, args, part_id=part_id)
             except ValidationError:
                 pass  # The normal tool argument validator reports invalid input.
-            except Exception as exc:
-                # A refused resource control (agent.extensions.REFUSALS) or an
-                # unconfirmed preparation goes back to the model as this call's result.
-                from agent.extensions import refused
-                if not isinstance(exc, EffectLedgerError) and refused(exc) is None:
-                    raise
+            except (AssistantError, EffectLedgerError) as exc:
                 from assistant.resource_observations import failure_metadata
                 observation_required = getattr(exc, "code", None) == "RESOURCE_OBSERVATION_REQUIRED"
                 diagnosis = failure_metadata(exc)
@@ -392,8 +440,7 @@ class ToolHooks(ToolPermissionPolicy):
             if output == _last_output["text"]:
                 return
             _last_output["text"] = output
-            from agent.recording import running_tool_body
-            stream = running_tool_body(run_ctx)
+            stream = getattr(run_ctx, "_trajectory_output_stream", None)
             if stream is not None:
                 await stream.update(output)
             bus.publish(PART_UPDATED, _generation_payload(run_ctx, {
@@ -446,26 +493,25 @@ class ToolHooks(ToolPermissionPolicy):
         ctx = prepared.run_ctx
         await ctx.assert_dispatch_allowed()
         await ctx.assert_run_current()
-        # The registered admissions and body wrappers, as define_tool runs them
-        # (docs/kernel-refactor/tool-pipeline.md).
-        from agent.extensions import ToolCall, admit_tool_call, run_tool_call, tool_control_exceptions
-        call = ToolCall(tool_id, args, ctx, part_id)
-        await admit_tool_call(call)
+        from assistant.budget import admit_tool, run_tool_body
+        await admit_tool(ctx, part_id)
 
         # Execute. A capable sandbox adds end-to-end trace headers here.
         try:
             await assert_current("tool", progress=True)
-            from agent.recording import context_of, public_value, record
-            if not getattr(execute_fn, "_validates_arguments", False):
+            from trajectory import record
+            from agent.trajectory import public_value
+            if not getattr(execute_fn, "_trajectory_validates", False):
                 await record("tool.started", {"tool": tool_id, "effective_arguments": public_value(args),
-                             "timing_source": "producer_monotonic"}, context=context_of(ctx))
+                             "timing_source": "producer_monotonic"}, context=getattr(ctx, "trace_context", None))
             start_time = time.monotonic()
-            if not getattr(execute_fn, "_validates_arguments", False):
-                ctx._body_started = start_time
+            if not getattr(execute_fn, "_trajectory_validates", False):
+                ctx._trajectory_execute_started = start_time
             request_context = getattr(ctx.sandbox, "request_context", None)
+            from sandbox.resource_operation import run_tool_resource_scope
 
             async def run_body():
-                return await run_tool_call(call, lambda: prepared.execute_fn(prepared.args, ctx))
+                return await run_tool_body(ctx, prepared.execute_fn, prepared.args)
 
             if request_context is not None:
                 async with request_context(
@@ -473,12 +519,14 @@ class ToolHooks(ToolPermissionPolicy):
                     tool_call_id=part_id,
                     operation=tool_id,
                 ):
-                    result = await run_body()
+                    result = await run_tool_resource_scope(ctx, tool_id, args, run_body)
             else:
-                result = await run_body()
+                result = await run_tool_resource_scope(ctx, tool_id, args, run_body)
         except Exception as e:
             from agent.driver import LeaseLostError
-            if isinstance(e, (RunRevoked, LeaseLostError, *tool_control_exceptions())):
+            from assistant.scheduling import TaskSchedulingHeld
+            from assistant.budget import AssistantBudgetExceeded
+            if isinstance(e, (RunRevoked, LeaseLostError, TaskSchedulingHeld, AssistantBudgetExceeded)):
                 raise
             from question.question import QuestionSuspended
             if isinstance(e, QuestionSuspended):
@@ -669,26 +717,215 @@ class ToolHooks(ToolPermissionPolicy):
                 local_ids.difference(prepared.baseline_revealed_ids)
             )
 
-    async def _admit_call(
+    async def authorize_tool(
         self,
         tool_id: str,
         args: dict,
-        ctx: ToolContext | None,
+        *,
+        ctx: ToolContext | None = None,
     ) -> ToolResult | None:
-        """The assistant's refusal, checked before any permission rule."""
+        """Apply doom-loop and permission policy to direct and nested calls."""
         if ctx is not None and ctx.session_id and ctx.user_id:
+            from assistant.policy import AssistantError
             from assistant.runtime import authorize_assistant_tool
             try:
                 await authorize_assistant_tool(ctx, tool_id, args)
+            except AssistantError as exc:
+                return ToolResult(title="Assistant action unavailable", output=str(exc),
+                                  metadata={"blocked": True, "error_code": exc.code})
+        from memory.session_policy import MEMORY_CAPABILITIES, require_context_memory
+        if tool_id in MEMORY_CAPABILITIES and ctx is not None:
+            from memory.policy import MemoryAccessDenied
+            try:
+                await require_context_memory(ctx)
+            except MemoryAccessDenied:
+                return ToolResult(title="Memory unavailable", output="Memory is unavailable for this Session.",
+                                  metadata={"blocked": True, "error_code": "memory_scope_unavailable"})
+        try:
+            checks = self._permission_checks(tool_id, args)
+        except ValueError as exc:
+            return ToolResult(
+                title="Invalid tool input",
+                output=f"The {tool_id} call was blocked because its targets could not be validated: {exc}",
+                metadata={"blocked": True, "invalid_input": True},
+            )
+
+        if ctx is not None and ctx.sandbox is not None and tool_id in {
+            "read", "write", "edit", "multiedit", "apply_patch", "grep", "glob"
+        }:
+            try:
+                canonical_patterns = await self._canonical_permission_patterns(
+                    tool_id, args, ctx
+                )
+                checks = self._permission_checks(
+                    tool_id,
+                    args,
+                    additional_targets=canonical_patterns,
+                )
+            except ValueError as exc:
+                return ToolResult(
+                    title="Invalid tool input",
+                    output=f"The {tool_id} call was blocked because its targets could not be validated: {exc}",
+                    metadata={"blocked": True, "invalid_input": True},
+                )
             except Exception as exc:
-                # A refusal (agent.extensions.REFUSALS) goes back to the model as the tool's result.
-                from agent.extensions import refused
-                refusal = refused(exc)
-                if refusal is None:
-                    raise
-                return ToolResult(title="Assistant action unavailable", output=refusal.message,
-                                  metadata={"blocked": True, "error_code": refusal.code})
+                log.warning(
+                    "Canonical permission target resolution failed tool=%s error_type=%s",
+                    tool_id,
+                    type(exc).__name__,
+                )
+                return ToolResult(
+                    title="Permission validation unavailable",
+                    output=(
+                        f"The {tool_id} call was blocked because its canonical "
+                        "filesystem targets could not be resolved safely."
+                    ),
+                    metadata={
+                        "blocked": True,
+                        "canonical_validation": True,
+                    },
+                )
+
+        merged_rules = (
+            self.config_rules + self.agent_rules
+            if self.agent_rules
+            else self.config_rules
+        )
+
+        # Deployment policy is a non-bypassable guard. Agent rules and
+        # persisted user approvals are deliberately evaluated later and cannot
+        # loosen an effective configured deny. Preflight every permission plane
+        # and every target before publishing any prompt, so a later denied file
+        # cannot be hidden behind an earlier ask in a multi-file operation.
+        for permission_name, patterns in checks:
+            for pattern in patterns:
+                guard = perm_mod.evaluate_guard(
+                    permission_name, pattern, self.guard_rules
+                )
+                inherited_guards = [
+                    perm_mod.evaluate_guard(permission_name, pattern, ruleset)
+                    for ruleset in self.authority_guard_planes
+                ]
+                if guard.action == "deny" or any(
+                    item.action == "deny" for item in inherited_guards
+                ):
+                    return ToolResult(
+                        title="Permission denied",
+                        output=f"Permission denied for tool '{tool_id}'. This tool is restricted by platform policy.",
+                        metadata={"blocked": True},
+                    )
+                trusted = perm_mod.evaluate(
+                    permission_name, pattern, merged_rules
+                )
+                inherited = [
+                    perm_mod.evaluate(permission_name, pattern, ruleset)
+                    for ruleset in self.authority_rule_planes
+                ]
+                if trusted.action == "deny" or any(
+                    item.action == "deny" for item in inherited
+                ):
+                    return ToolResult(
+                        title="Permission denied",
+                        output=f"Permission denied for tool '{tool_id}'. This tool is restricted in the current agent mode.",
+                        metadata={"blocked": True},
+                    )
+
+        # Doom loop detection (check BEFORE normal permission). The repeat is
+        # the model's own mistake (2026-10-31: share_file called three times
+        # with a path truncated by an ellipsis), so asking the person to
+        # "allow" it only shows them tool names they cannot act on, and the
+        # 5-minute card then expires under them. Block it and tell the model
+        # what to change instead.
+        if self._check_doom_loop(tool_id, args):
+            log.warning("Doom loop blocked: %s repeated %d times with identical arguments",
+                        tool_id, DOOM_LOOP_THRESHOLD)
+            return ToolResult(
+                title="Doom loop detected",
+                output=(
+                    f"The same tool call ({tool_id}) was repeated {DOOM_LOOP_THRESHOLD} times "
+                    "with identical arguments and was blocked without asking the user. Do not "
+                    "repeat it again. Re-read the previous error, correct the arguments (for "
+                    "example a complete path instead of one shortened with '...'), or stop and "
+                    "explain the problem to the user in plain words without tool names."
+                ),
+                metadata={"blocked": True, "doom_loop": True},
+            )
+
+        # Evaluate the ordered trusted rules (defaults/config first, then the
+        # current Agent's refinements). Read-like search tools retain their own
+        # policy and additionally pass the read policy; neither plane can loosen
+        # the other. An "always" reply remains only a user preference for asks.
+        always_patterns = ["*"]
+
+        try:
+            for permission_name, patterns in checks:
+                await perm_mod.ask(
+                    session_id=self.session_id,
+                    permission=permission_name,
+                    patterns=patterns,
+                    input_data=args,
+                    config_rules=merged_rules,
+                    guard_rules=self.guard_rules,
+                    authority_rulesets=self.authority_rule_planes,
+                    authority_guard_rulesets=self.authority_guard_planes,
+                    always=always_patterns,
+                    user_id=self.user_id,
+                )
+        except perm_mod.PermissionUnavailableError:
+            return ToolResult(title="Permission unavailable",
+                output="The original permission request is no longer valid. No approval was applied; request fresh confirmation.",
+                metadata={"blocked": True, "permission_expired": True})
+        except perm_mod.PermissionDeniedError:
+            return ToolResult(
+                title="Permission denied",
+                output=f"Permission denied for tool '{tool_id}'. This tool is restricted in the current agent mode.",
+                metadata={"blocked": True},
+            )
+        except perm_mod.PermissionCorrectedError as e:
+            return ToolResult(
+                title="Permission rejected with feedback",
+                output=f"The user rejected with feedback: {e.feedback}",
+                metadata={"blocked": True},
+            )
+        except perm_mod.PermissionRejectedError:
+            return ToolResult(
+                title="Permission rejected",
+                output="The user rejected permission to use this tool.",
+                metadata={"blocked": True},
+            )
+
+        # Record call for doom loop detection
+        call_sig = json.dumps(args, sort_keys=True)
+        self.call_history.append((tool_id, call_sig))
         return None
+
+    def _permission_checks(
+        self,
+        tool_id: str,
+        args: dict,
+        *,
+        additional_targets: list[str] | None = None,
+    ) -> list[tuple[str, list[str]]]:
+        """Return every permission plane that must approve this invocation."""
+        targets = self._with_sensitive_casefold(
+            [
+                *self._extract_patterns(tool_id, args),
+                *(additional_targets or []),
+            ]
+        )
+        if tool_id in perm_mod.EDIT_TOOLS:
+            return [("edit", targets)]
+        if tool_id == "grep":
+            return [
+                ("grep", [str(args.get("pattern") or "")]),
+                ("read", targets),
+            ]
+        if tool_id == "glob":
+            return [
+                ("glob", [str(args.get("pattern") or "")]),
+                ("read", targets),
+            ]
+        return [(tool_id, targets)]
 
     async def _canonical_permission_patterns(
         self,
@@ -702,20 +939,20 @@ class ToolHooks(ToolPermissionPolicy):
         still owns confinement at execution time, while this preflight makes a
         pre-existing symlink unable to hide a target from permission rules.
         """
-        from agent.execution_space import PathTarget
+        from sandbox.client import PathResolveTarget
 
         sandbox = getattr(ctx, "sandbox", None)
         resolver = getattr(sandbox, "resolve_paths", None)
         if not callable(resolver):
             raise RuntimeError("sandbox does not support canonical path resolution")
 
-        targets: list[PathTarget]
+        targets: list[PathResolveTarget]
         if tool_id in {"read", "write", "edit", "multiedit"}:
             execution_path = ctx.resolve_file_path(
                 str(args.get("file_path") or ""),
                 allow_user_scope=(tool_id == "read"),
             )
-            targets = [PathTarget(
+            targets = [PathResolveTarget(
                 path=execution_path,
                 allow_missing=(tool_id == "write"),
                 allow_scoped_skills=(tool_id == "read"),
@@ -724,7 +961,7 @@ class ToolHooks(ToolPermissionPolicy):
             from tool.apply_patch import parse_patch
 
             targets = [
-                PathTarget(
+                PathResolveTarget(
                     path=ctx.resolve_file_path(operation["path"]),
                     allow_missing=(operation["type"] in {"add", "delete"}),
                 )
@@ -735,7 +972,7 @@ class ToolHooks(ToolPermissionPolicy):
                 str(args.get("path") or "/workspace"),
                 allow_user_scope=True,
             )
-            targets = [PathTarget(
+            targets = [PathResolveTarget(
                 path=execution_path,
                 allow_scoped_skills=True,
             )]
@@ -796,6 +1033,21 @@ class ToolHooks(ToolPermissionPolicy):
             return f"/{suffix}"
         return f"{root.rstrip('/')}/{suffix}"
 
+    @staticmethod
+    def _with_sensitive_casefold(patterns: list[str]) -> list[str]:
+        """Retain exact subjects and add a canonical secret-policy projection."""
+        from tool.sensitive_paths import casefold_sensitive_subject
+
+        expanded: list[str] = []
+        for raw in patterns:
+            subject = str(raw or "")
+            if subject not in expanded:
+                expanded.append(subject)
+            canonical = casefold_sensitive_subject(subject)
+            if canonical is not None and canonical not in expanded:
+                expanded.append(canonical)
+        return expanded
+
     def _effective_search_path(self, args: dict) -> str:
         """Mirror grep/glob's runtime substitution before policy evaluation."""
         path = str(args.get("path") or "/workspace")
@@ -847,3 +1099,16 @@ class ToolHooks(ToolPermissionPolicy):
             return [args.get("url", "")]
         return ["*"]
 
+    def _check_doom_loop(self, tool_id: str, args: dict) -> bool:
+        """Check if we're in a doom loop (same call repeated N times)."""
+        if is_repeatable_poll(tool_id, args):
+            return False
+        if len(self.call_history) < DOOM_LOOP_THRESHOLD:
+            return False
+
+        call_sig = json.dumps(args, sort_keys=True)
+        recent = self.call_history[-DOOM_LOOP_THRESHOLD:]
+        return all(
+            name == tool_id and sig == call_sig
+            for name, sig in recent
+        )

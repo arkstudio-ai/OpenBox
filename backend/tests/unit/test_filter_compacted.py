@@ -6,7 +6,7 @@ and the splice that puts the tail back.
 """
 import pytest
 
-from tests.unit.compaction_filter_oracle import filter_compacted
+from session.compaction import filter_compacted
 
 
 class Msg:

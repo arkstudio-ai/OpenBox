@@ -91,7 +91,7 @@ async def test_question_tools_read_reply_replay_apply_and_keep_the_observation_h
         # D1: the run's earlier "pending" observation is not re-validated after the answer applies.
         surface = await load_canonical_model_surface(ctx.session_id, user_id=ctx.user_id, run_fence=ctx.run_fence)
         projected = await project_main_messages(list(surface.messages), ctx=ctx)
-        rendered = json.dumps(_to_llm_messages(projected, user_id=ctx.user_id, projected_kind="assistant"))
+        rendered = json.dumps(_to_llm_messages(projected, user_id=ctx.user_id, assistant_projection_verified=True))
         assert read_part.call_id in rendered and '\\"state\\": \\"pending\\"' in rendered
     finally:
         await lease.release(session_status="idle")

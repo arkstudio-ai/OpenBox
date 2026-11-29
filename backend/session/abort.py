@@ -257,11 +257,10 @@ async def abort_session_turn(
                 generation=maintenance.generation,
             )
             owner = await session_mod.get_session(session_id, user_id=user_id)
-            # The owner's kind may write the note as its own agent (agent.extensions.SessionKindPolicy).
-            from agent.extensions import session_kind
-            kind_marker = (session_kind(owner).interruption_marker(
-                reason=reason, run_id=target_run_id, generation=target_generation)
-                if owner is not None else {})
+            assistant_marker = ({"agent": "assistant", "origin": "system_recovery",
+                "origin_ref": {"reason": reason, "run_id": target_run_id,
+                               "generation": target_generation}}
+                if owner is not None and owner.kind == "assistant" else {})
             await session_mod.create_user_message(
                 session_id=session_id,
                 text=marker_text(reason, subject, ordinal, total),
@@ -273,7 +272,7 @@ async def abort_session_turn(
                     maintenance.run_id,
                     maintenance.generation,
                 ),
-                **kind_marker,
+                **assistant_marker,
             )
             return True
         except Exception:

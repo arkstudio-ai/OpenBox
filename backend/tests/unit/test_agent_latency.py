@@ -3,8 +3,8 @@ import asyncio
 
 import pytest
 
-from trajectory import latency
-from trajectory.capture import RequestCapture
+from agent import latency
+from agent.trajectory import RequestCapture
 
 
 class Clock:

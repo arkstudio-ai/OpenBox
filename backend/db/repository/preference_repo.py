@@ -6,7 +6,6 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from core.identifier import generate_id
 from db.base import get_db_session
 from db.models.preference import UserPreference
-from db.read_memo import forget, memoized
 
 
 async def locked_preference(session, user_id: str) -> UserPreference:
@@ -15,7 +14,6 @@ async def locked_preference(session, user_id: str) -> UserPreference:
     INSERT acquires SQLite's write lock before any read. PostgreSQL uses the
     unique user key and a row lock; every preference writer takes this path.
     """
-    forget(("user_preferences", user_id))
     insert = sqlite_insert if session.get_bind().dialect.name == "sqlite" else pg_insert
     await session.execute(insert(UserPreference).values(id=generate_id(), user_id=user_id)
         .on_conflict_do_nothing(index_elements=["user_id"]))
@@ -24,10 +22,6 @@ async def locked_preference(session, user_id: str) -> UserPreference:
 
 class PgPreferenceRepo:
     async def get(self, user_id: str) -> dict | None:
-        """The user's preferences; read once per user inside an open ``db.read_memo``."""
-        return await memoized(("user_preferences", user_id), lambda: self._read(user_id))
-
-    async def _read(self, user_id: str) -> dict | None:
         async with get_db_session() as session:
             result = await session.execute(
                 select(UserPreference).where(UserPreference.user_id == user_id)
@@ -36,7 +30,6 @@ class PgPreferenceRepo:
             return _to_dict(row) if row else None
 
     async def upsert(self, user_id: str, **fields) -> dict:
-        forget(("user_preferences", user_id))
         async with get_db_session() as session:
             row = await locked_preference(session, user_id)
             fields = dict(fields)

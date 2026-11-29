@@ -7,7 +7,6 @@ from typing import Any
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from agent import extensions as ext
 from bus import bus
 from core.identifier import generate_id
 from db.base import get_db_session
@@ -103,6 +102,11 @@ class QuestionRequest(BaseModel):
     folded: bool = False
 
 
+class QuestionReply(BaseModel):
+    id: str
+    answers: list[list[str]]
+
+
 class QuestionRejectedError(Exception):
     pass
 
@@ -144,7 +148,8 @@ def _event(row: QuestionCheckpoint) -> dict:
 
 async def checkpoint_context(db, row: QuestionCheckpoint, execution: SessionExecution, *, adopt=True):
     """Carry the original call/task through saved answers and worker changes."""
-    from agent.recording import activity_identity as activity_context, enabled, record
+    from trajectory import enabled, record
+    from trajectory.producers import activity_context
     if not enabled(row.user_id):
         return None
     stored = row.continuation.get("trace_context")
@@ -173,8 +178,9 @@ async def checkpoint_context(db, row: QuestionCheckpoint, execution: SessionExec
 
 async def record_checkpoint(db, row: QuestionCheckpoint, execution: SessionExecution,
                             event_type: str, data: dict | None = None):
-    await ext.question_changed_locked(db, row, event_type)
-    from agent.recording import record
+    from assistant.requests import emit_question_change
+    await emit_question_change(db, row, event_type)
+    from trajectory import record
     context = await checkpoint_context(db, row, execution, adopt=event_type != "question.asked")
     if context is not None:
         await record(event_type, {
@@ -306,8 +312,8 @@ async def ask(
             )
             db.add(row)
             await db.flush()
-            # A product binds the question to its own state (QuestionInteraction.bind_locked).
-            await ext.bind_question_locked(db, session, execution, row)
+            from assistant.requests import bind_question
+            await bind_question(db, session, execution, row)
             trace = await record_checkpoint(db, row, execution, "question.asked")
             if part:
                 from question import surface
@@ -320,12 +326,13 @@ async def ask(
                                      for q in questions]}}
                 await surface.part_updated(db, session, part)
                 if trace:
-                    from agent.recording import record
+                    from trajectory import record
                     await record("part.committed", {"part": part.data}, db=db, context=trace)
             if not runtime.is_live(execution):
                 session.status = "waiting_input"
             request = _request(row)
-            await ext.question_waiting_locked(db, session, row)
+            from notifications.events import question_waiting
+            await question_waiting(db, session, row)
     bus.publish("question.asked", {**request.model_dump(), "userId": user_id})
     if request.tool:
         async with get_db_session() as db:
@@ -344,7 +351,8 @@ async def _owned_request(request_id: str, user_id: str) -> QuestionCheckpoint:
         ))
         if row is None:
             raise KeyError("Question not found")
-        await ext.check_question_read(db, row)
+        from assistant.requests import validate_question_read
+        await validate_question_read(db, row)
         return row
 
 
@@ -372,11 +380,15 @@ FOLDED_MINUTES = 30
 
 
 def _set_deadline(row: QuestionCheckpoint, deadline: datetime) -> None:
-    """Bring a pending card's expiry forward, keeping a product's binding true to the row."""
+    """Bring a pending card's expiry forward, keeping an assistant binding's revision true to the row."""
     if row.expires_at is not None and runtime.utc(row.expires_at) <= deadline:
         return
     row.expires_at = deadline
-    ext.question_deadline_changed(row)
+    binding = (row.continuation or {}).get("assistant_request")
+    if binding and binding.get("request_revision"):
+        from assistant.requests import _revision
+        row.continuation = {**row.continuation,
+                            "assistant_request": {**binding, "request_revision": _revision(row, binding)}}
 
 
 async def fold(request_id: str, user_id: str = "default") -> QuestionRequest:
@@ -410,40 +422,28 @@ async def reject(request_id: str, user_id: str = "default", **reply_binding) -> 
     return await _resolve(request_id, user_id, None, **reply_binding)
 
 
-def _split_extras(reply_binding: dict) -> dict:
-    """Take the registered answer extras (``AnswerExtra``) out of a reply's keywords; None is not given."""
-    extras = {}
-    for extra in ext.answer_extras():
-        value = reply_binding.pop(extra.name, None)
-        if value is not None:
-            extras[extra.name] = value
-    return extras
-
-
 async def _resolve(request_id: str, user_id: str, answers: list[list[str]] | None, *,
-                   attachments: list[list[str]] | None = None, **reply_binding) -> dict:
-    extras = _split_extras(reply_binding)
+                   attachments: list[list[str]] | None = None, placement_project_name: str | None = None,
+                   **reply_binding) -> dict:
     owned = await _owned_request(request_id, user_id)
-    for extra in ext.answer_extras():
-        if extra.name in extras:
-            extra.check(owned, extras[extra.name])
+    if placement_project_name is not None and not (owned.continuation or {}).get("assistant_placement"):
+        raise ValueError("A project name only belongs to a placement choice")
     if answers is not None:
         # Confirming a priced plan the workspace cannot pay for (or that
         # overruns the request's max_credits) is refused before anything is
-        # scheduled; the refusal reaches the caller as its own error
-        # (registered answer gates: billing/plugin.py).
-        from agent.extensions import check_answer_gates
-        await check_answer_gates(owned.session_id, owned.questions, answers)
-    # A product may take the whole reply over (QuestionInteraction.take_reply).
-    receipt = await ext.take_question_reply(owned, answers=answers, attachments=attachments, **reply_binding)
+        # scheduled; the refusal reaches the caller as its own error.
+        from billing.plan_quote import gate_answer
+        await gate_answer(owned.session_id, owned.questions, answers)
+    from assistant.requests import maybe_reply, question_task
+    receipt = await maybe_reply(owned, answers=answers, attachments=attachments, **reply_binding)
     if receipt is not None:
         return receipt
     async with runtime.transaction(owned.session_id, user_id, fence=False) as (db, session, execution):
         row = await db.get(QuestionCheckpoint, request_id)
-        if await ext.question_reply_owned_locked(db, row):
+        if await question_task(db, row) is not None:
             raise QuestionConflict("Question scope changed; reload before replying")
         changed = await resolve_locked(db, session, execution, row, answers=answers, attachments=attachments,
-                                       extras=extras)
+                                       placement_project_name=placement_project_name)
         if not changed:
             return {"ok": True, "status": row.status, "session_id": row.session_id, "applied": False}
         session_status = session.status
@@ -453,28 +453,30 @@ async def _resolve(request_id: str, user_id: str, answers: list[list[str]] | Non
 
 
 async def resolve_locked(db, session, execution, row, *, answers, attachments=None, source_kind="user",
-                         extras=None, enqueue_detached=True):
-    """Shared question mutation; caller owns the Session transaction.
-
-    ``extras`` maps registered answer extras (``AnswerExtra.name``) to the values
-    the reply carries beside its answers; None is not given.
-    """
+                         placement_project_name=None, enqueue_detached=True):
+    """Shared question mutation; caller owns the Session transaction."""
     status = "rejected" if answers is None else "answered"
     questions = [Question(**q) for q in row.questions]
     files = normalize_attachments(questions, attachments)
     clean = None if answers is None else validate_answers(questions, answers, attachments=files)
-    prepared = [(extra, extra.prepare(row, clean, extras[extra.name]))
-                for extra in ext.answer_extras() if (extras or {}).get(extra.name) is not None]
-    # A detached row lives on only while a product keeps it (QuestionInteraction.detachable).
-    keeper = ext.detached_keeper(row, session) if row.detached else None
-    if row.detached and keeper is None:
-        raise QuestionGone("superseded")
+    placement = (row.continuation or {}).get("assistant_placement")
+    if placement_project_name is not None:
+        from assistant.project_tools import _clean, MAX_NAME
+        from assistant.placement import new_project_option
+        name = _clean(placement_project_name)
+        if (not placement or new_project_option(placement) is None
+                or clean != [[new_project_option(placement)]] or not name or len(name) > MAX_NAME):
+            raise ValueError("Invalid project name or placement option")
+    if row.detached:
+        from assistant.pending import detachable
+        if not detachable(row, session):
+            raise QuestionGone("superseded")
     if row.generation != execution.generation and not row.detached:
         raise QuestionGone("superseded")
     if row.status in ("answered", "rejected"):
         if (row.status != status or row.answers != clean
                 or row.continuation.get("answer_attachments", [[] for _ in questions]) != files
-                or any(not extra.same(row, value) for extra, value in prepared)):
+                or (placement_project_name is not None and placement.get("project_name") != name)):
             raise QuestionConflict("An answer has already been accepted")
         return False
     _check_pending(row, execution)
@@ -482,19 +484,21 @@ async def resolve_locked(db, session, execution, row, *, answers, attachments=No
         raise ValueError("This confirmation does not accept attachments")
     await validate_attachment_ownership(db, session, files)
     await checkpoint_context(db, row, execution)
-    for extra, value in prepared:
-        row.continuation = {**row.continuation, **extra.continuation(row, value)}
+    if placement_project_name is not None:
+        row.continuation = {**row.continuation, "assistant_placement": {**placement, "project_name": name}}
     if any(files):
         row.continuation = {**row.continuation, "answer_attachments": files}
     row.status, row.answers, row.updated_at = status, clean, runtime.now()
     if status == "answered":
-        from agent.extensions import accept_answer_locked
-        accept_answer_locked(session, row.questions, clean)
+        from billing.plan_quote import mark_confirmed
+        mark_confirmed(session, row.questions, clean)
     await record_checkpoint(db, row, execution, "question.resolved",
                             {"answers": clean, "attachments": files, "decision": status, "source_kind": source_kind})
-    await ext.question_resolved_locked(db, row)
+    from notifications.events import cancel_event
+    await cancel_event(db, row.user_id, f"question:{row.id}")
     if row.detached:
-        await keeper.finish_detached_locked(db, session, execution, row, enqueue=enqueue_detached)
+        from assistant.pending import finish_locked
+        await finish_locked(db, session, execution, row, enqueue=enqueue_detached)
         await db.flush()
         return True
     execution.resume_pending = True
@@ -511,7 +515,8 @@ async def save_draft(request_id: str, draft: list[DraftAnswer], revision: int, u
     owned = await _owned_request(request_id, user_id)
     async with runtime.transaction(owned.session_id, user_id, fence=False) as (db, session, execution):
         row = await db.get(QuestionCheckpoint, request_id)
-        await ext.check_question_read(db, row)
+        from assistant.requests import validate_question_read
+        await validate_question_read(db, row)
         _check_pending(row, execution)
         if revision != row.draft_revision:
             raise QuestionConflict("Draft changed in another tab; reload before saving")
@@ -544,11 +549,15 @@ async def list_pending(user_id: str) -> list[QuestionRequest]:
                    QuestionCheckpoint.status == "pending",
                    (QuestionCheckpoint.generation == SessionExecution.generation) | QuestionCheckpoint.detached.is_(True))
             .order_by(QuestionCheckpoint.created_at))).all()
+        from assistant.requests import validate_question_read
+        from assistant.policy import AssistantError
         visible = []
         for row in rows:
             if row.expires_at and runtime.utc(row.expires_at) <= runtime.now():
                 continue
-            if not await ext.question_visible(db, row):
+            try:
+                await validate_question_read(db, row)
+            except (AssistantError, QuestionGone):
                 continue
             visible.append(_request(row))
         return visible

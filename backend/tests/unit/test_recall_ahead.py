@@ -1,8 +1,8 @@
-"""Bookkeeping of recalls started at an input's claim (memory.recall_ahead)."""
+"""Bookkeeping of recalls started at an input's claim (agent.recall_ahead)."""
 import asyncio
 
-from memory import recall_ahead
-from memory.recall_ahead import RecallInputs
+from agent import recall_ahead
+from agent.recall_ahead import RecallInputs
 
 
 def _inputs(**changes):

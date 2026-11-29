@@ -7,7 +7,6 @@ from datetime import datetime, timezone
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, or_, select, tuple_, update
 
-from agent.extensions import agent_session_kind, session_created_locked, session_kind
 from bus import bus
 from bus.events import SESSION_STATUS, SESSION_TITLE
 from db.base import get_db_session
@@ -29,9 +28,7 @@ async def _assert_run_fence(
     *,
     session_id: str,
     user_id: str,
-    session_locked: bool = False,
 ) -> None:
-    """``session_locked``: the caller already holds the owned Session row lock."""
     if run_fence is None:
         return
     fence_session_id, run_id, generation = run_fence
@@ -39,12 +36,6 @@ async def _assert_run_fence(
         from agent.driver import LeaseLostError
 
         raise LeaseLostError("agent transcript fence targets another session")
-    if session_locked:
-        from agent.driver import _assert_owned_driver_fence_locked
-
-        await _assert_owned_driver_fence_locked(
-            db, session_id=session_id, user_id=user_id, run_id=run_id, generation=generation)
-        return
     from agent.driver import assert_run_fence_locked
 
     await assert_run_fence_locked(
@@ -94,11 +85,6 @@ class Session(BaseModel):
     light_production: dict | None = Field(default=None, exclude=True)
 
 
-def _stored_token_usage(value) -> TokenUsage | None:
-    """A ``sessions.token_usage`` column value as the Session model reads it."""
-    return TokenUsage(**value) if value and isinstance(value, dict) and any(value.values()) else None
-
-
 def _orm_to_session(row: SessionORM) -> Session:
     """Convert a SessionORM row to a Pydantic Session model."""
     from light.production_title import production_title
@@ -120,7 +106,7 @@ def _orm_to_session(row: SessionORM) -> Session:
         additions=row.additions or 0,
         deletions=row.deletions or 0,
         files_changed=row.files_changed or 0,
-        token_usage=_stored_token_usage(row.token_usage),
+        token_usage=TokenUsage(**row.token_usage) if row.token_usage and isinstance(row.token_usage, dict) and any(row.token_usage.values()) else None,
         slug=row.slug or "",
         project_id=row.project_id or "default",
         parent_id=row.parent_id,
@@ -215,12 +201,12 @@ async def create_session(
             ))
             if parent is None:
                 raise LookupError("parent session is missing or no longer available")
-            if parent.visibility == "private" or session_kind(parent).owner_only:
+            if parent.visibility == "private" or parent.kind == "assistant":
                 visibility = "private"
             if parent.memory_policy != "standard":
                 memory_policy = parent.memory_policy
-        if (defaults := session_kind(kind).defaults) is not None:
-            agent, visibility, memory_policy = defaults.agent, defaults.visibility, defaults.memory_policy
+        if kind == "assistant":
+            agent, visibility, memory_policy = "assistant", "private", "assistant_isolated"
         row = SessionORM(
             id=session_id,
             user_id=user_id,
@@ -249,7 +235,10 @@ async def create_session(
             await db.flush()
             await on_created(db, row)
 
-        await session_created_locked(db, row)
+        if visibility == "private" and memory_policy == "assistant_isolated":
+            from assistant.linking import record_isolation_birth_locked
+            await db.flush()
+            await record_isolation_birth_locked(db, row)
 
     session = Session(
         id=session_id,
@@ -314,8 +303,8 @@ def _new_session_record(
     # its own localized "untitled" placeholder, and a raw ISO string leaking
     # into the sidebar reads as garbage. The title generator fills it in.
     final_title = title or ""
-    if (defaults := session_kind(kind).defaults) is not None:
-        agent, visibility, memory_policy = defaults.agent, defaults.visibility, defaults.memory_policy
+    if kind == "assistant":
+        agent, visibility, memory_policy = "assistant", "private", "assistant_isolated"
     row = SessionORM(
         id=actual_session_id,
         user_id=user_id,
@@ -378,6 +367,24 @@ async def project_id_for(session_id: str) -> str:
         return (await db.execute(
             select(SessionORM.project_id).where(SessionORM.id == session_id)
         )).scalar_one_or_none() or ""
+
+
+async def workspace_identity_for(session_id: str) -> tuple[str, str]:
+    """Return ``(user_id, project_id)`` for internal path resolution.
+
+    This does not grant access; callers already own a session/sandbox handle.
+    Keeping both values together prevents a project lookup fallback from ever
+    silently moving one tenant's snapshots into another tenant's namespace.
+    """
+    async with get_db_session() as db:
+        row = (await db.execute(
+            select(SessionORM.user_id, SessionORM.project_id).where(
+                SessionORM.id == session_id
+            )
+        )).one_or_none()
+    if not row:
+        return "default", "default"
+    return (row[0] or "default", row[1] or "default")
 
 
 async def get_session(
@@ -590,8 +597,8 @@ async def delete_session(
                 return False
             if workspace_id and row.workspace_id != workspace_id:
                 return False
-            if not (policy := session_kind(row)).deletable:
-                raise ValueError(policy.refusal("delete"))
+            if row.kind == "assistant":
+                raise ValueError("The fixed personal assistant cannot be deleted through session deletion")
             from question import runtime
             execution = await runtime.execution_locked(db, session_id, user_id)
             invalidated_questions = await runtime.invalidate_locked(db, execution, "cancelled")
@@ -603,9 +610,10 @@ async def delete_session(
             row.updated_at = now
             # Written whether or not recording is on: the worker tombstones and
             # purges the trajectory once the deletion has committed.
-            from agent.recording import emit_control, timestamp
+            from trajectory import emit_control
+            from trajectory.types import iso
             emit_control({"type": "session.deleted", "session_id": session_id, "user_id": user_id,
-                          "deleted_at": timestamp(now)}, db=db)
+                          "deleted_at": iso(now)}, db=db)
     runtime.publish_invalidated(invalidated_questions)
     from session.status import trigger_abort
     trigger_abort(session_id)
@@ -643,32 +651,7 @@ async def update_session(
     manual_title: bool = False,
     **kwargs,
 ) -> Session | None:
-    """Update session fields and return the session as it now is.
-
-    ``only_untitled`` returns None when the session already had a title.
-    """
-    if not await _write_session_fields(session_id, user_id, run_fence=run_fence,
-                                       only_untitled=only_untitled, manual_title=manual_title, **kwargs):
-        return None
-    # Re-fetch to return the updated session
-    return await get_session(session_id, user_id=user_id)
-
-
-async def _write_session_fields(
-    session_id: str,
-    user_id: str,
-    *,
-    run_fence: RunFence | None = None,
-    only_untitled: bool = False,
-    manual_title: bool = False,
-    **kwargs,
-) -> bool:
-    """``update_session`` without reading the session back.
-
-    For callers that drop the result (status and token counters): the
-    write and its transaction are the same, only the read after it goes.
-    False when ``only_untitled`` matched no row.
-    """
+    """Update session fields."""
     # Serialize TokenUsage to dict for JSON column
     if "token_usage" in kwargs and kwargs["token_usage"] is not None:
         tu = kwargs["token_usage"]
@@ -698,18 +681,19 @@ async def _write_session_fields(
         previous = await db.get(SessionORM, session_id) if setting_keys or protected_keys.intersection(kwargs) else None
         if previous is not None and previous.user_id == user_id:
             if manual_title and "title" in kwargs:
-                # The caller decides which sessions keep a hand-written title.
-                kwargs["metadata_"] = {**(previous.metadata_ or {}), "manual_title": True}
+                from light.production_title import ENTRIES
+
+                if previous.light_entry in ENTRIES:
+                    kwargs["metadata_"] = {**(previous.metadata_ or {}), "manual_title": True}
             if any(kwargs[key] != getattr(previous, key) for key in protected_keys.intersection(kwargs)):
                 raise ValueError("Session audience and memory policy require their dedicated service")
-            policy = session_kind(previous)
-            if (policy.bound_agent is not None and kwargs.get("agent", previous.agent) != policy.bound_agent
-                    or policy.fixed_project
-                    and kwargs.get("project_id", previous.project_id) != previous.project_id):
-                raise ValueError(policy.refusal("container"))
-            bound = agent_session_kind(kwargs.get("agent"))
-            if bound is not None and bound.kind != previous.kind:
-                raise ValueError(bound.refusal("profile"))
+            if previous.kind == "assistant" and (
+                kwargs.get("agent", previous.agent) != "assistant"
+                or kwargs.get("project_id", previous.project_id) != previous.project_id
+            ):
+                raise ValueError("The fixed personal assistant profile and container cannot change")
+            if previous.kind != "assistant" and kwargs.get("agent") == "assistant":
+                raise ValueError("The assistant profile requires the fixed personal session")
         before = {key: getattr(previous, key, None) for key in setting_keys} if previous else {}
         statement = update(SessionORM).where(
             SessionORM.id == session_id,
@@ -731,13 +715,15 @@ async def _write_session_fields(
             if reason is not None:
                 raise runtime.RunRevoked(ticket, reason, "session")
         if only_untitled and not result.rowcount:
-            return False
+            return None
         if setting_keys and previous is not None and previous.user_id == user_id:
             # This write holds no session row lock: it leaves the recording markers
             # alone and records nothing while they report a pause.
             await record_projection_in_tx(db, session_id, user_id, "session.settings_changed",
                 {"before": before, "after": {key: kwargs[key] for key in setting_keys}}, locked=False)
-    return True
+
+    # Re-fetch to return the updated session
+    return await get_session(session_id, user_id=user_id)
 
 
 async def set_session_status(
@@ -749,9 +735,9 @@ async def set_session_status(
     run_fence: RunFence | None = None,
 ) -> None:
     """Update session status and broadcast SSE event."""
-    await _write_session_fields(
+    await update_session(
         session_id,
-        user_id,
+        user_id=user_id,
         status=status,
         run_fence=run_fence,
     )
@@ -786,41 +772,13 @@ async def update_session_tokens(
     *,
     run_fence: RunFence | None = None,
 ) -> None:
-    """Accumulate step-level tokens into session-level token_usage and broadcast.
+    """Accumulate step-level tokens into session-level token_usage and broadcast."""
+    session = await get_session(session_id, user_id=user_id)
+    if not session:
+        return
 
-    The counters are read and written back in one transaction: the read
-    takes the Session row lock the run fence takes anyway (Session, then
-    Driver), so no other writer of the row lands between them. Without a
-    fence, SQLite's write lock is taken before the read. A missing or
-    deleted session is left alone, as before, without checking the fence.
-    Token counters record consumption that already happened, so a revoked
-    run's ticket does not refuse them (``update_session`` exempts them too).
-    """
-    async with get_db_session() as db:
-        if run_fence is None:
-            from session.internal_parts import begin_session_write
-            await begin_session_write(db)
-        stored = (await db.execute(
-            select(SessionORM.token_usage, SessionORM.model, SessionORM.is_deleted).where(
-                SessionORM.id == session_id,
-                SessionORM.user_id == user_id,
-            ).with_for_update()
-        )).one_or_none()
-        if stored is None or stored.is_deleted:
-            return
-        await _assert_run_fence(db, run_fence, session_id=session_id, user_id=user_id, session_locked=True)
-        cu = await _add_step_tokens_locked(db, session_id, user_id, stored.token_usage, stored.model, step_tokens)
-    _publish_session_tokens(session_id, user_id, cu, run_fence)
-
-
-async def _add_step_tokens_locked(db, session_id: str, user_id: str, stored_usage, model: str | None,
-                                  step_tokens: TokenUsage) -> TokenUsage:
-    """Write the session's counters plus one step's usage; the caller holds the Session row lock.
-
-    ``stored_usage`` and ``model`` are the row's columns as read under that lock.
-    """
     # Get or initialize cumulative usage
-    cu = _stored_token_usage(stored_usage) or TokenUsage()
+    cu = session.token_usage or TokenUsage()
     cu.input += step_tokens.input
     cu.output += step_tokens.output
     cu.cache += step_tokens.cache
@@ -835,17 +793,15 @@ async def _add_step_tokens_locked(db, session_id: str, user_id: str, stored_usag
 
     # Always update limit based on current model (supports model switching)
     from agent.compaction import get_model_context_limit
-    cu.limit = get_model_context_limit(model) if model else 200_000
+    cu.limit = get_model_context_limit(session.model) if session.model else 200_000
 
-    await db.execute(update(SessionORM).where(
-        SessionORM.id == session_id,
-        SessionORM.user_id == user_id,
-    ).values(token_usage=cu.model_dump(), updated_at=datetime.now(timezone.utc))
-        .execution_options(synchronize_session=False))
-    return cu
+    await update_session(
+        session_id,
+        user_id=user_id,
+        run_fence=run_fence,
+        token_usage=cu,
+    )
 
-
-def _publish_session_tokens(session_id: str, user_id: str, cu: TokenUsage, run_fence: RunFence | None) -> None:
     from bus.events import SESSION_UPDATED
     payload = {
         "userId": user_id,
@@ -875,7 +831,7 @@ async def update_session_context(
     cu.context = context
     cu.limit = limit
 
-    await _write_session_fields(session_id, user_id, token_usage=cu)
+    await update_session(session_id, user_id=user_id, token_usage=cu)
 
     from bus.events import SESSION_UPDATED
     bus.publish(SESSION_UPDATED, {
@@ -893,8 +849,8 @@ async def trajectory_context_in_tx(db, session_id: str, user_id: str, **ids):
     recording on or off, before this is reached. An identity that belongs to
     another owner or session is not recorded rather than refused.
     """
-    from agent.recording import current, enabled, parse_identity, saved_identity as identity
-    from agent.recording import session_identity as session_context
+    from trajectory import TraceContext, current, enabled
+    from trajectory.producers import identity, session_context
     if not enabled(user_id):
         return None
     inherited = current()
@@ -909,8 +865,9 @@ async def trajectory_context_in_tx(db, session_id: str, user_id: str, **ids):
     # both mean there is no saved identity. Recording markers are not identity.
     saved = identity(execution.trace_context if execution is not None else None)
     if saved:
-        inherited = parse_identity(saved)
-        if inherited is None:
+        try:
+            inherited = TraceContext.from_dict(saved)
+        except (TypeError, ValueError):
             return None
         if inherited.user_id != user_id or inherited.source_session_id != session_id:
             return None
@@ -919,37 +876,35 @@ async def trajectory_context_in_tx(db, session_id: str, user_id: str, **ids):
 
 
 async def record_projection_in_tx(db, session_id: str, user_id: str, event_type: str, data: dict,
-                                   *, locked: bool = True, message_role: str | None = None, **ids):
+                                   *, locked: bool = True, **ids):
     """Keep the compatibility mutation and its immutable fact in one commit.
 
     The fact is enqueued only when the write commits. A ``locked`` write holds
     the session row lock and also keeps the recording markers (SPEC §5.6): the
     first recorded activity, a pause while recording is off, a resume after it.
     A write without the lock records nothing while the markers report a pause.
-    ``message_role`` is the role of the part's message when the caller already
-    holds that row in this transaction; otherwise it is read.
     """
-    from agent.recording import record
+    from trajectory import record
     context = await trajectory_context_in_tx(db, session_id, user_id, **ids)
     if locked:
         from db.models.question import SessionExecution
-        from agent.recording import mark_recording_in_tx
+        from trajectory.producers import mark_recording_in_tx
         await mark_recording_in_tx(db, await db.get(SessionExecution, session_id), user_id=user_id,
                                    session_id=session_id, context=context)
     if context is None:
         return None
     if not locked:
-        from agent.recording import paused_in_tx
+        from trajectory.producers import paused_in_tx
         if await paused_in_tx(db, context):
             return None
     part = data.get("part") or {}
     if event_type == "part.committed" and not data.get("role"):
-        role = message_role if message_role is not None else await db.scalar(select(MessageORM.role).where(
+        role = await db.scalar(select(MessageORM.role).where(
             MessageORM.id == (ids.get("message_id") or part.get("message_id")),
             MessageORM.session_id == session_id, MessageORM.user_id == user_id))
         data = {**data, "role": role}
     if event_type == "part.committed" and part.get("type") == "file" and part.get("asset_id"):
-        from agent.recording import capture_asset_ids_in_tx
+        from trajectory.artifacts import capture_asset_ids_in_tx
         data = {**data, "artifacts": await capture_asset_ids_in_tx(db, context, [part["asset_id"]],
                                                                    role="attachment")}
     await record(event_type, data, context=context, db=db)
@@ -988,13 +943,280 @@ async def baseline_snapshot(db, context, session_row) -> dict:
     asset_ids = [part.data["asset_id"] for part in parts
                  if isinstance(part.data, dict) and part.data.get("type") == "file" and part.data.get("asset_id")]
     if asset_ids:
-        from agent.recording import capture_asset_ids_in_tx
+        from trajectory.artifacts import capture_asset_ids_in_tx
         baseline["artifacts"] = await capture_asset_ids_in_tx(db, context, asset_ids, role="baseline_input")
     return baseline
 
 
 # --- Message Operations ---
 
+
+class CronInjectionDeferred(RuntimeError):
+    """The main session is actively owned by an Agent run."""
+
+
+async def inject_cron_message_pair_once(
+    session_id: str,
+    user_id: str,
+    *,
+    delivery_id: str,
+    user_message_id: str,
+    user_part_id: str,
+    assistant_message_id: str,
+    assistant_part_id: str,
+    user_text: str,
+    result_text: str,
+    created_at: datetime,
+    run_fence: RunFence | None = None,
+) -> bool:
+    """Atomically inject one idempotent Cron user/assistant message pair.
+
+    The outbox persists all four stable row IDs.  A retry after an ambiguous
+    process crash either observes the complete committed pair or inserts the
+    complete pair in one transaction; it can never create a second copy or a
+    partial transcript.  Without an Agent run fence this control-plane writer
+    only mutates an idle session.
+
+    Returns ``True`` when this call inserted the pair and ``False`` for an
+    idempotent replay of the already-committed receipt.
+    """
+    import hashlib
+    from datetime import timedelta
+
+    from session.agent_event_log import (
+        append_message_events_locked,
+        append_part_event_locked,
+        ensure_surface_seed_locked,
+        prepare_agent_event_write,
+    )
+
+    receipt = "cron:" + hashlib.sha256(delivery_id.encode("utf-8")).hexdigest()[:48]
+    if len({user_message_id, assistant_message_id}) != 2:
+        raise ValueError("Cron delivery message IDs must be distinct")
+    if len({user_part_id, assistant_part_id}) != 2:
+        raise ValueError("Cron delivery part IDs must be distinct")
+
+    user_part_data = {
+        "type": "text",
+        "id": user_part_id,
+        "text": user_text,
+        "channel": None,
+        "session_id": session_id,
+        "message_id": user_message_id,
+        "synthetic": True,
+        "ignored": False,
+    }
+    assistant_part_data = {
+        "type": "text",
+        "id": assistant_part_id,
+        "text": result_text,
+        "channel": "final",
+        "session_id": session_id,
+        "message_id": assistant_message_id,
+        "synthetic": False,
+        "ignored": False,
+    }
+    assistant_created_at = created_at + timedelta(microseconds=1)
+
+    inserted = False
+    async with get_db_session() as db:
+        session_row = await prepare_agent_event_write(
+            db,
+            session_id=session_id,
+            user_id=user_id,
+            run_fence=run_fence,
+        )
+        if run_fence is None and session_row.status in {
+            SessionStatus.BUSY.value,
+            SessionStatus.RETRY.value,
+            SessionStatus.COMPACTING.value,
+        }:
+            raise CronInjectionDeferred(
+                f"session {session_id} is active; Cron delivery deferred"
+            )
+
+        messages = list((await db.execute(
+            select(MessageORM).where(
+                MessageORM.id.in_([user_message_id, assistant_message_id])
+            )
+        )).scalars().all())
+        parts = list((await db.execute(
+            select(PartORM).where(
+                PartORM.id.in_([user_part_id, assistant_part_id])
+            )
+        )).scalars().all())
+
+        if messages or parts:
+            by_message = {row.id: row for row in messages}
+            by_part = {row.id: row for row in parts}
+            user_row = by_message.get(user_message_id)
+            assistant_row = by_message.get(assistant_message_id)
+            user_part = by_part.get(user_part_id)
+            assistant_part = by_part.get(assistant_part_id)
+            valid = bool(
+                user_row
+                and assistant_row
+                and user_part
+                and assistant_part
+                and user_row.session_id == session_id
+                and user_row.user_id == user_id
+                and user_row.role == "user"
+                and user_row.client_message_id == receipt
+                and assistant_row.session_id == session_id
+                and assistant_row.user_id == user_id
+                and assistant_row.role == "assistant"
+                and assistant_row.parent_id == user_message_id
+                and assistant_row.agent == "cron"
+                and assistant_row.finish == "stop"
+                and user_part.message_id == user_message_id
+                and user_part.session_id == session_id
+                and user_part.user_id == user_id
+                and user_part.data == user_part_data
+                and assistant_part.message_id == assistant_message_id
+                and assistant_part.session_id == session_id
+                and assistant_part.user_id == user_id
+                and assistant_part.data == assistant_part_data
+            )
+            if not valid:
+                raise ValueError("Cron delivery receipt conflicts with transcript rows")
+            return False
+
+        await ensure_surface_seed_locked(db, session_row)
+        user_row = MessageORM(
+            id=user_message_id,
+            session_id=session_id,
+            user_id=user_id,
+            role="user",
+            client_message_id=receipt,
+            agent="cron",
+            created_at=created_at,
+        )
+        user_part = PartORM(
+            id=user_part_id,
+            message_id=user_message_id,
+            session_id=session_id,
+            user_id=user_id,
+            type="text",
+            data=user_part_data,
+            created_at=created_at,
+        )
+        assistant_row = MessageORM(
+            id=assistant_message_id,
+            session_id=session_id,
+            user_id=user_id,
+            role="assistant",
+            parent_id=user_message_id,
+            agent="cron",
+            created_at=assistant_created_at,
+        )
+        assistant_part = PartORM(
+            id=assistant_part_id,
+            message_id=assistant_message_id,
+            session_id=session_id,
+            user_id=user_id,
+            type="text",
+            data=assistant_part_data,
+            created_at=assistant_created_at,
+        )
+        db.add_all([user_row, user_part, assistant_row, assistant_part])
+        await db.flush()
+
+        await append_message_events_locked(
+            db, session_row, user_row, operation="created", run_fence=run_fence
+        )
+        await append_part_event_locked(
+            db,
+            session_row,
+            user_part,
+            user_row,
+            operation="created",
+            run_fence=run_fence,
+        )
+        await append_message_events_locked(
+            db,
+            session_row,
+            assistant_row,
+            operation="created",
+            run_fence=run_fence,
+        )
+        await append_part_event_locked(
+            db,
+            session_row,
+            assistant_part,
+            assistant_row,
+            operation="created",
+            run_fence=run_fence,
+        )
+        assistant_row.finish = "stop"
+        await db.flush()
+        await append_message_events_locked(
+            db,
+            session_row,
+            assistant_row,
+            operation="updated",
+            run_fence=run_fence,
+        )
+        inserted = True
+
+    if inserted:
+        from bus.events import MESSAGE_CREATED, MESSAGE_UPDATED, PART_CREATED
+
+        generation = run_fence[2] if run_fence is not None else None
+        base = {"userId": user_id, "sessionId": session_id}
+        user_payload = {
+            **base,
+            "message": {
+                "id": user_message_id,
+                "session_id": session_id,
+                "role": "user",
+                "parts": [user_part_data],
+                "created_at": created_at.isoformat(),
+                "client_message_id": receipt,
+                "agent": "cron",
+            },
+        }
+        assistant_payload = {
+            **base,
+            "message": {
+                "id": assistant_message_id,
+                "session_id": session_id,
+                "role": "assistant",
+                "parts": [],
+                "created_at": assistant_created_at.isoformat(),
+                "parent_id": user_message_id,
+                "agent": "cron",
+            },
+        }
+        part_payload = {
+            **base,
+            "messageId": assistant_message_id,
+            "part": {
+                key: value
+                for key, value in assistant_part_data.items()
+                if key not in {"session_id", "message_id"}
+            },
+        }
+        finish_payload = {
+            **base,
+            "message": {
+                "id": assistant_message_id,
+                "role": "assistant",
+                "finish": "stop",
+            },
+        }
+        if generation is not None:
+            for payload in (
+                user_payload,
+                assistant_payload,
+                part_payload,
+                finish_payload,
+            ):
+                payload["generation"] = generation
+        bus.publish(MESSAGE_CREATED, user_payload)
+        bus.publish(MESSAGE_CREATED, assistant_payload)
+        bus.publish(PART_CREATED, part_payload)
+        bus.publish(MESSAGE_UPDATED, finish_payload)
+    return inserted
 
 async def create_user_message(
     session_id: str,
@@ -1118,15 +1340,13 @@ async def _insert_user_message_locked(
     elif owner.id != session_id or owner.user_id != user_id:
         raise ValueError("user message Session owner mismatch")
     internal_compaction = agent == "compaction" and origin == "system_recovery" and synthetic
-    policy = session_kind(owner)
-    if policy.bound_agent is not None and agent != policy.bound_agent and not internal_compaction:
-        raise ValueError(policy.refusal("agent"))
-    bound = agent_session_kind(agent)
-    if bound is not None and bound.kind != owner.kind:
-        raise ValueError(bound.refusal("reserved"))
+    if owner.kind == "assistant" and agent != "assistant" and not internal_compaction:
+        raise ValueError("the personal assistant profile is immutable")
+    if owner.kind != "assistant" and agent == "assistant":
+        raise ValueError("assistant is reserved for the fixed private entry")
     await ensure_surface_seed_locked(db, owner)
     from question import runtime
-    from agent.recording import mark_recording_in_tx, markers, saved_identity as identity
+    from trajectory.producers import identity, mark_recording_in_tx, markers
     execution = await runtime.execution_locked(db, session_id, user_id)
     saved = identity(execution.trace_context)
     trace = await trajectory_context_in_tx(db, session_id, user_id)
@@ -1198,7 +1418,7 @@ async def _insert_user_message_locked(
             db, owner, extra_row, msg_row, operation="created", run_fence=run_fence,
         )
     if trace is not None:
-        from agent.recording import record
+        from trajectory import record
         trace = trace.derive(generation=execution.generation)
         if new_turn or not saved or saved.get("turn_id") == trace.turn_id:
             execution.trace_context = {**markers(execution.trace_context), **trace.to_dict()}
@@ -1336,8 +1556,7 @@ async def create_assistant_message(
             await append_part_event_locked(db, session_row, part_row, msg_row,
                 operation="created", run_fence=run_fence)
             await record_projection_in_tx(db, session_id, user_id, "part.committed",
-                {"part": part_dict, "operation": "created"}, message_role=msg_row.role,
-                message_id=msg_id, part_id=step_start.id)
+                {"part": part_dict, "operation": "created"}, message_id=msg_id, part_id=step_start.id)
 
     # Publish MESSAGE_CREATED so frontend creates the message entry
     # before subsequent part.created / text_delta events arrive
@@ -1372,15 +1591,8 @@ async def update_message_info(
     user_id: str = "default",
     *,
     run_fence: RunFence | None = None,
-    session_tokens: TokenUsage | None = None,
 ) -> None:
-    """Update a message's info in the database.
-
-    ``session_tokens``: also add this step's usage to the session's counters
-    (``update_session_tokens``) in the same transaction, under the Session
-    row lock it already holds. The step's finish and its usage then commit
-    together; nothing reads the counters to recover a step.
-    """
+    """Update a message's info in the database."""
     from session.agent_event_log import sanitize_message_error
 
     values: dict = {}
@@ -1400,7 +1612,6 @@ async def update_message_info(
         values["structured"] = info.structured
 
     report_parts: list[dict] = []
-    session_usage: TokenUsage | None = None
     if values:
         async with get_db_session() as db:
             from session.agent_event_log import (
@@ -1416,23 +1627,31 @@ async def update_message_info(
                 run_fence=run_fence,
             )
             await ensure_surface_seed_locked(db, session_row)
-            # The updated row comes back from the UPDATE itself (RETURNING, as the
-            # driver's lease renewal uses), not from a second SELECT.
-            row = (await db.execute(
+            await db.execute(
                 update(MessageORM).where(
                     MessageORM.id == info.id,
                     MessageORM.session_id == info.session_id,
                     MessageORM.user_id == user_id,
-                ).values(**values).returning(MessageORM)
-                .execution_options(synchronize_session=False, populate_existing=True)
+                ).values(**values)
+            )
+            row = (await db.execute(
+                select(MessageORM).where(
+                    MessageORM.id == info.id,
+                    MessageORM.session_id == info.session_id,
+                    MessageORM.user_id == user_id,
+                )
             )).scalar_one_or_none()
             if row is None:
                 raise LookupError("message not found")
-            if run_fence is not None:
-                # The kind's own settlement of a finished message (the assistant's
-                # report, coordination and decisions), before its canonical event.
-                await session_kind(session_row).message_finished_locked(
-                    db, session_row, row, info, run_fence=run_fence, created_parts=report_parts)
+            if session_row.kind == "assistant" and run_fence is not None:
+                from assistant.reporting import finalize_report_locked
+                if await finalize_report_locked(db, session_row, row, run_fence=run_fence,
+                                                created_parts=report_parts):
+                    info.finish, info.error = row.finish, row.error
+                from assistant.continuation import finalize_coordination_locked
+                await finalize_coordination_locked(db, session_row, row, run_fence=run_fence)
+                from assistant.decisions import record_decisions_locked
+                await record_decisions_locked(db, session_row, row, run_fence=run_fence)
             await append_message_events_locked(
                 db,
                 session_row,
@@ -1446,9 +1665,6 @@ async def update_message_info(
                 await record_projection_in_tx(db, info.session_id, user_id, "context.replaced",
                     {"reason": "compaction", "summary_message_id": info.id,
                      "boundary_message_id": info.parent_id, "applied": True}, message_id=info.id)
-            if session_tokens is not None:
-                session_usage = await _add_step_tokens_locked(
-                    db, info.session_id, user_id, session_row.token_usage, session_row.model, session_tokens)
 
     from bus.events import MESSAGE_UPDATED, PART_CREATED
     # The media, canonical events and processed receipt have now committed.
@@ -1474,11 +1690,6 @@ async def update_message_info(
     if run_fence is not None:
         payload["generation"] = run_fence[2]
     bus.publish(MESSAGE_UPDATED, payload)
-    if session_usage is not None:
-        _publish_session_tokens(info.session_id, user_id, session_usage, run_fence)
-    elif session_tokens is not None:
-        # Nothing on the message changed, so there was no transaction to share.
-        await update_session_tokens(info.session_id, session_tokens, user_id=user_id, run_fence=run_fence)
 
 
 async def save_part(
@@ -1596,7 +1807,7 @@ async def save_part(
             )
         await record_projection_in_tx(db, session_id, user_id, "part.committed",
             {"part": part_dict, "operation": "created" if is_new else "updated"},
-            message_role=message_row.role, message_id=msg_id, part_id=part.id)
+            message_id=msg_id, part_id=part.id)
 
     _publish_part(part, is_new=is_new, user_id=user_id, run_fence=run_fence)
 
@@ -2069,14 +2280,13 @@ async def set_message_reaction(
 ) -> None:
     """Persist thumbs up/down feedback for an assistant message.
 
-    A "down" may say why, from the registered reasons (assistant/style.py
-    REACTION_REASONS); reasons that keep coming back shape how the assistant
-    talks to this user.
+    A "down" may say why (assistant/style.py REACTION_REASONS); reasons that
+    keep coming back shape how the assistant talks to this user.
     """
-    from agent.extensions import reaction_reasons
+    from assistant.style import REACTION_REASONS
     if reaction not in {None, "up", "down"}:
         raise ValueError("invalid message reaction")
-    if reason is not None and (reaction != "down" or reason not in reaction_reasons()):
+    if reason is not None and (reaction != "down" or reason not in REACTION_REASONS):
         raise ValueError("invalid reaction reason")
     async with get_db_session() as db:
         from session.agent_event_log import (
@@ -2111,6 +2321,16 @@ async def set_message_reaction(
             operation="updated",
             run_fence=None,
         )
+
+
+async def get_parts_for_message(message_id: str) -> list[dict]:
+    """Get all parts for a specific message, ordered by creation time."""
+    async with get_db_session() as db:
+        result = await db.execute(
+            select(PartORM).where(PartORM.message_id == message_id)
+            .order_by(PartORM.created_at)
+        )
+        return [public_part_data(p.data) for p in result.scalars().all()]
 
 
 async def update_part_data_locked(

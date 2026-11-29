@@ -123,6 +123,10 @@ class ClaimedBatch:
     def empty(self) -> bool:
         return not self.receipts
 
+    @property
+    def claimed_next_turn(self) -> bool:
+        return any(receipt.target == "next-turn" for receipt in self.receipts)
+
 
 @dataclass(frozen=True, slots=True)
 class AttachmentDeliveryResult:
@@ -438,13 +442,10 @@ async def accept_inbox_item_locked(
     origin_ref = checked_origin(origin, origin_ref, user_id=user_id)
     if origin == "task_result" and delivery != "followup":
         raise ValueError("task reports must be queued as followup input")
-    from agent.extensions import agent_session_kind, session_kind
-    policy = session_kind(owner)
-    if policy.bound_agent is not None and agent not in {None, policy.bound_agent}:
-        raise ValueError(policy.refusal("agent"))
-    bound = agent_session_kind(agent)
-    if bound is not None and bound.kind != owner.kind:
-        raise ValueError(bound.refusal("reserved"))
+    if owner.kind == "assistant" and agent not in {None, "assistant"}:
+        raise ValueError("the personal assistant profile is immutable")
+    if owner.kind != "assistant" and agent == "assistant":
+        raise ValueError("assistant is reserved for the fixed private entry")
     target = _target(delivery)
     normalized_attachments = _validate_input(
         prompt=prompt,
@@ -504,9 +505,6 @@ async def accept_inbox_item_locked(
     else:
         # An ordinary input route may have checked for a Task just before a
         # link committed. Recheck under the Session lock before inserting it.
-        # Not a session-kind policy (docs/kernel-refactor/round2-wave3.md): it is
-        # the assistant's admission rule for every other kind's linked sessions,
-        # waiting for an in-transaction admission check at input acceptance.
         if owner.kind != "assistant" and origin != "system_recovery":
             from db.models.assistant import AssistantCommand, AssistantTask
             linked = await db.scalar(select(AssistantTask.id).join(AssistantCommand,
@@ -762,10 +760,10 @@ async def _claim_inbox_boundary_once(
         from assistant.scheduling import held_task_locked
         if await held_task_locked(db, owner) is not None:
             return ClaimedBatch((), (), ())
-        from agent.extensions import session_kind
-        # A kind may order its own turns (the assistant's main queue); None keeps the Inbox order.
-        rows = await session_kind(owner).select_turn_locked(db, owner, include_next_turn=include_next_turn)
-        if rows is None:
+        if owner.kind == "assistant":
+            from assistant.queue import select_main_turn_locked
+            rows = await select_main_turn_locked(db, owner, include_next_turn=include_next_turn)
+        else:
             rows = await _selected_boundary_rows(
                 db, session_id=lease.session_id, user_id=lease.user_id,
                 include_next_turn=include_next_turn,
@@ -948,7 +946,8 @@ async def _claim_inbox_boundary_once(
             )
             messages.append(message)
             claimed_ids.append(row.id)
-        await session_kind(owner).claimed_locked(db, owner, rows, run_fence=run_fence, turn_id=turn_id)
+        from assistant.queue import record_main_claim_locked
+        await record_main_claim_locked(db, owner, rows, run_fence=run_fence, turn_id=turn_id)
         if fault is not None:
             fault("materialized")
 
@@ -1034,46 +1033,43 @@ async def claim_inbox_boundary(
             )
 
 
-async def run_has_claimed_turn(lease, *, db=None) -> bool:
+async def run_has_claimed_turn(lease) -> bool:
     """Whether this logical driver already started its one logical turn.
 
     A wake can begin with only ``next-step`` input (for example an idle
     ``steer``).  That still closes the generation's turn boundary: a followup
     accepted after the claim is busy input for the *next* generation, not a
-    late addition to this one. ``db``: read in the caller's transaction
-    instead of a new one.
+    late addition to this one.
     """
-    if db is None:
-        async with get_db_session() as own:
-            return await run_has_claimed_turn(lease, db=own)
-    if (
-        await db.execute(
-            select(AgentInboxItem.id)
-            .where(
-                AgentInboxItem.session_id == lease.session_id,
-                AgentInboxItem.user_id == lease.user_id,
-                AgentInboxItem.run_id == lease.run_id,
-                AgentInboxItem.generation == lease.generation,
-                AgentInboxItem.state == "claimed",
+    async with get_db_session() as db:
+        if (
+            await db.execute(
+                select(AgentInboxItem.id)
+                .where(
+                    AgentInboxItem.session_id == lease.session_id,
+                    AgentInboxItem.user_id == lease.user_id,
+                    AgentInboxItem.run_id == lease.run_id,
+                    AgentInboxItem.generation == lease.generation,
+                    AgentInboxItem.state == "claimed",
+                )
+                .limit(1)
             )
-            .limit(1)
-        )
-    ).scalar_one_or_none() is not None:
-        return True
-    trigger = (
-        await db.execute(
-            select(AgentDriverState.trigger_message_id).where(
-                AgentDriverState.session_id == lease.session_id,
-                AgentDriverState.user_id == lease.user_id,
-                AgentDriverState.run_id == lease.run_id,
-                AgentDriverState.generation == lease.generation,
+        ).scalar_one_or_none() is not None:
+            return True
+        trigger = (
+            await db.execute(
+                select(AgentDriverState.trigger_message_id).where(
+                    AgentDriverState.session_id == lease.session_id,
+                    AgentDriverState.user_id == lease.user_id,
+                    AgentDriverState.run_id == lease.run_id,
+                    AgentDriverState.generation == lease.generation,
+                )
             )
-        )
-    ).scalar_one_or_none()
-    # An exact claimed row above identifies an Inbox-started turn. Any
-    # remaining bound trigger is explicit (regenerate/plan/command) and
-    # owns the turn even when it points at a historical Inbox Message.
-    return trigger is not None
+        ).scalar_one_or_none()
+        # An exact claimed row above identifies an Inbox-started turn. Any
+        # remaining bound trigger is explicit (regenerate/plan/command) and
+        # owns the turn even when it points at a historical Inbox Message.
+        return trigger is not None
 
 
 async def has_pending_next_step(session_id: str, *, user_id: str) -> bool:
@@ -1099,14 +1095,9 @@ async def settle_claimed_inbox_items(
     result_message_id: str | None,
     outcome: str,
     error: dict | None = None,
-    turn_completed: bool = False,
+    memory_success: bool = False,
 ) -> tuple[str, ...]:
-    """Settle every item consumed by one exact driver generation.
-
-    ``turn_completed`` marks a completed logical turn. The registered
-    settlement participants (memory's extraction receipt) run inside this
-    transaction, after the kernel's own writes (agent.extensions.Settlement).
-    """
+    """Settle every item consumed by one exact driver generation."""
     run_fence = (lease.session_id, lease.run_id, lease.generation)
     settled: list[str] = []
     async with get_db_session() as db:
@@ -1185,11 +1176,15 @@ async def settle_claimed_inbox_items(
         from assistant.results import record_execution_result_locked
         assistant_result = await record_execution_result_locked(db, owner, lease=lease,
             result_message_id=result_message_id, inbox_rows=rows, outcome=outcome, now=now)
-        from agent.extensions import Settlement, settle_participants_locked
-        await settle_participants_locked(db, Settlement(
-            session=owner, lease=lease, result_message_id=result_message_id, inbox_rows=rows,
-            outcome=outcome, turn_completed=turn_completed, now=now,
-        ))
+        if memory_success and result_message_id is not None:
+            # Completion and scheduling are durable under the same Session /
+            # Driver fence as Inbox settlement. No model call holds this lease.
+            from memory.jobs import record_completion_locked
+
+            await record_completion_locked(
+                db, owner, lease=lease, result_message_id=result_message_id,
+                inbox_rows=rows,
+            )
     _notify(settled)
     if settled:
         from bus import bus
@@ -1908,14 +1903,12 @@ async def _deliver_claimed_attachments(
     expected = tuple(dict.fromkeys(expected_asset_ids or ()))
     from session.session import get_session
     session = await get_session(lease.session_id, user_id=lease.user_id)
-    # A kind that never prepares a sandbox keeps attachments as asset references.
-    from agent.extensions import session_kind
-    references_only = session is not None and not session_kind(session).uses_sandbox
+    is_assistant = session is not None and session.kind == "assistant"
     if not rows:
         if not expected:
             return AttachmentDeliveryResult((), (), direct_trigger=True)
         from agent.attachment_delivery import deliver_unclaimed_attachments
-        return await deliver_unclaimed_attachments(lease, expected, references_only=references_only)
+        return await deliver_unclaimed_attachments(lease, expected, is_assistant=is_assistant)
 
     row_expected = tuple(
         dict.fromkeys(asset_id for row in rows for asset_id in row.attachments)
@@ -1939,7 +1932,7 @@ async def _deliver_claimed_attachments(
         ):
             terminal.append(row.id)
             continue
-        asset_references_only = references_only or uses_guided_asset_delivery(session, row.origin_ref)
+        asset_references_only = is_assistant or uses_guided_asset_delivery(session, row.origin_ref)
         try:
             if asset_references_only:
                 async with get_db_session() as db:
@@ -2064,10 +2057,9 @@ async def wake_inbox_session(session_id: str, user_id: str) -> str | None:
         if claimed is None:
             return None
         lease, batch = claimed
-        # Context providers (memory recall) start while the run starts up;
-        # the run adopts that work if it still matches.
-        from agent.extensions import claim_context
-        claim_context(lease, batch)
+        # Recall runs while the run starts up; the run adopts it if it matches.
+        from agent.recall_ahead import start as start_recall
+        start_recall(lease, batch)
         task = asyncio.create_task(
             _drive_claimed(lease, batch),
             name=f"agent-inbox-wake:{session_id}:{lease.generation}",
@@ -2388,7 +2380,7 @@ async def settle_orphaned_claims() -> int:
                     lease,
                     result_message_id=terminal.id,
                     outcome="recovered",
-                    turn_completed=terminal.finish == "stop" and terminal.error is None,
+                    memory_success=terminal.finish == "stop" and terminal.error is None,
                 )
             )
             await lease.release(session_status="idle")

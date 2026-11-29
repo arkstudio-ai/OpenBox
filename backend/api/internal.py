@@ -109,10 +109,7 @@ async def trajectory_session_audience(query: TrajectoryAudienceQuery) -> dict:
     # UNION, rather than UNION ALL, also terminates a corrupt cyclic ancestry.
     family = family.union(select(family.c.root_id, child.id).join(child, child.parent_id == family.c.session_id))
     source = aliased(Session)
-    # Owner-only kinds (agent.extensions.SessionKindPolicy.owner_only) are private whatever their visibility.
-    from agent.extensions import owner_only_kinds
-    private_kinds = owner_only_kinds()
-    private = or_(source.visibility != "workspace", *(source.kind == kind for kind in private_kinds))
+    private = or_(source.visibility != "workspace", source.kind == "assistant")
     unreadable_source = exists(select(family.c.session_id).join(source, source.id == family.c.session_id).where(
         family.c.root_id == Session.id, private,
         ~readable_session(query.user_id, source.workspace_id, source))).correlate(Session)
@@ -129,7 +126,7 @@ async def trajectory_session_audience(query: TrajectoryAudienceQuery) -> dict:
             original.user_id == bindings.c.user_id,
             original.workspace_id.is_not_distinct_from(bindings.c.workspace_id),
             original.is_deleted.is_(False),
-            or_(~or_(original.visibility != "workspace", *(original.kind == kind for kind in private_kinds)),
+            or_(~or_(original.visibility != "workspace", original.kind == "assistant"),
                 readable_session(query.user_id, original.workspace_id, original)))).correlate(bindings)
         recorded_allowed = ~exists(select(bindings.c.source_id).where(
             bindings.c.root_id == Session.id, ~current_source)).correlate(Session)

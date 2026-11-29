@@ -27,7 +27,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from sqlalchemy import func, or_, select, text, update
 
-from agent.resource_fence import ResourceFence
+from assistant.resource_control import ResourceFence
 
 from core.identifier import ascending
 from core.log import create_logger

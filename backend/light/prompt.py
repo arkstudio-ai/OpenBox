@@ -89,16 +89,8 @@ async def shop_fragment(user_id: str | None, workspace_id: str | None = None) ->
     return "这家店：" + "，".join(bit for bit in bits if bit) + "（老板告诉我们的；没说换主题时，视频默认拍这个主打）。"
 
 
-async def light_mode_fragment(user_id: str | None, session, *, lang: str | None = None, look_context=None,
-                              step_parts: list[str] | None = None) -> str:
-    """Empty for ordinary chats; the Light rules (and the entry's steps) for guided ones.
-
-    ``step_parts`` (switch ``stable_prompt_prefix``, agent/prompts/layout.py):
-    when a list is passed, a guided production's form, selected example and
-    current result, which change as the form is saved and results arrive,
-    are appended to it as one fragment instead of being returned; the
-    returned text keeps only the stable output-language line.
-    """
+async def light_mode_fragment(user_id: str | None, session, *, lang: str | None = None, look_context=None) -> str:
+    """Empty for ordinary chats; the Light rules (and the entry's steps) for guided ones."""
     if session is None or getattr(session, "kind", "normal") != "normal":
         return ""
     entry_id = getattr(session, "light_entry", None)
@@ -115,11 +107,7 @@ async def light_mode_fragment(user_id: str | None, session, *, lang: str | None 
         from light import video_language
         language = (video_language.task_direction(session.light_production, lang)
                     if session.light_entry == "video" else output_language_line(lang))
-        guided = [system_fragment(session), reference, result_context]
-        if step_parts is not None:
-            step_parts.append("\n".join(filter(None, guided)))
-            return language
-        return "\n".join(filter(None, [language, *guided]))
+        return "\n".join(filter(None, [language, system_fragment(session), reference, result_context]))
     parts = [LIGHT_MODE_TEXT, output_language_line(lang)]
     fragment = entry_fragment(entry_id, lang)
     if fragment:

@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 import agent.agent as mod
 from agent.tool_runtime import assemble_tool_runtime, effective_exposure_mode
-from core.config import AgentOverride, AgentTuningConfig
+from core.config import AgentOverride
 from tool.tool import ToolInfo, ToolResult
 
 
@@ -40,8 +40,6 @@ class Cfg:
         self.agent = agent
         self.permission = {}
         self.default_agent = None
-        # Tool resolution reads rollout switches (all off here).
-        self.agent_tuning = AgentTuningConfig()
 
 
 @pytest.fixture

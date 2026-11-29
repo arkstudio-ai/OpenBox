@@ -19,31 +19,18 @@ Every observation carries `complete`, `revision`, `diagnostics`, and
 catalog. An incomplete observation never replaces the registry's last-known
 good (LKG) snapshot.
 
-The standard registry (`create_default_skill_registry`) mounts five sources
-(corrected 2026-11-29; an earlier version of this table listed four, with the
-built-ins ranked last, which the code never did):
+The standard registry mounts four sources:
 
-| Provider | What | Candidate scope | Rank | Layer (unified rule) |
-|---|---|---|---:|---|
-| `host-project` | session workdir dirs on the backend host (`.openbox/skills`, ...) | exact workdir | 100 | `project` |
-| `host-builtin` | the backend checkout's built-ins (cwd `.openbox/skills`, ...) | project (user without a project) | 200 | `platform` |
-| `personal-user-library` | owner-filtered personal library, projected through the sandbox | user | 200 | `user` |
-| `wuying-scoped` | tenant-scoped Action Server catalogue | user | 400 | `user` |
-| `host-global` | operator dirs (`~/.config/openbox/skills`, ...) | global | 600 | `global` |
+| Provider | Layer | Default rank |
+|---|---:|---:|
+| `host-project` | exact project workdir | 100 |
+| `personal-user-library` | exact user | 200 |
+| `wuying-scoped` | exact user / tenant-scoped Action Server | 400 |
+| `host-builtin` | global | 600 |
 
-Legacy rule (default): nearest scope wins before rank. Within the same scope,
-lower rank wins, then provider id, then provider candidate stable id. The
-built-ins beat user copies only through their project scope and, without a
-project, through `host-builtin` sorting before `personal-user-library`.
-
-Unified rule (`agent_tuning.unified_skill_registry`, `skill/precedence.py`):
-built-in names are reserved (`platform` layer first), then `project` >
-`user` > `global`; inside a layer the legacy order decides. It differs from
-the legacy rule only when a project-directory Skill is named like a built-in.
-The agent's listing, `skill_search` and the loader read the same snapshot, so
-all three follow the rule; `skill.precedence.merge_listing` gives the app's
-Skill page the same rule. Every discarded duplicate is reported as a
-deterministic conflict diagnostic.
+Nearest scope wins before rank. Within the same scope, lower rank wins, then
+provider id, then provider candidate stable id. Every discarded duplicate is
+reported as a deterministic conflict diagnostic.
 
 ## Snapshot and loading invariant
 

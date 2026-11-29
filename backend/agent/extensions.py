@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import (Any, AsyncIterator, Awaitable, Callable, ContextManager, Iterator, Mapping, Protocol, Sequence,
                     runtime_checkable)
 
@@ -193,10 +194,19 @@ class PromptRequest:
     # step's context contributions (docs/kernel-refactor/memory-stage2-3.md).
     memory_isolated: bool = False
     include_user_memory: bool = True
+    #: A step contribution carries the account settings (``Contribution.carries_settings``).
+    carries_settings: bool = False
+    #: The kernel's calendar line (date, time zone, accepted time) and the device language.
+    calendar: str = ""
+    language: str | None = None
 
 
 class PromptSection(Protocol):
-    """A system prompt section rendered per assembly; None or "" adds nothing."""
+    """A system prompt section rendered per assembly; None or "" adds nothing.
+
+    Optional ``required = True``: the section's exception reaches the caller
+    instead of skipping the section.
+    """
 
     name: str
     order: int
@@ -350,6 +360,187 @@ class AnswerGate(Protocol):
     async def check(self, session_id: str, questions: list, answers: list) -> None: ...
 
     def accepted_locked(self, session, questions: list, answers: list) -> None: ...
+
+
+# Question and approval interaction (docs/kernel-refactor/assistant-interaction.md).
+# A product takes part in a durable question's life without the kernel importing
+# it: it binds a question when it is asked, filters what is read, may take a reply
+# over, verifies and settles its decision around the continuation, keeps a
+# decision across a new turn, holds the saved answers or queues their resume.
+# Permission requests have their own small interface; the question runtime's run
+# ends are two methods of ``RunParticipant``. Every hook runs exactly where the
+# kernel used to call the product, in the same transaction and after the same locks.
+
+
+@dataclass(frozen=True, slots=True)
+class RecordedDecision:
+    """A product's record of the reply that decided a question (``QuestionInteraction.verify_locked``)."""
+
+    command_id: str
+    reply_id: str
+    #: The reply's source kind, saved as ``origin`` in the tool result's ``reply_ref``.
+    origin: str
+    #: The product's own record of the decision. It is handed back to the same
+    #: interaction once the row applied, and to continuation handlers as
+    #: ``AnsweredQuestion.command``.
+    record: Any = None
+
+
+class QuestionInteraction(Protocol):
+    """A product's part in the life of a durable question (``question/``).
+
+    Every method is optional: at each call point the kernel calls, in registration
+    order, every registered interaction that defines it. Methods ending in
+    ``_locked`` run inside the kernel transaction that locked the question's
+    Session row (``question.runtime.transaction``, or the transaction a
+    ``take_reply`` opened before it called ``resolve_locked``). They write only
+    through ``db``; never commit or open another database session; lock only the
+    product's own rows, after the Session row (Session, then product rows, then
+    the Driver state). Their exceptions reach the caller and roll the transaction
+    back. A product keeps its data on the row under its own ``row.continuation``
+    keys; the kernel merges what a method returns.
+    """
+
+    name: str
+
+    async def bind_locked(self, db, session, execution, row) -> Mapping[str, Any] | None:
+        """``ask``: right after the row is inserted, before it is recorded.
+
+        Returns keys merged into ``row.continuation``; raising refuses the question.
+        """
+
+    async def waiting_locked(self, db, session, row) -> None:
+        """``ask``: at the end of that transaction, once the card is shown and the status set."""
+
+    def deadline_changed(self, row) -> Mapping[str, Any] | None:
+        """The kernel brought ``row.expires_at`` forward (``fold``): keys merged into ``row.continuation``."""
+
+    async def changed_locked(self, db, row, event: str) -> None:
+        """Before the kernel records a change of the row (``question.asked``, ``question.resolved``,
+        ``question.draft_saved``, ``question.cancelled``), and after an apply failed
+        (``question.apply_failed``)."""
+
+    async def check_read(self, db, row) -> None:
+        """A detail read, a reply (both before any lock) or a draft save (under the lock): raise to refuse it."""
+
+    async def visible(self, db, row) -> bool:
+        """The pending list, in its own read: False leaves the row out."""
+
+    async def take_reply(self, row, *, answers, attachments, **binding) -> dict | None:
+        """After the answer gates, before the kernel locks anything.
+
+        A receipt when the product took the reply over (it locks in its own
+        transaction and calls ``question.question.resolve_locked``); None when it
+        is not the product's row. ``binding`` is the reply's remaining keywords.
+        """
+
+    async def owns_reply_locked(self, db, row) -> bool:
+        """In the kernel's own reply transaction: True refuses the reply (the row became the product's)."""
+
+    async def resolved_locked(self, db, row) -> None:
+        """``resolve_locked``: after the resolution was recorded, before the turn resumes."""
+
+    def detachable(self, row, session) -> bool:
+        """Whether the product keeps this decision alive across a new turn (``row.detached``)."""
+
+    async def finish_detached_locked(self, db, session, execution, row, *, enqueue: bool) -> None:
+        """``resolve_locked`` of a detached row the product keeps: apply the saved choice."""
+
+    async def superseded_locked(self, db, session, execution, row) -> bool:
+        """``invalidate_locked`` for a new turn: True when the product kept the row (the kernel leaves it)."""
+
+    async def invalidated_locked(self, db, row) -> None:
+        """``invalidate_locked``: the kernel is about to cancel or supersede the row (its status is unchanged)."""
+
+    # A product hold that keeps every saved answer pending is a ``HoldCheck`` at
+    # ``HoldPoint.ANSWER_APPLY``, asked at the same place (``apply_answers``,
+    # before any row).
+
+    async def verify_locked(self, db, session, execution, row) -> RecordedDecision | None:
+        """``apply_answers``, before the row applies: the decision it applies with, or None.
+
+        Raise ``question.question.QuestionGone`` to void the row (no answer applies).
+        """
+
+    async def apply_failed_locked(self, db, row, error_code: str) -> bool:
+        """The row's saved answer will not apply: settle the product's decision; True when it had one."""
+
+    async def applied_locked(self, db, row, decision: RecordedDecision) -> None:
+        """After the row applied with the decision this interaction verified."""
+
+    def resumes_through_inbox(self, session) -> bool:
+        """An answered turn of this session resumes through an Inbox input, not a direct run."""
+
+    async def queue_resume_locked(self, db, session, execution, generation: int) -> None:
+        """Queue that input (``agent.inbox.accept_inbox_item_locked``); the kernel wakes the Inbox after commit."""
+
+
+class AnswerExtra(Protocol):
+    """A named value a reply may carry beside its answers: ``question.reply(..., <name>=value)``.
+
+    None means not given. The methods run in the reply's order: ``check`` before
+    the reply is taken over or locked, the others inside ``resolve_locked``.
+    ``ValueError`` refuses the reply.
+    """
+
+    #: The keyword the reply carries it as.
+    name: str
+
+    def check(self, row, value) -> None:
+        """Before the answer gates: whether this row takes the value at all."""
+
+    def prepare(self, row, answers: list | None, value) -> Any:
+        """Right after the answers were validated: the value to keep."""
+
+    def same(self, row, prepared) -> bool:
+        """The row was already resolved: whether it kept this value (False is a conflict)."""
+
+    def continuation(self, row, prepared) -> Mapping[str, Any]:
+        """Keys merged into ``row.continuation`` with the answer."""
+
+
+# The question runtime's run ends (a stop of an exact run, a finished run) are
+# two methods of ``RunParticipant`` below, beside the driver's reservation hooks.
+
+
+class ApprovalInteraction(Protocol):
+    """A product's part in a permission request's life (``permission/permission.py``).
+
+    Every method is optional (registration order). None runs in a kernel
+    transaction; each opens its own. A request a product bound carries the
+    binding in ``request.assistant`` and waits on ``consume`` instead of a reply
+    in this process.
+    """
+
+    name: str
+
+    async def register(self, request) -> Any:
+        """Before the request is published: the request to wait on, or None to keep it."""
+
+    async def waiting(self, request, ticket) -> None:
+        """The person is being asked. A failure is logged; the wait goes on."""
+
+    async def resolved(self, request_id: str, user_id: str) -> None:
+        """The wait ended, decided or not. A failure is logged."""
+
+    async def take_reply(self, request_id: str, action: str, message: str | None, user_id: str,
+                         **binding) -> dict | None:
+        """Before the kernel reads its own copy: a receipt when the product took the reply over."""
+
+    async def refuse_reply(self, request) -> None:
+        """A reply the product did not take: raise to refuse it."""
+
+    async def consume(self, request) -> dict | None:
+        """A bound request's wait polls this: the decision once there is one.
+
+        Raise ``permission.permission.PermissionUnavailableError`` when it can no
+        longer be decided; any other exception is retried after ``application_failed``.
+        """
+
+    async def application_failed(self, request) -> None: ...
+
+    async def close(self, request) -> None:
+        """A bound request's wait ended without a decision."""
 
 
 # Per-turn context (docs/kernel-refactor/memory-stage2-3.md). A context provider
@@ -531,6 +722,455 @@ class SettlementParticipant(Protocol):
     name: str
 
     async def settled_locked(self, db, settlement: Settlement) -> None: ...
+
+
+# Typed outcomes, Task holds, run participants and turn policies
+# (docs/kernel-refactor/assistant-outcomes.md). A plugin declares what its
+# exceptions mean; the kernel keeps, per call site, what each meaning does there.
+
+
+class Outcome(StrEnum):
+    """What a plugin's exception asks of the kernel, wherever it is raised."""
+
+    #: The work is held (a paused or canceled Task): stop dispatching; what was
+    #: running closes as aborted, and the work waits to be resumed.
+    ABORT = "abort"
+    #: The turn's own limit is spent (its budget or deadline): stop now; the
+    #: loop settles the turn as failed with the guard's error. A site that
+    #: closes its own operation on a refusal never absorbs it.
+    END_TURN = "end_turn"
+    #: The turn's input is no longer valid (a reviewed plan changed): close the
+    #: turn as failed with this error; recovery does not retry it.
+    FAIL_TURN = "fail_turn"
+    #: This request or call is refused: the site closes what it was doing with
+    #: the refusal's code and message (a step error, a blocked tool, no sandbox).
+    FAIL_STEP = "fail_step"
+
+
+#: The outcomes a site that closes its own operation on any refusal handles
+#: alike (a degraded sandbox, a step error, a rejected summary). END_TURN is not
+#: one of them: it always reaches the loop, which settles the turn.
+REFUSALS = frozenset({Outcome.ABORT, Outcome.FAIL_TURN, Outcome.FAIL_STEP})
+
+
+@dataclass(frozen=True, slots=True)
+class Refusal:
+    """One exception as the kernel reads it: its outcome, a stable code and the public message."""
+
+    outcome: Outcome
+    code: str
+    message: str
+    plugin: str = ""
+    #: A tool call it stops: the card's title, and its error before and after
+    #: the body started (both default to ``message``).
+    title: str = ""
+    not_started: str | None = None
+    started: str | None = None
+
+    def tool_error(self, started: bool) -> str:
+        text = self.started if started else self.not_started
+        return self.message if text is None else text
+
+
+class StepRefused(Exception):
+    """The kernel's own refusal of one request (``Outcome.FAIL_STEP``) with a stable code."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+class OutcomeClassifier(Protocol):
+    """Reads a plugin's exception; None means "not mine". Registration order, first answer wins.
+
+    Never raises and does no I/O: it runs in exception handlers.
+    """
+
+    name: str
+
+    def classify(self, error: BaseException) -> Refusal | None: ...
+
+
+class HoldPoint(StrEnum):
+    """Where the kernel asks whether a Session's automatic work is held."""
+
+    #: ``driver.reserve_run``: the caller's transaction, after the Session row
+    #: lock and before the driver state lock (``lock=True``).
+    RUN_RESERVE = "run_reserve"
+    #: ``driver.reserve_recovered_run``: the same, taking over an expired run.
+    RUN_RECOVER = "run_recover"
+    #: ``session.agent_event_log.checkpoint_model_request``: the checkpoint's
+    #: write transaction, after the kernel prepared the Session row.
+    CHECKPOINT = "checkpoint"
+    #: Inbox claims (``agent.inbox``): the claim transaction, Session locked.
+    INPUT_CLAIM = "input_claim"
+    #: A durable question's saved answers (``question.continuation.apply_answers``):
+    #: the apply transaction, after the Session row lock and before any question
+    #: row is read (``lock=True``). A hold keeps every saved answer pending, applied
+    #: later, so a check returns one here only for a state that defers answers.
+    ANSWER_APPLY = "answer_apply"
+    #: ``loop._start_run``: own transaction; a hold aborts the run before its sandbox.
+    RUN_START = "run_start"
+    #: ``loop._claim_step_inputs``: own transaction, before each step claims input.
+    STEP = "step"
+    #: ``llm.stream_llm`` / ``metered_completion``: own transaction, before the
+    #: meter opens and again just before dispatch (``ChannelDeps.dispatch_allowed``).
+    MODEL_REQUEST = "model_request"
+    #: Delivering a claimed input's attachments (``agent.inbox``): own transaction.
+    ATTACHMENTS = "attachments"
+    #: The lease monitor (``driver.RunLease.abort_was_requested``): own read, observe only.
+    HEARTBEAT = "heartbeat"
+
+
+@dataclass(frozen=True, slots=True)
+class Claim:
+    """A token a plugin issues and only it reads; the kernel passes it through an entry point.
+
+    ``reserve_run(claims=...)`` hands it to the hold checks and the run
+    participants of that reservation (for example, the Task resume command that
+    is exempt from its own Task's "resuming" hold).
+    """
+
+    plugin: str
+    kind: str
+    id: str = ""
+
+
+class HoldCheck(Protocol):
+    """Persisted product state that holds a Session's automatic work (a paused Task).
+
+    ``*_locked`` run in the caller's transaction after the kernel locked
+    ``session``: they read and lock only the plugin's own rows, through
+    ``db``, and never commit. The others open their own transaction. ``held*``
+    return the hold (any object; None when not held); ``require*`` raise the
+    plugin's exception for it, ``require`` setting ``abort`` first when given.
+    """
+
+    name: str
+
+    async def held_locked(self, db, session, point: HoldPoint, *, lock: bool = False,
+                          claims: tuple[Claim, ...] = ()) -> Any: ...
+
+    async def require_locked(self, db, session, point: HoldPoint, *, lock: bool = False,
+                             claims: tuple[Claim, ...] = ()) -> None: ...
+
+    async def held(self, session_id: str, user_id: str, point: HoldPoint) -> Any: ...
+
+    async def require(self, session_id: str, user_id: str, point: HoldPoint, *, abort=None) -> None: ...
+
+
+class RunParticipant(Protocol):
+    """Takes part in a run's ownership transitions, inside the transaction that made them.
+
+    Every method is optional: at each call point the kernel calls, in
+    registration order, every registered participant that defines it (the
+    Protocol's own stubs do not count). Each runs in the caller's transaction
+    after the kernel locked the Session row, writes only through ``db``, never
+    commits or opens another database session, and locks only the product's own
+    rows after the Session row; its exception rolls the transaction back.
+
+    The driver's ownership transactions (``agent/driver.py``), after the
+    kernel's own writes:
+
+    - ``reserved_locked``: ``reserve_run``, after the driver state was flushed,
+      with the reservation's claims.
+    - ``recovered_locked``: ``reserve_recovered_run`` of a reserved run, after
+      the kernel appended ``turn.recovered``.
+    - ``released_locked``: ``RunLease.release``, once the exact generation was
+      released, before the Session status is written.
+
+    The driver state row they are handed is the kernel's: only a resume claim
+    may set its ``trigger_message_id`` (the resumed turn's trigger).
+
+    A stop of a run, in the stop's transaction:
+
+    - ``cancel_requested_locked``: the question runtime's ``cancel_session``
+      with ``expected_run_id``, before the kernel records the cancel and ends
+      the turn (it ends the turn whatever this returns); and the driver's
+      ``request_abort(reason="user_stop")``, right after the abort request was
+      written (``expected_run_id`` None: the Session's current run). It returns
+      the id of the run it closed itself (the assistant's report run), else
+      None; the driver then invalidates that run's questions, revokes it and
+      sets the Session idle in the same transaction.
+
+    The question runtime's run end (``question/runtime.py``):
+
+    - ``finished_locked``: a run ended in error or completed idle
+      (``finish_run``), or a lost lease ended it in error.
+    """
+
+    name: str
+
+    async def reserved_locked(self, db, session, state, claims: tuple[Claim, ...]) -> None: ...
+
+    async def recovered_locked(self, db, session, state, record) -> None: ...
+
+    async def released_locked(self, db, session, ending_run: Mapping[str, Any]) -> None: ...
+
+    async def cancel_requested_locked(self, db, session, *, expected_run_id: str | None) -> str | None: ...
+
+    async def finished_locked(self, db, session, ticket, *, failed: bool) -> None: ...
+
+
+class AgentChoice(Protocol):
+    """Chooses a turn's agent instead of the one its user message names; None leaves it."""
+
+    name: str
+
+    async def agent_for_turn(self, session, user_message_id: str) -> str | None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class StoppedReply:
+    """A step whose reply stopped with text, as a follow-through policy sees it."""
+
+    ctx: Any
+    session_kind: str | None
+    session_id: str
+    user_id: str
+    text: str
+    #: The run's Assistant message ids so far (the loop's own set).
+    message_ids: Any
+    #: The session kind's runtime view of this step, if it has one (opaque to the kernel).
+    view: Mapping[str, Any] | None = None
+
+
+class FollowThrough(Protocol):
+    """May give a stopped reply one corrective step: the reminder the next request carries.
+
+    Asked only when the loop would take another step (the reply stopped with
+    text, nothing aborted, steps and model requests remain, no reminder yet
+    this run). Registration order, first reminder wins; an exception reaches the run.
+    """
+
+    name: str
+
+    async def reminder(self, reply: StoppedReply) -> str | None: ...
+
+
+# Session kinds (docs/kernel-refactor/assistant-session-kind.md). What the kernel
+# decides differently for one ``Session.kind`` is asked of that kind's policy,
+# registered by the package that owns the kind. A kind nobody registered
+# (``normal``, ``cron``) gets ``PLAIN_SESSION_KIND``: a plain build session.
+
+
+@dataclass(frozen=True, slots=True)
+class SessionDefaults:
+    """What every session of a kind is created with, whatever the caller asked for."""
+
+    agent: str
+    visibility: str
+    memory_policy: str
+
+
+@dataclass(frozen=True, slots=True)
+class KindStep:
+    """One step of a run, as ``SessionKindPolicy.step_view`` sees it."""
+
+    session: Any
+    session_id: str
+    user_id: str
+    run_id: str
+    generation: int
+
+
+class SessionKindPolicy(Protocol):
+    """How the kernel treats sessions of one kind. ``PlainSessionKind`` is the default.
+
+    Audience and identity:
+
+    - ``bound_agent``: the only agent a session of this kind runs, and an agent
+      no other kind may run (``reserved_agents``); None: any agent.
+      ``agent_definition()`` is that agent's ``AgentDef`` and ``system_prompt``
+      assembles its whole system prompt (the kernel adds nothing to it).
+    - ``owner_only``: only the owner ever sees it, whatever its visibility
+      column says, and every child is private (``owner_only_kinds``).
+    - ``defaults``: the agent, visibility and memory policy it is created with.
+    - ``deletable`` / ``forkable``: through the ordinary deletion and fork
+      services. ``fixed_project``: its project never changes.
+    - ``refusal(code)``: the error text when one of these refuses
+      (``delete``, ``fork``, ``container``, ``profile``, ``agent``, ``reserved``).
+
+    Runs:
+
+    - ``uses_sandbox``: a run prepares the session's sandbox; when False it never
+      does and attachments stay asset references.
+    - ``auto_title``: the first step generates a title.
+    - ``turn_budget``: a run opens a turn budget before its first step.
+    - ``rolling_summary``: an answered ordinary turn folds old history afterwards
+      with ``summary_instructions``, which compaction also uses.
+    - ``protects_current_input``: compaction keeps this run's human input verbatim.
+    - ``interruption_note_opens_turn``: the server's note about an earlier stop
+      starts a turn; ``interruption_marker`` adds the note's message fields.
+    - ``reserved_tools``: tool ids no session of another kind is offered.
+
+    Steps: ``step_view`` is the kind's view of a step (None: none, and the
+    kernel treats the step as a plain one). With a view the kernel asks the
+    ``view_*`` methods, ``project_history``, ``request_built``,
+    ``request_context``, ``single_candidate`` and ``ends_turn``; without one it
+    asks none of them. ``guard_history_part`` runs on every request's history
+    parts of every session, ``verified`` when this kind's view projected it.
+
+    Transactions: ``select_turn_locked`` (None: the kernel's own Inbox order),
+    ``claimed_locked`` and ``message_finished_locked`` run inside the caller's
+    transaction with the session row locked; they write only through ``db``
+    and their exceptions roll it back. ``model_request_context`` is what a
+    provider checkpoint records of ``request_context``.
+    """
+
+    kind: str
+    bound_agent: str | None
+    owner_only: bool
+    defaults: SessionDefaults | None
+    deletable: bool
+    forkable: bool
+    fixed_project: bool
+    uses_sandbox: bool
+    auto_title: bool
+    turn_budget: bool
+    rolling_summary: bool
+    protects_current_input: bool
+    interruption_note_opens_turn: bool
+    reserved_tools: frozenset[str]
+    summary_instructions: str | None
+
+    def refusal(self, code: str) -> str: ...
+    def agent_definition(self) -> Any: ...
+    async def system_prompt(self, request: PromptRequest) -> list[str] | None: ...
+    def interruption_marker(self, *, reason: str, run_id: str | None, generation: int | None) -> dict: ...
+    async def step_view(self, step: KindStep) -> Any: ...
+    def view_tools(self, view: Any) -> frozenset[str] | None: ...
+    def view_fragments(self, view: Any) -> list[str]: ...
+    async def project_history(self, view: Any, messages: list, *, ctx, for_compaction: bool) -> list: ...
+    def guard_history_part(self, part: dict, *, verified: bool) -> dict: ...
+    def request_built(self, view: Any, ctx, messages: list) -> None: ...
+    def request_context(self, view: Any, ctx) -> Any: ...
+    def model_request_context(self, context: Any) -> dict | None: ...
+    def single_candidate(self, view: Any) -> bool: ...
+    async def ends_turn(self, view: Any, ctx) -> bool: ...
+    async def select_turn_locked(self, db, owner, *, include_next_turn: bool) -> list | None: ...
+    async def claimed_locked(self, db, owner, rows: list, *, run_fence, turn_id: str) -> None: ...
+    async def message_finished_locked(self, db, session_row, row, info, *, run_fence,
+                                      created_parts: list | None) -> None: ...
+
+
+class PlainSessionKind:
+    """A plain build session: the kernel's own behaviour, and the base a kind's policy may extend."""
+
+    kind = "normal"
+    bound_agent: str | None = None
+    owner_only = False
+    defaults: SessionDefaults | None = None
+    deletable = True
+    forkable = True
+    fixed_project = False
+    uses_sandbox = True
+    auto_title = True
+    turn_budget = False
+    rolling_summary = False
+    protects_current_input = False
+    interruption_note_opens_turn = True
+    reserved_tools: frozenset[str] = frozenset()
+    summary_instructions: str | None = None
+
+    def refusal(self, code: str) -> str:
+        return f"A {self.kind} session refuses this ({code})"
+
+    def agent_definition(self) -> Any:
+        return None
+
+    async def system_prompt(self, request: PromptRequest) -> list[str] | None:
+        return None
+
+    def interruption_marker(self, *, reason: str, run_id: str | None, generation: int | None) -> dict:
+        return {}
+
+    async def step_view(self, step: KindStep) -> Any:
+        return None
+
+    def view_tools(self, view: Any) -> frozenset[str] | None:
+        return None
+
+    def view_fragments(self, view: Any) -> list[str]:
+        return []
+
+    async def project_history(self, view: Any, messages: list, *, ctx, for_compaction: bool) -> list:
+        return messages
+
+    def guard_history_part(self, part: dict, *, verified: bool) -> dict:
+        return part
+
+    def request_built(self, view: Any, ctx, messages: list) -> None:
+        return None
+
+    def request_context(self, view: Any, ctx) -> Any:
+        return None
+
+    def model_request_context(self, context: Any) -> dict | None:
+        return None
+
+    def single_candidate(self, view: Any) -> bool:
+        return False
+
+    async def ends_turn(self, view: Any, ctx) -> bool:
+        return False
+
+    async def select_turn_locked(self, db, owner, *, include_next_turn: bool) -> list | None:
+        return None
+
+    async def claimed_locked(self, db, owner, rows: list, *, run_fence, turn_id: str) -> None:
+        return None
+
+    async def message_finished_locked(self, db, session_row, row, info, *, run_fence,
+                                      created_parts: list | None) -> None:
+        return None
+
+
+PLAIN_SESSION_KIND = PlainSessionKind()
+
+
+class SessionCreation(Protocol):
+    """Runs when a session row is created (``create_session``, a fork), in that transaction.
+
+    It writes only through ``db``; its exception rolls the creation back.
+    ``source_session_id`` names the session a fork copied.
+    """
+
+    name: str
+
+    async def created_locked(self, db, row, *, source_session_id: str | None = None) -> None: ...
+
+
+class ToolRestriction(Protocol):
+    """A mode a run's earlier tool results put it in, narrowing the tools it may call.
+
+    ``state(parts)`` reads the run's completed tool parts (None or falsy: not
+    in this mode). While in it, the step offers only the tools ``admits``,
+    its run-state fragments carry ``instruction(state)``, and a call that
+    ``admits_call`` refuses is answered with ``refusal(state)``:
+    ``(title, text, failure_code)``, before permission. Registration order.
+    """
+
+    name: str
+
+    def state(self, parts: Sequence[Any]) -> Any: ...
+    def admits(self, state: Any, tool_id: str) -> bool: ...
+    def admits_call(self, state: Any, tool_id: str, arguments: Any) -> bool: ...
+    def instruction(self, state: Any) -> str: ...
+    def refusal(self, state: Any) -> tuple[str, str, str]: ...
+
+
+class AuxiliaryContext(Protocol):
+    """Text an auxiliary model call of the kernel adds to its system prompt (next-step suggestions).
+
+    Asked only for a session no isolation policy cuts off from the person's own
+    context (``context_isolated``); None adds nothing. Registration order; an
+    exception reaches the caller.
+    """
+
+    name: str
+
+    async def suggestions(self, user_id: str) -> str | None: ...
 
 
 class Plugin(Protocol):
@@ -758,6 +1398,22 @@ class KernelExtensions:
     #: None: model calls are neither admitted by credit nor metered.
     model_meter: ModelMeter | None = None
     answer_gates: tuple[AnswerGate, ...] = ()
+    outcome_classifiers: tuple[OutcomeClassifier, ...] = ()
+    hold_checks: tuple[HoldCheck, ...] = ()
+    #: The driver's reservation hooks and the question runtime's run ends (one interface).
+    run_participants: tuple[RunParticipant, ...] = ()
+    agent_choices: tuple[AgentChoice, ...] = ()
+    follow_throughs: tuple[FollowThrough, ...] = ()
+    question_interactions: tuple[QuestionInteraction, ...] = ()
+    answer_extras: tuple[AnswerExtra, ...] = ()
+    approval_interactions: tuple[ApprovalInteraction, ...] = ()
+    #: ``SessionKindPolicy`` by ``Session.kind``; an unregistered kind is ``PLAIN_SESSION_KIND``.
+    session_kinds: Mapping[str, SessionKindPolicy] = field(default_factory=dict)
+    session_creations: tuple[SessionCreation, ...] = ()
+    tool_restrictions: tuple[ToolRestriction, ...] = ()
+    auxiliary_contexts: tuple[AuxiliaryContext, ...] = ()
+    #: Why a person may say a reply was not helpful ("down" reactions); none without a plugin.
+    reaction_reasons: frozenset[str] = frozenset()
     plugins: tuple[Plugin, ...] = ()
     _sealed: bool = field(default=False, repr=False)
 
@@ -886,6 +1542,70 @@ class KernelExtensions:
         self._open()
         self.answer_gates = (*self.answer_gates, _unique(self.answer_gates, gate, "answer gate"))
 
+    def add_outcome_classifier(self, classifier: OutcomeClassifier) -> None:
+        self._open()
+        self.outcome_classifiers = (*self.outcome_classifiers,
+                                    _unique(self.outcome_classifiers, classifier, "outcome classifier"))
+
+    def add_hold_check(self, check: HoldCheck) -> None:
+        self._open()
+        self.hold_checks = (*self.hold_checks, _unique(self.hold_checks, check, "hold check"))
+
+    def add_run_participant(self, participant: RunParticipant) -> None:
+        self._open()
+        self.run_participants = (*self.run_participants,
+                                 _unique(self.run_participants, participant, "run participant"))
+
+    def add_agent_choice(self, choice: AgentChoice) -> None:
+        self._open()
+        self.agent_choices = (*self.agent_choices, _unique(self.agent_choices, choice, "agent choice"))
+
+    def add_follow_through(self, policy: FollowThrough) -> None:
+        self._open()
+        self.follow_throughs = (*self.follow_throughs, _unique(self.follow_throughs, policy, "follow-through"))
+
+    def add_question_interaction(self, interaction: QuestionInteraction) -> None:
+        self._open()
+        self.question_interactions = (*self.question_interactions,
+                                      _unique(self.question_interactions, interaction, "question interaction"))
+
+    def add_answer_extra(self, extra: AnswerExtra) -> None:
+        self._open()
+        self.answer_extras = (*self.answer_extras, _unique(self.answer_extras, extra, "answer extra"))
+
+    def add_approval_interaction(self, interaction: ApprovalInteraction) -> None:
+        self._open()
+        self.approval_interactions = (*self.approval_interactions,
+                                      _unique(self.approval_interactions, interaction, "approval interaction"))
+
+    def add_session_kind(self, policy: SessionKindPolicy) -> None:
+        self._open()
+        if policy.kind in self.session_kinds:
+            raise ValueError(f"session kind {policy.kind!r} is already registered")
+        bound = policy.bound_agent
+        if bound is not None and any(other.bound_agent == bound for other in self.session_kinds.values()):
+            raise ValueError(f"agent {bound!r} is already bound to another session kind")
+        self.session_kinds = {**self.session_kinds, policy.kind: policy}
+
+    def add_session_creation(self, participant: SessionCreation) -> None:
+        self._open()
+        self.session_creations = (*self.session_creations,
+                                  _unique(self.session_creations, participant, "session creation"))
+
+    def add_tool_restriction(self, restriction: ToolRestriction) -> None:
+        self._open()
+        self.tool_restrictions = (*self.tool_restrictions,
+                                  _unique(self.tool_restrictions, restriction, "tool restriction"))
+
+    def add_auxiliary_context(self, context: AuxiliaryContext) -> None:
+        self._open()
+        self.auxiliary_contexts = (*self.auxiliary_contexts,
+                                   _unique(self.auxiliary_contexts, context, "auxiliary context"))
+
+    def add_reaction_reasons(self, reasons) -> None:
+        self._open()
+        self.reaction_reasons = self.reaction_reasons | frozenset(reasons)
+
     def seal(self) -> None:
         self._sealed = True
 
@@ -983,7 +1703,8 @@ async def render_prompt_sections(request: PromptRequest, *, start: int | None = 
                                  stop: int | None = None) -> list[str]:
     """Registered sections with ``start <= order < stop``, by order then registration.
 
-    A section that fails is skipped and logged; the prompt is still built.
+    A section that fails is skipped and logged and the prompt is still built,
+    unless it is ``required``: then its exception reaches the caller.
     """
     chosen = [(section.order, index, section) for index, section in enumerate(extensions().prompt_sections)
               if (start is None or section.order >= start) and (stop is None or section.order < stop)]
@@ -992,6 +1713,8 @@ async def render_prompt_sections(request: PromptRequest, *, start: int | None = 
         try:
             text = await section.render(request)
         except Exception as exc:
+            if getattr(section, "required", False):
+                raise
             log.warning("Prompt section skipped section=%s error_type=%s",
                         getattr(section, "name", type(section).__name__), type(exc).__name__)
             continue
@@ -1272,6 +1995,386 @@ async def check_answer_gates(session_id: str, questions: list, answers: list) ->
 def accept_answer_locked(session, questions: list, answers: list) -> None:
     for gate in extensions().answer_gates:
         gate.accepted_locked(session, questions, answers)
+
+
+# ---------------------------------------------------------------------------
+# Typed outcomes, Task holds and turn policies: the kernel's call points
+# (docs/kernel-refactor/assistant-outcomes.md has the per-site table). The run
+# participants' call points are with the interaction ones below.
+# ---------------------------------------------------------------------------
+
+
+def refusal_of(error: BaseException) -> Refusal | None:
+    """How the kernel reads ``error``: the kernel's own refusal, else the first classifier's answer."""
+    if isinstance(error, StepRefused):
+        return Refusal(Outcome.FAIL_STEP, error.code, str(error), plugin="kernel")
+    for classifier in extensions().outcome_classifiers:
+        refusal = classifier.classify(error)
+        if refusal is not None:
+            return refusal
+    return None
+
+
+def outcome_of(error: BaseException) -> Outcome | None:
+    refusal = refusal_of(error)
+    return None if refusal is None else refusal.outcome
+
+
+def refused(error: BaseException) -> Refusal | None:
+    """``error`` as a refusal a site closes its own operation on (``REFUSALS``), else None."""
+    refusal = refusal_of(error)
+    return refusal if refusal is not None and refusal.outcome in REFUSALS else None
+
+
+async def hold_locked(db, session, point: HoldPoint, *, lock: bool = False, claims=()) -> Any:
+    """The first registered hold of ``session`` at ``point``, inside the caller's transaction; None when free."""
+    for check in extensions().hold_checks:
+        hold = await check.held_locked(db, session, point, lock=lock, claims=tuple(claims))
+        if hold is not None:
+            return hold
+    return None
+
+
+async def require_unheld_locked(db, session, point: HoldPoint, *, lock: bool = False, claims=()) -> None:
+    """Every hold check at ``point`` in the caller's transaction; a held one raises its plugin's exception."""
+    for check in extensions().hold_checks:
+        await check.require_locked(db, session, point, lock=lock, claims=tuple(claims))
+
+
+async def hold_of(session_id: str, user_id: str, point: HoldPoint) -> Any:
+    """The first registered hold at ``point``, each check in its own transaction; None when free."""
+    for check in extensions().hold_checks:
+        hold = await check.held(session_id, user_id, point)
+        if hold is not None:
+            return hold
+    return None
+
+
+async def require_unheld(session_id: str, user_id: str, point: HoldPoint, *, abort=None) -> None:
+    """Every hold check at ``point`` in its own transaction; a held one sets ``abort`` and raises."""
+    for check in extensions().hold_checks:
+        await check.require(session_id, user_id, point, abort=abort)
+
+
+async def choose_agent(session, user_message_id: str) -> str | None:
+    """The first registered agent choice for this turn, or None to keep the turn's own agent."""
+    for choice in extensions().agent_choices:
+        agent = await choice.agent_for_turn(session, user_message_id)
+        if agent is not None:
+            return agent
+    return None
+
+
+async def follow_through_reminder(reply: StoppedReply) -> str | None:
+    """The first registered follow-through reminder for this stopped reply, or None."""
+    for policy in extensions().follow_throughs:
+        reminder = await policy.reminder(reply)
+        if reminder is not None:
+            return reminder
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Question and approval interaction, and run participants: the kernel's call
+# points (question/, permission/, agent/driver.py). Each calls, in registration
+# order, every registered interaction or participant that defines the method;
+# an exception reaches the caller unchanged.
+# ---------------------------------------------------------------------------
+
+
+_INTERACTION_STUBS = frozenset(
+    stub for protocol in (QuestionInteraction, RunParticipant, ApprovalInteraction)
+    for stub in vars(protocol).values() if callable(stub))
+
+
+def _defining(items, method: str) -> list[tuple[Any, Callable]]:
+    """``(item, bound method)`` for the items that implement ``method`` (a Protocol's own stub does not count)."""
+    found = []
+    for item in items:
+        hook = getattr(item, method, None)
+        if hook is not None and getattr(hook, "__func__", None) not in _INTERACTION_STUBS:
+            found.append((item, hook))
+    return found
+
+
+def _merge_continuation(row, changes: Mapping[str, Any] | None) -> None:
+    if changes:
+        row.continuation = {**row.continuation, **changes}
+
+
+async def bind_question_locked(db, session, execution, row) -> None:
+    """``question.ask``, right after the row is inserted (``QuestionInteraction.bind_locked``)."""
+    for _item, bind in _defining(extensions().question_interactions, "bind_locked"):
+        _merge_continuation(row, await bind(db, session, execution, row))
+
+
+async def question_waiting_locked(db, session, row) -> None:
+    for _item, waiting in _defining(extensions().question_interactions, "waiting_locked"):
+        await waiting(db, session, row)
+
+
+def question_deadline_changed(row) -> None:
+    for _item, changed in _defining(extensions().question_interactions, "deadline_changed"):
+        _merge_continuation(row, changed(row))
+
+
+async def question_changed_locked(db, row, event: str) -> None:
+    for _item, changed in _defining(extensions().question_interactions, "changed_locked"):
+        await changed(db, row, event)
+
+
+async def check_question_read(db, row) -> None:
+    for _item, check in _defining(extensions().question_interactions, "check_read"):
+        await check(db, row)
+
+
+async def question_visible(db, row) -> bool:
+    for _item, visible in _defining(extensions().question_interactions, "visible"):
+        if not await visible(db, row):
+            return False
+    return True
+
+
+async def take_question_reply(row, *, answers, attachments, **binding) -> dict | None:
+    """The first receipt of an interaction that took the reply over, or None for the kernel's own reply."""
+    for _item, take in _defining(extensions().question_interactions, "take_reply"):
+        receipt = await take(row, answers=answers, attachments=attachments, **binding)
+        if receipt is not None:
+            return receipt
+    return None
+
+
+async def question_reply_owned_locked(db, row) -> bool:
+    for _item, owns in _defining(extensions().question_interactions, "owns_reply_locked"):
+        if await owns(db, row):
+            return True
+    return False
+
+
+async def question_resolved_locked(db, row) -> None:
+    for _item, resolved in _defining(extensions().question_interactions, "resolved_locked"):
+        await resolved(db, row)
+
+
+def detached_keeper(row, session) -> QuestionInteraction | None:
+    """The interaction that keeps this decision across a new turn, or None."""
+    for item, detachable in _defining(extensions().question_interactions, "detachable"):
+        if detachable(row, session):
+            return item
+    return None
+
+
+async def question_superseded_locked(db, session, execution, row) -> bool:
+    """Whether an interaction kept the row a new turn supersedes (the first that did stops the rest)."""
+    for _item, superseded in _defining(extensions().question_interactions, "superseded_locked"):
+        if await superseded(db, session, execution, row):
+            return True
+    return False
+
+
+async def question_invalidated_locked(db, row) -> None:
+    for _item, invalidated in _defining(extensions().question_interactions, "invalidated_locked"):
+        await invalidated(db, row)
+
+
+async def verify_decisions_locked(db, session, execution, row) -> tuple[tuple[Any, RecordedDecision], ...]:
+    """``(interaction, decision)`` for every interaction that verified a decision for this row."""
+    found = []
+    for item, verify in _defining(extensions().question_interactions, "verify_locked"):
+        decision = await verify(db, session, execution, row)
+        if decision is not None:
+            found.append((item, decision))
+    return tuple(found)
+
+
+async def decision_failed_locked(db, row, error_code: str, *, announce: str | None = None) -> tuple[Any, ...]:
+    """The interactions that had a decision for this row and settled it as failed.
+
+    With ``announce``, each of them hears that change (``changed_locked``) right after it settled.
+    """
+    failed = []
+    for item, fail in _defining(extensions().question_interactions, "apply_failed_locked"):
+        if await fail(db, row, error_code):
+            failed.append(item)
+            if announce is not None:
+                for _same, changed in _defining((item,), "changed_locked"):
+                    await changed(db, row, announce)
+    return tuple(failed)
+
+
+async def decisions_applied_locked(db, row, decisions: Sequence[tuple[Any, RecordedDecision]]) -> None:
+    for item, decision in decisions:
+        await item.applied_locked(db, row, decision)
+
+
+def inbox_resumer(session) -> QuestionInteraction | None:
+    """The interaction whose sessions resume an answered turn through an Inbox input, or None."""
+    for item, resumes in _defining(extensions().question_interactions, "resumes_through_inbox"):
+        if resumes(session):
+            return item
+    return None
+
+
+def answer_extras() -> tuple[AnswerExtra, ...]:
+    return extensions().answer_extras
+
+
+async def run_reserved_locked(db, session, state, claims=()) -> None:
+    for _item, reserved in _defining(extensions().run_participants, "reserved_locked"):
+        await reserved(db, session, state, tuple(claims))
+
+
+async def run_recovered_locked(db, session, state, record) -> None:
+    for _item, recovered in _defining(extensions().run_participants, "recovered_locked"):
+        await recovered(db, session, state, record)
+
+
+async def run_released_locked(db, session, ending_run: Mapping[str, Any]) -> None:
+    for _item, released in _defining(extensions().run_participants, "released_locked"):
+        await released(db, session, ending_run)
+
+
+async def run_cancel_requested_locked(db, session, *, expected_run_id: str | None) -> str | None:
+    """Every participant hears the stop; the first run id one of them closed itself, or None."""
+    closed = None
+    for _item, cancel in _defining(extensions().run_participants, "cancel_requested_locked"):
+        run_id = await cancel(db, session, expected_run_id=expected_run_id)
+        if closed is None:
+            closed = run_id
+    return closed
+
+
+async def run_finished_locked(db, session, ticket, *, failed: bool) -> None:
+    for _item, finished in _defining(extensions().run_participants, "finished_locked"):
+        await finished(db, session, ticket, failed=failed)
+
+
+async def register_approval(request):
+    """The request to wait on after every interaction registered it."""
+    for _item, register in _defining(extensions().approval_interactions, "register"):
+        registered = await register(request)
+        if registered is not None:
+            request = registered
+    return request
+
+
+async def approval_waiting(request, ticket) -> None:
+    for _item, waiting in _defining(extensions().approval_interactions, "waiting"):
+        await waiting(request, ticket)
+
+
+async def approval_resolved(request_id: str, user_id: str) -> None:
+    for _item, resolved in _defining(extensions().approval_interactions, "resolved"):
+        await resolved(request_id, user_id)
+
+
+async def take_approval_reply(request_id: str, action: str, message: str | None, user_id: str,
+                              **binding) -> dict | None:
+    for _item, take in _defining(extensions().approval_interactions, "take_reply"):
+        receipt = await take(request_id, action, message, user_id, **binding)
+        if receipt is not None:
+            return receipt
+    return None
+
+
+async def refuse_approval_reply(request) -> None:
+    for _item, refuse in _defining(extensions().approval_interactions, "refuse_reply"):
+        await refuse(request)
+
+
+async def consume_approval(request) -> dict | None:
+    for _item, consume in _defining(extensions().approval_interactions, "consume"):
+        decision = await consume(request)
+        if decision is not None:
+            return decision
+    return None
+
+
+async def approval_application_failed(request) -> None:
+    for _item, failed in _defining(extensions().approval_interactions, "application_failed"):
+        await failed(request)
+
+
+async def close_approval(request) -> None:
+    for _item, close in _defining(extensions().approval_interactions, "close"):
+        await close(request)
+
+
+# ---------------------------------------------------------------------------
+# Session kinds, session creation and tool restrictions: the kernel's lookups.
+# A policy's exception always reaches the caller unchanged.
+# ---------------------------------------------------------------------------
+
+
+def session_kind(subject: Any) -> SessionKindPolicy:
+    """The policy of a kind (a ``Session.kind`` value, or anything with ``.kind``); plain when unregistered."""
+    kind = subject if isinstance(subject, str) or subject is None else getattr(subject, "kind", None)
+    return extensions().session_kinds.get(kind or "normal", PLAIN_SESSION_KIND)
+
+
+def agent_session_kind(agent_name: str | None) -> SessionKindPolicy | None:
+    """The registered kind that binds this agent, or None."""
+    if not agent_name:
+        return None
+    for policy in extensions().session_kinds.values():
+        if policy.bound_agent == agent_name:
+            return policy
+    return None
+
+
+def reserved_agents() -> frozenset[str]:
+    """Agents bound to a registered kind: no session of another kind runs them."""
+    return frozenset(policy.bound_agent for policy in extensions().session_kinds.values()
+                     if policy.bound_agent is not None)
+
+
+def owner_only_kinds() -> tuple[str, ...]:
+    """Kinds only their owner ever sees, in registration order."""
+    return tuple(kind for kind, policy in extensions().session_kinds.items() if policy.owner_only)
+
+
+def reserved_tools(kind: str | None) -> frozenset[str]:
+    """Tool ids reserved to registered kinds other than ``kind``."""
+    reserved: frozenset[str] = frozenset()
+    for other, policy in extensions().session_kinds.items():
+        if other != (kind or "normal"):
+            reserved |= policy.reserved_tools
+    return reserved
+
+
+def guard_history_part(part: dict, *, projected_kind: str | None = None) -> dict:
+    """A request's copy of a history part after every kind's guard.
+
+    ``projected_kind``: the kind whose step view projected this history; only
+    that kind's guard sees it as ``verified``.
+    """
+    for kind, policy in extensions().session_kinds.items():
+        part = policy.guard_history_part(part, verified=projected_kind == kind)
+    return part
+
+
+async def session_created_locked(db, row, *, source_session_id: str | None = None) -> None:
+    """Every session creation participant, in registration order, inside the caller's transaction."""
+    for participant in extensions().session_creations:
+        await participant.created_locked(db, row, source_session_id=source_session_id)
+
+
+def tool_restrictions() -> tuple[ToolRestriction, ...]:
+    return extensions().tool_restrictions
+
+
+async def suggestion_context(user_id: str) -> list[str]:
+    """Every auxiliary context's text for next-step suggestions, in registration order."""
+    parts = []
+    for context in extensions().auxiliary_contexts:
+        text = await context.suggestions(user_id)
+        if text:
+            parts.append(text)
+    return parts
+
+
+def reaction_reasons() -> frozenset[str]:
+    return extensions().reaction_reasons
 
 
 # ---------------------------------------------------------------------------

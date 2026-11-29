@@ -284,7 +284,6 @@ class ToolHooks(ToolPermissionPolicy):
         authorizer = self.authorize_tool
         blocked = None
         if tool_id == "computer":
-            from assistant.policy import AssistantError
             from agent.effect_ledger import EffectLedgerError
             from pydantic import ValidationError
             from sandbox.resource_operation import prepare_desktop_tool
@@ -292,7 +291,12 @@ class ToolHooks(ToolPermissionPolicy):
                 await prepare_desktop_tool(ctx, args, part_id=part_id)
             except ValidationError:
                 pass  # The normal tool argument validator reports invalid input.
-            except (AssistantError, EffectLedgerError) as exc:
+            except Exception as exc:
+                # A refused resource control (agent.extensions.REFUSALS) or an
+                # unconfirmed preparation goes back to the model as this call's result.
+                from agent.extensions import refused
+                if not isinstance(exc, EffectLedgerError) and refused(exc) is None:
+                    raise
                 from assistant.resource_observations import failure_metadata
                 observation_required = getattr(exc, "code", None) == "RESOURCE_OBSERVATION_REQUIRED"
                 diagnosis = failure_metadata(exc)
@@ -673,13 +677,17 @@ class ToolHooks(ToolPermissionPolicy):
     ) -> ToolResult | None:
         """The assistant's refusal, checked before any permission rule."""
         if ctx is not None and ctx.session_id and ctx.user_id:
-            from assistant.policy import AssistantError
             from assistant.runtime import authorize_assistant_tool
             try:
                 await authorize_assistant_tool(ctx, tool_id, args)
-            except AssistantError as exc:
-                return ToolResult(title="Assistant action unavailable", output=str(exc),
-                                  metadata={"blocked": True, "error_code": exc.code})
+            except Exception as exc:
+                # A refusal (agent.extensions.REFUSALS) goes back to the model as the tool's result.
+                from agent.extensions import refused
+                refusal = refused(exc)
+                if refusal is None:
+                    raise
+                return ToolResult(title="Assistant action unavailable", output=refusal.message,
+                                  metadata={"blocked": True, "error_code": refusal.code})
         return None
 
     async def _canonical_permission_patterns(

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from contextlib import aclosing
 from datetime import datetime, timedelta, timezone
 
@@ -166,20 +165,9 @@ async def generate_suggestions(ticket: RunTicket, message_id: str, chat_model: s
         variant = next((value for value in ("none", "off") if value in variants), None)
         system = [SYSTEM]
         if inherit_identity:
-            from assistant.identity import default_address
-            from assistant.profile import load
-            from core.ui_language import stored_ui_language
-            profile = await load(ticket.user_id)
-            fallback_address = default_address(await stored_ui_language(ticket.user_id))
-            system.append(
-                "Current account identity for the assistant in this conversation: "
-                + json.dumps({"assistant_name": profile.name, "user_address": profile.address or fallback_address},
-                             ensure_ascii=False)
-                + ". These settings override older names in conversation and previous_summary; an empty assistant "
-                "name means no custom name. Do not suggest restoring an old name, resolving an obsolete name "
-                "conflict, or changing these settings unless the latest user request asks for it. Preserve names "
-                "when quoting original documents or writing for third parties. Do not greet or introduce yourself."
-            )
+            # The account's identity (the assistant's: agent.extensions.AuxiliaryContext).
+            from agent.extensions import suggestion_context
+            system.extend(await suggestion_context(ticket.user_id))
         result = None
         stream = stream_llm(
             agent_def=AgentDef(name="suggestions", description="Next-step suggestions"),

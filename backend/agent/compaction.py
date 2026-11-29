@@ -97,15 +97,6 @@ def is_stage_summary_continuation(message) -> bool:
     return False
 
 
-# The personal assistant's one long-running conversation (V2 8.6) is
-# summarized again and again, and the user can open the summary.
-ASSISTANT_SUMMARY_RULES = """This is the user's long-running conversation with their personal assistant. Also:
-- Write the summary in the language the user mostly writes in.
-- Keep what the user wants and decided, the conversations and tasks being followed with their latest outcomes, open questions, and what the assistant promised to do.
-- Leave out personal sensitive details (health, money, relationships, identity or contact data). Never carry over something the user declined to have remembered; at most note that it was declined.
-- Long-term memories and decision notes are stored separately and arrive with every request; do not copy them here."""
-
-
 async def project_compaction_memory_view(messages: list, *, session_id: str, user_id: str) -> list:
     """Drop temporary memory bodies even for compactions without loop callbacks.
 
@@ -323,13 +314,17 @@ async def _summary_stream(*, abort: asyncio.Event | None = None, provenance=None
     from agent.llm import stream_llm
     from agent.processor import _iter_until_abort
 
-    from assistant.budget import current, AssistantBudgetExceeded
+    from assistant.budget import current
     budget = current.get()
     if budget is not None and getattr(kwargs.get("ctx"), "session_id", None) == budget.lease.session_id:
         from core.identifier import ascending
         try:
             await budget.admit("request", ascending("compaction"))
-        except AssistantBudgetExceeded as exc:
+        except Exception as exc:
+            # A spent turn budget interrupts the summary; the turn settles it.
+            from agent.extensions import Outcome, outcome_of
+            if outcome_of(exc) is not Outcome.END_TURN:
+                raise
             raise CompactionInterrupted() from exc
     checkpoint = (await provenance.requested(kwargs["messages"], kwargs["model_id"], kwargs["billing_kind"])
                   if provenance else None)
@@ -649,7 +644,6 @@ async def process_compaction(
     if stage_summary:
         instructions = STAGE_SUMMARY_RULES
     summary_prompt = COMPACTION_PROMPT + ("\n\n" + instructions if instructions else "")
-    from assistant.policy import AssistantError
     messages = await project_compaction_memory_view(messages, session_id=session_id, user_id=user_id)
     # Old tool results may still hold the only source URL or media timestamp.
     # Let the stage summary read them before replacing the covered model view.
@@ -878,7 +872,11 @@ async def process_compaction(
             run_fence=run_fence,
             assistant_manifest=provenance.receipt() if provenance else None,
         )
-    except (StableEventRangeDriftError, SummaryNotCompactError, AssistantError) as exc:
+    except Exception as exc:
+        # A plugin's refusal of the replacement (agent.extensions.REFUSALS) is a rejected summary too.
+        from agent.extensions import refused
+        if not isinstance(exc, (StableEventRangeDriftError, SummaryNotCompactError)) and refused(exc) is None:
+            raise
         log.warning(f"Compaction replacement rejected: {exc}")
         text_part.text = summary_text
         await save_part(text_part, user_id=user_id, run_fence=run_fence)

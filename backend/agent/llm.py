@@ -943,9 +943,13 @@ async def stream_llm(
                 if meter:
                     credits = await meter.finish(usage)
                     await capture_billing(trace, meter, usage, credits, billing_kind)
-                    if event["type"] == "finish":
+                    # A call that failed after using tokens (a summary cut at its
+                    # output limit) was charged too; its error event says for what.
+                    if event["type"] == "finish" or usage:
                         event["usage"] = {**(usage or {}), "cost": float(credits or 0),
                                           "credits": str(credits) if credits is not None else None}
+                elif usage and event["type"] == "error":
+                    event["usage"] = dict(usage)
             yield event
     finally:
         try:

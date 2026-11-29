@@ -129,8 +129,13 @@ async def test_private_experience_never_grants_execution_and_renewal_is_read_fre
     from core.config import get_config
 
     args, other, _ = await seed(monkeypatch)
+    # get_config here is the real one (imported above, before seed patched the
+    # module attribute), so this is the process-wide cached config: set the two
+    # fields through monkeypatch so later tests do not inherit a desktop
+    # deployment that requires a paid subscription.
     config = get_config()
-    config.sandbox_provider, config.wuying_routing = "wuying", "per_desktop"
+    monkeypatch.setattr(config, "sandbox_provider", "wuying")
+    monkeypatch.setattr(config, "wuying_routing", "per_desktop")
     now = datetime.now(timezone.utc)
     async with get_db_session() as db:
         db.add(BillingSubscription(id="experience-expired-plan", workspace_id=args["workspace_id"],

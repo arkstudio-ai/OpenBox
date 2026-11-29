@@ -295,9 +295,17 @@ def test_skill_points_at_the_sandbox_path_not_a_relative_one():
 def test_the_skill_shows_the_flags_each_script_actually_takes():
     """A usage-error round trip is avoidable: argparse needs the flag names."""
     text = (SCRIPTS.parent / "SKILL.md").read_text(encoding="utf-8")
+    # Card 3's transcript check is taught in quality.md since 7c8fa116.
+    quality = (SCRIPTS.parent / "references/quality.md").read_text(encoding="utf-8")
 
-    assert "--intended" in text and "--heard" in text
-    assert "--prompt-file" in text and "--anchor" in text
+    for shown_in, script, flags in (
+        (text, "lint_prompt.py", ("--prompt-file", "--anchor")),
+        (quality, "compare_transcript.py", ("--intended", "--heard")),
+    ):
+        source = (SCRIPTS / script).read_text(encoding="utf-8")
+        for flag in flags:
+            assert flag in shown_in, (script, flag)
+            assert f'add_argument("{flag}"' in source, (script, flag)
 
 
 def test_the_skill_says_to_fan_out_shots_rather_than_walk_them():

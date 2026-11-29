@@ -122,3 +122,59 @@ async def test_a_failing_claimed_hook_still_hands_the_claimed_input_to_its_run(m
     # One provider's failure skips only its own head start.
     assert log == [("claimed", "fails"), ("claimed", "later")]
     assert (await inbox.get_inbox_item(receipt.id, user_id=user_id)).state == "settled"
+
+
+# ---------------------------------------------------------------------------
+# Item 8: a classifier that raises has no opinion
+# ---------------------------------------------------------------------------
+
+
+class _Spent(Exception):
+    pass
+
+
+class _BrokenClassifier:
+    name = "probe.broken"
+
+    def classify(self, error):
+        raise RuntimeError("classifier bug")
+
+
+class _SpentClassifier:
+    name = "probe.spent"
+
+    def classify(self, error):
+        return ext.Refusal(ext.Outcome.END_TURN, "SPENT", str(error)) if isinstance(error, _Spent) else None
+
+
+def _classifiers(*classifiers):
+    def register(registry):
+        for classifier in classifiers:
+            registry.add_outcome_classifier(classifier)
+    return ext.KernelExtensions().add(_Plugin("probe.outcomes", register))
+
+
+def test_a_raising_classifier_is_skipped_and_the_next_one_answers():
+    with ext.use(_classifiers(_BrokenClassifier(), _SpentClassifier())):
+        assert ext.refusal_of(_Spent("over")).code == "SPENT"
+        assert ext.outcome_of(_Spent("over")) is ext.Outcome.END_TURN
+        assert ext.outcome_of(ValueError("plain")) is None
+        assert ext.refused(ValueError("plain")) is None
+
+
+async def test_a_raising_classifier_does_not_replace_the_runs_error(state, loop_harness, monkeypatch):
+    from agent.driver import get_driver_state, reserve_run
+    from session.session import create_user_message
+
+    async def start_fails(r):
+        raise ValueError("the run's own error")
+
+    monkeypatch.setattr(loop_harness.loop, "_start_run", start_fails)
+    message = await create_user_message("s1", "hello", model="openai/gpt-4o", user_id="u1")
+    with ext.use(_classifiers(_BrokenClassifier())):
+        lease = await reserve_run("s1", "u1", trigger_message_id=message.id)
+        result = await loop_harness.loop.run_loop("s1", user_id="u1", lease=lease)
+    # The ordinary error path ran: the run is preserved for recovery, not released as an error.
+    assert result is None
+    driver = await get_driver_state("s1")
+    assert driver.phase != "idle" and driver.generation == lease.generation

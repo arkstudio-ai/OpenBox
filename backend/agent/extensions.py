@@ -783,7 +783,8 @@ class StepRefused(Exception):
 class OutcomeClassifier(Protocol):
     """Reads a plugin's exception; None means "not mine". Registration order, first answer wins.
 
-    Never raises and does no I/O: it runs in exception handlers.
+    Never raises and does no I/O: it runs in exception handlers. One that raises
+    anyway is logged and counts as "not mine" (``refusal_of``).
     """
 
     name: str
@@ -2052,11 +2053,20 @@ def accept_answer_locked(session, questions: list, answers: list) -> None:
 
 
 def refusal_of(error: BaseException) -> Refusal | None:
-    """How the kernel reads ``error``: the kernel's own refusal, else the first classifier's answer."""
+    """How the kernel reads ``error``: the kernel's own refusal, else the first classifier's answer.
+
+    A classifier that raises has no opinion: it is logged and the next one is
+    asked, so its failure never replaces ``error`` in the handler that asked.
+    """
     if isinstance(error, StepRefused):
         return Refusal(Outcome.FAIL_STEP, error.code, str(error), plugin="kernel")
     for classifier in extensions().outcome_classifiers:
-        refusal = classifier.classify(error)
+        try:
+            refusal = classifier.classify(error)
+        except Exception:
+            log.exception("Outcome classifier failed classifier=%s error_type=%s",
+                          getattr(classifier, "name", type(classifier).__name__), type(error).__name__)
+            continue
         if refusal is not None:
             return refusal
     return None

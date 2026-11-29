@@ -457,6 +457,7 @@ async def _chunked_summarize(
     *,
     instructions: str = "",
     usage: list[dict] | None = None,
+    workspace_id: str = "",
 ) -> list[str]:
     """Split large message history into chunks, summarize each independently.
 
@@ -464,6 +465,7 @@ async def _chunked_summarize(
     Instead: split into N chunks that each fit, summarize them with the same
     conversation model, then return the summaries for a final combined pass.
     ``usage`` receives every chunk call's usage, a cut one included: each is charged.
+    ``workspace_id`` is the Session's, for the switches the calls read.
     """
     spent = usage if usage is not None else []
     # MCP filtering is an independent auxiliary task. It must not choose the
@@ -493,7 +495,7 @@ async def _chunked_summarize(
             request_msgs = chunk_msgs
             for attempt in range(2):
                 summary_text, finished, cut = "", False, False
-                ctx = ToolContext(session_id=session_id, user_id=user_id)
+                ctx = ToolContext(session_id=session_id, user_id=user_id, workspace_id=workspace_id)
                 ctx._native_tool_plan = prefix.native_plan
                 async with aclosing(_summary_stream(
                     abort=abort,
@@ -716,6 +718,8 @@ async def process_compaction(
     # Every summary call's usage: the chunks', a cut attempt's and the summary's
     # own. Each was charged, so the summary message records all of them.
     spent: list[dict] = []
+    # The summary calls read the session's agent_tuning switches, as its chat turns do.
+    workspace_id = await _session_workspace(session_id, user_id)
 
     # If messages exceed the safe limit, use CHUNKED compaction:
     # Split into chunks that each fit within the context, summarize each chunk
@@ -726,6 +730,7 @@ async def process_compaction(
             chunk_summaries = await _chunked_summarize(
                 compaction_messages, model_id, safe_limit, session_id, user_id, prefix, abort, provenance,
                 instructions=STAGE_SUMMARY_RULES if stage_summary else "", usage=spent,
+                workspace_id=workspace_id,
             )
         except CompactionInterrupted:
             return await finish_interrupted()
@@ -770,6 +775,7 @@ async def process_compaction(
         run_id=run_fence[1] if run_fence else "",
         run_generation=run_fence[2] if run_fence else 0,
         user_id=user_id,
+        workspace_id=workspace_id,
         message_id=assistant.id,
     )
     ctx._native_tool_plan = prefix.native_plan
@@ -1134,6 +1140,23 @@ async def _stale_skill_workspace(session_id: str, user_id: str | None) -> str | 
         log.debug("Prune switch could not read the session (%s)", type(exc).__name__)
         return None
     return getattr(session, "workspace_id", None)
+
+
+async def _session_workspace(session_id: str, user_id: str | None) -> str:
+    """The Session's workspace id for the summary calls' ToolContext; "" when it cannot be read.
+
+    A model call reads its agent_tuning switches (unified_model_channel_rules)
+    from its context's workspace. Without it, a workspace list gave a session's
+    chat turns the switch and its summaries none.
+    """
+    try:
+        from session.session import get_session
+
+        session = await get_session(session_id, user_id=user_id or "default")
+    except Exception as exc:
+        log.debug("Compaction could not read the session's workspace (%s)", type(exc).__name__)
+        return ""
+    return getattr(session, "workspace_id", None) or ""
 
 
 async def _stale_skill_switch_for_session(session_id: str, user_id: str | None) -> bool:

@@ -139,6 +139,8 @@ async def generate_suggestions(ticket: RunTicket, message_id: str, chat_model: s
                 return
             from agent.extensions import context_isolated
             inherit_identity = not context_isolated(session)
+            # The request reads the session's agent_tuning switches, as its chat turns do.
+            workspace_id = session.workspace_id or ""
             model = get_config().suggestion_model.strip() or chat_model
             part = SuggestionsPart(
                 session_id=ticket.session_id, message_id=message_id, model=model, status="pending",
@@ -173,7 +175,8 @@ async def generate_suggestions(ticket: RunTicket, message_id: str, chat_model: s
             agent_def=AgentDef(name="suggestions", description="Next-step suggestions"),
             system=system, messages=[{"role": "user", "content": context}],
             tools={TOOL_NAME: tool}, model_id=model,
-            ctx=ToolContext(session_id=ticket.session_id, user_id=ticket.user_id, message_id=message_id),
+            ctx=ToolContext(session_id=ticket.session_id, user_id=ticket.user_id, workspace_id=workspace_id,
+                            message_id=message_id),
             variant=variant, tool_choice="required", billing_kind="suggestions",
         )
         async with asyncio.timeout(TIMEOUT_SECONDS), aclosing(stream):

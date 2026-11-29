@@ -86,11 +86,28 @@ def _build_kernel_extensions(config):
     through ``agent.extensions.extensions()``.
     """
     from agent.extensions import KernelExtensions
+    from assistant.plugin import AssistantPlugin
+    from light.persona import LightPromptPlugin
     from memory.plugin import MemoryCleanup, MemoryPlugin
+    from sandbox.plugin import SandboxPlugin
+    from tool.builtin_catalog import BuiltinToolsPlugin
+    from tool.domain_packs import PlatformToolPacks
+    from tool.product_plugin import ProductToolsPlugin
     from trajectory.plugin import TrajectoryPlugin
+    from video.tool_pack import VideoToolPacks
+    # BuiltinToolsPlugin lists the built-in tools register_builtin_tools() registers.
     # MemoryCleanup carries deletion and retention work that must keep running
     # even when the MemoryPlugin feature is left out (memory/plugin.py).
-    return KernelExtensions().add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
+    # SandboxPlugin and AssistantPlugin carry define_tool's resource fence, Task
+    # hold and turn budget; AssistantPlugin, MemoryPlugin, MemoryCleanup and
+    # ProductToolsPlugin the question continuations and card kinds
+    # (docs/kernel-refactor/tool-pipeline.md).
+    # LightPromptPlugin adds the product-form persona (unified_base_prompt).
+    # The domain tool packs declare when their tools are preloaded (B3).
+    return (KernelExtensions()
+            .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
+            .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin())
+            .add(LightPromptPlugin()).add(PlatformToolPacks()).add(VideoToolPacks()))
 
 
 async def _stop_background_services(**services) -> None:

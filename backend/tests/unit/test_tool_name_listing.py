@@ -406,8 +406,10 @@ async def _call_unmaterialized(monkeypatch, tool_name, *, visible=("read", "capa
         yield {"type": "finish", "reason": "tool_calls", "usage": {}}
 
     for name, value in (("save_part", capture), ("update_message_info", anoop), ("update_session", anoop),
-                        ("create_compaction", anoop), ("_history_for_compaction", anoop), ("stream_llm", stream)):
+                        ("_history_for_compaction", anoop), ("stream_llm", stream)):
         monkeypatch.setattr(P, name, value)
+    from agent import context_pressure
+    monkeypatch.setattr(context_pressure, "create_compaction", anoop)
     monkeypatch.setattr(P.bus, "publish", lambda *a, **k: None)
     # image_gen is eligible but hidden; denied_tool and not_a_tool are outside the catalogue.
     lookup = {name: SimpleNamespace(execute=execute) for name in (*visible, "image_gen")}

@@ -1,0 +1,210 @@
+"""Freezing one provider request and proving it against the Event prefix.
+
+A model request is built from one canonical Event prefix, frozen (deep
+copies of system, messages and tool definitions), hashed and checkpointed
+with a compare-and-swap on that prefix; if the prefix moved, the request is
+rebuilt instead of sent. Moved out of ``agent/loop.py`` unchanged; the loop
+re-exports these names (docs/kernel-refactor/core-split.md).
+"""
+import asyncio
+import copy
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from agent.llm import history_has_tool_calls
+from agent.step_result import StepOutcome, StepResult
+from agent.timing import span as latency_span
+from agent.tool_payload import build_tool_definitions
+
+
+MAX_PROVIDER_PREFIX_REBUILDS = 8
+
+
+@dataclass(frozen=True, slots=True)
+class FrozenProviderAttempt:
+    """Owned request arguments proven against one canonical Event prefix."""
+
+    system: list[str]
+    llm_messages: list[dict]
+    tools: dict
+    model_id: str
+    tool_choice: str | None
+    user_variant: str | None
+    prompt_cache_key: str
+    tool_schema_digest: str
+    prompt_shape_digest: str
+    event_sequence: int
+    event_digest: str
+    native_plan: Any | None = None
+    native_portable_tools: dict | None = None
+    native_portable_system: list[str] | None = None
+
+
+def _freeze_provider_tools(tools: Mapping[str, Any] | None) -> dict | None:
+    """Detach provider-visible definitions while preserving execute callables."""
+    if tools is None:
+        return None
+    frozen: dict[str, Any] = {}
+    for name, tool in tools.items():
+        clone = copy.copy(tool)
+        if hasattr(clone, "raw_schema") and getattr(clone, "raw_schema") is not None:
+            clone.raw_schema = copy.deepcopy(clone.raw_schema)
+        frozen[str(name)] = clone
+    return frozen
+
+
+async def _prepare_checkpointed_provider_attempt(
+    *,
+    load_surface: Callable[[], Awaitable[Any]],
+    build_messages: Callable[[Any], Awaitable[list[dict]]],
+    checkpoint: Callable[[Any, str, str], Awaitable[Any]],
+    system: Sequence[str],
+    tools: Mapping[str, Any],
+    model_id: str,
+    provider_binding_digest: str,
+    payload_dialect: str,
+    tool_choice: str | None,
+    user_variant: str | None,
+    prompt_cache_key: str = "",
+    native_plan: Any | None = None,
+    native_portable_tools: Mapping[str, Any] | None = None,
+    native_portable_system: Sequence[str] | None = None,
+    max_prefix_rebuilds: int = MAX_PROVIDER_PREFIX_REBUILDS,
+) -> FrozenProviderAttempt:
+    """Build, hash and CAS one request; rebuild instead of sending on drift."""
+    from session.agent_event_log import (
+        AgentEventPrefixDriftError,
+        model_prompt_shape_digest,
+        model_tool_definition_digest,
+    )
+
+    if max_prefix_rebuilds < 1:
+        raise ValueError("max_prefix_rebuilds must be positive")
+    for _rebuild in range(max_prefix_rebuilds):
+        with latency_span("request.canonical_surface"):
+            candidate = await load_surface()
+
+        # Everything below is owned by this attempt. No Todo, image, system,
+        # tool-schema or Event read is allowed after the checkpoint succeeds.
+        try:
+            with latency_span("request.project_messages"):
+                built_messages = await build_messages(candidate)
+        except AgentEventPrefixDriftError:
+            # Candidate sizing may prune persisted tool output. Reload that
+            # exact Event prefix before rebuilding, within the same bound.
+            continue
+        frozen_system = copy.deepcopy(list(system))
+        frozen_messages = copy.deepcopy(list(built_messages))
+        frozen_tools = _freeze_provider_tools(tools) or {}
+        frozen_native_plan = copy.deepcopy(native_plan)
+        frozen_portable_tools = _freeze_provider_tools(native_portable_tools)
+        frozen_portable_system = (
+            copy.deepcopy(list(native_portable_system))
+            if native_portable_system is not None
+            else None
+        )
+
+        if frozen_native_plan is not None:
+            primary_definitions = copy.deepcopy(list(frozen_native_plan.tools))
+        else:
+            primary_definitions = build_tool_definitions(
+                frozen_tools,
+                payload_dialect,
+                include_noop=(
+                    payload_dialect == "litellm"
+                    and not frozen_tools
+                    and history_has_tool_calls(frozen_messages)
+                ),
+            )
+
+        alternate_definitions: list[list[dict]] = []
+        alternate_prompt_digests: list[str] = []
+        if frozen_native_plan is not None and frozen_portable_tools is not None:
+            portable_definitions = build_tool_definitions(
+                frozen_portable_tools,
+                "responses",
+            )
+            alternate_definitions.append(portable_definitions)
+            portable_schema_digest = model_tool_definition_digest(
+                portable_definitions,
+            )
+            alternate_prompt_digests.append(model_prompt_shape_digest(
+                system=(
+                    frozen_portable_system
+                    if frozen_portable_system is not None
+                    else frozen_system
+                ),
+                messages=[
+                    message for message in frozen_messages
+                    if "_responses_input_items" not in message
+                ],
+                model_id=model_id,
+                provider_binding_digest=provider_binding_digest,
+                tool_schema_digest=portable_schema_digest,
+                tool_choice=tool_choice,
+                variant=user_variant,
+                prompt_cache_key=prompt_cache_key,
+            ))
+
+        tool_schema_digest = model_tool_definition_digest(
+            primary_definitions,
+            alternate_definitions=alternate_definitions,
+        )
+        prompt_shape_digest = model_prompt_shape_digest(
+            system=frozen_system,
+            messages=frozen_messages,
+            model_id=model_id,
+            provider_binding_digest=provider_binding_digest,
+            tool_schema_digest=tool_schema_digest,
+            tool_choice=tool_choice,
+            variant=user_variant,
+            prompt_cache_key=prompt_cache_key,
+            alternate_prompt_shape_digests=alternate_prompt_digests,
+        )
+        prepared = FrozenProviderAttempt(
+            system=frozen_system,
+            llm_messages=frozen_messages,
+            tools=frozen_tools,
+            model_id=model_id,
+            tool_choice=tool_choice,
+            user_variant=user_variant,
+            prompt_cache_key=prompt_cache_key,
+            tool_schema_digest=tool_schema_digest,
+            prompt_shape_digest=prompt_shape_digest,
+            event_sequence=int(candidate.event_sequence),
+            event_digest=str(candidate.event_digest),
+            native_plan=frozen_native_plan,
+            native_portable_tools=frozen_portable_tools,
+            native_portable_system=frozen_portable_system,
+        )
+        try:
+            with latency_span("request.checkpoint"):
+                await checkpoint(candidate, tool_schema_digest, prompt_shape_digest)
+        except AgentEventPrefixDriftError:
+            continue
+        return prepared
+
+    raise AgentEventPrefixDriftError(
+        "Agent event prefix did not stabilize before model dispatch after "
+        f"{max_prefix_rebuilds} rebuilds"
+    )
+
+
+async def _acknowledge_dispatched_todo_notices(
+    *,
+    session_id: str,
+    notices: Sequence[str],
+    result: StepResult,
+    abort: asyncio.Event,
+    acknowledge: Callable[[str, list[str]], Awaitable[bool]],
+) -> bool | None:
+    """Ack once only after a complete, non-retry provider response."""
+    if (
+        not notices
+        or result.outcome is not StepOutcome.CONTINUE
+        or result.finish_reason in {None, "unknown", "aborted"}
+        or abort.is_set()
+    ):
+        return None
+    return await acknowledge(session_id, list(notices))

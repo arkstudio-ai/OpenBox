@@ -39,6 +39,13 @@ when a task needs an operation outside this interface.
 
 ## Choosing Your Approach
 
+Everything inside a web page goes through this skill (or `browser_action`), not through
+screenshots and coordinate clicks with `computer`. Reading the page structure costs an
+order of magnitude fewer tokens and clicks the element you meant instead of a guessed
+pixel. `computer` is for what lives outside the page (native apps, OS dialogs, the file
+manager), for the browser-drawn dialogs described below, or for something the page's
+structure cannot express, like a canvas drawing.
+
 - **Local/source-available sites**: Read the source code first to write selectors directly
 - **Unknown page layouts**: Use `getAISnapshot()` to discover elements and `selectSnapshotRef()` to interact with them
 - **Visual feedback**: Take screenshots to see what the user sees
@@ -66,6 +73,11 @@ curl -s http://localhost:9222/ | head -c 300
 ```
 
 `mode` is the effective mode, `configuredMode` is what was requested.
+
+If the task needs the user's own logged-in session (their email, their shop backend, an
+account only they can reach) and you got the cloud desktop's Chrome, stop and ask whether
+to connect their own browser or to log in on the cloud one. Do not attempt it silently and
+run into a login wall.
 
 ## Login sessions on the cloud desktop (`local` mode)
 

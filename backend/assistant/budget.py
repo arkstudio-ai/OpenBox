@@ -177,14 +177,19 @@ async def run_tool_body(ctx, execute, args):
     The dispatcher records a started body's outcome as unknown. Cancellation
     cannot undo a committed effect or prove that an external request failed.
     """
+    return await run_tool_deadline(ctx, lambda: execute(args, ctx))
+
+
+async def run_tool_deadline(ctx, operation):
+    """``run_tool_body`` for an operation that takes no arguments (the tool wrapper, assistant.plugin)."""
     budget = current.get()
     if budget is None or ctx.session_id != budget.lease.session_id:
-        return await execute(args, ctx)
+        return await operation()
     budget.check()
     scope = asyncio.timeout(max(0, budget.local_deadline - time.monotonic()))
     try:
         async with scope:
-            return await execute(args, ctx)
+            return await operation()
     except TimeoutError:
         if scope.expired():
             raise budget.exhaust("time") from None

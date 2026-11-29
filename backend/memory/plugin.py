@@ -8,15 +8,18 @@ The entry point registers two units into ``agent.extensions.KernelExtensions``:
   reconciles pending deletions, expires memories and purges expired debug
   snapshots; the document worker finishes removing deleted files' originals.
   It also closes the pooled provider clients at shutdown.
+  It also applies a forget the user confirmed on a card (``memory_forget``).
 - ``MemoryPlugin`` is the feature: the prompt sections, the six memory tools
   and their pre-call check, extraction-job recovery, the extraction, Wiki and
-  Wiki organization workers, the read-transport warm-up and the memory routes.
+  Wiki organization workers, the read-transport warm-up, the memory routes and
+  the proposal card's continuation (``memory_proposal``), applied in the
+  caller's transaction as before (memory/continuations.py).
 
 Leaving ``MemoryPlugin`` out keeps every cleanup obligation running. What this
 stage does not move stays where it was, unchanged: the per-turn read scope and
 history cut, the ephemeral recall injection, settlement-time registration,
-proposal confirmation, ``strip_memory_text`` and the nested-read refusal in
-Batch, and the ``memory_policy`` isolation checks.
+``strip_memory_text`` and the nested-read refusal in Batch, and the
+``memory_policy`` isolation checks.
 
 Every method resolves the memory function when it is called, as the kernel's
 and the entry point's call sites did, so the same function runs with the same
@@ -199,7 +202,10 @@ class MemoryCleanup:
         self._document_worker = None
 
     def register(self, registry) -> None:
-        return None
+        # A forget the user confirmed on a card is a deletion: it is applied
+        # with or without the feature plugin (memory/continuations.py).
+        from memory.continuations import MemoryForgetContinuation
+        registry.add_question_continuation(MemoryForgetContinuation())
 
     async def start_background(self, app) -> None:
         from core.config import get_config
@@ -243,6 +249,8 @@ class MemoryPlugin:
             registry.add_prompt_section(section)
         registry.add_tool_pack(MemoryTools())
         registry.add_recovery_hook(ExtractionJobRecovery())
+        from memory.continuations import MemoryProposalContinuation
+        registry.add_question_continuation(MemoryProposalContinuation())
 
     def mount(self, app) -> None:
         """The memory, Wiki and document routes, in the order main.py included them."""

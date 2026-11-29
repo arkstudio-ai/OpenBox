@@ -382,12 +382,20 @@ async def list_skills(current_user: dict = Depends(get_current_user), surface: L
         pass
 
     try:
+        from skill.precedence import merge_listing, precedence_for
         from skill.skill import list_skills
-        seen = {s.get("name") for s in merged}
-        for s in await list_skills():
-            if s.name in seen:
-                continue
-            merged.append({"name": s.name, "description": s.description, "source": s.source})
+        precedence = precedence_for(workspace_id)
+        if precedence == "unified":
+            # unified_skill_registry (B5): the agent's override rule, a built-in
+            # keeps its reserved name and the replaced package gets its own
+            # shadowed_by row (skill/precedence.py).
+            merged = merge_listing(merged, await list_skills(), precedence=precedence)
+        else:
+            seen = {s.get("name") for s in merged}
+            for s in await list_skills():
+                if s.name in seen:
+                    continue
+                merged.append({"name": s.name, "description": s.description, "source": s.source})
     except ImportError:
         pass
 

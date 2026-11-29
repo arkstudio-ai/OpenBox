@@ -88,7 +88,11 @@ def test_run_owned_transcript_calls_keep_transaction_fence_keyword():
         "update_session_tokens",
     }
     missing: list[str] = []
-    for function in (loop.run_loop, processor.process_step):
+    # run_loop and process_step are split into phases and helpers across
+    # these modules; every call any of them makes is checked.
+    from agent import context_pressure, plan_part, run_boundaries
+
+    for function in (loop, processor, context_pressure, plan_part, run_boundaries):
         tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
         for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
             target = call.func

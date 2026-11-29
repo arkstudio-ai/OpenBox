@@ -103,6 +103,13 @@ async def state(tmp_path, monkeypatch):
     try:
         yield events
     finally:
+        # A finished run leaves its suggestions (or title) work running in the
+        # background (agent.loop._background_tasks). On PostgreSQL it would still
+        # hold row locks in this schema while DROP SCHEMA waits for them: a deadlock.
+        from agent import loop
+        background = [task for task in loop._background_tasks if not task.done()]
+        if background:
+            await asyncio.wait(background, timeout=10)
         await engine.dispose()
         if admin is not None:
             async with admin.begin() as connection:

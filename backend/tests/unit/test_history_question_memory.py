@@ -11,7 +11,7 @@ from db.models.part import Part
 from db.models.question import QuestionCheckpoint
 from models.message import ToolPartData, ToolStatus
 from session.session import save_part
-from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
+from tests.unit.test_assistant_foundation import assistant_database, stranger  # noqa: F401
 from tests.unit.test_assistant_reads import read_turn
 
 
@@ -37,9 +37,10 @@ async def test_superseded_review_is_source_content_but_not_approval():
         text = json.dumps(value, ensure_ascii=False)
         assert "巷口鲜果，周末到货" in text and 'superseded' in text and 'not current execution approval' in text
         assert "unshown model input" not in text and "PRIVATE_TECHNICAL_LOG" not in text
+        other = await stranger()
         async with get_db_session() as db:
             row = await db.scalar(select(QuestionCheckpoint).where(QuestionCheckpoint.part_id == part.id))
-            row.user_id = "other-owner"
+            row.user_id = other.user_id
         hidden = await read_history(user_id=ctx.user_id, workspace_id=ctx.workspace_id, main_id=ctx.session_id,
             session_id=part.session_id, include_tools=False)
         assert "巷口鲜果，周末到货" not in json.dumps(hidden, ensure_ascii=False)

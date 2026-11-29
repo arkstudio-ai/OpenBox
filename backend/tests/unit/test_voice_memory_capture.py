@@ -23,7 +23,7 @@ from db.models.workspace import WorkspaceMember
 from memory import jobs, service, settings
 from memory.extraction import MemoryExtractionWorker
 from memory.policy import resolve_access_scope
-from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
+from tests.unit.test_assistant_foundation import assistant_database, stranger  # noqa: F401
 from tests.unit.test_assistant_memory_extraction import run_turn, setup
 from tests.unit.test_automatic_knowledge import Verifier
 from voice.assistant_link import AssistantLink, VoiceTurnRef
@@ -57,8 +57,11 @@ async def test_batched_native_bindings_keep_exact_receipts_and_recheck_membershi
         bindings = await capture.prefetch_bindings(db, access, sources)
         assert all([await capture.source_available(db, access, source, binding=bindings[source.id])
                     for source in sources])
-        await db.execute(delete(MemoryTurnCompletion).where(
-            MemoryTurnCompletion.id == capture._receipt_id(identities[0])))
+        # The receipt's extraction job references it (PostgreSQL enforces that), so a lost
+        # receipt goes with its job; prefetch_bindings and source_available never read the job.
+        receipt = capture._receipt_id(identities[0])
+        await db.execute(delete(MemoryExtractionJob).where(MemoryExtractionJob.completion_id == receipt))
+        await db.execute(delete(MemoryTurnCompletion).where(MemoryTurnCompletion.id == receipt))
         bindings = await capture.prefetch_bindings(db, access, sources)
         assert {source.id: await capture.source_available(db, access, source, binding=bindings[source.id])
                 for source in sources} == {identities[0]: False, identities[1]: True}
@@ -179,13 +182,17 @@ async def test_paused_or_disabled_capture_never_backfills_even_if_job_lost(monke
 async def test_source_authority_changes_block_extraction_before_model(monkeypatch, change):
     scope, _, _ = await seed(monkeypatch)
     identity = await capture.capture_final(scope, text=SAID, item_id="asr-1", provider_session=0)
+    other = await stranger() if change in {"call_owner", "call_workspace", "call_session", "session_parent"} else None
     async with get_db_session() as db:
         call, source = await db.get(VoiceCall, scope.call_id), await db.get(MemorySource, identity)
         session = await db.get(Session, scope.main_session_id)
         if change == "call_delete":
             await db.delete(call)
         elif change.startswith("call_"):
-            setattr(call, {"call_owner": "user_id", "call_workspace": "workspace_id", "call_session": "main_session_id"}[change], "wrong")
+            column, value = {"call_owner": ("user_id", other.user_id),
+                             "call_workspace": ("workspace_id", other.workspace_id),
+                             "call_session": ("main_session_id", other.session_id)}[change]
+            setattr(call, column, value)
         elif change == "source_body":
             source.body = "被修改的原话"
         elif change == "source_metadata":
@@ -195,7 +202,7 @@ async def test_source_authority_changes_block_extraction_before_model(monkeypatc
         elif change == "session_delete":
             session.is_deleted = True
         elif change == "session_parent":
-            session.parent_id = "another-session"
+            session.parent_id = other.session_id
         elif change == "session_public":
             session.visibility = "workspace"
         else:
@@ -378,9 +385,10 @@ async def test_provider_rotating_during_capture_keeps_evidence_without_replaying
 async def test_revocation_during_grounding_cannot_publish_native_memory(monkeypatch):
     scope, _, _ = await seed(monkeypatch)
     await capture.capture_final(scope, text=SAID, item_id="asr-1", provider_session=0)
+    other = await stranger()
     async def revoke():
         async with get_db_session() as db:
-            (await db.get(VoiceCall, scope.call_id)).main_session_id = "wrong"
+            (await db.get(VoiceCall, scope.call_id)).main_session_id = other.session_id
     seen = []
     worker = MemoryExtractionWorker(extractor=extractor(seen), verifier=Verifier(before=revoke))
     assert await worker.run_once() == "CANCELLED"

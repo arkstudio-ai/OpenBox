@@ -12,7 +12,7 @@ from db.models.agent_inbox import AgentInboxItem
 from db.models.assistant import AssistantTask, TaskResult
 from db.models.session import Session
 from db.models.video_job import VideoJob
-from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
+from tests.unit.test_assistant_foundation import assistant_database, stranger  # noqa: F401
 from tests.unit.test_assistant_steering import running, terminal
 from tests.unit.test_video_job_recovery import _insert_job, _fetch
 from video import job_recovery
@@ -121,6 +121,7 @@ async def test_completion_does_not_restart_unavailable_or_superseded_task(blocke
     _, created, active, _ = await running()
     job_id = await completed_job(active)
     try:
+        other = await stranger() if blocked == "wrong_owner" else None
         async with get_db_session() as db:
             task = await db.get(AssistantTask, created["task_id"])
             if blocked in {"paused", "canceled"}:
@@ -132,7 +133,7 @@ async def test_completion_does_not_restart_unavailable_or_superseded_task(blocke
             elif blocked == "new_intent":
                 task.intent_revision += 1
             else:
-                (await db.get(VideoJob, job_id)).user_id = "another-user"
+                (await db.get(VideoJob, job_id)).user_id = other.user_id
         assert not await job_recovery.resume_conversation(await _fetch(job_id))
         await job_recovery.resume_unattached_completions()
         assert await queued(job_id) == []

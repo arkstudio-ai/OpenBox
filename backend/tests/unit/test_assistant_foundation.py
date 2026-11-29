@@ -2,6 +2,7 @@
 import asyncio
 from datetime import datetime, timezone
 import os
+from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -98,6 +99,21 @@ async def accounts():
         db.add(WorkspaceMember(workspace_id=owner["default_workspace_id"], user_id=other["id"],
                                role="member", status="active", created_at=now, updated_at=now))
     return owner["id"], other["id"], owner["default_workspace_id"]
+
+
+async def stranger():
+    """Someone else's real account: a user, their own workspace and a session in it.
+
+    For a test that points a row at another owner, workspace or session.
+    PostgreSQL enforces the foreign keys SQLite leaves unchecked, so a
+    made-up id fails there before the test reaches what it checks.
+    """
+    suffix = uuid4().hex[:12]
+    user = await PgUserRepo().create(id=f"pa-stranger-{suffix}", username=f"pa-stranger-{suffix}",
+                                     password_hash="unused")
+    session = await sessions.create_session(user_id=user["id"], workspace_id=user["default_workspace_id"],
+                                            title="Someone else's conversation")
+    return SimpleNamespace(user_id=user["id"], workspace_id=user["default_workspace_id"], session_id=session.id)
 
 
 async def test_read_does_not_create_and_two_devices_ensure_one_entry():

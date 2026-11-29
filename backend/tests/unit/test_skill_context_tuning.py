@@ -474,3 +474,34 @@ async def test_summary_view_reads_the_workspace_only_when_the_switch_is_narrowed
     assert await compaction._stale_skill_switch_for_session("s1", "u1") is True
     tuning(prune_stale_skill_copies=True, workspaces=["ws_other"])
     assert await compaction._stale_skill_switch_for_session("s1", "u1") is False
+
+
+@pytest.mark.parametrize("failure", [
+    {"error": "skill_snapshot_stale"},
+    {"error": "skill_provider_unreachable"},
+    {},  # "Skill not found" carries no metadata at all
+])
+async def test_a_failed_reload_never_lets_the_real_body_go(tuning, monkeypatch, failure):
+    """A reload that failed is a completed result without a digest. It must not
+    count as the newest copy, or the next prune would drop the body the model
+    is still following and keep only the error text."""
+    tuning(prune_stale_skill_copies=True)
+    failed = _tool("f3", "skill", 40, input={"skill": "alpha"}, metadata=failure)
+    msgs = []
+    for index, parts in enumerate([[_skill("s0", "alpha", tokens=30_000)], [_tool("r1", "read", 10)],
+                                   [failed], [_tool("r3", "read", 10)]]):
+        msgs.append(Msg(f"u{index}", "user", [{"type": "text", "text": "go"}]))
+        msgs.append(Msg(f"a{index}", "assistant", parts))
+    pruned = await _prune(monkeypatch, msgs, aggressive=True)
+    assert "s0" not in pruned and "f3" not in pruned
+
+
+async def test_a_body_saved_before_digests_keeps_todays_protection(tuning, monkeypatch):
+    tuning(prune_stale_skill_copies=True)
+    legacy = _tool("l0", "skill", 30_000, input={"skill": "alpha"}, metadata={})
+    msgs = []
+    for index, parts in enumerate([[legacy], [_tool("r1", "read", 10)], [_skill("s2", "alpha")],
+                                   [_tool("r3", "read", 10)]]):
+        msgs.append(Msg(f"u{index}", "user", [{"type": "text", "text": "go"}]))
+        msgs.append(Msg(f"a{index}", "assistant", parts))
+    assert await _prune(monkeypatch, msgs, aggressive=True) == set()

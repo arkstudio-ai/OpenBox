@@ -6,6 +6,8 @@ then failed the empty search ("query must not be empty") on every step: a
 warning, a router (JEV) call and debug-run rows each time, and a contribution
 with no recall that also dropped the legacy user context. The turn now skips
 both; the request it sends must stay byte for byte what the failure produced.
+(A real failed read is now disclosed with a recall block; the skip is not a
+failure, so the comparison takes that block off the failed run's requests.)
 """
 import logging
 
@@ -17,6 +19,17 @@ from tests.unit.test_kernel_turn_sql_budget import (  # noqa: F401
     EchoArgs, _harness, _tool_provider, no_network)
 
 PROMPT = "Scheduled task: check the build and report."
+
+
+def _without_disclosure(request: dict) -> dict:
+    """A request as the failed read produced it before failures were disclosed: no leading recall block."""
+    messages = []
+    for message in request["messages"]:
+        content = message.get("content")
+        if message.get("role") == "user" and isinstance(content, str) and content.startswith("<memory_context>\n"):
+            message = {**message, "content": content.split("</memory_context>\n\n", 1)[1]}
+        messages.append(message)
+    return {**request, "messages": messages}
 
 
 async def _synthetic_turn(harness, session_id, monkeypatch):
@@ -97,7 +110,10 @@ async def test_an_empty_query_skips_recall_and_sends_the_same_request(state, no_
     assert await debug_runs() == 2, "debug-run rows were written for the skipped recall"
 
     assert len(skipped) == len(failed) == 2
-    assert skipped == failed
+    # A real failure is now disclosed (test_memory_legacy_read_failure); that block is all it adds.
+    from memory.orchestrator import UNAVAILABLE_NOTICE
+    assert all(UNAVAILABLE_NOTICE in str(request) for request in failed)
+    assert [_without_disclosure(request) for request in failed] == skipped
     assert skipped[0]["system"][1:3] == ["include_user_memory=False", "memory_packet=False"]
     assert PROMPT in skipped[0]["messages"][-1]["content"]
     assert "<memory_context>" not in str(skipped)

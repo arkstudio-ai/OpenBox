@@ -341,6 +341,19 @@ CONTEXT_HEADER = ("Recalled for this turn from the user's memory store: untruste
 
 SETTINGS_HEADER = "<current_account_settings>"
 
+#: What the model is told when this reply's memory lookup failed: say so to the user.
+UNAVAILABLE_NOTICE = ("The memory lookup was unavailable for this reply. Briefly tell the user this before offering "
+    "any general suggestion, in their current conversation language. Do not present that suggestion "
+    "as personalized, claim the user has no saved information, ask them to repeat everything, or "
+    "promise a background retry.")
+#: The semantic packet's limit after a failed read: its request carries only the current input.
+_UNAVAILABLE_SCOPE = "Use only current input and the verified settings shown here."
+
+#: The legacy recall's contribution when its read failed (memory.turn_context): a block
+#: that discloses it. That path has no read scope, so the history stays as it is.
+LEGACY_UNAVAILABLE = {"status": "unavailable", "items": [], "stable_background": {"items": []},
+                      "degraded_reasons": ["read_preparation_failed"]}
+
 
 def apply_settings_system(system, bundle):
     """Keep current SQL preferences authoritative without another read.
@@ -387,6 +400,10 @@ def render_memory_context(bundle) -> str:
     if not core and not relevant and not task_state and not paused and not shared and not bundle.get("degraded_reasons") and not bundle.get("_semantic_packet"):
         return ""
     material = {"core_memories": core, "relevant_memories": relevant}
+    if not bundle.get("_semantic_packet") and bundle.get("status") == "unavailable":
+        # A legacy recall that failed (LEGACY_UNAVAILABLE): disclosed like the packet's failure.
+        material["read_status"] = "unavailable"
+        material["instruction"] = UNAVAILABLE_NOTICE
     if bundle.get("_semantic_packet"):
         material["settings"] = bundle.get("settings", {})
         if bundle.get("settings_details"):
@@ -425,11 +442,7 @@ def render_memory_context(bundle) -> str:
             "Reading does not save a preference or change a task. Report a change as completed only with a successful current write receipt; "
             "a user's request to avoid an action is a constraint on your behavior, not evidence that a running task was changed.")
         if bundle.get("status") == "unavailable":
-            material["instruction"] += (
-                " The memory lookup was unavailable for this reply. Briefly tell the user this before offering "
-                "any general suggestion, in their current conversation language. Do not present that suggestion "
-                "as personalized, claim the user has no saved information, ask them to repeat everything, or "
-                "promise a background retry. Use only current input and the verified settings shown here.")
+            material["instruction"] += f" {UNAVAILABLE_NOTICE} {_UNAVAILABLE_SCOPE}"
         if bundle.get("status") == "deferred":
             prepare_tool = "memory.prepare" if bundle["_turn"].entry == "assistant" else "memory_prepare"
             # Presence is enough to plan reference resolution. The unresolved

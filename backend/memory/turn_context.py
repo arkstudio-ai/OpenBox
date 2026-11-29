@@ -10,8 +10,10 @@ itself, in the same order and with the same arguments:
   bind the turn's read policy to the step's ``ToolContext``. A failure is
   disclosed, never skipped: with semantic recall the step gets the fail-closed
   packet (read policy ``uncertain``, so the kernel cuts the history, and an
-  "unavailable" status the model must tell the user about); the legacy path's
-  orchestrator already returns its own degraded status (memory/orchestrator.py).
+  "unavailable" status the model must tell the user about); the legacy path
+  gets a recall block with the same notice and keeps its history
+  (``memory.orchestrator.LEGACY_UNAVAILABLE``). A turn with nothing to recall
+  (``memory.recall_ahead.nothing_to_recall``) is not a failure and says nothing.
 - ``MemoryContribution``: the recall block on the newest user message (never
   saved, never shown to compaction), the account settings in the system
   prompt, the read scope, and the re-authorization before each request is
@@ -216,16 +218,14 @@ class MemoryRecallRun:
         except Exception as memory_exc:
             _loop_log.warning("Memory prefetch unavailable (%s: %s)", type(memory_exc).__name__,
                               str(memory_exc)[:200].replace("\n", " "))
-            if memory_config.enabled("semantic_recall", turn.user_id):
-                self._fail_closed(contribution, step, assistant_memory)
+            self._fail_closed(contribution, step, assistant_memory)
         return contribution
 
     async def unavailable(self, step, error) -> MemoryContribution | None:
         """The kernel's ``status`` policy: what ``contribute`` gives when its preparation fails."""
         turn = step.turn
         contribution = MemoryContribution(turn.config.memory)
-        if turn.config.memory.enabled("semantic_recall", turn.user_id):
-            self._fail_closed(contribution, step, turn.session.kind == "assistant")
+        self._fail_closed(contribution, step, turn.session.kind == "assistant")
         return contribution
 
     @staticmethod
@@ -235,6 +235,13 @@ class MemoryRecallRun:
         from agent.request_messages import _visible_text
         from memory.packet import TurnContext, ReadBudget
         turn, ctx = step.turn, step.ctx
+        if not turn.config.memory.enabled("semantic_recall", turn.user_id):
+            # The legacy path has no read scope to close: its block only says
+            # the lookup failed, and nothing it read is shown or re-authorized.
+            from copy import deepcopy
+            from memory.orchestrator import LEGACY_UNAVAILABLE
+            contribution.bundle, contribution.scope = deepcopy(LEGACY_UNAVAILABLE), None
+            return
         ctx.memory_turn = TurnContext(user_id=turn.user_id, workspace_id=turn.session.workspace_id,
             project_id=None if assistant_memory else turn.session.project_id,
             include_all_projects=assistant_memory, session_id=turn.session_id,

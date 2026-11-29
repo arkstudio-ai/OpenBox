@@ -1165,8 +1165,12 @@ class _PrunePolicies:
     def copy_key(self, value: dict) -> tuple[str, str] | None:
         """``(tool, key)`` when this completed part is a supersedable body copy.
 
-        An unchanged-reload reply (``skill_unchanged``) points at a body and is
-        not one, so it can never be what keeps the newest copy alive.
+        A copy is a load that returned the body, which the Skill tool marks
+        with its digest (``skill_sha256``). An unchanged-reload reply
+        (``skill_unchanged``) only points at a body, and a failed load (stale
+        catalogue, unreachable provider, unknown name) is also a completed
+        result without a digest: neither may be the newest copy that lets an
+        older real body go.
         """
         if not _completed_tool(value):
             return None
@@ -1175,7 +1179,11 @@ class _PrunePolicies:
         if kind != "latest" or not argument:
             return None
         metadata = value.get("metadata")
-        if isinstance(metadata, dict) and metadata.get("skill_unchanged"):
+        metadata = metadata if isinstance(metadata, dict) else {}
+        if metadata.get("skill_unchanged"):
+            return None
+        digest = metadata.get("skill_sha256")
+        if not isinstance(digest, str) or not digest:
             return None
         arguments = value.get("input")
         if not isinstance(arguments, dict):
@@ -1204,6 +1212,8 @@ def _select_with_tool_policies(
       selected outside the recent turns and the tail whatever the protected
       window holds, because a newer copy of the same Skill is in context.
     - ``never_prune`` (registry definitions only): never selected, not counted.
+      A ``supersede_key`` part that is not a body copy (``_PrunePolicies.copy_key``)
+      is treated the same way.
     """
     total = 0
     pruned = 0
@@ -1250,7 +1260,10 @@ def _select_with_tool_policies(
                 pruned += estimate
                 to_prune.append((value.get("message_id", "") or msg.id, value.get("id", ""), value))
                 continue
-            if policies.of(str(value.get("tool", "") or ""))[0] == "never":
+            if policies.of(str(value.get("tool", "") or ""))[0] in ("never", "latest"):
+                # "latest" here is a part that is not a body copy: a pointer, a
+                # failed load, or a body saved before digests were recorded. It
+                # keeps the protection Skill output has with the switch off.
                 continue
             if _is_compacted(value):
                 break

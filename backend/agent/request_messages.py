@@ -55,7 +55,13 @@ async def _accepted_time_prefixes(
     timezone_name: str | None,
     accepted_at: dict[str, datetime | None],
 ) -> dict[str, str]:
-    """Each user request's local accepted time, keyed by message id.
+    """Each user message's local time, keyed by message id.
+
+    A user request shows when it was accepted. Every other input (a
+    scheduled run, a task result, a recovery or continuation, a Task
+    prompt) shows when it was received: with the switch on the system
+    prompt carries no time at all, so a turn no person started would
+    otherwise not know the time of day.
 
     Rendered into the request only, never stored, and only from stored
     values, so an earlier message renders the same bytes on every turn.
@@ -67,24 +73,29 @@ async def _accepted_time_prefixes(
     """
     from zoneinfo import ZoneInfo
 
-    requests: list[tuple[str, str, str | None, str]] = []
+    requests: list[tuple[str, str, str | None, str, bool]] = []
     for message in messages:
         role = message.role if isinstance(message.role, str) else message.role.value
         if role != "user":
             continue
+        texts = []
         for part in message.parts or ():
             get = part.get if isinstance(part, dict) else lambda key, part=part: getattr(part, key, None)
-            if get("type") != "text" or get("origin") not in _REQUEST_ORIGINS or get("ignored"):
-                continue
-            reference = get("origin_ref") or {}
-            frozen = DeviceLocale.from_origin(reference)
-            zone = (frozen.timezone if frozen else None) or timezone_name
-            if zone:
-                inbox_id = reference.get("inbox_id")
-                requests.append((message.id, zone, inbox_id if isinstance(inbox_id, str) else None,
-                                 message.created_at or ""))
-            break
-    missing = sorted({inbox_id for _, _, inbox_id, _ in requests if inbox_id and inbox_id not in accepted_at})
+            if get("type") == "text" and not get("ignored"):
+                texts.append(get)
+        # The person's own text when there is one (it carries the Inbox id and
+        # the frozen device locale), else the input's first text.
+        get = next((get for get in texts if get("origin") in _REQUEST_ORIGINS), texts[0] if texts else None)
+        if get is None:
+            continue
+        reference = get("origin_ref") or {}
+        frozen = DeviceLocale.from_origin(reference)
+        zone = (frozen.timezone if frozen else None) or timezone_name
+        if zone:
+            inbox_id = reference.get("inbox_id")
+            requests.append((message.id, zone, inbox_id if isinstance(inbox_id, str) else None,
+                             message.created_at or "", get("origin") in _REQUEST_ORIGINS))
+    missing = sorted({inbox_id for _, _, inbox_id, _, _ in requests if inbox_id and inbox_id not in accepted_at})
     if missing:
         from sqlalchemy import select
         from db.base import get_db_session
@@ -96,7 +107,7 @@ async def _accepted_time_prefixes(
         for inbox_id in missing:
             accepted_at[inbox_id] = found.get(inbox_id)
     prefixes: dict[str, str] = {}
-    for message_id, zone, inbox_id, created_at in requests:
+    for message_id, zone, inbox_id, created_at, is_request in requests:
         when = accepted_at.get(inbox_id) if inbox_id else None
         if when is None:
             try:
@@ -106,7 +117,8 @@ async def _accepted_time_prefixes(
         if when.tzinfo is None:
             when = when.replace(tzinfo=timezone.utc)
         local = when.astimezone(ZoneInfo(zone)).isoformat(timespec="minutes")
-        prefixes[message_id] = f"[Local time when this user request was accepted: {local}]"
+        prefixes[message_id] = (f"[Local time when this user request was accepted: {local}]" if is_request
+                                else f"[Local time when this message was received: {local}]")
     return prefixes
 
 

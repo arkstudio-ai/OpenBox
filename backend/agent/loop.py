@@ -98,7 +98,7 @@ from agent.tool_runtime import (
     enforce_serialized_payload_limits,
 )
 from agent.exposure_signals import collect_exposure_signals
-from agent.tool_exposure import continuation_ids, preferred_editor_id, step_requested_ids
+from agent.tool_exposure import RevealBudgetExceeded, continuation_ids, preferred_editor_id, step_requested_ids
 from agent.prompt_visibility import build_tool_visibility_fragment
 from agent.retry import ContextOverflowError, is_context_overflow, is_retryable, retry_delay
 from agent.message_projection import project_messages
@@ -112,7 +112,7 @@ from agent.provider_request import (  # noqa: F401 - re-exported for callers and
 )
 from agent.extensions import (
     HoldPoint, Outcome, StepRefused, StoppedReply, choose_agent, follow_through_reminder, hold_of, outcome_of,
-    refused,
+    refused, require_installed,
 )
 from agent.provider_retry import run_provider_attempts
 from agent.request_messages import (  # noqa: F401 - re-exported for callers and tests
@@ -444,6 +444,9 @@ async def run_loop(
     """
     from agent.driver import LeaseLostError
     from question import runtime as question_runtime
+    # Without the deployment's plugins a turn would run with no Task hold, no
+    # credit metering and plain session rules, and nothing would say so.
+    require_installed("An agent turn")
     r = _Run(session_id, user_id, lease, expected_generation)
     if not await _open_run(r):
         return None
@@ -1413,7 +1416,7 @@ async def _commit_reveals(
         exposure_config=r.config.tool_exposure,
     )
     if not promised <= next_runtime.step_executable_ids:
-        raise ValueError("Requested tool schemas cannot fit the next step's definition budget; no tools were revealed. Narrow the capability request.")
+        raise RevealBudgetExceeded("Requested tool schemas cannot fit the next step's definition budget; no tools were revealed. Narrow the capability request.")
     from session.internal_parts import ToolRevealEvent, commit_tool_reveals
 
     from agent.hooks import current_tool_context
@@ -3100,7 +3103,7 @@ async def _build_system_prompt(
     if locale.timezone:
         calendar += f"\nUser's time zone: {locale.timezone}."
         if _accepted_time_outside_system_prompt(workspace_id):
-            pass  # Each user request carries its own accepted time (_accepted_time_prefixes).
+            pass  # Each user message carries its own time (_accepted_time_prefixes).
         elif turn_started_at:
             try:
                 started = datetime.fromisoformat(turn_started_at)

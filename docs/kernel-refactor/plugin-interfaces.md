@@ -13,7 +13,7 @@
 | `trajectory/plugin.py` | 平台服务 | `TrajectoryPlugin`：录制端口、调用包装、计时端口的实现，启动和关闭钩子，管理路由挂载 |
 | `memory/plugin.py` | 记忆 | `MemoryCleanup` 和 `MemoryPlugin`，见文末“记忆第一段” |
 
-注册表是 `main.py` 在 `create_app()` 里构造的一个对象，放在 `app.state.kernel_extensions`，lifespan 开始时 `install()`，结束时换回原来的。进程里只有一个“当前注册表”的槽位，没有模块往里面追加东西；测试和基准用 `with use(KernelExtensions()):` 换成空的或只带一个插件的。没有安装时访问器返回一个空注册表：所有端口都是空实现，内核照常工作，不多做任何事（不写控制记录，不记计时日志）。插件只在启动时注册，`install()` 之后注册表封口，不支持运行中替换（9.1 设计原则 4）。
+生产的插件名单只有一份，在 `kernel_plugins.py`（`production_extensions()`）。`main.py` 在 `create_app()` 里用它构造注册表，先经 `verify()` 检查产品离不开的几项（模型计量、计划报价关卡、任务挂起检查、工具阶段、结局分类、助理会话类型、记忆的临时输出和隔离、结算回执、轨迹观察者、内置工具目录），缺一项启动就失败；再放在 `app.state.kernel_extensions`，lifespan 开始时 `install()`，结束时换回原来的。测试的默认注册表（`tests/conftest.py`）用的是同一份名单。进程里只有一个“当前注册表”的槽位，没有模块往里面追加东西；测试和基准用 `with use(KernelExtensions()):` 换成空的或只带一个插件的，`install(None)` 是有意装一个空内核。进程从没安装过时，访问器返回一个空注册表，只做观察的端口（录制、计时）照旧是空实现；但一轮对话（`run_loop`）、一次模型调用（`start_model_meter`）和注册内置工具（`register_builtin_tools`）会抛 `KernelExtensionsNotInstalled`，免得在没有计量、没有任务挂起检查、会话规则全按普通会话的情况下悄悄跑完（2026-11-29 审查）。插件只在启动时注册，`install()` 之后注册表封口，不支持运行中替换（9.1 设计原则 4）。
 
 ## 接口
 

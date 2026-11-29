@@ -373,7 +373,10 @@ async def test_new_picture_on_script_only_card_routes_revision_without_answering
     assert (await card(request_id)).status == "pending"
 
 
-@pytest.mark.parametrize("finish", [None, "length", "stop"])
+# "cut": how the model layer now reports a chat reply stopped at the output
+# limit (a "stop" marked truncated, agent/model_adapter.py); a cut description
+# is not an inspection result.
+@pytest.mark.parametrize("finish", [None, "length", "stop", "cut"])
 async def test_picture_description_reads_owned_pixels_and_refuses_foreign_assets(monkeypatch, finish):
     from assistant.asset_vision import describe
     from assistant.policy import AssistantError
@@ -386,7 +389,10 @@ async def test_picture_description_reads_owned_pixels_and_refuses_foreign_assets
     async def llm(*args, **kwargs):
         assert args[2][0]["_images"] == ["data:image/png;base64,YWN0dWFsLXBpY3R1cmU="]
         yield {"type": "text_delta", "text": "画面中是一只白色咖啡杯。"}
-        if finish:
+        if finish == "cut":
+            yield {"type": "text_delta", "text": "\n\n[回复达到输出长度上限，在此处被截断。]"}
+            yield {"type": "finish", "reason": "stop", "truncated": True}
+        elif finish:
             yield {"type": "finish", "reason": finish}
     monkeypatch.setattr("core.oss.get_oss", lambda: SimpleNamespace(get_object_chunks=chunks))
     monkeypatch.setattr("agent.vision.supports_vision", lambda _: True)

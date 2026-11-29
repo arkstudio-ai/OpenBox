@@ -60,8 +60,12 @@ and itself. The full layer table is in
 The kernel's extension points are in `agent/extensions.py`; their contracts
 (when each is called, failure policy, ordering) are in
 `docs/kernel-refactor/plugin-interfaces.md`. A feature registers its plugin in
-`main.py` (`_build_kernel_extensions`); the kernel never imports it. Reference
-plugins: `trajectory/plugin.py`, `memory/plugin.py`.
+`kernel_plugins.py` (`production_extensions`), the one list `main.py` installs
+and every test starts with; the kernel never imports it. If the product cannot
+run without what the plugin registers, add that role to `kernel_plugins.REQUIRED`.
+A process that runs agent turns or model calls outside `main.py` installs the
+same list first (`agent.extensions.install`); without it the kernel refuses.
+Reference plugins: `trajectory/plugin.py`, `memory/plugin.py`.
 
 | New behaviour | Put it on | Not |
 |---|---|---|

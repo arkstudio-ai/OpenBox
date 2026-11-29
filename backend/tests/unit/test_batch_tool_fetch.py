@@ -8,7 +8,7 @@ import pytest
 from pydantic import BaseModel
 
 import core.config as config_mod
-from agent.tool_exposure import SAME_RESPONSE_SAFE_TOOL_IDS_V1, build_eligible_catalog
+from agent.tool_exposure import SAME_RESPONSE_SAFE_TOOL_IDS_V1, RevealBudgetExceeded, build_eligible_catalog
 from core.config import AgentTuningConfig, OpenBoxConfig
 from tool.capability_search import (
     BATCH_FETCH_DESCRIPTION,
@@ -43,10 +43,13 @@ def tuning(monkeypatch):
     return install
 
 
-def _ctx(catalogue, observed, *, discovery=None, available=(), refuse_over=None, workspace_id="ws"):
+def _ctx(catalogue, observed, *, discovery=None, available=(), refuse_over=None, workspace_id="ws",
+         too_large=(), attempts=None):
     async def commit(ids, generation, digests):
-        if refuse_over is not None and len(ids) > refuse_over:
-            raise ValueError("Requested tool schemas cannot fit the next step's definition budget")
+        if attempts is not None:
+            attempts.append(ids)
+        if (refuse_over is not None and len(ids) > refuse_over) or set(ids) & set(too_large):
+            raise RevealBudgetExceeded("Requested tool schemas cannot fit the next step's definition budget")
         observed.append(ids)
 
     return ToolContext(
@@ -179,3 +182,47 @@ async def test_resolution_swaps_only_the_description_while_on(tuning):
 
 def test_the_same_reply_allowlist_is_unchanged():
     assert SAME_RESPONSE_SAFE_TOOL_IDS_V1 == frozenset({"read", "glob", "grep", "todo_read"})
+
+
+async def test_a_first_name_too_large_does_not_block_the_names_after_it(tuning):
+    """Found on 2026-11-29: only prefixes were tried, so ["video_generate",
+    "video_compose", "music_search"] fetched nothing when video_generate alone
+    did not fit, although the other two did."""
+    tuning(batch_tool_fetch=True)
+    catalogue = _catalogue("big_tool", "a_tool", "b_tool")
+    observed = []
+    result = await execute_capability_search(CapabilitySearchArgs(names=["big_tool", "a_tool", "b_tool"]),
+                                             _ctx(catalogue, observed, too_large={"big_tool"}))
+    assert observed == [("a_tool", "b_tool")]
+    assert "definition budget is full: big_tool" in result.output
+    assert result.metadata == {"count": 2}
+
+
+async def test_earlier_names_are_preferred_when_only_some_fit(tuning):
+    tuning(batch_tool_fetch=True)
+    catalogue = _catalogue("a_tool", "b_tool", "c_tool")
+    observed = []
+    await execute_capability_search(CapabilitySearchArgs(names=["c_tool", "a_tool", "b_tool"]),
+                                    _ctx(catalogue, observed, refuse_over=1))
+    assert observed == [("c_tool",)]
+
+
+async def test_only_a_budget_refusal_is_retried(tuning):
+    tuning(batch_tool_fetch=True)
+    catalogue = _catalogue("a_tool", "b_tool")
+    attempts = []
+
+    async def stale(ids, generation, digests):
+        attempts.append(ids)
+        raise ValueError("stale capability catalogue generation")
+
+    ctx = _ctx(catalogue, [])
+    ctx._commit_tool_reveal = stale
+    with pytest.raises(ValueError, match="stale"):
+        await execute_capability_search(CapabilitySearchArgs(names=["a_tool", "b_tool"]), ctx)
+    assert attempts == [("a_tool", "b_tool")]
+
+
+def test_the_description_states_the_per_call_limit():
+    assert "up to 5" in BATCH_FETCH_DESCRIPTION
+    assert CapabilitySearchArgs.model_json_schema()["properties"]["names"]["maxItems"] == 5

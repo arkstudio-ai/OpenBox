@@ -80,44 +80,15 @@ async def _cleanup_infrastructure(config):
 
 
 def _build_kernel_extensions(config):
-    """The kernel's plugins for this process (docs/kernel-refactor/plugin-interfaces.md).
+    """The kernel's plugins for this process, checked for what the product needs.
 
+    The list is backend/kernel_plugins.py (docs/kernel-refactor/plugin-interfaces.md).
     Built once per app and installed by the lifespan; the kernel reaches it
-    through ``agent.extensions.extensions()``.
+    through ``agent.extensions.extensions()``. A required role that is missing
+    stops startup here.
     """
-    from agent.extensions import KernelExtensions
-    from assistant.plugin import AssistantPlugin
-    from billing.plugin import BillingPlugin
-    from light.persona import LightPromptPlugin
-    from memory.plugin import MemoryCleanup, MemoryPlugin
-    from notifications.plugin import NotificationsPlugin
-    from project.plugin import ProjectPlugin
-    from sandbox.plugin import SandboxPlugin
-    from tool.builtin_catalog import BuiltinToolsPlugin
-    from tool.domain_packs import PlatformToolPacks
-    from tool.product_plugin import ProductToolsPlugin
-    from trajectory.plugin import TrajectoryPlugin
-    from video.tool_pack import VideoToolPacks
-    # BuiltinToolsPlugin lists the built-in tools register_builtin_tools() registers.
-    # MemoryCleanup carries deletion and retention work that must keep running
-    # even when the MemoryPlugin feature is left out (memory/plugin.py).
-    # SandboxPlugin and AssistantPlugin carry define_tool's resource fence, Task
-    # hold and turn budget; AssistantPlugin, MemoryPlugin, MemoryCleanup and
-    # ProductToolsPlugin the question continuations and card kinds
-    # (docs/kernel-refactor/tool-pipeline.md).
-    # LightPromptPlugin adds the product-form persona (unified_base_prompt).
-    # The domain tool packs declare when their tools are preloaded (B3).
-    # BillingPlugin admits and meters every model call and gates priced plan
-    # confirmations, in every BILLING_MODE; ProjectPlugin adds the owner's project
-    # brief to the system prompt (docs/kernel-refactor/billing-plugin.md).
-    # AssistantPlugin also takes part in durable questions, approvals and run
-    # ends, and NotificationsPlugin sends their push notices
-    # (docs/kernel-refactor/assistant-interaction.md).
-    return (KernelExtensions()
-            .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
-            .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin())
-            .add(LightPromptPlugin()).add(PlatformToolPacks()).add(VideoToolPacks())
-            .add(BillingPlugin()).add(ProjectPlugin()).add(NotificationsPlugin()))
+    from kernel_plugins import production_extensions, verify
+    return verify(production_extensions())
 
 
 async def _stop_background_services(**services) -> None:

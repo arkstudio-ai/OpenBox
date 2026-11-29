@@ -368,11 +368,15 @@ def apply_exposure_budget(
             promoted_chars += size
             continue
 
+        # browser_action refuses every call without its children in the same
+        # request, so a child of a kept browser_action counts as part of it.
+        companion = tool_id in BROWSER_ACTION_CHILD_IDS and "browser_action" in kept
+
         if priority == "product_pinned" and not no_trim:
             # A workflow's lead control may use the whole hard boundary; its
             # other controls fill the soft target, leaving burst room for a
             # tool the model explicitly requests. Overflow stays discoverable.
-            lead = pack_rank(tool_id, pack) == 0
+            lead = pack_rank(tool_id, pack) == 0 or companion
             limit = active_budgets.visible_hard_chars if lead else active_budgets.visible_soft_chars
             if visible_chars + size > limit:
                 kind = "hard" if lead else "soft"
@@ -386,7 +390,7 @@ def apply_exposure_budget(
                 resident_running += size
             if pack:
                 pack_totals[pack] = pack_totals.get(pack, 0) + size
-            if priority == "product_pinned" and pack_rank(tool_id, pack) != 0:
+            if priority == "product_pinned" and pack_rank(tool_id, pack) != 0 and not companion:
                 soft_pinned.append(tool_id)
             continue
 
@@ -433,6 +437,13 @@ def apply_exposure_budget(
         visible_chars += size
         if pack:
             pack_totals[pack] = pack_totals.get(pack, 0) + size
+
+    if not no_trim and "browser_action" in kept and not BROWSER_ACTION_CHILD_IDS <= kept:
+        # Whatever kept it, a browser_action whose children did not fit would
+        # refuse every call; it stays discoverable instead.
+        kept.discard("browser_action")
+        visible_chars -= catalog.entries["browser_action"].schema_chars
+        trimmed["browser_action"] = "browser_children_unavailable"
 
     trimmed_ids = tuple(sorted(trimmed))
     direct_ids = tuple(sorted(kept))

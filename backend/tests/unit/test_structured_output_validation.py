@@ -55,3 +55,87 @@ def test_schema_outside_the_validator_bounds_keeps_old_behaviour():
     captured, result = _run(schema, {"anything": 1})
     assert captured == [{"anything": 1}]
     assert result.metadata.get("structured") is True
+
+
+# The caller's schema comes from the API (PromptBody.format), so checking it
+# locally must never run its regular expressions or fetch what it points at.
+
+REGEX_SCHEMA = {
+    "type": "object",
+    "properties": {"x": {"type": "string", "pattern": "^(a+)+$"}},
+    "required": ["x"],
+}
+
+
+def test_a_schema_with_a_pattern_is_not_run_locally():
+    from agent.structured_output import _validator
+
+    # Checked first: were the pattern run, the answer below would backtrack for hours.
+    assert _validator(REGEX_SCHEMA) is None
+    captured, result = _run(REGEX_SCHEMA, {"x": "a" * 40 + "!"})
+    assert captured == [{"x": "a" * 40 + "!"}]
+    assert result.metadata.get("structured") is True
+
+
+def test_pattern_properties_are_not_run_locally_either():
+    from agent.structured_output import _validator
+
+    schema = {"type": "object", "properties": {"a": {"type": "string"}},
+              "patternProperties": {"^(a+)+$": {"type": "string"}}}
+    assert _validator(schema) is None
+
+
+def test_a_property_named_pattern_does_not_switch_validation_off():
+    from agent.structured_output import _validator
+
+    schema = {"type": "object", "properties": {"pattern": {"type": "string"}}}
+    assert _validator(schema) is not None
+    captured, _ = _run(schema, {"pattern": 3})
+    assert captured == []
+
+
+def _no_network(monkeypatch):
+    import urllib.request
+
+    import jsonschema.validators
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("schema validation tried to fetch a document")
+
+    monkeypatch.setattr(jsonschema.validators, "urlopen", refuse, raising=False)
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+
+
+def test_a_reference_to_another_document_is_never_fetched(monkeypatch):
+    from agent.structured_output import _validator
+
+    _no_network(monkeypatch)
+    for keyword in ("$ref", "$dynamicRef"):
+        schema = {"type": "object",
+                  "properties": {"x": {keyword: "http://100.100.100.200/latest/meta-data"}}}
+        assert _validator(schema) is None
+        captured, result = _run(schema, {"x": 1})
+        assert captured == [{"x": 1}]
+        assert result.metadata.get("structured") is True
+
+
+def test_a_reference_inside_the_schema_is_still_checked(monkeypatch):
+    _no_network(monkeypatch)
+    schema = {"type": "object", "$defs": {"n": {"type": "integer"}},
+              "properties": {"x": {"$ref": "#/$defs/n"}}, "required": ["x"]}
+    captured, result = _run(schema, {"x": "one"})
+    assert captured == []
+    assert result.metadata.get("error") is True
+    captured, _ = _run(schema, {"x": 1})
+    assert captured == [{"x": 1}]
+
+
+def test_the_subtask_validator_refuses_a_reference_it_would_have_to_fetch(monkeypatch):
+    import pytest
+
+    from agent.subagent_composition import SubagentCompositionError, validate_structured_result
+
+    _no_network(monkeypatch)
+    schema = {"type": "object", "properties": {"x": {"$ref": "https://example.invalid/s.json"}}}
+    with pytest.raises(SubagentCompositionError, match="outside itself"):
+        validate_structured_result(schema, {"x": 1})

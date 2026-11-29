@@ -567,3 +567,57 @@ def test_a_request_that_cannot_fit_never_moves_the_hard_limit():
     result = _video_workflow_budget(sizes, requested=("report_builder",))
     assert result.deferred_reasons["report_builder"] == "initial_visible_hard_limit"
     assert result.visible_chars <= 32_000 and not result.hard_limit_exceeded
+
+
+# browser_action refuses every call unless bash and view_image are in the same
+# request (tool/browser_action.py). Found on 2026-11-29 with the internal
+# switches on: an active browser workflow plus a video job kept browser_action
+# (the browser pack's lead) and trimmed view_image (a non-lead) at the soft target.
+
+def _browser_workflow_budget(sizes, **overrides):
+    catalog = _catalog(sizes)
+    plan = _plan(
+        catalog,
+        tuple(sizes),
+        {"bash": "resident", "filler": "resident",
+         "browser_action": "product:browser", "view_image": "product:browser"},
+    )
+    return apply_exposure_budget(catalog, plan, budgets=_budgets(**overrides))
+
+
+def test_a_pinned_browser_action_keeps_its_children_up_to_the_hard_limit():
+    # 4 + 14 + 6 = 24 reaches the soft target; view_image is a non-lead control.
+    result = _browser_workflow_budget({"bash": 4, "filler": 14, "browser_action": 6, "view_image": 5})
+    assert {"browser_action", "view_image", "bash"} <= set(result.plan.direct_ids)
+
+
+def test_a_browser_action_whose_children_cannot_fit_is_not_offered():
+    result = _browser_workflow_budget({"bash": 4, "filler": 20, "browser_action": 6, "view_image": 5},
+                                      visible_hard_chars=32)
+    assert "view_image" not in result.plan.direct_ids
+    assert "browser_action" not in result.plan.direct_ids
+    assert result.deferred_reasons["browser_action"] == "browser_children_unavailable"
+    assert "browser_action" in result.plan.discovery_ids
+
+
+def test_requesting_browser_action_requests_its_children():
+    from agent.tool_exposure import portable_plan
+
+    sizes = {"bash": 7, "read": 3, "browser_action": 11, "view_image": 6, "capability_search": 4}
+    catalog = _catalog(sizes)
+    plan = portable_plan(catalog, agent_name="build", requested_ids={"browser_action"})
+    assert plan.reasons.get("view_image") == "requested"
+    direct = set(apply_exposure_budget(catalog, plan, budgets=_budgets()).plan.direct_ids)
+    assert {"browser_action", "bash", "view_image"} <= direct
+
+
+def test_the_resident_skill_catalogue_has_its_own_small_cap():
+    from tool import skill_tool as st
+
+    many = [{"name": f"skill-{index:03d}", "description": "does a thing " * 20} for index in range(200)]
+    rendered = st._render_resident_catalogue(many, hard_chars=st.RESIDENT_CATALOGUE_HARD_CHARS)
+    assert 0 < len(rendered) <= st.RESIDENT_CATALOGUE_HARD_CHARS
+    assert rendered.endswith("</available_skills>") and "skill_search" in rendered
+    # Out of room for descriptions, later Skills still get their names.
+    names_only = [line for line in rendered.splitlines() if line.startswith("  - ") and ": " not in line]
+    assert names_only

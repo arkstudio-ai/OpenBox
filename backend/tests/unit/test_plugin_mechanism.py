@@ -11,6 +11,19 @@ from tests.unit.test_agent_inbox import _seed
 from tests.unit.test_run_fencing_api import loop_harness, state  # noqa: F401
 
 
+@pytest.fixture
+async def own_database(tmp_path, ensure_test_db):
+    """A database of this test's own: Inbox recovery scans every session, and the driver's
+    monitors open concurrent transactions, which the shared in-memory connection cannot."""
+    from db.base import Base, close_engine, init_engine
+    await close_engine()
+    engine = init_engine(f"sqlite+aiosqlite:///{tmp_path / 'plugins.sqlite'}")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    yield
+    await close_engine()
+
+
 class _Plugin:
     """A probe plugin: ``register`` is the callable it is built with."""
 
@@ -88,7 +101,7 @@ async def test_a_context_provider_that_cannot_open_fails_the_run_and_releases_wh
     assert (await get_session("s1", user_id="u1")).status != "busy"
 
 
-async def test_a_failing_claimed_hook_still_hands_the_claimed_input_to_its_run(monkeypatch):
+async def test_a_failing_claimed_hook_still_hands_the_claimed_input_to_its_run(own_database, monkeypatch):
     from agent import inbox
     user_id, _project_id, session_id, _other = await _seed()
     receipt = await inbox.accept_inbox_item(session_id=session_id, user_id=user_id, delivery="followup",
@@ -355,7 +368,7 @@ def test_every_production_registration_is_complete():
 # ---------------------------------------------------------------------------
 
 
-async def test_a_claim_no_registered_participant_carries_out_is_refused_before_anything_is_written():
+async def test_a_claim_no_registered_participant_carries_out_is_refused_before_anything_is_written(own_database):
     from agent.driver import get_driver_state, reserve_run
     _user_id, _project_id, session_id, _other = await _seed()
     with ext.use(ext.KernelExtensions()), pytest.raises(ValueError, match="probe/unknown"):
@@ -363,7 +376,7 @@ async def test_a_claim_no_registered_participant_carries_out_is_refused_before_a
     assert await get_driver_state(session_id) is None
 
 
-async def test_a_task_resume_claim_without_the_task_participant_is_refused():
+async def test_a_task_resume_claim_without_the_task_participant_is_refused(own_database):
     import kernel_plugins
     from agent.driver import get_driver_state, reserve_run
     from assistant.plugin import UNLINKED, resume_claim
@@ -442,7 +455,7 @@ async def _accepted(prompt="wake"):
     return user_id, session_id, receipt
 
 
-async def test_a_second_hold_check_keeps_inbox_input_accepted(fake_drive):
+async def test_a_second_hold_check_keeps_inbox_input_accepted(own_database, fake_drive):
     from agent import inbox
     user_id, session_id, receipt = await _accepted()
     check = _InboxHold(held_at_claim={session_id})
@@ -453,7 +466,7 @@ async def test_a_second_hold_check_keeps_inbox_input_accepted(fake_drive):
     assert (await inbox.get_inbox_item(receipt.id, user_id=user_id)).state == "accepted"
 
 
-async def test_a_hold_refusing_the_reservation_leaves_the_input_and_recovery_goes_on(fake_drive):
+async def test_a_hold_refusing_the_reservation_leaves_the_input_and_recovery_goes_on(own_database, fake_drive):
     from agent import inbox
     held_user, held_session, held_receipt = await _accepted("held")
     broken_user, broken_session, _broken_receipt = await _accepted("broken")
@@ -471,7 +484,7 @@ async def test_a_hold_refusing_the_reservation_leaves_the_input_and_recovery_goe
     assert (await inbox.get_inbox_item(free_receipt.id, user_id=free_user)).state == "settled"
 
 
-async def test_a_second_hold_check_stops_attachment_delivery(monkeypatch):
+async def test_a_second_hold_check_stops_attachment_delivery(own_database, monkeypatch):
     from agent import inbox
     from agent.driver import reserve_run
     user_id, session_id, _receipt = await _accepted()
@@ -486,7 +499,7 @@ async def test_a_second_hold_check_stops_attachment_delivery(monkeypatch):
     assert check.points[-1] is ext.HoldPoint.ATTACHMENTS
 
 
-async def test_a_hold_raised_while_delivering_an_item_is_not_a_delivery_failure(monkeypatch):
+async def test_a_hold_raised_while_delivering_an_item_is_not_a_delivery_failure(own_database, monkeypatch):
     from agent import inbox
     from agent.driver import reserve_run
     user_id, session_id, _receipt = await _accepted()
@@ -564,3 +577,65 @@ def test_the_memory_declaration_reads_odd_arguments_as_no_memory_read(caplog):
             == "batch"
         assert ext.transient_operation("memory_search", {}) == "memory_search"
     assert "Transient output check failed" not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Item 9: a pack that cannot list its tools stops startup; a failing admit withholds what it declares
+# ---------------------------------------------------------------------------
+
+
+class _Pack:
+    capability = None
+
+    def __init__(self, name, own=(), *, withholds=(), tools_fail=False, admit_fails=False):
+        self.name, self.own, self.tools_fail, self.admit_fails = name, own, tools_fail, admit_fails
+        self.withholds = frozenset(withholds)
+
+    def tools(self):
+        if self.tools_fail:
+            raise ImportError(f"{self.name}: a tool module failed to import")
+        from types import SimpleNamespace
+        return {tool_id: SimpleNamespace(id=tool_id) for tool_id in self.own}
+
+    def admit(self, tools, *, user_id):
+        if self.admit_fails:
+            raise RuntimeError("the pack's flags could not be read")
+        return tools
+
+    async def before_call(self, tool_id, args, ctx):
+        return None
+
+
+def _packs(*packs):
+    def register(registry):
+        for pack in packs:
+            registry.add_tool_pack(pack)
+    return ext.KernelExtensions().add(_Plugin("probe.packs", register))
+
+
+def test_a_pack_that_cannot_list_its_tools_stops_registering_the_built_ins(monkeypatch):
+    from tool import registry as tool_registry
+    monkeypatch.setattr(tool_registry, "_tools", {})
+    with ext.use(_packs(_Pack("fine", ("fine_tool",)), _Pack("broken", tools_fail=True))):
+        with pytest.raises(ImportError, match="broken"):
+            tool_registry.register_builtin_tools(load_custom=False)
+
+
+def test_a_failing_admit_withholds_its_own_tools_and_the_ids_it_declares():
+    pack = _Pack("probe", ("own_tool",), withholds={"assistant_alias"}, admit_fails=True)
+    with ext.use(_packs(pack)):
+        admitted = ext.admit_pack_tools({"own_tool": 1, "assistant_alias": 2, "other": 3}, user_id="u")
+    assert admitted == {"other": 3}
+
+
+def test_a_failing_memory_admit_withholds_the_assistants_memory_reads(monkeypatch):
+    import kernel_plugins
+
+    def unreadable():
+        raise RuntimeError("configuration unreadable")
+
+    tools = {"memory.read_more": 1, "memory.prepare": 2, "memory_search": 3, "read": 4}
+    with ext.use(kernel_plugins.production_extensions()):
+        monkeypatch.setattr("core.config.get_config", unreadable)
+        admitted = ext.admit_pack_tools(dict(tools), user_id="u")
+    assert admitted == {"read": 4}

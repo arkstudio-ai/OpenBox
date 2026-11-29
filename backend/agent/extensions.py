@@ -228,7 +228,13 @@ class ToolCatalog(Protocol):
 
 
 class ToolPack(Protocol):
-    """A group of tools: registered with the built-ins, narrowed per step, checked before each call."""
+    """A group of tools: registered with the built-ins, narrowed per step, checked before each call.
+
+    A pack whose ``tools()`` fails stops startup (``pack_tools``). Optional
+    ``withholds``: tool ids beyond its own that ``admit`` may withhold (another
+    product's tools of the same capability); when ``admit`` fails the kernel
+    withholds them with the pack's own tools.
+    """
 
     name: str
     capability: str | None
@@ -1450,7 +1456,7 @@ _INTERFACES: dict[str, _Interface] = {
     "prompt section": _Interface("PromptSection", ("name", "order"), ("render",), optional=("required",)),
     "tool catalog": _Interface("ToolCatalog", ("name",), ("tools",)),
     "tool pack": _Interface("ToolPack", ("name", "capability"), ("tools", "admit", "before_call"),
-                            optional=("intent_packs", "resident_candidates")),
+                            optional=("withholds", "intent_packs", "resident_candidates")),
     "tool guard": _Interface("ToolGuard", ("name",), ("check",), optional=_STAGE_OPTIONAL),
     "tool admission": _Interface("ToolAdmission", ("name",), ("admit",), optional=_STAGE_OPTIONAL),
     "tool wrapper": _Interface("ToolWrapper", ("name", "order"), ("wrap",), optional=_STAGE_OPTIONAL),
@@ -1952,31 +1958,39 @@ def catalog_tools() -> list:
 
 
 def pack_tools() -> list:
-    """The installed packs' tools, in registration order; a pack that cannot list them registers none."""
+    """The installed packs' tools, in registration order; a pack's exception reaches the caller.
+
+    ``register_builtin_tools`` calls this at startup, so a pack that cannot list
+    its tools stops startup, as an import error of one of its tools did when
+    the registry imported them itself.
+    """
     found = []
     for pack in extensions().tool_packs:
-        try:
-            found.extend(pack.tools().values())
-        except Exception:
-            log.exception("Tool pack not registered pack=%s", pack.name)
+        found.extend(pack.tools().values())
     return found
 
 
 def admit_pack_tools(tools: dict, *, user_id: str | None) -> dict:
     """A step's resolved tools after every pack withheld what it does not offer now.
 
-    A pack that fails withholds its own tools (fail closed).
+    A pack whose ``admit`` fails withholds its own tools and every id it
+    declares in ``withholds`` (fail closed).
     """
     for pack in extensions().tool_packs:
         try:
             tools = pack.admit(tools, user_id=user_id)
         except Exception:
             log.exception("Tool pack withheld after a failure pack=%s", pack.name)
+            withheld: set = set()
             try:
-                own = set(pack.tools())
+                withheld |= set(pack.tools())
             except Exception:
-                own = set()
-            tools = {tool_id: tool for tool_id, tool in tools.items() if tool_id not in own}
+                log.exception("Tool pack lists no tools after a failure pack=%s", pack.name)
+            try:
+                withheld |= set(getattr(pack, "withholds", ()))
+            except Exception:
+                log.exception("Tool pack declares no withheld tools after a failure pack=%s", pack.name)
+            tools = {tool_id: tool for tool_id, tool in tools.items() if tool_id not in withheld}
     return tools
 
 

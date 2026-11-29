@@ -126,6 +126,13 @@ class MemoryTools:
     name = "memory"
     capability = "memory"
 
+    @property
+    def withholds(self) -> frozenset[str]:
+        """Every id ``admit`` may withhold, the assistant's two memory reads included."""
+        from memory.tools import (MEMORY_ASSISTANT_TOOL_IDS, MEMORY_PREPARE_TOOL_IDS, MEMORY_TOOL_IDS,
+                                  MEMORY_WRITE_TOOL_IDS)
+        return MEMORY_TOOL_IDS | MEMORY_WRITE_TOOL_IDS | MEMORY_PREPARE_TOOL_IDS | MEMORY_ASSISTANT_TOOL_IDS
+
     def tools(self):
         from memory import tools as memory_tools
         return {tool.id: tool for tool in (

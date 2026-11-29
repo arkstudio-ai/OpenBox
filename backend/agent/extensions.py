@@ -669,12 +669,15 @@ class TransientOutput(Protocol):
 
     Applies to records saved before the rule too, so it is registered with the
     obligations that stay when the feature that writes such results is left out.
+    ``tool_ids`` are the tools whose parts it may declare transient: it is asked
+    only about those, and when it fails it fails closed only for them.
     """
 
     name: str
+    tool_ids: frozenset[str]
 
     def operation(self, tool: Any, part: Mapping[str, Any]) -> str | None:
-        """The transient read a tool part (or a batch of calls) performed, or None."""
+        """The transient read a tool part (or a batch of calls) performed, or None; asked only for ``tool_ids``."""
 
     def guard(self, part: dict, *, verified: bool) -> dict:
         """A request's copy of ``part``: unchanged only when ``verified`` by a history projection."""
@@ -1459,7 +1462,7 @@ _INTERFACES: dict[str, _Interface] = {
     "context provider": _Interface("ContextProvider", ("name", "failure", "time_limit"), ("open_run",),
                                    optional=("claimed",)),
     "context isolation": _Interface("ContextIsolation", ("name", "withheld"), ("isolated",)),
-    "transient output": _Interface("TransientOutput", ("name",), ("operation", "guard")),
+    "transient output": _Interface("TransientOutput", ("name", "tool_ids"), ("operation", "guard")),
     "history projection": _Interface("HistoryProjection", ("name",), ("project", "needs_refresh")),
     "settlement participant": _Interface("SettlementParticipant", ("name",), ("settled_locked",)),
     "model meter": _Interface("ModelMeter", ("name",), ("start", "long_context_cutoff")),
@@ -2182,12 +2185,21 @@ def withheld_tools(session) -> frozenset[str]:
 
 
 def transient_operation(tool: Any, part: Mapping[str, Any]) -> str | None:
-    """The transient read a tool part performed, or None; a declaration that fails counts as one (fail closed)."""
+    """The transient read a tool part performed, or None.
+
+    Only the declarations whose ``tool_ids`` hold ``tool`` are asked. One that
+    fails counts as a transient read of that part (fail closed); the parts of
+    tools it does not cover are never touched by its failure.
+    """
+    if not isinstance(tool, str):
+        return None
     for declaration in extensions().transient_outputs:
+        if tool not in declaration.tool_ids:
+            continue
         try:
             operation = declaration.operation(tool, part)
         except Exception:
-            log.exception("Transient output check failed declaration=%s", declaration.name)
+            log.exception("Transient output check failed declaration=%s tool=%s", declaration.name, tool)
             return "unknown"
         if operation:
             return operation

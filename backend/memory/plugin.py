@@ -37,6 +37,8 @@ from __future__ import annotations
 import asyncio
 
 from core.log import create_logger
+# Dependency-free (memory/transient_tools.py): chat persistence reads it on every part.
+from memory.transient_tools import COVERED_TOOL_IDS
 
 log = create_logger("memory.plugin")
 # These lines kept the loggers they had at their kernel call sites.
@@ -219,9 +221,12 @@ class MemoryTransientReads:
     strips and what Batch and nested calls refuse to run; ``guard`` is the
     request serializer's fail-closed check (memory/tool_projection.py). Both
     apply to records saved before the rule, with or without ``MemoryPlugin``.
+    ``tool_ids`` are the tools it is asked about (and fails closed for).
     """
 
     name = "memory.transient_reads"
+    # A constant: it is read for every saved and replayed tool part.
+    tool_ids = COVERED_TOOL_IDS
 
     def operation(self, tool, part):
         from memory.transient_tools import memory_operation

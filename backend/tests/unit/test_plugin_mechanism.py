@@ -514,3 +514,53 @@ async def test_a_hold_raised_while_delivering_an_item_is_not_a_delivery_failure(
         finally:
             await lease.release(session_status="idle")
     assert recorded == []
+
+
+# ---------------------------------------------------------------------------
+# Item 5: a failing transient-output declaration fails closed only for its own tools
+# ---------------------------------------------------------------------------
+
+
+class _FailingReads:
+    name = "probe.reads"
+    tool_ids = frozenset({"probe_read"})
+
+    def operation(self, tool, part):
+        raise ImportError("the declaration's module is broken")
+
+    def guard(self, part, *, verified):
+        return part
+
+
+def _reads(*declarations):
+    def register(registry):
+        for declaration in declarations:
+            registry.add_transient_output(declaration)
+    return ext.KernelExtensions().add(_Plugin("probe.transient", register))
+
+
+def test_a_failing_declaration_redacts_only_the_tools_it_covers():
+    from session.agent_event_log import strip_memory_text
+    shell = {"type": "tool", "tool": "bash", "output": "ls output", "metadata": {}}
+    probe = {"type": "tool", "tool": "probe_read", "output": "private text", "metadata": {}}
+    with ext.use(_reads(_FailingReads())):
+        assert ext.transient_operation("bash", shell) is None
+        assert strip_memory_text(dict(shell))["output"] == "ls output"
+        assert ext.transient_operation("probe_read", probe) == "unknown"
+        assert "private text" not in strip_memory_text(dict(probe))["output"]
+
+
+def test_the_memory_declaration_reads_odd_arguments_as_no_memory_read(caplog):
+    from memory.plugin import MemoryTransientReads
+    with ext.use(_reads(MemoryTransientReads())):
+        odd = {"input": {"action": ["get_user_context"]}}
+        assert ext.transient_operation("creator_context", odd) is None
+        assert ext.transient_operation("batch", {"input": {"invocations": [
+            {"tool": ["memory_search"]}, {"tool": "creator_context", "parameters": {"action": {"a": 1}}},
+            "not a call"]}}) is None
+        assert ext.transient_operation("creator_context", {"state": {"input": {"action": "search_memories"}}}) \
+            == "creator_context"
+        assert ext.transient_operation("batch", {"input": {"invocations": [{"tool": "memory_read_sources"}]}}) \
+            == "batch"
+        assert ext.transient_operation("memory_search", {}) == "memory_search"
+    assert "Transient output check failed" not in caplog.text

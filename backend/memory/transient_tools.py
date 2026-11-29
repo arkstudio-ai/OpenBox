@@ -11,9 +11,13 @@ from typing import Any
 TRANSIENT_TOOL_IDS = frozenset({"memory_search", "memory_read_sources", "memory_read_more", "memory.read_more", "current_task_state"})
 #: creator_context's read actions return memory text as well; its saves do not.
 LEGACY_READ_ACTIONS = frozenset({"get_user_context", "search_memories", "list_active_memories"})
+#: Every tool whose part ``memory_operation`` may find a memory read in.
+COVERED_TOOL_IDS = TRANSIENT_TOOL_IDS | {"creator_context", "batch"}
 
 
 def tool_input(part: Mapping[str, Any]) -> Mapping[str, Any]:
+    if not isinstance(part, Mapping):
+        return {}
     value = part.get("input")
     if not isinstance(value, Mapping):
         state = part.get("state")
@@ -21,11 +25,25 @@ def tool_input(part: Mapping[str, Any]) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
 
+def _legacy_read(arguments: Any) -> bool:
+    """Whether creator_context arguments ask for a memory read; arguments of another shape never do."""
+    action = arguments.get("action") if isinstance(arguments, Mapping) else None
+    return isinstance(action, str) and action in LEGACY_READ_ACTIONS
+
+
+def _transient_tool(tool: Any) -> bool:
+    return isinstance(tool, str) and tool in TRANSIENT_TOOL_IDS
+
+
 def memory_operation(identity: Any, part: Mapping[str, Any]) -> str | None:
-    """The memory read a tool part performed, or None when it holds no memory text."""
-    if identity in TRANSIENT_TOOL_IDS:
+    """The memory read a tool part performed, or None when it holds no memory text.
+
+    Never raises: a value of an unexpected shape where a tool or action name
+    belongs (a list, an object) names no memory read.
+    """
+    if _transient_tool(identity):
         return identity
-    if identity == "creator_context" and tool_input(part).get("action") in LEGACY_READ_ACTIONS:
+    if identity == "creator_context" and _legacy_read(tool_input(part)):
         return "creator_context"
     if identity == "batch":
         # Older batches flattened child results into an unversioned string.
@@ -33,10 +51,8 @@ def memory_operation(identity: Any, part: Mapping[str, Any]) -> str | None:
         calls = tool_input(part).get("invocations")
         if isinstance(calls, list) and any(
             isinstance(call, Mapping) and (
-                call.get("tool") in TRANSIENT_TOOL_IDS or
-                call.get("tool") == "creator_context" and
-                isinstance(call.get("parameters"), Mapping) and
-                call["parameters"].get("action") in LEGACY_READ_ACTIONS
+                _transient_tool(call.get("tool")) or
+                call.get("tool") == "creator_context" and _legacy_read(call.get("parameters"))
             ) for call in calls
         ):
             return "batch"

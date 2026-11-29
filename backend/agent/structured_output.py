@@ -66,20 +66,61 @@ def requested_schema(message) -> dict | None:
     return None
 
 
+#: Keywords whose evaluation runs a regular expression from the caller's schema.
+#: Python's ``re`` has no time limit and validation runs on the event loop, so one
+#: pattern with a nested quantifier (``^(a+)+$``) against a crafted answer would
+#: stall the whole process.
+_REGEX_KEYWORDS = ("pattern", "patternProperties")
+#: Keywords that can name another document. Only a fragment of this schema
+#: (``#...``) stays local; anything else would be retrieved from wherever it points.
+_REFERENCE_KEYWORDS = ("$ref", "$dynamicRef", "$recursiveRef")
+
+
+def _not_validated_locally(schema: dict) -> str | None:
+    """Why the caller's schema is not checked here, else None.
+
+    The walk is deliberately coarse: a matching key anywhere, even in an
+    ``enum`` value or a property named like a keyword, counts. Its only cost is
+    an answer captured unvalidated, which is what happened before validation
+    existed.
+    """
+    stack: list[Any] = [schema]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            if isinstance(node.get("pattern"), str) or "patternProperties" in node:
+                return "the schema uses regular expressions"
+            for keyword in _REFERENCE_KEYWORDS:
+                target = node.get(keyword)
+                if target is not None and not (isinstance(target, str) and target.startswith("#")):
+                    return "the schema refers to a document outside itself"
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return None
+
+
 def _validator(schema: dict) -> dict | None:
     """The caller's schema in the subtask path's canonical, bounded form.
 
     None when the schema is outside those bounds (not an object schema with
-    properties, too large, or not valid JSON Schema): the answer is then
-    captured unvalidated, as before, rather than made impossible to give.
+    properties, too large, or not valid JSON Schema), or when checking it here
+    would run the caller's regular expressions or fetch another document: the
+    answer is then captured unvalidated, as before, rather than made
+    impossible to give.
     """
     from agent.subagent_composition import SubagentCompositionError, validate_output_schema
 
     try:
-        return validate_output_schema(schema)
+        canonical = validate_output_schema(schema)
     except SubagentCompositionError as exc:
         log.warning("Structured output schema not validated: %s", exc)
         return None
+    reason = _not_validated_locally(canonical) if canonical is not None else None
+    if reason is not None:
+        log.warning("Structured output schema not validated: %s", reason)
+        return None
+    return canonical
 
 
 def create_structured_output_tool(schema: dict, on_success: Callable[[Any], None]) -> ToolInfo:

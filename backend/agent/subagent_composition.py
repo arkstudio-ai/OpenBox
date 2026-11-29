@@ -15,6 +15,8 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 
 from permission.permission import Rule
 
@@ -185,12 +187,19 @@ def validate_structured_result(
         )
     detached = json.loads(encoded.decode("utf-8"))
     try:
-        Draft202012Validator(canonical_schema).validate(detached)
+        # An empty registry: a reference that leaves this schema is an error.
+        # jsonschema's default would fetch it with urlopen, from the backend
+        # host and with no timeout.
+        Draft202012Validator(canonical_schema, registry=Registry()).validate(detached)
     except ValidationError as exc:
         path = ".".join(str(item) for item in exc.absolute_path)
         location = f" at {path}" if path else ""
         raise SubagentCompositionError(
             f"subagent structured result violates output_schema{location}: {exc.message}"
+        ) from exc
+    except Unresolvable as exc:
+        raise SubagentCompositionError(
+            "subagent output_schema refers to a document outside itself"
         ) from exc
     if not isinstance(detached, dict):
         # The accepted schema is object-rooted, but keep this invariant local

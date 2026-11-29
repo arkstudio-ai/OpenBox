@@ -267,3 +267,84 @@ async def test_the_overflow_write_re_raises_an_exception_whose_outcome_stops_the
         async def write_file(self, path, text):
             raise OSError("disk full")
     assert await truncation._write_overflow(Broken(), "long output") is None
+
+
+# ---------------------------------------------------------------------------
+# Item 3: a registration is checked against its interface, pairs included
+# ---------------------------------------------------------------------------
+
+
+class _HoldWithoutHeld:
+    """A hold check missing ``held``: the lease monitor's periodic check would raise AttributeError."""
+
+    name = "probe.hold"
+
+    async def held_locked(self, db, session, point, *, lock=False, claims=()):
+        return None
+
+    async def require_locked(self, db, session, point, *, lock=False, claims=()):
+        return None
+
+    async def require(self, session_id, user_id, point, *, abort=None):
+        return None
+
+
+def test_a_hold_check_without_held_is_refused_when_it_is_registered():
+    with pytest.raises(TypeError, match="hold check 'probe.hold' lacks held"):
+        ext.KernelExtensions().add_hold_check(_HoldWithoutHeld())
+    # Inherited Protocol stubs are not an implementation either.
+
+    class Inherits(_HoldWithoutHeld, ext.HoldCheck):
+        pass
+    with pytest.raises(TypeError, match="lacks held"):
+        ext.KernelExtensions().add_hold_check(Inherits())
+    # Through a plugin, the message names it.
+    with pytest.raises(TypeError, match="plugin 'probe.plugin': hold check 'probe.hold' lacks held"):
+        ext.KernelExtensions().add(_Plugin("probe.plugin", lambda registry: registry.add_hold_check(
+            _HoldWithoutHeld())))
+
+
+async def _hook(*_args, **_kwargs):
+    return None
+
+
+def _hooks(*names):
+    return {name: _hook for name in names}
+
+
+@pytest.mark.parametrize("defined, missing", [
+    (("verify_locked",), "applied_locked, apply_failed_locked"),
+    (("verify_locked", "applied_locked"), "apply_failed_locked"),
+    (("detachable",), "finish_detached_locked"),
+    (("resumes_through_inbox",), "queue_resume_locked"),
+])
+def test_a_question_interaction_defines_both_halves_of_a_pair(defined, missing):
+    from types import SimpleNamespace
+    interaction = SimpleNamespace(name="probe.questions", **_hooks(*defined))
+    with pytest.raises(TypeError, match=f"defines {defined[0]} without {missing}"):
+        ext.KernelExtensions().add_question_interaction(interaction)
+
+
+def test_complete_pairs_and_unpaired_hooks_register():
+    from types import SimpleNamespace
+    registry = ext.KernelExtensions()
+    registry.add_question_interaction(SimpleNamespace(name="probe.full", **_hooks(
+        "verify_locked", "applied_locked", "apply_failed_locked", "detachable", "finish_detached_locked",
+        "resumes_through_inbox", "queue_resume_locked")))
+    registry.add_question_interaction(SimpleNamespace(name="probe.notices", **_hooks("waiting_locked")))
+    registry.add_approval_interaction(SimpleNamespace(name="probe.approvals", **_hooks("register", "consume")))
+    with pytest.raises(TypeError, match="defines register without consume"):
+        registry.add_approval_interaction(SimpleNamespace(name="probe.binds", **_hooks("register")))
+
+
+def test_a_stage_declares_exception_types_in_propagates():
+    from types import SimpleNamespace
+    with pytest.raises(TypeError, match="propagates must list exception types"):
+        ext.KernelExtensions().add_tool_guard(SimpleNamespace(name="probe.guard", check=_hook,
+                                                              propagates=_Held))
+
+
+def test_every_production_registration_is_complete():
+    import kernel_plugins
+    registry = kernel_plugins.production_extensions()
+    assert [plugin.name for plugin in registry.plugins][0] == "tool.builtin"

@@ -103,9 +103,16 @@ class Recorder:
     async def applied_locked(self, db, row, decision):
         self.calls.append(("applied", row.applied, decision.record))
 
+    async def apply_failed_locked(self, db, row, error_code):
+        self.calls.append(("apply_failed", error_code))
+        return False
+
     def resumes_through_inbox(self, session):
         self.calls.append(("resumes",))
         return False
+
+    async def queue_resume_locked(self, db, session, execution, generation):
+        self.calls.append(("queue_resume", generation))
 
 
 class HoldRecorder:

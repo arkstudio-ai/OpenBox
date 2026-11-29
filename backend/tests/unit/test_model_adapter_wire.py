@@ -24,7 +24,7 @@ import pytest
 from pydantic import BaseModel, Field
 
 from agent import llm
-from agent.extensions import KernelExtensions, use
+from agent.extensions import KernelExtensions, _NullCallWrapper, use
 from tool.tool import ToolInfo, ToolResult
 
 GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "model_adapter_wire.json"
@@ -57,7 +57,7 @@ class _Call:
         self.log.append({"route_changed": reason})
 
 
-class _Wrapper:
+class _Wrapper(_NullCallWrapper):
     def __init__(self):
         self.log: list = []
 

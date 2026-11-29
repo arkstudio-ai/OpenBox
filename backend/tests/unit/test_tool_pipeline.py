@@ -280,13 +280,19 @@ async def test_invalid_arguments_never_reach_a_stage():
 
 
 def test_stage_names_are_unique_and_registration_is_closed_once_installed():
+    async def check(ctx):
+        return None
+
+    async def wrap(call, proceed):
+        return await proceed()
+
     registry = ext.KernelExtensions()
-    guard = SimpleNamespace(name="g", check=None)
+    guard = SimpleNamespace(name="g", check=check)
     registry.add_tool_guard(guard)
     with pytest.raises(ValueError):
-        registry.add_tool_guard(SimpleNamespace(name="g", check=None))
+        registry.add_tool_guard(SimpleNamespace(name="g", check=check))
     with ext.use(registry), pytest.raises(RuntimeError):
-        registry.add_tool_wrapper(SimpleNamespace(name="w", order=1, wrap=None))
+        registry.add_tool_wrapper(SimpleNamespace(name="w", order=1, wrap=wrap))
 
 
 async def test_batch_reraises_a_stage_refusal_instead_of_reporting_it_as_a_child_error(monkeypatch):
@@ -351,6 +357,12 @@ def test_builtin_tools_come_from_the_catalog_then_the_packs(monkeypatch):
 
         def tools(self):
             return {"c": SimpleNamespace(id="c")}
+
+        def admit(self, tools, *, user_id):
+            return tools
+
+        async def before_call(self, tool_id, args, ctx):
+            return None
 
     registered = []
     monkeypatch.setattr(tool_registry, "register", lambda tool: registered.append(tool.id))

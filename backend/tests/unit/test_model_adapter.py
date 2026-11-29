@@ -259,7 +259,9 @@ async def test_closing_the_facade_stream_closes_the_responses_request_at_once(mo
             self.finished = True
             finished.append((status, reason))
 
-    class Wrapper:
+    from agent.extensions import _NullCallWrapper
+
+    class Wrapper(_NullCallWrapper):
         async def begin_model_call(self, *_args, **_kwargs):
             return Call()
 

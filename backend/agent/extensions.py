@@ -1364,13 +1364,174 @@ NULL_CALL_WRAPPER = _NullCallWrapper()
 
 
 # ---------------------------------------------------------------------------
+# What each registration must provide (checked when it is registered)
+# ---------------------------------------------------------------------------
+
+
+class IncompleteRegistration(TypeError):
+    """A registered object lacks what its interface requires, or defines a hook without its partner."""
+
+
+#: The functions this module's Protocols define: an object that only inherits one does not implement it.
+_PROTOCOL_STUBS = frozenset(
+    value for protocol in list(globals().values())
+    if isinstance(protocol, type) and getattr(protocol, "_is_protocol", False) and protocol.__module__ == __name__
+    for value in vars(protocol).values() if callable(value))
+_ABSENT = object()
+
+
+def _member(item, name: str) -> Any:
+    """``item``'s own or inherited attribute ``name``, read without running a property; ``_ABSENT`` when absent."""
+    own = getattr(item, "__dict__", None)
+    if isinstance(own, dict) and name in own:
+        return own[name]
+    for klass in type(item).__mro__:
+        if name in vars(klass):
+            return vars(klass)[name]
+    return _ABSENT
+
+
+def _implements(item, name: str) -> bool:
+    """Whether ``item`` implements the method ``name`` (a Protocol's own stub does not count)."""
+    value = _member(item, name)
+    if isinstance(value, (staticmethod, classmethod)):
+        value = value.__func__
+    return value is not _ABSENT and value is not None and value not in _PROTOCOL_STUBS
+
+
+@dataclass(frozen=True, slots=True)
+class _Interface:
+    """The required and optional members of one kind of registration."""
+
+    protocol: str
+    #: Members that must exist: a value, a property or a method.
+    attributes: tuple[str, ...] = ()
+    #: Methods that must be implemented.
+    methods: tuple[str, ...] = ()
+    #: Members the kernel looks up only when they are there.
+    optional: tuple[str, ...] = ()
+    #: ``(optional method, what it needs, why)``: halves of a pair the kernel calls without checking for the other.
+    pairs: tuple[tuple[str, tuple[str, ...], str], ...] = ()
+
+
+_STAGE_OPTIONAL = ("propagates",)
+
+#: Every registration's interface, by the name its ``add_*``/``set_*`` method uses in messages.
+_INTERFACES: dict[str, _Interface] = {
+    "plugin": _Interface("Plugin", ("name",), ("register",),
+                         optional=("mount", "startup", "start_background", "stop_background", "shutdown")),
+    "turn observer": _Interface("Recorder", methods=(
+        "record", "record_stream", "emit", "emit_control", "enabled", "current", "bind", "new_identity",
+        "parse_identity", "saved_identity", "markers", "session_identity", "activity_identity",
+        "mark_recording_in_tx", "paused_in_tx", "baseline_candidate_in_tx", "capture_asset_ids_in_tx",
+        "context_of", "attach", "context_for_tool", "public_value", "tool_schema", "requested_tool_schema",
+        "timestamp")),
+    "call wrapper": _Interface("CallWrapper", methods=(
+        "begin_model_call", "chunk_blocks", "capture_billing", "bind_model_billing", "active_request",
+        "note_model_attempt", "media_capture", "note_tool_request", "pending_tool_request", "begin_tool_body",
+        "tool_body", "running_tool_body", "retain_full_output", "retained_output")),
+    "timing port": _Interface("TimingPort", methods=("start_run", "finish_run", "start_dependency")),
+    "recovery hook": _Interface("RecoveryHook", ("name",), ("recover",)),
+    "prompt section": _Interface("PromptSection", ("name", "order"), ("render",), optional=("required",)),
+    "tool catalog": _Interface("ToolCatalog", ("name",), ("tools",)),
+    "tool pack": _Interface("ToolPack", ("name", "capability"), ("tools", "admit", "before_call"),
+                            optional=("intent_packs", "resident_candidates")),
+    "tool guard": _Interface("ToolGuard", ("name",), ("check",), optional=_STAGE_OPTIONAL),
+    "tool admission": _Interface("ToolAdmission", ("name",), ("admit",), optional=_STAGE_OPTIONAL),
+    "tool wrapper": _Interface("ToolWrapper", ("name", "order"), ("wrap",), optional=_STAGE_OPTIONAL),
+    "tool finisher": _Interface("ToolFinisher", ("name",), ("finish",), optional=_STAGE_OPTIONAL),
+    "question continuation": _Interface("ContinuationHandler", ("kind",), ("apply_locked",)),
+    "answer interpreter": _Interface("AnswerInterpreter", ("name", "order"), ("interpret_locked",)),
+    "card kind": _Interface("question.cards.CardKind", ("kind", "voice_label", "apply")),
+    "execution space": _Interface("agent.execution_space.ExecutionSpace", ("name",), ("files", "processes")),
+    "context provider": _Interface("ContextProvider", ("name", "failure", "time_limit"), ("open_run",),
+                                   optional=("claimed",)),
+    "context isolation": _Interface("ContextIsolation", ("name", "withheld"), ("isolated",)),
+    "transient output": _Interface("TransientOutput", ("name",), ("operation", "guard")),
+    "history projection": _Interface("HistoryProjection", ("name",), ("project", "needs_refresh")),
+    "settlement participant": _Interface("SettlementParticipant", ("name",), ("settled_locked",)),
+    "model meter": _Interface("ModelMeter", ("name",), ("start", "long_context_cutoff")),
+    "answer gate": _Interface("AnswerGate", ("name",), ("check", "accepted_locked")),
+    "outcome classifier": _Interface("OutcomeClassifier", ("name",), ("classify",)),
+    "hold check": _Interface("HoldCheck", ("name",), ("held_locked", "require_locked", "held", "require")),
+    "run participant": _Interface("RunParticipant", ("name",), optional=(
+        "reserved_locked", "recovered_locked", "released_locked", "cancel_requested_locked", "finished_locked")),
+    "agent choice": _Interface("AgentChoice", ("name",), ("agent_for_turn",)),
+    "follow-through": _Interface("FollowThrough", ("name",), ("reminder",)),
+    "question interaction": _Interface("QuestionInteraction", ("name",), optional=(
+        "bind_locked", "waiting_locked", "deadline_changed", "changed_locked", "check_read", "visible", "take_reply",
+        "owns_reply_locked", "resolved_locked", "detachable", "finish_detached_locked", "superseded_locked",
+        "invalidated_locked", "verify_locked", "apply_failed_locked", "applied_locked", "resumes_through_inbox",
+        "queue_resume_locked"), pairs=(
+        ("verify_locked", ("applied_locked", "apply_failed_locked"),
+         "a decision it verified is settled through them once the row applies or fails to"),
+        ("detachable", ("finish_detached_locked",), "the kernel applies a detached row it keeps through it"),
+        ("resumes_through_inbox", ("queue_resume_locked",), "the kernel queues the answered turn's resume through it"),
+    )),
+    "answer extra": _Interface("AnswerExtra", ("name",), ("check", "prepare", "same", "continuation")),
+    "approval interaction": _Interface("ApprovalInteraction", ("name",), optional=(
+        "register", "waiting", "resolved", "take_reply", "refuse_reply", "consume", "application_failed", "close"),
+        pairs=(("register", ("consume",), "a request it binds waits on consume for its decision"),)),
+    "session kind": _Interface("SessionKindPolicy", (
+        "kind", "bound_agent", "owner_only", "defaults", "deletable", "forkable", "fixed_project", "uses_sandbox",
+        "auto_title", "turn_budget", "rolling_summary", "protects_current_input", "interruption_note_opens_turn",
+        "reserved_tools", "summary_instructions"), (
+        "refusal", "agent_definition", "system_prompt", "interruption_marker", "step_view", "view_tools",
+        "view_fragments", "project_history", "guard_history_part", "request_built", "request_context",
+        "model_request_context", "single_candidate", "ends_turn", "select_turn_locked", "claimed_locked",
+        "message_finished_locked")),
+    "session creation": _Interface("SessionCreation", ("name",), ("created_locked",)),
+    "tool restriction": _Interface("ToolRestriction", ("name",), ("state", "admits", "admits_call", "instruction",
+                                                                  "refusal")),
+    "auxiliary context": _Interface("AuxiliaryContext", ("name",), ("suggestions",)),
+}
+
+
+def _label(item) -> str:
+    for attribute in ("name", "kind"):
+        value = _member(item, attribute)
+        if isinstance(value, str):
+            return value
+    return type(item).__name__
+
+
+def _checked(item, what: str):
+    """``item``, or IncompleteRegistration naming what its interface (``_INTERFACES[what]``) lacks."""
+    interface = _INTERFACES[what]
+    missing = [name for name in interface.attributes if _member(item, name) is _ABSENT]
+    missing += [name for name in interface.methods if not _implements(item, name)]
+    if missing:
+        raise IncompleteRegistration(
+            f"{what} {_label(item)!r} lacks {', '.join(missing)}: {interface.protocol} requires "
+            f"{', '.join((*interface.attributes, *interface.methods))} (agent/extensions.py)")
+    for method, partners, why in interface.pairs:
+        absent = [name for name in partners if not _implements(item, name)]
+        if _implements(item, method) and absent:
+            raise IncompleteRegistration(
+                f"{what} {_label(item)!r} defines {method} without {', '.join(absent)}: {why}")
+    if "propagates" in interface.optional:
+        kinds = getattr(item, "propagates", ())
+        if not isinstance(kinds, (tuple, list, frozenset, set)) or not all(
+                isinstance(kind, type) and issubclass(kind, BaseException) for kind in kinds):
+            raise IncompleteRegistration(f"{what} {_label(item)!r}: propagates must list exception types")
+    return item
+
+
+# ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
 
 
 @dataclass
 class KernelExtensions:
-    """Everything registered for one process; built at startup, sealed once installed."""
+    """Everything registered for one process; built at startup, sealed once installed.
+
+    Every ``add_*`` and ``set_*`` checks the object against its interface
+    (``_INTERFACES``): the members it requires, and both halves of each pair of
+    hooks the kernel calls without checking for the other. A gap raises
+    IncompleteRegistration, naming the plugin, so startup fails instead of the
+    first call that needs the missing member.
+    """
 
     recorder: Recorder = field(default=NULL_RECORDER)
     call_wrapper: CallWrapper = field(default=NULL_CALL_WRAPPER)
@@ -1424,9 +1585,13 @@ class KernelExtensions:
 
     def add(self, plugin: Plugin) -> "KernelExtensions":
         self._open()
+        _checked(plugin, "plugin")
         if any(existing.name == plugin.name for existing in self.plugins):
             raise ValueError(f"plugin {plugin.name!r} is already registered")
-        plugin.register(self)
+        try:
+            plugin.register(self)
+        except IncompleteRegistration as error:
+            raise IncompleteRegistration(f"plugin {plugin.name!r}: {error}") from None
         self.plugins = (*self.plugins, plugin)
         return self
 
@@ -1434,27 +1599,27 @@ class KernelExtensions:
         self._open()
         if self.recorder is not NULL_RECORDER:
             raise ValueError("one turn observer is supported this round")
-        self.recorder = recorder
+        self.recorder = _checked(recorder, "turn observer")
 
     def set_call_wrapper(self, wrapper: CallWrapper) -> None:
         self._open()
         if self.call_wrapper is not NULL_CALL_WRAPPER:
             raise ValueError("one call wrapper is supported this round")
-        self.call_wrapper = wrapper
+        self.call_wrapper = _checked(wrapper, "call wrapper")
 
     def set_timing(self, timing: TimingPort) -> None:
         self._open()
         if self.timing is not None:
             raise ValueError("one timing port is supported")
-        self.timing = timing
+        self.timing = _checked(timing, "timing port")
 
     def add_recovery_hook(self, hook: RecoveryHook) -> None:
         self._open()
-        self.recovery_hooks = (*self.recovery_hooks, hook)
+        self.recovery_hooks = (*self.recovery_hooks, _checked(hook, "recovery hook"))
 
     def add_prompt_section(self, section: PromptSection) -> None:
         self._open()
-        self.prompt_sections = (*self.prompt_sections, section)
+        self.prompt_sections = (*self.prompt_sections, _checked(section, "prompt section"))
 
     def add_tool_catalog(self, catalog: ToolCatalog) -> None:
         self._open()
@@ -1462,6 +1627,7 @@ class KernelExtensions:
 
     def add_tool_pack(self, pack: ToolPack) -> None:
         self._open()
+        _checked(pack, "tool pack")
         if any(existing.name == pack.name for existing in self.tool_packs):
             raise ValueError(f"tool pack {pack.name!r} is already registered")
         self.tool_packs = (*self.tool_packs, pack)
@@ -1485,6 +1651,7 @@ class KernelExtensions:
 
     def add_question_continuation(self, handler: ContinuationHandler) -> None:
         self._open()
+        _checked(handler, "question continuation")
         if handler.kind in self.question_continuations or handler.kind in KERNEL_CONTINUATIONS:
             raise ValueError(f"question continuation {handler.kind!r} is already registered")
         self.question_continuations = {**self.question_continuations, handler.kind: handler}
@@ -1496,6 +1663,7 @@ class KernelExtensions:
 
     def add_card_kind(self, card: Any) -> None:
         self._open()
+        _checked(card, "card kind")
         if card.kind in self.card_kinds:
             raise ValueError(f"card kind {card.kind!r} is already registered")
         self.card_kinds = {**self.card_kinds, card.kind: card}
@@ -1504,10 +1672,11 @@ class KernelExtensions:
         self._open()
         if self.execution_space is not None:
             raise ValueError("one execution space is supported")
-        self.execution_space = space
+        self.execution_space = _checked(space, "execution space")
 
     def add_context_provider(self, provider: ContextProvider) -> None:
         self._open()
+        _checked(provider, "context provider")
         if provider.failure not in CONTEXT_FAILURES:
             raise ValueError(f"context provider {provider.name!r} declares an unknown failure policy")
         self.context_providers = (*self.context_providers,
@@ -1537,7 +1706,7 @@ class KernelExtensions:
         self._open()
         if self.model_meter is not None:
             raise ValueError("one model meter is supported")
-        self.model_meter = meter
+        self.model_meter = _checked(meter, "model meter")
 
     def add_answer_gate(self, gate: AnswerGate) -> None:
         self._open()
@@ -1581,6 +1750,7 @@ class KernelExtensions:
 
     def add_session_kind(self, policy: SessionKindPolicy) -> None:
         self._open()
+        _checked(policy, "session kind")
         if policy.kind in self.session_kinds:
             raise ValueError(f"session kind {policy.kind!r} is already registered")
         bound = policy.bound_agent
@@ -1655,6 +1825,7 @@ KERNEL_CONTINUATIONS = frozenset({"question", "plan_enter"})
 
 
 def _unique(registered, item, what: str):
+    _checked(item, what)
     if any(existing.name == item.name for existing in registered):
         raise ValueError(f"{what} {item.name!r} is already registered")
     return item
@@ -2154,17 +2325,12 @@ async def follow_through_reminder(reply: StoppedReply) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-_INTERACTION_STUBS = frozenset(
-    stub for protocol in (QuestionInteraction, RunParticipant, ApprovalInteraction)
-    for stub in vars(protocol).values() if callable(stub))
-
-
 def _defining(items, method: str) -> list[tuple[Any, Callable]]:
     """``(item, bound method)`` for the items that implement ``method`` (a Protocol's own stub does not count)."""
     found = []
     for item in items:
         hook = getattr(item, method, None)
-        if hook is not None and getattr(hook, "__func__", None) not in _INTERACTION_STUBS:
+        if hook is not None and getattr(hook, "__func__", None) not in _PROTOCOL_STUBS:
             found.append((item, hook))
     return found
 

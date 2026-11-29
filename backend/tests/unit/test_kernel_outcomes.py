@@ -204,12 +204,20 @@ async def test_the_first_agent_choice_and_the_first_reminder_win():
         assert await ext.follow_through_reminder(reply) is None
 
 
+async def _no_agent(session, user_message_id):
+    return None
+
+
+async def _no_reminder(reply):
+    return None
+
+
 @pytest.mark.parametrize("method, item", [
     ("add_outcome_classifier", _Classifier("same", {})),
     ("add_hold_check", _Hold("same", [])),
     ("add_run_participant", SimpleNamespace(name="same")),
-    ("add_agent_choice", SimpleNamespace(name="same")),
-    ("add_follow_through", SimpleNamespace(name="same")),
+    ("add_agent_choice", SimpleNamespace(name="same", agent_for_turn=_no_agent)),
+    ("add_follow_through", SimpleNamespace(name="same", reminder=_no_reminder)),
 ])
 def test_names_are_unique_and_the_registry_seals(method, item):
     registry = ext.KernelExtensions()

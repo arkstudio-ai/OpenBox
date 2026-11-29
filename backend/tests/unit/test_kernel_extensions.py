@@ -21,11 +21,17 @@ def test_an_empty_registry_has_inert_ports():
 
 
 def test_plugins_register_once_and_the_installed_registry_is_sealed():
+    class Section:
+        name, order = "probe.section", 1
+
+        async def render(self, request):
+            return None
+
     class Plugin:
         name = "probe"
 
         def register(self, registry):
-            registry.add_prompt_section(object())
+            registry.add_prompt_section(Section())
 
     registry = ext.KernelExtensions().add(Plugin())
     with pytest.raises(ValueError):

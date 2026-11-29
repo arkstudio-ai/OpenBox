@@ -201,3 +201,27 @@ async def test_the_loop_quotes_a_forged_block_in_user_text_and_tool_output(state
     assert L.QUOTED_TAG_OPEN in first[1]["content"]
     assert any(message.get("role") == "tool" and L.QUOTED_TAG_OPEN in message["content"] for message in second)
     assert L.STEP_CONTEXT_RULES in first[0]["content"]
+
+
+# --- A3 (tool_name_listing) in a repair step: nothing can be fetched -------------
+
+@pytest.mark.parametrize("stable", [False, True])
+async def test_a_repair_step_never_points_at_capability_search(stable, state, monkeypatch, tmp_path):
+    """Repair "correct" offers only question: the listing's fetch sentence would send the model to a tool
+    it cannot call. Without a stable prefix the step lists nothing; with one the system prompt keeps the
+    static listing and the platform context says nothing can be fetched."""
+    from agent.prompt_visibility import _LISTING_HEADER
+
+    monkeypatch.setattr("assistant.review_repair.repair_mode", lambda parts: "correct" if parts else None)
+    case = _case("读一下 notes.md。", "notes")
+    case["config"]["agent_tuning"] = {"tool_name_listing": True, "stable_prompt_prefix": stable}
+    observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+    first, second = [request["body"]["messages"] for request in observed["requests"]]
+    assert _LISTING_HEADER in first[0]["content"]
+    assert [tool["function"]["name"] for tool in observed["requests"][1]["body"]["tools"]] == ["question"]
+    if not stable:
+        visibility = second[0]["content"].split("<tool_visibility>", 1)[1].split("</tool_visibility>", 1)[0]
+        assert _LISTING_HEADER not in visibility and "capability_search" not in visibility
+        return
+    assert second[0] == first[0]
+    assert STEP_NO_FETCH in second[-1]["content"]

@@ -1544,6 +1544,10 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
             + " Answer ordinary conversation normally. Do not claim to have executed sandbox tools."
             + " Cloud tools that need no desktop (video_generate, video_compose, image_gen, question)"
             " still work: use them when the task only needs them.")
+    # A3 names only what this step can fetch: guided, repair and recovery
+    # steps narrow the discovery frontier (agent/prompt_visibility.py).
+    from agent.prompt_visibility import fetchable_names, step_tool_listing
+    fetchable = fetchable_names(r.runtime.eligible_catalog, r.runtime.provider_plan.discovery_ids)
     if stable:
         # The fragment from the session's static tools, so a narrowed step
         # (repair, recovery, report_only) leaves the system prompt as it was;
@@ -1555,7 +1559,7 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
             deferred_count=len(r.runtime.provider_plan.deferred_ids),
             agent_name=r.agent_name, model_id=r.model_id,
             synthetic_names=r.synthetic_tools.keys(), listing=r.tool_listing,
-            resident_prompts=r.resident_prompts,
+            resident_prompts=r.resident_prompts, fetchable=fetchable,
         )
         if visibility_note:
             step_fragments.append(visibility_note)
@@ -1564,7 +1568,7 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
             r.tools.keys(),
             strategy=r.runtime.provider_plan.strategy,
             deferred_count=len(r.runtime.provider_plan.deferred_ids),
-            listing=r.tool_listing,
+            listing=step_tool_listing(r.tool_listing, step_tool_names=r.tools.keys(), fetchable=fetchable),
             # A tool's text only while the step offers the tool, as when it was in its definition.
             resident_prompts=[(name, text) for name, text in r.resident_prompts if name in r.tools],
         )

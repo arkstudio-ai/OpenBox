@@ -253,6 +253,36 @@ def rendered_listing_chars(listing: Iterable[tuple[str, str]]) -> int:
     return len("\n".join(lines)) + 1 if lines else 0
 
 
+# --- A3 in a narrowed step -------------------------------------------------
+# The listing comes from the static whitelist, but guided production, the
+# review repair and task recovery narrow a step's tools, and with them its
+# discovery frontier (the catalogue capability_search reveals from). Listed
+# names outside it come back "Not available to you"; in repair and recovery
+# only ``question`` is callable, so nothing can be fetched at all. A step
+# therefore lists only the names it can fetch (or already calls), and none
+# when capability_search is not callable. Ordinary steps fetch or call every
+# eligible built-in, so their listing is the static one and stays byte-stable.
+
+def fetchable_names(catalog, discovery_ids: Iterable[str]) -> frozenset[str]:
+    """Provider names of the step's discovery frontier (canonical ids in ``catalog``)."""
+    entries = getattr(catalog, "entries", {}) or {}
+    return frozenset(entries[tool_id].provider_name for tool_id in discovery_ids if tool_id in entries)
+
+
+def step_tool_listing(
+    listing: Iterable[tuple[str, str]],
+    *,
+    step_tool_names: Iterable[str],
+    fetchable: Iterable[str],
+) -> tuple[tuple[str, str], ...]:
+    """The rows of ``listing`` this step can fetch or already calls; () when capability_search is not callable."""
+    visible = frozenset(step_tool_names)
+    if "capability_search" not in visible:
+        return ()
+    usable = visible | frozenset(fetchable)
+    return tuple(row for row in listing if row[0] in usable)
+
+
 # --- A4: a tool's resident prompt text (the built-in Skill catalogue) -------
 # In portable mode a tool may add prompt text beside the listing through
 # ``ToolInfo.resident_prompt`` (the Skill tool's catalogue). It used to be part
@@ -393,6 +423,10 @@ STEP_NO_FETCH = (
     "No other tool can be fetched in this step: use only the tools whose definitions are supplied."
 )
 STEP_ONLY_TOOLS = "In this step only these tools are callable: "
+#: A3 under B6: the static listing stays in the system prompt; a narrowed
+#: step names what of it can be fetched.
+STEP_LISTED_FETCHABLE = "Of the built-in tools listed in the system prompt, this step can fetch only: "
+STEP_LISTED_NONE = "None of the built-in tools listed in the system prompt can be fetched in this step."
 
 
 def static_tool_names(tools: Mapping[str, object], synthetic: Iterable[str] = ()) -> frozenset[str]:
@@ -425,6 +459,26 @@ def step_visibility_note(
     return STEP_ONLY_TOOLS + ", ".join(sorted(visible)) + "." if visible != static else ""
 
 
+def step_listing_note(
+    listing: Iterable[tuple[str, str]],
+    step_names: Iterable[str],
+    *,
+    fetchable: Iterable[str],
+) -> str:
+    """The platform-context line for the listed names a narrowed step cannot fetch; "" when it can fetch them all.
+
+    Nothing when capability_search is not callable either: ``step_visibility_note``
+    then says that nothing can be fetched.
+    """
+    rows = tuple(listing)
+    visible = frozenset(step_names)
+    narrowed = step_tool_listing(rows, step_tool_names=visible, fetchable=fetchable)
+    if not rows or "capability_search" not in visible or narrowed == rows:
+        return ""
+    names = [name for name, _hint in narrowed if name not in visible]
+    return STEP_LISTED_FETCHABLE + ", ".join(names) + "." if names else STEP_LISTED_NONE
+
+
 def stable_tool_visibility(
     static_tools: Mapping[str, object],
     step_tool_names: Iterable[str],
@@ -436,21 +490,25 @@ def stable_tool_visibility(
     synthetic_names: Iterable[str] = (),
     listing: Iterable[tuple[str, str]] = (),
     resident_prompts: Iterable[tuple[str, str]] = (),
+    fetchable: Iterable[str] = (),
 ) -> tuple[str, str]:
-    """(system fragment, platform-context line) for one step under ``stable_prompt_prefix``.
+    """(system fragment, platform-context lines) for one step under ``stable_prompt_prefix``.
 
     ``static_tools`` is the loop's ``prompt_tools`` (never one step's
-    narrowing); ``step_tool_names`` and ``deferred_count`` are this step's
-    provider tools and deferred frontier. The fragment depends on the
-    static set only (with the static listing and resident prompt texts);
-    the line, "" when the step offers what the fragment says, is the step's
-    narrowing.
+    narrowing); ``step_tool_names``, ``deferred_count`` and ``fetchable``
+    (``fetchable_names``) are this step's provider tools, deferred frontier
+    and discovery frontier. The fragment depends on the static set only
+    (with the static listing and resident prompt texts); the lines, ""
+    when the step offers what the fragment says, are the step's narrowing.
     """
     static = static_tool_names(static_tools, synthetic_names)
+    step_names = frozenset(step_tool_names)
     static_deferred = (static_deferred_count(static_tools, agent_name=agent_name, model_id=model_id)
                        if strategy == "portable" else 0)
     fragment = build_tool_visibility_fragment(static, strategy=strategy, deferred_count=static_deferred,
                                               listing=listing, stable=True, resident_prompts=resident_prompts)
-    note = step_visibility_note(static, step_tool_names, strategy=strategy,
-                                static_deferred_count=static_deferred, deferred_count=deferred_count)
-    return fragment, note
+    notes = [step_visibility_note(static, step_names, strategy=strategy,
+                                  static_deferred_count=static_deferred, deferred_count=deferred_count)]
+    if strategy == "portable":
+        notes.append(step_listing_note(listing, step_names, fetchable=fetchable))
+    return fragment, " ".join(note for note in notes if note)

@@ -21,7 +21,8 @@ export function SkillGroupsSection({ title, groups, unmetFor, actions }: Props) 
       <h2 className="text-n600 mb-2 text-xs font-medium">{title}</h2>
       <div className="flex flex-col gap-1.5">
         {groups.map((group) => (
-          <SkillGroupRow key={group.id} group={group} unmetFor={unmetFor} actions={actions} />
+          // `id` repeats when a built-in keeps the name of an installed package.
+          <SkillGroupRow key={group.key ?? group.id} group={group} unmetFor={unmetFor} actions={actions} />
         ))}
       </div>
     </section>

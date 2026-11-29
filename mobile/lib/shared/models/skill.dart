@@ -129,6 +129,7 @@ class InstalledSkill {
     this.listing,
     this.listingNote,
     this.isOfficial = false,
+    this.shadowedBy,
   });
 
   factory InstalledSkill.fromJson(Map<String, dynamic> json) => InstalledSkill(
@@ -147,6 +148,7 @@ class InstalledSkill {
     listing: asString(json['listing']),
     listingNote: asString(json['listing_note']),
     isOfficial: asBool(json['is_official']) ?? false,
+    shadowedBy: asString(json['shadowed_by']),
   );
 
   final String name;
@@ -180,6 +182,12 @@ class InstalledSkill {
 
   /// Published by an admin, so it sits on the official shelf.
   final bool isOfficial;
+
+  /// Set on an installed package whose name a built-in Skill keeps (backend
+  /// `skill/precedence.py` `merge_listing`, switch `unified_skill_registry`):
+  /// the agent loads the built-in, so this copy is inactive. It arrives as a
+  /// row of its own beside the built-in of the same name, still removable.
+  final String? shadowedBy;
 }
 
 class CatalogEnvField {

@@ -47,6 +47,9 @@
     "kindSkill": "Skill",
     "kindMcp": "MCP",
     "official": "Official",
+    "shadowed": "Replaced by built-in",
+    "shadowedCount": "{{count}} replaced by built-ins",
+    "shadowedHint": "A built-in skill has the same name, so the agent uses the built-in one and this installed copy is not active. You can uninstall it.",
     "listing": {
       "pending": "In review",
       "listed": "Listed",

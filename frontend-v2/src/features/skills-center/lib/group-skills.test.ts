@@ -110,6 +110,39 @@ describe("groupSkills", () => {
     expect(group.catalogId).toBe("community-1")
   })
 
+  // unified_skill_registry: a built-in keeps the name and the replaced package
+  // arrives as a row of its own with shadowed_by (backend skill/precedence.py).
+  it("keeps a replaced package apart from the built-in of the same name, and says so", () => {
+    const groups = groupSkills([
+      skill("docx", undefined, "project"),
+      skill("docx", "docx", "container", { category: "store", shadowed_by: "builtin" }),
+    ])
+    expect(groups).toHaveLength(2)
+    const [active, replaced] = groups
+    expect(active.origin).toBe("host")
+    expect(active.shadowedBy).toBeUndefined()
+    expect(replaced.shadowedBy).toBe("builtin")
+    expect(replaced.isPack).toBe(false)
+    // Still removable, by its own directory.
+    expect(replaced.removable).toBe(true)
+    expect(replaced.id).toBe("docx")
+    // Same id, distinct list keys.
+    expect(active.id).toBe(replaced.id)
+    expect(new Set(groups.map((g) => g.key)).size).toBe(2)
+  })
+
+  it("marks only the replaced member of a pack", () => {
+    const groups = groupSkills([
+      skill("docx", undefined, "project"),
+      skill("pdf", "anthropic-skills"),
+      skill("docx", "anthropic-skills", "container", { shadowed_by: "builtin" }),
+    ])
+    const pack = groups.find((g) => g.isPack)!
+    expect(pack.members.map((m) => m.name)).toEqual(["pdf", "docx"])
+    expect(pack.shadowedBy).toBeUndefined()
+    expect(pack.shadowedMembers).toEqual(["docx"])
+  })
+
   it("publishes a multi-skill archive as one personal install", () => {
     const members = ["writer", "reviewer"].map((name) =>
       skill(name, "my-pack", "container", {

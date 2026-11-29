@@ -160,7 +160,7 @@ async def test_read_output_is_stored_and_replayed_only_inside_the_run_that_read_
             assert "transient_assistant_refs" not in json.dumps(saved.data)
         surface = await load_canonical_model_surface(ctx.session_id, user_id=ctx.user_id, run_fence=ctx.run_fence)
         projected = await project_main_messages(list(surface.messages), ctx=ctx)
-        rendered = _to_llm_messages(projected, user_id=ctx.user_id, assistant_projection_verified=True)
+        rendered = _to_llm_messages(projected, user_id=ctx.user_id, projected_kind="assistant")
         assert observed in json.dumps(rendered)
         # Without the current-run marker a stored observation is only a request to read again.
         unmarked = json.dumps(_to_llm_messages(list(surface.messages)))
@@ -172,7 +172,7 @@ async def test_read_output_is_stored_and_replayed_only_inside_the_run_that_read_
         # D1: a later source change does not fail or rewrite the observation this run already made.
         surface = await load_canonical_model_surface(ctx.session_id, user_id=ctx.user_id, run_fence=ctx.run_fence)
         projected = await project_main_messages(list(surface.messages), ctx=ctx)
-        rendered = json.dumps(_to_llm_messages(projected, user_id=ctx.user_id, assistant_projection_verified=True))
+        rendered = json.dumps(_to_llm_messages(projected, user_id=ctx.user_id, projected_kind="assistant"))
         assert observed in rendered and "A changed report" not in rendered
     finally:
         await lease.release(session_status="idle")

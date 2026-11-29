@@ -23,7 +23,7 @@ from agent.driver import (
     reserve_recovered_run,
     reserve_run,
 )
-from assistant.scheduling import TaskSchedulingHeld
+from agent.extensions import Outcome, outcome_of
 from bus import bus
 from bus.events import SESSION_STATUS
 from core.log import create_logger
@@ -445,7 +445,10 @@ async def resume_reserved_prompts(
             # A prompt or another reaper advanced the exact marker after this
             # sweep took its snapshot. Never replay the old accepted wake.
             continue
-        except (TaskSchedulingHeld, LookupError):
+        except Exception as exc:
+            # A missing Session or a held Task: leave the marker for tail repair.
+            if not isinstance(exc, LookupError) and outcome_of(exc) is not Outcome.ABORT:
+                raise
             invalid.append(record)
             continue
 
@@ -956,9 +959,13 @@ async def resume_claimable_subagent_activations() -> list[str]:
                 claim.user_id,
                 trigger_message_id=claim.child_trigger_message_id,
             )
-        except (DriverBusyError, DriverRecoveryRequiredError, TaskSchedulingHeld, LookupError):
-            # Another exact Driver marker is still authoritative. Yield this
-            # short activation claim; expired-driver recovery will bind/take it.
+        except Exception as exc:
+            # Another exact Driver marker is still authoritative (or the Task
+            # is held). Yield this short activation claim; expired-driver
+            # recovery will bind/take it.
+            if (not isinstance(exc, (DriverBusyError, DriverRecoveryRequiredError, LookupError))
+                    and outcome_of(exc) is not Outcome.ABORT):
+                raise
             await abandon_claim(claim)
             continue
         try:
@@ -994,7 +1001,9 @@ async def resume_unbound_task_children() -> list[str]:
                 handoff.user_id,
                 trigger_message_id=handoff.child_trigger_message_id,
             )
-        except (DriverBusyError, TaskSchedulingHeld, LookupError):
+        except Exception as exc:
+            if not isinstance(exc, (DriverBusyError, LookupError)) and outcome_of(exc) is not Outcome.ABORT:
+                raise
             continue
         try:
             bound = await bind_task_handoff_child(

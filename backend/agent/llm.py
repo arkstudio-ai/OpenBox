@@ -835,10 +835,11 @@ async def _stream_litellm_direct(
 # -- Entry points: run checks and billing ------------------------------------------
 
 async def _assert_dispatch_allowed(ctx):
-    from assistant.scheduling import require_runnable
+    """A held Task sends no model request (``HoldPoint.MODEL_REQUEST``, each check in its own read)."""
+    from agent.extensions import HoldPoint, require_unheld
     if ctx is not None:
-        await require_runnable(getattr(ctx, "session_id", None), getattr(ctx, "user_id", None),
-            abort=getattr(ctx, "abort", None))
+        await require_unheld(getattr(ctx, "session_id", None), getattr(ctx, "user_id", None),
+            HoldPoint.MODEL_REQUEST, abort=getattr(ctx, "abort", None))
 
 
 async def _admit(ctx) -> None:

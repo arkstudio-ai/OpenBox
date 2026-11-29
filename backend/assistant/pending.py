@@ -253,7 +253,7 @@ async def answer(ctx, *, request_id, version, answers, source_message_ids, proje
         row.detached = True
         try:
             changed = await resolve_locked(db, main, execution, row, answers=answers,
-                placement_project_name=project_name, enqueue_detached=False)
+                extras={"placement_project_name": project_name}, enqueue_detached=False)
         except (QuestionConflict, QuestionGone) as exc:
             raise AssistantError(409, "ASSISTANT_CARD_CHANGED", str(exc)) from exc
         if changed:

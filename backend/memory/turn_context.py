@@ -207,7 +207,8 @@ class MemoryRecallRun:
                 ctx.memory_turn = replace(contribution.bundle["_turn"],
                                           read_policy=contribution.bundle["route"].get("read_policy", "uncertain"))
         except Exception as memory_exc:
-            _loop_log.warning("Memory prefetch unavailable (%s)", type(memory_exc).__name__)
+            _loop_log.warning("Memory prefetch unavailable (%s: %s)", type(memory_exc).__name__,
+                              str(memory_exc)[:200].replace("\n", " "))
             if memory_config.enabled("semantic_recall", turn.user_id):
                 self._fail_closed(contribution, step, assistant_memory)
         return contribution

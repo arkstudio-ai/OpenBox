@@ -4,11 +4,12 @@ This module does not grant human control. Remote fencing, direct-channel
 coverage and client revocation must prove exclusive access before an adapter
 may expose that transition. No timeout or empty local queue proves drainage.
 """
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from hashlib import sha256
 
 from sqlalchemy import select
 
+from agent.resource_fence import ResourceFence  # noqa: F401 - the kernel's shape, used and re-exported here
 from assistant.policy import AssistantError, require_membership
 from db.base import get_db_session
 from db.models.cloud_desktop import CloudDesktop
@@ -17,21 +18,6 @@ from db.models.resource_control import ResourceControlLease
 from db.models.session import Session
 from db.models.user import User
 from session.internal_parts import begin_session_write
-
-
-@dataclass(frozen=True)
-class ResourceFence:
-    resource_id: str
-    epoch: int
-    owner_kind: str
-    owner_id: str
-
-    def __post_init__(self):
-        if (not isinstance(self.resource_id, str) or not 1 <= len(self.resource_id) <= 64
-                or type(self.epoch) is not int or self.epoch < 1
-                or self.owner_kind not in {"automation", "human"}
-                or not isinstance(self.owner_id, str) or not 1 <= len(self.owner_id) <= 64):
-            raise ValueError("Invalid resource control fence")
 
 
 def fence_for(row):

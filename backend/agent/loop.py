@@ -110,6 +110,10 @@ from agent.provider_request import (  # noqa: F401 - re-exported for callers and
     _freeze_provider_tools,
     _prepare_checkpointed_provider_attempt,
 )
+from agent.extensions import (
+    HoldPoint, Outcome, StepRefused, StoppedReply, choose_agent, follow_through_reminder, hold_of, outcome_of,
+    refused,
+)
 from agent.provider_retry import run_provider_attempts
 from agent.request_messages import (  # noqa: F401 - re-exported for callers and tests
     MAX_STEPS_PROMPT,
@@ -170,7 +174,6 @@ async def _report_candidate_identity(db, budget, view) -> str | None:
     """Freeze report identity for byte reuse, never certify its source graph."""
     from sqlalchemy import select
     from assistant.commands import command_digest
-    from assistant.policy import AssistantError
     from assistant.reporting import bound_report_locked
     from db.models.session import Session
 
@@ -182,7 +185,9 @@ async def _report_candidate_identity(db, budget, view) -> str | None:
     try:
         report = await bound_report_locked(db, main, run_id=lease.run_id,
             generation=lease.generation, verify_sources=False)
-    except AssistantError:
+    except Exception as exc:
+        if refused(exc) is None:
+            raise
         return None  # The normal projection/checkpoint preserves its refusal.
     if (report is None or report.inbox.state != "claimed"
             or report.inbox.message_id != budget.turn_id
@@ -295,18 +300,18 @@ async def _run_provider_attempts(
     returned to the caller so it can close the one Assistant Message honestly.
 
     The loop itself is ``agent.provider_retry.run_provider_attempts``. A
-    scheduling hold ends the attempts as aborted (and sets ``abort``); an
-    exhausted assistant budget ends them as an error.
+    held Task (``Outcome.ABORT``) ends the attempts as aborted (and sets
+    ``abort``); a spent turn budget (``Outcome.END_TURN``) ends them as an
+    error. Every other exception propagates.
     """
-    from assistant.scheduling import TaskSchedulingHeld
-    from assistant.budget import AssistantBudgetExceeded
 
     def stop_for(exc: Exception) -> StepResult | None:
-        if isinstance(exc, TaskSchedulingHeld):
+        outcome = outcome_of(exc)
+        if outcome is Outcome.ABORT:
             if abort is not None:
                 abort.set()
             return StepResult(outcome=StepOutcome.CONTINUE, finish_reason="aborted")
-        if isinstance(exc, AssistantBudgetExceeded):
+        if outcome is Outcome.END_TURN:
             return StepResult(outcome=StepOutcome.ERROR, error=str(exc))
         return None
 
@@ -357,7 +362,7 @@ class _Run:
         "run_message_ids", "suggestion_target", "assistant_budget", "main_budget", "ctx",
         "budget_context", "context_runs", "run_finished",
         # first set in _start_run
-        "session", "inherited_authority", "run_fence", "sandbox_manager", "task_hold",
+        "session", "inherited_authority", "run_fence", "sandbox_manager",
         "sandbox_error", "sandbox", "sandbox_directory_prepared", "remote_catalogue_requested",
         "step", "follow_through_nudge", "llm_retry_count", "last_assistant_msg",
         "last_finished", "config", "device_locales",
@@ -440,7 +445,6 @@ async def run_loop(
     """
     from agent.driver import LeaseLostError
     from question import runtime as question_runtime
-    from assistant.plans import PlanReviewChanged
     r = _Run(session_id, user_id, lease, expected_generation)
     if not await _open_run(r):
         return None
@@ -457,9 +461,10 @@ async def run_loop(
     except asyncio.CancelledError:
         await _on_run_cancelled(r)
         raise
-    except PlanReviewChanged as e:
-        return await _on_plan_review_changed(r, e)
     except Exception as e:
+        refusal = refused(e)
+        if refusal is not None and refusal.outcome is Outcome.FAIL_TURN:
+            return await _on_turn_failed(r, refusal)
         return await _on_run_error(r, e)
     finally:
         await _close_run(r)
@@ -653,11 +658,8 @@ async def _start_run(r: _Run) -> bool:
     )
     from sandbox.wuying_desktop_service import DesktopNotReady
     from sandbox.privacy import PrivateRuntimeUnavailable
-    from assistant.policy import AssistantError
     from agent.effect_ledger import EffectLedgerError
-    from assistant.scheduling import task_hold
-    r.task_hold = task_hold
-    if await task_hold(r.session_id, r.user_id) is not None:
+    if await hold_of(r.session_id, r.user_id, HoldPoint.RUN_START) is not None:
         r.abort.set()
     r.sandbox_error = None
     try:
@@ -686,7 +688,11 @@ async def _start_run(r: _Run) -> bool:
     except PrivateRuntimeUnavailable as exc:
         r.sandbox = None
         r.sandbox_error = exc.payload
-    except (AssistantError, EffectLedgerError):
+    except Exception as exc:
+        # A refused resource preparation (a held control, an unconfirmed
+        # preparation) leaves pure conversation available.
+        if not isinstance(exc, EffectLedgerError) and refused(exc) is None:
+            raise
         r.sandbox = None
         r.sandbox_error = {"code": "RESOURCE_PREPARATION_UNAVAILABLE",
             "detail": "桌面控制权已变化，或准备操作结果尚未确认。请检查当前桌面状态后再发起新的执行。"}
@@ -824,7 +830,7 @@ async def _claim_step_inputs(r: _Run) -> "_StepFlow | None":
         await question_runtime.assert_current("step")
     except question_runtime.RunRevoked:
         r.abort.set()
-    if await r.task_hold(r.session_id, r.user_id) is not None:
+    if await hold_of(r.session_id, r.user_id, HoldPoint.STEP) is not None:
         r.abort.set()
     if r.abort.is_set():
         if r.main_budget is not None and r.main_budget.error:
@@ -974,8 +980,7 @@ async def _resolve_step_agent(r: _Run) -> "_StepFlow | None":
     r.agent_name = resolve_agent_name(
         r.last_user, r.session, is_child=bool(getattr(r.session, "parent_id", None))
     )
-    from assistant.plans import agent_for_turn
-    plan_agent = await agent_for_turn(r.session, r.last_user.id)
+    plan_agent = await choose_agent(r.session, r.last_user.id)
     if plan_agent is not None:
         r.agent_name = plan_agent
 
@@ -2113,8 +2118,7 @@ async def _admit_assistant_request(r: _Run):
         run_id=r.lease.run_id, generation=r.lease.generation)
     if current_view != r.assistant_view:
         if r.single_candidate:
-            from assistant.policy import AssistantError
-            raise AssistantError(409, "ASSISTANT_CONTEXT_MODE_CHANGED",
+            raise StepRefused("ASSISTANT_CONTEXT_MODE_CHANGED",
                 "assistant execution mode changed before provider dispatch")
         raise RuntimeError("assistant execution mode changed before provider dispatch")
 
@@ -2124,7 +2128,6 @@ async def _prepare_provider_attempt(r: _Run, *, refresh_memory: bool = True) -> 
     from question import runtime as question_runtime
     from session.agent_event_log import checkpoint_model_request
     from session.agent_event_log import load_canonical_model_surface
-    from assistant.policy import AssistantError
     r.prepared_attempt, r.candidate_compaction, r.candidate_error = None, False, None
     if r.main_budget is not None:
         r.main_budget.check()
@@ -2182,7 +2185,7 @@ async def _prepare_provider_attempt(r: _Run, *, refresh_memory: bool = True) -> 
             if sizing == CANDIDATE_PRUNED:
                 raise AgentEventPrefixDriftError("Reload the candidate after pruning tool output")
             if sizing == CANDIDATE_EXHAUSTED:
-                raise AssistantError(409, "COMPACTION_FAILED",
+                raise StepRefused("COMPACTION_FAILED",
                     "Context remains above the configured budget after compaction.")
             if sizing == CANDIDATE_COMPACT:
                 raise _CandidateCompaction()
@@ -2242,17 +2245,17 @@ async def _prepare_provider_attempt(r: _Run, *, refresh_memory: bool = True) -> 
         )
     except _CandidateCompaction:
         r.candidate_compaction = True
-    except AssistantError as exc:
-        if not r.single_candidate:
+    except Exception as exc:
+        refusal = refused(exc)
+        if refusal is None or not r.single_candidate:
             raise
         # Sizing now runs after StepStart. A revoked candidate is
         # terminal, and must close that step without dispatch.
-        r.candidate_error = {"code": exc.code, "message": str(exc)}
+        r.candidate_error = {"code": refusal.code, "message": refusal.message}
 
 
 async def _before_provider_attempt(r: _Run):
     """Before each provider attempt: admit it, then freeze and checkpoint the request."""
-    from assistant.policy import AssistantError
     r.request_admitted = r.candidate_compaction = False
     r.candidate_error = None
     if r.assistant_view is not None:
@@ -2263,10 +2266,11 @@ async def _before_provider_attempt(r: _Run):
         if not r.single_candidate or r.budget_attempt_number > 1:
             try:
                 await _admit_assistant_request(r)
-            except AssistantError as exc:
-                if not r.single_candidate:
+            except Exception as exc:
+                refusal = refused(exc)
+                if refusal is None or not r.single_candidate:
                     raise
-                r.candidate_error = {"code": exc.code, "message": str(exc)}
+                r.candidate_error = {"code": refusal.code, "message": refusal.message}
                 return
     # This candidate is local sizing/checkpoint work (the Event
     # stores digests, not recalled bodies). Every dispatch below
@@ -2593,22 +2597,9 @@ async def _record_step_reply(r: _Run) -> "_StepFlow | None":
             and r.follow_through_nudge is None and r.collected_text.strip()
             and r.step < r.agent_def.max_steps
             and (r.main_budget is None or r.step + 1 < r.main_budget.limits["model_requests"])):
-        from assistant import follow_through
-        reminder = None
-        if r.assistant_view is not None and r.assistant_view["mode"] == "ordinary":
-            reminder = await follow_through.unfinished_revision(r.ctx, r.run_message_ids)
-            if reminder is None:
-                reminder = await follow_through.unfinished_batch(r.ctx, r.run_message_ids)
-        if reminder is None:
-            reminder = await follow_through.unverified_publication(r.ctx, r.run_message_ids)
-        if reminder is None and await follow_through.handover_failed(
-                session_kind=r.session.kind, text=r.collected_text, session_id=r.session_id,
-                user_id=r.user_id, message_ids=r.run_message_ids):
-            reminder = follow_through.HANDOVER_REMINDER
-        if reminder is None and await follow_through.needs_another_step(
-                session_kind=r.session.kind, text=r.collected_text, session_id=r.session_id,
-                user_id=r.user_id, message_ids=r.run_message_ids):
-            reminder = follow_through.REMINDER
+        reminder = await follow_through_reminder(StoppedReply(
+            ctx=r.ctx, session_kind=r.session.kind, session_id=r.session_id, user_id=r.user_id,
+            text=r.collected_text, message_ids=r.run_message_ids, view=r.assistant_view))
         if reminder is not None:
             r.follow_through_nudge = (r.step, reminder)
             r.continue_reply = True
@@ -2621,8 +2612,10 @@ async def _record_step_reply(r: _Run) -> "_StepFlow | None":
         if not r.abort.is_set():
             try:
                 r.main_budget.check()
-            except r.assistant_budget.AssistantBudgetExceeded:
-                pass
+            except Exception as exc:
+                # A spent budget is recorded on main_budget.error, read just below.
+                if outcome_of(exc) is not Outcome.END_TURN:
+                    raise
         await r.main_budget.close()
         if r.main_budget.error:
             await r.main_budget.reconcile_error()
@@ -2910,8 +2903,8 @@ async def _on_run_cancelled(r: _Run):
         )
 
 
-async def _on_plan_review_changed(r: _Run, e: Exception):
-    """Close the turn on a changed plan approval, a terminal business failure."""
+async def _on_turn_failed(r: _Run, refusal):
+    """Close the turn on a refusal of its input (``Outcome.FAIL_TURN``: a changed plan approval)."""
     from question import runtime as question_runtime
     r.failed = True
     try:
@@ -2926,7 +2919,7 @@ async def _on_plan_review_changed(r: _Run, e: Exception):
                 is_new=True, user_id=r.user_id, run_fence=r.run_fence)
         await _close_failed_provider_step(r.last_step_info, session_id=r.session_id,
             user_id=r.user_id, run_fence=r.run_fence, step=r.step, start_snapshot=None, duration=0,
-            code=e.code, message=str(e))
+            code=refusal.code, message=refusal.message)
         from agent.inbox import settle_claimed_inbox_items
         await settle_claimed_inbox_items(r.lease, result_message_id=r.last_step_info.id,
             outcome="error", error=r.last_step_info.error)

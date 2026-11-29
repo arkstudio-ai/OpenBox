@@ -120,6 +120,7 @@ async def _reserve_prompt_run(session_id: str, user_id: str, *, require_unlinked
         reserve_run,
     )
     from session.status import discard_pending_abort
+    from assistant.plugin import UNLINKED
     from assistant.policy import AssistantError
 
     # An old stop with no owner belongs to work the user has moved on from.
@@ -127,7 +128,7 @@ async def _reserve_prompt_run(session_id: str, user_id: str, *, require_unlinked
     deadline = time.monotonic() + 20.0
     while True:
         try:
-            return await reserve_run(session_id, user_id, **({"require_unlinked": True} if require_unlinked else {}))
+            return await reserve_run(session_id, user_id, **({"claims": (UNLINKED,)} if require_unlinked else {}))
         except AssistantError as exc:
             if exc.code != "ASSISTANT_LINK_CHANGED":
                 raise

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import (Any, AsyncIterator, Awaitable, Callable, ContextManager, Iterator, Mapping, Protocol, Sequence,
                     runtime_checkable)
 
@@ -533,6 +534,196 @@ class SettlementParticipant(Protocol):
     async def settled_locked(self, db, settlement: Settlement) -> None: ...
 
 
+# Typed outcomes, Task holds, run participants and turn policies
+# (docs/kernel-refactor/assistant-outcomes.md). A plugin declares what its
+# exceptions mean; the kernel keeps, per call site, what each meaning does there.
+
+
+class Outcome(StrEnum):
+    """What a plugin's exception asks of the kernel, wherever it is raised."""
+
+    #: The work is held (a paused or canceled Task): stop dispatching; what was
+    #: running closes as aborted, and the work waits to be resumed.
+    ABORT = "abort"
+    #: The turn's own limit is spent (its budget or deadline): stop now; the
+    #: loop settles the turn as failed with the guard's error. A site that
+    #: closes its own operation on a refusal never absorbs it.
+    END_TURN = "end_turn"
+    #: The turn's input is no longer valid (a reviewed plan changed): close the
+    #: turn as failed with this error; recovery does not retry it.
+    FAIL_TURN = "fail_turn"
+    #: This request or call is refused: the site closes what it was doing with
+    #: the refusal's code and message (a step error, a blocked tool, no sandbox).
+    FAIL_STEP = "fail_step"
+
+
+#: The outcomes a site that closes its own operation on any refusal handles
+#: alike (a degraded sandbox, a step error, a rejected summary). END_TURN is not
+#: one of them: it always reaches the loop, which settles the turn.
+REFUSALS = frozenset({Outcome.ABORT, Outcome.FAIL_TURN, Outcome.FAIL_STEP})
+
+
+@dataclass(frozen=True, slots=True)
+class Refusal:
+    """One exception as the kernel reads it: its outcome, a stable code and the public message."""
+
+    outcome: Outcome
+    code: str
+    message: str
+    plugin: str = ""
+    #: A tool call it stops: the card's title, and its error before and after
+    #: the body started (both default to ``message``).
+    title: str = ""
+    not_started: str | None = None
+    started: str | None = None
+
+    def tool_error(self, started: bool) -> str:
+        text = self.started if started else self.not_started
+        return self.message if text is None else text
+
+
+class StepRefused(Exception):
+    """The kernel's own refusal of one request (``Outcome.FAIL_STEP``) with a stable code."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+class OutcomeClassifier(Protocol):
+    """Reads a plugin's exception; None means "not mine". Registration order, first answer wins.
+
+    Never raises and does no I/O: it runs in exception handlers.
+    """
+
+    name: str
+
+    def classify(self, error: BaseException) -> Refusal | None: ...
+
+
+class HoldPoint(StrEnum):
+    """Where the kernel asks whether a Session's automatic work is held."""
+
+    #: ``driver.reserve_run``: the caller's transaction, after the Session row
+    #: lock and before the driver state lock (``lock=True``).
+    RUN_RESERVE = "run_reserve"
+    #: ``driver.reserve_recovered_run``: the same, taking over an expired run.
+    RUN_RECOVER = "run_recover"
+    #: ``session.agent_event_log.checkpoint_model_request``: the checkpoint's
+    #: write transaction, after the kernel prepared the Session row.
+    CHECKPOINT = "checkpoint"
+    #: Inbox claims (``agent.inbox``): the claim transaction, Session locked.
+    INPUT_CLAIM = "input_claim"
+    #: A durable question's answer (``question.continuation``): the apply transaction.
+    ANSWER_APPLY = "answer_apply"
+    #: ``loop._start_run``: own transaction; a hold aborts the run before its sandbox.
+    RUN_START = "run_start"
+    #: ``loop._claim_step_inputs``: own transaction, before each step claims input.
+    STEP = "step"
+    #: ``llm.stream_llm`` / ``metered_completion``: own transaction, before the
+    #: meter opens and again just before dispatch (``ChannelDeps.dispatch_allowed``).
+    MODEL_REQUEST = "model_request"
+    #: Delivering a claimed input's attachments (``agent.inbox``): own transaction.
+    ATTACHMENTS = "attachments"
+    #: The lease monitor (``driver.RunLease.abort_was_requested``): own read, observe only.
+    HEARTBEAT = "heartbeat"
+
+
+@dataclass(frozen=True, slots=True)
+class Claim:
+    """A token a plugin issues and only it reads; the kernel passes it through an entry point.
+
+    ``reserve_run(claims=...)`` hands it to the hold checks and the run
+    participants of that reservation (for example, the Task resume command that
+    is exempt from its own Task's "resuming" hold).
+    """
+
+    plugin: str
+    kind: str
+    id: str = ""
+
+
+class HoldCheck(Protocol):
+    """Persisted product state that holds a Session's automatic work (a paused Task).
+
+    ``*_locked`` run in the caller's transaction after the kernel locked
+    ``session``: they read and lock only the plugin's own rows, through
+    ``db``, and never commit. The others open their own transaction. ``held*``
+    return the hold (any object; None when not held); ``require*`` raise the
+    plugin's exception for it, ``require`` setting ``abort`` first when given.
+    """
+
+    name: str
+
+    async def held_locked(self, db, session, point: HoldPoint, *, lock: bool = False,
+                          claims: tuple[Claim, ...] = ()) -> Any: ...
+
+    async def require_locked(self, db, session, point: HoldPoint, *, lock: bool = False,
+                             claims: tuple[Claim, ...] = ()) -> None: ...
+
+    async def held(self, session_id: str, user_id: str, point: HoldPoint) -> Any: ...
+
+    async def require(self, session_id: str, user_id: str, point: HoldPoint, *, abort=None) -> None: ...
+
+
+class RunParticipant(Protocol):
+    """Runs inside the driver's ownership transactions, after the kernel's own writes.
+
+    ``reserved_locked``: ``reserve_run``, after the driver state was flushed,
+    with the reservation's claims. ``recovered_locked``: ``reserve_recovered_run``
+    of a reserved run, after the kernel appended ``turn.recovered``.
+    ``released_locked``: ``RunLease.release``, once the exact generation was
+    released, before the Session status is written. Each writes only through
+    ``db`` and never commits; its exception rolls the transaction back. The
+    driver state row it is handed is the kernel's: only a resume claim may set
+    its ``trigger_message_id`` (the resumed turn's trigger).
+    """
+
+    name: str
+
+    async def reserved_locked(self, db, session, state, claims: tuple[Claim, ...]) -> None: ...
+
+    async def recovered_locked(self, db, session, state, record) -> None: ...
+
+    async def released_locked(self, db, session, ending_run: Mapping[str, Any]) -> None: ...
+
+
+class AgentChoice(Protocol):
+    """Chooses a turn's agent instead of the one its user message names; None leaves it."""
+
+    name: str
+
+    async def agent_for_turn(self, session, user_message_id: str) -> str | None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class StoppedReply:
+    """A step whose reply stopped with text, as a follow-through policy sees it."""
+
+    ctx: Any
+    session_kind: str | None
+    session_id: str
+    user_id: str
+    text: str
+    #: The run's Assistant message ids so far (the loop's own set).
+    message_ids: Any
+    #: The session kind's runtime view of this step, if it has one (opaque to the kernel).
+    view: Mapping[str, Any] | None = None
+
+
+class FollowThrough(Protocol):
+    """May give a stopped reply one corrective step: the reminder the next request carries.
+
+    Asked only when the loop would take another step (the reply stopped with
+    text, nothing aborted, steps and model requests remain, no reminder yet
+    this run). Registration order, first reminder wins; an exception reaches the run.
+    """
+
+    name: str
+
+    async def reminder(self, reply: StoppedReply) -> str | None: ...
+
+
 class Plugin(Protocol):
     """A first-party module registered once at startup.
 
@@ -758,6 +949,11 @@ class KernelExtensions:
     #: None: model calls are neither admitted by credit nor metered.
     model_meter: ModelMeter | None = None
     answer_gates: tuple[AnswerGate, ...] = ()
+    outcome_classifiers: tuple[OutcomeClassifier, ...] = ()
+    hold_checks: tuple[HoldCheck, ...] = ()
+    run_participants: tuple[RunParticipant, ...] = ()
+    agent_choices: tuple[AgentChoice, ...] = ()
+    follow_throughs: tuple[FollowThrough, ...] = ()
     plugins: tuple[Plugin, ...] = ()
     _sealed: bool = field(default=False, repr=False)
 
@@ -885,6 +1081,28 @@ class KernelExtensions:
     def add_answer_gate(self, gate: AnswerGate) -> None:
         self._open()
         self.answer_gates = (*self.answer_gates, _unique(self.answer_gates, gate, "answer gate"))
+
+    def add_outcome_classifier(self, classifier: OutcomeClassifier) -> None:
+        self._open()
+        self.outcome_classifiers = (*self.outcome_classifiers,
+                                    _unique(self.outcome_classifiers, classifier, "outcome classifier"))
+
+    def add_hold_check(self, check: HoldCheck) -> None:
+        self._open()
+        self.hold_checks = (*self.hold_checks, _unique(self.hold_checks, check, "hold check"))
+
+    def add_run_participant(self, participant: RunParticipant) -> None:
+        self._open()
+        self.run_participants = (*self.run_participants,
+                                 _unique(self.run_participants, participant, "run participant"))
+
+    def add_agent_choice(self, choice: AgentChoice) -> None:
+        self._open()
+        self.agent_choices = (*self.agent_choices, _unique(self.agent_choices, choice, "agent choice"))
+
+    def add_follow_through(self, policy: FollowThrough) -> None:
+        self._open()
+        self.follow_throughs = (*self.follow_throughs, _unique(self.follow_throughs, policy, "follow-through"))
 
     def seal(self) -> None:
         self._sealed = True
@@ -1272,6 +1490,97 @@ async def check_answer_gates(session_id: str, questions: list, answers: list) ->
 def accept_answer_locked(session, questions: list, answers: list) -> None:
     for gate in extensions().answer_gates:
         gate.accepted_locked(session, questions, answers)
+
+
+# ---------------------------------------------------------------------------
+# Typed outcomes, Task holds, run participants and turn policies: the kernel's
+# call points (docs/kernel-refactor/assistant-outcomes.md has the per-site table)
+# ---------------------------------------------------------------------------
+
+
+def refusal_of(error: BaseException) -> Refusal | None:
+    """How the kernel reads ``error``: the kernel's own refusal, else the first classifier's answer."""
+    if isinstance(error, StepRefused):
+        return Refusal(Outcome.FAIL_STEP, error.code, str(error), plugin="kernel")
+    for classifier in extensions().outcome_classifiers:
+        refusal = classifier.classify(error)
+        if refusal is not None:
+            return refusal
+    return None
+
+
+def outcome_of(error: BaseException) -> Outcome | None:
+    refusal = refusal_of(error)
+    return None if refusal is None else refusal.outcome
+
+
+def refused(error: BaseException) -> Refusal | None:
+    """``error`` as a refusal a site closes its own operation on (``REFUSALS``), else None."""
+    refusal = refusal_of(error)
+    return refusal if refusal is not None and refusal.outcome in REFUSALS else None
+
+
+async def hold_locked(db, session, point: HoldPoint, *, lock: bool = False, claims=()) -> Any:
+    """The first registered hold of ``session`` at ``point``, inside the caller's transaction; None when free."""
+    for check in extensions().hold_checks:
+        hold = await check.held_locked(db, session, point, lock=lock, claims=tuple(claims))
+        if hold is not None:
+            return hold
+    return None
+
+
+async def require_unheld_locked(db, session, point: HoldPoint, *, lock: bool = False, claims=()) -> None:
+    """Every hold check at ``point`` in the caller's transaction; a held one raises its plugin's exception."""
+    for check in extensions().hold_checks:
+        await check.require_locked(db, session, point, lock=lock, claims=tuple(claims))
+
+
+async def hold_of(session_id: str, user_id: str, point: HoldPoint) -> Any:
+    """The first registered hold at ``point``, each check in its own transaction; None when free."""
+    for check in extensions().hold_checks:
+        hold = await check.held(session_id, user_id, point)
+        if hold is not None:
+            return hold
+    return None
+
+
+async def require_unheld(session_id: str, user_id: str, point: HoldPoint, *, abort=None) -> None:
+    """Every hold check at ``point`` in its own transaction; a held one sets ``abort`` and raises."""
+    for check in extensions().hold_checks:
+        await check.require(session_id, user_id, point, abort=abort)
+
+
+async def run_reserved_locked(db, session, state, claims=()) -> None:
+    for participant in extensions().run_participants:
+        await participant.reserved_locked(db, session, state, tuple(claims))
+
+
+async def run_recovered_locked(db, session, state, record) -> None:
+    for participant in extensions().run_participants:
+        await participant.recovered_locked(db, session, state, record)
+
+
+async def run_released_locked(db, session, ending_run: Mapping[str, Any]) -> None:
+    for participant in extensions().run_participants:
+        await participant.released_locked(db, session, ending_run)
+
+
+async def choose_agent(session, user_message_id: str) -> str | None:
+    """The first registered agent choice for this turn, or None to keep the turn's own agent."""
+    for choice in extensions().agent_choices:
+        agent = await choice.agent_for_turn(session, user_message_id)
+        if agent is not None:
+            return agent
+    return None
+
+
+async def follow_through_reminder(reply: StoppedReply) -> str | None:
+    """The first registered follow-through reminder for this stopped reply, or None."""
+    for policy in extensions().follow_throughs:
+        reminder = await policy.reminder(reply)
+        if reminder is not None:
+            return reminder
+    return None
 
 
 # ---------------------------------------------------------------------------

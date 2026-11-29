@@ -198,6 +198,34 @@ async def test_failed_summary_or_transaction_never_applies_a_summary(monkeypatch
         await lease.release(session_status='idle')
 
 
+@pytest.mark.parametrize('kind', ['hold', 'plan', 'refusal', 'budget', 'other'])
+async def test_a_refused_replacement_keeps_history_and_anything_else_reaches_the_caller(monkeypatch, kind):
+    """An assistant refusal of the replacement is a rejected summary (tests/unit/test_assistant_outcomes.py)."""
+    from tests.unit.test_assistant_outcomes import raised
+    ctx, lease, _, original_id, _ = await initial()
+    error = raised(kind)
+    async def provider(**kwargs):
+        yield {'type': 'text_delta', 'text': 'DIAGNOSTIC_ONLY_SUMMARY'}
+        yield {'type': 'finish', 'reason': 'stop', 'usage': {}}
+    async def refuse(**kwargs):
+        raise error
+    monkeypatch.setattr('agent.llm.stream_llm', provider)
+    from session import event_range
+    monkeypatch.setattr(event_range, 'finalize_compaction_replacement', refuse)
+    try:
+        if kind in {'budget', 'other'}:
+            with pytest.raises(type(error)) as caught:
+                await compact(ctx)
+            assert caught.value is error
+        else:
+            assert await compact(ctx) == 'stop'
+        assert not await events(ctx, REPLACED)
+        surface = await load_canonical_model_surface(ctx.session_id, user_id=ctx.user_id, run_fence=ctx.run_fence)
+        assert original_id in {item.id for item in surface.messages}
+    finally:
+        await lease.release(session_status='idle')
+
+
 async def test_failed_summary_attempt_is_never_replayed_as_history(monkeypatch):
     ctx, lease, _, _, _ = await initial()
     async def provider(**kwargs):

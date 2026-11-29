@@ -323,13 +323,17 @@ async def _summary_stream(*, abort: asyncio.Event | None = None, provenance=None
     from agent.llm import stream_llm
     from agent.processor import _iter_until_abort
 
-    from assistant.budget import current, AssistantBudgetExceeded
+    from assistant.budget import current
     budget = current.get()
     if budget is not None and getattr(kwargs.get("ctx"), "session_id", None) == budget.lease.session_id:
         from core.identifier import ascending
         try:
             await budget.admit("request", ascending("compaction"))
-        except AssistantBudgetExceeded as exc:
+        except Exception as exc:
+            # A spent turn budget interrupts the summary; the turn settles it.
+            from agent.extensions import Outcome, outcome_of
+            if outcome_of(exc) is not Outcome.END_TURN:
+                raise
             raise CompactionInterrupted() from exc
     checkpoint = (await provenance.requested(kwargs["messages"], kwargs["model_id"], kwargs["billing_kind"])
                   if provenance else None)
@@ -649,7 +653,6 @@ async def process_compaction(
     if stage_summary:
         instructions = STAGE_SUMMARY_RULES
     summary_prompt = COMPACTION_PROMPT + ("\n\n" + instructions if instructions else "")
-    from assistant.policy import AssistantError
     messages = await project_compaction_memory_view(messages, session_id=session_id, user_id=user_id)
     # Old tool results may still hold the only source URL or media timestamp.
     # Let the stage summary read them before replacing the covered model view.
@@ -878,7 +881,11 @@ async def process_compaction(
             run_fence=run_fence,
             assistant_manifest=provenance.receipt() if provenance else None,
         )
-    except (StableEventRangeDriftError, SummaryNotCompactError, AssistantError) as exc:
+    except Exception as exc:
+        # A plugin's refusal of the replacement (agent.extensions.REFUSALS) is a rejected summary too.
+        from agent.extensions import refused
+        if not isinstance(exc, (StableEventRangeDriftError, SummaryNotCompactError)) and refused(exc) is None:
+            raise
         log.warning(f"Compaction replacement rejected: {exc}")
         text_part.text = summary_text
         await save_part(text_part, user_id=user_id, run_fence=run_fence)

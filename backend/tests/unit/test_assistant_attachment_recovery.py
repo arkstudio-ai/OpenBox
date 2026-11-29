@@ -145,6 +145,22 @@ async def test_preparation_interruption_does_not_consume_delivery_budget(direct,
     await cleanup.release(session_status="idle")
 
 
+@pytest.mark.parametrize("kind", ["budget", "plan", "refusal"])
+async def test_any_other_assistant_refusal_is_one_delivery_failure(direct, monkeypatch, kind):
+    """Only a Task hold interrupts delivery (tests/unit/test_assistant_outcomes.py)."""
+    from tests.unit.test_assistant_outcomes import raised
+    lease, assets, _ = direct
+    async def refuse(*_args, **_kwargs):
+        raise raised(kind)
+    monkeypatch.setattr("sandbox.assets.deliver_asset_ids", refuse)
+    await recovery._run_recovered_prompt(lease, assets)
+    assert len(await failures(lease)) == 1
+    record = await record_for(lease)
+    assert record.phase == "reserved"
+    cleanup = await reserve_recovered_run(record, initial_phase="finalizing")
+    await cleanup.release(session_status="idle")
+
+
 async def test_concurrent_terminal_delivery_failure_has_one_public_error(direct, monkeypatch):
     lease, assets, _ = direct
     async def fail(*_args, **_kwargs):

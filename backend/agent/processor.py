@@ -36,6 +36,7 @@ from agent.agent import get_agent
 from agent.context_pressure import compact_after_overflow
 from agent.doom_loop import DOOM_LOOP_THRESHOLD, is_repeat_of_recent
 from agent.driver import LeaseLostError
+from agent.extensions import Outcome, outcome_of, refusal_of
 from agent.hooks import ToolHooks
 from agent.llm import provider_tool_binding, stream_llm
 from agent.provider_retry import (  # noqa: F401 - the replay limits are re-exported for tests
@@ -45,7 +46,6 @@ from agent.provider_retry import (  # noqa: F401 - the replay limits are re-expo
 )
 from agent.retry import ContextOverflowError, is_context_overflow, is_retryable, retry_delay
 from agent.step_result import StepOutcome, StepResult  # noqa: F401 - re-exported for the loop and tests
-from assistant.scheduling import TaskSchedulingHeld
 from agent.tool_scheduler import (
     DEFAULT_TOOL_BODY_TIMEOUT_SECONDS,
     ScheduledToolCall,
@@ -537,12 +537,12 @@ async def process_step(
         await _on_context_overflow(s)
     except LeaseLostError:
         raise
-    except TaskSchedulingHeld:
-        await _on_scheduling_held(s)
     except Exception as e:
         if isinstance(e, RunRevoked):
             raise
-        return await _on_step_error(s, e)
+        if outcome_of(e) is not Outcome.ABORT:
+            return await _on_step_error(s, e)
+        await _on_scheduling_held(s)
     return await _finish_response(s)
 
 
@@ -1275,13 +1275,23 @@ def _scheduled_call(s: _Step, tc_event: dict) -> ScheduledToolCall:
     )
 
 
-def _held_outcome(s: _Step, tool_part, *, started=False, error=None):
-    """A call stopped by a scheduling hold or an exhausted assistant budget; the step aborts."""
+#: The outcomes that stop a tool call where it is: its card closes, and the step aborts.
+_STOPS_TOOL_CALL = frozenset({Outcome.ABORT, Outcome.END_TURN})
+
+
+def _stopped_call(error: BaseException):
+    """``error``'s refusal when it stops a tool call (a Task hold, a spent turn budget), else None."""
+    refusal = refusal_of(error)
+    return refusal if refusal is not None and refusal.outcome in _STOPS_TOOL_CALL else None
+
+
+def _held_outcome(s: _Step, tool_part, refusal, *, started=False):
+    """A call stopped by a held Task or a spent turn budget (``refusal``); the step aborts."""
     s.abort.set()
     tool_part.status = ToolStatus.ERROR
-    tool_part.title = "Assistant budget exhausted" if error else "Task scheduling held"
-    tool_part.error = str(error) if error else "Task paused before dispatch." if not started else "Task paused during this tool; verify its outcome."
-    tool_part.metadata = {**(tool_part.metadata or {}), "failure_code": "ASSISTANT_TURN_BUDGET" if error else "ASSISTANT_TASK_HELD",
+    tool_part.title = refusal.title
+    tool_part.error = refusal.tool_error(started)
+    tool_part.metadata = {**(tool_part.metadata or {}), "failure_code": refusal.code,
         "execution_outcome": "unknown" if started else "not_started"}
     return _ToolCallOutcome(tool_part)
 
@@ -1453,16 +1463,16 @@ async def _prepare_tool_call(s: _Step, state: dict, tc_event: dict) -> ToolCallP
         "abandon_execute",
     ))
     if staged_hooks:
-        from assistant.budget import AssistantBudgetExceeded
         try:
             hook_prepared = await s.hooks.prepare_execute(
                 str(canonical_tool_id), tool_info.execute, tool_args, s.ctx,
                 part_id=tool_part.id, isolate_context=parallel_safe,
             )
-        except TaskSchedulingHeld:
-            return ToolCallPreparation.ready(_held_outcome(s, tool_part))
-        except AssistantBudgetExceeded as exc:
-            return ToolCallPreparation.ready(_held_outcome(s, tool_part, error=exc))
+        except Exception as exc:
+            stopped = _stopped_call(exc)
+            if stopped is None:
+                raise
+            return ToolCallPreparation.ready(_held_outcome(s, tool_part, stopped))
         state["hook_prepared"] = hook_prepared
         if hook_prepared.blocked_result is not None:
             return ToolCallPreparation.ready(_ToolCallOutcome(
@@ -1474,16 +1484,15 @@ async def _prepare_tool_call(s: _Step, state: dict, tc_event: dict) -> ToolCallP
         async def staged_body() -> _ToolCallOutcome:
             await _assert_current(s)
             from question.question import QuestionSuspended
-            from assistant.budget import AssistantBudgetExceeded
             try:
                 hook_outcome = await s.hooks.dispatch_execute(hook_prepared)
             except QuestionSuspended as suspended:
                 return _waiting_outcome(s, tool_part, suspended)
-            except TaskSchedulingHeld:
-                return _held_outcome(s, tool_part, started=getattr(
-                    hook_prepared.run_ctx, "_body_started", None) is not None)
-            except AssistantBudgetExceeded as exc:
-                return _held_outcome(s, tool_part, error=exc, started=getattr(
+            except Exception as exc:
+                stopped = _stopped_call(exc)
+                if stopped is None:
+                    raise
+                return _held_outcome(s, tool_part, stopped, started=getattr(
                     hook_prepared.run_ctx, "_body_started", None) is not None)
             return _ToolCallOutcome(
                 tool_part,
@@ -1665,7 +1674,7 @@ async def _on_context_overflow(s: _Step) -> None:
 
 
 async def _on_scheduling_held(s: _Step) -> None:
-    """A durable hold stops dispatch; the step still closes."""
+    """A durable hold (``Outcome.ABORT``) stops dispatch; the step still closes."""
     s.abort.set()
     s.finish_reason = "aborted"
 

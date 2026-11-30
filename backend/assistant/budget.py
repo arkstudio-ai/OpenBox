@@ -93,6 +93,11 @@ class TurnBudget:
             await asyncio.gather(self.watcher, return_exceptions=True)
             self.watcher = None
 
+    @property
+    def final_reply_prompt(self):
+        from assistant.runtime import LAST_REQUESTS_PROMPT
+        return LAST_REQUESTS_PROMPT
+
     def needs_reply(self, step):
         # Reserve a reply before starting another tool/model round. Slow
         # providers need more than the old fixed 30-second final allowance.

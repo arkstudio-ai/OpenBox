@@ -666,19 +666,14 @@ class ToolHooks(ToolPermissionPolicy):
         args: dict,
         ctx: ToolContext | None,
     ) -> ToolResult | None:
-        """The assistant's refusal, checked before any permission rule."""
+        """Run kind-owned call restrictions before asking for permission."""
+        from agent.extensions import extensions
+
         if ctx is not None and ctx.session_id and ctx.user_id:
-            from assistant.runtime import authorize_assistant_tool
-            try:
-                await authorize_assistant_tool(ctx, tool_id, args)
-            except Exception as exc:
-                # A refusal (agent.extensions.REFUSALS) goes back to the model as the tool's result.
-                from agent.extensions import refused
-                refusal = refused(exc)
-                if refusal is None:
-                    raise
-                return ToolResult(title="Assistant action unavailable", output=refusal.message,
-                                  metadata={"blocked": True, "error_code": refusal.code})
+            for policy in extensions().session_kinds.values():
+                authorize = getattr(policy, "authorize_tool", None)
+                if authorize is not None and (refusal := await authorize(ctx, tool_id, args)) is not None:
+                    return refusal
         return None
 
     async def _canonical_permission_patterns(

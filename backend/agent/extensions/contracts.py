@@ -986,7 +986,11 @@ class RunParticipant(Protocol):
 
 
 class AgentChoice(Protocol):
-    """Chooses a turn's agent instead of the one its user message names; None leaves it."""
+    """Chooses a turn's agent. Returning None preserves the user's selection.
+
+    A choice can implement validate_request(messages, ctx) to check the frozen
+    prefix, and revision_fragment(last_user, ctx) to contribute review guidance.
+    """
 
     name: str
 
@@ -1045,6 +1049,7 @@ class TurnBudget(Protocol):
     for the final answer instead of another round; ``error`` (a step error's
     ``code``/``message``) is set once spent, and ``reconcile_error`` may
     rewrite it; ``close`` stops its clock and may be called more than once.
+    Budgets may supply ``final_reply_prompt`` when requesting a final answer.
     """
 
     @property
@@ -1108,7 +1113,11 @@ class KindStep:
 
 
 class SessionStepPolicy(Protocol):
-    """Projection, request context and completion for one model step."""
+    """Projection, request context and completion for one model step.
+
+    Session kinds can implement authorize_tool(ctx, tool_id, args) to refuse
+    a call before permission is requested. Each policy checks its ownership.
+    """
 
     async def step_view(self, step: KindStep) -> Any: ...
     def view_tools(self, view: Any) -> frozenset[str] | None: ...

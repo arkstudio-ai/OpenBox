@@ -309,6 +309,14 @@ class PlanAgentChoice:
 
     name = "assistant.plans"
 
+    async def validate_request(self, messages, ctx):
+        from assistant.plans import validate_context
+        return await validate_context(messages, ctx)
+
+    async def revision_fragment(self, last_user, ctx):
+        from assistant.review_guard import context_fragment
+        return await context_fragment(last_user, ctx)
+
     async def agent_for_turn(self, session, user_message_id):
         from assistant.plans import agent_for_turn
         return await agent_for_turn(session, user_message_id)

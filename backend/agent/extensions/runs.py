@@ -131,3 +131,20 @@ async def follow_through_reminder(reply: StoppedReply) -> str | None:
         if reminder is not None:
             return reminder
     return None
+
+
+async def validate_request_context(messages, ctx) -> bool:
+    """Recheck each turn policy against this exact provider request prefix."""
+    needs_recheck = False
+    for policy in extensions().agent_choices:
+        check = getattr(policy, "validate_request", None)
+        if check is not None and await check(messages, ctx):
+            needs_recheck = True
+    return needs_recheck
+
+
+async def revision_fragments(last_user, ctx):
+    for policy in extensions().agent_choices:
+        render = getattr(policy, "revision_fragment", None)
+        if render is not None and (fragment := await render(last_user, ctx)):
+            yield fragment

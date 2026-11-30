@@ -125,7 +125,7 @@ REQUIRED = (
     ("the desktop resource fence around tool bodies", "sandbox", _has("tool_wrappers", "sandbox.resource_scope")),
     ("the outcome classifier for the assistant's refusals", "assistant", _has("outcome_classifiers", "assistant")),
     ("the assistant session kind (owner only, not deletable, its own agent)", "assistant",
-     lambda r: "assistant" in r.session_kinds),
+     lambda r: callable(getattr(r.session_kinds.get("assistant"), "authorize_tool", None))),
     ("the transient memory output rule (memory text is never saved as history)", "memory.cleanup",
      _has("transient_outputs", "memory.transient_reads")),
     ("the memory isolation of sessions that must not see a person's context", "memory.cleanup",
@@ -158,7 +158,9 @@ REQUIRED = (
     ("the assistant's answer interpreters (Task setup, placement, confirmation)", "assistant",
      _has("answer_interpreters", "assistant.task_setup", "assistant.placement", "assistant.confirmation")),
     ("the placement answer's new project name", "assistant", _has("answer_extras", "placement_project_name")),
-    ("the agent an applied plan decision chooses", "assistant", _has("agent_choices", "assistant.plans")),
+    ("the agent an applied plan decision chooses", "assistant", lambda r: any(item.name == "assistant.plans"
+                   and callable(getattr(item, "validate_request", None))
+                   and callable(getattr(item, "revision_fragment", None)) for item in r.agent_choices)),
     ("the follow-through reminders", "assistant", _has("follow_throughs", "assistant.follow_through")),
     ("the account settings section of the user's own chats", "assistant",
      _has("prompt_sections", "assistant.account_settings")),

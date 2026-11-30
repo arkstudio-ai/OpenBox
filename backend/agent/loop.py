@@ -1668,9 +1668,9 @@ async def _build_projected_llm_messages(
     if not for_compaction and not _step_read_scope(r).history:
         start = next((i for i, message in enumerate(projected_messages) if message.id == r.last_user.id), None)
         projected_messages = projected_messages[start:] if start is not None else []
-    from assistant.plans import validate_context
+    from agent.extensions.runs import revision_fragments, validate_request_context
     with latency_span("request.plan_authorization"):
-        r.plan_review_context_present = await validate_context(projected_messages, r.ctx)
+        r.plan_review_context_present = await validate_request_context(projected_messages, r.ctx)
     from agent.extensions import history_needs_refresh, project_history
     projected_messages = await project_history(projected_messages, ctx=r.ctx, for_compaction=for_compaction)
     if r.assistant_view is not None:
@@ -1725,9 +1725,7 @@ async def _build_projected_llm_messages(
             if contribution.fragment:
                 result = _prepend_to_last_user(result, contribution.fragment)
     if not for_compaction:
-        from assistant.review_guard import context_fragment as revision_context
-        revision_fragment = await revision_context(r.last_user, r.ctx)
-        if revision_fragment:
+        async for revision_fragment in revision_fragments(r.last_user, r.ctx):
             result = _prepend_to_last_user(result, revision_fragment)
     # Reminder persistence (plan transitions) happens before the
     # final checkpoint on the sizing pass below. Re-running this
@@ -1765,8 +1763,8 @@ async def _build_projected_llm_messages(
         result.append({"role": "user", "content": MAX_STEPS_PROMPT})
     elif (not for_compaction and r.main_budget is not None
             and r.main_budget.needs_reply(r.step)):
-        from assistant.runtime import LAST_REQUESTS_PROMPT
-        result.append({"role": "user", "content": LAST_REQUESTS_PROMPT})
+        prompt = getattr(r.main_budget, "final_reply_prompt", MAX_STEPS_PROMPT)
+        result.append({"role": "user", "content": prompt})
     # Fetch image bytes only for the actual provider-shaped path.
     media_sources, inline_media = recording.media_capture(r.ctx, recording.enabled(r.user_id))
     r.ctx._resource_image_inputs = {} if isinstance(getattr(r.sandbox, "desktop_id", None), str) else None

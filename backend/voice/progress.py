@@ -48,7 +48,7 @@ STEPS = {
     "decisions.propose": ("在记下你的决定", "noting your decision"),
     "briefing.configure": ("在设置每日简报", "setting up the daily briefing"),
     "batch": ("在同时查几样东西", "checking a few things at once"),
-    "status.credits": ("在看积分还剩多少", "checking your credits"),
+    "status.credits": ("在看额度还剩多少", "checking your credits"),
     "status.resources": ("在看云电脑能不能用", "checking whether the cloud desktop is ready"),
     "status.publishing": ("在看发布渠道通不通", "checking the publishing route"),
     "status.skills": ("在看能用哪些技能", "checking the available skills"),

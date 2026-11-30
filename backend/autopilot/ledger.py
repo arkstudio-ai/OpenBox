@@ -117,7 +117,7 @@ def reserve(run: RunLedger, *, kind: str, credits: Decimal | str | float, note: 
     if run.stopped_reason:
         return False, f"run already stopped: {run.stopped_reason}"
     if run.reserved + amount > run.cap:
-        run.stopped_reason = (f"预算上限 {run.cap} 积分：已预留 {run.reserved}，再加 {kind} {amount}（{note}）会超出；"
+        run.stopped_reason = (f"预算上限 {run.cap} 额度：已预留 {run.reserved}，再加 {kind} {amount}（{note}）会超出；"
                               "停止新的付费步骤，已完成的照常发布并写入报告")
         run.events.append({"kind": "budget_stop", "note": run.stopped_reason, "at": time.time()})
         return False, run.stopped_reason
@@ -206,8 +206,8 @@ async def report(run: RunLedger, *, items: list[dict]) -> dict:
     from zoneinfo import ZoneInfo
 
     lines = [f"# 自动营销运行报告 · {run.started_at.astimezone(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M')}",
-             f"模型档位 {tier(run.template.model_tier).label}（{tier(run.template.model_tier).model_id}）· 预算上限 {_fmt(run.cap)} 积分 · "
-             f"本次实际落账 {_fmt(total)} 积分（{n} 笔）" + (f" · 预留估价 {_fmt(run.reserved)}" if run.reservations else ""),
+             f"模型档位 {tier(run.template.model_tier).label}（{tier(run.template.model_tier).model_id}）· 预算上限 {_fmt(run.cap)} 额度 · "
+             f"本次实际落账 {_fmt(total)} 额度（{n} 笔）" + (f" · 预留估价 {_fmt(run.reserved)}" if run.reservations else ""),
              f"成片 {len([i for i in items if i.get('final_asset_id')])} 条 · 已发布 {len(published)} · 待扫码/降级 {len(degraded)} · 弃用 {len(dropped)}"]
     lines.append("费用口径：统计到报告生成这一刻本次运行会话的账单行；报告之后的回复不计。")
     if run.stopped_reason:
@@ -225,7 +225,7 @@ async def report(run: RunLedger, *, items: list[dict]) -> dict:
         if it.get("intro") or it.get("topics"):
             lines.append(f"- 简介：{it.get('intro') or ''} " + " ".join(f"#{t}" for t in (it.get("topics") or [])))
         if it.get("credits"):
-            lines.append(f"- 花费：{it['credits']} 积分")
+            lines.append(f"- 花费：{it['credits']} 额度")
         if it.get("dropped_reason"):
             lines.append(f"- ❌ 弃用：{it['dropped_reason']}")
         elif pub:

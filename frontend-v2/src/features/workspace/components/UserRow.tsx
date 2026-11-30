@@ -67,6 +67,15 @@ export function UserRow({ sessionCount, showCredits = true }: UserRowProps) {
             {t("adminConsole")}
           </MenuItem>
         )}
+        <MenuItem
+          onClick={() => {
+            setMenuOpen(false)
+            window.open("/help.html", "_blank", "noopener")
+          }}
+        >
+          {/* eslint-disable-next-line i18next/no-literal-string -- demo build */}
+          帮助文档
+        </MenuItem>
         <MenuItem onClick={signOut}>{t("common:action.signOut", { ns: "common" })}</MenuItem>
       </Menu>
       <div className="hover:bg-n200 flex items-center gap-2.5 rounded-full px-2.5 py-2">
@@ -74,7 +83,7 @@ export function UserRow({ sessionCount, showCredits = true }: UserRowProps) {
           className="bg-n800 text-bg flex size-7 flex-none items-center justify-center rounded-full text-sm font-semibold uppercase"
           aria-hidden
         >
-          {(user?.username ?? "?").slice(0, 1)}
+          {(user?.demo?.merchant_name ?? user?.username ?? "?").slice(0, 1)}
         </span>
         <button
           type="button"
@@ -82,10 +91,10 @@ export function UserRow({ sessionCount, showCredits = true }: UserRowProps) {
           title={t("viewCredits")}
           onClick={() => navigate(paths.billing("usage"))}
         >
-          <span className="text-md truncate font-medium">{user?.username}</span>
+          <span className="text-md truncate font-medium">{user?.demo?.login ?? user?.username}</span>
           {showCredits && <CreditLine />}
           <span className="sr-only">
-            {t("userLine", { role: user?.role ?? "user", count: sessionCount })}
+            {t("userLine", { role: user?.role === "admin" ? "管理员" : "成员", count: sessionCount })}
           </span>
         </button>
         <button

@@ -75,8 +75,8 @@ class PlanInsufficientCredits(ValueError):
         self.required, self.available = required, available
         self.shortfall = max(Decimal(0), required - available)
         super().__init__(
-            f"积分不足以完成本计划：预估需要 {_text(required)} 积分，当前可用 {_text(available)}，"
-            f"还差 {_text(self.shortfall)}；请先充值或缩减镜头数/时长后再确认")
+            f"额度不足以完成本计划：预估需要 {_text(required)} 额度，当前可用 {_text(available)}，"
+            f"还差 {_text(self.shortfall)}；请联系管理员补充额度，或缩减镜头数/时长后再确认")
 
 
 def _text(value: Decimal | None) -> str:

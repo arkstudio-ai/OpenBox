@@ -5,7 +5,7 @@
 // allowed app-global stores (ENGINEERING_SPEC §7.5). Applies data-attrs on
 // <html>; persists locally at once and to server prefs when authenticated.
 import { create } from "zustand"
-import i18n, { persistLanguage, type AppLanguage } from "@/shared/i18n"
+import i18n, { type AppLanguage } from "@/shared/i18n"
 import { http } from "@/shared/api/http"
 import { useAuthStore } from "@/shared/api/auth-store"
 import type { UserPreferences } from "@/shared/types/api"
@@ -181,13 +181,8 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => {
       const view = await http.post<unknown>("/api/assistant/intro", event)
       if (useAuthStore.getState().user?.id === userId) get().applyAssistantView(view)
     },
-    setLanguage: (language) => {
-      set({ language })
-      void i18n.changeLanguage(language)
-      persistLanguage(language)
-      const s = get()
-      persist(s)
-    },
+    // Demo build: the language is fixed (see shared/i18n).
+    setLanguage: () => undefined,
     hydrateFromServer: (prefs, ownerId) => {
       if (ownerId !== undefined && useAuthStore.getState().user?.id !== ownerId) return
       const extra = (prefs.extra ?? {}) as Record<string, unknown>
@@ -213,13 +208,6 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => {
       set(patch)
       const s = get()
       applyDom(s.theme, s.mode, s.fontSize)
-      if (extra.locale === "zh-CN" || extra.locale === "en-US") {
-        if (extra.locale !== s.language) {
-          set({ language: extra.locale })
-          void i18n.changeLanguage(extra.locale)
-          persistLanguage(extra.locale)
-        }
-      }
       localStorage.setItem(
         LOCAL_KEY,
         JSON.stringify({

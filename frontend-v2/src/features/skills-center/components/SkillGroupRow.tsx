@@ -1,5 +1,6 @@
 // One installed group: the row, the reason it is off the shelf, and — for a
 // pack — the skills that came with it.
+import { skillDescription, skillName } from "@/shared/demo/labels"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ChevronDown, ChevronRight, CloudOff, Download, Trash2, UploadCloud } from "lucide-react"
@@ -48,8 +49,12 @@ export function SkillGroupRow({ group, unmetFor, actions }: Props) {
     <div>
       <EntryRow
         icon={group.icon}
-        name={group.name}
-        description={group.isPack ? group.members.map((m) => m.name).join(", ") : group.description}
+        name={skillName(group.name)}
+        description={
+          group.isPack
+            ? group.members.map((m) => skillName(m.name)).join("、")
+            : skillDescription(group.name, group.description)
+        }
         warning={missing.length ? t("mine.missingDependency", { names: missing.join(", ") }) : undefined}
         onFixWarning={missing.length ? () => actions.fixDependencies(group.members[0]) : undefined}
         fixLabel={t("deps.fixNow")}
@@ -130,8 +135,10 @@ export function SkillGroupRow({ group, unmetFor, actions }: Props) {
         <ul className="border-hair ms-6 mt-1 flex flex-col gap-1 border-s ps-3">
           {group.members.map((member) => (
             <li key={member.name} className="flex items-baseline gap-2 py-0.5">
-              <span className="text-ink text-xs">{member.name}</span>
-              <span className="text-n600 min-w-0 flex-1 truncate text-xs">{member.description}</span>
+              <span className="text-ink text-xs">{skillName(member.name)}</span>
+              <span className="text-n600 min-w-0 flex-1 truncate text-xs">
+                {skillDescription(member.name, member.description)}
+              </span>
             </li>
           ))}
         </ul>

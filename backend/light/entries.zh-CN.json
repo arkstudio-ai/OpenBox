@@ -8,7 +8,7 @@
       "kind": "primary",
       "skill": "light-video",
       "default_tier": "low",
-      "price_hint": "15 秒省钱档约 4 积分",
+      "price_hint": "15 秒省钱档约 4 额度",
       "requires": {},
       "steps": [
         {
@@ -158,7 +158,7 @@
       "kind": "primary",
       "skill": "poster-maker",
       "default_tier": null,
-      "price_hint": "每张约 0.5 积分",
+      "price_hint": "每张约 0.5 额度",
       "requires": {},
       "steps": [
         {
@@ -201,7 +201,7 @@
       "kind": "primary",
       "skill": "footage-edit",
       "default_tier": null,
-      "price_hint": "60 秒内成片 5 积分 + 素材每分钟 1 积分",
+      "price_hint": "60 秒内成片 5 额度 + 素材每分钟 1 额度",
       "requires": {},
       "steps": [
         {
@@ -248,7 +248,7 @@
       "kind": "primary",
       "skill": "menu-maker",
       "default_tier": null,
-      "price_hint": "约 1 积分 / 版",
+      "price_hint": "约 1 额度 / 版",
       "requires": {},
       "steps": [
         {
@@ -334,7 +334,7 @@
       "kind": "secondary",
       "skill": "douyin-desktop-publish",
       "default_tier": null,
-      "price_hint": "套餐内免费",
+      "price_hint": "席位内免费",
       "requires": {
         "desktop": true
       },
@@ -377,7 +377,7 @@
       "kind": "secondary",
       "skill": "business-operations",
       "default_tier": null,
-      "price_hint": "套餐内免费",
+      "price_hint": "席位内免费",
       "requires": {
         "desktop": true,
         "binding": "douyin"
@@ -413,7 +413,7 @@
       "kind": "secondary",
       "skill": "business-operations",
       "default_tier": null,
-      "price_hint": "套餐内免费",
+      "price_hint": "席位内免费",
       "requires": {
         "desktop": true
       },

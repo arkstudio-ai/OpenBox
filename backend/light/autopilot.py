@@ -50,8 +50,8 @@ VARIATIONS = (
     "这一次镜头环绕主体半圈，光线更暖。",
 )
 DONE_TEXT = "今天这条做好了（{when} 自动做的）。不想要了，在「我的 → 托管中的事」里暂停或取消。"
-SKIP_CAP_TEXT = "今天这条没做：预计 {quote} 积分，超过了你设的每次上限 {cap} 积分。可以在「托管中的事」里调高上限。"
-SKIP_BALANCE_TEXT = "今天这条没做：积分不够了。充值或等每周额度到账后会接着做。"
+SKIP_CAP_TEXT = "今天这条没做：预计 {quote} 额度，超过了你设的每次上限 {cap} 额度。可以在「托管中的事」里调高上限。"
+SKIP_BALANCE_TEXT = "今天这条没做：额度不够了。请联系管理员补充额度后会接着做。"
 FAILED_TEXT = "今天这条没做成，明天到点会再试一次。"
 _RUN_COPY = {
     "en-US": {
@@ -297,7 +297,7 @@ async def create(*, user_id: str, workspace_id: str, session_id: str, asset_id: 
     name = f"省心托管 · {TASK_LABELS[task]}"
     created = await cron_service.add(user_id, CronJobCreate(
         project_id=session.project_id, session_id=session_id, name=name,
-        description=f"{template.when.label()} · 每次最多 {_plain(template.credits_cap_per_run)} 积分",
+        description=f"{template.when.label()} · 每次最多 {_plain(template.credits_cap_per_run)} 额度",
         schedule=CronScheduleCron(expr=template.when.cron_expr(), tz=zone),
         task_prompt=_task_prompt(template), delivery=CronDeliveryConfig(notifications_enabled=True),
         max_retries=1, template=template.public(),
@@ -317,7 +317,7 @@ def _task_prompt(template: LightAutopilotTemplate) -> str:
     }[template.task]
     publish = "；做好后发到抖音（先做发布前检查，缺登录态就只出片并说明）" if template.mode == "make_and_publish" else ""
     return (f"【省心托管】{base}{publish}。这是定时自动运行，没有人回答问题：不要调用 question，"
-            f"每次最多花 {_plain(template.credits_cap_per_run)} 积分，超了就停下并说明。结果用一两句白话交代。")
+            f"每次最多花 {_plain(template.credits_cap_per_run)} 额度，超了就停下并说明。结果用一两句白话交代。")
 
 
 async def _jobs(user_id: str, workspace_id: str) -> list[dict]:
@@ -379,7 +379,7 @@ async def update(user_id: str, workspace_id: str, job_id: str, *, repeat: str | 
     await cron_service.update(job_id, user_id, CronJobUpdate(
         schedule=CronScheduleCron(expr=when.cron_expr(), tz=(job.get("schedule") or {}).get("tz") or TIMEZONE),
         template=template.public(),
-        description=f"{when.label()} · 每次最多 {_plain(template.credits_cap_per_run)} 积分",
+        description=f"{when.label()} · 每次最多 {_plain(template.credits_cap_per_run)} 额度",
     ), workspace_id=workspace_id)
     return view(await _job(user_id, workspace_id, job_id))
 

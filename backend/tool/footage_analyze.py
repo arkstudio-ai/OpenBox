@@ -392,7 +392,7 @@ async def execute(args: FootageAnalyzeArgs, ctx: ToolContext) -> ToolResult:
     lines = [
         f"clips={len(clips)} total_footage_sec={total:.1f} analysis_credits={charged}",
         ("Production shots reuse their background review; analysis_credits covers only other clips in this call."
-         if covered else "On the plan card report the included footage analysis fee: 已含素材分析费 N 积分。"),
+         if covered else "On the plan card report the included footage analysis fee: 已含素材分析费 N 额度。"),
         *(f"refused: {item}" for item in refused),
         "clips_json=" + json.dumps(clips, ensure_ascii=False),
     ]

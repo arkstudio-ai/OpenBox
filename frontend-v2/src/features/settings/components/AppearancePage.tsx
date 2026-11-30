@@ -7,7 +7,6 @@ import {
   type ColorMode,
   type FontSize,
 } from "@/shared/appearance/store"
-import type { AppLanguage } from "@/shared/i18n"
 import { cn } from "@/shared/lib/cn"
 
 // Fixed preview values — data, not translatable copy.
@@ -15,7 +14,6 @@ const AA = "Aa"
 const DARK_BG = "#1b1a18"
 const DARK_INK = "#f3f1ec"
 const SYSTEM_SPLIT = `linear-gradient(115deg, transparent 0 48%, ${DARK_BG} 48% 100%)`
-const LANGS: AppLanguage[] = ["zh-CN", "en-US"]
 const MODES: { id: ColorMode; glyph: string }[] = [
   { id: "light", glyph: "☀" },
   { id: "system", glyph: "▢" },
@@ -36,40 +34,6 @@ function Section({ label, children }: { label: string; children: ReactNode }) {
       <span className="text-n600 text-xs">{label}</span>
       {children}
     </div>
-  )
-}
-
-function LangGrid() {
-  const { t } = useTranslation("settings")
-  const language = useAppearanceStore((s) => s.language)
-  const setLanguage = useAppearanceStore((s) => s.setLanguage)
-  const labels: Record<AppLanguage, string> = {
-    "zh-CN": t("appearance.langZh"),
-    "en-US": t("appearance.langEn"),
-  }
-  return (
-    <Section label={t("appearance.language")}>
-      <div className="grid grid-cols-2 gap-2.5">
-        {LANGS.map((id) => {
-          const on = language === id
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setLanguage(id)}
-              aria-pressed={on}
-              className={cn(
-                "bg-card flex flex-col gap-1 rounded-lg border px-4 py-3.5 text-start",
-                selBorder(on),
-              )}
-            >
-              <span className="text-base">{labels[id]}</span>
-              <span className="text-n600 text-xs">{on ? t("appearance.current") : ""}</span>
-            </button>
-          )
-        })}
-      </div>
-    </Section>
   )
 }
 
@@ -222,7 +186,6 @@ function WorkbenchSection() {
 export function AppearancePage() {
   return (
     <div className="flex flex-col gap-6">
-      <LangGrid />
       <ThemeGrid />
       <ModeGrid />
       <FontGrid />

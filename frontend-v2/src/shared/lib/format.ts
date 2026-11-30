@@ -43,23 +43,24 @@ export function formatTokens(n: number): string {
   const round = (v: number) => new Intl.NumberFormat(locale(), { maximumFractionDigits: 1 }).format(v)
   // Context windows reach seven figures, and "1,000k" is a worse way to write
   // "1M" — the thousands separator makes it read as a thousand of something.
-  if (n >= 1_000_000) return `${round(n / 1_000_000)}M`
-  if (n >= 1000) return `${round(n / 1000)}k`
+  // Demo build: Chinese units throughout.
+  if (n >= 100_000_000) return `${round(n / 100_000_000)} 亿`
+  if (n >= 10_000) return `${round(n / 10_000)} 万`
   return String(n)
 }
 
 export function formatBytes(bytes: number): string {
-  if (bytes === 0) return "0 B"
+  if (bytes === 0) return "0 字节"
   const k = 1024
-  const sizes = ["B", "KB", "MB", "GB"]
+  const sizes = ["字节", "千字节", "兆", "吉"]
   const i = Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(k)))
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`
 }
 
 export function formatDuration(seconds: number): string {
-  if (seconds < 10) return `${seconds.toFixed(1)}s`
-  if (seconds < 60) return `${Math.round(seconds)}s`
-  return `${Math.floor(seconds / 60)}m ${Math.round(seconds % 60)}s`
+  if (seconds < 10) return `${seconds.toFixed(1)} 秒`
+  if (seconds < 60) return `${Math.round(seconds)} 秒`
+  return `${Math.floor(seconds / 60)} 分 ${Math.round(seconds % 60)} 秒`
 }
 
 /** A running clock, "02:14"; the minutes keep counting past the hour. */

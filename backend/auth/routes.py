@@ -241,7 +241,11 @@ async def login(body: LoginRequest, request: Request, response: Response):
     await _check_rate_limit(f"login:{ip}", limit=5, window=60)
 
     account = body.username.strip()
-    user = await _user_repo.get_by_username(account)
+    # Demo seats: several login names sign in as one enterprise account, each
+    # with its own password (auth/demo_seats.py).
+    from auth import demo_seats
+    seat = demo_seats.resolve_login(account)
+    user = await _user_repo.get_by_username(seat.username if seat else account)
     if not user and "@" in account:
         user = await _user_repo.get_by_email(account.lower())
     if not user:
@@ -250,15 +254,19 @@ async def login(body: LoginRequest, request: Request, response: Response):
     if not user.get("is_active", True):
         raise HTTPException(status_code=403, detail="Account is disabled")
 
-    # Check lockout
-    if user.get("locked_until"):
+    # Check lockout. Seat logins skip the account-level lock (and never feed
+    # it, below): one seat's typos must not shut the enterprise's other seats
+    # out. The per-IP limit above still bounds guessing.
+    if not seat and user.get("locked_until"):
         locked = datetime.fromisoformat(user["locked_until"])
         if locked > datetime.now(timezone.utc):
             raise HTTPException(status_code=423, detail="Account locked. Try again later.")
         else:
             await _user_repo.reset_failed_login(user["id"])
 
-    if not verify_password(body.password, user.get("password_hash", "")):
+    if seat and not verify_password(body.password, seat.password_hash):
+        raise _coded_error(401, "AUTH_INVALID_CREDENTIALS", "Invalid credentials")
+    if not seat and not verify_password(body.password, user.get("password_hash", "")):
         count = await _user_repo.increment_failed_login(user["id"])
         if count >= 5:
             lock_until = datetime.now(timezone.utc) + timedelta(minutes=15)
@@ -291,7 +299,10 @@ async def login(body: LoginRequest, request: Request, response: Response):
 
     from light.mode import ui_mode
 
-    return TokenResponse(access_token=access, user=_safe_user(user), mobile_session_id=claims.get("sid"),
+    safe = _safe_user(user)
+    if seat:
+        safe["demo"] = demo_seats.for_seat(seat)
+    return TokenResponse(access_token=access, user=safe, mobile_session_id=claims.get("sid"),
                          ui_mode=await ui_mode(user["id"]))
 
 
@@ -615,4 +626,9 @@ async def update_preferences(body: PreferencesUpdate, current_user: dict = Depen
 
 def _safe_user(user: dict) -> dict:
     """Remove sensitive fields from user dict."""
-    return {k: v for k, v in user.items() if k not in ("password_hash",)}
+    safe = {k: v for k, v in user.items() if k not in ("password_hash",)}
+    from auth import demo_seats
+    demo = demo_seats.for_username(user.get("username"))
+    if demo:
+        safe["demo"] = demo
+    return safe

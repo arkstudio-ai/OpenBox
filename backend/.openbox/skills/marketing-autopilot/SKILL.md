@@ -30,7 +30,7 @@ allowed-tools:
 ## 创建模版（对话）
 
 1. **第一条回复必须一次问齐四件事**，用户已经说了的就复述确认，没说的必须问，不能自己编：账号做什么/卖什么（`account_profile`）、想跟哪些类目和不碰哪些（`categories` / `topics_blocklist`，先 `hot_trends(action="sources")` 把垂类名列给用户选）、每次几条、多久跑一次（问清是几点，按用户所在时区 Asia/Shanghai）。
-2. `autopilot_run(action="tiers")` 拿三档与参考价，用 `question` 出**选档卡**：三档各一行「档位 · 模型 · 每 15 秒约 N 积分 · 适合什么」，选项就是三档；另一问：发布方式 `自动发布（默认，用云电脑的创作者中心）` / `扫码投稿包`。
+2. `autopilot_run(action="tiers")` 拿三档与参考价，用 `question` 出**选档卡**：三档各一行「档位 · 模型 · 每 15 秒约 N 额度 · 适合什么」，选项就是三档；另一问：发布方式 `自动发布（默认，用云电脑的创作者中心）` / `扫码投稿包`。
 3. 预算：按 `videos_per_run × 单条估价（≈ 该档 15 秒参考价 + 0.2）× 1.3` 建议一个 `credits_cap_per_run`，让用户确认或改。
 4. 组装模版 JSON → `autopilot_run(action="validate_template", template=…)`；无效就按提示改。字段：`account_profile, categories, hot_source("auto"), credits_cap_per_run, videos_per_run, model_tier, tolerances(默认), publish_mode, visibility("public"), content_forms(默认全部), topics_blocklist`。
 5. `desktop_publish(action="precheck")`：自动发布模式下若创作者中心未绑定，提醒用户在授权中心绑定（`desktop_login(action="open", site="douyin_creator")`）；热点宝未绑定会退到公开热榜，也说一句。

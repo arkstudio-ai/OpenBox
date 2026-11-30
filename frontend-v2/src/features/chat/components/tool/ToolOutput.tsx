@@ -1,6 +1,7 @@
 // Structured detail column for one tool call. Dispatches on the tool's layout
 // (resolveToolLayout) and composes request/response blocks from the primitives.
 // Research tools (web_search / web_fetch) get first-class source rendering.
+import { skillName } from "@/shared/demo/labels"
 import { useTranslation } from "react-i18next"
 import { cn } from "@/shared/lib/cn"
 import { emitAppEvent } from "@/shared/events/bus"
@@ -265,11 +266,11 @@ function AgentOutput({ part, failed }: LayoutProps) {
  *  into a wall of manual the user had to scroll past to find the answer. */
 function SkillOutput({ part, failed }: LayoutProps) {
   const { t } = useTranslation("chat")
-  const name = strv((part.input ?? {}).skill) || part.title || ""
+  const name = skillName(strv((part.input ?? {}).skill) || strv((part.input ?? {}).name))
   return (
     <Wrap failed={failed}>
       <StatusLine status={part.status} />
-      {name && <div className="font-mono text-xs break-words">{name}</div>}
+      {name && <div className="text-xs break-words">{name}</div>}
       {failed && part.error && (
         <div>
           <ToolMiniLabel>{t("toolDetail.error")}</ToolMiniLabel>

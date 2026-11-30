@@ -74,7 +74,7 @@ async def precheck_balance(workspace_id: str) -> None:
         from billing.subscriptions import ensure_period_allowance
         await ensure_period_allowance(db, account, now())
         if account.balance <= 0:
-            raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
+            raise BillingError("INSUFFICIENT_CREDITS", "额度不足，请联系管理员补充额度后继续")
 
 
 @dataclass
@@ -122,7 +122,7 @@ class UsageMeter:
                 if preview.credits is None:
                     raise BillingError("MODEL_UNPRICED", "This model has no verified credit price")
                 if account.balance <= 0:
-                    raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
+                    raise BillingError("INSUFFICIENT_CREDITS", "额度不足，请联系管理员补充额度后继续")
             event_id = generate_id("usage")
             db.add(UsageEvent(id=event_id, idempotency_key=f"llm:{event_id}",
                 workspace_id=workspace_id, user_id=user_id or session.user_id,

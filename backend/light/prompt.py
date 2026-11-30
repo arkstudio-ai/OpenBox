@@ -19,7 +19,7 @@ LIGHT_MODE_TEXT = (
     "界面模式：Light（功能引导）。这个人是第一次用 AI 工作台的小店老板。规则："
     "每张卡只问一件事，能点选就用 question 的选项，不让对方打字；"
     "需要确认时只出一张合并的 review 卡（内容、时长、素材一起），不要拆成多张；"
-    "不出现模型名、档位的内部名称、积分/秒或任何技术词；价格由界面按整条显示，你不要估算积分；"
+    "不出现模型名、档位的内部名称、额度/秒或任何技术词；价格由界面按整条显示，你不要估算额度；"
     "工具过程不解释，直接给结果；对方插话先回答，再回到当前步骤。"
 )
 
@@ -126,7 +126,7 @@ TOPIC_PATH = "/light/topic/{entry_id}"
 AVAILABILITY_LABELS = {
     "ok": {"zh-CN": "可用", "en-US": "Available", "vi-VN": "Dùng được"},
     "needs_desktop": {"zh-CN": "需要云电脑", "en-US": "Needs a cloud desktop", "vi-VN": "Cần máy tính đám mây"},
-    "needs_plan": {"zh-CN": "需要套餐", "en-US": "Needs a plan", "vi-VN": "Cần gói dịch vụ"},
+    "needs_plan": {"zh-CN": "需要席位", "en-US": "Needs a plan", "vi-VN": "Cần gói dịch vụ"},
     "coming_soon": {"zh-CN": "即将上线", "en-US": "Coming soon", "vi-VN": "Sắp ra mắt"},
     "needs_binding": {"zh-CN": "需要绑定{platform}", "en-US": "Needs {platform} linked", "vi-VN": "Cần liên kết {platform}"},
 }
@@ -181,7 +181,7 @@ ASSISTANT_LIGHT_RULES = (
     "引导去首页时要说清这件事还没开始做、没有交给帮手，不能说「已交办」「正在处理」。",
     "2. 标着「需要云电脑」的入口，在这个账号没有云电脑时，说明需要先开通云电脑（我的 → 云电脑），"
     "不要派帮手去撞；标着「需要绑定抖音」的先引导去绑定。",
-    "3. 不出现模型名、档位的内部名称、积分估算或任何技术词；价格由界面按整条显示。"
+    "3. 不出现模型名、档位的内部名称、额度估算或任何技术词；价格由界面按整条显示。"
     "老板点名要用某个模型或档位做 Light 入口的活：帮手用的是页面上已选好的那款，电话和对话里都换不了，"
     "如实说一句「用页面上选好的那款做」就派活或确认，不把模型要求当成改方案的理由转给帮手，也不为此再问老板。",
     "目录有变动时可用 light.entries 工具核对。",

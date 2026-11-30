@@ -1,6 +1,7 @@
 // Visual classification for tool calls — the code-side of the design's
 // mapEntries / toneBg / toneFg / linePfx / lineStyle rules, expressed with
 // design-token Tailwind classes only. Labels resolve through i18n `chat:kind.*`.
+import { skillName, toolDisplay } from "@/shared/demo/labels"
 import type { ToolPart } from "@/shared/types/api"
 
 export type Tone = "accent" | "sage" | "grey" | "red"
@@ -164,7 +165,9 @@ function inputTarget(part: ToolPart): string {
     return str(input.pattern) ?? str(input.query) ?? part.title ?? part.tool
   if (t === "web_search" || t === "websearch") return str(input.query) ?? part.title ?? part.tool
   if (t === "web_fetch" || t === "webfetch" || t === "fetch") return str(input.url) ?? part.title ?? part.tool
-  return part.title ?? str(input.description) ?? part.tool
+  // Demo build: Chinese names only (features/demo/labels.ts).
+  if (t === "skill") return skillName(str(input.skill) ?? str(input.name))
+  return toolDisplay(part.tool, part.title ?? str(input.description))
 }
 
 export type LineKind = "cmd" | "out" | "del" | "key" | "path"

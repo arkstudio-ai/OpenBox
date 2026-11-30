@@ -1,3 +1,4 @@
+import { EnterpriseStrip } from "@/shared/demo/EnterpriseStrip"
 import { Suspense, useEffect } from "react"
 import { Outlet, useMatch } from "react-router"
 import { Sidebar, Topbar, useWorkspaceEvents, useWorkspaceUi } from "@/features/workspace"
@@ -155,6 +156,7 @@ export default function WorkspaceLayout() {
               </>
             )
           }
+          infoSlot={isObservation ? null : <EnterpriseStrip />}
           statusSlot={
             isObservation || isAssistant ? null : (
               <>

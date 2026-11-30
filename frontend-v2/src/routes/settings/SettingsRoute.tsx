@@ -1,3 +1,4 @@
+import { SeatsPage } from "@/shared/demo/SeatsPage"
 import { useTranslation } from "react-i18next"
 import { Navigate, useParams } from "react-router"
 import { paths } from "@/shared/router/paths"
@@ -10,7 +11,6 @@ import {
   BrowserPage,
   PublishPage,
   AppearancePage,
-  TeamPage,
   VoicePage,
   AssistantPage,
 } from "@/features/settings"
@@ -19,7 +19,8 @@ import { useVoiceEnabled } from "@/features/voice"
 function ActivePage({ tab }: { tab: SettingsTab }) {
   switch (tab) {
     case "team":
-      return <TeamPage />
+      // Demo build: the team is the enterprise's seats.
+      return <SeatsPage />
     case "models":
       return <ModelsPage />
     case "assistant":

@@ -19,8 +19,9 @@ function UsageRow({ entry }: { entry: UsageEntry }) {
   return (
     <li className="border-hair flex flex-col gap-2 border-t px-4 py-4 first:border-t-0">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <span className="bg-n200 text-ink min-w-0 rounded-md px-2 py-1 font-mono text-xs break-all">
-          {entry.model_id.split("/").at(-1)}
+        {/* Demo build: the kind of work, not the model's (English) name. */}
+        <span className="bg-n200 text-ink min-w-0 rounded-md px-2 py-1 text-xs break-all">
+          {t(`usage.kind.${entry.kind}`, { defaultValue: "其他" })}
         </span>
         <span
           className="text-a700 ms-auto flex-none text-sm font-medium tabular-nums"
@@ -70,7 +71,7 @@ function UsageRow({ entry }: { entry: UsageEntry }) {
       <div className="text-2xs text-n600 flex flex-wrap items-center justify-between gap-1">
         <time dateTime={entry.created_at}>{formatDateTime(entry.created_at)}</time>
         <span>
-          {t(`usage.kind.${entry.kind}`, { defaultValue: entry.kind })} · {t(`usage.status.${entry.status}`)}
+          {t(`usage.status.${entry.status}`)}
         </span>
       </div>
     </li>

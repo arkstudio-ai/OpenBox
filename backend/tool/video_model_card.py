@@ -87,7 +87,7 @@ def _name(info: dict) -> str:
 
 
 def _price(info: dict) -> str:
-    return f"{info['per_second']} 积分/秒" if info["per_second"] else ""
+    return f"{info['per_second']} 额度/秒" if info["per_second"] else ""
 
 
 async def session_state(ctx) -> tuple[Any, str, str]:

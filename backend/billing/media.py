@@ -34,13 +34,13 @@ def billing_status_lines() -> list[str]:
     """Lines that tell the model whether a ``credits=`` figure was really deducted.
 
     Outside ``enforce`` the number is a metered estimate; without this the
-    model reports "已扣 0.03 积分" while the balance never moves.
+    model reports "已扣 0.03 额度" while the balance never moves.
     """
     mode = billing_mode()
     if mode == "enforce":
         return ["billing_mode=enforce"]
     return [f"billing_mode={mode}",
-            "billing_note=当前为影子计费：credits 只是统计值，积分未实际扣减，向用户汇报时说“统计消耗”，不要说“已扣积分”"]
+            "billing_note=当前为影子计费：credits 只是统计值，额度未实际扣减，向用户汇报时说“统计消耗”，不要说“已扣额度”"]
 GENERATION_KIND = "video_generate"
 VOICE_KIND = "voice_call"
 IMAGE_KIND = "image_gen"
@@ -325,7 +325,7 @@ async def voice_credit_room(workspace_id: str) -> Decimal | None:
         from billing.subscriptions import ensure_period_allowance
         await ensure_period_allowance(db, account, datetime.now(timezone.utc))
         if account.balance <= 0:
-            raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
+            raise BillingError("INSUFFICIENT_CREDITS", "额度不足，请联系管理员补充额度后继续")
         return account.balance
 
 
@@ -357,7 +357,7 @@ async def precheck_compose(session_id: str | None) -> None:
         from billing.subscriptions import ensure_period_allowance
         await ensure_period_allowance(db, account, datetime.now(timezone.utc))
         if account.balance <= 0:
-            raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
+            raise BillingError("INSUFFICIENT_CREDITS", "额度不足，请联系管理员补充额度后继续")
 
 
 #: How long an unsettled job keeps holding credits. Generation and compose
@@ -422,13 +422,13 @@ class InsufficientMediaCredits(BillingError):
         self.required = credits
         self.available = max(balance - in_flight, Decimal(0))
         self.shortfall = max(credits - self.available, Decimal(0)) if credits is not None else None
-        cost = f"预计需 {_credits_text(credits)} 积分，" if credits is not None else ""
-        gap = f"，还差 {_credits_text(self.shortfall)} 积分" if self.shortfall else ""
+        cost = f"预计需 {_credits_text(credits)} 额度，" if credits is not None else ""
+        gap = f"，还差 {_credits_text(self.shortfall)} 额度" if self.shortfall else ""
         super().__init__(
             "INSUFFICIENT_CREDITS",
-            f"积分不足：这一步（{step}）{cost}当前余额 {_credits_text(max(balance, Decimal(0)))}，"
-            f"进行中的任务还将扣 {_credits_text(in_flight)}，可用 {_credits_text(self.available)} 积分{gap}。"
-            "本次未提交、未扣费。请补充积分，或调整剩余片段的时长或清晰度。",
+            f"额度不足：这一步（{step}）{cost}当前余额 {_credits_text(max(balance, Decimal(0)))}，"
+            f"进行中的任务还将扣 {_credits_text(in_flight)}，可用 {_credits_text(self.available)} 额度{gap}。"
+            "本次未提交、未扣费。请补充额度，或调整剩余片段的时长或清晰度。",
         )
 
 

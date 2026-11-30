@@ -45,7 +45,7 @@ async def active_subscription(db: AsyncSession, workspace_id: str, at: datetime)
 
 async def require_topup_allowed(db: AsyncSession, workspace_id: str, at: datetime) -> None:
     if await active_subscription(db, workspace_id, at) is None:
-        raise BillingError("PAID_PLAN_REQUIRED", "积分充值需先订购付费套餐")
+        raise BillingError("PAID_PLAN_REQUIRED", "补充额度需先开通席位")
 
 
 async def ensure_period_allowance(db: AsyncSession, account: CreditBalance, at: datetime | None = None) -> None:

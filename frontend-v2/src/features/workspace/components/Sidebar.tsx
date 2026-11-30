@@ -6,7 +6,7 @@ import {
   BookOpen,
   Blocks,
   Clock,
-  CreditCard,
+  UsersRound,
   FolderPlus,
   KeyRound,
   Layers,
@@ -198,7 +198,7 @@ export function Sidebar({ showCredits = true, assistantUnread }: SidebarProps) {
             />
             <NavTile icon={Blocks} label={t("skillCenter")} hint={t("skillCenterHint")} to={paths.skills} />
             <NavTile icon={KeyRound} label={t("authCenter")} hint={t("authCenterHint")} to={paths.authCenter} />
-            <NavTile icon={CreditCard} label={t("billing")} to={paths.billing()} pattern={`${paths.billing()}/*`} />
+            <NavTile icon={UsersRound} label={t("billing")} to={paths.billing()} pattern={`${paths.billing()}/*`} />
           </nav>
 
           <section

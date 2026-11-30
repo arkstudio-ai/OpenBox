@@ -40,9 +40,10 @@ const lazyBackend = {
 }
 
 export function detectInitialLanguage(): AppLanguage {
-  const stored = localStorage.getItem(LANG_KEY)
-  if (stored === "zh-CN" || stored === "en-US") return stored
-  return navigator.language.toLowerCase().startsWith("zh") ? "zh-CN" : "en-US"
+  // Demo build: Simplified Chinese only, whatever the browser or an earlier
+  // visit preferred.
+  localStorage.setItem(LANG_KEY, "zh-CN")
+  return "zh-CN"
 }
 
 export function persistLanguage(lang: AppLanguage): void {

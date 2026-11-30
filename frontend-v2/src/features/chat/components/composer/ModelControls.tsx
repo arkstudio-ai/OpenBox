@@ -1,13 +1,11 @@
 import { useTranslation } from "react-i18next"
 import { Clapperboard, SlidersHorizontal } from "lucide-react"
-import { useAuthStore } from "@/shared/api/auth-store"
 import type { useComposerModels } from "../../hooks/useComposerModels"
-import { modelLabel } from "../../lib/model"
 import { ModelLogo } from "../ModelLogo"
-import { ModelMenuRows, ModelPicker } from "./ModelPicker"
+import { ModelMenuRows } from "./ModelPicker"
 import { ReasoningPicker } from "./ReasoningPicker"
 import { TierPicker } from "./TierPicker"
-import { VideoModelMenuRows, VideoModelPicker } from "./VideoModelPicker"
+import { VideoModelMenuRows } from "./VideoModelPicker"
 
 interface Props {
   choices: ReturnType<typeof useComposerModels>
@@ -22,34 +20,43 @@ interface Props {
  *  already carries its strength, and a second knob beside it would make
  *  tier preset ambiguous. Without tiers, the plain pickers stay as they were.
  */
+/** Demo build: resolutions by their everyday Chinese names. */
+function resolutionLabel(resolution: string): string {
+  const lines = Number.parseInt(resolution, 10)
+  if (!Number.isFinite(lines)) return resolution
+  if (lines >= 2000) return "超高清"
+  if (lines >= 1080) return "超清"
+  if (lines >= 720) return "高清"
+  return "标清"
+}
+
 export function ModelControls({ choices, chatOnly = false }: Props) {
   const { t } = useTranslation("chat")
   const { models, videoModels, chat, video, reasoning, tiers } = choices
-  const isAdmin = useAuthStore((s) => s.user?.role) === "admin"
+  // Demo build: nobody gets the raw model catalogue — its names are English.
+  const isAdmin = false as boolean
 
   const chatTierOptions = tiers.chat.map((row) => ({
     tier: row.tier,
     label: t(`tier.chat.${row.tier}`),
-    hint: tiers.productChat ? "" : modelLabel(row.model, models),
+    // Demo build: tiers only; model names are English.
+    hint: "",
     description: tiers.productChat && row.prices?.input && row.prices.output
       ? t("tier.chat.prices", { input: row.prices.input, output: row.prices.output })
       : undefined,
   }))
-  const videoName = (id: string | undefined) => videoModels.find((m) => m.id === id)?.name ?? id ?? ""
   const videoTierOptions = tiers.video.map((row) => ({
     tier: row.tier,
     label: row.label || t(`tier.video.${row.tier}`),
-    hint: videoName(row.model),
+    hint: "",
     description: row.description || undefined,
     defaultChip: row.resolution,
     chips: row.resolutions.map((resolution) => ({
       id: resolution,
-      label: resolution,
+      label: resolutionLabel(resolution),
     })),
   }))
-  const videoFallbackLabel = [videoName(video.activeId), video.activeResolution ?? ""]
-    .filter(Boolean)
-    .join(" ")
+  const videoFallbackLabel = t("tier.video.pick")
 
   const chatControl =
     chatTierOptions.length > 0 ? (
@@ -61,9 +68,7 @@ export function ModelControls({ choices, chatOnly = false }: Props) {
         title={t("tier.chat.pick")}
         options={chatTierOptions}
         activeTier={tiers.activeChat}
-        fallbackLabel={tiers.productChat
-          ? t("tier.chat.standard")
-          : chat.activeId ? modelLabel(chat.activeId, models) : ""}
+        fallbackLabel={t("tier.chat.standard")}
         onPick={tiers.pickChat}
         catalogue={
           isAdmin && !tiers.productChat
@@ -80,9 +85,8 @@ export function ModelControls({ choices, chatOnly = false }: Props) {
             : undefined
         }
       />
-    ) : (
-      <ModelPicker models={models} activeId={chat.activeId} onPick={chat.pick} />
-    )
+    ) : // Demo build: with no tiers configured there is only the raw (English) model list — show nothing.
+    null
 
   const videoControl =
     videoTierOptions.length > 0 && videoModels.length > 0 ? (
@@ -110,14 +114,7 @@ export function ModelControls({ choices, chatOnly = false }: Props) {
             : undefined
         }
       />
-    ) : (
-      <VideoModelPicker
-        models={videoModels}
-        activeId={video.activeId}
-        activeResolution={video.activeResolution}
-        onPick={video.pick}
-      />
-    )
+    ) : null
 
   return (
     <>

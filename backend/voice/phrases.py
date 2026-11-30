@@ -14,7 +14,7 @@ PHRASES = {
     "result_in_text": {"zh": "语音结果没能播报，请到对话里查看处理情况。",
                        "en": "I couldn't deliver the voice update. Please check the conversation for its status.",
                        "vi": "Tôi chưa đọc được kết quả bằng giọng nói. Bạn xem trong cuộc trò chuyện nhé."},
-    "credits_exhausted": {"zh": "积分用完了，这通电话先到这里，充值后可以接着打。",
+    "credits_exhausted": {"zh": "额度用完了，这通电话先到这里，请联系管理员补充额度后再打。",
                           "en": "You're out of credits, so I'll end the call here. Top up to call again.",
                           "vi": "Bạn đã hết điểm, cuộc gọi dừng ở đây. Nạp thêm là gọi tiếp được."},
     "reconnected": {"zh": "刚才线路断了一下，您再说一遍？",

@@ -62,7 +62,7 @@ def _need_run(ctx: ToolContext) -> ledger.RunLedger | None:
 async def execute(args: AutopilotRunArgs, ctx: ToolContext) -> ToolResult:
     if args.action == "tiers":
         tiers = describe_tiers()
-        lines = [f"- {t['tier']}（{t['label']}）：{t['model_id']} @ {t['resolution']}，每 {t['reference_seconds']} 秒约 {t['reference_credits'] or '价格未定'} 积分 — {t['pitch']}" for t in tiers]
+        lines = [f"- {t['tier']}（{t['label']}）：{t['model_id']} @ {t['resolution']}，每 {t['reference_seconds']} 秒约 {t['reference_credits'] or '价格未定'} 额度 — {t['pitch']}" for t in tiers]
         return ToolResult(title="Model tiers", output="\n".join(lines), metadata={"tiers": tiers})
     if args.action == "validate_template":
         try:

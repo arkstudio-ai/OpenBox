@@ -1,3 +1,4 @@
+import { toolDisplay } from "@/shared/demo/labels"
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { PermissionRequest } from "@/shared/types/api"
@@ -45,7 +46,7 @@ export function PermissionCard({ request }: { request: PermissionRequest }) {
         <span className="text-n600 text-sm">{t("permission.body")}</span>
       </div>
       <div className="bg-n100 flex flex-col gap-1 rounded-lg p-3">
-        <span className="text-ink font-mono text-sm">{request.title ?? request.tool}</span>
+        <span className="text-ink text-sm">{toolDisplay(request.tool, request.title) || t("kind.mcp")}</span>
         {detail && <span className="text-n600 font-mono text-xs break-all">{detail}</span>}
         {request.assistant && <details className="text-xs">
           <summary className="cursor-pointer">{t("permission.details")}</summary>

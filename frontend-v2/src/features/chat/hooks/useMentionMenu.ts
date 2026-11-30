@@ -16,6 +16,7 @@
 //   when it yields true (the menu consumed the key), before the Enter-to-send
 //   branch. Render <MentionMenu> inside a `relative` wrapper around the input
 //   row when mention.open is true.
+import { skillDescription, skillName } from "@/shared/demo/labels"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import type { KeyboardEvent, RefObject } from "react"
 import { resolveTrigger, replaceTrigger } from "../lib/mention"
@@ -142,8 +143,8 @@ export function useMentionMenu({
         .map((s) => ({
           id: `skill:${s.name}`,
           kind: "skill",
-          label: s.name,
-          description: s.description,
+          label: skillName(s.name),
+          description: skillDescription(s.name, s.description),
           insert: `@skill:${s.name}`,
         })),
     [skills.data, query],

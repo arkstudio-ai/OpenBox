@@ -176,7 +176,7 @@ function Question({
 }) {
   const { t } = useTranslation("chat")
   const profile = useAppearanceStore((s) => s.assistant)
-  const username = useAuthStore((s) => s.user?.username ?? "")
+  const username = useAuthStore((s) => s.user?.demo?.login ?? s.user?.username ?? "")
   const current = mode === "all" ? profile[step] : ""
   const [other, setOther] = useState(
     step === "business" && current && !(BUSINESSES as readonly string[]).includes(current),

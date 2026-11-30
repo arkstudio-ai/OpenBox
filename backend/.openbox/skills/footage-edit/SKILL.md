@@ -259,10 +259,10 @@ Then **one** `question` card on `plan`, `purpose` review, in plain words:
 花字：店名「巷口面馆」（开场与收尾）；「红烧牛肉面 ¥28」
 声音：原声 + 配乐「<track name>」（<tag>，说话时自动压低）
 <旁白：<音色>，n 句：「…」「…」 — only after the owner picked 加旁白>
-价格：成片 <5|9|…> 积分（素材分析 <analysis_credits> 积分已收）
+价格：成片 <5|9|…> 额度（素材分析 <analysis_credits> 额度已收）
 ```
 
-The cut price comes from its length: ≤ 60 s 5 积分, ≤ 180 s 9 积分, then +2 for
+The cut price comes from its length: ≤ 60 s 5 额度, ≤ 180 s 9 额度, then +2 for
 each further started minute. State both numbers exactly; they are what the
 bill will show. Options: `就这么剪` / `短一点` / `换个开头` / `换风格` /
 `不要配乐` / `加旁白` / `custom`.

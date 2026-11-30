@@ -492,11 +492,24 @@ export interface ContainerInfo {
   port?: number | null
 }
 
+/** Demo build: the enterprise a signed-in account stands for (backend auth/demo_seats.py). */
+export interface DemoEnterprise {
+  enterprise_no: string
+  merchant_name: string
+  seats_total: number
+  /** YYYY-MM-DD */
+  seat_expires_at: string
+  /** Which of the enterprise's logins is in use; only the sign-in response knows. */
+  seat?: number
+  login?: string
+}
+
 export interface AuthUser {
   id: string
   username: string
   email?: string
   role: string
+  demo?: DemoEnterprise
 }
 
 export interface UserPreferences {

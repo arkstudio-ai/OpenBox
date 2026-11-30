@@ -10,7 +10,7 @@
       "body": "任务属于项目,在项目目录中定时执行;在聊天中说「每天早上九点…」创建的任务还会把结果发回该会话。"
     },
     "title": "定时任务",
-    "subtitle": "按项目管理,让 agent 按计划自动执行",
+    "subtitle": "按项目管理,让助手按计划自动执行",
     "createManual": "手动创建",
     "createChat": "聊天创建"
   },
@@ -57,7 +57,7 @@
       "running": "执行中"
     },
     "silent": "无事可报",
-    "tokens": "{{formatted}} tokens",
+    "tokens": "{{formatted}} 词元",
     "failed": "本次运行失败。",
     "loading": "正在加载运行记录…",
     "loadFailed": "运行记录加载失败。",
@@ -71,13 +71,13 @@
     "name": "名称",
     "namePlaceholder": "例如:每日构建巡检",
     "task": "任务内容",
-    "taskPlaceholder": "描述要让 agent 定时执行的事情…",
+    "taskPlaceholder": "描述要让助手定时执行的事情…",
     "schedule": "执行计划",
     "mode": {
       "daily": "每天",
       "weekly": "每周",
       "interval": "按间隔",
-      "custom": "Cron 表达式"
+      "custom": "定时表达式"
     },
     "weekday": "星期",
     "time": "时间",
@@ -90,7 +90,7 @@
     },
     "minInterval_one": "最小间隔 {{count}} 分钟",
     "minInterval_other": "最小间隔 {{count}} 分钟",
-    "expr": "Cron 表达式",
+    "expr": "定时表达式",
     "exprHint": "五段式表达式,按 {{tz}} 时区解释;整点任务会自动错峰至多 5 分钟。",
     "saveFailed": "保存失败,请检查输入后重试。",
     "cancel": "取消",
@@ -98,7 +98,7 @@
     "save": "保存",
     "saving": "保存中…",
     "project": "所属项目",
-    "projectHint": "任务在该项目的目录中执行,运行日志写入项目的 cron/ 文件夹。"
+    "projectHint": "任务在该项目的目录中执行,运行日志写入项目的定时任务文件夹。"
   },
   "weekday": {
     "sun": "周日",
@@ -117,7 +117,7 @@
     "everyMinutes_other": "每 {{count}} 分钟",
     "everyHours_one": "每 {{count}} 小时",
     "everyHours_other": "每 {{count}} 小时",
-    "cron": "Cron:{{expr}}"
+    "cron": "定时：{{expr}}"
   },
   "pill": {
     "running": "执行中",
@@ -130,7 +130,7 @@
   },
   "chatCreate": {
     "title": "聊天创建定时任务",
-    "body": "选择任务所属的项目,随后会打开一个新对话,由 agent 引导你完成设置。",
+    "body": "选择任务所属的项目,随后会打开一个新对话,由助手引导你完成设置。",
     "sessionTitle": "设置定时任务",
     "start": "开始聊天",
     "starting": "正在打开…",

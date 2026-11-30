@@ -7,8 +7,8 @@ from db.base import get_db_session
 
 class SandboxSubscriptionRequired(PermissionError):
     code = "SANDBOX_SUBSCRIPTION_REQUIRED"
-    detail = ("当前没有有效的付费套餐，无法使用云桌面执行任务。积分余额不能代替套餐权限；"
-              "请在账单中开通或续订套餐后继续原任务。普通文字对话仍可使用。")
+    detail = ("当前没有有效的席位，无法使用云桌面执行任务。剩余额度不能代替席位权限；"
+              "请联系管理员开通或续期席位后继续原任务。普通文字对话仍可使用。")
 
     def __init__(self):
         super().__init__(self.detail)

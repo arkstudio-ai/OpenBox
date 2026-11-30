@@ -3297,11 +3297,11 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             )
         except InsufficientMediaCredits as exc:
             return ToolResult(
-                title="积分不足，视频未提交",
+                title="额度不足，视频未提交",
                 output=(
                     f"{exc.code}: {exc}\n"
                     "保留已完成的片段和已提交的任务。停止原样重试，只和用户确认剩余片段如何继续，"
-                    "例如补足积分、缩短时长或选择用户同意且余额可覆盖的档位。"
+                    "例如补足额度、缩短时长或选择用户同意且余额可覆盖的档位。"
                 ),
                 metadata={
                     "error": True,

@@ -1,5 +1,5 @@
 {
-  "title": "订购",
+  "title": "席位与额度",
   "checkout": {
     "redirecting": "正在跳转支付页面",
     "waitHint": "请稍候，即将打开支付页面，请勿重复点击。",
@@ -8,7 +8,7 @@
     "close": "返回"
   },
   "tabs": {
-    "purchase": "积分订购",
+    "purchase": "席位额度",
     "usage": "用量与消耗",
     "orders": "订单查询列表"
   },
@@ -23,10 +23,10 @@
     "createdAt": "下单时间",
     "paidAt": "支付时间",
     "cancelledAt": "取消时间",
-    "closeOldCashier": "订购已取消，请关闭此前打开的支付宝页面，勿继续付款。"
+    "closeOldCashier": "订单已取消，请关闭此前打开的支付宝页面，勿继续付款。"
   },
   "plans": {
-    "title": "积分套餐",
+    "title": "席位方案",
     "names": {
       "free": "免费版",
       "pro": "专业版",
@@ -41,48 +41,48 @@
       "yearly": "/ 年"
     },
     "allowance": {
-      "weekly": "每周 {{credits}} 积分",
-      "monthly": "每月 {{credits}} 积分"
+      "weekly": "每周 {{credits}} 点额度",
+      "monthly": "每月 {{credits}} 点额度"
     },
-    "cycleLabel": "订购周期",
-    "current": "当前套餐",
+    "cycleLabel": "席位周期",
+    "current": "当前方案",
     "recommended": "最受欢迎",
-    "activePlan": "当前套餐 · {{name}}",
+    "activePlan": "当前方案 · {{name}}",
     "expires": "有效期至 {{date}}",
     "modelUsage": "可用于模型调用",
     "weeklyGrant": "按自然周发放额度",
     "monthlyGrant": "按自然月发放额度",
-    "topupAvailable": "支持额外充值积分",
-    "topupRequiresPaid": "订购专业版或旗舰版后可额外充值积分。",
-    "managerOnly": "仅空间管理员可订购",
-    "freeFallback": "付费套餐到期后恢复",
-    "subscribe": "订购套餐",
-    "renew": "续订套餐",
-    "renewStarts": "本次订购从 {{date}} 起生效，已购买的有效期会保留。",
-    "purchased": "{{name}}订购成功，有效期 {{start}} 至 {{end}}。",
+    "topupAvailable": "可联系管理员增加额度",
+    "topupRequiresPaid": "如需增加额度，请联系管理员。",
+    "managerOnly": "仅空间管理员可办理",
+    "freeFallback": "席位到期后恢复",
+    "subscribe": "联系管理员开通席位",
+    "renew": "联系管理员续期席位",
+    "renewStarts": "本次席位从 {{date}} 起生效，已有的有效期会保留。",
+    "purchased": "{{name}}开通成功，有效期 {{start}} 至 {{end}}。",
     "checkout": "前往支付 · ¥{{amount}}",
     "paymentConfirmed": "已支付",
     "orderTitle": "{{name}} · {{cycle}}",
-    "orderAmount": "¥{{amount}} · 每月 {{credits}} 积分",
-    "queued": "待生效套餐",
+    "orderAmount": "¥{{amount}} · 每月 {{credits}} 点额度",
+    "queued": "待生效方案",
     "scheduled": "{{name}} · {{date}} 起生效",
-    "extraCredits": "额外充值",
-    "topupRate": "1 元 = 1 积分",
-    "rulesTitle": "积分订购规则",
+    "extraCredits": "增加额度",
+    "topupRate": "1 元 = 1 点额度",
+    "rulesTitle": "席位与额度规则",
     "rules": {
-      "periods": "免费版按北京时间自然周（周一开始），付费版按自然月发放当期积分，每个周期仅发放一次。",
-      "yearly": "年付为一次支付全年费用，积分仍按月发放。支付金额以所选套餐展示为准。",
-      "balance": "当期积分在该周期首次访问或使用时到账，未领取的往期额度不补发；已到账积分可累积使用。",
-      "renewal": "套餐采用手动续订，不自动扣款。再次订购会接在已购买的有效期之后生效；到期且未续订时恢复免费版。",
-      "topup": "仅有效的付费套餐支持额外充值，单笔 ¥{{min}}–¥{{max}}。充值按 1 元 = 1 积分到账，不改变套餐与有效期。"
+      "periods": "免费版按北京时间自然周（周一开始），付费版按自然月发放当期额度，每个周期仅发放一次。",
+      "yearly": "席位按年开通，额度仍按月发放。具体以管理员开通的席位方案为准。",
+      "balance": "当期额度在该周期首次访问或使用时到账，未领取的往期额度不补发；已到账额度可累积使用。",
+      "renewal": "席位到期后不会自动续期。续期会接在已有的有效期之后生效；到期且未续期时恢复免费版。如需续期，请联系管理员开通席位。",
+      "topup": "仅有效席位支持增加额度，单笔 ¥{{min}}–¥{{max}}，按 1 元 = 1 点额度到账，不改变席位方案与有效期。如有需要，请联系管理员增加额度。"
     }
   },
   "usage": {
     "totalTokens": "累计词元",
     "empty": "还没有模型消耗记录",
-    "balance": "当前空间可用积分",
-    "points": "{{value}} 积分",
-    "totalCredits": "累计消耗积分",
+    "balance": "当前空间可用额度",
+    "points": "{{value}} 点额度",
+    "totalCredits": "累计消耗额度",
     "details": "消耗明细",
     "detailsCount": "消耗明细 · {{count}} 条",
     "pageSize": "每页",
@@ -93,12 +93,12 @@
     "previous": "上一页",
     "next": "下一页",
     "page": "{{page}} / {{pages}} 页",
-    "loadError": "积分与用量加载失败",
+    "loadError": "额度与用量加载失败",
     "retry": "重试",
-    "providerError": "充值渠道加载失败，请刷新后重试。",
-    "topUpPoints": "充值积分",
+    "providerError": "增加额度的渠道加载失败，请刷新后重试。",
+    "topUpPoints": "增加额度",
     "paymentChannel": "支付渠道",
-    "topUp": "充值",
+    "topUp": "增加额度",
     "creatingOrder": "创建中…",
     "paymentError": "订单创建失败，请重试；重复请求不会重复入账。",
     "queryPayment": "查询支付状态",
@@ -108,8 +108,8 @@
     "paymentNotConfirmed": "订单尚未支付，完成付款后可再次查询。",
     "refreshCheckout": "更新支付链接",
     "checkoutRefreshed": "支付链接已更新，请点击上方链接继续付款。",
-    "continuePayment": "前往支付 · {{value}} 积分",
-    "paid": "{{value}} 积分已到账",
+    "continuePayment": "前往支付 · {{value}} 点额度",
+    "paid": "{{value}} 点额度已到账",
     "paymentStatusError": "暂时无法查询支付状态，恢复连接后会自动更新。",
     "paymentHistory": "订单查询列表",
     "paymentHistoryError": "订单加载失败",
@@ -123,7 +123,7 @@
       "cancelled": "已取消"
     },
     "status": {
-      "charged": "已扣积分",
+      "charged": "已扣额度",
       "shadow": "已统计",
       "historical": "历史估算",
       "unpriced": "待定价",
@@ -156,7 +156,7 @@
     "resetFilter": "重置",
     "invalidDates": "开始日期不能晚于结束日期",
     "filteredTokens": "筛选结果词元",
-    "filteredCredits": "筛选结果消耗积分",
+    "filteredCredits": "筛选结果消耗额度",
     "noMatches": "没有符合条件的消耗记录",
     "cancelPayment": "取消支付",
     "cancellingPayment": "取消中…",
@@ -172,6 +172,6 @@
     },
     "kindFilter": "类型",
     "allKinds": "全部类型",
-    "paymentRegionNote": "当前地区暂不支持在线支付，请联系管理员为你开通套餐或充值。"
+    "paymentRegionNote": "当前暂不支持在线支付，请联系管理员开通席位或增加额度。"
   }
 }

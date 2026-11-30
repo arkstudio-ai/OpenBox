@@ -209,7 +209,7 @@
       "creative": "创造",
       "deep": "深度",
       "fast": "快速",
-      "prices": "每百万 token · 输入 {{input}} / 输出 {{output}} 积分",
+      "prices": "每百万词元 · 输入 {{input}} / 输出 {{output}} 点额度",
       "pick": "切换模型档位",
       "high": "深度",
       "medium": "专业",
@@ -222,7 +222,7 @@
       "medium": "中",
       "low": "低",
       "fast": "快速",
-      "perSecond": "{{price}} 积分/秒"
+      "perSecond": "{{price}} 点额度/秒"
     },
     "more": "更多模型…",
     "less": "收起模型列表"
@@ -328,7 +328,7 @@
     "inputTokens": "输入词元",
     "outputTokens": "输出词元",
     "cacheTokens": "缓存词元",
-    "cost": "消耗积分",
+    "cost": "消耗额度",
     "generationDuration": "生成用时",
     "totalDuration": "总用时",
     "expandMessage": "展开全文",
@@ -362,7 +362,7 @@
     "result": "结果",
     "truncated": "输出已截断",
     "sourceFallback": "来源 {{index}}",
-    "memoryNotKept": "记忆内容只在当时提供给助手，不保存在聊天记录里。你的记忆可以在知识库里查看。"
+    "memoryNotKept": "记忆内容只在当时提供给助手，不保存在聊天记录里。你的记忆可以在资料库里查看。"
   },
   "toolStatus": {
     "running": "调用中",
@@ -636,7 +636,7 @@
       "undo": "撤销",
       "undoing": "撤销中…",
       "undone": "已撤销",
-      "undoChanged": "这条记忆之后又被修改过，请到知识库里处理。",
+      "undoChanged": "这条记忆之后又被修改过，请到资料库里处理。",
       "alreadyRemembered": "已记住（之前已有）",
       "refused": "未保存：含敏感信息",
       "paused": "未保存：记忆已暂停",
@@ -647,8 +647,8 @@
       "label_one": "参考了 {{count}} 条记忆",
       "label_other": "参考了 {{count}} 条记忆",
       "title": "回答前想起的相关记忆",
-      "hint": "不对的可以去知识库改或删，它之后就不会再用。",
-      "manage": "去知识库管理"
+      "hint": "不对的可以去资料库改或删，它之后就不会再用。",
+      "manage": "去资料库管理"
     },
     "notificationResult": "你从通知打开了这件事",
     "notificationUnavailable": "这条通知对应的结果已经找不到了。",
@@ -735,7 +735,7 @@
         },
         "credits": {
           "title": "查查额度",
-          "prompt": "我这个月还剩多少积分？"
+          "prompt": "我这个月还剩多少额度？"
         }
       }
     },

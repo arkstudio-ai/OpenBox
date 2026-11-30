@@ -22,6 +22,8 @@ interface TopbarProps {
   statusSlot?: React.ReactNode
   /** The page's own actions (the assistant's "我的任务"), shown on quiet pages too. */
   actions?: React.ReactNode
+  /** Demo build: the enterprise strip beside the title. */
+  infoSlot?: React.ReactNode
 }
 
 // Pages whose status widgets would be noise: nothing on them runs.
@@ -47,7 +49,7 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)
 }
 
-export function Topbar({ panelOpen, onTogglePanel, statusSlot, actions }: TopbarProps) {
+export function Topbar({ panelOpen, onTogglePanel, statusSlot, actions, infoSlot }: TopbarProps) {
   const { t } = useTranslation("workspace")
   const navigate = useNavigate()
   const sidebar = useSidebarLayout()
@@ -119,13 +121,17 @@ export function Topbar({ panelOpen, onTogglePanel, statusSlot, actions }: Topbar
       )}
       {/* A takeover page names itself in its own rail, in the reference's big
           title above the section list; repeating it here would say it twice. */}
-      <div className="flex min-w-0 flex-1 items-baseline gap-2.5 overflow-hidden">
-        {!takeover && (
-          <>
-            <span className="max-w-3/5 flex-none truncate text-lg font-medium">{title}</span>
-            <span className="text-n600 hidden min-w-0 flex-none truncate text-sm sm:block">{subtitle}</span>
-          </>
-        )}
+      <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5 overflow-hidden">
+        <div className="flex min-w-0 items-baseline gap-2.5 overflow-hidden">
+          {!takeover && (
+            <>
+              <span className="max-w-3/5 flex-none truncate text-lg leading-6 font-medium">{title}</span>
+              <span className="text-n600 hidden min-w-0 flex-none truncate text-sm sm:block">{subtitle}</span>
+            </>
+          )}
+        </div>
+        {/* Demo build: the enterprise line sits under the title. */}
+        {!takeover && infoSlot}
       </div>
       {!takeover && backLink}
       <EnvBadge />

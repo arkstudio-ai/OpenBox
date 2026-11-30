@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import (
     Any, AsyncIterator, Awaitable, Callable, ContextManager, Mapping, Protocol, Sequence,
-    TYPE_CHECKING, runtime_checkable,
+    TYPE_CHECKING, TypeVar, runtime_checkable,
 )
 
 if TYPE_CHECKING:
@@ -18,6 +18,17 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 # Interfaces
 # ---------------------------------------------------------------------------
+
+
+_EffectInput = TypeVar("_EffectInput", contravariant=True)
+_EffectDecision = TypeVar("_EffectDecision", covariant=True)
+
+
+class EffectReconciler(Protocol[_EffectInput, _EffectDecision]):
+    """Interpret durable evidence without replaying the original paid dispatch."""
+    can_reconcile_without_handle: bool
+
+    async def reconcile(self, effect: _EffectInput) -> _EffectDecision: ...
 
 
 class TurnObserver(Protocol):

@@ -340,14 +340,40 @@ def test_builtin_tools_come_from_the_catalog_then_the_packs(monkeypatch):
     from tool import registry as tool_registry
 
     production = main._build_kernel_extensions(None)
-    assert {catalog.name for catalog in production.tool_catalogs} == {"builtin", "skill", "mcp", "light", "video", "assistant"}
+    catalogs = {catalog.name: catalog for catalog in production.tool_catalogs}
+    product_tools = {
+        "image": ["image_gen", "image_to_pdf"],
+        "trends": ["hot_trends"],
+        "publish": ["desktop_publish", "douyin_publish"],
+        "autopilot": ["autopilot_run"],
+    }
+    assert set(catalogs) == {
+        "builtin", "skill", "mcp", "light", "video", "assistant",
+        "image", "trends", "publish", "publish.douyin", "autopilot",
+    }
     with ext.use(production):
-        listed = ext.catalog_tools()
-    ids = [tool.id for tool in listed]
-    assert ids.index("skill") < ids.index("web_fetch")
-    assert ids.index("light_gallery") < ids.index("video_generate") < ids.index("hot_trends")
-    assert [tool.id for tool in listed[:5]] == ["bash", "read", "write", "edit", "apply_patch"]
-    assert listed[-1].id == "desktop_takeover" and len({tool.id for tool in listed}) == len(listed)
+        ids = [tool.id for tool in ext.catalog_tools()]
+        assistant_ids = [tool.id for tool in catalogs["assistant"].tools()]
+    # Preserve the public order of the original catalog, including both publishing positions.
+    assert ids == [
+        "bash", "read", "write", "edit", "apply_patch", "glob", "grep", "task", "batch",
+        "question", "todo_write", "todo_read", "plan_enter", "plan_exit", "skill", "skill_search",
+        "web_fetch", "web_search", "invalid", "multiedit", "cron", "view_image", "share_file",
+        "image_gen", "image_to_pdf", "example_pick", "light_production_form", "media_template",
+        "light_remake", "light_wan_story", "light_gallery", "video_generate", "video_transcribe",
+        "video_compose", "music_search", "video_analyze", "footage_analyze", "hot_trends",
+        "desktop_publish", "autopilot_run", "computer", "browser_mode", "browser_action",
+        "skill_manage", "creator_context", "capability_search", "douyin_publish", "desktop_login",
+        *assistant_ids, "desktop_takeover",
+    ]
+    assert len(ids) == len(set(ids))
+    for name, owned_ids in product_tools.items():
+        registry = ext.KernelExtensions()
+        for plugin in production.plugins:
+            if plugin.name != name:
+                registry.add(plugin)
+        with ext.use(registry):
+            assert [tool.id for tool in ext.catalog_tools()] == [item for item in ids if item not in owned_ids]
 
     class Catalog:
         def __init__(self, name, tools):

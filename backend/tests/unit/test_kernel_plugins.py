@@ -52,6 +52,7 @@ def _without_plugin(dropped):
     ("project", "project brief"),
     ("platform.tool_packs", "general tool packs"),
     ("video", "video tool pack"),
+    ("image", "paid image effect reconciler"),
 ])
 def test_a_registry_without_a_required_plugin_does_not_start(dropped, role):
     with pytest.raises(RuntimeError, match=role):

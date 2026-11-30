@@ -1,0 +1,243 @@
+"""Provider receipt interpretation and projection for paid image generation."""
+from __future__ import annotations
+
+import hashlib
+from typing import Any
+
+from agent.effect_ledger import EffectRunFence, EffectSnapshot, OwnedEffectPoll, poll_owned_effect
+from core.log import create_logger
+from image import assets
+from tool.framework.tool import ToolContext
+
+log = create_logger("image.recovery")
+
+
+async def poll_owned_runninghub_image(fence: EffectRunFence, *, operation: str, key: str,
+                                      task: str, asset: str, call_part: str) -> str:
+    """Query only the accepted RunningHub task for this caller's asset and billing receipt."""
+    if operation not in {"edit", "generate"} or not all((key, task, asset, call_part)):
+        return "unavailable"
+
+    def matches(effect: EffectSnapshot) -> bool:
+        context = effect.safe_context
+        return (context.get("channel") == "runninghub" and effect.provider_handle == task
+                and (effect.provider_receipt or {}).get("task_id") == task
+                and context.get("asset_ids") == [asset] and context.get("output_count") == 1
+                and context.get("billing_key") == f"image:{call_part}")
+
+    return await poll_owned_effect(OwnedEffectPoll(fence, "image_gen", operation, key, matches))
+
+
+class ImageEffectReconciler:
+    """Reconcile only the deterministic FileAsset/OSS projection.
+
+    The synchronous image endpoint exposes no queryable provider handle.  A
+    complete set of ready deterministic asset rows proves local projection,
+    and a complete set of ``rejected`` rows records a refusal the dispatching
+    worker observed (HTTP 4xx, or a request that never left) but could not
+    settle itself; every other state remains manual review and never causes a
+    paid replay.
+    """
+
+    can_reconcile_without_handle = True
+    poll_owned_image = staticmethod(poll_owned_runninghub_image)
+
+    async def reconcile(self, effect):
+        from agent.effect_ledger import ReconcileDecision
+        from db.base import get_db_session
+        from db.models.file_asset import FileAsset
+        from sqlalchemy import select
+
+        raw_ids = effect.safe_context.get("asset_ids")
+        receipt = effect.provider_receipt or {}
+        received_ids = receipt.get("asset_ids")
+        if (isinstance(received_ids, list) and received_ids
+                and len(received_ids) <= 16
+                and received_ids == [assets.reserved_image_id(effect.idempotency_key, i)
+                                     for i in range(1, len(received_ids) + 1)]):
+            raw_ids = received_ids
+        asset_ids = [str(item) for item in raw_ids] if isinstance(raw_ids, list) else []
+        expected = len(received_ids) if raw_ids is received_ids else int(effect.safe_context.get("output_count") or len(asset_ids))
+        if not asset_ids or len(asset_ids) != expected:
+            return ReconcileDecision(
+                state="manual_review",
+                evidence={"code": "image_projection_identity_incomplete"},
+            )
+        async with get_db_session() as db:
+            rows = list(
+                (
+                    await db.execute(
+                        select(FileAsset).where(
+                            FileAsset.id.in_(asset_ids),
+                            FileAsset.user_id == effect.tenant_id,
+                            FileAsset.is_deleted.is_(False),
+                        )
+                    )
+                ).scalars()
+            )
+        by_id = {row.id: row for row in rows}
+        hashes = receipt.get("output_sha256")
+        if (len(by_id) == len(asset_ids) and isinstance(hashes, list)
+                and len(hashes) == len(asset_ids)):
+            # Recover an upload that succeeded before its DB commit. Only
+            # digest-verified bytes at this operation's owned keys qualify.
+            from core.oss import get_oss
+            from sqlalchemy import update
+            for asset_id, digest in zip(asset_ids, hashes):
+                row = by_id[asset_id]
+                if row.status == "ready" or row.status not in {"generating", "uploading", "transfer_failed", "outcome_unknown"}:
+                    continue
+                if not row.oss_key.startswith(f"assets/{effect.tenant_id}/{asset_id}/"):
+                    continue
+                try:
+                    data = await get_oss().get_object(row.oss_key, timeout=20)
+                except Exception:
+                    continue
+                if not data or len(data) > assets.MAX_OUTPUT_BYTES or hashlib.sha256(data).hexdigest() != digest:
+                    continue
+                mime, _ = assets.detect_output(data, str(effect.safe_context.get("output_format") or "png"))
+                async with get_db_session() as db:
+                    result = await db.execute(update(FileAsset).where(FileAsset.id == asset_id,
+                        FileAsset.user_id == effect.tenant_id, FileAsset.status == row.status,
+                        FileAsset.is_deleted.is_(False)).values(status="ready", size=len(data), mime=mime))
+                    if result.rowcount == 1:
+                        row.status, row.size = "ready", len(data)
+        if len(by_id) == len(asset_ids) and all(
+            by_id[asset_id].status == "ready" and by_id[asset_id].size > 0
+            for asset_id in asset_ids
+        ):
+            await _settle_reconciled_image_charge(effect, rows)
+            return ReconcileDecision(
+                state="failed" if len(asset_ids) < int(effect.safe_context.get("output_count") or 0) else "succeeded",
+                receipt=effect.provider_receipt,
+                projection={"asset_ids": asset_ids, "output_count": len(asset_ids)},
+                evidence={"projection": "file_assets_ready"},
+            )
+        if len(by_id) == len(asset_ids) and all(
+            by_id[asset_id].status == "rejected" for asset_id in asset_ids
+        ):
+            return ReconcileDecision(
+                state="failed",
+                receipt=effect.provider_receipt,
+                evidence={"code": "image_provider_rejected", "projection": "file_assets_rejected"},
+            )
+        if (
+            effect.safe_context.get("channel") == "runninghub"
+            and effect.provider_handle
+            and len(by_id) == len(asset_ids)
+        ):
+            return await _reconcile_runninghub_task(effect, [by_id[asset_id] for asset_id in asset_ids])
+        if rows:
+            await assets.set_reserved_image_status(rows, "manual_review", ctx=None,
+                                             expected={"pending", "generating", "uploading", "outcome_unknown", "transfer_failed"})
+            notice_ctx = ToolContext(user_id=effect.tenant_id, session_id=effect.session_id,
+                                     part_id=effect.effect_id, workspace_id=rows[0].workspace_id or "")
+            notice_ctx._image_notification_key = effect.idempotency_key
+            await assets.notify_image_failure(notice_ctx)
+        return ReconcileDecision(
+            state="manual_review",
+            receipt=effect.provider_receipt,
+            evidence={
+                "code": "image_bytes_not_recoverable",
+                "known_asset_count": len(by_id),
+                "expected_asset_count": len(asset_ids),
+                "states": sorted({str(row.status) for row in rows}),
+            },
+        )
+
+
+async def _reconcile_runninghub_task(effect, rows: list[Any]):
+    """Finish an accepted RunningHub task by querying its taskId, never resending.
+
+    SUCCESS projects the image into the reserved assets (resource centre; the
+    chat turn has ended) and records the charge once per effect; FAILED or
+    CANCELLED is final; anything else is asked again later.
+    """
+    from agent.effect_ledger import ReconcileDecision
+    from core.config import get_config
+    from image.providers import runninghub
+    from video.providers import router as video_providers
+
+    task_id = effect.provider_handle
+    context = effect.safe_context
+    try:
+        route = runninghub.configured_route(effect.provider, str(context.get("model") or ""), get_config())
+    except Exception:
+        return ReconcileDecision(state="manual_review", provider_handle=task_id,
+                                 evidence={"code": "runninghub_route_unavailable"})
+    if video_providers.provider_route_fingerprint(route) != context.get("provider_route_fingerprint"):
+        # Task ids belong to an account; another credential cannot answer.
+        return ReconcileDecision(state="manual_review", provider_handle=task_id,
+                                 evidence={"code": "runninghub_route_changed"})
+    data = await video_providers.status(route, task_id, operation="image_status")
+    if data.get("taskId") and str(data["taskId"]) != str(task_id):
+        return ReconcileDecision(state="manual_review", provider_handle=task_id,
+                                 evidence={"code": "image_task_id_mismatch"})
+    state = runninghub.task_state(data)
+    if state in ("failed", "cancelled"):
+        await assets.set_reserved_image_status(rows, "rejected", ctx=None,
+                                         expected={"generating", "outcome_unknown", "transfer_failed"})
+        return ReconcileDecision(state="failed", provider_handle=task_id,
+                                 evidence={"code": "image_task_failed", "task_state": state})
+    urls = runninghub.result_urls(data)[:len(rows)]
+    if state != "completed" or len(urls) < len(rows):
+        return ReconcileDecision(state="accepted", provider_handle=task_id, retry_after_seconds=60,
+                                 evidence={"code": "image_task_running", "task_state": state})
+    payloads = [await assets.download_generated_url(url) for url in urls]
+    await _project_reconciled_images(rows, payloads, str(context.get("output_format") or "png"))
+    try:
+        from billing.media import settle_image
+
+        await settle_image(key=context.get("billing_key") or f"image:effect:{effect.effect_id}", workspace_id=rows[0].workspace_id,
+                           user_id=effect.tenant_id, session_id=effect.session_id,
+                           model_id=str(context.get("model") or ""), count=len(rows),
+                           tier=context.get("billing_tier"))
+    except Exception:  # billing must never undo a delivered image
+        log.warning("reconciled image settlement failed", exc_info=True)
+    asset_ids = [row.id for row in rows]
+    return ReconcileDecision(
+        state="succeeded", provider_handle=task_id, receipt={"task_id": task_id},
+        projection={"asset_ids": asset_ids, "output_count": len(asset_ids)},
+        evidence={"projection": "file_assets_ready", "reconciled_from": "runninghub_query"},
+    )
+
+
+async def _settle_reconciled_image_charge(effect, rows: list[Any]) -> None:
+    key = effect.safe_context.get("billing_key")
+    if not rows or not isinstance(key, str) or not key.startswith("image:"):
+        return  # Legacy effects lack proof of the original settlement key.
+    try:
+        from billing.media import settle_image
+        await settle_image(key=key, workspace_id=rows[0].workspace_id,
+                           user_id=effect.tenant_id, session_id=effect.session_id,
+                           model_id=str(effect.safe_context.get("model") or ""),
+                           count=min(len(rows), int(effect.safe_context.get("output_count") or len(rows))),
+                           **({"tier": effect.safe_context["billing_tier"]} if effect.safe_context.get("billing_tier") else {}))
+    except Exception:
+        log.warning("reconciled image settlement failed", exc_info=True)
+
+
+async def _project_reconciled_images(rows: list[Any], payloads: list[bytes], fallback_format: str) -> None:
+    """Write late images into their reserved, deterministic OSS keys and rows."""
+    from sqlalchemy import update
+
+    from core.oss import get_oss
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+
+    oss = get_oss()
+    for row, data in zip(rows, payloads, strict=True):
+        mime, _ext = assets.detect_output(data, fallback_format)
+        size = await assets.upload_bytes(oss, row.oss_key, mime, data)
+        async with get_db_session() as db:
+            # transfer_failed included: the in-call delivery may have failed
+            # after RunningHub finished; its result URL can be fetched again.
+            changed = await db.execute(
+                update(FileAsset)
+                .where(FileAsset.id == row.id, FileAsset.user_id == row.user_id,
+                       FileAsset.status.in_(("generating", "outcome_unknown", "uploading", "transfer_failed")))
+                .values(status="ready", mime=mime, size=size)
+                .execution_options(synchronize_session=False)
+            )
+            if changed.rowcount != 1:
+                raise RuntimeError("image reservation changed during reconciliation")

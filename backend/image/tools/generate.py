@@ -12,16 +12,26 @@ from __future__ import annotations
 import base64
 import binascii
 import asyncio
-import hashlib
 import re
 import shlex
-import time
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Any, Literal
+from typing import Any
 from weakref import WeakKeyDictionary
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from image.assets import (
+    MAX_OUTPUT_BYTES as _MAX_OUTPUT_BYTES, detect_output as _detect_output,
+    download_generated_url as _download_generated_url, fence_image_write as _fence_image_write,
+    notify_image_failure as _notify_image_failure, reserved_image_id as _reserved_image_id,
+    set_reserved_image_status as _set_reserved_image_status, upload_bytes as _upload_bytes,
+)
+from image.providers.sizes import align_size as _align_size, validate_size as _validate_size
+from image.request import ImageGenArgs, InputImage, ProviderTarget
+from image.providers.failures import (
+    ImageTaskFailed, ImageTaskPending, ProviderFailure as _ProviderFailure,
+    classify_provider_failure as _classify_provider_failure, redact_provider_text as _redact_provider_text,
+)
+from image.providers.adapters import SubmittedImages, UnsupportedRequest, adapter_for, configured_target as _configured_target
 
 from core.log import create_logger
 from tool.framework.batch import MAX_CONCURRENT_IMAGES
@@ -32,101 +42,10 @@ log = create_logger("tool.image_gen")
 _MAX_INPUT_BYTES = 50 * 1024 * 1024
 _MAX_MASK_BYTES = 4 * 1024 * 1024
 _MAX_TOTAL_INPUT_BYTES = 100 * 1024 * 1024
-_MAX_OUTPUT_BYTES = 50 * 1024 * 1024
 _GPT_IMAGE_2_QUALITIES = {"low", "medium", "high", "auto"}
 _OUTPUT_FORMATS = {"png", "jpeg", "webp"}
-_OLDER_GPT_IMAGE_SIZES = {"auto", "1024x1024", "1536x1024", "1024x1536"}
-_FLEXIBLE_GPT_IMAGE_MODELS = {"gpt-image-2", "gpt-image-2.6"}
 _IMAGE_MIMES = {"image/png", "image/jpeg", "image/webp"}
 _image_slots: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakKeyDictionary()
-
-
-class ImageGenArgs(BaseModel):
-    prompt: str = Field(
-        min_length=1,
-        max_length=32_000,
-        description="Production-ready image prompt. For edits, state what must remain unchanged.",
-    )
-    input_images: list[str] = Field(
-        default_factory=list,
-        max_length=16,
-        description=(
-            "Optional OSS asset IDs or absolute tenant-scoped sandbox attachment paths. "
-            "When present, the tool edits/composites these images instead of generating from scratch."
-        ),
-    )
-    mask_image: str | None = Field(
-        default=None,
-        description="Optional PNG mask as an OSS asset ID or attachment path; applies to the first input image.",
-    )
-    n: int = Field(default=1, ge=1, le=4, description="Variants of this one prompt to generate (1-4).")
-    size: str | None = Field(
-        default=None,
-        description="Output size (auto or WIDTHxHEIGHT). Omit to use openbox.json.",
-    )
-    quality: Literal["low", "medium", "high", "auto"] | None = Field(
-        default=None,
-        description="Output quality. Omit to use openbox.json.",
-    )
-    output_format: Literal["png", "jpeg", "webp"] | None = Field(
-        default=None,
-        description="Output format. Omit to use openbox.json.",
-    )
-    output_compression: int | None = Field(
-        default=None,
-        ge=0,
-        le=100,
-        description="JPEG/WebP compression level (0-100). Ignored for PNG.",
-    )
-    background: Literal["auto", "opaque", "transparent"] | None = Field(
-        default=None,
-        description="Background mode. Native transparency depends on the configured image model's capabilities.",
-    )
-    filename: str | None = Field(
-        default=None,
-        max_length=160,
-        description="Optional display filename for the OSS resource. A unique object key is always used.",
-    )
-
-    @field_validator("input_images", mode="before")
-    @classmethod
-    def _asset_references(cls, value):
-        # Video inputs use {asset_id, role}; models sometimes carry the ID-only
-        # wrapper into the adjacent image tool. Unwrap only that exact shape.
-        # All IDs still pass the existing ownership/readiness resolver.
-        if isinstance(value, list):
-            return [item["asset_id"] if isinstance(item, dict) and set(item) == {"asset_id"}
-                    else item for item in value]
-        return value
-
-    @model_validator(mode="after")
-    def _dependent_options(self):
-        if self.mask_image and not self.input_images:
-            raise ValueError("mask_image requires at least one input_images entry")
-        if self.background == "transparent" and self.output_format == "jpeg":
-            raise ValueError("transparent background requires png or webp output")
-        return self
-
-
-@dataclass(frozen=True)
-class ProviderTarget:
-    provider: str
-    model: str
-    api_key: str
-    base_url: str | None
-    timeout_seconds: int
-    #: "openai" (synchronous Images API) or "runninghub" (async task API),
-    #: chosen by the configured model id (see tool/image_runninghub.MODELS).
-    channel: str = "openai"
-
-
-@dataclass(frozen=True)
-class InputImage:
-    asset_id: str
-    name: str
-    mime: str
-    data: bytes
-    oss_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -138,104 +57,6 @@ class StoredImage:
     path: str
     attached: bool = True
     materialized: bool = True
-
-
-def _configured_target(channel: str = "default") -> tuple[ProviderTarget, object]:
-    from core.config import get_config
-
-    config = get_config()
-    settings = config.image_generation
-    if channel == "runninghub":
-        settings = settings.model_copy(update={"provider": settings.runninghub_provider,
-                                               "model": settings.runninghub_model})
-    elif channel == "gpt-image-2":
-        settings = settings.model_copy(update={"provider": "openai", "model": "gpt-image-2"})
-    elif channel != "default":
-        raise ValueError("Unknown image generation channel")
-    provider_name = settings.provider.strip() or config.model.split("/", 1)[0]
-    provider = config.provider.get(provider_name)
-    if not provider:
-        raise RuntimeError(
-            f"image_generation.provider '{provider_name}' has no matching provider entry in openbox.json"
-        )
-    if not provider.api_key:
-        raise RuntimeError(
-            f"provider.{provider_name}.api_key is empty; configure it in openbox.json via an environment placeholder"
-        )
-    model = settings.model.rsplit("/", 1)[-1].strip()
-    if not model:
-        raise RuntimeError("image_generation.model is empty in openbox.json")
-    from image.providers.runninghub import MODELS as RUNNINGHUB_MODELS
-
-    target = ProviderTarget(
-        provider=provider_name,
-        model=model,
-        api_key=provider.api_key,
-        base_url=provider.base_url.rstrip("/") if provider.base_url else None,
-        timeout_seconds=settings.timeout_seconds,
-        channel="runninghub" if model in RUNNINGHUB_MODELS else "openai",
-    )
-    return target, settings
-
-
-def _validate_size(model: str, size: str) -> str | None:
-    """Return an actionable validation error, or None when the size is valid."""
-    if size == "auto":
-        return None
-    match = re.fullmatch(r"(\d+)x(\d+)", size)
-    if not match:
-        return "size must be 'auto' or WIDTHxHEIGHT (for example 2048x1152)"
-    if model.lower() not in _FLEXIBLE_GPT_IMAGE_MODELS:
-        if size not in _OLDER_GPT_IMAGE_SIZES:
-            return f"{model} supports only {', '.join(sorted(_OLDER_GPT_IMAGE_SIZES))}"
-        return None
-    width, height = (int(match.group(1)), int(match.group(2)))
-    if width % 16 or height % 16:
-        return f"{model} width and height must both be multiples of 16"
-    if max(width, height) > 3840:
-        return f"{model} maximum edge is 3840px"
-    if max(width, height) > 3 * min(width, height):
-        return f"{model} aspect ratio cannot exceed 3:1"
-    pixels = width * height
-    if not 655_360 <= pixels <= 8_294_400:
-        return f"{model} total pixels must be between 655,360 and 8,294,400"
-    return None
-
-
-def _align_size(model: str, size: str) -> tuple[str, str | None]:
-    """Snap WIDTHxHEIGHT onto gpt-image-2's 16px grid, keeping the aspect ratio.
-
-    Familiar sizes such as 1920x1080 are refused only because 1080 is not a
-    multiple of 16. Returns ``(size, note)``; ``note`` is set when the size
-    changed so the caller can say so. Other limits are left to _validate_size.
-    """
-    match = re.fullmatch(r"(\d+)x(\d+)", size)
-    if model.lower() not in _FLEXIBLE_GPT_IMAGE_MODELS or not match:
-        return size, None
-    width, height = int(match.group(1)), int(match.group(2))
-    if width < 16 or height < 16 or (width % 16 == 0 and height % 16 == 0):
-        return size, None
-    ratio = width / height
-    # Fix one side on the grid and derive the other from the ratio, so every
-    # candidate keeps the requested shape to within half a grid step.
-    candidates = set()
-    for side in (width // 16 * 16, width // 16 * 16 + 16):
-        candidates.add((side, max(16, round(side / ratio / 16) * 16)))
-    for side in (height // 16 * 16, height // 16 * 16 + 16):
-        candidates.add((max(16, round(side * ratio / 16) * 16), side))
-
-    def distance(candidate: tuple[int, int]):
-        w, h = candidate
-        change = max(abs(w - width) / width, abs(h - height) / height)
-        return (change, abs(w / h - ratio) / ratio, w * h, w)
-
-    valid = [c for c in candidates if _validate_size(model, f"{c[0]}x{c[1]}") is None]
-    w, h = min(valid or candidates, key=distance)
-    aligned = f"{w}x{h}"
-    return aligned, (
-        f"size {size} was adjusted to {aligned} because {model} needs width and "
-        "height in multiples of 16 (aspect ratio kept as closely as that allows)"
-    )
 
 
 async def _find_owned_asset(ref: str, ctx: ToolContext):
@@ -337,21 +158,6 @@ async def _load_inputs(
     return images, mask
 
 
-async def _download_generated_url(url: str) -> bytes:
-    import httpx
-
-    data = bytearray()
-    async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-        async with client.stream("GET", url) as response:
-            if response.status_code != 200:
-                raise RuntimeError(f"generated image URL returned HTTP {response.status_code}")
-            async for chunk in response.aiter_bytes():
-                data.extend(chunk)
-                if len(data) > _MAX_OUTPUT_BYTES:
-                    raise RuntimeError("generated image exceeds the 50 MB output limit")
-    return bytes(data)
-
-
 async def _response_images(response) -> list[bytes]:
     items = getattr(response, "data", None) or []
     outputs: list[bytes] = []
@@ -386,155 +192,15 @@ async def _response_images(response) -> list[bytes]:
     return outputs
 
 
-async def _call_provider(
-    target: ProviderTarget,
-    args: ImageGenArgs,
-    *,
-    size: str,
-    quality: str,
-    output_format: str,
-    images: list[InputImage],
-    mask: InputImage | None,
-    ctx: ToolContext | None = None,
-    operation_key: str | None = None,
-    image_urls: list[str] | None = None,
-) -> list[bytes]:
-    """Call the configured Images API once.
-
-    ``image_urls`` is set for Volcengine Ark Seedream, whose edit is the
-    generations endpoint with signed input URLs instead of ``/images/edits``.
-    """
-    from openai import AsyncOpenAI
-    from trajectory.capture import RequestCapture, context_for_tool, public_value
-    from question.runtime import assert_current
-
-    client_kwargs = {
-        "api_key": target.api_key,
-        "max_retries": 0,  # a retry can bill for a second image; leave that choice to the agent/user
-        "timeout": target.timeout_seconds,
-    }
-    if target.base_url:
-        client_kwargs["base_url"] = target.base_url
-
-    volc = image_urls is not None
-    if volc:
-        # Only what Ark documents: it has no n/quality, and "auto"/"opaque" are its defaults.
-        common = {"model": target.model, "prompt": args.prompt, "size": size, "output_format": output_format}
-        if args.background == "transparent":
-            common["background"] = "transparent"
-    else:
-        common = {
-            "model": target.model,
-            "prompt": args.prompt,
-            "n": args.n,
-            "size": size,
-            "quality": quality,
-            "output_format": output_format,
-        }
-        if args.output_compression is not None and output_format in {"jpeg", "webp"}:
-            common["output_compression"] = args.output_compression
-        if args.background is not None:
-            common["background"] = args.background
-    if operation_key:
-        # Correlation only. The configured gateway is not assumed to honor
-        # idempotency for image billing, so unknown responses remain terminal.
-        common["extra_headers"] = {"X-Client-Request-Id": operation_key}
-
-    try:
-        # A revoked run starts no paid image request (the request-start fence).
-        await assert_current("request")
-        # Binary inputs are recorded as references to their owned assets. The
-        # provider request contains only public parameters and those references,
-        # never SDK objects, credentials, or expiring signed URLs.
-        context = await context_for_tool(ctx) if ctx is not None else None
-        retained = {}
-        if context is not None:
-            from trajectory.artifacts import capture_asset_reference
-            for item in [*images, *([mask] if mask else [])]:
-                retained[item.asset_id] = await capture_asset_reference(
-                    context, asset_id=item.asset_id, oss_key=item.oss_key, media_type=item.mime,
-                    size_bytes=len(item.data), name=item.name)
-
-        def input_reference(item):
-            return {"asset_id": item.asset_id, "name": item.name, "media_type": item.mime,
-                    "sha256": hashlib.sha256(item.data).hexdigest(), "size_bytes": len(item.data),
-                    "availability": (retained.get(item.asset_id) or {}).get("availability", "not_recorded")}
-
-        snapshot = {**common, "input": {
-            "operation": "edit" if images else "generate",
-            "images": [input_reference(item) for item in images],
-            "mask": input_reference(mask) if mask else None,
-        }}
-        capture = await RequestCapture.start(
-            ctx, purpose="image_generation", model_id=f"{target.provider}/{target.model}",
-            payload=snapshot, capture_level="adapter_input",
-        )
-    except Exception as exc:
-        # Everything above precedes the provider SDK, so nothing was sent.
-        _mark_not_sent(exc)
-        raise
-    if ctx is not None:
-        from trajectory.capture import set_call_state
-        set_call_state(ctx, "image_request_id", capture.context.request_id if capture.context else None)
-        set_call_state(ctx, "image_capture", capture)
-
-    client = None
-    try:
-        try:
-            client = AsyncOpenAI(**client_kwargs)
-        except Exception as exc:
-            _mark_not_sent(exc)
-            raise
-        if volc:
-            # Signed URLs stay out of `common`, which is what the trajectory records.
-            extra_body = {"watermark": False, **({"image": image_urls} if image_urls else {})}
-            response = await client.images.generate(**common, extra_body=extra_body)
-        elif images:
-            files = [(image.name, image.data, image.mime) for image in images]
-            edit_kwargs = dict(common)
-            edit_kwargs["image"] = files[0] if len(files) == 1 else files
-            if mask:
-                edit_kwargs["mask"] = (mask.name, mask.data, mask.mime)
-            response = await client.images.edit(**edit_kwargs)
-        else:
-            response = await client.images.generate(**common)
-        capture.response_ended = time.monotonic()
-        outputs = await _response_images(response)
-        usage = public_value(getattr(response, "usage", None))
-        response_items = getattr(response, "data", None) or []
-        blocks = [{"type": "image", "block_id": f"image:{index}",
-                   "sha256": hashlib.sha256(data).hexdigest(), "size_bytes": len(data),
-                   "artifact_resolution": "request_id_and_sha256",
-                   "revised_prompt": getattr(response_items[index], "revised_prompt", None)
-                       if index < len(response_items) else None}
-                  for index, data in enumerate(outputs)]
-        # The bytes are stored once by _store_output as deletable asset payloads;
-        # request_id + digest links each returned image to that durable version.
-        await capture.chunk({"created": getattr(response, "created", None), "model": target.model,
-                             "response": {"output": blocks}, "usage": usage}, blocks=blocks)
-        if isinstance(usage, dict):
-            await capture.capture_usage(usage)
-        await capture.finish("completed")
-        return outputs
-    except asyncio.CancelledError as exc:
-        await capture.finish("cancelled", error=exc)
-        raise
-    except Exception as exc:
-        await capture.finish("failed", error=exc)
-        raise
-    finally:
-        if client is not None:
-            await client.close()
-
-
-def _runninghub_effect_context(target: ProviderTarget, planned) -> dict[str, Any]:
-    """What reconciliation needs to query the task later, minus any secret."""
-    from image.providers import runninghub
-    from video.providers.router import provider_route_fingerprint
-
-    route = runninghub.route_for(target.provider, target.model, target.api_key, target.base_url)
-    return {"channel": "runninghub", "endpoint": planned.endpoint, "billing_tier": planned.tier,
-            "provider_route_fingerprint": provider_route_fingerprint(route)}
+async def _call_provider(target: ProviderTarget, args: ImageGenArgs, *, size: str, quality: str,
+                         output_format: str, images: list[InputImage], mask: InputImage | None,
+                         ctx: ToolContext | None = None, operation_key: str | None = None,
+                         image_urls: list[str] | None = None) -> list[bytes]:
+    """Historical injection point for the immediate Images API transport."""
+    from image.providers.openai_images import generate
+    return await generate(target, args, size=size, quality=quality, output_format=output_format,
+                          images=images, mask=mask, ctx=ctx, operation_key=operation_key, image_urls=image_urls,
+                          decode=_response_images)
 
 
 def _image_task_pending_result(mode: str, task_id: str, reason: str, *, operation_key: str,
@@ -542,7 +208,7 @@ def _image_task_pending_result(mode: str, task_id: str, reason: str, *, operatio
     return ToolResult(
         title=f"Image {mode} still in progress",
         output="\n".join([
-            f"RunningHub accepted this task (provider_task_id={task_id}), but {reason}.",
+            f"The image provider accepted this task (provider_task_id={task_id}), but {reason}.",
             "It keeps running; the image is saved to the resource centre automatically when it "
             "finishes. Do not resubmit; tell the person it is still being generated.",
             *notes,
@@ -553,66 +219,6 @@ def _image_task_pending_result(mode: str, task_id: str, reason: str, *, operatio
     )
 
 
-async def _runninghub_generate(
-    target: ProviderTarget,
-    planned,
-    *,
-    ctx: ToolContext,
-    effect_claim,
-    receipt: dict[str, Any],
-    asset_urls: dict[str, str],
-) -> list[bytes]:
-    """Submit one RunningHub task, record its taskId as the receipt, then poll.
-
-    Once a taskId exists every later failure is either the task's own final
-    failure or a pending task that reconciliation finishes by querying that
-    id; the task is never submitted twice.
-    """
-    from agent.driver import LeaseLostError
-    from trajectory.capture import service_scope
-    from question.runtime import RunRevoked
-    from image.providers import runninghub
-
-    route = runninghub.route_for(target.provider, target.model, target.api_key, target.base_url)
-    try:
-        # Signed input URLs are recorded as asset references, never verbatim.
-        async with service_scope(ctx, asset_urls=asset_urls):
-            task_id = await runninghub.submit_task(route, planned)
-    except (RunRevoked, LeaseLostError) as exc:
-        # The service fence refuses a revoked run before any request.
-        _mark_not_sent(exc)
-        raise
-    receipt["task_id"] = task_id
-    log.info("RunningHub image task accepted task_id=%s model=%s endpoint=%s",
-             task_id, target.model, planned.endpoint)
-    if effect_claim is not None:
-        from agent.effect_ledger import record_effect_accepted
-
-        await record_effect_accepted(effect_claim, provider_handle=task_id,
-                                     receipt={"task_id": task_id, "endpoint": planned.endpoint})
-
-    async def progress(state: str, elapsed: float) -> None:
-        await ctx.update_output(f"RunningHub image task {state} ({int(elapsed)}s)…")
-
-    data = await runninghub.wait_for_task(route, task_id, timeout=target.timeout_seconds,
-                                          progress=progress, should_stop=ctx.abort.is_set)
-    try:
-        return [await _download_generated_url(url) for url in runninghub.result_urls(data)[:1]]
-    except Exception as exc:
-        raise runninghub.ImageTaskPending(task_id, "the finished image could not be downloaded yet") from exc
-
-
-def _detect_output(data: bytes, fallback_format: str) -> tuple[str, str]:
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png", "png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg", "jpg"
-    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp", "webp"
-    fallback = "jpg" if fallback_format == "jpeg" else fallback_format
-    return f"image/{'jpeg' if fallback == 'jpg' else fallback}", fallback
-
-
 def _safe_filename(requested: str | None, asset_id: str, index: int, total: int, ext: str) -> str:
     raw = PurePosixPath(requested or f"generated-{asset_id}").name
     stem = re.sub(r"\.(png|jpe?g|webp)$", "", raw, flags=re.IGNORECASE)
@@ -620,38 +226,6 @@ def _safe_filename(requested: str | None, asset_id: str, index: int, total: int,
     if total > 1:
         stem = f"{stem}-{index}"
     return f"{stem[:180]}.{ext}"
-
-
-async def _upload_bytes(oss, key: str, mime: str, data: bytes) -> int:
-    import hashlib
-    import httpx
-
-    url = oss.presign_put(key, mime, expires_sec=600)
-    upload_error: Exception | None = None
-    try:
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            response = await client.put(url, content=data, headers={"Content-Type": mime})
-        if response.status_code not in (200, 201, 204):
-            upload_error = RuntimeError(
-                f"OSS upload failed (HTTP {response.status_code})"
-            )
-    except Exception as exc:
-        upload_error = exc
-    head = await oss.head(key)
-    if not head or int(head.get("size") or 0) != len(data):
-        if upload_error is not None:
-            raise upload_error
-        raise RuntimeError("generated image is missing from OSS after upload")
-    etag = str(head.get("etag") or "").strip('"').casefold()
-    if re.fullmatch(r"[0-9a-f]{32}", etag):
-        digest = hashlib.md5(data, usedforsecurity=False).hexdigest()
-        if etag != digest:
-            raise RuntimeError("generated image OSS digest does not match the provider output")
-    elif upload_error is not None:
-        # After a lost/failed PUT response, matching length alone cannot prove
-        # that this deterministic key contains these paid provider bytes.
-        raise upload_error
-    return head["size"] or len(data)
 
 
 async def _store_output(
@@ -903,33 +477,10 @@ def _image_operation_key(ctx: ToolContext, fingerprint: str) -> str:
     return "openbox-image-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
-def _reserved_image_id(operation_key: str, index: int) -> str:
-    import hashlib
-
-    digest = hashlib.sha256(f"{operation_key}:{index}".encode("utf-8")).hexdigest()[:32]
-    return f"asset_img_{digest}"
-
-
 async def _assert_image_current(ctx: ToolContext) -> None:
     guard = getattr(ctx, "assert_run_current", None)
     if callable(guard):
         await guard()
-
-
-async def _fence_image_write(db, ctx: ToolContext | None) -> None:
-    run_fence = getattr(ctx, "run_fence", None) if ctx is not None else None
-    if run_fence is None:
-        return
-    from agent.driver import assert_run_fence_locked
-
-    session_id, run_id, generation = run_fence
-    await assert_run_fence_locked(
-        db,
-        session_id=session_id,
-        user_id=ctx.user_id,
-        run_id=run_id,
-        generation=generation,
-    )
 
 
 async def _reserve_image_outputs(
@@ -1028,40 +579,6 @@ async def _reserve_image_outputs(
             if len(by_id) != count:
                 raise RuntimeError("image operation reservation raced incompletely")
             return [by_id[asset_id] for asset_id in ids], False
-
-
-async def _set_reserved_image_status(
-    rows: list[Any],
-    status: str,
-    *,
-    ctx: ToolContext | None,
-    expected: set[str] | None = None,
-) -> bool:
-    from sqlalchemy import update
-
-    from db.base import get_db_session
-    from db.models.file_asset import FileAsset
-
-    ids = [row.id for row in rows]
-    async with get_db_session() as db:
-        await _fence_image_write(db, ctx)
-        conditions = [FileAsset.id.in_(ids)]
-        if ctx is not None and ctx.user_id:
-            conditions.append(FileAsset.user_id == ctx.user_id)
-        else:
-            owners = {str(getattr(row, "user_id", "") or "") for row in rows}
-            if len(owners) != 1 or not next(iter(owners)):
-                raise RuntimeError("image reservations do not have one durable owner")
-            conditions.append(FileAsset.user_id == next(iter(owners)))
-        if expected:
-            conditions.append(FileAsset.status.in_(tuple(expected)))
-        result = await db.execute(
-            update(FileAsset)
-            .where(*conditions)
-            .values(status=status)
-            .execution_options(synchronize_session=False)
-        )
-        return result.rowcount == len(ids)
 
 
 async def _find_reusable_image(fingerprint: str):
@@ -1271,23 +788,6 @@ def _public_error(exc: Exception) -> str:
     return (prefix + message).strip()[:800]
 
 
-#: Set on an exception raised before the provider SDK sent anything.
-_NOT_SENT = "_openbox_image_request_not_sent"
-#: 4xx answers that may still describe an accepted request (a timed-out or
-#: duplicate in-flight one), so they keep the unknown-outcome protection.
-_AMBIGUOUS_4XX = frozenset({408, 409, 499})
-_QUOTA_HINTS = ("quota", "balance", "billing", "credit", "余额", "额度", "欠费", "充值")
-_CONTENT_HINTS = ("moderation", "content_policy", "content policy", "safety", "sensitive",
-                  "违规", "敏感", "审核")
-_REDACTIONS = (
-    (re.compile(r"</?[A-Za-z][^<>]*>"), " "),
-    (re.compile(r"https?://\S+"), "[url]"),
-    (re.compile(r"(?i)\bbearer\s+\S+"), "Bearer [redacted]"),
-    (re.compile(r"\bsk-[A-Za-z0-9_-]{6,}"), "[redacted]"),
-    (re.compile(r"(?i)\b(api[_-]?key|access[_-]?key[A-Za-z_-]*|secret|token|password|signature|sig)"
-                r"(\s*[=:]\s*)[^\s,;&\"']+"), r"\1\2[redacted]"),
-    (re.compile(r"[A-Za-z0-9+/=_-]{40,}"), "[redacted]"),
-)
 #: kind -> (user-facing reason, what the agent should do next)
 _REJECTIONS = {
     "invalid_request": ("参数不支持", "Correct the parameters named in the provider message "
@@ -1304,105 +804,6 @@ _REJECTIONS = {
     "not_sent": ("请求未发出", "The request never reached the provider; one retry is safe."),
     "rejected": ("服务商拒绝了请求", "Do not retry unchanged; report the reason to the person."),
 }
-
-
-@dataclass(frozen=True)
-class _ProviderFailure:
-    """One provider-call failure, split by whether the request was accepted."""
-
-    definite: bool  # provably not accepted: no image produced, nothing charged
-    kind: str
-    status: int | None
-    detail: str  # redacted, truncated provider text; "" when there is none
-    reason: str  # short cause for logs and the unknown-outcome message
-
-    @property
-    def retryable(self) -> bool:
-        return self.kind in {"invalid_request", "content_policy", "rate_limit", "not_sent"}
-
-
-def _mark_not_sent(exc: BaseException) -> None:
-    try:
-        setattr(exc, _NOT_SENT, True)
-    except Exception:  # pragma: no cover - an exception type without __dict__
-        pass
-
-
-def _redact_provider_text(text: str, limit: int = 300) -> str:
-    """Provider text minus markup, URLs and anything shaped like a credential."""
-    value = str(text)
-    for pattern, replacement in _REDACTIONS:
-        value = pattern.sub(replacement, value)
-    value = " ".join(value.split())
-    return value if len(value) <= limit else value[: limit - 1] + "…"
-
-
-def _provider_error_text(exc: BaseException) -> str:
-    body = getattr(exc, "body", None)
-    message = None
-    if isinstance(body, dict):
-        message = body.get("message") or body.get("msg") or body.get("detail") or body.get("error")
-    elif isinstance(body, str):
-        message = body
-    return _redact_provider_text(str(message or getattr(exc, "message", None) or exc))
-
-
-def _rejection_kind(status: int, exc: BaseException, detail: str) -> str:
-    code = str(getattr(exc, "code", None) or "").lower()
-    text = f"{code} {detail}".lower()
-    if status == 402 or (status in (401, 403, 429) and any(h in text for h in _QUOTA_HINTS)):
-        return "quota"
-    if status in (401, 403):
-        return "permission"
-    if status == 429:
-        return "rate_limit"
-    if status == 404:
-        return "not_found"
-    if any(hint in text for hint in _CONTENT_HINTS):
-        return "content_policy"
-    return "invalid_request" if status in (400, 413, 415, 422) else "rejected"
-
-
-def _classify_provider_failure(exc: BaseException) -> _ProviderFailure:
-    """Split failures into proven refusals and possibly-accepted requests.
-
-    Proven refusals are an HTTP 4xx answer (other than 408/409/499) and a
-    request that never left this process. Everything after a request may have
-    reached the provider (timeouts, 5xx, dropped connections, unusable 200
-    responses, undownloadable image URLs) keeps the no-resubmit protection.
-    """
-    import httpx
-    import openai
-
-    from image.providers.runninghub import ImageTaskRejected
-
-    if getattr(exc, _NOT_SENT, False):
-        return _ProviderFailure(True, "not_sent", None, "",
-                                f"{type(exc).__name__} before the request was sent")
-    if isinstance(exc, ImageTaskRejected):
-        # RunningHub's own refusal: an HTTP 4xx, a business code such as 605,
-        # or a connection that never opened. No taskId exists.
-        return _ProviderFailure(True, exc.kind, exc.status, exc.detail or exc.reason, exc.reason)
-    if isinstance(exc, openai.APIStatusError):
-        status, detail = exc.status_code, _provider_error_text(exc)
-        if 400 <= status < 500 and status not in _AMBIGUOUS_4XX:
-            return _ProviderFailure(True, _rejection_kind(status, exc, detail), status, detail,
-                                    f"HTTP {status}")
-        return _ProviderFailure(False, "unknown", status, detail,
-                                f"HTTP {status} after the request was sent")
-    if isinstance(exc, openai.APIConnectionError):
-        cause = exc.__cause__
-        if isinstance(cause, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout,
-                              httpx.ProxyError, httpx.UnsupportedProtocol)):
-            return _ProviderFailure(True, "not_sent", None, "",
-                                    f"{type(cause).__name__}: no connection was established")
-        if isinstance(exc, openai.APITimeoutError):
-            return _ProviderFailure(False, "unknown", None, "",
-                                    "no answer within the timeout after the request was sent")
-        return _ProviderFailure(False, "unknown", None, "",
-                                "the connection dropped after the request was sent")
-    return _ProviderFailure(False, "unknown", None, _redact_provider_text(str(exc)),
-                            f"{type(exc).__name__} while reading the provider response")
 
 
 async def _record_image_rejection(effect_claim, reservations: list[Any],
@@ -1486,44 +887,12 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
     notes = [f"Note: {size_note}."] if size_note else []
     quality = args.quality or settings.default_quality
     output_format = args.output_format or settings.output_format
-    rh_model = None
-    is_volc = False
-    from image.providers import volcengine
-
-    if target.channel == "runninghub":
-        from image.providers import runninghub
-
-        rh_model = runninghub.MODELS[target.model]
-        refusal = runninghub.unsupported(
-            rh_model, n=args.n, mask=bool(args.mask_image), background=args.background,
-            input_count=len(args.input_images), prompt=args.prompt,
-        )
-        if refusal:
-            return ToolResult(title="Image request not supported", output=refusal,
-                              metadata={"error": True, "failure_code": "image_request_unsupported"})
-        try:
-            runninghub.plan_request(rh_model, prompt=args.prompt, size=size,
-                                    image_urls=["https://check.invalid"] * len(args.input_images),
-                                    output_format=output_format)
-            error = None
-        except runninghub.ImageRequestRefused as exc:
-            error = str(exc)
-    elif volcengine.is_model(target.model):
-        is_volc = True
-        refusal = volcengine.unsupported(
-            n=args.n, mask=bool(args.mask_image), background=args.background,
-            input_count=len(args.input_images), output_format=output_format,
-        )
-        if refusal:
-            return ToolResult(title="Image request not supported", output=refusal,
-                              metadata={"error": True, "failure_code": "image_request_unsupported"})
-        try:
-            volcengine.plan_request(size=size)
-            error = None
-        except volcengine.ImageRequestRefused as exc:
-            error = str(exc)
-    else:
-        error = _validate_size(target.model, size)
+    try:
+        adapter = adapter_for(target, args, size=size, quality=quality, output_format=output_format)
+        error = adapter.check()
+    except UnsupportedRequest as exc:
+        return ToolResult(title="Image request not supported", output=str(exc),
+                          metadata={"error": True, "failure_code": "image_request_unsupported"})
     if error:
         if size_note:
             error = f"{error} (requested {requested_size}, aligned to {size})"
@@ -1542,9 +911,6 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
         )
     if args.background == "transparent" and output_format == "jpeg":
         return ToolResult(title="Invalid transparent output", output="Use png or webp for transparent output")
-    if is_volc:
-        # Seedream has no quality setting; a fixed value keeps identical requests deduplicated.
-        quality = "auto"
     if ctx.abort.is_set():
         return ToolResult(title="Image generation cancelled", output="Cancelled before contacting the image provider.")
 
@@ -1569,53 +935,14 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
         images, mask = await _load_inputs(args.input_images, args.mask_image, ctx, oss)
         import hashlib as _hashlib
 
-        planned = None
-        input_urls: dict[str, str] = {}
-        if rh_model is not None:
-            oversized = next((image for image in images
-                              if len(image.data) > rh_model.max_input_mb * 1024 * 1024), None)
-            if oversized is not None:
-                return ToolResult(
-                    title="Image request not supported",
-                    output=f"{oversized.name} is larger than the {rh_model.max_input_mb} MB {rh_model.name} accepts",
-                    metadata={"error": True, "failure_code": "image_request_unsupported"},
-                )
-            # RunningHub fetches inputs itself: short-lived signed URLs of the
-            # caller's own (ownership-checked) assets, never public copies.
-            input_urls = {
-                oss.presign_get(image.oss_key, expires_sec=runninghub.INPUT_URL_TTL_SECONDS): image.asset_id
-                for image in images
-            }
-            planned = runninghub.plan_request(
-                rh_model, prompt=args.prompt, size=size, image_urls=list(input_urls),
-                output_format=output_format,
-                input_size=runninghub.image_dimensions(images[0].data) if images else None,
-            )
-            if planned.note:
-                notes.append(f"Note: {planned.note}.")
-        volc_plan = None
-        if is_volc:
-            oversized = next((image for image in images
-                              if len(image.data) > volcengine.MAX_INPUT_MB * 1024 * 1024), None)
-            if oversized is not None:
-                return ToolResult(
-                    title="Image request not supported",
-                    output=f"{oversized.name} is larger than the {volcengine.MAX_INPUT_MB} MB Seedream accepts",
-                    metadata={"error": True, "failure_code": "image_request_unsupported"},
-                )
-            from image.providers.runninghub import image_dimensions
-
-            volc_plan = volcengine.plan_request(
-                size=size, input_size=image_dimensions(images[0].data) if images else None)
-            size = volc_plan.size
-            if volc_plan.note:
-                notes.append(f"Note: {volc_plan.note}.")
-            # Ark fetches inputs itself: short-lived signed URLs of the caller's
-            # own (ownership-checked) assets, never public copies.
-            input_urls = {
-                oss.presign_get(image.oss_key, expires_sec=volcengine.INPUT_URL_TTL_SECONDS): image.asset_id
-                for image in images
-            }
+        try:
+            request = adapter.prepare(images, mask, oss, send_images=_call_provider, download=_download_generated_url)
+        except UnsupportedRequest as exc:
+            return ToolResult(title="Image request not supported", output=str(exc),
+                              metadata={"error": True, "failure_code": "image_request_unsupported"})
+        size, quality = request.size, request.quality
+        if request.note:
+            notes.append(f"Note: {request.note}.")
         fingerprint = _fingerprint(
             op=mode,
             model=target.model,
@@ -1688,7 +1015,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                     "output_count": args.n,
                     "billing_key": f"image:{ctx.part_id}",
                     "output_format": output_format,
-                    **(_runninghub_effect_context(target, planned) if planned is not None else {}),
+                    **request.effect_context,
                 },
             )
         reservations, created = await _reserve_image_outputs(
@@ -1784,7 +1111,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                 and effect_prepared.snapshot.provider_handle
                 and effect_prepared.snapshot.state in {"accepted", "outcome_unknown"}
             ):
-                # A replay of an accepted RunningHub task that is still being
+                # A replay of an accepted image task that is still being
                 # finished: reconciliation owns it through its taskId.
                 return _image_task_pending_result(
                     mode, effect_prepared.snapshot.provider_handle, "it is still being finished",
@@ -1854,15 +1181,16 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
             )
             try:
                 await _assert_image_current(ctx)
-                async def bounded_provider():
-                    # The provider deadline expires before the outer tool's
-                    # cleanup/delivery budget, including SDK close and tracing.
-                    if planned is not None:
-                        # RunningHub's adapter persists the taskId and owns its
-                        # poll deadline, returning ImageTaskPending for recovery.
-                        return await provider_operation
-                    async with asyncio.timeout(target.timeout_seconds):
-                        return await provider_operation
+                async def submit_and_collect():
+                    result = await request.submit(ctx, operation_key)
+                    if isinstance(result, SubmittedImages):
+                        # Keep the handle locally even if the durable receipt write loses its fence.
+                        task_receipt.update(result.receipt)
+                        if effect_claim is not None:
+                            from agent.effect_ledger import record_effect_accepted
+                            await record_effect_accepted(effect_claim, provider_handle=result.handle, receipt=result.receipt)
+                        return await result.collect()
+                    return result
 
                 if effect_claim is not None:
                     from agent.effect_ledger import (
@@ -1873,24 +1201,6 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                     await mark_effect_submitting(effect_claim)
                     await assert_effect_dispatchable(effect_claim)
                 provider_called = True
-                if planned is not None:
-                    provider_operation = _runninghub_generate(
-                        target, planned, ctx=ctx, effect_claim=effect_claim,
-                        receipt=task_receipt, asset_urls=input_urls,
-                    )
-                else:
-                    provider_operation = _call_provider(
-                        target,
-                        args,
-                        size=size,
-                        quality=quality,
-                        output_format=output_format,
-                        images=images,
-                        mask=mask,
-                        ctx=ctx,
-                        operation_key=operation_key,
-                        **({"image_urls": list(input_urls)} if volc_plan is not None else {}),
-                    )
                 if effect_claim is not None:
                     from agent.effect_ledger import (
                         run_with_effect_claim_heartbeat,
@@ -1898,15 +1208,14 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
 
                     payloads = await run_with_effect_claim_heartbeat(
                         effect_claim,
-                        bounded_provider(),
+                        submit_and_collect(),
                     )
                 else:
-                    payloads = await bounded_provider()
+                    payloads = await submit_and_collect()
                 await _assert_image_current(ctx)
             except Exception as exc:
                 from agent.driver import LeaseLostError
                 from question.runtime import RunRevoked
-                from image.providers.runninghub import ImageTaskFailed, ImageTaskPending
 
                 asset_ids = [row.id for row in reservations]
                 if isinstance(exc, ImageTaskPending):
@@ -1926,7 +1235,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                             )
                         except EffectLeaseLostError:
                             pass
-                    log.warning("RunningHub image task pending task_id=%s reason=%s", exc.task_id, exc.reason)
+                    log.warning("Image provider task pending task_id=%s reason=%s", exc.task_id, exc.reason)
                     return _image_task_pending_result(mode, exc.task_id, exc.reason,
                                                       operation_key=operation_key,
                                                       asset_ids=asset_ids, notes=notes)
@@ -1939,7 +1248,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                     return ToolResult(
                         title=f"Image {mode} failed",
                         output="\n".join([
-                            f"RunningHub ran this {mode} task (provider_task_id={exc.task_id}) but it failed: "
+                            f"The image provider ran this {mode} task (provider_task_id={exc.task_id}) but it failed: "
                             f"{exc.message}.",
                             "No image was produced and nothing was charged to the person's credits; "
                             "a corrected retry is allowed.",
@@ -2070,8 +1379,8 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                     await settle_effect(effect_claim, state="failed", error={"code": "image_provider_response_incomplete"})
                 return ToolResult(title="Image provider returned no images", output="No images were returned or charged. No automatic paid retry was attempted.",
                                   metadata={"error": True, "failure_code": "image_provider_response_incomplete", "do_not_retry": True})
-            if effect_claim is not None and planned is None:
-                # RunningHub recorded its taskId receipt at submit time.
+            if effect_claim is not None and not task_receipt:
+                # An asynchronous adapter records its task handle at submit time.
                 import hashlib as _receipt_hashlib
 
                 from agent.effect_ledger import (
@@ -2244,10 +1553,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
         credits = await settle_image(
             key=billing_key, workspace_id=ctx.workspace_id, user_id=ctx.user_id,
             session_id=ctx.session_id, model_id=target.model, count=min(args.n, len(stored)),
-            # RunningHub prices by resolution tier, as its price-preview does.
-            # Seedream on Ark is priced by output pixels, in two tiers.
-            **({"tier": planned.tier} if planned is not None
-               else {"tier": volc_plan.tier} if volc_plan is not None else {}),
+            **({"tier": request.tier} if request.tier is not None else {}),
         )
     except Exception:  # billing must never fail a stored image
         log.warning("image_gen settlement failed", exc_info=True)
@@ -2273,7 +1579,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                                   usage_row.credits, "image_generation")
 
     verb = "Edited" if mode == "edit" else "Generated"
-    model_label = f"{rh_model.name} ({target.model})" if rh_model is not None else target.model
+    model_label = request.label
     lines = [
         f"{verb} {len(stored)} image{'s' if len(stored) != 1 else ''} with {model_label}.",
         "Each image is stored in OSS and indexed in the resource centre:",
@@ -2318,26 +1624,6 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
     )
 
 
-async def _notify_image_failure(ctx: ToolContext) -> None:
-    """Durable feedback independent of a later model response, deduped per call."""
-    if not ctx.user_id or not ctx.session_id or not ctx.part_id:
-        return
-    try:
-        from db.base import get_db_session
-        from db.models.session import Session
-        from notifications.events import emit
-        async with get_db_session() as db:
-            session = await db.get(Session, ctx.session_id)
-            if session is None or session.user_id != ctx.user_id or session.is_deleted:
-                return
-            await emit(db, user_id=ctx.user_id, workspace_id=session.workspace_id,
-                       session_id=ctx.session_id, kind="task_failed",
-                       event_key=f"image:{getattr(ctx, '_image_notification_key', None) or ctx.part_id}:failed",
-                       name="图片处理")
-    except Exception:
-        log.warning("image failure notification could not be persisted", exc_info=True)
-
-
 async def execute(args: ImageGenArgs, ctx: ToolContext, *, channel: str | None = None) -> ToolResult:
     # A guided Light page shows its example card before anything is drawn (light/example_gate.py).
     from light import example_gate
@@ -2374,232 +1660,6 @@ Generate raster images from text, or edit OSS assets and uploads. An optional PN
 mask targets the first input. Results are stored, indexed, and attached
 automatically. Submit independent frames together (up to 10 calls); wait for the
 source asset ID when a frame uses a newly generated image."""
-
-
-class _ImageEffectReconciler:
-    """Reconcile only the deterministic FileAsset/OSS projection.
-
-    The synchronous image endpoint exposes no queryable provider handle.  A
-    complete set of ready deterministic asset rows proves local projection,
-    and a complete set of ``rejected`` rows records a refusal the dispatching
-    worker observed (HTTP 4xx, or a request that never left) but could not
-    settle itself; every other state remains manual review and never causes a
-    paid replay.
-    """
-
-    can_reconcile_without_handle = True
-
-    async def reconcile(self, effect):
-        from agent.effect_ledger import ReconcileDecision
-        from db.base import get_db_session
-        from db.models.file_asset import FileAsset
-        from sqlalchemy import select
-
-        raw_ids = effect.safe_context.get("asset_ids")
-        receipt = effect.provider_receipt or {}
-        received_ids = receipt.get("asset_ids")
-        if (isinstance(received_ids, list) and received_ids
-                and len(received_ids) <= 16
-                and received_ids == [_reserved_image_id(effect.idempotency_key, i)
-                                     for i in range(1, len(received_ids) + 1)]):
-            raw_ids = received_ids
-        asset_ids = [str(item) for item in raw_ids] if isinstance(raw_ids, list) else []
-        expected = len(received_ids) if raw_ids is received_ids else int(effect.safe_context.get("output_count") or len(asset_ids))
-        if not asset_ids or len(asset_ids) != expected:
-            return ReconcileDecision(
-                state="manual_review",
-                evidence={"code": "image_projection_identity_incomplete"},
-            )
-        async with get_db_session() as db:
-            rows = list(
-                (
-                    await db.execute(
-                        select(FileAsset).where(
-                            FileAsset.id.in_(asset_ids),
-                            FileAsset.user_id == effect.tenant_id,
-                            FileAsset.is_deleted.is_(False),
-                        )
-                    )
-                ).scalars()
-            )
-        by_id = {row.id: row for row in rows}
-        hashes = receipt.get("output_sha256")
-        if (len(by_id) == len(asset_ids) and isinstance(hashes, list)
-                and len(hashes) == len(asset_ids)):
-            # Recover an upload that succeeded before its DB commit. Only
-            # digest-verified bytes at this operation's owned keys qualify.
-            from core.oss import get_oss
-            from sqlalchemy import update
-            for asset_id, digest in zip(asset_ids, hashes):
-                row = by_id[asset_id]
-                if row.status == "ready" or row.status not in {"generating", "uploading", "transfer_failed", "outcome_unknown"}:
-                    continue
-                if not row.oss_key.startswith(f"assets/{effect.tenant_id}/{asset_id}/"):
-                    continue
-                try:
-                    data = await get_oss().get_object(row.oss_key, timeout=20)
-                except Exception:
-                    continue
-                if not data or len(data) > _MAX_OUTPUT_BYTES or hashlib.sha256(data).hexdigest() != digest:
-                    continue
-                mime, _ = _detect_output(data, str(effect.safe_context.get("output_format") or "png"))
-                async with get_db_session() as db:
-                    result = await db.execute(update(FileAsset).where(FileAsset.id == asset_id,
-                        FileAsset.user_id == effect.tenant_id, FileAsset.status == row.status,
-                        FileAsset.is_deleted.is_(False)).values(status="ready", size=len(data), mime=mime))
-                    if result.rowcount == 1:
-                        row.status, row.size = "ready", len(data)
-        if len(by_id) == len(asset_ids) and all(
-            by_id[asset_id].status == "ready" and by_id[asset_id].size > 0
-            for asset_id in asset_ids
-        ):
-            await _settle_reconciled_image_charge(effect, rows)
-            return ReconcileDecision(
-                state="failed" if len(asset_ids) < int(effect.safe_context.get("output_count") or 0) else "succeeded",
-                receipt=effect.provider_receipt,
-                projection={"asset_ids": asset_ids, "output_count": len(asset_ids)},
-                evidence={"projection": "file_assets_ready"},
-            )
-        if len(by_id) == len(asset_ids) and all(
-            by_id[asset_id].status == "rejected" for asset_id in asset_ids
-        ):
-            return ReconcileDecision(
-                state="failed",
-                receipt=effect.provider_receipt,
-                evidence={"code": "image_provider_rejected", "projection": "file_assets_rejected"},
-            )
-        if (
-            effect.safe_context.get("channel") == "runninghub"
-            and effect.provider_handle
-            and len(by_id) == len(asset_ids)
-        ):
-            return await _reconcile_runninghub_task(effect, [by_id[asset_id] for asset_id in asset_ids])
-        if rows:
-            await _set_reserved_image_status(rows, "manual_review", ctx=None,
-                                             expected={"pending", "generating", "uploading", "outcome_unknown", "transfer_failed"})
-            notice_ctx = ToolContext(user_id=effect.tenant_id, session_id=effect.session_id,
-                                     part_id=effect.effect_id, workspace_id=rows[0].workspace_id or "")
-            notice_ctx._image_notification_key = effect.idempotency_key
-            await _notify_image_failure(notice_ctx)
-        return ReconcileDecision(
-            state="manual_review",
-            receipt=effect.provider_receipt,
-            evidence={
-                "code": "image_bytes_not_recoverable",
-                "known_asset_count": len(by_id),
-                "expected_asset_count": len(asset_ids),
-                "states": sorted({str(row.status) for row in rows}),
-            },
-        )
-
-
-async def _reconcile_runninghub_task(effect, rows: list[Any]):
-    """Finish an accepted RunningHub task by querying its taskId, never resending.
-
-    SUCCESS projects the image into the reserved assets (resource centre; the
-    chat turn has ended) and records the charge once per effect; FAILED or
-    CANCELLED is final; anything else is asked again later.
-    """
-    from agent.effect_ledger import ReconcileDecision
-    from core.config import get_config
-    from image.providers import runninghub
-    from video.providers import router as video_providers
-
-    task_id = effect.provider_handle
-    context = effect.safe_context
-    try:
-        route = runninghub.configured_route(effect.provider, str(context.get("model") or ""), get_config())
-    except Exception:
-        return ReconcileDecision(state="manual_review", provider_handle=task_id,
-                                 evidence={"code": "runninghub_route_unavailable"})
-    if video_providers.provider_route_fingerprint(route) != context.get("provider_route_fingerprint"):
-        # Task ids belong to an account; another credential cannot answer.
-        return ReconcileDecision(state="manual_review", provider_handle=task_id,
-                                 evidence={"code": "runninghub_route_changed"})
-    data = await video_providers.status(route, task_id, operation="image_status")
-    if data.get("taskId") and str(data["taskId"]) != str(task_id):
-        return ReconcileDecision(state="manual_review", provider_handle=task_id,
-                                 evidence={"code": "image_task_id_mismatch"})
-    state = runninghub.task_state(data)
-    if state in ("failed", "cancelled"):
-        await _set_reserved_image_status(rows, "rejected", ctx=None,
-                                         expected={"generating", "outcome_unknown", "transfer_failed"})
-        return ReconcileDecision(state="failed", provider_handle=task_id,
-                                 evidence={"code": "image_task_failed", "task_state": state})
-    urls = runninghub.result_urls(data)[:len(rows)]
-    if state != "completed" or len(urls) < len(rows):
-        return ReconcileDecision(state="accepted", provider_handle=task_id, retry_after_seconds=60,
-                                 evidence={"code": "image_task_running", "task_state": state})
-    payloads = [await _download_generated_url(url) for url in urls]
-    await _project_reconciled_images(rows, payloads, str(context.get("output_format") or "png"))
-    try:
-        from billing.media import settle_image
-
-        await settle_image(key=context.get("billing_key") or f"image:effect:{effect.effect_id}", workspace_id=rows[0].workspace_id,
-                           user_id=effect.tenant_id, session_id=effect.session_id,
-                           model_id=str(context.get("model") or ""), count=len(rows),
-                           tier=context.get("billing_tier"))
-    except Exception:  # billing must never undo a delivered image
-        log.warning("reconciled image settlement failed", exc_info=True)
-    asset_ids = [row.id for row in rows]
-    return ReconcileDecision(
-        state="succeeded", provider_handle=task_id, receipt={"task_id": task_id},
-        projection={"asset_ids": asset_ids, "output_count": len(asset_ids)},
-        evidence={"projection": "file_assets_ready", "reconciled_from": "runninghub_query"},
-    )
-
-
-async def _settle_reconciled_image_charge(effect, rows: list[Any]) -> None:
-    key = effect.safe_context.get("billing_key")
-    if not rows or not isinstance(key, str) or not key.startswith("image:"):
-        return  # Legacy effects lack proof of the original settlement key.
-    try:
-        from billing.media import settle_image
-        await settle_image(key=key, workspace_id=rows[0].workspace_id,
-                           user_id=effect.tenant_id, session_id=effect.session_id,
-                           model_id=str(effect.safe_context.get("model") or ""),
-                           count=min(len(rows), int(effect.safe_context.get("output_count") or len(rows))),
-                           **({"tier": effect.safe_context["billing_tier"]} if effect.safe_context.get("billing_tier") else {}))
-    except Exception:
-        log.warning("reconciled image settlement failed", exc_info=True)
-
-
-async def _project_reconciled_images(rows: list[Any], payloads: list[bytes], fallback_format: str) -> None:
-    """Write late images into their reserved, deterministic OSS keys and rows."""
-    from sqlalchemy import update
-
-    from core.oss import get_oss
-    from db.base import get_db_session
-    from db.models.file_asset import FileAsset
-
-    oss = get_oss()
-    for row, data in zip(rows, payloads, strict=True):
-        mime, _ext = _detect_output(data, fallback_format)
-        size = await _upload_bytes(oss, row.oss_key, mime, data)
-        async with get_db_session() as db:
-            # transfer_failed included: the in-call delivery may have failed
-            # after RunningHub finished; its result URL can be fetched again.
-            changed = await db.execute(
-                update(FileAsset)
-                .where(FileAsset.id == row.id, FileAsset.user_id == row.user_id,
-                       FileAsset.status.in_(("generating", "outcome_unknown", "uploading", "transfer_failed")))
-                .values(status="ready", mime=mime, size=size)
-                .execution_options(synchronize_session=False)
-            )
-            if changed.rowcount != 1:
-                raise RuntimeError("image reservation changed during reconciliation")
-
-
-_image_effect_reconciler = _ImageEffectReconciler()
-
-
-def _register_image_effect_reconciler() -> None:
-    from agent.effect_ledger import register_effect_reconciler
-
-    register_effect_reconciler("image_gen", _image_effect_reconciler)
-
-
-_register_image_effect_reconciler()
 
 
 image_gen_tool = define_tool(

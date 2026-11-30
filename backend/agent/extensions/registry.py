@@ -8,7 +8,7 @@ from typing import Any, Awaitable, Callable, Iterator, Mapping
 from core.log import create_logger
 from .contracts import (
     AgentChoice, AnswerExtra, AnswerGate, AnswerInterpreter, ApprovalInteraction, AuxiliaryContext,
-    CONTEXT_FAILURES, CallWrapper, ContextIsolation, ContextProvider, ContinuationHandler,
+    CONTEXT_FAILURES, CallWrapper, ContextIsolation, ContextProvider, ContinuationHandler, EffectReconciler,
     FollowThrough, HistoryProjection, HoldCheck, ModelMeter, OutcomeClassifier, PlainSessionKind,
     InboxSubscription, Plugin, PromptSection, QuestionInteraction, Recorder, RecoveryHook, RecoveryPhase, RunParticipant,
     SessionCreation, SessionKindPolicy, Settlement, SettlementParticipant, TimingPort, ToolAdmission,
@@ -92,6 +92,17 @@ class KernelExtensions:
     # Keep the two original default buckets as public dataclass constructor fields.
     recovery_groups: dict[RecoveryPhase, tuple[RecoveryHook, ...]] = field(default_factory=dict)
     inbox_handlers: dict[type, tuple[InboxSubscription, ...]] = field(default_factory=dict)
+
+    effect_reconcilers: Mapping[str, EffectReconciler[Any, Any]] = field(default_factory=dict)
+
+    def add_effect_reconciler(self, adapter: str, reconciler: EffectReconciler[Any, Any]) -> None:
+        """Bind the reconciler before a worker can claim any external effects."""
+        self._open()
+        if adapter in self.effect_reconcilers:
+            raise ValueError(f"external-effect reconciler already registered: {adapter}")
+        if not callable(getattr(reconciler, "reconcile", None)):
+            raise IncompleteRegistration(f"external-effect reconciler {adapter!r} requires reconcile")
+        self.effect_reconcilers = {**self.effect_reconcilers, adapter: reconciler}
 
     def _open(self) -> None:
         if self._sealed:

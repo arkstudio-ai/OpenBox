@@ -24,6 +24,9 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from core.log import create_logger
+from image.providers.failures import (
+    CONTENT_HINTS, QUOTA_HINTS, ImageTaskFailed, ImageTaskPending, ImageTaskRejected, redact_provider_text,
+)
 
 log = create_logger("tool.image_runninghub")
 
@@ -87,31 +90,6 @@ MODELS: dict[str, ImageModel] = {model.id: model for model in (
 
 class ImageRequestRefused(ValueError):
     """Refused here before any paid call; the message names only the request."""
-
-
-class ImageTaskRejected(RuntimeError):
-    """RunningHub provably did not accept the task (no taskId, nothing charged)."""
-
-    def __init__(self, kind: str, reason: str, *, status: int | None = None,
-                 code: str | None = None, detail: str = ""):
-        super().__init__(reason)
-        self.kind, self.reason, self.status, self.code, self.detail = kind, reason, status, code, detail
-
-
-class ImageTaskFailed(RuntimeError):
-    """An accepted task ended FAILED/CANCELLED: final, and no image exists."""
-
-    def __init__(self, task_id: str, message: str, *, code: str | None = None):
-        super().__init__(message)
-        self.task_id, self.message, self.code = task_id, message, code
-
-
-class ImageTaskPending(RuntimeError):
-    """An accepted task has no downloadable image yet; reconcile, never resubmit."""
-
-    def __init__(self, task_id: str, reason: str):
-        super().__init__(reason)
-        self.task_id, self.reason = task_id, reason
 
 
 @dataclass(frozen=True)
@@ -271,10 +249,9 @@ def configured_route(provider_name: str, model: str, config) -> Any:
 
 
 def _rejection_kind(status: int, text: str) -> str:
-    from image.tools.generate import _CONTENT_HINTS, _QUOTA_HINTS
 
     lowered = text.lower()
-    if status == 402 or (status in (401, 403, 429) and any(hint in lowered for hint in _QUOTA_HINTS)):
+    if status == 402 or (status in (401, 403, 429) and any(hint in lowered for hint in QUOTA_HINTS)):
         return "quota"
     if status in (401, 403):
         return "permission"
@@ -282,7 +259,7 @@ def _rejection_kind(status: int, text: str) -> str:
         return "rate_limit"
     if status == 404:
         return "not_found"
-    if any(hint in lowered for hint in _CONTENT_HINTS):
+    if any(hint in lowered for hint in CONTENT_HINTS):
         return "content_policy"
     return "invalid_request" if status in (400, 413, 415, 422) else "rejected"
 
@@ -317,7 +294,6 @@ async def submit_task(route: Any, planned: PlannedRequest) -> str:
     import httpx
 
     from video.providers import router as video_providers
-    from image.tools.generate import _redact_provider_text
     from video.providers.runninghub import SubmissionRejected, error_message, task_id
 
     try:
@@ -325,7 +301,7 @@ async def submit_task(route: Any, planned: PlannedRequest) -> str:
                                            purpose="image_generation")
     except SubmissionRejected as exc:
         log.warning("RunningHub refused an image task endpoint=%s code=%s message=%s", planned.endpoint,
-                    exc.code, _redact_provider_text(getattr(exc, "provider_message", "")) or "-")
+                    exc.code, redact_provider_text(getattr(exc, "provider_message", "")) or "-")
         if exc.code == _OFFLINE_CODE:
             raise ImageTaskRejected("not_found", _OFFLINE_MESSAGE, code=exc.code) from exc
         kind = "quota" if exc.code == "605" else "rejected"
@@ -335,7 +311,7 @@ async def submit_task(route: Any, planned: PlannedRequest) -> str:
         status = exc.response.status_code
         if not 400 <= status < 500 or status in (408, 409, 499):
             raise
-        detail = _redact_provider_text(_error_text(exc.response))
+        detail = redact_provider_text(_error_text(exc.response))
         raise ImageTaskRejected(_rejection_kind(status, detail), f"HTTP {status}",
                                 status=status, detail=detail) from exc
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ProxyError,
@@ -380,13 +356,12 @@ def task_state(data: dict[str, Any]) -> str:
 
 def failure_message(data: dict[str, Any]) -> str:
     """Our own words for a failed task; provider text stays in the logs."""
-    from image.tools.generate import _CONTENT_HINTS, _redact_provider_text
     from video.providers.runninghub import error_code
 
     reason = " ".join(str(data.get(key) or "") for key in ("errorMessage", "failedReason"))
     log.warning("RunningHub image task failed task_id=%s code=%s reason=%s", data.get("taskId"),
-                error_code(data), _redact_provider_text(reason) or "-")
-    if any(hint in reason.lower() for hint in _CONTENT_HINTS):
+                error_code(data), redact_provider_text(reason) or "-")
+    if any(hint in reason.lower() for hint in CONTENT_HINTS):
         return "内容审核未通过：请调整提示词或输入图片"
     if str(data.get("status") or "").upper() in {"CANCELLED", "CANCELED"}:
         return "任务已被取消"

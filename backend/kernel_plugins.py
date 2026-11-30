@@ -25,16 +25,20 @@ from agent.extensions import NULL_CALL_WRAPPER, NULL_RECORDER, KernelExtensions
 def production_extensions() -> KernelExtensions:
     """A fresh, unsealed registry with every production plugin, in registration order."""
     from assistant.plugin import AssistantPlugin
+    from autopilot.tool_catalog import AutopilotTools
     from billing.plugin import BillingPlugin
+    from image.plugin import ImagePlugin
     from light.persona import LightPromptPlugin
     from memory.plugin import MemoryCleanup, MemoryPlugin
     from notifications.plugin import NotificationsPlugin
     from project.plugin import ProjectPlugin
+    from publish.tool_catalog import PublishingTools
     from sandbox.plugin import SandboxPlugin
     from tool.catalogs.builtin import BuiltinToolsPlugin
     from tool.catalogs.domain_packs import PlatformToolPacks
     from tool.catalogs.products import ProductToolsPlugin
     from trajectory.plugin import TrajectoryPlugin
+    from trends.tool_catalog import TrendsTools
     from video.tool_pack import VideoToolPacks
     # BuiltinToolsPlugin lists the built-in tools register_builtin_tools() registers.
     # MemoryCleanup carries deletion and retention work that must keep running
@@ -54,7 +58,8 @@ def production_extensions() -> KernelExtensions:
     return (KernelExtensions()
             .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
             .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin())
-            .add(LightPromptPlugin()).add(PlatformToolPacks()).add(VideoToolPacks())
+            .add(ImagePlugin()).add(LightPromptPlugin()).add(PlatformToolPacks()).add(VideoToolPacks())
+            .add(TrendsTools()).add(PublishingTools()).add(AutopilotTools())
             .add(BillingPlugin()).add(ProjectPlugin()).add(NotificationsPlugin()))
 
 
@@ -172,6 +177,8 @@ REQUIRED = (
     *_catalog_roles("light", "light.prompt", "the guided production tools and workflow",
                     "turn_workflow", "fallback_workflow", "session_title"),
     ("the assistant tool catalogue", "assistant", _has("tool_catalogs", "assistant")),
+    ("the image tool catalogue", "image", _has("tool_catalogs", "image")),
+    ("the paid image effect reconciler", "image", lambda r: "image_gen" in r.effect_reconcilers),
     ("the video tool catalogue", "video", _has("tool_catalogs", "video")),
     ("the product-form persona", "light.prompt", _has("prompt_sections", "light.persona")),
     ("the owner's project brief", "project", _has("prompt_sections", "project.brief")),

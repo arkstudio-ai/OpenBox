@@ -22,11 +22,12 @@ import secrets
 import socket
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, Literal, Protocol, TypeVar
+from typing import Any, Awaitable, Callable, Literal, TypeVar
 from urllib.parse import urlsplit, urlunsplit
 
 from sqlalchemy import func, or_, select, text, update
 
+from agent.extensions.contracts import EffectReconciler as ReconcilerPort
 from agent.resource_fence import ResourceFence
 
 from core.identifier import ascending
@@ -188,11 +189,7 @@ class ReconcileDecision:
     retry_after_seconds: int = RECONCILE_RETRY_SECONDS
 
 
-class EffectReconciler(Protocol):
-    can_reconcile_without_handle: bool
-
-    async def reconcile(self, effect: EffectSnapshot) -> ReconcileDecision:
-        """Query a provider or deterministic domain receipt without resending."""
+EffectReconciler = ReconcilerPort[EffectSnapshot, ReconcileDecision]
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,10 +218,15 @@ ProjectionCallback = Callable[[Any, ExternalEffect, dict[str, Any]], Any]
 _reconcilers: dict[str, EffectReconciler] = {}
 
 
+def _effect_reconciler(adapter: str) -> EffectReconciler | None:
+    from agent.extensions import extensions
+    return extensions().effect_reconcilers.get(adapter) or _reconcilers.get(adapter)
+
+
 def register_effect_reconciler(adapter: str, reconciler: EffectReconciler) -> None:
     """Register one process-local query adapter before recovery starts."""
     name = _bounded_identity(adapter, "adapter", 64)
-    existing = _reconcilers.get(name)
+    existing = _effect_reconciler(name)
     if existing is not None and existing is not reconciler:
         raise ValueError(f"external-effect reconciler already registered: {name}")
     _reconcilers[name] = reconciler
@@ -1444,29 +1446,25 @@ async def _origin_run_is_live(db, row: ExternalEffect) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
-class _WaitingImage:
+class OwnedEffectPoll:
+    """Identity and product receipt checks required for a live caller to poll a paid effect."""
     fence: EffectRunFence
+    adapter: str
+    operation: str
     key: str
-    task: str
-    asset: str
-    call_part: str
+    receipt_matches: Callable[[EffectSnapshot], bool]
 
-    def matches(self, effect) -> bool:
-        context = effect.safe_context or {}
-        return bool(self.task and self.key and self.asset
-                    and effect.tenant_id == self.fence.tenant_id and effect.session_id == self.fence.session_id
-                    and effect.adapter == "image_gen" and context.get("channel") == "runninghub"
-                    and effect.idempotency_key == self.key and effect.provider_handle == self.task
-                    and (effect.provider_receipt or {}).get("task_id") == self.task
-                    and context.get("asset_ids") == [self.asset] and context.get("output_count") == 1
-                    and context.get("billing_key") == f"image:{self.call_part}")
+    def matches(self, effect: EffectSnapshot) -> bool:
+        return (effect.tenant_id == self.fence.tenant_id and effect.session_id == self.fence.session_id
+                and effect.adapter == self.adapter and effect.operation == self.operation
+                and effect.idempotency_key == self.key and self.receipt_matches(effect))
 
 
-async def _claim_for_reconcile(effect_id: str, *, image: _WaitingImage | None = None) -> EffectClaim | None:
+async def _claim_for_reconcile(effect_id: str, *, poll: OwnedEffectPoll | None = None) -> EffectClaim | None:
     token = secrets.token_hex(24)
     async with get_db_session() as db:
-        if image is not None:
-            await _assert_agent_fence_locked(db, image.fence)
+        if poll is not None:
+            await _assert_agent_fence_locked(db, poll.fence)
         query = select(ExternalEffect).where(
             ExternalEffect.id == effect_id,
             ExternalEffect.state.not_in(tuple(_TERMINAL_STATES)),
@@ -1482,10 +1480,10 @@ async def _claim_for_reconcile(effect_id: str, *, image: _WaitingImage | None = 
             return None
         if row.reconcile_after is not None and _aware(row.reconcile_after) > now:
             return None
-        if image is not None and (not image.matches(row) or row.state not in {"accepted", "outcome_unknown"}):
+        if poll is not None and (row.state not in {"accepted", "outcome_unknown"} or not poll.matches(_snapshot(row))):
             return None
-        owning_run = (image is not None and image.fence.run_id == row.run_id
-                      and image.fence.generation == row.run_generation)
+        owning_run = (poll is not None and poll.fence.run_id == row.run_id
+                      and poll.fence.generation == row.run_generation)
         if not owning_run and await _origin_run_is_live(db, row):
             return None
         if row.state == "prepared":
@@ -1648,21 +1646,23 @@ async def recover_effect_once(effect_id: str) -> str:
     return await _reconcile_claim(claim)
 
 
-async def poll_owned_runninghub_image(fence: EffectRunFence, *, operation: str, key: str,
-                                      task: str, asset: str, call_part: str) -> str:
-    """Continue only the accepted image that this live caller is already waiting for."""
-    if operation not in {"edit", "generate"} or not all((key, task, asset, call_part)):
-        return "unavailable"
-    image = _WaitingImage(fence, key, task, asset, call_part)
-    effect_id = stable_effect_id(tenant_id=fence.tenant_id, session_id=fence.session_id, adapter="image_gen",
-                                 operation=operation, logical_key=key)
-    claim = await _claim_for_reconcile(effect_id, image=image)
+async def poll_owned_effect(poll: OwnedEffectPoll) -> str:
+    """Claim under the caller's fence and validate the same receipt again after reconciliation."""
+    effect_id = stable_effect_id(tenant_id=poll.fence.tenant_id, session_id=poll.fence.session_id,
+                                 adapter=poll.adapter, operation=poll.operation, logical_key=poll.key)
+    claim = await _claim_for_reconcile(effect_id, poll=poll)
     if claim is not None:
         await _reconcile_claim(claim)
-    snapshot = await get_effect(effect_id, fence.tenant_id)
-    if snapshot is None or not image.matches(snapshot):
+    snapshot = await get_effect(effect_id, poll.fence.tenant_id)
+    if snapshot is None or not poll.matches(snapshot):
         return "unavailable"
     return snapshot.state if snapshot.state in _TERMINAL_STATES else "pending"
+
+
+async def poll_owned_runninghub_image(fence: EffectRunFence, **receipt) -> str:
+    """Historical Python entry point. The installed image plugin owns this receipt."""
+    poll = getattr(_effect_reconciler("image_gen"), "poll_owned_image", None)
+    return await poll(fence, **receipt) if poll is not None else "unavailable"
 
 
 async def _reconcile_claim(claim: EffectClaim) -> str:
@@ -1685,7 +1685,7 @@ async def _reconcile_claim(claim: EffectClaim) -> str:
         )
         return "manual_review"
 
-    reconciler = _reconcilers.get(snapshot.adapter)
+    reconciler = _effect_reconciler(snapshot.adapter)
     if reconciler is None:
         await settle_effect(
             claim,

@@ -54,7 +54,7 @@ class VideoToolPacks:
 
 class VideoToolCatalog:
     name = "video"
-    insert_before = "hot_trends"
+    insert_before = "computer"
 
     def tools(self):
         from video.tools.production import video_generate_tool, video_transcribe_tool

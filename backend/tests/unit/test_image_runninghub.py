@@ -175,6 +175,7 @@ def runninghub(monkeypatch):
 
     monkeypatch.setattr(image_mod, "_store_output", store)
     monkeypatch.setattr(image_mod, "_upload_bytes", upload)
+    monkeypatch.setattr("image.assets.upload_bytes", upload)
     monkeypatch.setattr(media, "settle_image", settle)
     gateway.settled = settled
     gateway.target = target
@@ -517,3 +518,78 @@ async def test_camera_reconciliation_refuses_forged_handles_assets_calls_and_run
     finally:
         await other.release(session_status="idle")
         await lease.release(session_status="idle")
+
+
+async def test_fresh_worker_recovers_a_submitted_task_before_loading_any_image_tools(runninghub, monkeypatch, tmp_path):
+    import sqlite3
+    import subprocess
+    import sys
+    from pathlib import Path
+    from textwrap import dedent
+
+    from db.base import get_engine
+    from image.tools import generate as image_tool
+
+    target = ProviderTarget("runninghub", "seedream-v5-pro", KEY, BASE, 0, channel="runninghub")
+    settings = SimpleNamespace(default_size="auto", default_quality="medium", output_format="png", dedupe=False)
+    monkeypatch.setattr(image_tool, "_configured_target", lambda: (target, settings))
+    runninghub.query_reply = lambda _: httpx.Response(200, json={"taskId": "rh-task-1", "status": "RUNNING"})
+    user, lease, context = await _seed("cold-image")
+    try:
+        pending = await execute(ImageGenArgs(prompt="a honey jar"), context("submitted"))
+        assert pending.metadata["failure_code"] == "image_task_pending"
+    finally:
+        await lease.release(session_status="idle")
+    [effect], _ = await _ledger(user, [])
+    database = tmp_path / "recovery.sqlite"
+    async with get_engine().connect() as conn:
+        raw = await conn.get_raw_connection()
+        replica = sqlite3.connect(database)
+        try:
+            await raw.driver_connection.backup(replica)
+        finally:
+            replica.close()
+
+    worker = dedent("""
+        import asyncio, sys
+        from contextlib import ExitStack
+        from unittest.mock import AsyncMock, patch
+        from agent.extensions import install
+        from agent.effect_ledger import recover_effect_once, get_effect
+        from core.config import OpenBoxConfig
+        from db.base import init_engine, close_engine
+        from kernel_plugins import production_extensions, verify
+
+        async def run():
+            database, effect_id, user, handle, key, base, asset_id = sys.argv[1:]
+            install(verify(production_extensions()))
+            init_engine("sqlite+aiosqlite:///" + database)
+            config = OpenBoxConfig.model_validate({"provider": {"runninghub": {"api_key": key, "base_url": base}}})
+            url = "https://cdn.test/recovered.png"
+            query = AsyncMock(return_value={"taskId": handle, "status": "SUCCESS", "results": [{"url": url}]})
+            with ExitStack() as stubs:
+                stubs.enter_context(patch("core.config.get_config", return_value=config))
+                stubs.enter_context(patch("video.providers.router.status", query))
+                stubs.enter_context(patch("core.oss.get_oss"))
+                download = stubs.enter_context(patch("image.assets.download_generated_url", return_value=b"png"))
+                upload = stubs.enter_context(patch("image.assets.upload_bytes", return_value=3))
+                charge = stubs.enter_context(patch("billing.media.settle_image"))
+                assert await recover_effect_once(effect_id) == "reconciled"
+                recovered = await get_effect(effect_id, user)
+                assert recovered.state == "succeeded" and recovered.projection["asset_ids"] == [asset_id]
+                await recover_effect_once(effect_id)
+                query.assert_awaited_once()
+                assert query.await_args.args[1] == handle
+                download.assert_awaited_once_with(url)
+                upload.assert_awaited_once()
+                charge.assert_awaited_once()
+                assert charge.await_args.kwargs["key"] == "image:submitted"
+            assert "image.tools.generate" not in sys.modules
+            await close_engine()
+
+        asyncio.run(run())
+    """)
+    subprocess.run([sys.executable, "-c", worker, str(database), effect.id, user,
+                    pending.metadata["provider_task_id"], KEY, BASE, pending.metadata["asset_ids"][0]],
+                   check=True, cwd=Path(__file__).resolve().parents[2])
+    assert len(runninghub.submits) == 1

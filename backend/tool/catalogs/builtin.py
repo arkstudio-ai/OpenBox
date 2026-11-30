@@ -31,18 +31,12 @@ class BuiltinTools:
         from tool.builtin.cron_tool import cron_tool
         from tool.builtin.view_image import view_image_tool
         from tool.builtin.share_file import share_file_tool
-        from image.tools.generate import image_gen_tool
-        from image.tools.to_pdf import image_to_pdf_tool
         from tool.builtin.computer import computer_tool
         from tool.builtin.browser_mode import browser_mode_tool
         from tool.builtin.browser_action import browser_action_tool
         from skill.skill_manage import skill_manage_tool
         from memory.agent_tools.creator_context import creator_context_tool
         from tool.framework.capability_search import capability_search_tool
-        from trends.tool import hot_trends_tool
-        from publish.desktop_tool import desktop_publish_tool
-        from autopilot.run_tool import autopilot_run_tool
-        from publish.douyin_tool import douyin_publish_tool
         from platforms.desktop.login_tool import desktop_login_tool
         from platforms.desktop.takeover_tool import desktop_takeover_tool
 
@@ -50,9 +44,8 @@ class BuiltinTools:
             bash_tool, read_tool, write_tool, edit_tool, apply_patch_tool, glob_tool, grep_tool, task_tool,
             batch_tool, question_tool, todo_write_tool, todo_read_tool, plan_enter_tool, plan_exit_tool,
             web_fetch_tool, web_search_tool, invalid_tool, multiedit_tool, cron_tool, view_image_tool,
-            share_file_tool, image_gen_tool, image_to_pdf_tool, hot_trends_tool, desktop_publish_tool,
-            autopilot_run_tool, computer_tool, browser_mode_tool, browser_action_tool, skill_manage_tool,
-            creator_context_tool, capability_search_tool, douyin_publish_tool, desktop_login_tool,
+            share_file_tool, computer_tool, browser_mode_tool, browser_action_tool, skill_manage_tool,
+            creator_context_tool, capability_search_tool, desktop_login_tool,
             desktop_takeover_tool,
         ]
 

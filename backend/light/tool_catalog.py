@@ -3,7 +3,7 @@
 
 class LightToolCatalog:
     name = "light"
-    insert_before = "hot_trends"
+    insert_before = "computer"
 
     def tools(self):
         from light.tools.example_pick import example_pick_tool

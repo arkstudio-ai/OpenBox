@@ -362,6 +362,8 @@ async def test_a_request_still_too_large_after_compaction_closes_the_step(monkey
 
 @pytest.mark.parametrize("kind", KINDS)
 async def test_a_refused_report_binding_reuses_no_request_bytes(kind, monkeypatch):
+    from assistant.budget import _report_candidate_identity
+
     error = raised(kind)
 
     async def bound(*_args, **_kwargs):
@@ -376,10 +378,10 @@ async def test_a_refused_report_binding_reuses_no_request_bytes(kind, monkeypatc
                              mode="report_only")
     view = {"mode": "report_only"}
     if kind in CANDIDATE_CAUGHT:
-        assert await loop._report_candidate_identity(_Db(), budget, view) is None
+        assert await _report_candidate_identity(_Db(), budget, view) is None
         return
     with pytest.raises(type(error)) as caught:
-        await loop._report_candidate_identity(_Db(), budget, view)
+        await _report_candidate_identity(_Db(), budget, view)
     assert caught.value is error
 
 
@@ -435,11 +437,11 @@ async def test_a_budget_spent_while_the_reply_is_recorded_does_not_raise(kind, m
 @pytest.mark.parametrize("kind", KINDS)
 async def test_a_spent_budget_interrupts_a_summary_request(kind, monkeypatch):
     from agent.compaction import CompactionInterrupted, _summary_stream
-    from assistant import budget
+    from agent.extensions import current_turn_budget
     error = raised(kind)
 
     class _Budget:
-        lease = SimpleNamespace(session_id="session")
+        session_id = "session"
 
         async def admit(self, *_args):
             raise error
@@ -449,7 +451,7 @@ async def test_a_spent_budget_interrupts_a_summary_request(kind, monkeypatch):
         yield  # pragma: no cover
 
     monkeypatch.setattr("agent.llm.stream_llm", stream)
-    token = budget.current.set(_Budget())
+    token = current_turn_budget.set(_Budget())
     try:
         events = _summary_stream(ctx=SimpleNamespace(session_id="session"), messages=[], model_id="test/model",
                                  billing_kind="compaction")
@@ -462,7 +464,7 @@ async def test_a_spent_budget_interrupts_a_summary_request(kind, monkeypatch):
             [event async for event in events]
         assert caught.value is error
     finally:
-        budget.current.reset(token)
+        current_turn_budget.reset(token)
 
 
 # ---------------------------------------------------------------------------

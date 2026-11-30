@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from agent.extensions import AdmissionReceiptCheck
 from agent.llm import history_has_tool_calls
 from agent.step_result import StepOutcome, StepResult
 from agent.timing import span as latency_span
@@ -52,6 +53,43 @@ def _freeze_provider_tools(tools: Mapping[str, Any] | None) -> dict | None:
             clone.raw_schema = copy.deepcopy(clone.raw_schema)
         frozen[str(name)] = clone
     return frozen
+
+
+async def can_reuse_after_admission(
+    before, after, *, run_fence: tuple[str, str, int], user_id: str, turn_id: str,
+    identity: str, check_receipt: AdmissionReceiptCheck,
+) -> bool:
+    """Verify a single fenced event between otherwise identical request surfaces.
+
+    The budget interprets the receipt in the same snapshot as the fold. The
+    caller must still checkpoint the exact prefix before dispatching the bytes.
+    """
+    from types import SimpleNamespace
+    from sqlalchemy import select
+    from db.base import begin_snapshot, get_db_session
+    from db.models.agent_event import AgentEvent
+    from session.agent_event_log import load_event_fold_locked
+
+    session_id, run_id, generation = run_fence
+    if (before.session_id != session_id or after.session_id != session_id
+            or after.event_sequence != before.event_sequence + 1
+            or after.replacement_generation != before.replacement_generation
+            or after.messages != before.messages or after.provider_replay != before.provider_replay):
+        return False
+    async with get_db_session() as db:
+        await begin_snapshot(db)
+        fold = await load_event_fold_locked(db, SimpleNamespace(id=session_id, user_id=user_id))
+        if (fold.digest_at(before.event_sequence) != before.event_digest
+                or fold.digest_at(after.event_sequence) != after.event_digest):
+            return False
+        receipt = await db.scalar(select(AgentEvent).where(
+            AgentEvent.session_id == session_id, AgentEvent.user_id == user_id,
+            AgentEvent.sequence == after.event_sequence))
+        if (receipt is None or receipt.run_id != run_id or receipt.generation != generation
+                or receipt.turn_id != turn_id or receipt.step_id != identity or receipt.message_id is not None
+                or receipt.part_id is not None or receipt.tool_call_id is not None):
+            return False
+        return await check_receipt(db, receipt)
 
 
 async def _prepare_checkpointed_provider_attempt(

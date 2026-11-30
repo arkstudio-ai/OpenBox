@@ -108,11 +108,12 @@ from agent.provider_request import (  # noqa: F401 - re-exported for callers and
     FrozenProviderAttempt,
     _acknowledge_dispatched_todo_notices,
     _freeze_provider_tools,
+    can_reuse_after_admission,
     _prepare_checkpointed_provider_attempt,
 )
 from agent.extensions import (
     HoldPoint, Outcome, StepRefused, StoppedReply, choose_agent, follow_through_reminder, hold_of, outcome_of,
-    read_run_continuation, refused, require_installed,
+    VerifiesAdmissionReceipt, read_run_continuation, refused, require_installed,
 )
 from agent.provider_retry import run_provider_attempts
 from agent.request_messages import (  # noqa: F401 - re-exported for callers and tests
@@ -168,112 +169,6 @@ MAX_LLM_RETRIES = 5
 
 class _CandidateCompaction(Exception):
     """Sizing queued compaction before admitting an ordinary model request."""
-
-
-async def _report_candidate_identity(db, budget, view) -> str | None:
-    """Freeze report identity for byte reuse, never certify its source graph."""
-    from sqlalchemy import select
-    from assistant.commands import command_digest
-    from assistant.reporting import bound_report_locked
-    from db.models.session import Session
-
-    lease = budget.lease
-    main = await db.scalar(select(Session).where(
-        Session.id == lease.session_id, Session.user_id == lease.user_id))
-    if main is None or budget.mode != "report_only" or view.get("mode") != "report_only":
-        return None
-    try:
-        report = await bound_report_locked(db, main, run_id=lease.run_id,
-            generation=lease.generation, verify_sources=False)
-    except Exception as exc:
-        if refused(exc) is None:
-            raise
-        return None  # The normal projection/checkpoint preserves its refusal.
-    if (report is None or report.inbox.state != "claimed"
-            or report.inbox.message_id != budget.turn_id
-            or report.inbox.id != view.get("inbox_id")
-            or report.result.id != view.get("result_id")
-            or report.result.task_id != view.get("task_id")
-            or report.result.report_attempt != view.get("report_attempt")):
-        return None
-    return command_digest({
-        "scope": [main.id, main.user_id, main.workspace_id, lease.run_id, lease.generation],
-        "inbox": [report.inbox.id, report.inbox.message_id, report.inbox.origin_ref],
-        "result": {key: getattr(report.result, key) for key in (
-            "id", "task_id", "run_id", "generation", "result_message_id", "output_refs",
-            "report_attempt", "assistant_inbox_id", "delivery_state")},
-    })
-
-
-async def _assistant_admission_only(before, after, budget, identity: str, *,
-                                   report_view=None, report_identity=None) -> bool:
-    """Prove that only this attempt's budget receipt extended a frozen prefix.
-
-    This allows reuse of owned request bytes, never of authorization results.
-    The caller still runs the normal fresh source check and exact-prefix CAS.
-    Any other Event, changed prefix, or changed Inbox binding forces a rebuild.
-    """
-    if (after.session_id != before.session_id or after.session_id != budget.lease.session_id
-            or after.event_sequence != before.event_sequence + 1
-            or after.replacement_generation != before.replacement_generation
-            or after.messages != before.messages or after.provider_replay != before.provider_replay):
-        return False
-    from types import SimpleNamespace
-    from sqlalchemy import func, select
-    from assistant.transactions import source_snapshot
-    from db.models.agent_event import AgentEvent
-    from db.models.agent_inbox import AgentInboxItem
-    from session.agent_event_log import EVENT_SCHEMA_VERSION, _event_key, load_event_fold_locked
-
-    lease = budget.lease
-    async with source_snapshot() as (db, _checks):
-        # The fold proves both prefixes by digest without reading the whole
-        # history; only the receipt and this turn's budget events are read.
-        fold = await load_event_fold_locked(db, SimpleNamespace(id=lease.session_id, user_id=lease.user_id))
-        if (fold.digest_at(before.event_sequence) != before.event_digest
-                or fold.digest_at(after.event_sequence) != after.event_digest):
-            return False
-        scope = (AgentEvent.session_id == lease.session_id, AgentEvent.user_id == lease.user_id,
-                 AgentEvent.sequence <= after.event_sequence)
-        receipt = await db.scalar(select(AgentEvent).where(*scope, AgentEvent.sequence == after.event_sequence))
-        if receipt is None:
-            return False
-        requests = int(await db.scalar(select(func.count()).select_from(AgentEvent).where(*scope,
-            AgentEvent.kind == "assistant.budget.request", AgentEvent.turn_id == budget.turn_id)) or 0)
-        started = await db.scalar(select(AgentEvent).where(*scope, AgentEvent.kind == "assistant.budget.started",
-            AgentEvent.turn_id == budget.turn_id).order_by(AgentEvent.sequence).limit(1))
-        if (receipt.kind != "assistant.budget.request" or receipt.run_id != lease.run_id
-                or receipt.generation != lease.generation or receipt.turn_id != budget.turn_id
-                or receipt.step_id != identity or receipt.message_id is not None
-                or receipt.part_id is not None or receipt.tool_call_id is not None
-                or receipt.payload != {"version": EVENT_SCHEMA_VERSION, "ordinal": requests}
-                or requests > budget.limits["model_requests"] or started is None
-                or started.payload.get("mode") != budget.mode
-                or started.payload.get("deadline") != budget.deadline
-                or started.payload.get("limits") != budget.limits):
-            return False
-        expected_key = _event_key(kind=receipt.kind, run_id=lease.run_id, generation=lease.generation,
-            turn_id=budget.turn_id, step_id=identity, message_id=None, part_id=None, tool_call_id=None,
-            payload=receipt.payload, event_id=receipt.id,
-            idempotency_key=f"assistant-budget:{budget.turn_id}:request:{identity}")
-        if receipt.event_key != expected_key:
-            return False
-        report_candidate = report_view is not None
-        if report_candidate and (report_identity is None or budget.mode != "report_only"):
-            return False
-        inbox = await db.scalar(select(AgentInboxItem).where(
-            AgentInboxItem.id == started.payload.get("inbox_id"),
-            AgentInboxItem.session_id == lease.session_id, AgentInboxItem.user_id == lease.user_id,
-            AgentInboxItem.message_id == budget.turn_id, AgentInboxItem.state == "claimed",
-            AgentInboxItem.run_id == lease.run_id, AgentInboxItem.generation == lease.generation,
-            AgentInboxItem.origin == ("task_result" if report_candidate else "human"),
-        ))
-        if inbox is None:
-            return False
-        if report_candidate and (inbox.id != report_view.get("inbox_id")
-                or await _report_candidate_identity(db, budget, report_view) != report_identity):
-            return False
-        return True
 
 
 async def _run_provider_attempts(
@@ -2167,8 +2062,8 @@ async def _prepare_provider_attempt(r: _Run, *, refresh_memory: bool = True) -> 
         r.system = contribution.system(r.system)
     r.provider_attempt_number += 1
     request_id = f"{r.assistant_info.id}:{r.provider_attempt_number}"
-    admission_candidate = admission_messages = latest_messages = None
-    report_identity = None
+    pending_projection = latest_messages = None
+    receipt_check = None
 
     async def _load_candidate():
         # The canonical read checks the same lease under its SQL
@@ -2180,26 +2075,21 @@ async def _prepare_provider_attempt(r: _Run, *, refresh_memory: bool = True) -> 
         )
 
     async def _build_candidate(candidate):
-        nonlocal admission_candidate, admission_messages, latest_messages
-        nonlocal report_identity
+        nonlocal pending_projection, latest_messages, receipt_check
         from session.agent_event_log import AgentEventPrefixDriftError
-        if admission_candidate is not None:
+        if pending_projection is not None:
             # Only the one budget receipt appended by this exact
             # attempt can reuse bytes. Consume the slot even when
             # proof fails; any further drift fully rebuilds.
-            previous, messages = admission_candidate, admission_messages
-            admission_candidate = admission_messages = None
-            report = r.assistant_view if r.assistant_view["mode"] == "report_only" else None
-            if await _assistant_admission_only(previous, candidate, r.main_budget,
-                    f"{r.assistant_info.id}:{r.budget_attempt_number}",
-                    **({"report_view": report, "report_identity": report_identity} if report else {})):
+            previous, messages, check = pending_projection
+            pending_projection = None
+            if await can_reuse_after_admission(
+                previous, candidate, run_fence=r.run_fence, user_id=r.user_id, turn_id=r.last_user.id,
+                identity=f"{r.assistant_info.id}:{r.budget_attempt_number}", check_receipt=check,
+            ):
                 return messages
-        if r.single_candidate and r.assistant_view is not None and r.assistant_view["mode"] == "report_only":
-            # Capture before reading the bodies. A changed result,
-            # attempt or Inbox after admission forces a new build.
-            from assistant.transactions import source_snapshot
-            async with source_snapshot() as (db, _checks):
-                report_identity = await _report_candidate_identity(db, r.main_budget, r.assistant_view)
+        if r.single_candidate and isinstance(r.main_budget, VerifiesAdmissionReceipt):
+            receipt_check = await r.main_budget.freeze_receipt_check(r.assistant_view)
         latest_messages = await _build_projected_llm_messages(r,
             candidate,
             todo_notices=r.todo_notice_snapshot,
@@ -2223,14 +2113,14 @@ async def _prepare_provider_attempt(r: _Run, *, refresh_memory: bool = True) -> 
         tool_schema_digest: str,
         prompt_shape_digest: str,
     ):
-        nonlocal admission_candidate, admission_messages
+        nonlocal pending_projection
         if r.single_candidate and r.main_budget is not None and not r.request_admitted:
             await r.lease.assert_current()
             # Pressure/pruning is resolved before spending a
             # request. Compaction has its own durable admission.
             await _admit_assistant_request(r)
-            admission_candidate = candidate
-            admission_messages = copy.deepcopy(latest_messages)
+            if receipt_check is not None:
+                pending_projection = candidate, copy.deepcopy(latest_messages), receipt_check
             from session.agent_event_log import AgentEventPrefixDriftError
             raise AgentEventPrefixDriftError("Reload this attempt's budget receipt before checkpointing")
         return await checkpoint_model_request(

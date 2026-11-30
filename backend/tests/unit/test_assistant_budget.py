@@ -2,6 +2,8 @@
 import asyncio
 import json
 import re
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import func, select
@@ -88,6 +90,42 @@ async def test_model_request_cap_closes_turn_and_allows_the_next_human_input(mon
     assert len(calls) == 3
     async with get_db_session() as db:
         assert (await db.get(AgentInboxItem, second["inbox_id"])).outcome == "succeeded"
+
+
+@pytest.mark.parametrize("public_only", [False, True])
+async def test_ordinary_admission_projects_again_only_without_a_receipt_check(monkeypatch, public_only):
+    _, owner, _, main, first = await runtime(monkeypatch)
+    if public_only:
+        start = budget.start
+
+        async def public_budget(lease):
+            value = await start(lease)
+            return SimpleNamespace(session_id=value.session_id, turn_id=value.turn_id, mode=value.mode,
+                error=value.error, limits=value.limits, slowest_step_seconds=0,
+                check=value.check, admit=value.admit, needs_reply=value.needs_reply,
+                reconcile_error=value.reconcile_error, close=value.close)
+
+        monkeypatch.setattr(budget, "start", public_budget)
+
+    builds = []
+    project = loop._build_projected_llm_messages
+
+    async def observed_projection(run, candidate, **kwargs):
+        builds.append(candidate.event_sequence)
+        return await project(run, candidate, **kwargs)
+
+    async def stream(**kwargs):
+        yield {"type": "text_delta", "text": "Done."}
+        yield {"type": "finish", "reason": "stop", "usage": {}}
+
+    monkeypatch.setattr(loop, "_build_projected_llm_messages", observed_projection)
+    monkeypatch.setattr(processor, "stream_llm", stream)
+    await run(main, owner)
+    assert len(builds) == (2 if public_only else 1)
+    async with get_db_session() as db:
+        assert (await db.get(AgentInboxItem, first["inbox_id"])).outcome == "succeeded"
+        assert await db.scalar(select(func.count()).select_from(AgentEvent).where(
+            AgentEvent.session_id == main.id, AgentEvent.kind == "assistant.budget.request")) == 1
 
 
 @pytest.mark.parametrize("limit_kind", ["request", "time"])
@@ -316,6 +354,64 @@ async def test_compaction_requests_share_the_main_budget_and_cannot_cross_sessio
     finally:
         if token is not None: budget.current.reset(token)
         if value: await value.close()
+        await lease.release(session_status="idle")
+
+
+async def test_assistant_tool_hooks_only_apply_to_an_assistant_budget():
+    from agent.extensions import current_turn_budget
+    from tool.tool import ToolContext
+
+    ctx = ToolContext(session_id="other-kind")
+    token = current_turn_budget.set(SimpleNamespace(session_id=ctx.session_id))
+
+    async def body():
+        return "done"
+
+    try:
+        budget.check_tool(ctx)
+        await budget.admit_tool(ctx, "tool-call")
+        assert await budget.run_tool_deadline(ctx, body) == "done"
+    finally:
+        current_turn_budget.reset(token)
+
+
+async def test_report_bytes_require_the_frozen_prefix_run_and_result_binding():
+    from agent.provider_request import can_reuse_after_admission
+    from assistant.runtime import runtime_view
+    from session.agent_event_log import load_canonical_model_surface
+
+    owner, _, main, accepted, execution, _ = await result_ready()
+    await execution.release(session_status="idle")
+    async with get_db_session() as db:
+        result_id = await db.scalar(select(TaskResult.id).where(TaskResult.task_id == accepted["task_id"]))
+    await deliver_task_result(result_id)
+    lease = await reserve_run(main.id, owner)
+    value = None
+    try:
+        await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True)
+        value = await budget.start(lease)
+        fence = (main.id, lease.run_id, lease.generation)
+        view = await runtime_view(session_id=main.id, user_id=owner, run_id=lease.run_id, generation=lease.generation)
+        before = await load_canonical_model_surface(main.id, user_id=owner, run_fence=fence)
+        check = await value.freeze_receipt_check(view)
+        assert check is not None
+        await value.admit("request", "attempt-1")
+        after = await load_canonical_model_surface(main.id, user_id=owner, run_fence=fence)
+        args = dict(user_id=owner, turn_id=value.turn_id, identity="attempt-1", run_fence=fence, check_receipt=check)
+        assert await can_reuse_after_admission(before, after, **args)
+        assert not await can_reuse_after_admission(replace(before, event_digest="stale"), after, **args)
+        assert not await can_reuse_after_admission(before, replace(after, event_digest="stale"), **args)
+        assert not await can_reuse_after_admission(before, after, **{**args, "identity": "attempt-2"})
+        assert not await can_reuse_after_admission(before, after, **{**args, "turn_id": "another-turn"})
+        assert not await can_reuse_after_admission(before, after, **{
+            **args, "run_fence": (main.id, lease.run_id, lease.generation + 1)})
+        async with get_db_session() as db:
+            result = await db.get(TaskResult, result_id)
+            result.report_attempt += 1
+        assert not await can_reuse_after_admission(before, after, **args)
+    finally:
+        if value is not None:
+            await value.close()
         await lease.release(session_status="idle")
 
 

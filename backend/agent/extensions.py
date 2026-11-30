@@ -14,10 +14,14 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import (Any, AsyncIterator, Awaitable, Callable, ContextManager, Iterator, Mapping, Protocol, Sequence,
+from typing import (TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, ContextManager, Iterator, Mapping, Protocol, Sequence,
                     runtime_checkable)
 
 from core.log import create_logger
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from db.models.agent_event import AgentEvent
 
 log = create_logger("agent.extensions")
 
@@ -1030,6 +1034,11 @@ class TurnBudget(Protocol):
     rewrite it; ``close`` stops its clock and may be called more than once.
     """
 
+    @property
+    def session_id(self) -> str:
+        """Session whose requests consume this budget."""
+        ...
+
     turn_id: str
     mode: str
     error: dict | None
@@ -1043,9 +1052,23 @@ class TurnBudget(Protocol):
     async def close(self) -> None: ...
 
 
+AdmissionReceiptCheck = Callable[["AsyncSession", "AgentEvent"], Awaitable[bool]]
+
+
+@runtime_checkable
+class VerifiesAdmissionReceipt(Protocol):
+    """Optional budget support for reusing a projection across its own admission.
+
+    Capture the view before projection. The returned check reads the exact receipt
+    in the kernel's verified prefix snapshot. Returning None requires a rebuild.
+    """
+
+    async def freeze_receipt_check(self, view: Any) -> AdmissionReceiptCheck | None: ...
+
+
 #: The current run's turn budget, bound by the agent loop for the run's task: None
 #: outside a run and for a kind without one. Plugins' tool stages and compaction read it.
-current_turn_budget: ContextVar[Any] = ContextVar("turn_budget", default=None)
+current_turn_budget: ContextVar[TurnBudget | None] = ContextVar("turn_budget", default=None)
 
 
 class TurnInputRefused(Exception):

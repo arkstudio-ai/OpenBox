@@ -129,7 +129,19 @@ async def test_a_cut_chunk_and_its_retry_are_both_reported(monkeypatch, kind):
     assert spent == [CUT, RETRY]
 
 
-async def test_a_chunked_summary_records_every_chunk_call(state, monkeypatch):
+@pytest.mark.parametrize("budget_session", ["s1", "another-session"])
+async def test_a_chunked_summary_records_every_chunk_call(state, monkeypatch, budget_session):
+    from agent.extensions import current_turn_budget
+
+    admissions = []
+
+    class SummaryBudget:
+        session_id = budget_session
+
+        async def admit(self, kind, identity):
+            assert kind == "request" and identity not in admissions
+            admissions.append(identity)
+
     await _seed("s1", "u1", turns=10, tool_output="Important source data " * 400)
     await compaction.create_compaction("s1", auto=False, user_id="u1", model_id="test/main")
     monkeypatch.setattr(compaction, "get_model_context_limit", lambda _model: 6000)
@@ -137,14 +149,19 @@ async def test_a_chunked_summary_records_every_chunk_call(state, monkeypatch):
 
     async def provider(**kwargs):
         calls.append(kwargs["billing_kind"])
+        assert len(admissions) == (len(calls) if budget_session == "s1" else 0)
         yield {"type": "text_delta", "text": "Earlier work summarized."}
         yield {"type": "finish", "reason": "stop",
                "usage": {"input": 500, "output": 10, "total": 510, "cost": 0.5, "credits": "0.50"}}
 
     monkeypatch.setattr("agent.llm.stream_llm", provider)
-    await compaction.process_compaction(
-        "s1", await get_messages("s1", user_id="u1"), "test/main", auto=False, user_id="u1",
-    )
+    token = current_turn_budget.set(SummaryBudget())
+    try:
+        await compaction.process_compaction(
+            "s1", await get_messages("s1", user_id="u1"), "test/main", auto=False, user_id="u1",
+        )
+    finally:
+        current_turn_budget.reset(token)
     assert len(calls) > 2 and calls[-1] == "compaction"
     summary = next(m for m in reversed(await get_messages("s1", user_id="u1")) if m.summary and m.finish)
     n = len(calls)

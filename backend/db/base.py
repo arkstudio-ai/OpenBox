@@ -1072,6 +1072,15 @@ async def get_db_session() -> AsyncIterator[AsyncSession]:
         await session.close()
 
 
+async def begin_snapshot(db: AsyncSession) -> None:
+    """Call before the first query: one consistent, read-only snapshot."""
+    if db.get_bind().dialect.name == "postgresql":
+        await db.execute(sa.text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+    else:
+        # sqlite3 legacy transaction mode otherwise leaves SELECT outside BEGIN.
+        await db.execute(sa.text("BEGIN"))
+
+
 # SQLAlchemy's identity map holds rows weakly: once the code that loaded a
 # row drops it, a later ``db.get`` of the same key in the same transaction
 # sends the SELECT again. These rows are kept until the transaction ends.

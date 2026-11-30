@@ -315,9 +315,9 @@ async def _summary_stream(*, abort: asyncio.Event | None = None, provenance=None
     from contextlib import aclosing
     from agent.llm import stream_llm
 
-    from assistant.budget import current
-    budget = current.get()
-    if budget is not None and getattr(kwargs.get("ctx"), "session_id", None) == budget.lease.session_id:
+    from agent.extensions import current_turn_budget
+    budget = current_turn_budget.get()
+    if budget is not None and getattr(kwargs.get("ctx"), "session_id", None) == budget.session_id:
         from core.identifier import ascending
         try:
             await budget.admit("request", ascending("compaction"))

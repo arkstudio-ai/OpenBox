@@ -6,13 +6,13 @@ with the existing stream/tool abort path, preserving uncertain tool outcomes.
 Long execution belongs to the separate Task Session, not this coordination turn.
 """
 import asyncio
-from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import partial
 import time
 
 from sqlalchemy import func, select
 
-from agent.extensions import current_turn_budget
+from agent.extensions import AdmissionReceiptCheck, current_turn_budget, refused
 from assistant.policy import AssistantError
 from core.log import create_logger
 from db.base import get_db_session
@@ -30,7 +30,7 @@ MESSAGES = {
 }
 #: The kernel's binding of the run's turn budget (the loop sets it to this module's
 #: TurnBudget, opened by assistant.session_kind.AssistantSessionKind.open_turn_budget).
-current: ContextVar["TurnBudget | None"] = current_turn_budget
+current = current_turn_budget
 
 
 class AssistantBudgetExceeded(Exception):
@@ -50,6 +50,23 @@ class TurnBudget:
     slowest_step_seconds: float = 0
     receipt_reconciled: bool = False
     exhausted_by: str = ""
+
+    @property
+    def session_id(self) -> str:
+        return self.lease.session_id
+
+    async def freeze_receipt_check(self, view) -> AdmissionReceiptCheck | None:
+        if view is None:
+            return None
+        report = view if view.get("mode") == "report_only" else None
+        binding = None
+        if report is not None:
+            from assistant.transactions import source_snapshot
+            async with source_snapshot() as (db, _):
+                binding = await _report_candidate_identity(db, self, report)
+            if binding is None:
+                return None
+        return partial(_matches_request_receipt, budget=self, report=report, binding=binding)
 
     def exhaust(self, reason):
         if self.error is None:
@@ -130,6 +147,82 @@ class TurnBudget:
                 idempotency_key=f"assistant-budget:{self.turn_id}:{kind}:{identity}")
 
 
+async def _report_candidate_identity(db, budget, view) -> str | None:
+    """Freeze report identity for byte reuse, never certify its source graph."""
+    from assistant.commands import command_digest
+    from assistant.reporting import bound_report_locked
+    from db.models.session import Session
+
+    lease = budget.lease
+    main = await db.scalar(select(Session).where(
+        Session.id == lease.session_id, Session.user_id == lease.user_id))
+    if main is None or budget.mode != "report_only" or view.get("mode") != "report_only":
+        return None
+    try:
+        report = await bound_report_locked(db, main, run_id=lease.run_id,
+            generation=lease.generation, verify_sources=False)
+    except Exception as exc:
+        if refused(exc) is None:
+            raise
+        return None  # The normal projection/checkpoint preserves its refusal.
+    if (report is None or report.inbox.state != "claimed"
+            or report.inbox.message_id != budget.turn_id
+            or report.inbox.id != view.get("inbox_id")
+            or report.result.id != view.get("result_id")
+            or report.result.task_id != view.get("task_id")
+            or report.result.report_attempt != view.get("report_attempt")):
+        return None
+    return command_digest({
+        "scope": [main.id, main.user_id, main.workspace_id, lease.run_id, lease.generation],
+        "inbox": [report.inbox.id, report.inbox.message_id, report.inbox.origin_ref],
+        "result": {key: getattr(report.result, key) for key in (
+            "id", "task_id", "run_id", "generation", "result_message_id", "output_refs",
+            "report_attempt", "assistant_inbox_id", "delivery_state")},
+    })
+
+
+async def _matches_request_receipt(db, receipt: AgentEvent, *, budget: TurnBudget, report, binding) -> bool:
+    """Check the budget, claimed input and any report binding in one snapshot."""
+    from session.agent_event_log import EVENT_SCHEMA_VERSION, _event_key
+
+    lease = budget.lease
+    if (receipt.kind != "assistant.budget.request" or receipt.turn_id != budget.turn_id
+            or receipt.session_id != lease.session_id or receipt.user_id != lease.user_id
+            or receipt.run_id != lease.run_id or receipt.generation != lease.generation):
+        return False
+    scope = (AgentEvent.session_id == lease.session_id, AgentEvent.user_id == lease.user_id,
+             AgentEvent.turn_id == budget.turn_id, AgentEvent.sequence <= receipt.sequence)
+    requests = int(await db.scalar(select(func.count()).select_from(AgentEvent).where(
+        *scope, AgentEvent.kind == "assistant.budget.request")) or 0)
+    started = await db.scalar(select(AgentEvent).where(
+        *scope, AgentEvent.kind == "assistant.budget.started").order_by(AgentEvent.sequence).limit(1))
+    if (receipt.payload != {"version": EVENT_SCHEMA_VERSION, "ordinal": requests}
+            or requests > budget.limits["model_requests"] or started is None
+            or started.payload.get("mode") != budget.mode
+            or started.payload.get("deadline") != budget.deadline
+            or started.payload.get("limits") != budget.limits):
+        return False
+    expected_key = _event_key(kind=receipt.kind, run_id=lease.run_id, generation=lease.generation,
+        turn_id=budget.turn_id, step_id=receipt.step_id, message_id=None, part_id=None, tool_call_id=None,
+        payload=receipt.payload, event_id=receipt.id,
+        idempotency_key=f"assistant-budget:{budget.turn_id}:request:{receipt.step_id}")
+    if receipt.event_key != expected_key:
+        return False
+    inbox = await db.scalar(select(AgentInboxItem).where(
+        AgentInboxItem.id == started.payload.get("inbox_id"),
+        AgentInboxItem.session_id == lease.session_id, AgentInboxItem.user_id == lease.user_id,
+        AgentInboxItem.message_id == budget.turn_id, AgentInboxItem.state == "claimed",
+        AgentInboxItem.run_id == lease.run_id, AgentInboxItem.generation == lease.generation,
+        AgentInboxItem.origin == ("task_result" if report is not None else "human"),
+    ))
+    if inbox is None:
+        return False
+    if report is None:
+        return True
+    return (inbox.id == report.get("inbox_id")
+            and await _report_candidate_identity(db, budget, report) == binding)
+
+
 async def start(lease):
     """Freeze policy on first execution of the exact claimed logical input."""
     from agent.inbox import _database_utcnow
@@ -164,9 +257,17 @@ async def start(lease):
     return budget
 
 
-async def admit_tool(ctx, part_id):
+def _tool_budget(ctx) -> TurnBudget | None:
+    """These product hooks apply to tools owned by an Assistant turn budget."""
     budget = current.get()
-    if budget is not None and ctx.session_id == budget.lease.session_id:
+    if isinstance(budget, TurnBudget) and ctx.session_id == budget.session_id:
+        return budget
+    return None
+
+
+async def admit_tool(ctx, part_id):
+    budget = _tool_budget(ctx)
+    if budget is not None:
         if not part_id:
             raise AssistantError(409, "ASSISTANT_BUDGET_TOOL", "A persisted tool identity is required")
         if ctx.run_fence != (budget.lease.session_id, budget.lease.run_id, budget.lease.generation):
@@ -185,8 +286,8 @@ async def run_tool_body(ctx, execute, args):
 
 async def run_tool_deadline(ctx, operation):
     """``run_tool_body`` for an operation that takes no arguments (the tool wrapper, assistant.plugin)."""
-    budget = current.get()
-    if budget is None or ctx.session_id != budget.lease.session_id:
+    budget = _tool_budget(ctx)
+    if budget is None:
         return await operation()
     budget.check()
     scope = asyncio.timeout(max(0, budget.local_deadline - time.monotonic()))
@@ -200,6 +301,6 @@ async def run_tool_deadline(ctx, operation):
 
 
 def check_tool(ctx):
-    budget = current.get()
-    if budget is not None and ctx.session_id == budget.lease.session_id:
+    budget = _tool_budget(ctx)
+    if budget is not None:
         budget.check()

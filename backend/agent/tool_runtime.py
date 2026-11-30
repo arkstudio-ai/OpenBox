@@ -24,13 +24,18 @@ except ImportError:  # pragma: no cover
 
 @dataclass(frozen=True, slots=True)
 class StepToolBinding:
-    """The execution frontier and wire identity for one provider attempt."""
+    """The immutable execution frontier and wire identity shared by a step and its retries."""
 
     execution_lookup: Mapping[str, ToolInfo]
     executable_ids: frozenset[str]
     provider_to_canonical: Mapping[str, str]
     provider_digest: str
     dialect: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "execution_lookup", MappingProxyType(dict(self.execution_lookup)))
+        object.__setattr__(self, "provider_to_canonical", MappingProxyType(dict(self.provider_to_canonical)))
+        object.__setattr__(self, "executable_ids", frozenset(self.executable_ids))
 
 
 @dataclass(frozen=True)

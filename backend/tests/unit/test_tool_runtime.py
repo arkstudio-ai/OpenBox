@@ -271,3 +271,17 @@ def test_final_serialized_gate_applies_provider_ceiling_to_every_mode():
             native_wire_hard_chars=2_000,
             active_hard_chars=1_000,
         )
+
+
+def test_frozen_step_binding_survives_changes_to_caller_owned_maps():
+    from agent.tool_runtime import StepToolBinding
+
+    lookup = {"first": object()}
+    names = {"provider_first": "first"}
+    ids = {"first"}
+    binding = StepToolBinding(lookup, ids, names, "digest", "dialect")
+    lookup.clear()
+    names.clear()
+    ids.clear()
+    assert set(binding.execution_lookup) == binding.executable_ids == {"first"}
+    assert binding.provider_to_canonical == {"provider_first": "first"}

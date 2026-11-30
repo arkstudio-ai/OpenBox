@@ -255,7 +255,7 @@ def _candidate_run(*, single: bool):
     r = loop._Run("session", "user", SimpleNamespace(), None)
     r.assistant_view = {"mode": "ordinary"}
     r.single_candidate = single
-    r.budget_attempt_number = 1
+    r.provider_step.budget_attempts = 1
     r.step_reads = None
     return r
 
@@ -277,7 +277,7 @@ async def test_a_refused_admission_closes_a_single_candidate_step(kind, single, 
     r = _candidate_run(single=single)
     if single and kind in CANDIDATE_CAUGHT:
         await loop._before_provider_attempt(r)
-        assert r.candidate_error == {"code": error.code, "message": str(error)}
+        assert r.provider_step.error == {"code": error.code, "message": str(error)}
         assert not prepared
         return
     with pytest.raises(type(error)) as caught:
@@ -295,19 +295,18 @@ def _prepared_run(*, single: bool):
     r.main_budget = None
     r.contributions = ()
     r.system = []
-    r.provider_attempt_number = 0
+    r.provider_step.attempts = 0
     r.assistant_info = SimpleNamespace(id="assistant")
     r.single_candidate = single
     r.assistant_view = None
     r.todo_notice_snapshot = None
-    r.tools = {}
+    r.provider_step.tools = {}
     r.model_id = "test/model"
-    r.provider_binding_digest = "0" * 64
-    r.payload_dialect = "litellm"
-    r.provider_tool_choice = None
+    r.provider_step.binding = loop.StepToolBinding({}, frozenset(), {}, "0" * 64, "litellm")
+    r.provider_step.tool_choice = None
     r.user_variant = None
     r.prompt_cache_key = ""
-    r.native_plan = None
+    r.provider_step.native_plan = None
     r.ctx = SimpleNamespace(_native_portable_tools=None, _native_portable_system=None)
     return r
 
@@ -329,8 +328,8 @@ async def test_a_refused_request_build_closes_a_single_candidate_step(kind, sing
     r = _prepared_run(single=single)
     if single and kind in CANDIDATE_CAUGHT:
         await loop._prepare_provider_attempt(r)
-        assert r.candidate_error == {"code": error.code, "message": str(error)}
-        assert (r.prepared_attempt, r.candidate_compaction) == (None, False)
+        assert r.provider_step.error == {"code": error.code, "message": str(error)}
+        assert (r.provider_step.frozen, r.provider_step.compact) == (None, False)
         return
     with pytest.raises(type(error)) as caught:
         await loop._prepare_provider_attempt(r)
@@ -356,7 +355,7 @@ async def test_a_request_still_too_large_after_compaction_closes_the_step(monkey
     r.pressure = SimpleNamespace(size_candidate=exhausted)
     r.request_prefix = None
     await loop._prepare_provider_attempt(r)
-    assert r.candidate_error == {"code": "COMPACTION_FAILED",
+    assert r.provider_step.error == {"code": "COMPACTION_FAILED",
                                  "message": "Context remains above the configured budget after compaction."}
 
 

@@ -96,7 +96,12 @@ async def test_claim_records_applied_input_and_same_execution_followup():
     accepted = await accept_task_command(**kwargs)
     lease = await reserve_run(accepted["execution_session_id"], owner)
     try:
-        batch = await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True)
+        claims = await asyncio.gather(
+            inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True),
+            inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True),
+        )
+        assert sorted(len(claim.receipts) for claim in claims) == [0, 1]
+        batch = next(claim for claim in claims if claim.receipts)
         assert batch.receipts[0].origin == "human"
         async with get_db_session() as db:
             submission = await db.get(TaskSubmission, accepted["submission_id"])

@@ -6,6 +6,7 @@ even when the scheduler is disabled, unhealthy, or still starting.
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from dataclasses import dataclass
 
 from core.log import create_logger
@@ -71,6 +72,8 @@ class AgentRecoveryResult:
 
 async def recover_agent_work_once() -> AgentRecoveryResult:
     """Run one ordered, idempotent Agent/Task recovery pass."""
+    from agent.extensions.contracts import RecoveryPhase
+    from agent.extensions.runs import run_recovery_phase
     from agent.driver import recover_expired_driver_records
     from agent.recovery import (
         reconcile_completed_task_handoffs,
@@ -86,12 +89,7 @@ async def recover_agent_work_once() -> AgentRecoveryResult:
         recover_subagent_outboxes,
     )
 
-    resource_leases_held = 0
-    try:
-        from assistant.resource_control import expire_leases
-        resource_leases_held = await expire_leases()
-    except Exception:
-        log.exception("Resource lease expiry deferred")
+    before_driver = await run_recovery_phase(RecoveryPhase.BEFORE_DRIVER)
     records = await recover_expired_driver_records()
     has_subagents = await has_subagent_state()
 
@@ -145,39 +143,7 @@ async def recover_agent_work_once() -> AgentRecoveryResult:
     )
 
     settled_inbox = await settle_orphaned_claims()
-    assistant_results_recovered = 0
-    try:
-        from assistant.delivery import recover_assistant_results
-        assistant_results_recovered = await recover_assistant_results()
-        from assistant.continuation import recover_continuations
-        assistant_results_recovered += await recover_continuations()
-    except Exception:
-        log.exception("Assistant result recovery deferred")
-    assistant_controls_recovered = 0
-    try:
-        from assistant.control import recover_controls
-        controls_changed, control_runs = await recover_controls()
-        assistant_controls_recovered = controls_changed + len(control_runs)
-    except Exception:
-        log.exception("Assistant control recovery deferred")
-    resource_commands_recovered = 0
-    try:
-        from assistant.resource_commands import recover_resource_commands
-        resource_commands_recovered = await recover_resource_commands()
-    except Exception:
-        log.exception("Resource command recovery deferred")
-    assistant_permissions_recovered = 0
-    try:
-        from assistant.permission_requests import recover_decisions
-        assistant_permissions_recovered = await recover_decisions()
-    except Exception:
-        log.exception("Assistant permission recovery deferred")
-    assistant_events_projected = 0
-    try:
-        from assistant.events import recover_event_projections
-        assistant_events_projected = await recover_event_projections()
-    except Exception:
-        log.exception("Assistant event projection deferred")
+    before_wake = await run_recovery_phase(RecoveryPhase.BEFORE_INBOX_WAKE)
     resumed_inbox = await resume_claimable_inbox_sessions()
 
     # Registered plugins recover next, in registration order, before the
@@ -203,6 +169,14 @@ async def recover_agent_work_once() -> AgentRecoveryResult:
 
         effect_recovery = EffectRecoveryResult()
 
+    # Keep the existing public counters for the production scanners. A plugin
+    # joining an early phase also contributes to the pass's changed count.
+    early = Counter(before_driver)
+    early.update(before_wake)
+    scanner_counts = {name: early.pop(name, 0) for name in (
+        "assistant_results_recovered", "assistant_controls_recovered", "assistant_events_projected",
+        "assistant_permissions_recovered", "resource_leases_held", "resource_commands_recovered",
+    )}
     return AgentRecoveryResult(
         expired_markers=len(records),
         completed_outboxes=completed_outboxes,
@@ -214,12 +188,7 @@ async def recover_agent_work_once() -> AgentRecoveryResult:
         applied_subagent_interrupts=applied_interrupts,
         resumed_inbox_sessions=len(resumed_inbox),
         settled_inbox_claims=settled_inbox,
-        assistant_results_recovered=assistant_results_recovered,
-        assistant_controls_recovered=assistant_controls_recovered,
-        assistant_events_projected=assistant_events_projected,
-        assistant_permissions_recovered=assistant_permissions_recovered,
-        resource_leases_held=resource_leases_held,
-        resource_commands_recovered=resource_commands_recovered,
+        **scanner_counts,
         effect_scanned=effect_recovery.scanned,
         effects_reconciled=effect_recovery.reconciled,
         effects_deferred=effect_recovery.deferred,
@@ -227,7 +196,7 @@ async def recover_agent_work_once() -> AgentRecoveryResult:
         effects_failed_before_dispatch=effect_recovery.failed_before_dispatch,
         effect_stale_skips=effect_recovery.stale_skips,
         stale_skips=sum(1 for result in all_repairs if result.skipped),
-        plugin_recovered=plugin_recovered,
+        plugin_recovered=plugin_recovered + sum(early.values()),
     )
 
 

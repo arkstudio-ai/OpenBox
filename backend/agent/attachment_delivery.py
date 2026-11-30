@@ -9,6 +9,7 @@ from sqlalchemy import JSON, select, type_coerce
 from agent import inbox
 from agent.effect_ledger import request_hash
 from agent.extensions import read_run_continuation
+from agent.extensions.inbox import TurnResult, apply_inbox_locked
 from db.base import get_db_session
 from db.models.agent_driver import AgentDriverState
 from db.models.agent_event import AgentEvent
@@ -71,9 +72,8 @@ async def _record_failure(lease, expected, error):
                 error=inbox.delivery_terminal_error(error, attempts=attempt))
             # Original human inputs remain intact, including constraints
             # consumed by an earlier run. The new error has no file body.
-            from assistant.results import record_execution_result_locked
-            result = await record_execution_result_locked(db, session, lease=lease,
-                result_message_id=message.id, inbox_rows=[], outcome="delivery_error", now=message.created_at)
+            result = TurnResult(session, lease, message.id, [], "delivery_error", message.created_at)
+            await apply_inbox_locked(db, result)
         await append_agent_event_locked(db, session, kind="attachment.delivery_failed",
             payload={"delivery_key": key, "origin": origin, "attempt": attempt,
                 "asset_set_digest": request_hash(sorted(set(expected))), "asset_count": len(set(expected)),
@@ -88,9 +88,7 @@ async def _record_failure(lease, expected, error):
         base = {"userId": lease.user_id, "sessionId": lease.session_id, "generation": lease.generation}
         bus.publish(MESSAGE_CREATED, {**base, "message": created})
         bus.publish(MESSAGE_UPDATED, {**base, "message": updated})
-        if result is not None:
-            from assistant.results import on_execution_result_committed
-            await on_execution_result_committed(result.id)
+        await result.deliver()
         return inbox.AttachmentDeliveryResult((), (), result_message_id=message.id)
     raise inbox.InboxAttachmentDeliveryPending(()) from None
 

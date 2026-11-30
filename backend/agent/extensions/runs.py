@@ -4,21 +4,30 @@ from __future__ import annotations
 from typing import Any
 
 from core.log import create_logger
-from .contracts import HoldPoint, Outcome, REFUSALS, Refusal, StepRefused, StoppedReply, UnhandledClaim
+from .contracts import HoldPoint, Outcome, REFUSALS, RecoveryPhase, Refusal, StepRefused, StoppedReply, UnhandledClaim
 from .registry import extensions
 
 log = create_logger("agent.extensions")
 
 
-async def run_recovery_hooks() -> int:
-    """Plugins' recovery, before the kernel's external-effect scan; one failure never stops the rest."""
-    changed = 0
-    for hook in extensions().recovery_hooks:
+async def run_recovery_phase(phase: RecoveryPhase) -> dict[str, int]:
+    """Keep each scanner's committed progress and isolate failures within the phase."""
+    counts: dict[str, int] = {}
+    registry = extensions()
+    hooks = registry.recovery_hooks if phase == RecoveryPhase.BEFORE_EFFECTS else registry.recovery_groups.get(phase, ())
+    for hook in hooks:
         try:
-            changed += int(await hook.recover() or 0)
+            count = int(await hook.recover() or 0)
         except Exception:
-            log.exception("Plugin recovery deferred hook=%s", getattr(hook, "name", type(hook).__name__))
-    return changed
+            log.exception("Plugin recovery deferred hook=%s phase=%s", hook.name, phase)
+        else:
+            counts[hook.name] = counts.get(hook.name, 0) + count
+    return counts
+
+
+async def run_recovery_hooks() -> int:
+    """Existing recovery hooks run after the Inbox wake and before external effects."""
+    return sum((await run_recovery_phase(RecoveryPhase.BEFORE_EFFECTS)).values())
 
 
 # ---------------------------------------------------------------------------

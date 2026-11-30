@@ -159,9 +159,15 @@ class ModelMeter(Protocol):
     def long_context_cutoff(self, model_id: str) -> int | None: ...
 
 
+class RecoveryPhase(StrEnum):
+    BEFORE_DRIVER = "before_driver"
+    BEFORE_INBOX_WAKE = "before_inbox_wake"
+    BEFORE_EFFECTS = "before_effects"
+
+
 @runtime_checkable
 class RecoveryHook(Protocol):
-    """Runs in registration order after the kernel's Driver, Inbox and Task recovery, before its effect scan."""
+    """Runs in registration order in its declared recovery phase."""
 
     name: str
 
@@ -741,6 +747,13 @@ class SettlementParticipant(Protocol):
     name: str
 
     async def settled_locked(self, db, settlement: Settlement) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class InboxSubscription:
+    """One registered transactional callback for a specific Inbox transition."""
+    name: str
+    apply_locked: Callable[[Any, Any], Awaitable[Any]]
 
 
 # Typed outcomes, Task holds, run participants and turn policies

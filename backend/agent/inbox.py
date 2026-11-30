@@ -19,6 +19,9 @@ import weakref
 
 from sqlalchemy import func, or_, select
 
+from agent.extensions.inbox import (
+    BindInput, ClaimBoundary, NewInput, SubmissionChanged, TurnResult, apply_inbox_locked, bind_voice_locked,
+)
 from core.identifier import ascending
 from core.log import create_logger
 from db.base import get_db_session
@@ -456,9 +459,7 @@ async def accept_inbox_item_locked(
     if voice_asset_id:
         if origin != "human" or not client_id or attachments:
             raise ValueError("Voice requires a human client identity and no attachments")
-        from assistant.voice_messages import bind_locked
-        voice_ref = await bind_locked(db, asset_id=voice_asset_id, text=prompt,
-            user_id=user_id, workspace_id=owner.workspace_id)
+        voice_ref = await bind_voice_locked(db, owner, voice_asset_id, prompt)
         origin_ref = {**origin_ref, "voice_message": voice_ref}
     digest = _request_digest(
         delivery=delivery,
@@ -502,20 +503,7 @@ async def accept_inbox_item_locked(
             )
         result = _receipt(existing)
     else:
-        # An ordinary input route may have checked for a Task just before a
-        # link committed. Recheck under the Session lock before inserting it.
-        # Not a session-kind policy (4bb0d546:docs/kernel-refactor/round2-wave3.md): it is
-        # the assistant's admission rule for every other kind's linked sessions,
-        # waiting for an in-transaction admission check at input acceptance.
-        if owner.kind != "assistant" and origin != "system_recovery":
-            from db.models.assistant import AssistantCommand, AssistantTask
-            linked = await db.scalar(select(AssistantTask.id).join(AssistantCommand,
-                AssistantCommand.target_id == AssistantTask.id).where(
-                AssistantTask.execution_session_id == session_id, AssistantCommand.action == "task_link").limit(1))
-            if linked and (origin_ref or {}).get("task_id") != linked:
-                from assistant.policy import AssistantError
-                raise AssistantError(409, "ASSISTANT_LINK_CHANGED",
-                    "Conversation was linked; retry this input through its task")
+        await apply_inbox_locked(db, NewInput(owner, origin, origin_ref))
         await _validate_owned_attachments_locked(
             db,
             user_id=user_id,
@@ -525,8 +513,9 @@ async def accept_inbox_item_locked(
         now = await _database_utcnow(db)
         # Server-only proposal binding is not part of the client's request
         # digest: a replay must keep the first admitted baseline unchanged.
-        from assistant.review_baseline import bind_locked
-        origin_ref = await bind_locked(db, owner, origin, origin_ref)
+        binding = BindInput(owner, origin, origin_ref)
+        await apply_inbox_locked(db, binding)
+        origin_ref = binding.origin_ref
         row = AgentInboxItem(
             id=ascending("inbox"),
             user_id=user_id,
@@ -757,8 +746,7 @@ async def _claim_inbox_boundary_once(
             user_id=lease.user_id,
             run_fence=run_fence,
         )
-        from assistant.steering import expire_task_steers_locked
-        await expire_task_steers_locked(db, owner)
+        await apply_inbox_locked(db, ClaimBoundary(owner))
         from agent.extensions import HoldPoint, hold_locked
         # A product's hold (a paused Task) keeps the input accepted (agent.extensions.HoldCheck).
         if await hold_locked(db, owner, HoldPoint.INPUT_CLAIM) is not None:
@@ -923,8 +911,7 @@ async def _claim_inbox_boundary_once(
             row.claim_expires_at = now + timedelta(seconds=CLAIM_SECONDS)
             row.claimed_at = now
             row.updated_at = now
-            from assistant.commands import record_submission_applied_locked
-            await record_submission_applied_locked(db, owner, row, now=now)
+            await apply_inbox_locked(db, SubmissionChanged(owner, row, "applied", now))
             await append_agent_event_locked(
                 db,
                 owner,
@@ -1183,9 +1170,8 @@ async def settle_claimed_inbox_items(
                 ),
             )
             settled.append(row.id)
-        from assistant.results import record_execution_result_locked
-        assistant_result = await record_execution_result_locked(db, owner, lease=lease,
-            result_message_id=result_message_id, inbox_rows=rows, outcome=outcome, now=now)
+        result = TurnResult(owner, lease, result_message_id, rows, outcome, now)
+        await apply_inbox_locked(db, result)
         from agent.extensions import Settlement, settle_participants_locked
         await settle_participants_locked(db, Settlement(
             session=owner, lease=lease, result_message_id=result_message_id, inbox_rows=rows,
@@ -1196,9 +1182,7 @@ async def settle_claimed_inbox_items(
         from bus import bus
         from bus.events import AGENT_INBOX_UPDATED
         bus.publish(AGENT_INBOX_UPDATED, {"userId": lease.user_id, "sessionId": lease.session_id})
-    if assistant_result is not None:
-        from assistant.results import on_execution_result_committed
-        await on_execution_result_committed(assistant_result.id)
+    await result.deliver()
     return tuple(settled)
 
 
@@ -1257,8 +1241,7 @@ async def cancel_inbox_items(
                 row.error["code"] = error_code
             row.canceled_at = now
             row.updated_at = now
-            from assistant.commands import record_submission_canceled_locked
-            await record_submission_canceled_locked(db, owner, row, now=now)
+            await apply_inbox_locked(db, SubmissionChanged(owner, row, "canceled", now))
             await append_agent_event_locked(
                 db,
                 owner,
@@ -1310,14 +1293,13 @@ async def _has_waking_input(session_id: str, user_id: str) -> bool:
     async with get_db_session() as db:
         from db.models.session import Session
         from session.internal_parts import begin_session_write
-        from assistant.steering import expire_task_steers_locked
         await begin_session_write(db)
         owner = await db.scalar(select(Session).where(
             Session.id == session_id, Session.user_id == user_id, Session.is_deleted.is_(False),
         ).with_for_update())
         if owner is None:
             return False
-        await expire_task_steers_locked(db, owner)
+        await apply_inbox_locked(db, ClaimBoundary(owner))
         from agent.extensions import HoldPoint, hold_locked
         if await hold_locked(db, owner, HoldPoint.INPUT_CLAIM) is not None:
             return False
@@ -1780,7 +1762,7 @@ async def _settle_delivery_failures(
     if not item_ids:
         return (), None
     run_fence = (lease.session_id, lease.run_id, lease.generation)
-    assistant_result = None
+    result = None
     async with get_db_session() as db:
         from session.agent_event_log import prepare_agent_event_write
 
@@ -1818,15 +1800,13 @@ async def _settle_delivery_failures(
         settled, closing, now = await close_never_ran_locked(
             db, owner, rows, fence=run_fence, why=DELIVERY_FAILED, close_turn=close_turn, now=now)
         if close_turn:
-            from assistant.results import record_execution_result_locked
-            assistant_result = await record_execution_result_locked(db, owner, lease=lease,
-                result_message_id=closing.id, inbox_rows=rows, outcome="delivery_error", now=now)
+            result = TurnResult(owner, lease, closing.id, rows, "delivery_error", now)
+            await apply_inbox_locked(db, result)
 
     _notify(settled)
     publish_closing(closing, user_id=lease.user_id, session_id=lease.session_id, generation=lease.generation)
-    if assistant_result is not None:
-        from assistant.results import on_execution_result_committed
-        await on_execution_result_committed(assistant_result.id)
+    if result is not None:
+        await result.deliver()
     return tuple(settled), closing.id if closing is not None else None
 
 
@@ -1856,9 +1836,8 @@ async def settle_refused_claims(lease) -> tuple[str, ...]:
         now = await _database_utcnow(db)
         settled, closing, now = await close_never_ran_locked(
             db, owner, rows, fence=run_fence, why=WAITING_INPUT, close_turn=True, now=now)
-        from assistant.commands import record_submission_not_applied_locked
         for row in rows:
-            await record_submission_not_applied_locked(db, owner, row, now=now)
+            await apply_inbox_locked(db, SubmissionChanged(owner, row, "not_applied", now))
     _notify(settled)
     publish_closing(closing, user_id=lease.user_id, session_id=lease.session_id, generation=lease.generation)
     log.warning("Refused generation settled its claimed input session=%s generation=%s items=%s",
@@ -2270,9 +2249,8 @@ async def _settle_unstarted_claims(item) -> int:
             return 0
         settled, closing, now = await close_never_ran_locked(
             db, owner, rows, fence=fence, why=WAITING_INPUT, close_turn=True, now=now)
-        from assistant.commands import record_submission_not_applied_locked
         for row in rows:
-            await record_submission_not_applied_locked(db, owner, row, now=now)
+            await apply_inbox_locked(db, SubmissionChanged(owner, row, "not_applied", now))
     _notify(settled)
     publish_closing(closing, user_id=item.user_id, session_id=item.session_id, generation=None)
     log.warning("Unstarted expired claims settled session=%s generation=%s items=%s",

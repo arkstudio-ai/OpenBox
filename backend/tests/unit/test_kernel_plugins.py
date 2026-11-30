@@ -96,6 +96,33 @@ def test_the_continuations_the_products_tools_ask_for_are_required(kind):
         kernel_plugins.verify(registry)
 
 
+def test_missing_transaction_or_misplaced_recovery_registration_refuses_startup():
+    from agent.extensions.contracts import RecoveryPhase
+    from agent.extensions.inbox import TurnResult
+
+    registry = kernel_plugins.production_extensions()
+    del registry.inbox_handlers[TurnResult]
+    with pytest.raises(RuntimeError, match="transaction handlers"):
+        kernel_plugins.verify(registry)
+
+    registry = kernel_plugins.production_extensions()
+    early = registry.recovery_groups.pop(RecoveryPhase.BEFORE_DRIVER)
+    registry.recovery_groups[RecoveryPhase.BEFORE_INBOX_WAKE] += early
+    with pytest.raises(RuntimeError, match="before-wake recovery"):
+        kernel_plugins.verify(registry)
+
+
+def test_an_extra_voice_verifier_refuses_production_startup():
+    from agent.extensions.contracts import InboxSubscription
+    from agent.extensions.inbox import VoiceInput
+
+    registry = kernel_plugins.production_extensions()
+    verifier, = registry.inbox_handlers[VoiceInput]
+    registry.add_inbox_handler(VoiceInput, InboxSubscription("custom.voice", verifier.apply_locked))
+    with pytest.raises(RuntimeError, match="transaction handlers"):
+        kernel_plugins.verify(registry)
+
+
 def test_production_requires_the_task_participant_to_read_its_continuations(monkeypatch):
     registry = kernel_plugins.production_extensions()
     participant = next(item for item in registry.run_participants if item.name == "assistant.control")

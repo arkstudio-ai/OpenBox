@@ -3,19 +3,19 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Awaitable, Callable, Iterator, Mapping
 
 from core.log import create_logger
 from .contracts import (
     AgentChoice, AnswerExtra, AnswerGate, AnswerInterpreter, ApprovalInteraction, AuxiliaryContext,
     CONTEXT_FAILURES, CallWrapper, ContextIsolation, ContextProvider, ContinuationHandler,
     FollowThrough, HistoryProjection, HoldCheck, ModelMeter, OutcomeClassifier, PlainSessionKind,
-    Plugin, PromptSection, QuestionInteraction, Recorder, RecoveryHook, RunParticipant,
-    SessionCreation, SessionKindPolicy, SettlementParticipant, TimingPort, ToolAdmission,
+    InboxSubscription, Plugin, PromptSection, QuestionInteraction, Recorder, RecoveryHook, RecoveryPhase, RunParticipant,
+    SessionCreation, SessionKindPolicy, Settlement, SettlementParticipant, TimingPort, ToolAdmission,
     ToolCatalog, ToolFinisher, ToolGuard, ToolPack, ToolRestriction, ToolWrapper, TransientOutput,
 )
 from .defaults import NULL_CALL_WRAPPER, NULL_RECORDER
-from .validation import IncompleteRegistration, _background_services, _checked, _defining, _member
+from .validation import IncompleteRegistration, _background_services, _checked, _defining, _implements, _member
 
 log = create_logger("agent.extensions")
 
@@ -23,6 +23,12 @@ log = create_logger("agent.extensions")
 # ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _SettlementCallback:
+    name: str
+    settled_locked: Callable[[Any, Settlement], Awaitable[Any]]
 
 
 @dataclass
@@ -82,6 +88,11 @@ class KernelExtensions:
     plugins: tuple[Plugin, ...] = ()
     _sealed: bool = field(default=False, repr=False)
 
+    # Non-default phases of the existing recovery and Inbox registration points.
+    # Keep the two original default buckets as public dataclass constructor fields.
+    recovery_groups: dict[RecoveryPhase, tuple[RecoveryHook, ...]] = field(default_factory=dict)
+    inbox_handlers: dict[type, tuple[InboxSubscription, ...]] = field(default_factory=dict)
+
     def _open(self) -> None:
         if self._sealed:
             raise RuntimeError("kernel extensions are registered only at startup")
@@ -120,9 +131,15 @@ class KernelExtensions:
             raise ValueError("one timing port is supported")
         self.timing = _checked(timing, "timing port")
 
-    def add_recovery_hook(self, hook: RecoveryHook) -> None:
+    def add_recovery_hook(self, hook: RecoveryHook, *, phase: RecoveryPhase = RecoveryPhase.BEFORE_EFFECTS) -> None:
         self._open()
-        self.recovery_hooks = (*self.recovery_hooks, _checked(hook, "recovery hook"))
+        phase = RecoveryPhase(phase)
+        hook = _checked(hook, "recovery hook")
+        if phase == RecoveryPhase.BEFORE_EFFECTS:
+            self.recovery_hooks = (*self.recovery_hooks, hook)
+        else:
+            hooks = self.recovery_groups.get(phase, ())
+            self.recovery_groups = {**self.recovery_groups, phase: (*hooks, hook)}
 
     def add_prompt_section(self, section: PromptSection) -> None:
         self._open()
@@ -210,10 +227,29 @@ class KernelExtensions:
         self.history_projections = (*self.history_projections,
                                     _unique(self.history_projections, projection, "history projection"))
 
-    def add_settlement_participant(self, participant: SettlementParticipant) -> None:
+    def add_inbox_handler(self, transition: type, handler: InboxSubscription) -> None:
         self._open()
-        self.settlement_participants = (*self.settlement_participants,
-                                        _unique(self.settlement_participants, participant, "settlement participant"))
+        if not callable(getattr(handler, "apply_locked", None)):
+            raise IncompleteRegistration(f"inbox handler {getattr(handler, 'name', None)!r} needs an async callback")
+        if transition is Settlement:
+            _unique(self.settlement_participants, handler, "inbox handler")
+            participant = _SettlementCallback(handler.name, handler.apply_locked)
+            self.settlement_participants = (*self.settlement_participants, participant)
+            return
+        handlers = self.inbox_handlers.get(transition, ())
+        handler = _unique(handlers, handler, "inbox handler")
+        self.inbox_handlers = {**self.inbox_handlers, transition: (*handlers, handler)}
+
+    def add_settlement_participant(self, participant: SettlementParticipant) -> None:
+        """Register a settlement-only participant through the original public entry point."""
+        self._open()
+        if not hasattr(participant, "name"):
+            raise IncompleteRegistration("settlement participant lacks name")
+        if not _implements(participant, "settled_locked") or not callable(participant.settled_locked):
+            raise IncompleteRegistration(f"settlement participant {participant.name!r} lacks settled_locked")
+        subscription = InboxSubscription(participant.name, participant.settled_locked)
+        _unique(self.settlement_participants, subscription, "inbox handler")
+        self.settlement_participants = (*self.settlement_participants, participant)
 
     def set_model_meter(self, meter: ModelMeter) -> None:
         self._open()

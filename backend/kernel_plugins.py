@@ -71,6 +71,25 @@ def _has(slot: str, *names: str):
 _GENERAL_PACKS = ("platform.planning", "platform.editing", "platform.web", "platform.browser", "platform.vision",
                   "platform.delivery", "platform.automation", "platform.image", "platform.skill_admin")
 
+def _has_inbox_handlers(registry):
+    from agent.extensions.inbox import BindInput, ClaimBoundary, NewInput, SubmissionChanged, TurnResult, VoiceInput
+    required = {VoiceInput: "assistant.voice", NewInput: "assistant.link", BindInput: "assistant.review_baseline",
+                ClaimBoundary: "assistant.steering", SubmissionChanged: "assistant.task_submission",
+                TurnResult: "assistant.task_result"}
+    return len(registry.inbox_handlers.get(VoiceInput, ())) == 1 and all(
+        any(h.name == name for h in registry.inbox_handlers.get(event, ())) for event, name in required.items()
+    )
+
+
+def _has_recovery_scanners(registry):
+    from agent.extensions.contracts import RecoveryPhase
+    phases = registry.recovery_groups
+    return (any(h.name == "resource_leases_held" for h in phases.get(RecoveryPhase.BEFORE_DRIVER, ()))
+            and {"assistant_results_recovered", "assistant_controls_recovered", "resource_commands_recovered",
+                 "assistant_permissions_recovered", "assistant_events_projected"}
+            <= {h.name for h in phases.get(RecoveryPhase.BEFORE_INBOX_WAKE, ())})
+
+
 #: What the product cannot run without: (what it is, the plugin that registers it, the check).
 #: Each is checked by name, so a plugin that stops registering one of its roles is caught even
 #: when another plugin fills the same slot.
@@ -79,10 +98,14 @@ REQUIRED = (
      lambda r: r.model_meter is not None),
     ("the answer gate for priced plan confirmations", "billing", _has("answer_gates", "billing.plan_quote")),
     ("the Task hold check", "assistant", _has("hold_checks", "assistant.scheduling")),
+    ("the transaction handlers for accepted inputs, claimed submissions and terminal results", "assistant",
+     _has_inbox_handlers),
+    ("the resource lease and before-wake recovery scanners", "assistant", _has_recovery_scanners),
     ("the tool stages for Task holds, turn budgets and deadlines", "assistant",
      lambda r: (_has("tool_guards", "assistant.scheduling", "assistant.budget")(r)
                 and _has("tool_admissions", "assistant.budget")(r)
                 and _has("tool_wrappers", "assistant.budget.deadline")(r))),
+    ("the sandbox file and process execution space", "sandbox", lambda r: r.execution_space is not None),
     ("the desktop resource fence around tool bodies", "sandbox", _has("tool_wrappers", "sandbox.resource_scope")),
     ("the outcome classifier for the assistant's refusals", "assistant", _has("outcome_classifiers", "assistant")),
     ("the assistant session kind (owner only, not deletable, its own agent)", "assistant",
@@ -104,7 +127,6 @@ REQUIRED = (
     # closes with ASSISTANT_INPUT_REQUIRED, a Task resume is never claimed, a stop
     # leaves the report run open, and people get no notice of waiting cards,
     # approvals or finished runs; nothing else says so.
-    ("the sandbox file and process execution space", "sandbox", lambda r: r.execution_space is not None),
     ("the Task run participant (resume claims, takeover, release and continuation lookup)", "assistant",
      lambda r: any(item.name == "assistant.control" for item, _read in r.continuation_readers())),
     ("the report stop of the assistant's main session", "assistant",

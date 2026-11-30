@@ -192,8 +192,8 @@ def history_needs_refresh(messages: Sequence[Any]) -> bool:
 
 async def settle_participants_locked(db, settlement: Settlement) -> None:
     """Every settlement participant, in registration order, inside the caller's transaction."""
-    for participant in extensions().settlement_participants:
-        await participant.settled_locked(db, settlement)
+    from .inbox import apply_inbox_locked
+    await apply_inbox_locked(db, settlement)
 
 
 # ---------------------------------------------------------------------------

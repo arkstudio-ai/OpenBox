@@ -95,7 +95,7 @@ _INTERFACES: dict[str, _Interface] = {
     "context isolation": _Interface("ContextIsolation", ("name", "withheld"), ("isolated",)),
     "transient output": _Interface("TransientOutput", ("name", "tool_ids"), ("operation", "guard")),
     "history projection": _Interface("HistoryProjection", ("name",), ("project", "needs_refresh")),
-    "settlement participant": _Interface("SettlementParticipant", ("name",), ("settled_locked",)),
+    "inbox handler": _Interface("InboxSubscription", ("name",), ("apply_locked",)),
     "model meter": _Interface("ModelMeter", ("name",), ("start", "long_context_cutoff")),
     "answer gate": _Interface("AnswerGate", ("name",), ("check", "accepted_locked")),
     "outcome classifier": _Interface("OutcomeClassifier", ("name",), ("classify",)),

@@ -75,23 +75,33 @@ async def test_one_pass_scans_task_state_even_without_expired_records(monkeypatc
         "agent.effect_ledger.recover_external_effects_once", recover_effects
     )
 
+    def scanner(name, result):
+        async def recover():
+            calls.append((name, None))
+            if isinstance(result, Exception):
+                raise result
+            return result
+        return recover
+
+    monkeypatch.setattr("assistant.resource_control.expire_leases", scanner("leases", 1))
+    monkeypatch.setattr("assistant.delivery.recover_assistant_results", scanner("results", 2))
+    monkeypatch.setattr("assistant.continuation.recover_continuations", scanner("continuations", ValueError("deferred")))
+    monkeypatch.setattr("assistant.control.recover_controls", scanner("controls", (1, ["run"])))
+    monkeypatch.setattr("assistant.resource_commands.recover_resource_commands", scanner("resources", 3))
+    monkeypatch.setattr("assistant.permission_requests.recover_decisions", scanner("permissions", 4))
+    monkeypatch.setattr("assistant.events.recover_event_projections", scanner("projections", 5))
+
     result = await service_module.recover_agent_work_once()
 
-    assert result == AgentRecoveryResult()
+    assert result == AgentRecoveryResult(resource_leases_held=1, assistant_results_recovered=2,
+        assistant_controls_recovered=2, resource_commands_recovered=3,
+        assistant_permissions_recovered=4, assistant_events_projected=5)
     assert [name for name, _value in calls] == [
-        "drivers",
-        "outboxes",
-        "rejoin",
-        "repair",
-        "resume",
-        "repair",
-        "unbound",
-        "inbox_settle",
-        "inbox_resume",
-        "effects",
+        "leases", "drivers", "outboxes", "rejoin", "repair", "resume", "repair", "unbound",
+        "inbox_settle", "results", "continuations", "controls", "resources", "permissions",
+        "projections", "inbox_resume", "effects",
     ]
-    assert calls[1][1] == []
-    assert calls[-2:] == [("inbox_resume", None), ("effects", None)]
+    assert calls[2][1] == []
 
 
 @pytest.mark.asyncio

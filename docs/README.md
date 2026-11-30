@@ -25,7 +25,6 @@
 
 | 状态 | 主题与原稿 | 判断依据 | 下一步或收尾去向 |
 |---|---|---|---|
-| 实施中 | [Agent 内核重构计划 2](plans/agent-kernel-refactor.md) | 批次 1、2 已在 v2 实现并通过定向测试与内核检查。上层导入从 88 处降至 83 处。 | 批次 3 先确定子包依赖方向及公共模块归属，再拆分插件模块、建立三项检查。[待拍板事项](plans/agent-kernel-refactor.md#待拍板) |
 | 实施中 | [自动营销定时任务](plans/AUTO_MARKETING_AUTOPILOT_PLAN.md) | 热点采集等已有实施记录，定时模板已有[实现](../backend/autopilot/template.py)。第 7 节 F1–F4 仍列为后续阶段。 | 先核对 F1 连续五天观察的成本、发布成功率和降级次数，再判断放量条件。 |
 | 实施中 | [Light 挑样例](plans/LIGHT_EXAMPLE_PICK_PLAN.md) | M1–M3 有发版记录，后续视频参考卡含剪辑清单（`56c516c8`）。M4 补库是独立的内容交付。 | 按入口和类型复核启用样例数量，补齐缺口后用真机验证选择流程。 |
 | 实施中 | [视频复刻与模板中心 · HTML 设计稿](plans/LIGHT_VIDEO_AGENT_REMAKE_PROPOSAL_20261125.html) | `b39556a2` 已接入草稿、试用和审核；[模板测试](../backend/tests/unit/test_media_template_library.py)覆盖复用。HTML 的跨账号成片是拟议验收。 | 用相同 App 构建核对作者发布、另一账号换商品制作及成片回执；把剩余差距回写本稿。 |
@@ -34,6 +33,7 @@
 | 待核实 | [聊天容量与轨迹隔离](plans/CHAT_CAPACITY_PLAN.md) | 第 8 节记录旧 trace 压测已完成，P0–P3 缺少对应验收；v2 已有[持久化 Inbox](../backend/agent/inbox.py)。 | 按现实现重核四阶段缺口，分开记录同时提交且可排队的容量、实际并行执行的容量。 |
 | 待核实 | [餐饮门店运营案例](plans/OPS_CASE_PLAN.md) | 餐饮、日报和周报的取舍已记录；[门店接口](../backend/api/stores.py)可定位，M0 商家案例到 M3 周报的证据仍需串联。 | 先找一份 M0 商家案例，核对绑定、九数云授权和首份周报的实际交付。 |
 | 待核实 | [10 月用户反馈七项修复](plans/USER_FEEDBACK_FIX_PLAN_20261010.md) | 语音保活已有 `3fa1f4e1`，后续反馈修复合入 `12a5e507`。七项建议横跨 App、后端和舰队。 | 按原编号对照发布与验收，优先确认存量卡片处置和舰队版本，再结项。 |
+| 已完成 | [Agent 内核重构计划 2](plans/agent-kernel-refactor.md) | v2 九批完成，上层导入 88 → 41，默认与内部两组模型回放通过。 | [内核架构](architecture.md) · [兼容决定](decisions/0002-kernel-module-compatibility.md) · [实施与验收](plans/agent-kernel-refactor.md#实施与验收记录) |
 | 已完成 | [原任务续跑绑定](plans/run-continuation-binding.md) | v2 三处读取已改走运行参与者。154 项定向测试和 25 项内核检查全部通过。 | 接口与事务约定见[插件契约](kernel-refactor/plugin-interfaces.md)。 |
 | 已完成 | [退役 Kubernetes 沙箱](plans/retire-kubernetes.md) | v2 工作树已移除旧部署入口、沙箱实现和专用工作区备份接口，已验证配置拒绝旧值。 | 环境升级前按[部署说明](DEPLOY.md)核对 provider 和存量数据。 |
 | 已完成 | [长期记忆静态审查与补修](plans/LONG_TERM_MEMORY_REVIEW_2026-10-03.md) | 限定于第 9 节列明的补修路径。`06614d25` 和隔离 PostgreSQL 回归记录支持结项。 | 保留第 9.4 节的边界；共享会话的记忆策略如有新决定，另立设计。 |

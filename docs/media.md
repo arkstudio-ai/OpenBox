@@ -2,7 +2,7 @@
 
 | 能力 | 配置与实现 |
 |---|---|
-| 图片 | [RunningHub](../backend/tool/image_runninghub.py) 与[火山 Seedream](../backend/tool/image_volcengine.py) 分别映射模型、尺寸、参考图和供应商状态。模型名与价格由[资费表](../backend/billing/rates.json)和部署配置决定。 |
+| 图片 | [RunningHub](../backend/image/providers/runninghub.py) 与[火山 Seedream](../backend/image/providers/volcengine.py) 分别映射模型、尺寸、参考图和供应商状态。模型名与价格由[资费表](../backend/billing/rates.json)和部署配置决定。 |
 | 视频 | [时间线](../backend/video/timeline.py) 保存镜头与素材，[IMS 编译器](../backend/video/ims_compiler.py) 映射到合成请求。生成、合成、下载和转存是不同阶段，分别记录状态。 |
 | 产品入口 | [Light 后端](LIGHT_MODE_BACKEND.md) 约定首条视频和素材剪辑。[积分与支付](CREDIT_BILLING.md) 说明模型价格和用量。[高德 v1.5](external/bossip-Video-API-Gaode-v1.5.md) 约定外部客户可见的成片和确认卡。 |
 

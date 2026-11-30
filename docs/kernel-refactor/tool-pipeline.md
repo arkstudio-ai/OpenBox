@@ -1,4 +1,19 @@
-# 工具流水线、提问续跑注册表和执行空间接口（第二轮，2026-11-29）
+# 工具流水线、目录与执行空间
+
+## 一步内共用的绑定
+
+[工具选择](../../backend/agent/tools/resolution.py)合并代理声明的目录、已安装的 Skill 和当前快照中的 MCP 工具，再应用权限与产品范围。[ToolRuntime](../../backend/agent/tools/runtime.py) 导出本次请求的 `StepToolBinding`，含可执行 ID、执行查找表、provider 名称映射、绑定摘要与方言。直接调用和 [batch](../../backend/tool/framework/batch.py) 中的子调用使用相同范围，解析别名后再做权限检查。便携模式下一步开始时才接纳本步搜索发现的工具，回放按持久化的规范 ID 和 provider 身份重建。[真实回合回归](../../backend/tests/unit/test_tool_runtime_loop.py)
+
+Skill 生成会话权限过滤后的说明和索引。MCP 负责目录可用性以及具体资源的权限对象。Light、Assistant、视频各在产品插件注册静态工具。注册目录通过锚点保留工具在请求中的迭代顺序；编排层只消费有效定义。Light 的按钮工具必须交付与本次动作、规范工具 ID 和状态一致的回执，产品工作流才会结束回合。[Skill 目录](../../backend/skill/tool_catalog.py) · [MCP 目录](../../backend/mcp/tool_catalog.py) · [Light 工作流](../../backend/light/workflow.py)
+
+## 审批和实际执行
+
+工具调用选择一次 `BoundExecutionSpace`。路径检查、读取、写入、修改时间和补丁使用同一文件后端。命令执行、输出流、取消和终止使用绑定的进程后端。物理桌面通过沙箱插件提供对应适配器，继续记录路径探测、资源与运行围栏；测试可绑定本地或内存实现且无需云桌面。[执行空间](../../backend/agent/execution_space.py) · [沙箱插件](../../backend/sandbox/plugin.py) · [执行空间守卫](../../backend/tests/unit/test_kernel_execution_space.py)
+
+`define_tool` 的参数校验、执行守卫、准入、包装和结果收尾位于[工具框架](../../backend/tool/framework/tool.py)。调用方的权限策略及工具阶段继续在原检查点运行。新增平台工具通过[加载器](../../backend/tool/platform_loader/)接入；产品工具在各自的包中维护定义。[生产装配](../../backend/kernel_plugins.py)
+
+## 2026-11-29 的迁移记录
+
 
 > 2026-11-29 第二次审查之后的改动：工具阶段现在每次调用只跑一次，通用捕获处还会原样抛出结局为 ABORT 或 END_TURN 的异常。细节见 `docs/KERNEL_DSH_COMPARISON_20261128.md` 第 29 节，本文其余部分是当时的记录。
 

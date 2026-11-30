@@ -143,7 +143,7 @@
 ### 放大路径
 
 1. [`scheduling.py`](../../backend/assistant/scheduling.py) 的 `_held_task` 会校验计划来源、任务命令来源及继续执行权限。它不是只查一条 Task 状态。
-2. [`command_sources.py`](../backend/assistant/command_sources.py) 的 `validate_command_derivation` 展开命令保存的原始消息、业务读取、决策和任务快照；每个命令建立自己的消息/引用验证集合。
+2. [当时的 command_sources.py](https://github.com/arkstudio-ai/OpenBox/blob/6def9140ccfdfc0a96fa690b2c4087434aca6b2b/backend/assistant/command_sources.py#L199) 的 `validate_command_derivation` 展开命令保存的原始消息、业务读取、决策和任务快照；每个命令建立自己的消息/引用验证集合。
 3. [`evidence.py`](../../backend/assistant/evidence.py) 在获取原始行后仍继续验证其来源依赖，结果和历史消息又可能引回任务及命令。这次记录有 4,985 次 `validate_source_ref` 调用、327 次消息证据请求、482 次 Result 请求；函数调用数不等于 SQL 次数，但显示了遍历规模。
 4. 记忆和知识来源的验证进入各自的新只读快照，再检查权限、当前版本、删除/遗忘状态和正文。该调用内新增了 **98 个**快照事务：知识验证 56 次（含 21 次正文读取验证）、记忆验证 42 次。原始指标的 `read_only_transactions=100` 还包含诊断基线 1 个事务及预先建立的外层 1 个事务，不能写成“函数新建 100 个事务”。这些观察的唯一身份数量未在此诊断中记录，不能把 98 次都称为完全重复。
 5. [`transactions.py`](../../backend/assistant/transactions.py) 中的 `SnapshotChecks` 只在明确的同一只读快照内复用事实。执行准入、工具调用及模型派发的当前权限检查不能直接复用历史页面的旧验证结果；外层 READ COMMITTED 的相同参数查询也可能读到中途撤权。

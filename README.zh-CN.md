@@ -84,7 +84,7 @@
 
 ## 核心能力
 
-- **Agent 循环**(`backend/agent/`):`loop.py` 外层编排、`compaction.py` 上下文自动摘要、`caching.py` 提示缓存、`retry.py` 重试、`hooks.py` 生命周期钩子。
+- **Agent 循环**由 [loop.py](backend/agent/loop.py) 编排回合，[processor.py](backend/agent/processor.py) 运行单步。模型通道与重试归 [model/](backend/agent/model/)，历史投影和压缩归 [context/](backend/agent/context/)，步内工具选择与调度归 [tools/](backend/agent/tools/)。
 - **沙箱管理**(`backend/sandbox/`):`wuying.py`(生产引擎)、`docker.py`(本地开发)、`manager.py` 生命周期(Session 开始建、结束销毁)。
 - **22+ 内置工具**:bash、read、write、edit、glob、grep、mcp、skill、web_fetch、web_search、question、todo、plan、batch……
 - **细粒度权限**(`backend/permission/`):逐工具审批流 + 用户交互式确认。

@@ -1,5 +1,8 @@
 # Agent 行为评测集（第 0 步 0-7）
 
+本页的行为评测用于比较模型完成任务的结果。提交内核改动时，`make check-kernel` 另以相同的 SQLite 场景比较模型请求和持久事件，分别运行默认配置与固定 14 项 `agent_tuning` 的内部部署配置。两组录制独立维护，开关列表可在[回放驱动](../../backend/tests/replay/harness.py)查阅。[回放入口](../../backend/tests/replay/test_replay.py)
+
+
 规格见 `docs/KERNEL_DSH_COMPARISON_20261128.md` 第 25.5 节，动机见第 18、21 节（"先有评测，再改提示词"）。
 
 - 脚本：`backend/tests/manual/agent_behavior_eval.py`

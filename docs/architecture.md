@@ -1,27 +1,34 @@
 # Agent 内核
 
-请求进入后端后，Session Driver 取得本轮的执行权，Agent 循环构造模型请求并调度工具。生成的事件写入会话历史。产品能力在应用启动时装配；工具、模型、计费和恢复各有独立的执行边界。
+Session Driver 为每个回合分配 `run_id` 和 `generation`。Inbox 持久化新输入和消费状态；主循环在这次执行权下组织上下文、请求模型、执行工具，再把步骤、结果及其事件写入会话。入口保留在 [Driver](../backend/agent/driver.py)、[Inbox](../backend/agent/inbox.py)、[loop.py](../backend/agent/loop.py) 和 [processor.py](../backend/agent/processor.py)。
 
-| 要回答的问题 | 源码与约定 |
+## 目录与责任
+
+| 要改的行为 | 所属模块 |
 |---|---|
-| 谁可以继续执行这一轮 | [Driver](../backend/agent/driver.py) 用 run id 与 generation 检查所有权。[Inbox](../backend/agent/inbox.py) 持久化 followup、steer、inject 输入及其消费状态。 |
-| 一步怎样变成模型调用和工具结果 | [主循环](../backend/agent/loop.py) 编排步骤，[模型适配器](../backend/agent/model_adapter.py) 表达请求，[ToolRuntime](../backend/agent/tool_runtime.py) 承接工具调用。[调度器](../backend/agent/tool_scheduler.py) 只并行允许并发的工具，按模型请求顺序提交结果。 |
-| Fork、压缩和恢复读什么 | [会话事件](../backend/session/agent_event_log.py) 保存可重建的历史。Fork 和压缩需要保留事件范围与未完成的交互。恢复从 [recovery_service](../backend/agent/recovery_service.py) 进入，外部操作按已持久化状态对账。 |
-| 新的业务能力放哪里 | 在所属产品包实现协议，在 [production_extensions](../backend/kernel_plugins.py) 装配。接口顺序、事务和失败策略见[插件契约](kernel-refactor/plugin-interfaces.md)、[工具流水线](kernel-refactor/tool-pipeline.md)、[上下文提供者](kernel-refactor/memory-stage2-3.md)及[会话类型策略](kernel-refactor/assistant-session-kind.md)。 |
-| 如何验证改动 | [开发约定](../backend/AGENTS.md) 定义内核目录和导入方向。`make check-kernel` 检查导入、单轮 SQL 预算及回放；提示词、工具暴露或开关效果另看[行为评测](kernel-refactor/eval-set.md)。 |
+| 模型请求、重试、流读取 | [agent/model/](../backend/agent/model/) 管理通道适配和冻结的请求。单步在大小和预算校验完成后派发。|
+| 历史、上下文压力、压缩与 token 计量 | [agent/context/](../backend/agent/context/) 投影当前可读取的事件，并为聊天、摘要和候选估算提供同一份历史边界。|
+| 工具选择、暴露预算、别名和调度 | [agent/tools/](../backend/agent/tools/) 以本步有效目录构造执行范围。直接调用和批量子调用使用同一份绑定。|
+| 公开协议、注册与分发 | [agent/extensions/](../backend/agent/extensions/) 维护唯一注册表，按能力分发。应用在 [kernel_plugins.py](../backend/kernel_plugins.py) 注册和校验生产必需能力。|
+| 工具框架、通用实现和平台插件 | [tool/framework/](../backend/tool/framework/) 定义工具和执行规则，[tool/builtin/](../backend/tool/builtin/) 放通用实现，[tool/platform_loader/](../backend/tool/platform_loader/) 发现、加载及退出旧版平台插件。|
+| 产品规则与供应商 | [Light](../backend/light/) 拥有制作流程；[Assistant](../backend/assistant/) 拥有 Task、审批、预算和交付；[图片](../backend/image/)与[视频](../backend/video/)拥有各自的工具和供应商。产品插件注册专属工具，通用目录按原有顺序装配。|
 
-### 聊天和压缩的共享边界
+## 一次模型请求
 
-聊天、摘要和压缩候选估算使用同一个历史投影入口，先过滤瞬时记忆、受限的会话读取和旧二进制工具输出，再构造模型消息。聊天和摘要共用可中断的流读取，停止回合时可以关闭仍在等待下一段数据的流。[历史投影](../backend/agent/context/history.py) · [流读取](../backend/agent/model/stream.py)
+聊天和摘要使用同一个[历史投影](../backend/agent/context/history.py)，先过滤瞬时记忆、受限的会话读取和旧二进制工具输出。聊天、摘要共用[可中断的流读取](../backend/agent/model/stream.py)。单候选的首次请求先检查上下文大小，再扣减额度。每次摘要调用计入其所属会话。Assistant 在同一读事务内解释额度回执和报告来源，派发前内核核对运行代次和事件前缀。[请求准备](../backend/agent/model/request.py) · [预算契约](kernel-refactor/plugin-interfaces.md#回合预算与请求复用)
 
-单候选路径的首次请求先检查上下文大小，再扣减额度。传输重试在重建前另行准入。每次摘要调用按其所属会话计入预算。Assistant 解释自己的额度与报告来源。主循环保留运行代次校验，并在派发前按当前事件前缀提交请求。[预算契约](kernel-refactor/plugin-interfaces.md#回合预算与请求复用) · [请求准备](../backend/agent/provider_request.py)
+每次 provider 尝试冻结工具的规范 ID、可执行范围、线上别名、绑定摘要和方言。便携发现模式中，本步搜索结果从下一步才可调用。批量子调用同样先解析本次请求的别名，再检查权限和执行范围。路径审批和实际文件读写、命令启动与取消绑定到当次执行空间。[工具绑定](../backend/agent/tools/runtime.py) · [工具流水线](kernel-refactor/tool-pipeline.md) · [执行空间](../backend/agent/execution_space.py)
 
-### 恢复和副作用
+Light 为海报、视频等制作会话选择工作流，将按钮动作、工具白名单、输出语言和回执结算放在同一产品内。海报文案保存后才能结束准备；已生成海报需要模型检查成图再交付。视频按模板检查工具、动作和终态，暂停时保留原始错误。普通聊天沿用语言提示并隐藏按钮专用工具。[Light 工作流](../backend/light/workflow.py) · [工作流选择](../backend/agent/tools/catalogue_sources.py)
 
-持有旧 generation 的执行者不能再代表当前任务写入结果。已发往远端的请求可能已经生效。图片生成使用[副作用账本](../backend/agent/effect_ledger.py)保存稳定操作标识、提交和对账状态；结果未知时进入人工核对。视频转存重试复用已付费任务的结果，详情见[媒体通道与恢复](media.md)。
+## 事务与恢复
 
-### 继续重构
+输入触发的任务关联、审核基线、审批和结果写入使用调用方已有的数据库事务。失败回滚后，重试沿用原输入和运行标识。恢复钩子分三个阶段，依次在回收过期 Driver 前、唤醒 Inbox 前、对账外部副作用前执行。[Inbox 事务事件](../backend/agent/extensions/inbox.py) · [Assistant 恢复](../backend/assistant/recovery_hooks.py) · [恢复服务](../backend/agent/recovery_service.py)
 
-后续目标目录、迁移顺序及验收场景统一见 [Agent 内核重构计划 2](plans/agent-kernel-refactor.md)。计划 1 的实现及两次审查可查 [DSH 对照记录](KERNEL_DSH_COMPARISON_20261128.md)第 26 至 29 节。
+Fork 和压缩保留相关事件范围与未完成交互。持有旧 generation 的执行者不能再写入结果。已发往远端的图片请求按稳定操作标识检查账本，结果未知进入人工核对。视频转存重试复用已支付任务的结果。[会话事件](../backend/session/agent_event_log.py) · [副作用账本](../backend/agent/effect_ledger.py) · [媒体通道与恢复](media.md)
 
-11 月 30 日将[原任务续跑绑定](plans/run-continuation-binding.md)的三处读取移入既有运行参与者后，上层导入从 91 处降至 88 处，其中助理从 39 处降至 36 处。计划 2 的前两批使上层导入降到 83 处，其中助理 31 处。[导入基线](../backend/tests/unit/kernel_import_baseline.txt)
+## 验证与迁移记录
+
+仓库根目录的 `make check-kernel` 检查导入方向、接口与状态规模、执行空间调用及每轮 SQL 预算，并用默认与内部部署两种开关组合回放相同场景。新增产品行为另运行对应的定向测试或行为评测。[后端开发约定](../backend/AGENTS.md) · [回放用例](../backend/tests/replay/test_replay.py) · [行为评测](kernel-refactor/eval-set.md)
+
+迁移批次、验证结果和保留依赖的理由归集在[内核重构计划](plans/agent-kernel-refactor.md)。第一轮迁移及两次审查见 [DSH 对照记录](KERNEL_DSH_COMPARISON_20261128.md)第 26 至 29 节。

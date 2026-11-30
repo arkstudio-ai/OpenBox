@@ -84,7 +84,7 @@ Most "let an LLM run code" demos break the moment they hit production. OpenBox t
 
 ## Key capabilities
 
-- **Agent loop** (`backend/agent/`): `loop.py` outer orchestration, `compaction.py` auto context summarization, `caching.py` prompt cache, `retry.py` resilient retries, `hooks.py` lifecycle hooks.
+- **Agent loop** — [loop.py](backend/agent/loop.py) orchestrates turns and [processor.py](backend/agent/processor.py) runs each provider step. Model transport and retries live in [model/](backend/agent/model/), history and compaction in [context/](backend/agent/context/), and tool selection and dispatch in [tools/](backend/agent/tools/).
 - **Sandbox manager** (`backend/sandbox/`): `wuying.py` (production provider), `docker.py` (local provider), `manager.py` lifecycle (create on session start, destroy on end).
 - **22+ built-in tools**: bash, read, write, edit, glob, grep, mcp, skill, web_fetch, web_search, question, todo, plan, batch, …
 - **Fine-grained permissions** (`backend/permission/`): per-tool approval flow with interactive user confirmation.

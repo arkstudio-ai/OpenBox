@@ -1,5 +1,8 @@
 # 助理搬出内核：会话类型策略（第二轮第三波，2026-11-29）
 
+现行实现中，`SessionKindPolicy` 组合单步策略与事务策略。Assistant 的输入和恢复逻辑跟随 Inbox 的原子写入、Driver 回收、Inbox 唤醒及外部对账阶段。修改当前运行行为可从[协议定义](../../backend/agent/extensions/contracts.py)、[Inbox 参与者](../../backend/assistant/inbox_participants.py)及[恢复注册](../../backend/assistant/recovery_hooks.py)进入。以下清单和计数记录 2026-11-29 迁移时的状态。
+
+
 依据：`docs/KERNEL_DSH_COMPARISON_20261128.md` 9.1、第 16 节（因产品或会话类型而不同的行为归插件）；`4bb0d546:docs/kernel-refactor/assistant-probe.md`；`plugin-interfaces.md`、`4bb0d546:docs/kernel-refactor/prompt-structure.md`、`memory-stage2-3.md`、`4bb0d546:docs/kernel-refactor/core-split.md`；助理设计文档 `4bb0d546:docs/PERSONAL_ASSISTANT_DESIGN.md`、`docs/PERSONAL_ASSISTANT_DESIGN_V2.md`。分支 `worktree-agent-a5f70a2915cf2c71c`，从 `main@a71883bf` 开出。没有推送，没有部署，没有改数据库结构。
 
 这一波分三组并行：本组管内核里 `kind == "assistant"` 的分支，以及异常、挂起、提问以外剩下的助理 import；异常类型、Task 挂起、选 agent 和强制再走一步归"结局"组；`question/**` 和 Inbox 续跑归"交互"组。

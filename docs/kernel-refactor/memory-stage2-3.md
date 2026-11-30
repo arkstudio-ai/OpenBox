@@ -1,5 +1,8 @@
 # 长期记忆第二、三段：记忆搬出内核（第二轮第二波，2026-11-29）
 
+当前回合和摘要共用[过滤后的历史投影](../../backend/agent/context/history.py)。上下文贡献、隔离与临时输出由[上下文分发](../../backend/agent/extensions/context.py)接入；记忆实现和配置归[记忆插件](../../backend/memory/plugin.py)。以下记录保留 2026-11-29 的迁移依据与验证结果。
+
+
 > 2026-11-29 第二次审查之后的改动：空查询不再调用路由和搜索；`semantic_recall` 关的时候读取失败也会告诉模型；临时输出声明要写明覆盖哪些工具。细节见 `docs/KERNEL_DSH_COMPARISON_20261128.md` 第 29 节，本文其余部分是当时的记录。
 
 依据：`docs/KERNEL_DSH_COMPARISON_20261128.md` 9.1（迁移步骤第二、三段，"记忆的几条不能动的规则"），22.3，第 26 节；第一段见 `plugin-interfaces.md` 的"记忆第一段"。分支 `worktree-agent-a5ad7ef3fea3f6a7e`，从 `main@23d2ae4a` 开出，没有推送、没有部署、没有改数据库结构。

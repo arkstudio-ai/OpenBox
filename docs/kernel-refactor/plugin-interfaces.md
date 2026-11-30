@@ -1,16 +1,29 @@
 # 内核插件接口
 
-> 2026-11-29 第二次审查之后，注册表的几条规则变了：注册时按接口检查必需的方法和成对的钩子，缺了启动失败；工具阶段每次调用只跑一次（守卫在准备和执行前各查一次）；插件的启动、后台和关闭钩子各自隔离；恢复钩子排在 external effects 之前。细节见 `docs/KERNEL_DSH_COMPARISON_20261128.md` 第 29 节，本文其余部分是当时的记录。
+## 当前生产契约
 
-依据：`docs/KERNEL_DSH_COMPARISON_20261128.md` 9.1、第 10 节第 2 步、第 15、16 节、25.4；轨迹的约束以 `docs/trajectory-rearch/SPEC.md` 和 `docs/SESSION_TRAJECTORY_PROTOCOL.md` 为准。本轮四个接口：回合观察者、调用包装、提示词段落、工具包，外加恢复周期的注册点和计时端口。轨迹是第一个使用者，只用前两个；后两个这一轮只定义，留给记忆第一段。
+[公开协议和值类型](../../backend/agent/extensions/contracts.py)、[唯一注册表](../../backend/agent/extensions/registry.py)和[注册校验](../../backend/agent/extensions/validation.py)分别维护。`from agent.extensions import …` 仍导出同一类型与同一注册状态。工具、上下文、运行、输入等分发函数按调用点放在[扩展包](../../backend/agent/extensions/)。应用与独立 worker 先安装生产注册表，缺少必需能力时在启动阶段报错。生产装配按方法检查内置目录的补丁授权对象、MCP 的发现与资源授权、Skill 的作用域与目录说明，以及 Light 的专属和默认工作流、旧标题投影。只提供工具的第三方目录实现 `name` 和 `tools()` 即可。[生产装配](../../backend/kernel_plugins.py)
+
+| 场景 | 注册与调用契约 |
+|---|---|
+| 增加产品工具或制作流程 | 产品注册 `ToolCatalog`。步内工具限制、提示和终态回执由所选工作流共同提供。先查询专属工作流，只有无人认领时才查询默认工作流。重复认领在该步报错。Light 的默认行为负责普通对话的语言提示和专属工具隐藏。[工作流选择](../../backend/agent/tools/catalogue_sources.py) · [Light 目录](../../backend/light/tool_catalog.py) |
+| 确定会话中的操作 | `SessionStepPolicy` 面向单步投影、工具和提示，`SessionTransactionPolicy` 承接事务写入。产品可在已有 `SessionKindPolicy` 上同时实现两者。[会话策略](assistant-session-kind.md) |
+| 原子处理输入或交付结果 | Inbox 在自己的事务中分发带类型的事件。语音输入必须有且只有一个校验者。订阅者沿用调用方的锁与数据库会话，异常导致事务回滚；提交后才投递需要等到持久化完成的结果。[Inbox 分发](../../backend/agent/extensions/inbox.py) · [Assistant 订阅](../../backend/assistant/inbox_participants.py) |
+| 恢复持久任务 | 按 `BEFORE_DRIVER`、`BEFORE_INBOX_WAKE`、`BEFORE_EFFECTS` 注册，分别在回收 Driver、唤醒待处理输入、对账外部副作用之前执行。同一阶段按注册顺序运行。[阶段分发](../../backend/agent/extensions/runs.py) · [生产挂载](../../backend/assistant/recovery_hooks.py) |
+
+
 
 ## 回合预算与请求复用
 
-会话类型通过 `open_turn_budget` 返回本轮预算。主循环绑定到 `current_turn_budget`。摘要读取公开的 `session_id`，每个分块、重试和最终摘要均在发送前调用一次 `admit("request", identity)`。预算只记录本会话的调用。Assistant 的工具额度、运行围栏和超时由其工具插件在自己的预算上执行。[预算协议](../../backend/agent/extensions.py) · [摘要入口](../../backend/agent/compaction.py)
+会话类型通过 `open_turn_budget` 返回本轮预算。主循环绑定到 `current_turn_budget`。摘要读取公开的 `session_id`，每个分块、重试和最终摘要均在发送前调用一次 `admit("request", identity)`。预算只记录本会话的调用。Assistant 的工具额度、运行围栏和超时由其工具插件在自己的预算上执行。[预算协议](../../backend/agent/extensions/contracts.py) · [摘要入口](../../backend/agent/context/compaction.py)
 
 预算可实现 `VerifiesAdmissionReceipt.freeze_receipt_check(view)`，在投影前冻结业务来源，返回接收 `(db, receipt)` 的异步校验函数。没有该能力或返回 `None` 时，主循环在准入后重新投影。Assistant 在内核校验过前缀的读事务内核对预算回执、已认领输入和报告绑定。最终派发沿用请求检查点。[事务边界决定](../decisions/0001-budget-admission-receipt.md) · [Assistant 实现](../../backend/assistant/budget.py)
 
-## 放在哪里
+## 2026-11-29 的接口迁移记录
+
+> 2026-11-29 的审查记录如下，当时注册表的几条规则发生变化：注册时按接口检查必需的方法和成对的钩子，缺了启动失败；工具阶段每次调用只跑一次（守卫在准备和执行前各查一次）；插件的启动、后台和关闭钩子各自隔离；恢复钩子排在 external effects 之前。细节见 `docs/KERNEL_DSH_COMPARISON_20261128.md` 第 29 节，本文其余部分是当时的记录。
+
+依据：`docs/KERNEL_DSH_COMPARISON_20261128.md` 9.1、第 10 节第 2 步、第 15、16 节、25.4；轨迹的约束以 `docs/trajectory-rearch/SPEC.md` 和 `docs/SESSION_TRAJECTORY_PROTOCOL.md` 为准。本轮四个接口：回合观察者、调用包装、提示词段落、工具包，外加恢复周期的注册点和计时端口。轨迹是第一个使用者，只用前两个；后两个这一轮只定义，留给记忆第一段。
 
 | 模块 | 层 | 内容 |
 |---|---|---|

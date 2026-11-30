@@ -6,12 +6,12 @@
 
 | 改动 | 归属与入口 |
 |---|---|
-| Agent、工具与产品能力 | `backend/agent/` 负责回合和单步编排，`backend/tool/` 包含工具框架与工具实现。Light 制作、Assistant 任务与审批、视频供应商实现分别归 `backend/light/`、`backend/assistant/`、`backend/video/`。生产插件在 [kernel_plugins.py](backend/kernel_plugins.py) 装配。 |
+| Agent、工具与产品能力 | `backend/agent/` 编排回合与单步，模型、上下文、步内工具和扩展按子包维护。工具框架、通用实现、平台加载器分别在 `backend/tool/` 的 `framework/`、`builtin/`、`platform_loader/`。Light、Assistant、图片与视频的工具分别随 `backend/` 下的 `light/`、`assistant/`、`image/`、`video/` 维护。生产插件在 [kernel_plugins.py](backend/kernel_plugins.py) 装配。 |
 | 后端 API 与持久化 | HTTP 路由放在 `backend/api/`，业务规则随所属模块维护。修改持久化格式时，一起核对模型、对应的数据库迁移和读取旧数据的入口。 |
 | Web 与移动端 | Web 使用 `frontend-v2/src/`，Flutter 使用 `mobile/lib/`。两端都在 `app/` 装配应用，在 `features/` 放业务，在 `shared/` 放跨功能共用的基础能力。Web 的路由页面放在 `src/routes/`。具体分层见 [Web 工程规范](frontend-v2/docs/ENGINEERING_SPEC.md)和[移动端开发指南](mobile/README.md)。 |
 | 沙箱、浏览器扩展与部署 | 后端选择和调用沙箱的代码在 `backend/sandbox/`，执行环境内的服务在 `container/`。浏览器扩展源码在 `extension/`。本地启动入口见根目录 [Makefile](Makefile) 和 [Compose 配置](docker-compose.yml)，环境专用的配置和运维脚本归 `deploy/`。 |
 
-新文件先在已有模块中找归属。某个功能独用的模型、组件和辅助函数与该功能放在一起。拆包时随真实调用方迁入实现，避免预建空目录。后端目标目录和迁移次序统一维护在[内核重构计划](docs/plans/agent-kernel-refactor.md)。
+新文件先在已有模块中找归属。某个功能独用的模型、组件和辅助函数与该功能放在一起。拆包时随真实调用方迁入实现，避免预建空目录。现行后端边界见[内核架构](docs/architecture.md)，迁移记录见[内核重构计划](docs/plans/agent-kernel-refactor.md)。
 
 ## 代码怎么写
 
@@ -27,7 +27,7 @@
 | 改动范围 | 运行目录 | 定向命令示例 |
 |---|---|---|
 | 后端配置 | `backend/` | `uv run --extra test pytest tests/unit/test_config.py -q` |
-| 内核文件 | 仓库根目录 | 在相关行为测试之外运行 `make check-kernel`，覆盖导入方向、单轮 SQL 预算和回放 |
+| 内核文件 | 仓库根目录 | 在相关行为测试之外运行 `make check-kernel`，覆盖依赖方向、结构、执行空间、单轮 SQL 预算和两种开关组合的回放 |
 | Web 路由 | `frontend-v2/` | `npm test -- src/app/router/guards.test.tsx` |
 | Flutter 路由 | `mobile/` | `flutter test test/app/auth_redirect_test.dart` |
 | 浏览器扩展 | `extension/` | `npm run test:run -- __tests__/TabManager.test.ts` |

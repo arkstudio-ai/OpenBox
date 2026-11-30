@@ -1,10 +1,10 @@
 """Read tool: read files from the sandbox."""
-import shlex
 from pathlib import PurePosixPath
 
 from pydantic import BaseModel, Field
 
 from core.log import create_logger
+from tool.filetime import record_modification_time
 from tool.tool import ToolResult, ToolContext, define_tool
 
 log = create_logger("tool.read")
@@ -80,8 +80,9 @@ async def execute(args: ReadArgs, ctx: ToolContext) -> ToolResult:
     if suffix in _BINARY_EXTENSIONS:
         return _binary_result(args.file_path, image=suffix in _VIEWABLE_IMAGES)
 
+    files = ctx.files
     try:
-        content = await ctx.sandbox.read_file(
+        content = await files.read_file(
             path=execution_path,
             offset=args.offset,
             limit=args.limit,
@@ -105,19 +106,7 @@ async def execute(args: ReadArgs, ctx: ToolContext) -> ToolResult:
         except Exception as e:
             log.debug(f"Instruction resolve skipped: {e}")
 
-        # F9: Record file mtime for stale edit detection
-        try:
-            from tool.filetime import get_tracker
-            stat_result = await ctx.sandbox.execute(
-                f"stat -c %Y -- {shlex.quote(execution_path)} 2>/dev/null",
-                timeout=5,
-                workdir=ctx.workdir,
-            )
-            if stat_result.exit_code == 0 and stat_result.stdout.strip():
-                mtime = float(stat_result.stdout.strip())
-                get_tracker(ctx.session_id).record(execution_path, mtime)
-        except Exception:
-            pass  # Best-effort
+        await record_modification_time(ctx, files, execution_path)
 
         return ToolResult(
             title=args.file_path,
@@ -149,6 +138,7 @@ Usage:
 
 read_tool = define_tool(
     "read",
+    execution_service="files",
     description=READ_DESCRIPTION,
     parameters=ReadArgs,
     execute=execute,

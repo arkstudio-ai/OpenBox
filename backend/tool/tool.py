@@ -5,7 +5,7 @@ import asyncio
 import time
 import posixpath
 from dataclasses import InitVar, dataclass, field
-from typing import Any, Callable, Awaitable
+from typing import Any, Callable, Awaitable, Literal
 
 from pydantic import BaseModel, Field
 
@@ -331,6 +331,7 @@ def define_tool(
     execute: Callable[..., Awaitable[ToolResult]],
     sandbox_required: SandboxRequirement = True,
     never_prune: bool = False,
+    execution_service: Literal["files", "processes"] | None = None,
     supersede_key: str | None = None,
     deferred_description: Callable[[list | None, str | None], Awaitable[str | None]] | None = None,
     resident_prompt: Callable[[list | None, str | None], Awaitable[str]] | None = None,
@@ -353,14 +354,23 @@ def define_tool(
     async def wrapped_execute(args: dict, ctx: ToolContext) -> ToolResult:
         ctx = ctx or ToolContext()
         # A dispatcher (ToolHooks) that staged this very call runs its guards,
+        if execution_service is not None:
+            from agent.execution_space import using_execution_space
+            with using_execution_space(ctx):
+                return await _execute_call(args, ctx)
+        return await _execute_call(args, ctx)
+
+    async def _execute_call(args: dict, ctx: ToolContext) -> ToolResult:
         # admissions and wrappers itself; then only the finishers run here.
         staged = claim_staged_call(ctx)
         if getattr(ctx, "sandbox_error", None) and needs_sandbox(sandbox_required, args):
-            return ToolResult(
-                title="Sandbox unavailable",
-                output=ctx.sandbox_error["detail"],
-                metadata={"error": True, **ctx.sandbox_error},
-            )
+            service = getattr(ctx, execution_service) if execution_service else None
+            if service is None or service is ctx.sandbox:
+                return ToolResult(
+                    title="Sandbox unavailable",
+                    output=ctx.sandbox_error["detail"],
+                    metadata={"error": True, **ctx.sandbox_error},
+                )
         # Validate input (a JSON object sent as a string is decoded once, tool/argument_repair.py)
         try:
             from tool.argument_repair import validate

@@ -104,6 +104,7 @@ REQUIRED = (
     # closes with ASSISTANT_INPUT_REQUIRED, a Task resume is never claimed, a stop
     # leaves the report run open, and people get no notice of waiting cards,
     # approvals or finished runs; nothing else says so.
+    ("the sandbox file and process execution space", "sandbox", lambda r: r.execution_space is not None),
     ("the Task run participant (resume claims, takeover, release and continuation lookup)", "assistant",
      lambda r: any(item.name == "assistant.control" for item, _read in r.continuation_readers())),
     ("the report stop of the assistant's main session", "assistant",

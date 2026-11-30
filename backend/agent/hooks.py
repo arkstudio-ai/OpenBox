@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from urllib.parse import urlsplit
 
+from agent.execution_space import BoundExecutionSpace, using_execution_space
 from agent.tool_permission import ToolPermissionPolicy
 from bus import bus
 from bus.events import TOOL_RUNNING, TOOL_COMPLETED, TOOL_ERROR
@@ -98,6 +99,7 @@ class PreparedToolExecution:
     baseline_revealed_ids: frozenset[str] = frozenset()
     blocked_result: ToolResult | None = None
     cleaned: bool = False
+    execution_space: BoundExecutionSpace | None = None
 
 
 @dataclass(frozen=True)
@@ -155,7 +157,7 @@ class ToolHooks(ToolPermissionPolicy):
             ctx, context, tool=tool_id, owner=execute_fn,
             stopped=(lambda: is_revoked(ticket.run_id)) if ticket is not None else None)
         started = time.monotonic()
-        with bind(context), _bind_tool_context(ctx):
+        with bind(context), _bind_tool_context(ctx), using_execution_space(ctx, prepared.execution_space):
             if not requested_recorded:
                 schema, schema_source = requested_tool_schema(ctx, tool_id, tool_info)
                 await record("tool.requested", {
@@ -283,39 +285,19 @@ class ToolHooks(ToolPermissionPolicy):
         start_time = time.time()
         authorizer = self.authorize_tool
         blocked = None
-        if tool_id == "computer":
-            from agent.effect_ledger import EffectLedgerError
-            from pydantic import ValidationError
-            from sandbox.resource_operation import prepare_desktop_tool
-            try:
-                await prepare_desktop_tool(ctx, args, part_id=part_id)
-            except ValidationError:
-                pass  # The normal tool argument validator reports invalid input.
-            except Exception as exc:
-                # A refused resource control (agent.extensions.REFUSALS) or an
-                # unconfirmed preparation goes back to the model as this call's result.
-                from agent.extensions import refused
-                if not isinstance(exc, EffectLedgerError) and refused(exc) is None:
-                    raise
-                from assistant.resource_observations import failure_metadata
-                observation_required = getattr(exc, "code", None) == "RESOURCE_OBSERVATION_REQUIRED"
-                diagnosis = failure_metadata(exc)
-                log.info("Desktop input refused before dispatch session_id=%s part_id=%s code=%s reason=%s",
-                    ctx.session_id, part_id, getattr(exc, "code", type(exc).__name__),
-                    diagnosis.get("observation_reason"))
-                blocked = ToolResult(title="Desktop operation unavailable",
-                    output=(str(exc) if observation_required else
-                        "This call cannot use its original resource control. Read the current state before requesting a new operation."),
-                    metadata={"blocked": True, "error_code":
-                        "RESOURCE_OBSERVATION_REQUIRED" if observation_required else "RESOURCE_CONTROL_HELD",
-                        **diagnosis})
+        if tool_id == "computer" and ctx.sandbox is not None:
+            from agent.execution_space import DesktopInputPreparation
+            if isinstance(ctx.sandbox, DesktopInputPreparation):
+                blocked = await ctx.sandbox.prepare_computer(ctx, args, part_id=part_id)
+            elif isinstance(getattr(ctx.sandbox, "desktop_id", None), str) and ctx.sandbox.desktop_id and ctx.run_fence:
+                raise RuntimeError("Physical desktop lacks pre-approval input preparation")
         if blocked is None:
             # Authorization runs before the body context is installed. Keep
             # probes and permission receipts on this call, never the previous
             # sibling's Part left on a shared context.
             authorization_ctx = copy.copy(ctx)
             authorization_ctx.part_id = part_id
-            with _bind_tool_context(authorization_ctx):
+            with _bind_tool_context(authorization_ctx), using_execution_space(authorization_ctx) as space:
                 if getattr(authorizer, "__func__", None) is ToolHooks.authorize_tool:
                     blocked = await authorizer(tool_id, args, ctx=authorization_ctx)
                 else:
@@ -426,6 +408,7 @@ class ToolHooks(ToolPermissionPolicy):
             previous_output_callback=previous_output_callback,
             previous_authorize_callback=previous_authorize_callback,
             previous_nested_runtime=previous_nested_runtime,
+            execution_space=space,
             baseline_search_calls=int(getattr(ctx, "_capability_search_calls", 0)),
             baseline_result_chars=int(getattr(ctx, "_capability_result_chars", 0)),
             baseline_revealed_ids=baseline_revealed,
@@ -710,12 +693,7 @@ class ToolHooks(ToolPermissionPolicy):
         still owns confinement at execution time, while this preflight makes a
         pre-existing symlink unable to hide a target from permission rules.
         """
-        from agent.execution_space import PathTarget
-
-        sandbox = getattr(ctx, "sandbox", None)
-        resolver = getattr(sandbox, "resolve_paths", None)
-        if not callable(resolver):
-            raise RuntimeError("sandbox does not support canonical path resolution")
+        from agent.execution_space import PathTarget, resolve_permission_paths
 
         targets: list[PathTarget]
         if tool_id in {"read", "write", "edit", "multiedit"}:
@@ -750,7 +728,6 @@ class ToolHooks(ToolPermissionPolicy):
         else:
             return []
 
-        from sandbox.resource_operation import resolve_permission_paths
         resolved = await resolve_permission_paths(ctx, tool_id, args, targets)
 
         if tool_id == "glob":

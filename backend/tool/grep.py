@@ -17,7 +17,7 @@ async def execute(args: GrepArgs, ctx: ToolContext) -> ToolResult:
         search_path = ctx.resolve_file_path(args.path, allow_user_scope=True)
     except ValueError as exc:
         return ToolResult(title=f"grep: {args.pattern}", output=str(exc))
-    output = await ctx.sandbox.grep(
+    output = await ctx.files.grep(
         pattern=args.pattern,
         path=search_path,
         file_type=args.type,
@@ -49,6 +49,7 @@ Fast content search tool that works with any codebase size.
 
 grep_tool = define_tool(
     "grep",
+    execution_service="files",
     description=GREP_DESCRIPTION,
     parameters=GrepArgs,
     execute=execute,

@@ -9,7 +9,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from core.log import create_logger
-from sandbox.client import IdleNotification
+from agent.execution_space import IdleNotification
 from tool.tool import ToolResult, ToolContext, define_tool
 
 log = create_logger("tool.bash")
@@ -273,7 +273,8 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
                 ctx=ctx,
             )
 
-        stream = ctx.sandbox.execute_stream(
+        processes = ctx.processes
+        stream = processes.execute_stream(
             command=args.command,
             timeout=MAX_TIMEOUT,
             idle_timeout=IDLE_TIMEOUT,
@@ -285,12 +286,12 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
                     notice, decision = chunk.notice, chunk.decision
                     if chunk.forced:
                         log.info(f"Force killing idle process (pid={notice.pid}): {args.command[:80]}")
-                        await ctx.sandbox.kill_command(notice.pid)
+                        await processes.kill_command(notice.pid)
                         collected_output += f"\n[Process killed: idle too long ({notice.idle_seconds}s no output)]\n"
                         await ctx.update_output(collected_output)
                     elif decision in ("kill", "success"):
                         log.info(f"LLM idle judgment: {decision}")
-                        await ctx.sandbox.kill_command(notice.pid)
+                        await processes.kill_command(notice.pid)
                         suffix = "completed successfully" if decision == "success" else "killed (idle)"
                         collected_output += f"\n[Process {suffix} after {notice.total_seconds}s]\n"
                         await ctx.update_output(collected_output)
@@ -408,6 +409,7 @@ branch."""
 
 bash_tool = define_tool(
     "bash",
+    execution_service="processes",
     description=BASH_DESCRIPTION,
     parameters=BashArgs,
     execute=execute,

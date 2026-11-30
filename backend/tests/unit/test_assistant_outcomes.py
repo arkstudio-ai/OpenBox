@@ -645,7 +645,8 @@ async def test_a_refused_desktop_preparation_is_given_back_to_the_model(kind, mo
 
     monkeypatch.setattr("sandbox.resource_operation.prepare_desktop_tool", prepare)
     hooks = ToolHooks("session", "user")
-    ctx = ToolContext(session_id="session", user_id="user")
+    from sandbox.client import SandboxClient
+    ctx = ToolContext(session_id="session", user_id="user", sandbox=SandboxClient("sandbox.invalid", 80, "test"))
     monkeypatch.setattr(ctx, "assert_dispatch_allowed", passes)
     monkeypatch.setattr(ctx, "assert_run_current", passes)
 

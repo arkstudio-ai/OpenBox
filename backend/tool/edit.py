@@ -12,12 +12,12 @@ Implements 9 progressive replacer strategies matching opencode's replacer.ts:
 9. MultiOccurrenceReplacer - yield all exact matches
 """
 import re
-import shlex
 import unicodedata
 from typing import Generator
 
 from pydantic import BaseModel, Field
 
+from tool.filetime import modified_since_read, record_modification_time
 from tool.tool import ToolResult, ToolContext, define_tool
 
 Replacer = Generator[str, None, None]
@@ -365,30 +365,16 @@ async def execute(args: EditArgs, ctx: ToolContext) -> ToolResult:
             output=str(exc),
         )
 
-    # F9: Check for stale file
+    files = ctx.files
     stale_warning = ""
-    try:
-        from tool.filetime import get_tracker
-        tracker = get_tracker(ctx.session_id)
-        recorded_mtime = tracker.get(execution_path)
-        if recorded_mtime is not None:
-            stat_result = await ctx.sandbox.execute(
-                f"stat -c %Y -- {shlex.quote(execution_path)} 2>/dev/null",
-                timeout=5,
-                workdir=ctx.workdir,
-            )
-            if stat_result.exit_code == 0 and stat_result.stdout.strip():
-                current_mtime = float(stat_result.stdout.strip())
-                if current_mtime != recorded_mtime:
-                    stale_warning = (
-                        "WARNING: File has been modified since last read. "
-                        "The edit was applied, but you should re-read the file to verify.\n"
-                    )
-    except Exception:
-        pass
+    if await modified_since_read(ctx, files, execution_path):
+        stale_warning = (
+            "WARNING: File has been modified since last read. "
+            "The edit was applied, but you should re-read the file to verify.\n"
+        )
 
     try:
-        raw_content = await ctx.sandbox.read_file(
+        raw_content = await files.read_file(
             execution_path,
             offset=0,
             limit=100000,
@@ -409,7 +395,7 @@ async def execute(args: EditArgs, ctx: ToolContext) -> ToolResult:
     count = content.count(args.old_string) or 1 if args.replace_all else 1
 
     try:
-        await ctx.sandbox.write_file(execution_path, new_content)
+        await files.write_file(execution_path, new_content)
     except Exception as e:
         return ToolResult(title=f"Error writing {args.file_path}", output=str(e), metadata={"error": True})
 
@@ -424,14 +410,14 @@ async def execute(args: EditArgs, ctx: ToolContext) -> ToolResult:
         from core.config import get_config
         if getattr(get_config(), "auto_format", True):
             from lsp.format import auto_format
-            formatter = await auto_format(ctx.sandbox, execution_path)
+            formatter = await auto_format(ctx.processes, execution_path)
             if formatter:
                 output += f"\n(auto-formatted with {formatter})"
     except Exception:
         pass
 
     if formatter and captures_files(ctx):
-        after = _strip_line_numbers(await ctx.sandbox.read_file(args.file_path, offset=0, limit=100000))
+        after = _strip_line_numbers(await files.read_file(execution_path, offset=0, limit=100000))
         if after != new_content:
             await record_file_change(ctx, args.file_path, operation="format", before=new_content, after=after)
 
@@ -440,28 +426,14 @@ async def execute(args: EditArgs, ctx: ToolContext) -> ToolResult:
         from core.config import get_config
         if getattr(get_config(), "lsp_diagnostics", True):
             from lsp.diagnostics import run_diagnostics, format_diagnostics
-            diags = await run_diagnostics(ctx.sandbox, execution_path)
+            diags = await run_diagnostics(ctx.processes, execution_path)
             diag_str = format_diagnostics(diags)
             if diag_str:
                 output += diag_str
     except Exception:
         pass
 
-    # F9: Update mtime after write
-    try:
-        from tool.filetime import get_tracker
-        stat_result = await ctx.sandbox.execute(
-            f"stat -c %Y -- {shlex.quote(execution_path)} 2>/dev/null",
-            timeout=5,
-            workdir=ctx.workdir,
-        )
-        if stat_result.exit_code == 0 and stat_result.stdout.strip():
-            get_tracker(ctx.session_id).record(
-                execution_path,
-                float(stat_result.stdout.strip()),
-            )
-    except Exception:
-        pass
+    await record_modification_time(ctx, files, execution_path)
 
     return ToolResult(
         title=f"Edited {args.file_path}",
@@ -483,6 +455,7 @@ Usage:
 
 edit_tool = define_tool(
     "edit",
+    execution_service="files",
     description=EDIT_DESCRIPTION,
     parameters=EditArgs,
     execute=execute,

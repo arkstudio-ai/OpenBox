@@ -26,8 +26,21 @@ class ToolResourceScope:
         return await run_tool_resource_scope(call.ctx, call.tool_id, call.args, proceed)
 
 
+class SandboxExecutionSpace:
+    """File and process operations in the disposable sandbox or bound physical desktop."""
+
+    name = "sandbox"
+
+    def files(self, ctx):
+        return ctx.sandbox
+
+    def processes(self, ctx):
+        return ctx.sandbox
+
+
 class SandboxPlugin:
     name = "sandbox"
 
     def register(self, registry) -> None:
+        registry.set_execution_space(SandboxExecutionSpace())
         registry.add_tool_wrapper(ToolResourceScope())

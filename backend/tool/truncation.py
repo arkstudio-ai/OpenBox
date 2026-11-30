@@ -418,11 +418,13 @@ def _overflow_files(ctx):
     except Exception:
         # A configuration that cannot be read must not fail the tool call.
         enabled = False
-    if not enabled or getattr(ctx, "sandbox_error", None):
+    if not enabled:
         return None
     try:
         files = ctx.files
     except Exception:
+        return None
+    if getattr(ctx, "sandbox_error", None) and files is ctx.sandbox:
         return None
     return files if getattr(files, "write_file", None) is not None else None
 

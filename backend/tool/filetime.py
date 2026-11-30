@@ -7,6 +7,8 @@ since the last read — indicating the file was modified externally.
 from dataclasses import dataclass, field
 from typing import Optional
 
+from agent.execution_space import file_modification_time
+
 
 @dataclass
 class FileTimeTracker:
@@ -40,3 +42,23 @@ def get_tracker(session_id: str) -> FileTimeTracker:
 def remove_tracker(session_id: str) -> None:
     """Remove tracker when session ends."""
     _trackers.pop(session_id, None)
+
+
+async def modified_since_read(ctx, files, path: str) -> bool:
+    previous = get_tracker(ctx.session_id).get(path)
+    if previous is None:
+        return False
+    try:
+        current = await file_modification_time(files, path, workdir=ctx.workdir)
+        return current is not None and current != previous
+    except Exception:
+        return False  # Modification tracking is best-effort.
+
+
+async def record_modification_time(ctx, files, path: str) -> None:
+    try:
+        current = await file_modification_time(files, path, workdir=ctx.workdir)
+        if current is not None:
+            get_tracker(ctx.session_id).record(path, current)
+    except Exception:
+        pass

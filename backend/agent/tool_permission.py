@@ -134,7 +134,7 @@ class ToolPermissionPolicy:
                 metadata={"blocked": True, "invalid_input": True},
             )
 
-        if ctx is not None and ctx.sandbox is not None and tool_id in {
+        if ctx is not None and (ctx.sandbox is not None or ctx.files is not None) and tool_id in {
             "read", "write", "edit", "multiedit", "apply_patch", "grep", "glob"
         }:
             try:

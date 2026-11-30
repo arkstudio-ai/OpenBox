@@ -2,9 +2,9 @@
 
 A tool reads and writes files through ``ctx.files`` and runs commands through
 ``ctx.processes`` instead of reaching into the sandbox client. Both protocols
-describe the operations the sandbox client (``sandbox/client.py``) already
-offers over the shipped Action Server routes, with the same names, arguments
-and results, so the client conforms as it is and no wire protocol changes.
+describe operations implemented by the sandbox client over the shipped Action
+Server routes. Modification time and removal also belong to the file system,
+so file tools never run a shell in a different namespace to inspect a file.
 
 Which objects a call gets is decided by the registered execution space
 (``KernelExtensions.set_execution_space``); with none registered both are the
@@ -18,6 +18,9 @@ implementation brings its own.
 """
 from __future__ import annotations
 
+import shlex
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Protocol, runtime_checkable
 
@@ -75,6 +78,12 @@ class FileSystem(Protocol):
 
     async def write_file(self, path: str, content: str) -> None: ...
 
+    async def modification_time(self, path: str, *, workdir: str = "/workspace") -> float | None:
+        """Last modification in epoch seconds, or None if the path cannot be inspected."""
+
+    async def remove_file(self, path: str) -> None:
+        """Remove a file; an absent path is already removed."""
+
     async def list_files(self, path: str = "/workspace") -> list[dict]: ...
 
     async def glob(self, pattern: str, path: str = "/workspace", *, include_sensitive: bool = False) -> list[str]: ...
@@ -94,9 +103,36 @@ class ProcessRunner(Protocol):
 
     def execute_stream(self, command: str, timeout: int = 120, idle_timeout: int = 60,
                        workdir: str = "/workspace") -> AsyncIterator[OutputChunk | IdleNotification | int]:
-        """Output chunks and idle notifications, then the exit status (an int)."""
+        """Output chunks and idle notices, then the exit status. Closing cancels the owned command."""
 
     async def kill_command(self, pid: int) -> None: ...
+
+
+async def shell_modification_time(commands, path: str, *, workdir: str = "/workspace") -> float | None:
+    """POSIX file metadata via the command transport shipped on existing desktops."""
+    result = await commands.execute(f"stat -c %Y -- {shlex.quote(path)} 2>/dev/null", timeout=5, workdir=workdir)
+    return float(result.stdout.strip()) if result.exit_code == 0 and result.stdout.strip() else None
+
+
+async def shell_remove_file(commands, path: str) -> None:
+    result = await commands.execute(f"rm -f -- {shlex.quote(path)}")
+    if result.exit_code != 0:
+        raise RuntimeError(result.stderr or "File deletion failed")
+
+
+async def file_modification_time(files, path: str, *, workdir: str) -> float | None:
+    method = getattr(files, "modification_time", None)
+    if method is not None:
+        return await method(path, workdir=workdir)
+    return await shell_modification_time(files, path, workdir=workdir)
+
+
+async def remove_file(files, path: str) -> None:
+    method = getattr(files, "remove_file", None)
+    if method is not None:
+        await method(path)
+    else:
+        await shell_remove_file(files, path)
 
 
 class ExecutionSpace(Protocol):
@@ -110,14 +146,79 @@ class ExecutionSpace(Protocol):
 
 
 def files_of(ctx) -> Any:
-    """The call's file system: the registered execution space's, else ``ctx.sandbox``."""
+    """The selected file system; prepared calls keep the one used by permission policy."""
+    active = _active_space.get()
+    if active is not None and active[0] is ctx:
+        return active[1].files
     from agent.extensions import extensions
     space = extensions().execution_space
     return space.files(ctx) if space is not None else getattr(ctx, "sandbox", None)
 
 
 def processes_of(ctx) -> Any:
-    """The call's process runner: the registered execution space's, else ``ctx.sandbox``."""
+    """The selected process runner; kills and output belong to the same invocation."""
+    active = _active_space.get()
+    if active is not None and active[0] is ctx:
+        return active[1].processes
     from agent.extensions import extensions
     space = extensions().execution_space
     return space.processes(ctx) if space is not None else getattr(ctx, "sandbox", None)
+
+
+@dataclass(frozen=True, slots=True)
+class BoundExecutionSpace:
+    files: FileSystem | None
+    processes: ProcessRunner | None
+
+
+_active_space: ContextVar[tuple[Any, BoundExecutionSpace] | None] = ContextVar("tool_execution_space", default=None)
+
+
+def bind_execution_space(ctx) -> BoundExecutionSpace:
+    """Choose services once for this Part, before approval can suspend it."""
+    from agent.extensions import extensions
+    space = extensions().execution_space
+    if space is None:
+        return BoundExecutionSpace(ctx.sandbox, ctx.sandbox)
+    return BoundExecutionSpace(space.files(ctx), space.processes(ctx))
+
+
+@contextmanager
+def using_execution_space(ctx, binding: BoundExecutionSpace | None = None):
+    """A nested tool call can bind its own services without changing a sibling's choice."""
+    active = _active_space.get()
+    if binding is None and active is not None and active[0] is ctx:
+        yield active[1]
+        return
+    binding = binding or bind_execution_space(ctx)
+    token = _active_space.set((ctx, binding))
+    try:
+        yield binding
+    finally:
+        _active_space.reset(token)
+
+
+@runtime_checkable
+class DesktopInputPreparation(Protocol):
+    """Physical desktops capture original resource controls and observations before user approval."""
+
+    async def prepare_computer(self, ctx, args: dict, *, part_id: str): ...
+
+
+@runtime_checkable
+class PermissionPathProbe(Protocol):
+    """File system whose permission probe has a separate resource/observation boundary."""
+
+    async def resolve_permission_paths(self, ctx, tool_id: str, args: dict, targets: list[PathTarget]
+                                       ) -> list[ResolvedPath]: ...
+
+
+async def resolve_permission_paths(ctx, tool_id: str, args: dict, targets: list[PathTarget]) -> list[ResolvedPath]:
+    files = ctx.files
+    if isinstance(files, PermissionPathProbe):
+        resolved = await files.resolve_permission_paths(ctx, tool_id, args, targets)
+    else:
+        resolved = await files.resolve_paths(targets)
+    if len(resolved) != len(targets) or any(not item.canonical_path.startswith("/") for item in resolved):
+        raise RuntimeError("file system returned incomplete canonical targets")
+    return resolved

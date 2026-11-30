@@ -3,12 +3,12 @@
 Reduces token waste when multiple locations in the same file need editing.
 Reuses the 9-strategy progressive matching from edit.py.
 """
-import shlex
 
 from pydantic import BaseModel, Field
 
 from core.log import create_logger
 from tool.edit import replace, _strip_line_numbers
+from tool.filetime import modified_since_read, record_modification_time
 from tool.tool import ToolResult, ToolContext, define_tool
 
 log = create_logger("tool.multiedit")
@@ -40,31 +40,17 @@ async def execute(args: MultiEditArgs, ctx: ToolContext) -> ToolResult:
             output=str(exc),
         )
 
-    # F9: Check for stale file
+    files = ctx.files
     stale_warning = ""
-    try:
-        from tool.filetime import get_tracker
-        tracker = get_tracker(ctx.session_id)
-        recorded_mtime = tracker.get(execution_path)
-        if recorded_mtime is not None:
-            result = await ctx.sandbox.execute(
-                f"stat -c %Y -- {shlex.quote(execution_path)} 2>/dev/null",
-                timeout=5,
-                workdir=ctx.workdir,
-            )
-            if result.exit_code == 0 and result.stdout.strip():
-                current_mtime = float(result.stdout.strip())
-                if current_mtime != recorded_mtime:
-                    stale_warning = (
-                        "WARNING: File modified since last read. "
-                        "Edits applied but re-read to verify.\n"
-                    )
-    except Exception:
-        pass
+    if await modified_since_read(ctx, files, execution_path):
+        stale_warning = (
+            "WARNING: File modified since last read. "
+            "Edits applied but re-read to verify.\n"
+        )
 
     # Read file from sandbox
     try:
-        raw_content = await ctx.sandbox.read_file(
+        raw_content = await files.read_file(
             execution_path,
             offset=0,
             limit=100000,
@@ -90,7 +76,7 @@ async def execute(args: MultiEditArgs, ctx: ToolContext) -> ToolResult:
 
     # Write back to sandbox
     try:
-        await ctx.sandbox.write_file(execution_path, content)
+        await files.write_file(execution_path, content)
     except Exception as e:
         return ToolResult(title=f"Error writing {args.file_path}", output=str(e), metadata={"error": True})
 
@@ -105,14 +91,14 @@ async def execute(args: MultiEditArgs, ctx: ToolContext) -> ToolResult:
         from core.config import get_config
         if getattr(get_config(), "auto_format", True):
             from lsp.format import auto_format
-            formatter = await auto_format(ctx.sandbox, execution_path)
+            formatter = await auto_format(ctx.processes, execution_path)
             if formatter:
                 output += f"\n(auto-formatted with {formatter})"
     except Exception:
         pass
 
     if formatter and captures_files(ctx):
-        after = _strip_line_numbers(await ctx.sandbox.read_file(args.file_path, offset=0, limit=100000))
+        after = _strip_line_numbers(await files.read_file(execution_path, offset=0, limit=100000))
         if after != content:
             await record_file_change(ctx, args.file_path, operation="format", before=content, after=after)
 
@@ -121,28 +107,14 @@ async def execute(args: MultiEditArgs, ctx: ToolContext) -> ToolResult:
         from core.config import get_config
         if getattr(get_config(), "lsp_diagnostics", True):
             from lsp.diagnostics import run_diagnostics, format_diagnostics
-            diags = await run_diagnostics(ctx.sandbox, execution_path)
+            diags = await run_diagnostics(ctx.processes, execution_path)
             diag_str = format_diagnostics(diags)
             if diag_str:
                 output += diag_str
     except Exception:
         pass
 
-    # F9: Update mtime after write
-    try:
-        from tool.filetime import get_tracker
-        result = await ctx.sandbox.execute(
-            f"stat -c %Y -- {shlex.quote(execution_path)} 2>/dev/null",
-            timeout=5,
-            workdir=ctx.workdir,
-        )
-        if result.exit_code == 0 and result.stdout.strip():
-            get_tracker(ctx.session_id).record(
-                execution_path,
-                float(result.stdout.strip()),
-            )
-    except Exception:
-        pass
+    await record_modification_time(ctx, files, execution_path)
 
     return ToolResult(
         title=f"MultiEdit {args.file_path} ({len(args.edits)} edits)",
@@ -169,6 +141,7 @@ Rules:
 
 multiedit_tool = define_tool(
     "multiedit",
+    execution_service="files",
     description=MULTIEDIT_DESCRIPTION,
     parameters=MultiEditArgs,
     execute=execute,

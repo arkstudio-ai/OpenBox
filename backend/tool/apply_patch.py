@@ -1,6 +1,7 @@
 """Apply Patch tool: structured multi-file patches."""
-import shlex
 from pydantic import BaseModel, Field
+
+from agent.execution_space import remove_file
 
 from tool.tool import ToolResult, ToolContext, define_tool
 
@@ -65,6 +66,7 @@ async def execute(args: ApplyPatchArgs, ctx: ToolContext) -> ToolResult:
 
     from trajectory.files import captures_files, record_file_change
     from tool.edit import _strip_line_numbers
+    files = ctx.files
     results = []
     errors = 0
     for op in operations:
@@ -76,24 +78,22 @@ async def execute(args: ApplyPatchArgs, ctx: ToolContext) -> ToolResult:
                     for l in op["content"].split("\n")
                     if not l.startswith("-")
                 )
-                await ctx.sandbox.write_file(op["path"], content)
+                await files.write_file(op["path"], content)
                 after = content
                 results.append(f"Added {op['path']}")
             elif op["type"] == "delete":
                 if captures_files(ctx):
                     try:
                         # An absent path is an answer, not an uncertain request.
-                        previous = await ctx.sandbox.read_file_if_exists(op["path"], offset=0, limit=100000)
+                        previous = await files.read_file_if_exists(op["path"], offset=0, limit=100000)
                         before = _strip_line_numbers(previous) if previous is not None else None
                     except Exception:
                         pass
-                outcome = await ctx.sandbox.execute(f"rm -f -- {shlex.quote(op['path'])}")
-                if outcome.exit_code != 0:
-                    raise RuntimeError(outcome.stderr or "File deletion failed")
+                await remove_file(files, op["path"])
                 results.append(f"Deleted {op['path']}")
             elif op["type"] == "update":
                 # Read current file
-                raw = await ctx.sandbox.read_file(op["path"], offset=0, limit=100000)
+                raw = await files.read_file(op["path"], offset=0, limit=100000)
                 # Strip line numbers
                 file_lines = []
                 for l in raw.split("\n"):
@@ -104,7 +104,7 @@ async def execute(args: ApplyPatchArgs, ctx: ToolContext) -> ToolResult:
 
                 # Apply patch hunks
                 new_content = _apply_patch_hunks(current, op["content"])
-                await ctx.sandbox.write_file(op["path"], new_content)
+                await files.write_file(op["path"], new_content)
                 after = new_content
                 results.append(f"Updated {op['path']}")
             await record_file_change(ctx, op["path"], operation=op["type"], before=before, after=after)
@@ -191,6 +191,7 @@ Important:
 
 apply_patch_tool = define_tool(
     "apply_patch",
+    execution_service="files",
     description=APPLY_PATCH_DESCRIPTION,
     parameters=ApplyPatchArgs,
     execute=execute,

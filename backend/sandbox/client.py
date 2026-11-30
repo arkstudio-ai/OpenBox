@@ -18,6 +18,7 @@ from urllib.parse import quote
 
 import httpx
 
+from agent.execution_space import shell_modification_time, shell_remove_file
 from core.log import create_logger
 
 log = create_logger("sandbox.client")
@@ -556,6 +557,21 @@ class SandboxClient:
     async def _observe_resource_response(self, response: httpx.Response) -> None:
         from sandbox.resource_operation import observe_response
         await observe_response(self, response)
+
+    async def prepare_computer(self, ctx, args, *, part_id):
+        """Fence desktop input and bind the model's original observation before approval."""
+        from sandbox.resource_operation import prepare_computer_input
+        return await prepare_computer_input(ctx, args, part_id=part_id)
+
+    async def resolve_permission_paths(self, ctx, tool_id, args, targets):
+        from sandbox.resource_operation import resolve_permission_paths
+        return await resolve_permission_paths(ctx, tool_id, args, targets, files=self)
+
+    async def modification_time(self, path: str, *, workdir: str = "/workspace") -> float | None:
+        return await shell_modification_time(self, path, workdir=workdir)
+
+    async def remove_file(self, path: str) -> None:
+        await shell_remove_file(self, path)
 
     async def resolve_paths(self, targets: list[PathResolveTarget]) -> list[ResolvedPath]:
         """Resolve permission targets on existing per-user Action Servers.

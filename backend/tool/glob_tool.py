@@ -16,7 +16,7 @@ async def execute(args: GlobArgs, ctx: ToolContext) -> ToolResult:
         search_path = ctx.resolve_file_path(args.path, allow_user_scope=True)
     except ValueError as exc:
         return ToolResult(title=f"glob: {args.pattern}", output=str(exc))
-    files = await ctx.sandbox.glob(
+    files = await ctx.files.glob(
         pattern=args.pattern,
         path=search_path,
         include_sensitive=explicitly_requests_sensitive(search_path, args.pattern),
@@ -45,6 +45,7 @@ Fast file pattern matching tool that works with any codebase size.
 
 glob_tool = define_tool(
     "glob",
+    execution_service="files",
     description=GLOB_DESCRIPTION,
     parameters=GlobArgs,
     execute=execute,

@@ -15,7 +15,10 @@ from typing import Any, Awaitable, Callable
 
 from agent import effect_ledger as effects
 from assistant import resource_control as controls
+from core.log import create_logger
 from tool.tool import ToolContext, ToolResult
+
+log = create_logger("sandbox.resource_operation")
 
 
 @dataclass
@@ -354,7 +357,33 @@ async def run_tool_resource_scope(ctx, tool_id, args, operation):
     return await _run_resource_scope(ToolResourceScope(ctx, tool_id, args), operation)
 
 
-async def resolve_permission_paths(ctx, tool_id, args, targets):
+async def prepare_computer_input(ctx, args, *, part_id):
+    """Translate a refused desktop observation or resource claim into the existing tool response."""
+    from pydantic import ValidationError
+    from agent.extensions import refused
+    from assistant.resource_observations import failure_metadata
+
+    try:
+        await prepare_desktop_tool(ctx, args, part_id=part_id)
+    except ValidationError:
+        return None  # The tool's input validator reports this after authorization.
+    except Exception as exc:
+        if not isinstance(exc, effects.EffectLedgerError) and refused(exc) is None:
+            raise
+        observation_required = getattr(exc, "code", None) == "RESOURCE_OBSERVATION_REQUIRED"
+        diagnosis = failure_metadata(exc)
+        log.info(
+            "Desktop input refused before dispatch session_id=%s part_id=%s code=%s reason=%s",
+            ctx.session_id, part_id, getattr(exc, "code", type(exc).__name__), diagnosis.get("observation_reason"))
+        return ToolResult(title="Desktop operation unavailable",
+            output=(str(exc) if observation_required else
+                "This call cannot use its original resource control. Read the current state before requesting a new operation."),
+            metadata={"blocked": True, "error_code":
+                "RESOURCE_OBSERVATION_REQUIRED" if observation_required else "RESOURCE_CONTROL_HELD", **diagnosis})
+    return None
+
+
+async def resolve_permission_paths(ctx, tool_id, args, targets, *, files=None):
     """The fixed pre-approval probe has its own durable send boundary.
 
     A completed probe never grants the later body dispatch: both use the
@@ -362,8 +391,12 @@ async def resolve_permission_paths(ctx, tool_id, args, targets):
     Probe results are not reused after recovery because filesystem aliases
     may have changed; a new model call must obtain a fresh permission check.
     """
+    if (files is not None and files is not ctx.sandbox
+            and getattr(files, "desktop_id", None) and ctx.run_fence is not None):
+        raise ValueError("Permission probe must use the desktop bound to this run")
     async def resolve():
-        resolved = await ctx.sandbox.resolve_paths(targets)
+        client = ctx.sandbox if files is None else files
+        resolved = await client.resolve_paths(targets)
         if len(resolved) != len(targets):
             raise RuntimeError("sandbox returned incomplete canonical targets")
         return resolved

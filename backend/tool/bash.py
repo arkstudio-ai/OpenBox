@@ -195,7 +195,7 @@ async def _judge_idle_command(
 
     Returns: "kill", "wait", or "success".
     """
-    from agent.llm import _get_provider_kwargs, metered_completion
+    from agent.model.llm import _get_provider_kwargs, metered_completion
     from core.config import get_config
 
     config = get_config()

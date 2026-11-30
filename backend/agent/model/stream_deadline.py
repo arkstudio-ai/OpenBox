@@ -23,7 +23,7 @@ class StreamLimits:
 
 def limits_for(model_id: str, variant: str | None, purpose: str, prompt_tokens: int = 0) -> StreamLimits:
     from core.config import get_config
-    from agent.llm import reasoning_profile
+    from agent.model.llm import reasoning_profile
     configured = next((model for model in get_config().models if model.id == model_id), None)
     reasoning = variant or reasoning_profile(model_id).default_variant
     slow = reasoning not in (None, "none", "minimal", "low") or purpose == "compaction"

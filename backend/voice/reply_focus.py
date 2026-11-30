@@ -223,7 +223,7 @@ async def _embed(texts: list[str]) -> list[list[float]]:
 
 
 async def _read(system: str, text: str) -> str:
-    from agent.model_resolve import resolve
+    from agent.model.resolve import resolve
     from core.config import get_config
     from voice.summary import complete
     model, _ = resolve(get_config().voice.summary_model, get_config(), context="voice reply focus")

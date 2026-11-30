@@ -40,7 +40,7 @@ class ConfiguredWikiModel:
         """Share transport/usage handling across compilation and concept extraction."""
         self.last_usage = None
         from core.config import get_config
-        from agent.llm import _get_provider_kwargs, _needs_responses_api, _model_family
+        from agent.model.llm import _get_provider_kwargs, _needs_responses_api, _model_family
         config = get_config()
         memory = self.memory_config or config.memory
         provider = _get_provider_kwargs(model)

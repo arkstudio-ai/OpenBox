@@ -292,7 +292,7 @@ async def _complete(ctx: ToolContext, *, model: str, frames: list[str], duration
     """One vision call, metered like any other LLM call (kind video_analyze)."""
     import litellm
 
-    from agent.llm import _get_provider_kwargs
+    from agent.model.llm import _get_provider_kwargs
     from billing.pricing import normalize_usage
     from billing.service import UsageMeter
 

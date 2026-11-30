@@ -27,13 +27,13 @@ from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any
 
-from agent.compaction import (
+from agent.context.compaction import (
     STAGE_RESUME_ORIGIN,
     create_compaction,
     process_compaction,
     prune_tool_outputs,
 )
-from agent.context_budget import RequestPrefix
+from agent.context.budget import RequestPrefix
 from agent.step_result import StepOutcome, StepResult
 from bus import bus
 from bus.events import SESSION_ERROR
@@ -95,7 +95,7 @@ class ContextPressure:
     def begin_step(self, model_id: str, *, stage_summary_allowed: bool) -> None:
         """Fix this step's optional stage-summary band for its model."""
         # Imported per call, as run_loop did: tests patch the module function.
-        from agent.context_budget import stage_summary_threshold
+        from agent.context.budget import stage_summary_threshold
 
         self.stage_threshold = (
             stage_summary_threshold(model_id)
@@ -157,7 +157,7 @@ class ContextPressure:
         what pruning saved) and the messages it was measured on; the context
         size is reported to the Session.
         """
-        from agent.context_budget import measure_request
+        from agent.context.budget import measure_request
 
         raw_budget = await asyncio.to_thread(measure_request, model_id, messages, prefix)
         budget = replace(raw_budget, input_tokens=max(raw_budget.input_tokens, observed))
@@ -201,7 +201,7 @@ class ContextPressure:
         produced, for remeasuring; ``after_compaction`` runs once the Session
         is busy again (the loop's step trace).
         """
-        from agent.context_budget import measure_request
+        from agent.context.budget import measure_request
 
         auto = True
         stage_summary = budget is not None and self.needs_stage_summary(budget)
@@ -277,7 +277,7 @@ class ContextPressure:
         pruning (rebuild the candidate), ``CANDIDATE_COMPACT`` when a
         compaction was created instead, or ``CANDIDATE_EXHAUSTED``.
         """
-        from agent.context_budget import measure_request
+        from agent.context.budget import measure_request
 
         measured = await asyncio.to_thread(
             measure_request, model_id, messages, prefix,
@@ -323,7 +323,7 @@ class ContextPressure:
         dispatch, or the step's COMPACT / ERROR result when a compaction was
         created (or could not be) instead.
         """
-        from agent.context_budget import measure_request
+        from agent.context.budget import measure_request
 
         final_budget = await asyncio.to_thread(
             measure_request, prepared.model_id, prepared.llm_messages,
@@ -401,7 +401,7 @@ async def roll_assistant_history(
     messages = await load_messages()
     if len(messages) <= ASSISTANT_ROLLING_MESSAGES:
         return
-    from agent.compaction import input_waiting, rolling_summary_due
+    from agent.context.compaction import input_waiting, rolling_summary_due
     if not await rolling_summary_due(session_id, user_id):
         return
     # Not "auto": no continuation input follows the summary.

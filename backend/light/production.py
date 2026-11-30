@@ -81,7 +81,7 @@ def _chat_tier(config, *, tier=None, model=None):
 
 
 async def _start_form(user_id: str, workspace_id: str, body: forms.StartForm, lang: str | None, *, save: bool):
-    from agent.model_resolve import resolve
+    from agent.model.resolve import resolve
     from auth.quota import check_session_quota
     from core.config import get_config
     from light.entries import light_entries

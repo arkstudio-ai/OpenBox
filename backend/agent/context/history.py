@@ -1,7 +1,7 @@
 """Apply request-scoped history guards before projecting provider messages."""
 from collections.abc import Mapping
 
-from agent.message_projection import project_messages
+from agent.context.message_projection import project_messages
 from models.message import MessageWithParts
 
 

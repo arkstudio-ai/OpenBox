@@ -9,7 +9,7 @@ from core.log import create_logger
 from core.token import token_estimate
 from agent.context.history import to_llm_messages
 from agent.model.stream import iter_until_abort
-from agent.context_budget import RequestPrefix, count_payload, measure_request, summary_output_tokens
+from agent.context.budget import RequestPrefix, count_payload, measure_request, summary_output_tokens
 
 log = create_logger("compaction")
 
@@ -189,7 +189,7 @@ async def is_overflow(tokens: TokenUsage | None, model_id: str = "") -> bool:
     except Exception:
         config = None
 
-    from agent.context_budget import threshold_tokens
+    from agent.context.budget import threshold_tokens
     # Normalized input already includes cache reads/writes.
     count = tokens.total or (tokens.input + tokens.output)
     return count >= threshold_tokens(model_id)
@@ -222,10 +222,10 @@ async def create_compaction(session_id: str, auto: bool = True, user_id: str = "
         tail_start_id = None
         if messages:
             try:
-                from agent.compaction_select import select
+                from agent.context.compaction_select import select
                 from core.config import get_config
                 cfg = get_config()
-                from agent.context_budget import threshold_tokens
+                from agent.context.budget import threshold_tokens
                 usable = threshold_tokens(model_id)
                 configured = min(STAGE_SUMMARY_TAIL_TOKENS, usable // 4) if stage_summary else preserve_tokens
                 if configured is None:
@@ -234,7 +234,7 @@ async def create_compaction(session_id: str, auto: bool = True, user_id: str = "
                     configured = int(get_model_context_limit(model_id) * cfg.compaction.retain_ratio)
                 if tail_turns is None:
                     tail_turns = getattr(getattr(cfg, "compaction", None), "tail_turns", None)
-                from agent.context_budget import request_payload
+                from agent.context.budget import request_payload
                 sel = select(messages, usable, configured, tail_turns, measure=lambda source: count_payload(
                     request_payload(model_id, to_llm_messages(source), RequestPrefix()),
                 ))
@@ -313,7 +313,7 @@ TOOL_MARKUP = re.compile(r"<tool_call>|</tool_call>|\]<\]minimax\[>\[|<\|tool_ca
 async def _summary_stream(*, abort: asyncio.Event | None = None, provenance=None, **kwargs):
     """Use chat's interruptible provider stream for every summary request."""
     from contextlib import aclosing
-    from agent.llm import stream_llm
+    from agent.model.llm import stream_llm
 
     from agent.extensions import current_turn_budget
     budget = current_turn_budget.get()
@@ -347,7 +347,7 @@ async def _summary_stream(*, abort: asyncio.Event | None = None, provenance=None
 
 def _reached_output_limit(event: dict) -> bool:
     """Whether a summary stream stopped because it hit its output limit."""
-    from agent.llm import OutputLimitReached
+    from agent.model.llm import OutputLimitReached
 
     if event["type"] == "finish":
         return event.get("reason") == "length"

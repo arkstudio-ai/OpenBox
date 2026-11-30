@@ -10,8 +10,8 @@ bytes. The request-scoped guards are supplied by ``agent.context.history``.
 import json as _json
 from collections.abc import Callable, Mapping
 
-from agent.image_window import _cap_images, _image_ref_for_part
-from agent.llm import ensure_fc_id
+from agent.context.image_window import _cap_images, _image_ref_for_part
+from agent.model.llm import ensure_fc_id
 from models.message import MessageWithParts
 
 

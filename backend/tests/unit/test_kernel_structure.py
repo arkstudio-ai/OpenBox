@@ -6,7 +6,7 @@ from tests.unit.test_kernel_import_direction import BACKEND, _Visitor
 
 def test_registered_interfaces_and_phase_state_stay_bounded():
     from agent.extensions import contracts, validation
-    from agent.loop import _Run
+    from agent.loop import _Run, _ProviderStep
     from agent.processor import _Step
 
     interfaces = validation._INTERFACES
@@ -19,8 +19,9 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
         declared = {name for cls in protocol.__mro__ if cls.__module__ == contracts.__name__
                     for name, member in vars(cls).items() if not name.startswith("_") and callable(member)}
         assert not declared.difference(interface.methods, interface.optional), interface.protocol
-    assert len(_Run.__slots__) <= 148
-    assert len(_Step.__slots__) <= 50
+    assert len(_Run.__slots__) <= 128
+    assert len(_ProviderStep.__slots__) <= 17
+    assert len(_Step.__slots__) <= 44
 
 
 def test_compatibility_imports_use_one_registry():
@@ -35,28 +36,38 @@ def test_compatibility_imports_use_one_registry():
         assert session_kind("normal") is public.PLAIN_SESSION_KIND
 
 
-# Logical ownership also covers the flat module names while callers migrate.
-_GROUPS = {
-    "extensions": "extensions timing recording step_result",
-    "model": "model gateway llm model_adapter model_capabilities model_chat model_resolve model_responses "
-             "native_tool_search provider_request provider_retry retry sse_transport stream_deadline usage",
-    "context": "context compaction compaction_select context_budget context_pressure context_stall "
-               "image_window message_projection request_messages token_accounting",
-    "tools": "tools deferred_tools exposure_signals intent_packs nested_tool_runtime prompt_visibility "
-             "tool_exposure tool_exposure_budget tool_payload tool_payload_report tool_permission "
-             "tool_resolution tool_runtime tool_scheduler",
-    "orchestration": "driver inbox loop processor",
+# The orchestration layer owns the turn. Shared root modules below it are
+# independent of the per-step tool, context and model packages.
+_RANK = {
+    "extensions": 0, "timing": 0, "recording": 0, "step_result": 0,
+    "model": 1, "context": 2, "tools": 3,
+    "driver": 4, "inbox": 4, "loop": 4, "processor": 4,
 }
-_RANK = {stem: rank for rank, names in enumerate(_GROUPS.values()) for stem in names.split()}
 
 
 def _agent_module(name):
+    from agent import LEGACY_MODULES
+
     parts = name.split(".")
     if parts[0] != "agent" or len(parts) < 2:
         return None
-    if len(parts) > 2 and parts[1] in {"tools", "context", "model", "extensions"}:
-        return ".".join(parts[1:3])
-    return parts[1]
+    if parts[1] in LEGACY_MODULES:
+        return LEGACY_MODULES[parts[1]].removeprefix("agent.")
+    return ".".join(parts[1:3])
+
+
+def test_old_agent_paths_share_module_identity(monkeypatch):
+    from importlib import import_module
+    from agent import LEGACY_MODULES
+
+    for old, canonical in LEGACY_MODULES.items():
+        current = import_module(canonical)
+        assert import_module("agent." + old) is current
+    from agent import llm
+    from agent.model import llm as model
+    marker = object()
+    monkeypatch.setattr(llm, "stream_llm", marker)
+    assert model.stream_llm is marker
 
 
 def reverse_imports():

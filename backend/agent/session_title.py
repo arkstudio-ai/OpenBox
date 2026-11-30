@@ -31,7 +31,7 @@ async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: st
 
         # Try LLM-based title generation
         try:
-            from agent.model_resolve import resolve
+            from agent.model.resolve import resolve
             from core.config import get_config
 
             # The message freezes the user's choice for this turn. Only legacy
@@ -79,7 +79,7 @@ async def _generate_title_with_llm(
     try:
         import litellm
         litellm.drop_params = True
-        from agent.llm import _get_provider_kwargs, metered_completion
+        from agent.model.llm import _get_provider_kwargs, metered_completion
         from tool.tool import ToolContext
 
         provider_kwargs = _get_provider_kwargs(model_id)

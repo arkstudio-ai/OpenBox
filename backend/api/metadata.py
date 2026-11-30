@@ -54,7 +54,7 @@ async def get_config():
     # passed through raw, so the frontend always receives a real number and a
     # real boolean — it has no business re-deriving either from a model id.
     from agent.agent import default_agent_name
-    from agent.compaction import get_model_context_limit
+    from agent.context.compaction import get_model_context_limit
     from agent.vision import supports_vision
     from voice.config import enabled as voice_enabled
     from assistant.voice_messages import enabled as voice_input_enabled
@@ -89,8 +89,8 @@ async def get_config():
 
 def _compaction_policy(model_id: str, variants: list[str]) -> dict:
     """Publish the same input ceiling used by the runtime, including output reserve."""
-    from agent.context_budget import threshold_tokens
-    from agent.llm import request_output_tokens
+    from agent.context.budget import threshold_tokens
+    from agent.model.llm import request_output_tokens
     from core.config import get_config
 
     if not get_config().compaction.auto:
@@ -109,7 +109,7 @@ def _compaction_policy(model_id: str, variants: list[str]) -> dict:
 def _chat_models(config, *, context_limit, supports_vision) -> list[dict]:
     """Frontend chat-model catalogue with route-owned reasoning controls."""
 
-    from agent.llm import reasoning_profile, request_output_tokens
+    from agent.model.llm import reasoning_profile, request_output_tokens
 
     # max_tokens is the per-response cap actually sent (catalogue value
     # clamped to the built-in allowance), not the raw catalogue field.
@@ -152,7 +152,7 @@ def _model_tiers(config) -> dict:
     default" with a warning: a tier must never advertise a strength the
     prompt route would then refuse.
     """
-    from agent.llm import validate_reasoning_variant
+    from agent.model.llm import validate_reasoning_variant
     from billing.media import quote_generation
     from billing.pricing import catalogue, quote
 

@@ -112,7 +112,7 @@ def spoken_language(value, current_request):
 
 def provider_settings(config):
     """Resolve the same configured gateway for transport and cache isolation."""
-    from agent.llm import _get_provider_kwargs
+    from agent.model.llm import _get_provider_kwargs
     provider = _get_provider_kwargs(config.read_router_model)
     root, key = (provider.get("api_base") or "").rstrip("/"), provider.get("api_key")
     if config.read_router_url:
@@ -204,7 +204,7 @@ async def _warm(model, url, trust_env):
     starts[identity] = at
     if len(starts) > 32:
         del starts[min(starts, key=starts.get)]
-    from agent.gateway import Observation
+    from agent.model.gateway import Observation
     observation = Observation(model, "memory_transport_warmup")
     outcome, error = "failed", None
     try:
@@ -345,9 +345,9 @@ def decode(value, current_request=""):
 
 
 async def evaluate(state, config, *, client=None, max_attempts=2):
-    from agent.llm import _model_family
+    from agent.model.llm import _model_family
     from agent.timing import span, provider_wait
-    from agent.gateway import Observation
+    from agent.model.gateway import Observation
     from memory.providers.structured_output import response_format
     model = config.read_router_model
     if max_attempts not in (1, 2):

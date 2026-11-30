@@ -411,3 +411,83 @@ async def test_fatal_provider_step_gets_error_finish_and_step_finish(monkeypatch
     assert isinstance(saved[0][0], StepFinishPart)
     assert saved[0][0].message_id == "assistant-1"
     assert saved[0][1]["run_fence"] == ("session-1", "run-1", 3)
+
+
+async def test_dispatch_matches_its_durable_checkpoint_after_prefix_drift_and_transport_retry(
+    ensure_test_db, monkeypatch,
+):
+    from sqlalchemy import select
+
+    from agent import loop
+    from agent.tool_payload import build_tool_definitions
+    from agent.tool_resolution import ResolvedStepTools
+    from db.base import get_db_session
+    from db.models.agent_event import AgentEvent
+    from models.message import TextPart
+    from session import agent_event_log as events
+    from session.session import save_part
+    from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime, _seed_session
+    from tool.read import read_tool
+
+    config = _loop_config()
+    config.permission = {"*": "allow"}
+    user_id, _, session_id, user, lease = await _seed_session(model=config.model, output_format=None)
+    fence = (session_id, lease.run_id, lease.generation)
+    dispatched_digests = []
+    sent = []
+    stale_sequence = None
+    before_cas = "committed while freezing the candidate"
+    before_retry = "committed after the transport failure"
+
+    async def append_to_trigger(text):
+        await save_part(TextPart(text=text, session_id=session_id, message_id=user.id),
+                        is_new=True, user_id=user_id, run_fence=fence)
+
+    checkpoint = events.checkpoint_model_request
+
+    async def race(*args, **kwargs):
+        nonlocal stale_sequence
+        if stale_sequence is None:
+            stale_sequence = kwargs["expected_event_sequence"]
+            await append_to_trigger(before_cas)
+        return await checkpoint(*args, **kwargs)
+
+    async def send(**kwargs):
+        binding = kwargs["binding"]
+        definitions = build_tool_definitions(kwargs["tools"], binding.dialect)
+        tool_digest = model_tool_definition_digest(definitions)
+        assert set(kwargs["tools"]) == {"read"}
+        assert set(binding.executable_ids) == {"read"}
+        dispatched_digests.append((tool_digest, model_prompt_shape_digest(
+            system=kwargs["system"], messages=kwargs["llm_messages"], model_id=kwargs["model_id"],
+            provider_binding_digest=binding.provider_digest, tool_schema_digest=tool_digest,
+            tool_choice=kwargs["tool_choice"], variant=kwargs["user_variant"], prompt_cache_key=kwargs["prompt_cache_key"],
+        )))
+        sent.append(str(kwargs["llm_messages"]))
+        if len(sent) == 1:
+            await append_to_trigger(before_retry)
+            return StepResult(outcome=StepOutcome.RETRY, retry_reason="gateway busy", error="gateway busy")
+        await save_part(TextPart(text="done", session_id=session_id, message_id=kwargs["assistant_info"].id),
+                        is_new=True, user_id=user_id, run_fence=fence)
+        return StepResult(outcome=StepOutcome.CONTINUE, finish_reason="stop", text="done")
+
+    async def tools(*args, **kwargs):
+        return ResolvedStepTools({"read": read_tool}, "available")
+
+    _patch_real_loop_runtime(monkeypatch, config=config, process_step=send)
+    monkeypatch.setattr(events, "checkpoint_model_request", race)
+    monkeypatch.setattr(loop, "resolve_step_tools", tools)
+    await loop.run_loop(session_id, user_id=user_id, lease=lease)
+
+    first, retried = sent
+    assert before_cas in first and before_retry not in first
+    assert before_cas in retried and before_retry in retried
+    async with get_db_session() as db:
+        rows = list(await db.scalars(select(AgentEvent).where(
+            AgentEvent.session_id == session_id, AgentEvent.kind == "model.requested",
+        ).order_by(AgentEvent.sequence)))
+    first_record, retried_record = rows
+    assert first_record.step_id == retried_record.step_id
+    assert first_record.message_id == retried_record.message_id
+    assert stale_sequence < first_record.payload["event_sequence"] < retried_record.payload["event_sequence"]
+    assert [(r.payload["tool_schema_digest"], r.payload["prompt_shape_digest"]) for r in rows] == dispatched_digests

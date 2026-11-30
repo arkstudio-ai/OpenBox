@@ -23,8 +23,8 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from agent.tool_exposure import EligibleCatalog, ExposurePlan
-from agent.tool_payload import build_tool_definitions, proxy_token_count
+from agent.tools.exposure import EligibleCatalog, ExposurePlan
+from agent.model.tool_payload import build_tool_definitions, proxy_token_count
 from session.internal_parts import ProviderCapabilityBinding
 
 

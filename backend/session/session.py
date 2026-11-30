@@ -101,7 +101,7 @@ def _stored_token_usage(value) -> TokenUsage | None:
 
 def _orm_to_session(row: SessionORM) -> Session:
     """Convert a SessionORM row to a Pydantic Session model."""
-    from agent.catalogue_sources import session_display_title
+    from agent.tools.catalogue_sources import session_display_title
 
     return Session(
         id=row.id,
@@ -834,7 +834,7 @@ async def _add_step_tokens_locked(db, session_id: str, user_id: str, stored_usag
     cu.context = step_tokens.total or (step_tokens.input + step_tokens.output)
 
     # Always update limit based on current model (supports model switching)
-    from agent.compaction import get_model_context_limit
+    from agent.context.compaction import get_model_context_limit
     cu.limit = get_model_context_limit(model) if model else 200_000
 
     await db.execute(update(SessionORM).where(

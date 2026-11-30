@@ -20,7 +20,7 @@ import asyncio
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 
-from agent.retry import is_context_overflow, is_retryable, retry_delay
+from agent.model.retry import is_context_overflow, is_retryable, retry_delay
 from agent.step_result import StepOutcome, StepResult
 from agent.timing import span as latency_span
 

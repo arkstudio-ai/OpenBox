@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 
-from agent.intent_packs import IntentPack, IntentRequest, IntentToolPack, ResidentCandidate
+from agent.tools.intent_packs import IntentPack, IntentRequest, IntentToolPack, ResidentCandidate
 
 _IMAGE_ATTACHMENTS = frozenset({"image", "photo", "screenshot", "png", "jpg", "jpeg", "webp"})
 

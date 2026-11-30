@@ -129,7 +129,7 @@ async def _grant(workspace_id: str, user_id: str, amount: str, key: str) -> None
 
 async def _session(user_id: str, workspace_id: str, title: str, tier: str | None):
     from agent.agent import default_agent_name
-    from agent.model_resolve import resolve as resolve_model
+    from agent.model.resolve import resolve as resolve_model
     from api.v1.quality import resolve_quality
     from core.config import get_config
     from session import session as session_mod

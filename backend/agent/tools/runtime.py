@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Iterable, Mapping
 
-from agent.tool_exposure import (
+from agent.tools.exposure import (
     EligibleCatalog,
     ExposurePlan,
     ExposureSignals,
@@ -17,7 +17,7 @@ from agent.tool_exposure import (
 from tool.tool import ToolInfo
 
 try:  # Imported only for annotations/adapter; keeps the pure module lightweight.
-    from agent.tool_exposure_budget import ExposureBudgetResult
+    from agent.tools.exposure_budget import ExposureBudgetResult
 except ImportError:  # pragma: no cover
     ExposureBudgetResult = object  # type: ignore[misc,assignment]
 
@@ -132,7 +132,7 @@ def _synthetic_chars(synthetic: Mapping[str, ToolInfo]) -> int:
     if not synthetic:
         return 0
     import json
-    from agent.tool_payload import build_tool_definitions
+    from agent.model.tool_payload import build_tool_definitions
     return sum(max(len(json.dumps(build_tool_definitions({name: tool}, dialect),
                                   ensure_ascii=False, separators=(",", ":")))
                    for dialect in ("litellm", "responses"))
@@ -219,7 +219,7 @@ def assemble_tool_runtime(
     else:
         raise ValueError(f"unsupported tool exposure mode: {mode}")
 
-    from agent.tool_exposure_budget import apply_exposure_budget
+    from agent.tools.exposure_budget import apply_exposure_budget
 
     budget_result = apply_exposure_budget(
         catalogue,

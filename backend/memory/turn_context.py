@@ -147,7 +147,7 @@ class MemoryRecallRun:
             return None
         contribution = MemoryContribution(memory_config)
         last_user = turn.user_message
-        from agent.request_messages import _visible_text
+        from agent.context.request_messages import _visible_text
         from memory import recall_ahead
         if recall_ahead.nothing_to_recall(_visible_text(last_user), turn.user_id, memory_config):
             # The contribution its failed recall gave: no recall, and no legacy user context.
@@ -232,7 +232,7 @@ class MemoryRecallRun:
     def _fail_closed(contribution: MemoryContribution, step, assistant_memory: bool) -> None:
         # Failure is not permission to fall back to unrestricted learned
         # profiles or historical assistant navigation.
-        from agent.request_messages import _visible_text
+        from agent.context.request_messages import _visible_text
         from memory.packet import TurnContext, ReadBudget
         turn, ctx = step.turn, step.ctx
         if not turn.config.memory.enabled("semantic_recall", turn.user_id):

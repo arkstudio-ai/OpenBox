@@ -33,7 +33,7 @@ from typing import Any, AsyncIterator
 from urllib.parse import parse_qs as _parse_qs, urlsplit as _urlsplit
 
 from agent.agent import AgentDef
-from agent.model_adapter import (
+from agent.model.adapter import (
     TRUNCATED_REPLY_NOTE,  # noqa: F401 - re-exported
     ChannelDeps,
     ChannelRun,
@@ -41,7 +41,7 @@ from agent.model_adapter import (
     NativeToolSearch,
     OutputLimitReached,  # noqa: F401 - re-exported
 )
-from agent.model_capabilities import (  # noqa: F401 - the table's names stay importable here
+from agent.model.capabilities import (  # noqa: F401 - the table's names stay importable here
     OUTPUT_TOKEN_MAX,
     THINKING_OUTPUT_RESERVE,
     ReasoningProfile,
@@ -55,8 +55,8 @@ from agent.model_capabilities import (  # noqa: F401 - the table's names stay im
     reasoning_profile,
     validate_reasoning_variant,
 )
-from agent.model_chat import CHAT_COMPLETIONS, build_litellm_messages, history_has_tool_calls  # noqa: F401
-from agent.model_responses import (  # noqa: F401 - re-exported
+from agent.model.chat import CHAT_COMPLETIONS, build_litellm_messages, history_has_tool_calls  # noqa: F401
+from agent.model.responses import (  # noqa: F401 - re-exported
     _FC_ID_OK,
     RESPONSES,
     RESPONSES_API_VERSION,
@@ -68,7 +68,7 @@ from agent.model_responses import (  # noqa: F401 - re-exported
 )
 from agent.extensions import start_model_meter
 from agent.timing import provider_wait
-from agent.usage import normalize_usage
+from agent.model.usage import normalize_usage
 from agent.recording import active_request, begin_model_call, bind_model_billing, capture_billing, chunk_blocks
 from tool.tool import ToolContext, ToolInfo
 from core.log import create_logger
@@ -914,7 +914,7 @@ async def stream_llm(
     # A revoked run starts no provider request and opens no billing meter.
     # Title and suggestions work is bound to its turn instead of the lease.
     await _admit(ctx)
-    from agent.stream_deadline import bounded_stream, limits_for
+    from agent.model.stream_deadline import bounded_stream, limits_for
     limits = limits_for(model_id, variant, billing_kind, prompt_tokens)
     meter = await _start_meter(model_id, ctx, billing_kind)
     usage = None

@@ -10,7 +10,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 # The kernel counts every call's usage with it, billed or not; priced here.
-from agent.usage import normalize_usage  # noqa: F401 - re-exported
+from agent.model.usage import normalize_usage  # noqa: F401 - re-exported
 
 MILLION = Decimal(1_000_000)
 PRECISION = Decimal("0.000000000001")

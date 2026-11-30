@@ -404,7 +404,7 @@ async def complete_asset(
 
             session = await db.get(Session, row.session_id) if row.session_id and billing_mode() != "enforce" else None
             if session and session.light_entry == "footage_edit":
-                from agent.model_resolve import resolve
+                from agent.model.resolve import resolve
                 from core.config import get_config
                 from tool.footage_analyze import prepare_in_background
                 model, _ = resolve(session.model, get_config(), context="footage upload")

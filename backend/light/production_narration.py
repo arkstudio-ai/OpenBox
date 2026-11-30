@@ -116,7 +116,7 @@ async def _read(asset, user: str, model: str) -> dict:
 
 
 async def _read_all(rows, user, workspace, sid, model):
-    from agent.model_resolve import resolve
+    from agent.model.resolve import resolve
     from billing import footage
     from core.config import get_config
     from video.media_probe import ensure_meta
@@ -165,7 +165,7 @@ async def detect(user: str, workspace: str, sid: str) -> dict:
 
 
 async def _structured(model, instructions, body, locale, user, sid):
-    from agent.model_resolve import resolve
+    from agent.model.resolve import resolve
     from core.config import get_config
     from voice.summary import complete
     from billing.service import BillingError, UsageMeter

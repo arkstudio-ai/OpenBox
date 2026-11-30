@@ -168,7 +168,7 @@ async def submit(*, user_id: str, workspace_id: str, industry: str, shop_name: s
             log.warning("first video: business not saved user=%s error=%s", user_id, type(exc).__name__)
 
     from agent.agent import default_agent_name
-    from agent.model_resolve import resolve as resolve_model
+    from agent.model.resolve import resolve as resolve_model
     from api.v1.quality import resolve_quality
     from core.config import get_config
     from session import session as session_mod

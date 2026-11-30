@@ -147,7 +147,7 @@ async def send_message(
         accept_inbox_item,
         wake_inbox_session,
     )
-    from agent.model_resolve import resolve as resolve_model
+    from agent.model.resolve import resolve as resolve_model
     from core.config import get_config
 
     if len(body.text.encode("utf-8")) > TEXT_MAX_BYTES:

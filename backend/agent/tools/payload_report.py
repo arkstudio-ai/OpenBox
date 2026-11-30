@@ -12,8 +12,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from agent.llm import history_has_tool_calls
-from agent.tool_payload import measure_tool_definitions
+from agent.model.llm import history_has_tool_calls
+from agent.model.tool_payload import measure_tool_definitions
 from core.log import create_logger
 
 # The moved code keeps the logger it had in agent/loop.py.

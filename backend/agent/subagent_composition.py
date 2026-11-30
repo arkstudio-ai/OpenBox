@@ -395,7 +395,7 @@ def _parse_provider(raw: Any) -> ProviderCapabilities:
 
 
 def provider_capabilities(model_id: str, config: Any) -> ProviderCapabilities:
-    from agent.llm import resolved_subagent_provider_binding
+    from agent.model.llm import resolved_subagent_provider_binding
 
     binding = resolved_subagent_provider_binding(model_id, config)
     if binding.get("declaration_consistent") is not True:
@@ -585,7 +585,7 @@ def parse_subagent_composition(raw: Any) -> SubagentComposition:
 
 
 def _deployment_models(config: Any) -> set[str]:
-    from agent.model_resolve import configured_models
+    from agent.model.resolve import configured_models
 
     return set(configured_models(config))
 

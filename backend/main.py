@@ -140,7 +140,7 @@ async def lifespan(app: FastAPI):
     await asyncio.to_thread(importlib.import_module, "litellm")
     log.info("Model runtime ready warmup_ms=%.1f", (time.monotonic() - warmup_started) * 1000)
 
-    from agent.tool_payload import _proxy_encoding
+    from agent.model.tool_payload import _proxy_encoding
     tokenizer_started = time.monotonic()
     encoding = await asyncio.to_thread(_proxy_encoding)
     log.info("Context tokenizer ready mode=%s warmup_ms=%.1f",
@@ -309,7 +309,7 @@ async def lifespan(app: FastAPI):
     # Execution leases recover interrupted runs. Never mark every busy
     # session as failed here: other workers may still be executing them.
 
-    from agent.gateway import close_clients
+    from agent.model.gateway import close_clients
     await close_clients()
 
     # Close Redis event bus

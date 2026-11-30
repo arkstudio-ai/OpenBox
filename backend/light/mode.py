@@ -150,7 +150,7 @@ async def start(*, user_id: str, workspace_id: str, entry_id: str, project_id: s
         raise LightError("LIGHT_SAMPLE_UNKNOWN", "unknown subtype or sample for this entry")
 
     from agent.agent import default_agent_name
-    from agent.model_resolve import resolve as resolve_model
+    from agent.model.resolve import resolve as resolve_model
     from api.v1.quality import resolve_quality
     from core.config import get_config
     from light import chat

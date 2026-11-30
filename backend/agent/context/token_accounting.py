@@ -45,7 +45,7 @@ def observed_context_tokens(
     old usage as the request. ``project`` is the loop's provider projection
     (``agent.loop._to_llm_messages``); 0 when no usage applies.
     """
-    from agent.context_budget import count_payload  # per call, as run_loop imported it
+    from agent.context.budget import count_payload  # per call, as run_loop imported it
 
     usage = current_context_usage(msgs, scan)
     observed = 0

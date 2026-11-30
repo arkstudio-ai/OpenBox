@@ -27,18 +27,18 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from agent.native_tool_search import NativeCapabilityKey, OpenAINativePlan
+    from agent.model.native_tool_search import NativeCapabilityKey, OpenAINativePlan
 
 _background_tasks: set[asyncio.Task] = set()  # prevent GC of fire-and-forget tasks
 
 from agent.agent import get_agent, AgentDef
 from agent.caching import session_cache_key
-from agent.compaction import (
+from agent.context.compaction import (
     get_model_context_limit,  # noqa: F401 - tests patch these on the loop
     is_overflow,  # noqa: F401
     is_stage_summary_continuation,
 )
-from agent.context_pressure import (
+from agent.context.pressure import (
     CANDIDATE_COMPACT,
     CANDIDATE_EXHAUSTED,
     CANDIDATE_PRUNED,
@@ -48,11 +48,11 @@ from agent.context_pressure import (
     _find_pending_compaction,
     roll_assistant_history,
 )
-from agent.context_stall import CONTEXT_STALLED_MESSAGE, ContextStallDetector, recent_step_input_tokens
+from agent.context.stall import CONTEXT_STALLED_MESSAGE, ContextStallDetector, recent_step_input_tokens
 from agent.extensions import KindStep, agent_session_kind, reserved_tools, session_kind, tool_restrictions
 from agent.hooks import ToolHooks
-from agent.tool_permission import _get_permission_rules, _get_platform_guard_rules
-from agent.token_accounting import (  # noqa: F401 - current_context_usage is re-exported
+from agent.tools.permission import _get_permission_rules, _get_platform_guard_rules
+from agent.context.token_accounting import (  # noqa: F401 - current_context_usage is re-exported
     current_context_usage,
     observed_context_tokens,
     step_token_usage,
@@ -67,7 +67,7 @@ from agent.turn_state import (  # noqa: F401 - re-exported for callers and tests
     scan_messages,
     should_terminate,
 )
-from agent.image_window import (  # noqa: F401 - re-exported for callers and tests
+from agent.context.image_window import (  # noqa: F401 - re-exported for callers and tests
     MAX_DURABLE_IMAGES,
     MAX_TRANSIENT_IMAGES,
     _cap_images,
@@ -87,29 +87,29 @@ from agent.structured_output import (
     create_structured_output_tool,
     requested_schema,
 )
-from agent.tool_resolution import resolve_step_tools
+from agent.tools.resolution import resolve_step_tools
 from project.workspace import workdir_for_session
-from agent.llm import (
+from agent.model.llm import (
     ensure_fc_id,  # noqa: F401 - re-exported
     provider_api_base,
     provider_tool_binding,
     stream_llm,
     tool_dialect_for_model,
 )
-from agent.tool_payload_report import log_step_tool_payload, measure_step_tool_payload
-from agent.tool_runtime import (
+from agent.tools.payload_report import log_step_tool_payload, measure_step_tool_payload
+from agent.tools.runtime import (
     StepToolBinding, ToolRuntime,
     assemble_tool_runtime,
     effective_exposure_mode,
     enforce_serialized_payload_limits,
 )
-from agent.exposure_signals import collect_exposure_signals
-from agent.tool_exposure import RevealBudgetExceeded, continuation_ids, preferred_editor_id, step_requested_ids
-from agent.prompt_visibility import build_tool_visibility_fragment
-from agent.retry import ContextOverflowError, is_context_overflow, is_retryable, retry_delay
+from agent.tools.exposure_signals import collect_exposure_signals
+from agent.tools.exposure import RevealBudgetExceeded, continuation_ids, preferred_editor_id, step_requested_ids
+from agent.tools.prompt_visibility import build_tool_visibility_fragment
+from agent.model.retry import ContextOverflowError, is_context_overflow, is_retryable, retry_delay
 from agent.context.history import to_llm_messages as _to_llm_messages
 from agent.plan_part import _upsert_plan_part
-from agent.provider_request import (  # noqa: F401 - re-exported for callers and tests
+from agent.model.request import (  # noqa: F401 - re-exported for callers and tests
     MAX_PROVIDER_PREFIX_REBUILDS,
     FrozenProviderAttempt,
     _acknowledge_dispatched_todo_notices,
@@ -121,8 +121,8 @@ from agent.extensions import (
     HoldPoint, Outcome, StepRefused, StoppedReply, choose_agent, follow_through_reminder, hold_of, outcome_of,
     VerifiesAdmissionReceipt, read_run_continuation, refused, require_installed,
 )
-from agent.provider_retry import run_provider_attempts
-from agent.request_messages import (  # noqa: F401 - re-exported for callers and tests
+from agent.model.provider_retry import run_provider_attempts
+from agent.context.request_messages import (  # noqa: F401 - re-exported for callers and tests
     MAX_STEPS_PROMPT,
     _REQUEST_ORIGINS,
     _accepted_time_outside_system_prompt,
@@ -654,7 +654,7 @@ async def _start_run(r: _Run) -> bool:
     # A session's stored model can outlive the provider that served it.
     # Honour it only while the deployment still offers it, and write the
     # replacement back so the fallback happens once rather than every step.
-    from agent.model_resolve import resolve as resolve_model
+    from agent.model.resolve import resolve as resolve_model
 
     r.session_model_id, replaced_from = resolve_model(
         r.session.model,
@@ -880,8 +880,8 @@ async def _claim_step_inputs(r: _Run) -> "_StepFlow | None":
 async def _resolve_step_agent(r: _Run) -> "_StepFlow | None":
     """Open the session kind's turn budget, resolve this step's agent and model, open its trace."""
     from agent.extensions import TurnInputRefused, current_turn_budget
-    from agent.model_resolve import resolve as resolve_model
-    from agent.model_resolve import resolve_step_model
+    from agent.model.resolve import resolve as resolve_model
+    from agent.model.resolve import resolve_step_model
     from agent.recording import bind as bind_trace
     from agent.recording import record as record_trace
     from question import runtime as question_runtime
@@ -1068,7 +1068,7 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
         r.inherited_authority,
     )
     static_tools = eligible_tools
-    from agent.catalogue_sources import step_workflow
+    from agent.tools.catalogue_sources import step_workflow
     r.workflow = step_workflow(r.session, r.last_user)
     eligible_tools = r.workflow.tools(eligible_tools)
     # The kind's view of this step (the assistant's turn mode) narrows the tools to
@@ -1099,13 +1099,13 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
     # modes whose visibility fragment shows it (portable strategy). So is
     # the tools' resident prompt text (A4's built-in Skill catalogue), which
     # portable mode shows beside the listing instead of in a definition.
-    from agent.prompt_visibility import (
+    from agent.tools.prompt_visibility import (
         rendered_listing_chars,
         rendered_prompt_chars,
         resident_prompt_texts,
         tool_name_listing,
     )
-    from agent.tool_resolution import agent_ruleset
+    from agent.tools.resolution import agent_ruleset
     r.resident_prompts = (await resident_prompt_texts(
         r.prompt_tools, ruleset=[*r.config_rules, *agent_ruleset(r.agent_def)],
         workspace_id=r.session.workspace_id) if r.exposure_mode == "portable" else ())
@@ -1449,13 +1449,13 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
             " still work: use them when the task only needs them.")
     # A3 names only what this step can fetch: guided, repair and recovery
     # steps narrow the discovery frontier (agent/prompt_visibility.py).
-    from agent.prompt_visibility import fetchable_names, step_tool_listing
+    from agent.tools.prompt_visibility import fetchable_names, step_tool_listing
     fetchable = fetchable_names(provider_step.runtime.eligible_catalog, provider_step.runtime.provider_plan.discovery_ids)
     if stable:
         # The fragment from the session's static tools, so a narrowed step
         # (repair, recovery, report_only) leaves the system prompt as it was;
         # what the step narrows goes in the platform context.
-        from agent.prompt_visibility import stable_tool_visibility
+        from agent.tools.prompt_visibility import stable_tool_visibility
         visibility, visibility_note = stable_tool_visibility(
             r.prompt_tools, provider_step.tools.keys(),
             strategy=provider_step.runtime.provider_plan.strategy,
@@ -1513,7 +1513,7 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
         and provider_step.runtime.provider_plan.deferred_ids
         and r.sandbox_catalogue_availability != "unavailable"
     ):
-        from agent.native_tool_search import (
+        from agent.model.native_tool_search import (
             NATIVE_CAPABILITY_CACHE,
             NativeCapabilityKey,
             build_openai_responses_native_plan,
@@ -1632,7 +1632,7 @@ async def _record_native_capability(
     reason: str = "",
 ) -> None:
     """Native tool search callback: remember whether this binding supports it."""
-    from agent.native_tool_search import NATIVE_CAPABILITY_CACHE
+    from agent.model.native_tool_search import NATIVE_CAPABILITY_CACHE
     from session.internal_parts import set_provider_fallback_status
     if status not in {"supported", "unsupported"}:
         raise ValueError("invalid native capability status")
@@ -1693,7 +1693,7 @@ async def _build_projected_llm_messages(
     )
     provider_replay_by_message: dict[str, list[dict]] = {}
     if provider_step.native_plan is not None:
-        from agent.native_tool_search import build_openai_native_replay_sequence
+        from agent.model.native_tool_search import build_openai_native_replay_sequence
 
         grouped_replay = frozen_surface.provider_replay_for(
             provider_step.capability_key.digest()
@@ -1861,7 +1861,7 @@ async def _size_step_request(r: _Run) -> "_StepFlow | None":
         session_id=r.session_id,
     )
 
-    from agent.context_budget import RequestPrefix
+    from agent.context.budget import RequestPrefix
 
     r.pressure.begin_step(r.model_id, stage_summary_allowed=(
         r.session.kind == "normal" and r.agent_name == "build"

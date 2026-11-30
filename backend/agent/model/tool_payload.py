@@ -85,7 +85,7 @@ _NOOP_FUNCTION = {
 def _parameters_schema(tool: ToolInfo) -> dict:
     # Local import avoids making schema normalization depend on this module
     # while agent.llm keeps the compatibility exports used by existing tests.
-    from agent.llm import _tool_parameters_schema
+    from agent.model.llm import _tool_parameters_schema
 
     return _tool_parameters_schema(tool)
 

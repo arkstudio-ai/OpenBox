@@ -179,7 +179,7 @@ async def crop_frame(ctx, asset, box):
 async def bind(ctx, plan, index, first, anchor, feedback="", *, reference_copy=""):
     import litellm
 
-    from agent.llm import _get_provider_kwargs
+    from agent.model.llm import _get_provider_kwargs
     from trajectory.capture import capture_service_dispatch, service_scope
     from core.oss import get_oss
     from db.base import get_db_session

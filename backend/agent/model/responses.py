@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from contextlib import aclosing
 from typing import Any, AsyncIterator
 
-from agent.model_adapter import (
+from agent.model.adapter import (
     COMPACTION_PURPOSES,
     TRUNCATED_REPLY_NOTE,
     ChannelRun,
@@ -37,7 +37,7 @@ from agent.model_adapter import (
     tool_call_start,
 )
 from agent.timing import ProviderStream, provider_wait
-from agent.tool_payload import build_tool_definitions
+from agent.model.tool_payload import build_tool_definitions
 from core.log import create_logger
 
 log = create_logger("agent.llm")
@@ -354,7 +354,7 @@ class ResponsesAdapter:
         return WireRequest(payload, url=url, headers=headers)
 
     def classify_error(self, error: BaseException) -> str:
-        from agent.native_tool_search import NativeFeatureUnsupported
+        from agent.model.native_tool_search import NativeFeatureUnsupported
         if isinstance(error, NativeFeatureUnsupported):
             return "native_unsupported"
         return classify_model_error(error)
@@ -400,7 +400,7 @@ class ResponsesAdapter:
             native_call_decisions: dict[str, Any] = {}
             native_normalizer = None
             if native is not None:
-                from agent.native_tool_search import (
+                from agent.model.native_tool_search import (
                     NativeProtocolError,
                     OpenAIResponsesNativeNormalizer,
                 )
@@ -532,14 +532,14 @@ class ResponsesAdapter:
             await run.open(wire.body, capture_level="provider_wire")
             limits = run.progress_limits()
             if unified:
-                from agent.gateway import Observation
+                from agent.model.gateway import Observation
                 observation = Observation(model_id, request.purpose,
                     first_seconds=limits.first_progress if limits else None,
                     idle_seconds=limits.idle if limits else None)
             # One pooled client per event loop (agent.gateway); the response, not
             # the client, is closed when this request ends or is cancelled.
             from contextlib import nullcontext
-            from agent.gateway import responses_client
+            from agent.model.gateway import responses_client
             timeout = run.transport_timeout(limits)
             async with nullcontext(responses_client()) as client:
                 http_stream = ProviderStream(client.stream("POST", wire.url, headers=wire.headers,
@@ -555,7 +555,7 @@ class ResponsesAdapter:
                         await run.capture.finish("failed", reason=f"http_{resp.status_code}",
                                                  error=RuntimeError(body_text))
                         if native is not None:
-                            from agent.native_tool_search import is_explicit_native_unsupported
+                            from agent.model.native_tool_search import is_explicit_native_unsupported
 
                             if is_explicit_native_unsupported(resp.status_code, body_text):
                                 if native.record_capability is not None:
@@ -834,7 +834,7 @@ class ResponsesAdapter:
             if is_run_revoked(e):
                 raise
             if native is not None and native.record_capability is not None:
-                from agent.native_tool_search import NativeProtocolError
+                from agent.model.native_tool_search import NativeProtocolError
 
                 if isinstance(e, NativeProtocolError):
                     try:

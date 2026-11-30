@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 
 from agent.agent import AgentDef
-from agent.llm import reasoning_profile, stream_llm
+from agent.model.llm import reasoning_profile, stream_llm
 from agent.structured_output import TOOL_NAME, create_structured_output_tool
 from agent.suggestion_context import load_context
 from bus import bus

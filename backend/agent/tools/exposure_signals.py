@@ -23,7 +23,7 @@ from db.models.video_job import VideoJob
 from db.models.video_production import VideoApproval, VideoProduction
 
 if TYPE_CHECKING:
-    from agent.tool_exposure import ExposureSignals
+    from agent.tools.exposure import ExposureSignals
 
 
 _URL = re.compile(r'https?://[^\s<>"\']+', re.IGNORECASE)
@@ -331,7 +331,7 @@ async def collect_exposure_signals(
     nowhere else and queries nothing.
     """
 
-    from agent.tool_exposure import ExposureSignals
+    from agent.tools.exposure import ExposureSignals
 
     task_text, urls, attachment_kinds = extract_user_part_signals(last_user)
     probes = (

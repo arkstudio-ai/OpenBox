@@ -1,9 +1,3 @@
-compaction -> driver
-context_budget -> tool_payload
-model_capabilities -> compaction
-model_chat -> tool_payload
-model_responses -> tool_payload
-native_tool_search -> tool_exposure
-native_tool_search -> tool_payload
-nested_tool_runtime -> processor
-provider_request -> tool_payload
+context.compaction -> driver
+model.capabilities -> context.compaction
+model.native_tool_search -> tools.exposure

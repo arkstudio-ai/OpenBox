@@ -99,7 +99,7 @@ async def describe(ctx, *, asset_id=None, asset_ids=None, question):
                  else None) or main.model
     from core.oss import get_oss
     from core.config import get_config
-    from agent.model_resolve import resolve
+    from agent.model.resolve import resolve
     from agent.vision import supports_vision
     model, _ = resolve(model, get_config(), context="assistant image inspection")
     if not supports_vision(model):
@@ -121,8 +121,8 @@ async def describe(ctx, *, asset_id=None, asset_ids=None, question):
         raise
     except Exception as exc:
         raise AssistantError(503, "ASSISTANT_IMAGE_UNAVAILABLE", "Image could not be read; do not guess its contents") from exc
-    from agent.llm import reasoning_profile, stream_llm
-    from agent.gateway import GatewayTimeout
+    from agent.model.llm import reasoning_profile, stream_llm
+    from agent.model.gateway import GatewayTimeout
     variants = reasoning_profile(model).variants
     variant = next((value for value in ("none", "off", "low") if value in variants), None)
     instruction = ("Describe the supplied image's visible contents for a user choosing video material. "

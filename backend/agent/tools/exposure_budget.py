@@ -12,7 +12,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, Mapping
 
 if TYPE_CHECKING:
-    from agent.tool_exposure import EligibleCatalog, ExposurePlan
+    from agent.tools.exposure import EligibleCatalog, ExposurePlan
     from core.config import ToolExposureConfig
 
 
@@ -306,7 +306,7 @@ def apply_exposure_budget(
         )
     _validate_inputs(catalog, plan)
 
-    from agent.tool_exposure import BROWSER_ACTION_CHILD_IDS, LEGACY_INTENT_TABLE
+    from agent.tools.exposure import BROWSER_ACTION_CHILD_IDS, LEGACY_INTENT_TABLE
 
     # Rank pack members by the table the plan was routed with (B3).
     pack_table = plan.pack_table or LEGACY_INTENT_TABLE

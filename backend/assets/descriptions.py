@@ -65,7 +65,7 @@ async def claim():
 
 
 def caption_model(config):
-    from agent.model_resolve import configured_models, is_available
+    from agent.model.resolve import configured_models, is_available
     from agent.vision import supports_vision
 
     preferred = config.asset_description.model
@@ -92,7 +92,7 @@ async def image_input(row) -> str:
 
 
 async def caption(row):
-    from agent.llm import reasoning_profile, stream_llm
+    from agent.model.llm import reasoning_profile, stream_llm
     from assistant.policy import require_membership
     from assistant.service import ensure_main_session
     from core.config import get_config
@@ -154,7 +154,7 @@ async def process(row):
     except asyncio.CancelledError:
         raise  # expiry recovers this exact work after a restart
     except Exception as exc:
-        from agent.gateway import GatewayTimeout
+        from agent.model.gateway import GatewayTimeout
         if isinstance(exc, GatewayTimeout):
             retry_seconds = 2
         log.warning("Image description failed asset=%s attempt=%s error=%s", row.id,

@@ -4,14 +4,14 @@ from __future__ import annotations
 import re
 from typing import Iterable, Mapping
 
-from agent.tool_exposure import (
+from agent.tools.exposure import (
     AGENT_RESIDENT_IDS,
     _infer_identity,
     build_eligible_catalog,
     portable_plan,
     preferred_editor_id,
 )
-from agent.tool_exposure_budget import apply_exposure_budget
+from agent.tools.exposure_budget import apply_exposure_budget
 from core import config as core_config
 from core.config import agent_tuning_enabled
 from core.log import create_logger

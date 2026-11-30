@@ -199,7 +199,7 @@ async def owned_images(ctx, ids):
 async def ask(ctx, name, schema, guide, data, images, *, attempts=2, max_tokens=6000, timeout=90,
               reasoning_effort=None):
     import litellm
-    from agent.llm import _get_provider_kwargs
+    from agent.model.llm import _get_provider_kwargs
     from trajectory.capture import capture_service_dispatch, service_scope
 
     urls = await owned_images(ctx, images)

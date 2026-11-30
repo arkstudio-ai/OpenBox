@@ -85,7 +85,7 @@ class ModelCapabilities:
 
 def model_capabilities(model_id: str) -> ModelCapabilities:
     """Resolve ``model_id``'s row of the capability table."""
-    from agent.compaction import get_model_context_limit
+    from agent.context.compaction import get_model_context_limit
     from agent.vision import supports_vision
 
     provider = _detect_provider(model_id)

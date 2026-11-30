@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 from agent.execution_space import BoundExecutionSpace, using_execution_space
-from agent.tool_permission import ToolPermissionPolicy
+from agent.tools.permission import ToolPermissionPolicy
 from bus import bus
 from bus.events import TOOL_RUNNING, TOOL_COMPLETED, TOOL_ERROR
 from tool.tool import ToolResult, ToolContext
@@ -351,7 +351,7 @@ class ToolHooks(ToolPermissionPolicy):
         # own card even while a sibling body is running.
         run_ctx.part_id = part_id
         if tool_id in {"batch", "browser_action"} and run_ctx.session_id and run_ctx.message_id:
-            from agent.nested_tool_runtime import NestedToolRuntime
+            from agent.tools.nested_runtime import NestedToolRuntime
 
             run_ctx._nested_tool_runtime = NestedToolRuntime(self, run_ctx)
 
@@ -783,7 +783,7 @@ class ToolHooks(ToolPermissionPolicy):
 
     @staticmethod
     def _patch_targets(args):
-        from agent.catalogue_sources import tool_catalog
+        from agent.tools.catalogue_sources import tool_catalog
         catalog = tool_catalog("builtin")
         if catalog is None:
             raise ValueError("Patch permission targets unavailable")
@@ -824,7 +824,7 @@ class ToolHooks(ToolPermissionPolicy):
             # server/URI tuple through a fixed-size, unambiguous subject before
             # the executor can fetch any body bytes. Existing rule evaluation
             # remains last-match-wins.
-            from agent.catalogue_sources import tool_catalog
+            from agent.tools.catalogue_sources import tool_catalog
             catalog = tool_catalog("mcp")
             if catalog is None:
                 raise ValueError("MCP resource permission targets unavailable")

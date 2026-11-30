@@ -43,7 +43,7 @@ def deferred_tools(tools, load):
 
         description = info.description
         if tool_id in {"skill", "skill_search"}:
-            from agent.catalogue_sources import tool_catalog
+            from agent.tools.catalogue_sources import tool_catalog
             catalog = tool_catalog("skill")
             if catalog is not None:
                 description = catalog.deferred_description(tool_id)

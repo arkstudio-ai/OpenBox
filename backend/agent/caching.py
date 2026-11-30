@@ -9,7 +9,7 @@ the request-level ``prompt_cache_key`` the adapters send instead.
 import copy
 import hashlib
 
-from agent.model_capabilities import prompt_cache_markers
+from agent.model.capabilities import prompt_cache_markers
 from core.log import create_logger
 
 log = create_logger("agent.caching")

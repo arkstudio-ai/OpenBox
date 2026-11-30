@@ -33,22 +33,23 @@ from dataclasses import dataclass
 from typing import Mapping
 
 from agent.agent import get_agent
-from agent.context_pressure import compact_after_overflow
+from agent.context.pressure import compact_after_overflow
 from agent.doom_loop import DOOM_LOOP_THRESHOLD, is_repeat_of_recent
 from agent.driver import LeaseLostError
 from agent.extensions import Outcome, outcome_of, refusal_of
 from agent.hooks import ToolHooks
-from agent.llm import provider_tool_binding, stream_llm
-from agent.tool_runtime import StepToolBinding
+from agent.model.llm import provider_tool_binding, stream_llm
+from agent.tools.runtime import StepToolBinding
 from agent.model.stream import iter_until_abort as _iter_until_abort
-from agent.provider_retry import (  # noqa: F401 - the replay limits are re-exported for tests
+from agent.model.provider_retry import (  # noqa: F401 - the replay limits are re-exported for tests
     MAX_STREAM_REPLAYS,
     _REPLAY_UNSAFE_EVENTS,
     replay_interrupted_stream,
 )
-from agent.retry import ContextOverflowError, is_context_overflow, is_retryable, retry_delay
+from agent.model.retry import ContextOverflowError, is_context_overflow, is_retryable, retry_delay
+from agent.tools.result_metadata import PERSISTED_TOOL_METADATA_KEYS, persisted_tool_metadata
 from agent.step_result import StepOutcome, StepResult  # noqa: F401 - re-exported for the loop and tests
-from agent.tool_scheduler import (
+from agent.tools.scheduler import (
     DEFAULT_TOOL_BODY_TIMEOUT_SECONDS,
     ScheduledToolCall,
     ToolCallPreparation,
@@ -76,29 +77,6 @@ log = create_logger("agent.processor")
 #: later provider.
 MAX_CALL_ID = 64
 _CALL_ID_ILLEGAL = re.compile(r"[^A-Za-z0-9_-]")
-
-PERSISTED_TOOL_METADATA_KEYS = frozenset({
-    "guided_action_finished",
-    "exit_code", "blocked", "truncated", "count", "duration",
-    "batch_size", "timings", "lease",
-    "child_session_id", "subagent_type", "task_handoff_id",
-    "task_outbox_completed", "questions", "answers", "takeover",
-    # SQL version references survive replay; temporary memory bodies are
-    # rematerialized from current authority before a model receives them.
-    "transient_memory_refs",
-    # The assistant's memory write receipt, rendered as "已记住 · 撤销".
-    "assistant_memory",
-    # Validation tools use these to stop an unchanged retry immediately while
-    # still replaying the original, structured result in full to the model.
-    "validation_failed", "retry_requires_changed_args", "failure_code",
-    "do_not_retry", "outcome_unknown", "manual_review", "operation_key",
-    "asset_id", "asset_ids", "requested_count", "received_count", "missing_count",
-    "completed_count", "failed_count", "remaining_count",
-    "max_batch_calls", "requested_calls",
-    # Skill body digest and the unchanged-reload marker: later steps decide
-    # from these whether a body is still in context (tool/skill_tool.py, A5/A6).
-    "skill_sha256", "skill_unchanged",
-})
 
 # A browser can disappear at any point in a long model response. The first
 # chunk and the final aggregate were previously the only durable copies, so a
@@ -136,14 +114,6 @@ def _needs_runtime_preparation(tool_info, args, lookup, provider_to_canonical=No
                                  item.get("parameters") if isinstance(item, dict) else None)):
             return True
     return False
-
-
-def persisted_tool_metadata(metadata: dict | None) -> dict:
-    """Keep UI/diagnostic tool metadata while dropping internal payloads."""
-    return {
-        key: value for key, value in (metadata or {}).items()
-        if key in PERSISTED_TOOL_METADATA_KEYS
-    }
 
 
 def unchanged_validation_failure(
@@ -1328,7 +1298,7 @@ async def _prepare_tool_call(s: _Step, state: dict, tc_event: dict) -> ToolCallP
             if "capability_search" in s.visible_wire_names and agent_tuning_enabled(
                 "tool_name_listing", getattr(s.ctx, "workspace_id", None)
             ):
-                from agent.prompt_visibility import UNMATERIALIZED_TOOL_HINT
+                from agent.tools.prompt_visibility import UNMATERIALIZED_TOOL_HINT
                 tool_part.error += " " + UNMATERIALIZED_TOOL_HINT
         return ToolCallPreparation.ready(_ToolCallOutcome(tool_part))
 

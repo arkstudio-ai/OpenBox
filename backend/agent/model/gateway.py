@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from agent.stream_deadline import ModelResponseDeadline
+from agent.model.stream_deadline import ModelResponseDeadline
 from core.log import create_logger
 
 log = create_logger("agent.gateway")
@@ -179,7 +179,7 @@ def sdk_client(provider, timeout):
     if not provider.get("api_key") or not provider.get("api_base"):
         return None  # preserve SDK/environment resolution for unconfigured routes
     from openai import AsyncOpenAI
-    from agent.sse_transport import preserve_completed_sse
+    from agent.model.sse_transport import preserve_completed_sse
     client = _pooled(_clients, lambda: httpx.AsyncClient(
         timeout=timeout, event_hooks={"request": [_on_request], "response": [preserve_completed_sse]},
         limits=httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=30)))
@@ -218,7 +218,7 @@ def responses_client():
     dispatches (agent_tuning ``unified_model_channel_rules``); otherwise it
     does nothing.
     """
-    from agent.sse_transport import preserve_completed_sse
+    from agent.model.sse_transport import preserve_completed_sse
     return _pooled(_responses_clients, lambda: httpx.AsyncClient(
         event_hooks={"request": [_on_request], "response": [preserve_completed_sse]},
         limits=httpx.Limits(max_connections=None, max_keepalive_connections=20, keepalive_expiry=30)))

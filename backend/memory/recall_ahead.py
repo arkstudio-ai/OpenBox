@@ -69,7 +69,7 @@ def nothing_to_recall(query: str, user_id: str, config) -> bool:
 
 def recall_inputs(session, user_message, history, *, user_id: str, assistant_scope: bool,
                   run_id: str, model_id: str) -> RecallInputs:
-    from agent.request_messages import _recent_exchange, _visible_text
+    from agent.context.request_messages import _recent_exchange, _visible_text
     from memory.dialogue_read import completed_plan
     return RecallInputs(
         query=_visible_text(user_message),
@@ -132,7 +132,7 @@ def start(lease, batch) -> None:
 
 
 async def _recall_claimed(entry: _Early, lease, message_id: str) -> dict[str, Any] | None:
-    from agent.model_resolve import resolve as resolve_model
+    from agent.model.resolve import resolve as resolve_model
     from core.config import get_config
     from db.base import get_db_session
     from db.models.session import Session

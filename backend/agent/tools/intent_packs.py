@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Callable, Iterable
 from core.log import create_logger
 
 if TYPE_CHECKING:
-    from agent.tool_exposure import ExposureSignals
+    from agent.tools.exposure import ExposureSignals
 
 log = create_logger("agent.intent_packs")
 

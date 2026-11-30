@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from agent.intent_packs import IntentPack, IntentRequest, IntentToolPack
+from agent.tools.intent_packs import IntentPack, IntentRequest, IntentToolPack
 
 _VIDEO_ATTACHMENTS = frozenset({"video", "mp4", "mov", "m4v", "quicktime"})
 # 你拍我剪 speaks of cutting footage, not of video: 「素材传好了，帮我剪」「就这么剪」.

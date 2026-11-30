@@ -175,7 +175,7 @@ async def _check_and_compact_if_needed(
 ) -> None:
     """Check if injecting would overflow context, compact if needed."""
     from session.session import get_session
-    from agent.compaction import is_overflow, get_model_context_limit
+    from agent.context.compaction import is_overflow, get_model_context_limit
     from models.message import TokenUsage
 
     session = await get_session(session_id, user_id=user_id)
@@ -191,7 +191,7 @@ async def _check_and_compact_if_needed(
     if current_context + inject_tokens > limit * 0.9:
         log.info(f"Compacting session {session_id} before cron injection (context={current_context}, inject~{inject_tokens}, limit={limit})")
         try:
-            from agent.compaction import create_compaction, process_compaction
+            from agent.context.compaction import create_compaction, process_compaction
             from core.config import get_config
             from session.session import get_messages
             await create_compaction(session_id, auto=True, user_id=user_id)

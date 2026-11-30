@@ -156,7 +156,7 @@ def frame_times(duration: float, marks: list[float] | tuple[float, ...] = ()) ->
 
 def card_model(config) -> str:
     """The deployment's default chat model when it reads pictures, else the one the captions use."""
-    from agent.model_resolve import is_available
+    from agent.model.resolve import is_available
     from agent.vision import supports_vision
     from assets.descriptions import caption_model
     if config.model and is_available(config.model, config) and supports_vision(config.model):
@@ -241,7 +241,7 @@ def _facts(row) -> list[str]:
 
 async def read(row, ctx, *, edit_sheet: dict | None = None) -> dict:
     """Have the model look at the piece and the recipe: ``{card, meta}``; raises when it cannot."""
-    from agent.llm import reasoning_profile, stream_llm
+    from agent.model.llm import reasoning_profile, stream_llm
     from core.config import get_config
     from light import example_look, examples
     what = kind(row)

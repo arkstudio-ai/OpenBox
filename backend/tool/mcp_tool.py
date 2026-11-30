@@ -1111,7 +1111,7 @@ def _direct_payload_requires_meta(tools: dict[str, ToolInfo]) -> tuple[bool, str
     provider serializer or silently cutting the schema.
     """
     try:
-        from agent.tool_payload import measure_tool_definitions
+        from agent.model.tool_payload import measure_tool_definitions
 
         metrics = measure_tool_definitions(tools, "responses")
     except Exception as exc:

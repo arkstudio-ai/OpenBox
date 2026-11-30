@@ -86,7 +86,7 @@ def with_data(summary: dict, data) -> dict:
         message = inner.get("message")
         error = message.get("error") if isinstance(message, dict) else None
         if isinstance(error, dict) and isinstance(error.get("message"), str):
-            from agent.stream_deadline import ModelResponseDeadline
+            from agent.model.stream_deadline import ModelResponseDeadline
 
             notice = str(ModelResponseDeadline("first_progress"))
             if error.get("code") == ModelResponseDeadline.code or error["message"] == notice:

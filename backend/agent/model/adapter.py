@@ -33,7 +33,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from agent.model_capabilities import Channel, ModelCapabilities
+from agent.model.capabilities import Channel, ModelCapabilities
 from agent.recording import begin_model_call, chunk_blocks
 from core.log import create_logger
 
@@ -173,7 +173,7 @@ class ChannelRun:
         return self.capture.stream_chunks(stream, chunk_blocks(self.channel))
 
     def progress_limits(self):
-        from agent.stream_deadline import limits_for
+        from agent.model.stream_deadline import limits_for
         request = self.request
         return limits_for(request.model_id, request.variant, request.purpose)
 
@@ -331,7 +331,7 @@ def settle_finish(purpose: str, finish_reason: str | None, *, received_text: boo
 
 def provider_http_error(status_code: int, message: str, headers: Mapping[str, str]) -> Exception:
     """An HTTP failure before streaming: retryable for 408, 429 and 5xx."""
-    from agent.retry import RetryableError
+    from agent.model.retry import RetryableError
     if status_code == 408 or status_code == 429 or status_code >= 500:
         return RetryableError(message, status_code=status_code, headers=dict(headers))
     return Exception(message)
@@ -349,8 +349,8 @@ def classify_model_error(error: BaseException) -> str:
     a transient failure (rate_limit, unavailable, network, timeout) is exactly
     one the retry policy would retry before any output arrived.
     """
-    from agent.retry import ContextOverflowError, _error_status_code, is_context_overflow, is_retryable
-    from agent.stream_deadline import ModelResponseDeadline
+    from agent.model.retry import ContextOverflowError, _error_status_code, is_context_overflow, is_retryable
+    from agent.model.stream_deadline import ModelResponseDeadline
 
     if isinstance(error, OutputLimitReached):
         return "output_limit"

@@ -29,7 +29,7 @@ class DishCandidates(BaseModel):
 
 
 async def _read_menu(row, assets):
-    from agent.llm import reasoning_profile, stream_llm
+    from agent.model.llm import reasoning_profile, stream_llm
     from core.config import get_config
     from tool.tool import ToolContext
 

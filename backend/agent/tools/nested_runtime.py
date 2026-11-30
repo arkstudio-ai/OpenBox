@@ -222,7 +222,7 @@ class NestedToolRuntime:
                 metadata={"error": True, "failure_code": "nested_missing_result"},
             )
 
-        from agent.processor import persisted_tool_metadata
+        from agent.tools.result_metadata import persisted_tool_metadata
 
         failed = bool(result.metadata.get("error") or result.metadata.get("blocked"))
         call.part.status = ToolStatus.ERROR if failed else ToolStatus.COMPLETED

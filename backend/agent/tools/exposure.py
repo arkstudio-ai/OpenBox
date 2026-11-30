@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Iterable, Literal, Mapping
 
-from agent.intent_packs import (
+from agent.tools.intent_packs import (
     IntentPack,
     IntentPackTable,
     IntentRequest,
@@ -212,7 +212,7 @@ class ExposureSignals:
 
 def _normalized_schema(tool: ToolInfo) -> dict:
     # Local import avoids an import cycle while agent.llm constructs adapters.
-    from agent.llm import _tool_parameters_schema
+    from agent.model.llm import _tool_parameters_schema
 
     return _tool_parameters_schema(tool)
 
@@ -254,7 +254,7 @@ def build_eligible_catalog(tools: Mapping[str, ToolInfo]) -> EligibleCatalog:
         # Budget the actual provider envelope, including function wrappers and
         # array punctuation. Summing singleton arrays is a conservative bound
         # for the combined array, independent of the selected provider dialect.
-        from agent.tool_payload import build_tool_definitions
+        from agent.model.tool_payload import build_tool_definitions
         schema_chars = max(len(json.dumps(
             build_tool_definitions({provider_name: tool}, dialect),
             ensure_ascii=False, separators=(",", ":"),

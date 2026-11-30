@@ -80,7 +80,7 @@ async def _picture(key: str) -> str:
 
 async def read(row, ctx) -> str:
     """Have the vision model describe the example's look; raises when it cannot."""
-    from agent.llm import reasoning_profile, stream_llm
+    from agent.model.llm import reasoning_profile, stream_llm
     from assets.descriptions import caption_model
     from core.config import get_config
     output = readable(row)

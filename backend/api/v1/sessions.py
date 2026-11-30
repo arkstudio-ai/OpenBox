@@ -77,7 +77,7 @@ async def create_session(
     identity: dict = Depends(require_scope("sessions:write")),
 ):
     from agent.agent import default_agent_name
-    from agent.model_resolve import resolve as resolve_model
+    from agent.model.resolve import resolve as resolve_model
     from auth.quota import check_session_quota
     from core.config import get_config
 

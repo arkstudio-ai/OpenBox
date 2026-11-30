@@ -9,7 +9,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from agent.tool_payload import build_tool_definitions, proxy_token_count
+from agent.model.tool_payload import build_tool_definitions, proxy_token_count
 
 
 @dataclass(frozen=True)
@@ -69,7 +69,7 @@ def count_payload(value: Any) -> int:
 
 
 def request_payload(model_id: str, messages: list[dict], prefix: RequestPrefix) -> dict:
-    from agent.llm import (_needs_responses_api, build_litellm_messages,
+    from agent.model.llm import (_needs_responses_api, build_litellm_messages,
                            build_responses_input, history_has_tool_calls)
 
     if _needs_responses_api(model_id):
@@ -83,7 +83,7 @@ def request_payload(model_id: str, messages: list[dict], prefix: RequestPrefix) 
 
 
 def threshold_tokens(model_id: str, *, output_tokens: int = 0) -> int:
-    from agent.compaction import get_model_context_limit
+    from agent.context.compaction import get_model_context_limit
     from core.config import get_config
 
     cfg = get_config().compaction
@@ -95,9 +95,9 @@ def threshold_tokens(model_id: str, *, output_tokens: int = 0) -> int:
 def measure_request(model_id: str, messages: list[dict], prefix: RequestPrefix,
                     *, max_output_tokens: int | None = None,
                     observed_tokens: int = 0) -> ContextBudget:
-    from agent.compaction import get_model_context_limit
+    from agent.context.compaction import get_model_context_limit
     from agent.timing import span
-    from agent.llm import request_output_tokens
+    from agent.model.llm import request_output_tokens
 
     with span("request.measure_context"):
         output = request_output_tokens(model_id, prefix.variant, max_output_tokens)
@@ -110,8 +110,8 @@ def measure_request(model_id: str, messages: list[dict], prefix: RequestPrefix,
 
 
 def summary_output_tokens(model_id: str, prefix: RequestPrefix) -> int:
-    from agent.compaction import get_model_context_limit
-    from agent.llm import request_output_tokens
+    from agent.context.compaction import get_model_context_limit
+    from agent.model.llm import request_output_tokens
     from core.config import get_config
 
     requested = min(get_config().compaction.max_tokens, max(256, get_model_context_limit(model_id) // 4))

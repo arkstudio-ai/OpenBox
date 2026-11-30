@@ -39,7 +39,7 @@ async def summarize(transcript: str, previous: str = "", *, final: bool = False,
                     timeout: float | None = None) -> str:
     """A working brief (≤800 chars) or final recap (≤300); empty on failure."""
     from core.config import get_config
-    from agent.model_resolve import resolve
+    from agent.model.resolve import resolve
     if not transcript.strip():
         return previous
     config = get_config()
@@ -68,7 +68,7 @@ async def warm(model: str) -> None:
     every check timed out. A HEAD response of any status only warms the pool.
     """
     import time
-    from agent.llm import _get_provider_kwargs
+    from agent.model.llm import _get_provider_kwargs
     from memory.providers.common import shared_client
     provider = _get_provider_kwargs(model)
     base_url = (provider.get("api_base") or "").rstrip("/")
@@ -89,7 +89,7 @@ async def warm(model: str) -> None:
 
 async def complete(model: str, system: str, text: str, timeout: float, *, meter=None) -> str:
     """One plain completion with the model's reasoning turned down as far as it goes."""
-    from agent.llm import _get_provider_kwargs, _needs_responses_api, reasoning_profile
+    from agent.model.llm import _get_provider_kwargs, _needs_responses_api, reasoning_profile
     provider = _get_provider_kwargs(model)
     api_key, base_url = provider.get("api_key"), (provider.get("api_base") or "").rstrip("/")
     if not api_key or not base_url:
@@ -107,7 +107,7 @@ async def complete(model: str, system: str, text: str, timeout: float, *, meter=
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}]}
         if effort:
             payload["reasoning_effort"] = effort  # flat, as the qwen route expects it
-    from agent.gateway import Observation
+    from agent.model.gateway import Observation
     from memory.providers.common import shared_client
     observation = Observation(model, "voice_summary")
     try:

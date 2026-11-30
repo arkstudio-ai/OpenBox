@@ -125,7 +125,7 @@ async def _vision(frames: list[tuple[float, str]], *, duration: float, orientati
     """One vision call over the timed frames; its tokens are inside the per-minute price."""
     import litellm
 
-    from agent.llm import _get_provider_kwargs
+    from agent.model.llm import _get_provider_kwargs
     from question.runtime import assert_current
 
     await assert_current("request")

@@ -16,7 +16,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from agent.catalogue_sources import tool_catalog
+from agent.tools.catalogue_sources import tool_catalog
 from core.log import create_logger
 from permission.permission import Rule, disabled_tools
 from tool.registry import get_tools_for_agent
@@ -250,7 +250,7 @@ async def resolve_step_tools(
     if defer_remote and include_discovery and "capability_search" in tools:
         # No directory IO until the model actually requests a capability or
         # Skill. This is structural, not a classifier for user expressions.
-        from agent.deferred_tools import deferred_tools
+        from agent.tools.deferred import deferred_tools
         async def load():
             return await resolve_step_tools(
                 agent_def, sandbox, config_rules, user_id=user_id,

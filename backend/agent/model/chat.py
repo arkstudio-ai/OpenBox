@@ -8,7 +8,7 @@ from __future__ import annotations
 from contextlib import aclosing
 from typing import Any, AsyncIterator
 
-from agent.model_adapter import (
+from agent.model.adapter import (
     TRUNCATED_REPLY_NOTE,
     ChannelRun,
     ModelRequest,
@@ -24,9 +24,9 @@ from agent.model_adapter import (
     tool_call_event,
     tool_call_start,
 )
-from agent.model_capabilities import THINKING_OUTPUT_RESERVE
+from agent.model.capabilities import THINKING_OUTPUT_RESERVE
 from agent.timing import provider_wait
-from agent.tool_payload import build_tool_definitions
+from agent.model.tool_payload import build_tool_definitions
 from core.log import create_logger
 
 log = create_logger("agent.llm")
@@ -174,7 +174,7 @@ class ChatCompletionsAdapter:
         return classify_model_error(error)
 
     async def stream(self, request: ModelRequest, run: ChannelRun) -> AsyncIterator[dict]:
-        from agent.gateway import Observation, close_stream, sdk_client
+        from agent.model.gateway import Observation, close_stream, sdk_client
         model_id = request.model_id
         response = observation = None
         outcome, gateway_error = "cancelled", None

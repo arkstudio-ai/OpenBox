@@ -355,7 +355,7 @@ async def _get_session_summary(job: dict) -> str:
 async def _generate_summary(messages, job: dict) -> str:
     """Generate a summary of conversation history using LLM."""
     from agent.context.history import to_llm_messages
-    from agent.llm import stream_llm
+    from agent.model.llm import stream_llm
 
     llm_messages = to_llm_messages(messages)
 

@@ -1,0 +1,32 @@
+"""Metadata retained on persisted direct and nested tool results."""
+
+PERSISTED_TOOL_METADATA_KEYS = frozenset({
+    "guided_action_finished",
+    "exit_code", "blocked", "truncated", "count", "duration",
+    "batch_size", "timings", "lease",
+    "child_session_id", "subagent_type", "task_handoff_id",
+    "task_outbox_completed", "questions", "answers", "takeover",
+    # SQL version references survive replay; temporary memory bodies are
+    # rematerialized from current authority before a model receives them.
+    "transient_memory_refs",
+    # The assistant's memory write receipt, rendered as "已记住 · 撤销".
+    "assistant_memory",
+    # Validation tools use these to stop an unchanged retry immediately while
+    # still replaying the original, structured result in full to the model.
+    "validation_failed", "retry_requires_changed_args", "failure_code",
+    "do_not_retry", "outcome_unknown", "manual_review", "operation_key",
+    "asset_id", "asset_ids", "requested_count", "received_count", "missing_count",
+    "completed_count", "failed_count", "remaining_count",
+    "max_batch_calls", "requested_calls",
+    # Skill body digest and the unchanged-reload marker: later steps decide
+    # from these whether a body is still in context (tool/skill_tool.py, A5/A6).
+    "skill_sha256", "skill_unchanged",
+})
+
+
+def persisted_tool_metadata(metadata: dict | None) -> dict:
+    """Keep UI/diagnostic tool metadata while dropping internal payloads."""
+    return {
+        key: value for key, value in (metadata or {}).items()
+        if key in PERSISTED_TOOL_METADATA_KEYS
+    }

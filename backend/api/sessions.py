@@ -196,7 +196,7 @@ async def _remember_model(session, requested: str | None, user_id: str) -> str:
     where it returns an opaque "no channel for model X" that the retry layer
     attempts five times before the turn fails.
     """
-    from agent.model_resolve import resolve as resolve_model
+    from agent.model.resolve import resolve as resolve_model
 
     chosen, _dropped = resolve_model(requested or session.model, get_config(),
                                      context=f"session {session.id}")
@@ -236,7 +236,7 @@ async def _remember_video_resolution(session, requested: str | None, user_id: st
 
 def _resolve_prompt_model(session, requested: str | None) -> str:
     """Resolve the queued turn without mutating a currently running Session."""
-    from agent.model_resolve import resolve as resolve_model
+    from agent.model.resolve import resolve as resolve_model
 
     chosen, _dropped = resolve_model(
         requested or session.model,
@@ -278,7 +278,7 @@ async def _remember_variant(
 
 def _checked_variant(model_id: str, requested: str | None) -> str | None:
     """Validate a reasoning choice against the exact configured model route."""
-    from agent.llm import validate_reasoning_variant
+    from agent.model.llm import validate_reasoning_variant
 
     try:
         return validate_reasoning_variant(model_id, requested)
@@ -519,7 +519,7 @@ async def create_session(
     config = get_config()
     await check_session_quota(user_id, config)
     # Validate at birth so a retired model never gets stored in the first place.
-    from agent.model_resolve import resolve as resolve_model
+    from agent.model.resolve import resolve as resolve_model
     model, _ = resolve_model(body.model, config, context="new session")
     variant = _checked_variant(model, body.variant)
     session = await session_mod.create_session(
@@ -1357,7 +1357,7 @@ async def summarize_session(
     session = await _require_session_owned(session_id, current_user)
     await _require_legacy_mutation(session, user_id)
     lease = await _reserve_prompt_run(session_id, user_id, require_unlinked=True)
-    from agent.compaction import create_compaction
+    from agent.context.compaction import create_compaction
     try:
         message = await create_compaction(
             session_id,

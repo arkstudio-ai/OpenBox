@@ -71,7 +71,7 @@ class ReadBudget:
 def tokens(text: str) -> int:
     # Use the same locally cached tokenizer as provider payload measurement;
     # never download a vocabulary from the reply's critical path.
-    from agent.tool_payload import proxy_token_count
+    from agent.model.tool_payload import proxy_token_count
     return proxy_token_count(text)
 
 

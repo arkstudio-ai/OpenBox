@@ -7,7 +7,7 @@ from itertools import combinations
 
 from pydantic import BaseModel, Field, field_validator
 
-from agent.tool_exposure import EligibleCatalog, RevealBudgetExceeded
+from agent.tools.exposure import EligibleCatalog, RevealBudgetExceeded
 from tool.tool import ToolContext, ToolResult, define_tool
 
 

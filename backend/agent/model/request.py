@@ -13,10 +13,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from agent.extensions import AdmissionReceiptCheck
-from agent.llm import history_has_tool_calls
+from agent.model.llm import history_has_tool_calls
 from agent.step_result import StepOutcome, StepResult
 from agent.timing import span as latency_span
-from agent.tool_payload import build_tool_definitions
+from agent.model.tool_payload import build_tool_definitions
 
 
 MAX_PROVIDER_PREFIX_REBUILDS = 8

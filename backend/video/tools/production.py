@@ -34,6 +34,8 @@ from video.tools.receipts import job_lines as _job_lines, reuse_origin_lines as 
 
 # Older hosts import these operation helpers from the tool module.
 from video.jobs import (
+    daily_submit_count as _daily_submit_count,
+    remaining_daily_submits,
     attach_completed as _attach_completed,
     close_refused_submit as _close_refused_submit,
     copy_provider_video_to_oss as _copy_provider_video_to_oss,
@@ -68,6 +70,7 @@ from video.providers.generation import (
     public_error as _public_error,
 )
 from video.transcription import (
+    normalize_spoken_text,
     VideoTranscriptionTarget,
     configured_transcription_target as _configured_transcription_target,
     provider_transcribe as _provider_transcribe,
@@ -619,17 +622,6 @@ _SILENT_CUES = re.compile(
     re.IGNORECASE,
 )
 
-_SPOKEN_PUNCT = re.compile(r"[\s。！？；：，、,.!?;:…·~—\-\"\'“”‘’（）()《》<>【】\[\]]+")
-_SPOKEN_FILLERS = "嗯呃唔诶哦噢喔呀啊吧呢啦嘛"
-
-
-def normalize_spoken_text(value: str) -> str:
-    """What is audible: punctuation, fillers, letter case and Unicode form do not count (mirrors lint_prompt.py)."""
-    import unicodedata
-    compact = _SPOKEN_PUNCT.sub("", unicodedata.normalize("NFC", value or "")).casefold()
-    return compact.translate({ord(char): None for char in _SPOKEN_FILLERS})
-
-
 def resolve_spoken_line(
     prompt: str, *, spoken_line: str | None, no_speech: bool, generate_audio: bool,
     native_dialogue: bool = False,
@@ -942,37 +934,6 @@ async def _check_submit_budget(ctx: ToolContext) -> None:
         raise _RequestError(
             f"daily video generation limit reached ({used}/{limit} in the last 24h); "
             "tell the user rather than retrying"
-        )
-
-
-async def remaining_daily_submits(ctx: ToolContext) -> int | None:
-    from core.config import get_config
-
-    limit = get_config().video_generation.daily_job_limit
-    return max(0, limit - await _daily_submit_count(ctx)) if limit > 0 else None
-
-
-async def _daily_submit_count(ctx: ToolContext) -> int:
-    from sqlalchemy import func
-
-    from db.base import get_db_session
-    from db.models.video_job import VideoJob
-
-    since = datetime.now(timezone.utc) - timedelta(days=1)
-    async with get_db_session() as db:
-        return int(
-            (
-                await db.execute(
-                    select(func.count())
-                    .select_from(VideoJob)
-                    .where(
-                        VideoJob.user_id == ctx.user_id,
-                        VideoJob.kind == "segment",
-                        VideoJob.created_at >= since,
-                    )
-                )
-            ).scalar_one()
-            or 0
         )
 
 

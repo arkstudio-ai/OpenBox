@@ -1184,7 +1184,7 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
                     artwork = [{"asset_id": image.id, "name": image.name} for image in images]
                 if (exact_remake or gallery_remake) and body.action == "render":
                     from tool.framework.tool import ToolContext
-                    from video.tools.production import remaining_daily_submits
+                    from video.jobs import remaining_daily_submits
 
                     existing_shots = {job["key"].removeprefix(prefix + ":").partition(":")[0] for job in existing
                                       if job["kind"] == "segment" and job["key"].startswith(prefix + ":shot")

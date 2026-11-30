@@ -74,57 +74,88 @@ async def _complete(result, ctx, *, legacy_reuse=False):
     return await vp._owned_job(job.id, ctx, "segment")
 
 
-async def test_original_job_recovers_after_switching_new_submissions_to_another_platform(generation, monkeypatch):
+async def test_original_job_recovers_after_switching_new_submissions_to_another_platform(monkeypatch):
+    from pathlib import Path
     from unittest.mock import Mock, call
 
-    from core.config import get_config
+    from core.config import ProviderConfig
+    from tool.framework import registry
     from video import job_recovery, jobs
-    from video.providers import ark, generation as service
 
+    old = VideoModelConfig(id="MiniMax-H3", provider="first", channel="sd2", resolutions=["720p"])
+    new = VideoModelConfig(id="doubao-seedance-2-0-260128", provider="second", channel="ark",
+                           resolutions=["720p"])
+    config = OpenBoxConfig(
+        provider={
+            "first": ProviderConfig(base_url="https://old-video.invalid", api_key="test-old"),
+            "second": ProviderConfig(base_url="https://new-video.invalid", api_key="test-new"),
+        },
+        video_generation=VideoGenerationConfig(model=old.id, models=[old, new], dedupe=True, daily_job_limit=0),
+    )
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    resolve = Mock(wraps=providers.resolve_route)
+    monkeypatch.setattr(providers, "resolve_route", resolve)
+
+    # Exercise the installed production catalogue and the checked-in Skill through its public tool.
+    monkeypatch.chdir(Path(__file__).resolve().parents[2])
+    monkeypatch.setattr(registry, "_tools", {})
+    registry.register_builtin_tools(load_custom=False)
+    skill = registry.get_tool("skill")
+    generate = registry.get_tool("video_generate")
     ctx = await _context()
-    old, settings = service.configured_target(None)
-    first = await vp.execute_generate(generation.args, ctx)
-    assert first.metadata["status"] == "queued", first.output
-    job = await jobs.owned_job(first.metadata["job_id"], ctx, "segment")
-    assert job.provider_task_id == "provider-take-1"
+    guide = await skill.execute(skill.parameters(skill="video-production"), ctx)
+    assert guide.metadata["skill_sha256"]
+    assert 'video_generate(action="models")' in guide.output
+    assert generate is vp.video_generate_tool
 
-    # Both submissions use the same public tool and arguments exposed to an existing Skill.
-    new = replace(old, channel="ark", model="doubao-seedance-2-0-260128", base_url="https://new-video.invalid")
-    settings.model = new.model
-    settings.models.append(VideoModelConfig(id=new.model, channel="ark", resolutions=["720p"]))
-    assert get_config().video_generation.model == new.model
-    configured = Mock(side_effect=lambda model=None: (old if model == old.model else new, settings))
-    monkeypatch.setattr(service, "configured_target", configured)
-    new_adapter = Mock(wraps=ark)
-    new_adapter.submit = AsyncMock(return_value={"id": "new-platform-task", "status": "queued"})
-    new_adapter.status = AsyncMock(side_effect=AssertionError("the new platform does not own the original job"))
-    monkeypatch.setitem(service._ADAPTERS, "ark", new_adapter)
-    ctx = replace(ctx, sandbox=object())
-    another = await vp.execute_generate(generation.args.model_copy(update={
-        "idempotency_key": "new-platform", "model": None, "prompt": "A new shot on the second platform.",
-    }), ctx)
-    assert another.metadata["status"] == "queued", another.output
-    assert (await jobs.owned_job(another.metadata["job_id"], ctx, "segment")).provider_task_id == "new-platform-task"
-    configured.reset_mock()
+    old_post = ("POST", "old-video.invalid", "/v1/videos")
+    new_post = ("POST", "new-video.invalid", "/api/v3/contents/generations/tasks")
+    old_poll = ("GET", "old-video.invalid", "/v1/videos/old-task")
+    replies = {
+        old_post: [{"id": "old-task", "status": "queued"}],
+        new_post: [{"id": "new-task", "status": "queued"}],
+        old_poll: [{"status": "in_progress"}, {"status": "completed", "url": "https://cdn.invalid/v.mp4"}],
+    }
+    wire_calls = []
 
-    poll = AsyncMock(side_effect=[
-        {"status": "in_progress"}, {"status": "completed", "url": "https://cdn.example/v.mp4"},
-    ])
-    monkeypatch.setattr(providers, "status", poll)
+    def handle(request):
+        key = (request.method, request.url.host, request.url.path)
+        wire_calls.append(key)
+        return httpx.Response(200, json=replies[key].pop(0))
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(handle), **kw))
+    monkeypatch.setattr("core.oss.get_oss", lambda: object())
     monkeypatch.setattr(jobs, "copy_provider_video_to_oss", AsyncMock(return_value=4321))
     deliver = AsyncMock(return_value="/workspace/videos/v.mp4")
     monkeypatch.setattr(jobs, "materialize_asset", deliver)
-    status = await vp.execute_generate(vp.VideoGenerateArgs(action="status", job_id=job.id), ctx)
+
+    # Same shot, same Skill and tool schema. Each intentional new take has its own paid key.
+    shot = dict(action="submit", prompt="A couple walking through a park after the rain.",
+                resolution="720p", ratio="9:16", duration=4)
+    first = await generate.execute(generate.parameters(**shot, idempotency_key="take-1"), ctx)
+    assert first.metadata["status"] == "queued", first.output
+    job = await jobs.owned_job(first.metadata["job_id"], ctx, "segment")
+    config.video_generation.model = new.id
+    second = await generate.execute(generate.parameters(**shot, idempotency_key="take-2"), ctx)
+    assert second.metadata["status"] == "queued", second.output
+    next_job = await jobs.owned_job(second.metadata["job_id"], ctx, "segment")
+    for row, entry, task in [(job, old, "old-task"), (next_job, new, "new-task")]:
+        assert (row.model, row.provider_task_id) == (entry.id, task)
+        route = resolve(entry.id, config)
+        assert (route.provider, route.channel) == (entry.provider, entry.channel)
+        assert row.request_data["provider_route_fingerprint"] == providers.provider_route_fingerprint(route)
+    assert job.request_data["provider_route_fingerprint"] != next_job.request_data["provider_route_fingerprint"]
+
+    resolve.reset_mock()
+    status = await generate.execute(generate.parameters(action="status", job_id=job.id), ctx)
     assert status.metadata["status"] == "in_progress", status.output
     assert await job_recovery._recover_job(await jobs.owned_job(job.id, ctx, "segment")) is True
-    fetched = await vp.execute_generate(vp.VideoGenerateArgs(action="fetch", job_id=job.id), ctx)
+    fetched = await generate.execute(generate.parameters(action="fetch", job_id=job.id), replace(ctx, sandbox=object()))
     assert fetched.metadata["asset_id"] == job.output_asset_id
     assert fetched.metadata["path"] == "/workspace/videos/v.mp4"
-    assert configured.call_args_list == [call(old.model), call(old.model)]
-    assert poll.await_args_list == [call(old, job.provider_task_id)] * 2
-    assert len(generation.calls) == 1
-    new_adapter.submit.assert_awaited_once()
-    new_adapter.status.assert_not_awaited()
+    assert resolve.call_args_list == [call(old.id, config), call(old.id, config)]
+    assert wire_calls == [old_post, new_post, old_poll, old_poll]
     deliver.assert_awaited_once()
     assert (await jobs.owned_job(job.id, ctx, "segment")).attempt == 1
 

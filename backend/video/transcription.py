@@ -2,10 +2,22 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass
 from typing import Any
 
 from video.providers.router import auth_header
+
+
+_SPOKEN_PUNCT = re.compile(r"[\s。！？；：，、,.!?;:…·~—\-\"\'“”‘’（）()《》<>【】\[\]]+")
+_SPOKEN_FILLERS = "嗯呃唔诶哦噢喔呀啊吧呢啦嘛"
+
+
+def normalize_spoken_text(value: str) -> str:
+    """What is audible: punctuation, fillers, letter case and Unicode form do not count (mirrors lint_prompt.py)."""
+    import unicodedata
+    compact = _SPOKEN_PUNCT.sub("", unicodedata.normalize("NFC", value or "")).casefold()
+    return compact.translate({ord(char): None for char in _SPOKEN_FILLERS})
 
 
 @dataclass(frozen=True)

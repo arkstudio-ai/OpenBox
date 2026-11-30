@@ -645,7 +645,7 @@ async def _replace_sections(ctx, timeline, used, replacements, *, drop_removed_d
         revised.append(shot)
     result = Timeline.model_validate({**timeline, "shots": revised})
     if drop_removed_dialogue:
-        from video.tools.production import normalize_spoken_text
+        from video.transcription import normalize_spoken_text
 
         removed = {}
         for new in replacements:

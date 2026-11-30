@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -74,6 +74,37 @@ async def find_owned_asset(ref: str, ctx: ToolContext, *, ready: bool = True):
                 .limit(1)
             )
         ).scalar_one_or_none()
+
+
+async def remaining_daily_submits(ctx: ToolContext) -> int | None:
+    from core.config import get_config
+
+    limit = get_config().video_generation.daily_job_limit
+    return max(0, limit - await daily_submit_count(ctx)) if limit > 0 else None
+
+
+async def daily_submit_count(ctx: ToolContext) -> int:
+    from sqlalchemy import func
+
+    from db.base import get_db_session
+    from db.models.video_job import VideoJob
+
+    since = datetime.now(timezone.utc) - timedelta(days=1)
+    async with get_db_session() as db:
+        return int(
+            (
+                await db.execute(
+                    select(func.count())
+                    .select_from(VideoJob)
+                    .where(
+                        VideoJob.user_id == ctx.user_id,
+                        VideoJob.kind == "segment",
+                        VideoJob.created_at >= since,
+                    )
+                )
+            ).scalar_one()
+            or 0
+        )
 
 
 async def create_pending_job(

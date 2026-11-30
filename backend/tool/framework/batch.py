@@ -24,19 +24,33 @@ def image_batch_limit() -> int:
     return min(value, MAX_CONCURRENT_IMAGES)
 
 
+def _bound_name(name, wire_names):
+    if not isinstance(name, str):
+        return ""
+    return wire_names.get(name, name) if wire_names else name
+
+
+def _batch_binding(ctx):
+    binding = getattr(ctx, "_step_tool_binding", None)
+    if binding is not None:
+        return binding.execution_lookup, binding.provider_to_canonical
+    return ctx._tool_execution_lookup, {}
+
+
 def image_call_count(tool_id: str, args: dict, lookup, wire_names=None) -> int:
-    info = lookup.get(tool_id) if lookup is not None else None
-    canonical = getattr(info, "id", tool_id)
+    def canonical_name(name):
+        bound = _bound_name(name, wire_names)
+        return getattr(lookup.get(bound), "id", bound) if lookup is not None else bound
+
+    canonical = canonical_name(tool_id)
     if canonical == "image_gen":
         return 1
     if canonical == "batch":
         invocations = args.get("invocations") or []
         if isinstance(invocations, list):
             # Recursion is rejected by the dispatcher, never traversed here.
-            names = wire_names or {}
-            child_ids = (names.get(item.get("tool"), item.get("tool")) for item in invocations if isinstance(item, dict))
-            return sum((getattr(lookup.get(child), "id", child) if lookup is not None else child) == "image_gen"
-                       for child in child_ids)
+            return sum(canonical_name(item.get("tool")) == "image_gen"
+                       for item in invocations if isinstance(item, dict))
     return 0
 
 
@@ -56,13 +70,13 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
         return ToolResult(title="Error", output="Maximum 25 invocations allowed.", metadata={"error": True, "blocked": True})
     # A child can name its canonical ID or the provider alias from this attempt.
     # Resolve the alias before applying recursion, billing and permission checks.
-    binding = ctx._step_tool_binding
-    if binding is not None:
+    lookup, wire_names = _batch_binding(ctx)
+    if wire_names:
         args = args.model_copy(update={"invocations": [
-            inv.model_copy(update={"tool": binding.provider_to_canonical.get(inv.tool, inv.tool)})
+            inv.model_copy(update={"tool": _bound_name(inv.tool, wire_names)})
             for inv in args.invocations
         ]})
-    rejected = image_batch_rejection(image_call_count("batch", args.model_dump(), ctx._tool_execution_lookup))
+    rejected = image_batch_rejection(image_call_count("batch", args.model_dump(), lookup))
     if rejected is not None:
         return rejected
 
@@ -91,7 +105,6 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
     from agent.extensions import transient_operation
 
     def get_tool(tool_id):
-        lookup = ctx._tool_execution_lookup
         return lookup.get(tool_id) if lookup is not None else registry_tool(tool_id)
 
     async def run_one(inv: Invocation) -> str:
@@ -208,15 +221,21 @@ Call memory/task reads directly. No nesting, dependent calls or overlapping muta
 
 def _batch_body_timeout(args: dict, ctx: ToolContext) -> float:
     from tool.framework.tool import tool_body_timeout
-    lookup = ctx._tool_execution_lookup
+    lookup, wire_names = _batch_binding(ctx)
     invocations = args.get("invocations") or []
     if not isinstance(invocations, list) or len(invocations) > 25:
         return 600.0
     # Include serial barriers and time spent waiting for provider capacity.
-    return 60.0 + sum(tool_body_timeout(
-        lookup.get(inv.get("tool")) if lookup is not None and isinstance(inv, dict) else None,
-        inv.get("parameters") or {} if isinstance(inv, dict) else {}, ctx,
-    ) for inv in invocations)
+    timeout = 60.0
+    for invocation in invocations:
+        child = invocation if isinstance(invocation, dict) else {}
+        name = _bound_name(child.get("tool"), wire_names)
+        tool = lookup.get(name) if lookup is not None else None
+        # Nested batch is rejected before dispatch. Never evaluate its body recursively.
+        if getattr(tool, "id", None) == "batch":
+            tool = None
+        timeout += tool_body_timeout(tool, child.get("parameters") or {}, ctx)
+    return timeout
 
 
 batch_tool = define_tool(

@@ -1008,7 +1008,7 @@ async def _validate_tool_calls(s: _Step) -> None:
     )
     from tool.framework.batch import image_batch_rejection, image_call_count
     image_limit_failure = image_batch_rejection(sum(image_call_count(
-        str(s.binding.provider_to_canonical.get(event["tool"], event["tool"])), event.get("args") or {}, s.binding.execution_lookup,
+        event["tool"], event.get("args") or {}, s.binding.execution_lookup,
         s.binding.provider_to_canonical,
     ) for event in s.pending_tool_calls))
 

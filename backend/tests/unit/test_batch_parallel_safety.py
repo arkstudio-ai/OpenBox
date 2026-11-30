@@ -107,3 +107,34 @@ async def test_nested_pause_propagates_to_the_parent_execution(monkeypatch):
     ctx = ToolContext(available_tools=frozenset({"batch", "nested_test"}), _authorize_tool=allow)
     with pytest.raises(TaskSchedulingHeld):
         await execute_batch(BatchArgs(invocations=[Invocation(tool="nested_test", parameters={"invocations": []})]), ctx)
+
+
+async def test_batch_uses_the_frozen_alias_for_deadline_payment_limit_and_dispatch(monkeypatch):
+    from agent.tools.runtime import StepToolBinding
+    from image.tools.generate import image_gen_tool
+    from tool.framework.batch import batch_tool, image_call_count
+    from tool.framework.tool import tool_body_timeout
+
+    lookup = {"image_gen": image_gen_tool, "batch": batch_tool}
+    aliases = {"provider_image": "image_gen", "provider_batch": "batch"}
+    binding = StepToolBinding(lookup, frozenset(lookup), aliases, "digest", "test")
+    dispatched = []
+
+    class Dispatcher:
+        async def execute_batch(self, invocations):
+            dispatched.extend(invocations)
+            return [ToolResult() for _ in invocations]
+
+    ctx = ToolContext(_step_tool_binding=binding, _tool_execution_lookup={}, _nested_tool_runtime=Dispatcher())
+    raw = {"invocations": [{"tool": "provider_image", "parameters": {"prompt": "sunset"}}]}
+    expected = 60 + tool_body_timeout(image_gen_tool, {"prompt": "sunset"}, ctx)
+    assert tool_body_timeout(batch_tool, raw, ctx) == expected
+    assert tool_body_timeout(batch_tool, {"invocations": [{"tool": "image_gen"}]}, ctx) == expected
+    assert image_call_count("provider_batch", raw, lookup, aliases) == 1
+
+    monkeypatch.setenv("IMAGE_BATCH_MAX_CALLS", "1")
+    over_limit = BatchArgs(invocations=raw["invocations"] * 2)
+    assert (await execute_batch(over_limit, ctx)).metadata["failure_code"] == "image_batch_limit_exceeded"
+    assert dispatched == []
+    await execute_batch(BatchArgs(**raw), ctx)
+    assert dispatched == [("image_gen", {"prompt": "sunset"})]

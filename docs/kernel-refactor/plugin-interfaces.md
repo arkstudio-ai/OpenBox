@@ -4,6 +4,12 @@
 
 依据：`docs/KERNEL_DSH_COMPARISON_20261128.md` 9.1、第 10 节第 2 步、第 15、16 节、25.4；轨迹的约束以 `docs/trajectory-rearch/SPEC.md` 和 `docs/SESSION_TRAJECTORY_PROTOCOL.md` 为准。本轮四个接口：回合观察者、调用包装、提示词段落、工具包，外加恢复周期的注册点和计时端口。轨迹是第一个使用者，只用前两个；后两个这一轮只定义，留给记忆第一段。
 
+## 回合预算与请求复用
+
+会话类型通过 `open_turn_budget` 返回本轮预算。主循环绑定到 `current_turn_budget`。摘要读取公开的 `session_id`，每个分块、重试和最终摘要均在发送前调用一次 `admit("request", identity)`。预算只记录本会话的调用。Assistant 的工具额度、运行围栏和超时由其工具插件在自己的预算上执行。[预算协议](../../backend/agent/extensions.py) · [摘要入口](../../backend/agent/compaction.py)
+
+预算可实现 `VerifiesAdmissionReceipt.freeze_receipt_check(view)`，在投影前冻结业务来源，返回接收 `(db, receipt)` 的异步校验函数。没有该能力或返回 `None` 时，主循环在准入后重新投影。Assistant 在内核校验过前缀的读事务内核对预算回执、已认领输入和报告绑定。最终派发沿用请求检查点。[事务边界决定](../decisions/0001-budget-admission-receipt.md) · [Assistant 实现](../../backend/assistant/budget.py)
+
 ## 放在哪里
 
 | 模块 | 层 | 内容 |

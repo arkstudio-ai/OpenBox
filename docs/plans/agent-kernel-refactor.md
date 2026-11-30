@@ -1,6 +1,6 @@
 # Agent 内核重构计划 2 · 模块边界与目录迁移
 
-- 状态：草案（2026-11-30 已对照代码评审一轮，[待拍板](#待拍板)事项未定，以下批次尚未实施）
+- 状态：实施中（2026-11-30，批次 1、2 已在 v2 完成。批次 3 的子包方向和公共模块归属待评审。）
 - 负责模块：Agent 内核、工具运行时、Light、Assistant、Skill、视频
 - 基于：`v2@97a8637b`，2026-11-30。同日在 `v2@bc3679a3` 复核，文中数字一致。后续范围、批次和验收在本页更新。[计划 1 与 DSH 对照记录](../KERNEL_DSH_COMPARISON_20261128.md) · [现行内核架构](../architecture.md)
 
@@ -17,12 +17,12 @@
 
 计划 1 的主要代码工作已落在 v2。旧记录中的开关放量、桌面组件分发和发布决策保留其原日期与适用环境；需恢复跟踪时先复核现状。第 28 节的发现须与第 29 节的修复对读。[历史验收](../history.md) · [部署手册](../DEPLOY.md)
 
-### 当前仍能从代码看到的问题
+### 立项时的代码基线（实施前）
 
 - **压缩反向调用编排层。** `processor → context_pressure → compaction → processor` 形成循环。压缩还在两个入口（`create_compaction`、`process_compaction`）向 `loop` 借用私有消息投影函数，[候选估算](../../backend/agent/compaction_select.py)也借用同一个函数。摘要通过 `budget.lease.session_id` 判断归属，而公开的 `TurnBudget` 没有声明 `lease`。此前用只实现协议的预算对象走摘要入口，复现了 `AttributeError`。内核读取 `budget.lease` 共 4 处：摘要流 1 处，主循环核对报告候选身份和准入回执 3 处。[压缩](../../backend/agent/compaction.py) · [预算协议](../../backend/agent/extensions.py)
 - **接口可替换，真实工具仍有旁路。** 此前给 `ctx.files` 和 `ctx.sandbox` 设置不同实现，真实 `glob` 调用了后者。现有 `ToolRuntime` 已保存本步工具绑定，进入单步处理后又拆成多组参数。需要从真实文件工具、直接工具调用和 `batch` 三条路径检验。生产代码直接调用沙箱客户端的文件和进程方法共 44 处，其中 `tool/` 内 41 处，分布在 14 个文件。经 `ctx.files`、`ctx.processes` 取用的只有[输出截断](../../backend/tool/truncation.py)，生产装配也没有注册执行空间。[glob](../../backend/tool/glob_tool.py) · [执行空间](../../backend/agent/execution_space.py) · [本步绑定](../../backend/agent/tool_runtime.py)
 - **状态与产品规则跨越多个阶段。** 基线中 `_Run` 有 148 个槽位，由 50 个阶段函数共用；`_Step` 有 50 个，由 35 个函数共用。`process_step` 接收 25 个参数，其中 6 个描述同一步的工具绑定。Light 的按钮动作、工具范围、提示和回执结束条件分布在主循环的 4 个阶段。Assistant 的业务写入分布在 Inbox、附件和恢复服务中，各自依赖不同的锁和提交时点。[回合](../../backend/agent/loop.py) · [单步](../../backend/agent/processor.py) · [Inbox](../../backend/agent/inbox.py)
-- **目录尚未表达依赖方向。** `agent/extensions.py` 的 2,906 行同时承担协议、校验、注册与分发。`tool/` 顶层有 68 个 Python 文件，导入检查靠 12 个文件名识别框架。当前共有 **88 处**内核到上层的导入，执行与扩展 36、平台服务 9、产品 43（其中 Assistant 36）、记忆和接口层各 0，其中 86 处写在函数内部。内核 119 个模块之间有 796 处函数内导入和 450 处顶层导入。计入函数内导入后，68 个模块处在同一个循环依赖组；只看顶层导入则无环。上面的压缩循环是其中一条路径。插件注册表有 35 类挂载点，其中 21 类只有一个注册方；登记的接口合计 154 个方法。直接查询产品数据表的耦合需要另查，已知的起点是[暴露信号](../../backend/agent/exposure_signals.py)直接查询视频任务、制作和审批表。[导入基线](../../backend/tests/unit/kernel_import_baseline.txt) · [扫描规则](../../backend/tests/unit/test_kernel_import_direction.py)
+- **目录尚未表达依赖方向。** `agent/extensions.py` 的 2,906 行同时承担协议、校验、注册与分发。`tool/` 顶层有 68 个 Python 文件，导入检查靠 12 个文件名识别框架。立项时有 **88 处**内核到上层的导入，执行与扩展 36、平台服务 9、产品 43（其中 Assistant 36）、记忆和接口层各 0，其中 86 处写在函数内部。内核 119 个模块之间有 796 处函数内导入和 450 处顶层导入。计入函数内导入后，68 个模块处在同一个循环依赖组；只看顶层导入则无环。上面的压缩循环是其中一条路径。插件注册表有 35 类挂载点，其中 21 类只有一个注册方；登记的接口合计 154 个方法。直接查询产品数据表的耦合需要另查，已知的起点是[暴露信号](../../backend/agent/exposure_signals.py)直接查询视频任务、制作和审批表。[导入基线](../../backend/tests/unit/kernel_import_baseline.txt) · [扫描规则](../../backend/tests/unit/test_kernel_import_direction.py)
 - **开关让同一段代码保留两条路径，回放只覆盖一条。** 17 个 `agent_tuning` 开关的名字在 28 个非测试文件中出现 86 次，不计[定义处](../../backend/core/config.py)。它们集中在技能工具、系统提示、工具暴露、主循环和压缩，多数是批次 1、4、5、7 要改的文件。提交的回放基线关闭全部开关。[回放用例](../../backend/tests/replay/test_replay.py)支持用 `OPENBOX_REPLAY_TUNING` 按开关录制，约定录完即弃。结构改动若只影响开关打开的路径，现有回放发现不了。
 - **测试按模块路径打桩。** 待迁模块在测试中约有 590 处打桩目标：模型相关模块 172 处（`agent.llm` 占 163 处，涉及 50 个测试文件），上下文 21 处，步内工具 45 处，`tool/` 354 处（74 个测试文件）。同一批模块另有约 1,370 处测试导入和 930 处非测试导入。
 
@@ -68,11 +68,11 @@ backend/
 
 ### 子包方向与旧路径
 
-**子包方向。** 目录要表达依赖方向，还需要规定 `agent/` 内部谁可以导入谁，并交给[依赖扫描器](../../backend/tests/unit/test_kernel_import_direction.py)检查。建议高层导入低层：编排入口（`loop`、`processor`、`driver`、`inbox`）→ `tools/` → `context/` → `model/` → `extensions/`。按今天的文件归类，逆向的模块对有 12 处：
+**子包方向。** 目录要表达依赖方向，还需要规定 `agent/` 内部谁可以导入谁，并交给[依赖扫描器](../../backend/tests/unit/test_kernel_import_direction.py)检查。建议高层导入低层：编排入口（`loop`、`processor`、`driver`、`inbox`）→ `tools/` → `context/` → `model/` → `extensions/`。按立项时的文件归类，逆向的模块对有 12 处：
 
 - `model → tools` 4 处，其中 3 处指向 `tool_payload`；
 - `model → context` 1 处，`context → tools` 1 处；
-- 三个子包指向 `loop`、`processor`、`driver` 的 6 处，批次 1 移除其中 3 处。
+- 三个子包指向 `loop`、`processor`、`driver` 的 6 处，批次 1 移除其中 3 处，分别来自压缩到回合、压缩到单步、压缩候选估算到回合的导入。
 
 `timing`、`recording`、`step_result`、`gateway` 等小模块被三个子包共同导入，需要先归到低层或公共位置。规则采纳后像上层导入一样建立基线，只减不增。
 
@@ -89,8 +89,8 @@ backend/
 
 | 批次 | 范围与交付边界 |
 |---|---|
-| 1　断开压缩循环 | 将可取消的流读取下沉到 `agent/model/`，将带历史过滤的消息投影放入 `agent/context/`。聊天、摘要和压缩候选校验改用共享入口。沿用旧入口的调用约定，保留权限过滤和旧二进制工具输出的处理。消息投影函数内对 `tool.read` 的一处上层导入随函数迁移，基线总数不变，条目的文件归属改变。 |
-| 2　修正预算协议 | 摘要通过公开协议查询本次调用的预算归属。Assistant 解释报告模式、报告来源与预算回执；内核保留计量时点、租约及事件前缀校验。覆盖内核全部 4 处 `budget.lease` 读取。独立提交，便于确认预算修复本身的行为。 |
+| 1　断开压缩循环 · 已完成 | `d071ce7c` 将可中断的流读取移至 `agent/model/stream.py`，带权限过滤的历史投影移至 `agent/context/history.py`。聊天、压缩、候选估算及 Cron 摘要共用实现。旧入口保留。压缩对 `loop`、`processor` 的反向导入已清零，随投影迁移的 `tool.read` 一处仍计入基线，总数 88。[历史投影](../../backend/agent/context/history.py) · [流读取](../../backend/agent/model/stream.py) |
+| 2　修正预算协议 · 已完成 | `373a7d9a` 将摘要预算归属改为公开的 `session_id`。Assistant 在同一读快照内解释报告来源和预算回执，内核核对当前运行、回合、请求身份和事件前缀。计量和最终派发检查点沿用原时序。内核读取 `budget.lease` 从 4 处降到 0 处，上层导入从 88 处降至 83 处，其中 Assistant 从 36 处降至 31 处。[回执校验决定](../decisions/0001-budget-admission-receipt.md) · [预算回归](../../backend/tests/unit/test_assistant_budget.py) |
 | 3　拆插件模块 | 将 `agent.extensions` 从单文件逐步拆为包，先迁协议和值类型，再迁注册校验和按能力分组的调用函数。旧导入路径重导出同一类型，进程内只有一份注册状态。`SessionKindPolicy` 按实际消费者逐步收窄。同批加入三项只减不增的检查：插件接口方法数和挂载点数（现为 154 和 35）、`_Run` 与 `_Step` 的槽位数（148 和 50）、子包方向的逆向导入。[会话类型策略](../kernel-refactor/assistant-session-kind.md) |
 | 4 前　收敛开关路径 | 批次 4、5、7 要改的文件同时承载开关的两条路径。开工前按[待拍板](#待拍板)的结论二选一：把已有线上依据的开关转为默认或删除，连同另一条路径一起清掉；或用生产环境的开关组合录制第二套回放并提交。 |
 | 4　让通用工具走执行空间 | 从真实 `glob` 开始，再迁 `grep`、`read`（含修改时间）。路径授权和 I/O 选用同一后端。物理桌面适配器继续记录路径探测并检查资源。只读路径通过后单独迁 `bash` 的流式输出、取消与终止，再迁 `write`、`edit`、`multiedit`、`apply_patch` 的写路径（20 处直接调用），否则目标 1 对写入不成立。加入检查：`tool/` 内直接调用沙箱客户端文件、进程方法的位置登记为白名单，只减不增，现为 41 处。本批在原位置修改，文件移动归批次 9。 |
@@ -108,12 +108,12 @@ backend/
 |---|---|---|---|---|---|---|
 | 预计移除 | 5 | 2 | 10 | 7 | 22 | 0 |
 
-九批合计移除约 46 处，88 处降到约 42 处。余下分三类：
+批次 2 已移除预计的 5 处。九批合计预计移除约 46 处，从立项时的 88 处降到约 42 处。余下分三类：
 
 - **明确暂留 17 处。** 快照、会话与项目路径的对应 14 处，副作用账本的资源围栏 2 处，Cron 结果注入 1 处。理由见上一段。
 - **可以归适配器、尚未排入批次 9 处。** 附件传输 3 处，订阅与桌面错误类型 6 处。
 - **本稿尚未提及 16 处。**
-  - 主循环 11 处：助理的计划校验、复核提示、资源池状态和运行提示 4 处，沙箱的缓存、计划文件、隐私运行时和管理器 6 处，消息投影对 `tool.read` 的 1 处。
+  - 主循环 10 处，包括助理的计划校验、复核提示、资源池状态和运行提示 4 处，沙箱的缓存、计划文件、隐私运行时和管理器 6 处。另有历史投影对 `tool.read` 的 1 处，批次 1 已将其移到 `agent/context/history.py`。
   - 工具钩子 3 处：助理的资源观测、工具授权，以及计划拒绝。
   - 事件日志的桌面上下文 1 处，Inbox 的资产查询 1 处。
 
@@ -158,8 +158,21 @@ backend/
 - 开关只对内部工作区打开，还没有真实会话。`tool_output_overflow_in_sandbox` 和 `unified_model_channel_rules` 未经评测。
 - 桌面侧组件分发、搜索配额、子任务输出 schema 的正则检查、`resident_tool_promotion` 的去留，以及高德分支是否跟进。
 
-每批完成后在本稿对应行补实际提交、测试环境及结果，并同步[计划索引](../README.md#计划状态)。已经生效的边界写回[内核架构](../architecture.md)、[插件契约](../kernel-refactor/plugin-interfaces.md)或[工具流水线](../kernel-refactor/tool-pipeline.md)。本次交付仅建立计划 2；评审从批次 1 的压缩调用边界开始。
+每批完成后在本稿对应行补实际提交、测试环境及结果，并同步[计划索引](../README.md#计划状态)。已经生效的边界写回[内核架构](../architecture.md)、[插件契约](../kernel-refactor/plugin-interfaces.md)或[工具流水线](../kernel-refactor/tool-pipeline.md)。下面按实现提交记录本地验证，部署状态单独跟踪。
 
 ### 评审记录
 
 - **2026-11-30，`v2@bc3679a3`。** 现状一节的陈述逐条对照代码，全部属实。本稿的相对链接全部有效，`make check-kernel` 25 项通过，`97a8637b` 的实现与[续跑绑定验收](run-continuation-binding.md)一致。评审补充了现状中的度量、各批预期的上层导入、三项只减不增的检查、批次 4 的前置步骤与写路径、批次 9 和待拍板事项。批次 1、2 的范围不变，也不依赖待拍板事项。
+
+### 实施与验收记录
+
+本地环境为 Python 3.12.9、SQLite，模型调用使用测试替身。两批均独立运行 `make check-kernel`，每次 25 项通过，覆盖导入方向、单轮 SQL 预算和回放。
+
+| 日期及提交 | 定向验证与结果 |
+|---|---|
+| 2026-11-30 · `d071ce7c` | 154 项通过，覆盖流中断、历史过滤、旧二进制读取、压缩候选、事件范围与 Fork。另在独立 Python 进程中分别导入压缩、候选估算、共享投影及两个编排入口。 |
+| 2026-11-30 · `373a7d9a` | 172 项通过，覆盖普通请求、逐块及最终摘要、跨会话预算、重试与租约接管、报告来源变化及工具准入。仅实现基本预算协议时，普通请求重新投影且只扣一次；报告绑定、运行代次或任一前缀摘要变化会阻止复用。[预算回归](../../backend/tests/unit/test_assistant_budget.py) · [摘要用量](../../backend/tests/unit/test_compaction_usage.py) |
+
+两批完成后另跑[摘要的工作区归属](../../backend/tests/unit/test_summary_call_workspace.py)，Cron、压缩及跟进建议的 3 项回归通过。
+
+批次 2 后，`_Run` 和 `_Step` 的槽位分别为 148、50，注册表为 35 个挂载点。按计划原统计口径，登记的方法及可选成员合计 154 项（103 个必需方法、51 个可选成员）。下一批先评审[子包依赖方向](#子包方向与旧路径)，再把这些计数纳入自动检查。

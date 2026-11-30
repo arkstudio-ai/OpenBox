@@ -434,9 +434,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 hasRunError: runError != null,
                 hasPendingInput: permissions.isNotEmpty || questions.isNotEmpty,
               ),
-              onSend: (text, attachments) => ref
+              onSend: (text, attachments, selectedSkills) => ref
                   .read(chatSessionProvider(sessionId).notifier)
-                  .send(text, attachments: attachments),
+                  .send(
+                    text,
+                    attachments: attachments,
+                    selectedSkills: selectedSkills,
+                  ),
               onStop: busy ? () => _requestStop(sessionState.session) : null,
             ),
           ),

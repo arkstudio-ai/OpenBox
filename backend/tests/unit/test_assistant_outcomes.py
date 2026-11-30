@@ -251,64 +251,45 @@ async def test_a_changed_plan_closes_the_turn_and_everything_else_is_preserved_f
 CANDIDATE_CAUGHT = {"hold", "plan", "refusal"}
 
 
-def _candidate_run(*, single: bool):
-    r = loop._Run("session", "user", SimpleNamespace(), None)
-    r.assistant_view = {"mode": "ordinary"}
-    r.step_request.single_candidate = single
-    r.provider_step.budget_attempts = 1
-    r.step_reads = None
-    return r
-
-
 @pytest.mark.parametrize("single", [True, False])
 @pytest.mark.parametrize("kind", KINDS)
 async def test_a_refused_admission_closes_a_single_candidate_step(kind, single, monkeypatch):
     error = raised(kind)
     prepared = []
 
-    async def admit(_r):
+    async def admit():
         raise error
 
-    async def prepare(_r, **_kwargs):
+    async def prepare(**_kwargs):
         prepared.append(True)
 
-    monkeypatch.setattr(loop, "_admit_assistant_request", admit)
-    monkeypatch.setattr(loop, "_prepare_provider_attempt", prepare)
-    r = _candidate_run(single=single)
+    provider_step = loop._ProviderStep(budget_attempts=1)
+    async def before():
+        await loop._before_provider_attempt(provider_step, prepare=prepare, admit=admit,
+                                            single_candidate=single, step_reads=None)
     if single and kind in CANDIDATE_CAUGHT:
-        await loop._before_provider_attempt(r)
-        assert r.provider_step.error == {"code": error.code, "message": str(error)}
+        await before()
+        assert provider_step.error == {"code": error.code, "message": str(error)}
         assert not prepared
         return
     with pytest.raises(type(error)) as caught:
-        await loop._before_provider_attempt(r)
+        await before()
     assert caught.value is error and not prepared
 
 
-class _Lease:
-    async def assert_current(self):
-        return None
-
-
-def _prepared_run(*, single: bool):
-    r = loop._Run("session", "user", _Lease(), None)
-    r.main_budget = None
-    r.step_request.contributions = ()
-    r.step_request.system = []
-    r.provider_step.attempts = 0
-    r.assistant_info = SimpleNamespace(id="assistant")
-    r.step_request.single_candidate = single
-    r.assistant_view = None
-    r.step_request.todo_notice_snapshot = None
-    r.provider_step.tools = {}
-    r.model_id = "test/model"
-    r.provider_step.binding = loop.StepToolBinding({}, frozenset(), {}, "0" * 64, "litellm")
-    r.provider_step.tool_choice = None
-    r.step_request.user_variant = None
-    r.prompt_cache_key = ""
-    r.provider_step.native_plan = None
-    r.ctx = SimpleNamespace(_native_portable_tools=None, _native_portable_system=None)
-    return r
+async def _prepare(single, provider_step, *, project=None, pressure=None):
+    from agent.context.budget import RequestPrefix
+    request = loop._StepRequest()
+    request.contributions, request.system = (), []
+    request.single_candidate, request.user_variant = single, None
+    provider_step.binding = loop.StepToolBinding({}, frozenset(), {}, "0" * 64, "litellm")
+    scope = loop.KindStep(session=None, session_id="session", user_id="user", run_id="run", generation=1)
+    ctx = loop.ToolContext(session_id="session")
+    return await loop._prepare_provider_attempt(
+        request, provider_step, ctx, scope=scope, model_id="test/model", assert_current=_not_revoked,
+        message_id="assistant", turn_id="user", step=1, prefix=RequestPrefix(),
+        budget=None, pressure=pressure, view=None, admit=None, project=project, request_context=None,
+    )
 
 
 async def _not_revoked(*_args, **_kwargs):
@@ -325,14 +306,14 @@ async def test_a_refused_request_build_closes_a_single_candidate_step(kind, sing
 
     monkeypatch.setattr("question.runtime.assert_current", _not_revoked)
     monkeypatch.setattr(loop, "_prepare_checkpointed_provider_attempt", checkpointed)
-    r = _prepared_run(single=single)
+    provider_step = loop._ProviderStep()
     if single and kind in CANDIDATE_CAUGHT:
-        await loop._prepare_provider_attempt(r)
-        assert r.provider_step.error == {"code": error.code, "message": str(error)}
-        assert (r.provider_step.frozen, r.provider_step.compact) == (None, False)
+        await _prepare(single, provider_step)
+        assert provider_step.error == {"code": error.code, "message": str(error)}
+        assert (provider_step.frozen, provider_step.compact) == (None, False)
         return
     with pytest.raises(type(error)) as caught:
-        await loop._prepare_provider_attempt(r)
+        await _prepare(single, provider_step)
     assert caught.value is error
 
 
@@ -350,12 +331,9 @@ async def test_a_request_still_too_large_after_compaction_closes_the_step(monkey
 
     monkeypatch.setattr("question.runtime.assert_current", _not_revoked)
     monkeypatch.setattr(loop, "_prepare_checkpointed_provider_attempt", checkpointed)
-    monkeypatch.setattr(loop, "_build_projected_llm_messages", projected)
-    r = _prepared_run(single=True)
-    r.pressure = SimpleNamespace(size_candidate=exhausted)
-    r.request_prefix = None
-    await loop._prepare_provider_attempt(r)
-    assert r.provider_step.error == {"code": "COMPACTION_FAILED",
+    provider_step = loop._ProviderStep()
+    await _prepare(True, provider_step, project=projected, pressure=SimpleNamespace(size_candidate=exhausted))
+    assert provider_step.error == {"code": "COMPACTION_FAILED",
                                  "message": "Context remains above the configured budget after compaction."}
 
 
@@ -410,14 +388,13 @@ async def test_a_budget_spent_while_the_reply_is_recorded_does_not_raise(kind, m
     monkeypatch.setattr(loop, "update_message_info", update)
     r = loop._Run("session", "user", SimpleNamespace(), None)
     r.run_fence = None
-    r.step_reply.finish_reason = "stop"
-    r.step_reply.structured_complete = r.step_reply.guided_complete = False
+    r.step_reply = loop._StepReply("stop")
     r.follow_through_nudge = (0, "already nudged")
-    r.step_reply.collected_text = "done"
+    r.provider_step.result = StepResult(StepOutcome.CONTINUE, text="done")
     r.abort = asyncio.Event()
     r.main_budget = _Budget()
     r.assistant_info = SimpleNamespace(finish=None, tokens=None, error=None)
-    r.step_reply.total_usage = {"input": 1, "output": 1, "total": 2}
+    r.provider_step.result.usage = {"input": 1, "output": 1, "total": 2}
     r.context_stall = ContextStallDetector()
     if kind == "budget":
         assert await loop._record_step_reply(r) is None

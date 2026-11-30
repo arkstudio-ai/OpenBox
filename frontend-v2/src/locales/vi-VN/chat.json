@@ -375,6 +375,7 @@
     "lines": "{{count}} dòng"
   },
   "composer": {
+    "skillSelectionLimit": "Mỗi tin nhắn có thể chọn tối đa {{limit}} kỹ năng. Hãy bỏ một kỹ năng để chọn kỹ năng khác.",
     "placeholder": "Nhắn tin, hoặc dùng / để thêm ngữ cảnh và @ để thêm tài nguyên",
     "placeholderRunning": "Đang chạy — bạn vẫn có thể nói thêm…",
     "dropTitle": "Thả để tải lên sandbox",

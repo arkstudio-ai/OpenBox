@@ -205,6 +205,7 @@ async def resolve_step_tools(
     return_catalogue_state: bool = False,
     defer_remote: bool = False,
     compact_skills: bool = False,
+    catalogue_permissions=None,
     workspace_id: str | None = None,
 ) -> dict | ResolvedStepTools:
     """The full set of tools a step may call, schema included.
@@ -256,24 +257,10 @@ async def resolve_step_tools(
                 agent_def, sandbox, config_rules, user_id=user_id,
                 project_id=project_id, workdir=workdir, scope_key=scope_key,
                 include_discovery=include_discovery, return_catalogue_state=True,
-                compact_skills=True, workspace_id=workspace_id,
+                compact_skills=True, workspace_id=workspace_id, catalogue_permissions=catalogue_permissions,
             )
         tools = strip_denied(tools, config_rules, agent_def)
         tools = deferred_tools(tools, load)
-        if "skill" in tools and "skill_search" in tools:
-            # A4/A7: host-local text only. The built-in catalogue comes from
-            # the backend checkout, so this step still reads no sandbox
-            # directory; the same text is used once the directory is resolved.
-            # The Skill tool supplies the text through its ToolInfo, so the
-            # kernel does not import the tool's package. The A4 catalogue
-            # itself is not in the definition: it is the tool's
-            # ``resident_prompt``, which the loop puts in the prompt.
-            describe = tools["skill"].deferred_description
-            description = None if describe is None else await describe(
-                list(config_rules) + agent_ruleset(agent_def), workspace_id,
-            )
-            if description is not None:
-                tools["skill"] = replace(tools["skill"], description=description)
         resolved = ResolvedStepTools(tools, "unavailable", deferred=True)
         return resolved if return_catalogue_state else resolved.tools
     ruleset = list(config_rules) + agent_ruleset(agent_def)
@@ -295,6 +282,6 @@ async def resolve_step_tools(
     tools = strip_denied(tools, config_rules, agent_def)
     if skills is not None:
         tools = await skills.from_snapshot(tools, sandbox, catalogue_sandbox, catalogue_availability,
-            ruleset, scope_key=scope_key, compact=compact_skills, workspace_id=workspace_id)
+            catalogue_permissions or ruleset, scope_key=scope_key, compact=compact_skills, workspace_id=workspace_id)
     resolved = ResolvedStepTools(tools, catalogue_availability)
     return resolved if return_catalogue_state else resolved.tools

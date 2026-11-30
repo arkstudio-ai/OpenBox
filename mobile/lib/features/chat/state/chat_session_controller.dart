@@ -549,6 +549,7 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
   Future<void> send(
     String text, {
     List<String> attachments = const [],
+    List<String> selectedSkills = const [],
     String? clientId,
     Map<String, dynamic>? voiceMessage,
   }) async {
@@ -611,6 +612,7 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
             videoModel: video?.modelId,
             videoResolution: video?.resolution,
             attachments: attachments,
+            selectedSkills: selectedSkills,
           );
       if (!_disposed) {
         final pending = ref.read(pendingProvider.notifier);

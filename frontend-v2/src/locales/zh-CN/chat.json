@@ -375,6 +375,7 @@
     "lines": "{{count}} 行"
   },
   "composer": {
+    "skillSelectionLimit": "每条消息最多可选 {{limit}} 个技能。请先移除一个，再选择其他技能。",
     "placeholder": "输入消息，或用 / 添加上下文，@ 添加资源",
     "placeholderRunning": "运行中，仍可插话…",
     "dropTitle": "松手即可上传到沙箱",

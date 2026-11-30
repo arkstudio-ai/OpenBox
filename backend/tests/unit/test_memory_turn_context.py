@@ -35,13 +35,13 @@ def _names(items):
 def test_the_entry_point_registers_memorys_context_and_obligation_units(kernel_extensions):
     for registry in (main._build_kernel_extensions(None), kernel_extensions):
         assert _names(registry.context_providers) == ["memory.recall"]
-        assert _names(registry.history_projections) == ["memory.tool_projection"]
+        assert set(_names(registry.history_projections)) == {"memory.tool_projection", "skill.selected"}
         assert _names(registry.context_isolations) == ["memory.isolation"]
         assert _names(registry.transient_outputs) == ["memory.transient_reads"]
         assert _names(registry.settlement_participants) == ["memory.extraction_receipt"]
     bare = without_memory_feature()
     # The feature's recall and re-read leave with it; the obligations stay.
-    assert bare.context_providers == () and bare.history_projections == ()
+    assert bare.context_providers == () and _names(bare.history_projections) == ["skill.selected"]
     assert _names(bare.context_isolations) == ["memory.isolation"]
     assert _names(bare.transient_outputs) == ["memory.transient_reads"]
 

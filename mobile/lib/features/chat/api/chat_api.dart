@@ -101,6 +101,7 @@ class ChatApi {
     String? videoModel,
     String? videoResolution,
     List<String> attachments = const [],
+    List<String> selectedSkills = const [],
   }) async {
     await _dio.post<dynamic>(
       '/api/agent/session/$sessionId/prompt_async',
@@ -118,6 +119,7 @@ class ChatApi {
         if (videoResolution != null && videoResolution.isNotEmpty)
           'video_resolution': videoResolution,
         if (attachments.isNotEmpty) 'attachments': attachments,
+        if (selectedSkills.isNotEmpty) 'selected_skills': selectedSkills,
       },
     );
   }

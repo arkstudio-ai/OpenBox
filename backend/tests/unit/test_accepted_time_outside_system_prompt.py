@@ -1,11 +1,4 @@
-"""Accepted time moves from the system prompt into each user request.
-
-With the ``accepted_time_outside_system_prompt`` switch on, the system prompt
-keeps only the date and time zone, so it is byte-identical across turns, and
-each user request shows its own local accepted time, rendered when the
-request is built from the Inbox item's ``accepted_at``. The rendering is not
-stored. With the switch off, nothing changes.
-"""
+"""Accepted times belong to the corresponding user message."""
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
@@ -13,7 +6,6 @@ import pytest
 from sqlalchemy import select
 
 from agent import loop as loop_module
-from agent.agent import AgentDef
 from core.device_locale import DeviceLocale
 from models.message import MessageWithParts, TextPart
 from session.session import get_messages
@@ -26,36 +18,6 @@ REAL_SYSTEM_PROMPT = loop_module._build_system_prompt
 MARKER = "Local time when this user request was accepted"
 RECEIVED = "Local time when this message was received"
 ZONE = "Asia/Shanghai"
-
-
-def _switch(monkeypatch, on: bool):
-    from core.config import get_config
-    monkeypatch.setattr(get_config().agent_tuning, "accepted_time_outside_system_prompt", on)
-
-
-# ── the system prompt ──
-
-@pytest.mark.parametrize("on", [True, False])
-async def test_system_prompt_drops_the_accepted_time_only_when_switched_on(monkeypatch, on):
-    from core.config import get_config
-    config = get_config().model_copy(deep=True)
-    config.agent_tuning.accepted_time_outside_system_prompt = on
-    monkeypatch.setattr("core.config.get_config", lambda: config)
-    agent = AgentDef(name="build", description="Test")
-    locale = DeviceLocale(timezone=ZONE)
-    first = await REAL_SYSTEM_PROMPT(agent, "test/model", device_locale=locale,
-                                     turn_started_at="2026-11-28T01:00:00+00:00")
-    second = await REAL_SYSTEM_PROMPT(agent, "test/model", device_locale=locale,
-                                      turn_started_at="2026-11-28T03:30:00+00:00")
-    later_step = await REAL_SYSTEM_PROMPT(agent, "test/model", device_locale=locale)
-    text = "\n".join(second)
-    assert f"User's time zone: {ZONE}." in text
-    if on:
-        assert first == second == later_step
-        assert "Local time" not in text
-    else:
-        assert first != second
-        assert f"{MARKER}: 2026-11-28T11:30+08:00" in text
 
 
 # ── rendering one request ──
@@ -197,8 +159,7 @@ async def _accepted(text):
     return accepted.astimezone(ZoneInfo(ZONE)).isoformat(timespec="minutes")
 
 
-async def test_switch_on_stable_system_prompt_and_per_request_times(state, timed_chat, monkeypatch):
-    _switch(monkeypatch, True)
+async def test_stable_system_prompt_and_per_request_times(state, timed_chat):
     await _seed("s1", "u1", turns=1)
     await _send(timed_chat, "First request")
     await _send(timed_chat, "Second request")
@@ -225,17 +186,3 @@ async def test_switch_on_stable_system_prompt_and_per_request_times(state, timed
               for part in message.parts if getattr(part, "type", "") == "text"]
     assert "First request" in stored and "Second request" in stored
     assert not any(MARKER in text for text in stored)
-
-
-async def test_switch_off_leaves_the_request_unchanged(state, timed_chat, monkeypatch):
-    _switch(monkeypatch, False)
-    await _seed("s1", "u1", turns=1)
-    await _send(timed_chat, "First request")
-    await _send(timed_chat, "Second request")
-    first, second = timed_chat.requests
-
-    # The time stays in the system prompt (this harness is not portable mode,
-    # so it is the current local time), and user messages carry none.
-    assert f"User's time zone: {ZONE}. Local time: " in "\n".join(second["system"])
-    assert _user_content(first, "First request") == "First request"
-    assert _user_content(second, "Second request") == "Second request"

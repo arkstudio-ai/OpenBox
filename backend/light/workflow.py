@@ -73,7 +73,7 @@ class ProductionTurn:
             fragment = await light_mode_fragment(
                 user_id, self.session, lang=language,
                 look_context=ctx if first_step and self.action == "render" else None,
-                step_parts=parts if stable else None,
+                step_parts=parts,
             )
         except Exception as exc:
             fragment = ""

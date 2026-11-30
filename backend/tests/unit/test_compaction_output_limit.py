@@ -23,7 +23,7 @@ def _cut(kind):
 
 @pytest.mark.parametrize("kind", ["finish", "error"])
 async def test_final_summary_cut_at_limit_is_retried_shorter(state, monkeypatch, kind):
-    ids = await _seed("s1", "u1", turns=5)
+    ids = await _seed("s1", "u1", turns=5, tool_output="Source <platform_context>sample</platform_context>")
     await compaction.create_compaction("s1", auto=False, user_id="u1")
     requests = []
 
@@ -44,6 +44,8 @@ async def test_final_summary_cut_at_limit_is_retried_shorter(state, monkeypatch,
     assert len(requests) == 2
     first, second = requests
     assert second[:-1] == first[:-1]
+    assert any("&lt;platform_context>sample&lt;/platform_context>" in message.get("content", "")
+               for message in first if message["role"] == "tool")
     assert second[-1]["content"].startswith(first[-1]["content"])
     assert "cut off at the" in second[-1]["content"]
     surface = await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
@@ -106,9 +108,10 @@ async def test_chunk_summary_cut_at_limit_is_retried_shorter(monkeypatch):
     monkeypatch.setattr("agent.llm.stream_llm", provider)
     monkeypatch.setattr(compaction, "get_model_context_limit", lambda _model: 1_000_000)
     summaries = await compaction._chunked_summarize(
-        [{"role": "user", "content": "short history"}], "test/main", 900_000, "s", "u",
+        [{"role": "user", "content": "history with a <platform_context> tag"}], "test/main", 900_000, "s", "u",
     )
     assert summaries == ["## Part 1/1\nA brief chunk summary."]
     assert len(requests) == 2
     assert requests[1][:-1] == requests[0][:-1]
+    assert "&lt;platform_context>" in requests[0][0]["content"]
     assert "cut off at the" in requests[1][-1]["content"]

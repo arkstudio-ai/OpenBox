@@ -13,7 +13,7 @@ from auth.workspace import get_workspace
 from auth.quota import check_session_quota, check_concurrent_agents
 from core.config import get_config
 from session import session as session_mod
-from models.message import SessionStatus
+from models.message import SelectedSkills, SessionStatus
 from assistant.steering import ExpectedRun
 from assistant.session_control import StopBody
 
@@ -39,6 +39,7 @@ class CreateSessionBody(BaseModel):
 
 
 class PromptBody(BaseModel):
+    selected_skills: SelectedSkills = Field(default_factory=list)
     text: str = Field(min_length=1, max_length=65_536)
     agent: str | None = None
     model: str | None = None
@@ -62,6 +63,12 @@ class PromptBody(BaseModel):
     #: Ready file_assets ids — pulled from OSS into the sandbox before the
     #: agent loop starts, and attached to the user message as file parts.
     attachments: list[str] | None = Field(default=None, max_length=32)
+
+    def human_reference(self, user_id: str) -> dict:
+        reference: dict = {"actor_user_id": user_id, "entrypoint": "session_prompt"}
+        if self.selected_skills:
+            reference["selected_skills"] = self.selected_skills
+        return reference
 
     @field_validator("client_message_id")
     @classmethod
@@ -314,7 +321,8 @@ async def _accept_managed_prompt(session, body: PromptBody, user_id: str):
             agent=body.agent, expected_revision=body.expected_task_revision,
             expected_run=body.expected_run.model_dump() if body.expected_run else None,
             video_model=body.video_model, video_resolution=body.video_resolution,
-            has_unsupported_options=body.format is not None, voice_asset_id=body.voice_asset_id)
+            has_unsupported_options=body.format is not None, voice_asset_id=body.voice_asset_id,
+            selected_skills=body.selected_skills)
     except AssistantError as exc:
         raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from exc
     except InboxIdempotencyConflict as exc:
@@ -354,7 +362,7 @@ async def _accept_prompt(session, body: PromptBody, user_id: str):
             output_format=body.format,
             voice_asset_id=body.voice_asset_id,
             origin="human",
-            origin_ref={"actor_user_id": user_id, "entrypoint": "session_prompt"},
+            origin_ref=body.human_reference(user_id),
         )
     except AssistantError as exc:
         raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from exc
@@ -711,6 +719,8 @@ async def _send_legacy_prompt(session, body: PromptBody, user_id: str, *, asynch
             old = await db.scalar(select(AgentInboxItem).where(
                 AgentInboxItem.session_id == session.id, AgentInboxItem.user_id == user_id,
                 AgentInboxItem.client_id == body.client_message_id))
+            if old is not None and (old.origin_ref or {}).get("selected_skills"):
+                raise HTTPException(409, "Retry this message with its original delivery and selected skills")
             if old is not None and (old.origin_ref or {}).get("voice_message"):
                 raise HTTPException(409, "Retry this message with its original recording")
     active = session.status in _ACTIVE_SESSION_STATUSES
@@ -736,7 +746,7 @@ async def _send_legacy_prompt(session, body: PromptBody, user_id: str, *, asynch
             model=chosen_model, variant=chosen_variant,
             client_message_id=body.client_message_id, output_format=body.format,
             user_id=user_id, run_fence=fence, bind_trigger=True,
-            origin="human", origin_ref={"actor_user_id": user_id, "entrypoint": "session_prompt"},
+            origin="human", origin_ref=body.human_reference(user_id),
         )
         if body.attachments:
             await _attach_file_parts(

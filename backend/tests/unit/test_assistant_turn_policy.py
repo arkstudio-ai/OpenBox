@@ -73,10 +73,9 @@ CHECKS = ("unfinished_revision", "unfinished_batch", "unverified_publication", "
 
 def _reply_run(*, mode):
     r = loop._Run("session", "user", SimpleNamespace(), None)
-    r.step_reply.finish_reason = "stop"
-    r.step_reply.structured_complete = r.step_reply.guided_complete = False
+    r.step_reply = loop._StepReply("stop")
     r.follow_through_nudge = None
-    r.step_reply.collected_text = "I will retry it later."
+    r.provider_step.result = loop.StepResult(loop.StepOutcome.CONTINUE, text="I will retry it later.")
     r.step = 1
     r.agent_def = SimpleNamespace(max_steps=10)
     r.main_budget = None
@@ -87,7 +86,7 @@ def _reply_run(*, mode):
     r.session = SimpleNamespace(kind="assistant" if mode else "normal")
     r.session_id, r.user_id = "session", "user"
     r.assistant_info = SimpleNamespace(finish=None, tokens=None)
-    r.step_reply.total_usage = {"input": 1, "output": 1, "total": 2}
+    r.provider_step.result.usage = {"input": 1, "output": 1, "total": 2}
     r.run_fence = None
     from agent.context_stall import ContextStallDetector
     r.context_stall = ContextStallDetector()
@@ -120,7 +119,7 @@ async def test_a_reply_gets_one_corrective_step_from_the_first_check_that_asks_f
     assert [name for name, _, _ in asked] == order[:stop]
     for name, args, kwargs in asked:
         if name in {"handover_failed", "needs_another_step"}:
-            assert args == () and kwargs == {"session_kind": r.session.kind, "text": r.step_reply.collected_text,
+            assert args == () and kwargs == {"session_kind": r.session.kind, "text": r.provider_step.result.text,
                                              "session_id": "session", "user_id": "user",
                                              "message_ids": {"assistant-1"}}
         else:
@@ -153,7 +152,7 @@ async def test_no_corrective_step_is_considered_when_the_loop_would_not_take_one
     elif blocked == "aborted":
         r.abort = SimpleNamespace(is_set=lambda: True)
     elif blocked == "no_text":
-        r.step_reply.collected_text = "  "
+        r.provider_step.result.text = "  "
     elif blocked == "last_step":
         r.step = 10
     elif blocked == "request_limit":

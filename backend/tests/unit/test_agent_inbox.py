@@ -514,6 +514,8 @@ async def test_boundary_fifo_drains_step_before_one_turn():
         user_id=user_id,
         delivery="steer",
         prompt="s1",
+        origin="human",
+        origin_ref={"actor_user_id": user_id, "selected_skills": ["guide"]},
     )
     steer_two = await inbox.accept_inbox_item(
         session_id=session_id,
@@ -539,6 +541,10 @@ async def test_boundary_fifo_drains_step_before_one_turn():
             steer_two.id,
             follow_one.id,
         ]
+        from skill.selection import SelectedSkillProjection
+        projection = SelectedSkillProjection()
+        surface = await load_canonical_model_surface(session_id, user_id=user_id)
+        assert projection.needs_refresh(surface.messages)
         pending = await inbox.get_inbox_item(follow_two.id, user_id=user_id)
         assert pending is not None and pending.state == "accepted"
         late_steer = await inbox.accept_inbox_item(
@@ -555,6 +561,8 @@ async def test_boundary_fifo_drains_step_before_one_turn():
         assert [item.id for item in second_boundary.receipts] == [late_steer.id]
         assert second_boundary.receipts[0].turn_id == batch.receipts[0].turn_id
         assert second_boundary.receipts[0].step_id.endswith(":2")
+        surface = await load_canonical_model_surface(session_id, user_id=user_id)
+        assert not projection.needs_refresh(surface.messages)
         await inbox.settle_claimed_inbox_items(
             lease,
             result_message_id=None,

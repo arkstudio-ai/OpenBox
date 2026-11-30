@@ -36,7 +36,7 @@
 
 - 修改内核文件，在仓库根目录运行 `make check-kernel`，并记录依赖方向、结构约束、执行空间调用、单轮 SQL 预算和双配置回放的结果。改插件装配时，在 `backend/` 运行 `uv run --extra test pytest tests/unit/test_kernel_plugins.py -q`，再选对应业务入口的测试。
 - 移除上层导入后，在 `backend/` 运行 `uv run python scripts/kernel_import_baseline.py --write`，随变更提交基线。使用 `--allow-increase` 须说明新增依赖的原因。单轮 SQL 减少时，下调[用例中的预算](tests/unit/test_kernel_turn_sql_budget.py)，提高预算时给出原因。
-- 回放出现差异时，核对模型收到的请求和落库事件。确认是预期改变后，在 `backend/` 运行 `OPENBOX_REPLAY_UPDATE=1 uv run --extra test pytest tests/replay -q`，审阅并说明录制差异。每个场景各保留一份默认配置（全部 `agent_tuning` 关闭）和内部部署配置（13 个开关，见[回放配置](tests/replay/harness.py)）的 [SQLite 回放](tests/replay/test_replay.py)。更新基线时一并审阅两组结果。改变提示、工具可见性或技能加载的实验默认关闭，并增加对应的[行为评测](../docs/kernel-refactor/eval-set.md)。
+- 回放出现差异时，核对模型收到的请求和落库事件。确认是预期改变后，在 `backend/` 运行 `OPENBOX_REPLAY_UPDATE=1 uv run --extra test pytest tests/replay -q`，审阅并说明录制差异。每个场景各保留一份默认配置和内部部署配置（两组的具体开关见[回放配置](tests/replay/harness.py)）的 [SQLite 回放](tests/replay/test_replay.py)。更新基线时一并审阅两组结果。改变提示、工具可见性或技能加载的实验默认关闭，并增加对应的[行为评测](../docs/kernel-refactor/eval-set.md)。
 - 下节与[部署采用的删除策略](policies/deletion-boundary.md)须逐字一致。修改条款时同步两处，在 `backend/` 运行 `uv run --extra test pytest tests/unit/test_deletion_boundary.py -q`。部署在 `instructions` 中列出独立策略文件。[删除授权与部署说明](../docs/DELETION_BOUNDARY.md)
 
 # Deletion boundary / ECD 与浏览器统一删除边界

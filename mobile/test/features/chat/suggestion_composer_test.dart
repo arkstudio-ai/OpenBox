@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:bossip_mobile/features/chat/widgets/composer/composer.dart';
+import 'package:bossip_mobile/features/chat/widgets/composer/mention_menu.dart';
 import 'package:bossip_mobile/features/chat/widgets/composer/resource_slot.dart';
 import 'package:bossip_mobile/features/chat/widgets/composer/suggestion_chips.dart';
 import 'package:bossip_mobile/shared/i18n/i18n.dart';
@@ -19,7 +20,7 @@ void main() {
   tearDown(() => fixture.dispose());
 
   Widget composer({
-    Future<void> Function(String, List<String>)? onSend,
+    Future<void> Function(String, List<String>, List<String>)? onSend,
     String sessionKey = 's1',
     bool busy = false,
     ComposerResourceSlot? resources,
@@ -32,9 +33,106 @@ void main() {
         busy: busy,
         suggestions: suggestions,
         resources: resources,
-        onSend: onSend ?? (_, _) async {},
+        onSend: onSend ?? (_, _, _) async {},
       ),
     ],
+  );
+
+  testWidgets('only retained menu selections travel as structured skills', (
+    tester,
+  ) async {
+    final sends = <List<String>>[];
+    await tester.pumpWidget(
+      fixture.app(
+        composer(
+          onSend: (text, attachments, skills) async => sends.add(skills),
+        ),
+      ),
+    );
+    Future<void> pick() async {
+      await tester.enterText(find.byType(TextField), '@poster');
+      await tester.pump();
+      tester
+          .widget<MentionMenu>(find.byType(MentionMenu))
+          .onSelect(
+            const MentionItem(kind: 'skill', label: 'poster-maker', insert: ''),
+          );
+      await tester.pump();
+    }
+
+    await pick();
+    await pick();
+    expect(find.byType(InputChip), findsOneWidget);
+    tester.widget<InputChip>(find.byType(InputChip)).onDeleted!();
+    await tester.pump();
+    await tester.enterText(
+      find.byType(TextField),
+      'Explain @skill:poster-maker ',
+    );
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.arrow_upward));
+    await tester.pump();
+    await pick();
+    await tester.tap(find.byIcon(Icons.arrow_upward));
+    await tester.pump();
+    expect(sends, [
+      isEmpty,
+      ['poster-maker'],
+    ]);
+  });
+
+  testWidgets(
+    'refuses a 33rd skill without losing the draft or earlier picks',
+    (tester) async {
+      final sent = <List<String>>[];
+      await tester.pumpWidget(
+        fixture.app(
+          composer(
+            onSend: (text, _, skills) async => sent.add([text, ...skills]),
+          ),
+        ),
+      );
+      final field = find.byType(TextField);
+      Future<void> pick(String name) async {
+        await tester.enterText(field, 'Keep this @$name');
+        await tester.pump();
+        tester
+            .widget<MentionMenu>(find.byType(MentionMenu))
+            .onSelect(MentionItem(kind: 'skill', label: name, insert: ''));
+        await tester.pump();
+      }
+
+      final skills = List.generate(32, (i) => 'skill-$i');
+      for (final name in [...skills, skills.first]) {
+        await pick(name);
+      }
+      expect(find.byType(SnackBar), findsNothing);
+      await pick('skill-32');
+      expect(find.text('每条消息最多可选 32 个技能。请先移除一个，再选择其他技能。'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(field).controller!.text,
+        'Keep this @skill-32',
+      );
+      expect(find.byType(InputChip), findsNWidgets(32));
+      expect(find.widgetWithText(InputChip, '@skill:skill-32'), findsNothing);
+
+      tester
+          .widget<InputChip>(find.widgetWithText(InputChip, '@skill:skill-0'))
+          .onDeleted!();
+      await tester.pump();
+      await pick('skill-32');
+      expect(tester.widget<TextField>(field).controller!.text, 'Keep this ');
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.arrow_upward));
+      await tester.pump();
+      final kept = [...skills.skip(1), 'skill-32'];
+      expect(sent.single, [
+        [...kept.map((name) => '@skill:$name'), 'Keep this'].join(' '),
+        ...kept,
+      ]);
+    },
   );
 
   testWidgets(
@@ -45,7 +143,7 @@ void main() {
       await tester.pumpWidget(
         fixture.app(
           composer(
-            onSend: (text, attachments) {
+            onSend: (text, attachments, _) {
               sent.add(text);
               expect(attachments, isEmpty);
               return gate.future;
@@ -82,7 +180,7 @@ void main() {
       await tester.pumpWidget(
         fixture.app(
           composer(
-            onSend: (_, _) async {
+            onSend: (_, _, _) async {
               calls++;
             },
           ),
@@ -109,7 +207,7 @@ void main() {
       (tester) async {
         final gate = Completer<void>();
         await tester.pumpWidget(
-          fixture.app(composer(onSend: (_, _) => gate.future)),
+          fixture.app(composer(onSend: (_, _, _) => gate.future)),
         );
         await tester.pumpAndSettle();
         await tester.tap(find.text(sendSuggestion.label));
@@ -134,7 +232,7 @@ void main() {
   ) async {
     final gate = Completer<void>();
     await tester.pumpWidget(
-      fixture.app(composer(onSend: (_, _) => gate.future)),
+      fixture.app(composer(onSend: (_, _, _) => gate.future)),
     );
     await tester.pumpAndSettle();
     await tester.tap(find.text(sendSuggestion.label));
@@ -153,7 +251,7 @@ void main() {
   testWidgets('late completion after unmount is harmless', (tester) async {
     final gate = Completer<void>();
     await tester.pumpWidget(
-      fixture.app(composer(onSend: (_, _) => gate.future)),
+      fixture.app(composer(onSend: (_, _, _) => gate.future)),
     );
     await tester.pumpAndSettle();
     await tester.tap(find.text(sendSuggestion.label));

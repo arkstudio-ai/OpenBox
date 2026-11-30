@@ -144,6 +144,7 @@ class _EmptyChatScreenState extends ConsumerState<EmptyChatScreen> {
   Future<void> _startChat(
     String text, [
     List<String> attachments = const [],
+    List<String> selectedSkills = const [],
   ]) async {
     if (text.trim().isEmpty && attachments.isEmpty) return;
     String? createdSessionId;
@@ -153,7 +154,7 @@ class _EmptyChatScreenState extends ConsumerState<EmptyChatScreen> {
       createdSessionId = sessionId;
       await ref
           .read(chatSessionProvider(sessionId).notifier)
-          .send(text, attachments: attachments);
+          .send(text, attachments: attachments, selectedSkills: selectedSkills);
       ref.read(appEventBusProvider).emit('workspace.refresh');
       unawaited(
         ref.read(onboardingProvider.notifier).markSeen(Guides.starterCards),

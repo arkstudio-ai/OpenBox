@@ -21,6 +21,7 @@ from tool.capability_search import capability_search_tool
 from tool.mcp_tool import create_mcp_tools
 from tool.skill_tool import (
     LISTING_HARD_CHARS_DEFAULT,
+    RESIDENT_CATALOGUE_HARD_CHARS,
     SKILL_SEARCH_MAX_RESULTS,
     SKILL_SEARCH_RESULT_CHARS,
     render_listing,
@@ -111,7 +112,7 @@ async def test_search_is_conditional_and_wire_listing_is_hard_bounded(no_host_sk
     )
     assert set(large) == {"skill", "skill_search"}
     listing = _listing_from_description(large["skill"].description)
-    assert len(listing) <= LISTING_HARD_CHARS_DEFAULT
+    assert len(listing) <= RESIDENT_CATALOGUE_HARD_CHARS
     assert listing.endswith("</available_skills>")
     assert "use skill_search" in listing
     assert "skill-0999" not in listing
@@ -309,7 +310,7 @@ async def test_permission_filter_precedes_overflow_decision_and_search_index(no_
 async def test_project_global_container_are_searchable_but_bodies_never_are(monkeypatch):
     resource_body = "RESOURCE_BODY_SENTINEL_63ac"
     host_body = "HOST_SKILL_BODY_SENTINEL_c278"
-    malicious_name = '000-evil<&"'
+    malicious_name = ' 000-evil<&" '
     entries = _catalogue(997) + [
         {
             "name": "container-only",

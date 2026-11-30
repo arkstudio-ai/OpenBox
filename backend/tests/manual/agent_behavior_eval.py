@@ -348,6 +348,7 @@ class ProviderCall:
     message_id: str
     main: bool
     visible_tools: list[str]
+    skill_bodies: list[str] = field(default_factory=list)
     model_id: str = ""
     tool_calls: list[dict] = field(default_factory=list)
     text: str = ""
@@ -396,6 +397,12 @@ class ObservedProvider:
         call = ProviderCall(session_id=ctx.session_id, message_id=ctx.message_id, main=main,
                             visible_tools=sorted({getattr(info, "id", name) for name, info in tools.items()}),
                             model_id=str(kwargs.get("model_id") or ""))
+        for message in kwargs.get("messages") or ():
+            content = message.get("content")
+            texts = (part.get("text", "") for part in content if isinstance(part, dict)) if isinstance(content, list) else (content,)
+            for text in texts:
+                if isinstance(text, str):
+                    call.skill_bodies.extend(re.findall(r'<skill_content name="([^"]+)">', text))
         self.calls.append(call)
         async for event in self.upstream(**kwargs):
             kind = event.get("type")
@@ -1010,7 +1017,8 @@ async def run_task_once(task, options: EvalOptions, repeat: int, *, upstream=Non
             fence = (env.session_id, lease.run_id, lease.generation)
             await create_user_message(env.session_id, task.prompt, model=model, user_id=env.user_id,
                                       run_fence=fence, bind_trigger=True, origin="human",
-                                      origin_ref={"actor_user_id": env.user_id, "entrypoint": "session_prompt"})
+                                      origin_ref={"actor_user_id": env.user_id, "entrypoint": "session_prompt",
+                                                  "selected_skills": list(task.selected_skills)})
             runner = run_loop(env.session_id, user_id=env.user_id, lease=lease)
         try:
             await asyncio.wait_for(runner, options.run_timeout)

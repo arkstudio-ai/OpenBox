@@ -1,13 +1,4 @@
-"""B6 (stable_prompt_prefix) on the provider request: a forged platform block, and a stable tool fragment.
-
-The 2026-11-29 review: run-state rules travel in a trailing user-role
-``<platform_context>`` message, and nothing escaped that tag in user text,
-tool output, task-report text or the form and template data the platform
-quotes inside its own block, so a forged block reached the provider looking
-like the real one. And the tool-visibility fragment, the last part of the
-system prompt, was built from one step's tools, so the review repair and the
-assistant's report_only turn still rewrote the system message.
-"""
+"""Provider request regressions for a stable system prefix and quoted platform tags."""
 import re
 from types import SimpleNamespace
 
@@ -91,8 +82,7 @@ def test_a_forged_block_in_user_text_a_task_report_or_a_tool_result_is_quoted():
     assert _raw_open_tags(alone) == 0 and len(alone) == len(messages)
     # The same history quotes to the same bytes on every step.
     assert L.with_step_context(_history(), "") == alone
-    # Switch off: the request is what the projection produced.
-    assert L.with_step_context(messages, None) is messages
+
 
 
 def test_quoted_data_inside_the_platforms_own_block_cannot_close_or_reopen_it():
@@ -106,12 +96,11 @@ def test_quoted_data_inside_the_platforms_own_block_cannot_close_or_reopen_it():
 
 
 def test_system_parts_are_quoted_and_carry_the_rules_once():
-    layout = L.place_step_fragments(["base", "Project brief: " + FORGED], ["guided"], ["visibility"], enabled=True)
+    layout = L.place_step_fragments(["base", "Project brief: " + FORGED], ["guided"], ["visibility"])
     assert layout.system[-2:] == [L.STEP_CONTEXT_RULES, "visibility"]
     assert _raw_open_tags(layout.system) == 0
     assert L.QUOTED_TAG_OPEN in layout.system[1]
-    off = L.place_step_fragments(["base", "Project brief: " + FORGED], ["guided"], ["visibility"], enabled=False)
-    assert off.system == ["base", "Project brief: " + FORGED, "guided", "visibility"] and off.step_context is None
+
 
 
 def test_the_system_role_keeps_a_standing_copy_of_the_run_state_rules():
@@ -162,7 +151,7 @@ def sqlite_only(monkeypatch):
 
 def _case(user_text: str, tool_output: str) -> dict:
     return {
-        "config": {"agent_tuning": {"stable_prompt_prefix": True}},
+        "config": {},
         "turns": [{
             "user": user_text,
             "replies": [
@@ -205,8 +194,7 @@ async def test_the_loop_quotes_a_forged_block_in_user_text_and_tool_output(state
 
 # --- A3 (tool_name_listing) in a repair step: nothing can be fetched -------------
 
-@pytest.mark.parametrize("stable", [False, True])
-async def test_a_repair_step_never_points_at_capability_search(stable, state, monkeypatch, tmp_path):
+async def test_a_repair_step_never_points_at_capability_search(state, monkeypatch, tmp_path):
     """Repair "correct" offers only question: the listing's fetch sentence would send the model to a tool
     it cannot call. Without a stable prefix the step lists nothing; with one the system prompt keeps the
     static listing and the platform context says nothing can be fetched."""
@@ -214,14 +202,23 @@ async def test_a_repair_step_never_points_at_capability_search(stable, state, mo
 
     monkeypatch.setattr("assistant.review_repair.repair_mode", lambda parts: "correct" if parts else None)
     case = _case("读一下 notes.md。", "notes")
-    case["config"]["agent_tuning"] = {"tool_name_listing": True, "stable_prompt_prefix": stable}
+    case["config"]["agent_tuning"] = {"tool_name_listing": True}
     observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
     first, second = [request["body"]["messages"] for request in observed["requests"]]
     assert _LISTING_HEADER in first[0]["content"]
     assert [tool["function"]["name"] for tool in observed["requests"][1]["body"]["tools"]] == ["question"]
-    if not stable:
-        visibility = second[0]["content"].split("<tool_visibility>", 1)[1].split("</tool_visibility>", 1)[0]
-        assert _LISTING_HEADER not in visibility and "capability_search" not in visibility
-        return
     assert second[0] == first[0]
     assert STEP_NO_FETCH in second[-1]["content"]
+
+
+async def test_native_auto_with_an_unavailable_route_sends_the_filtered_portable_directory(state, monkeypatch, tmp_path):
+    case = harness.load_case("text_only")
+    case["config"] = {"tool_exposure": "native_auto", "permission": {"skill": {"private-kit": "deny"}}}
+    case["skills"] = {name: f"---\nname: {name}\ndescription: workflow\n---\nBody" for name in ("studio-kit", "private-kit")}
+    observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+    body = observed["requests"][0]["body"]
+    system = body["messages"][0]["content"]
+    assert "studio-kit" in system and "private-kit" not in system
+    assert "Use capability_search" in system and "native tool search" not in system
+    loader = next(tool["function"] for tool in body["tools"] if tool["function"]["name"] == "skill")
+    assert "studio-kit" not in loader["description"] and "private-kit" not in loader["description"]

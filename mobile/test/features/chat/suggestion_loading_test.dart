@@ -21,7 +21,7 @@ void main() {
   );
   Widget composer(
     SuggestionsPart part, {
-    Future<void> Function(String, List<String>)? onSend,
+    Future<void> Function(String, List<String>, List<String>)? onSend,
   }) => Column(
     children: [
       const Expanded(child: SizedBox()),
@@ -29,7 +29,7 @@ void main() {
         sessionKey: 's1',
         busy: false,
         suggestions: part,
-        onSend: onSend ?? (_, _) async {},
+        onSend: onSend ?? (_, _, _) async {},
       ),
     ],
   );
@@ -77,7 +77,7 @@ void main() {
       fixture.app(
         composer(
           pending(),
-          onSend: (text, _) async {
+          onSend: (text, _, _) async {
             sent.add(text);
           },
         ),

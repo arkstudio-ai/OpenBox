@@ -3,11 +3,26 @@ from __future__ import annotations
 
 import time
 from enum import Enum
-from typing import Any, Literal, Union
+from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from core.identifier import ascending
+from core.markdown import valid_skill_name
+
+
+def _selected_skills(names: list[str]) -> list[str]:
+    if not all(valid_skill_name(name) for name in names):
+        raise ValueError("Invalid Skill name")
+    return list(dict.fromkeys(names))
+
+
+# Names selected by a human composer. The server resolves their contents and permissions.
+SelectedSkills = Annotated[
+    list[str],
+    Field(max_length=32),
+    AfterValidator(_selected_skills),
+]
 
 
 class MessageRole(str, Enum):
@@ -34,6 +49,15 @@ class ToolStatus(str, Enum):
 
 
 # ─── Token Usage ───
+class InputTokenAnchor(BaseModel):
+    """The exact request whose provider input count calibrated a local estimate."""
+
+    prompt_digest: str
+    message_count: int = Field(ge=0)
+    estimated_tokens: int = Field(ge=0)
+    estimator: str | None = None  # Older anchors lack the scale of their local estimate.
+
+
 class TokenUsage(BaseModel):
     input: int = 0
     output: int = 0
@@ -43,6 +67,8 @@ class TokenUsage(BaseModel):
     cost: float = 0.0
     credits: str | None = None  # Exact credit amount; billing ledger is authoritative.
     context: int = 0  # Current context window usage (last step's input tokens)
+    # Private proof for future context sizing. Session totals and public replies expose counts only.
+    input_anchor: InputTokenAnchor | None = Field(default=None, exclude=True)
 
 
 # ─── Part Types (matching frontend types/session.ts) ───

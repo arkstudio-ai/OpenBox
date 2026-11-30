@@ -1,5 +1,12 @@
 """The Skill directory and its request-scoped tool definitions."""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from core.log import create_logger
+
+if TYPE_CHECKING:
+    from permission.permission import CataloguePermissions
 
 log = create_logger("skill.tool_catalog")
 
@@ -7,7 +14,7 @@ log = create_logger("skill.tool_catalog")
 async def attach_skill_listing(
     tools: dict,
     sandbox,
-    ruleset: list | None = None,
+    ruleset: CataloguePermissions = None,
     *,
     scope_key=None,
     skill_registry=None,

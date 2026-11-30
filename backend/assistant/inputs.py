@@ -15,7 +15,7 @@ from session.internal_parts import begin_session_write
 async def accept_turn(*, user_id, workspace_id, main_id, client_id, text,
                       attachments=(), model=None, variant=None, variant_explicit=False,
                       video_model=None, video_resolution=None, entrypoint="assistant_turn", extra_ref=None,
-                      voice_asset_id=None):
+                      voice_asset_id=None, selected_skills=()):
     """``entrypoint`` and ``extra_ref`` only describe where the input came from
     (a voice call says so); the command digest, and so idempotency, ignores them."""
     if not client_id or len(client_id) > 64:
@@ -49,7 +49,8 @@ async def accept_turn(*, user_id, workspace_id, main_id, client_id, text,
         video = video_model if video_model is not None else existing.video_model if existing else main.video_model
         resolution = (video_resolution if video_resolution is not None else
                       existing.video_resolution if existing else main.video_resolution)
-        digest = command_digest({"text": text, "attachments": list(attachments), "model": model,
+        digest = command_digest({**({"selected_skills": list(selected_skills)} if selected_skills else {}),
+            "text": text, "attachments": list(attachments), "model": model,
             "variant": variant, "variant_explicit": variant_explicit, "delivery": "followup"})
         if video_model is not None or video_resolution is not None:
             digest = command_digest({"base": digest, "video_model": video_model, "video_resolution": video_resolution})
@@ -60,6 +61,8 @@ async def accept_turn(*, user_id, workspace_id, main_id, client_id, text,
                            await reply_context_locked(db, main))
         origin_ref = {**(extra_ref or {}), "actor_user_id": user_id, "entrypoint": entrypoint,
             "client_message_id": client_id, "request_digest": digest}
+        if selected_skills:
+            origin_ref["selected_skills"] = list(selected_skills)
         if voice_ref:
             origin_ref["voice_message"] = voice_ref
         if request_context:
@@ -80,7 +83,8 @@ async def accept_turn(*, user_id, workspace_id, main_id, client_id, text,
 async def accept_session_input(session, *, user_id, text, client_id, delivery=None,
                                attachments=(), model=None, variant=None, variant_explicit=False,
                                agent=None, expected_revision=None, has_unsupported_options=False,
-                               video_model=None, video_resolution=None, expected_run=None, voice_asset_id=None):
+                               video_model=None, video_resolution=None, expected_run=None, voice_asset_id=None,
+                               selected_skills=()):
     """Compatibility adapter: linked execution input must still advance Task intent.
 
     Old clients do not know Task revisions. Only that compatibility path reads
@@ -111,6 +115,7 @@ async def accept_session_input(session, *, user_id, text, client_id, delivery=No
                 # upgrade unknown authorship to human.
                 normalized = _validate_input(prompt=text, attachments=attachments, client_id=client_id, output_format=None)
                 matches = (((legacy.origin_ref or {}).get("voice_message") or {}).get("asset_id") == voice_asset_id
+                    and list((legacy.origin_ref or {}).get("selected_skills", ())) == list(selected_skills)
                     and legacy.prompt == text and list(normalized) == list(legacy.attachments or ())
                     and (delivery is None or delivery == legacy.delivery) and not has_unsupported_options
                     and (agent is None or agent == legacy.agent)
@@ -152,13 +157,13 @@ async def accept_session_input(session, *, user_id, text, client_id, delivery=No
     if task:
         receipt = await accept_task_command(user_id=user_id, workspace_id=session.workspace_id,
             main_id=task.assistant_session_id, idempotency_key=key, task_id=task.id,
-            expected_revision=revision, prompt=text, attachments=attachments, model=model,
+            expected_revision=revision, prompt=text, attachments=attachments, selected_skills=selected_skills, model=model,
             variant=variant, variant_explicit=variant_explicit, client_message_id=client_id,
             video_model=video_model, video_resolution=video_resolution,
             delivery=delivery or "followup", expected_run=expected_run, voice_asset_id=voice_asset_id)
     else:
         receipt = await accept_turn(user_id=user_id, workspace_id=session.workspace_id, main_id=session.id,
-            client_id=client_id, text=text, attachments=attachments, model=model,
+            client_id=client_id, text=text, attachments=attachments, selected_skills=selected_skills, model=model,
             variant=variant, variant_explicit=variant_explicit,
             video_model=video_model, video_resolution=video_resolution, voice_asset_id=voice_asset_id)
     return await get_inbox_item(receipt["inbox_id"], user_id=user_id, session_id=session.id)

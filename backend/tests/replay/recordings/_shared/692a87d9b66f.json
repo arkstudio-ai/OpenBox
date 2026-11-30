@@ -60,7 +60,7 @@
   "type": "function",
   "function": {
    "name": "capability_search",
-   "description": "Find eligible OpenBox capabilities whose full schemas are not visible yet. Search once with a concise task phrase or exact names; returned typed tools appear next step.",
+   "description": "Fetch OpenBox capabilities whose definitions are not supplied yet. When you know the names (for example from the built-in tool list), pass the tools the task will need in names, up to 5 in one call; each name is answered in one line and fetched definitions are supplied on the next step. Otherwise describe the capability in query.",
    "parameters": {
     "properties": {
      "query": {
@@ -78,6 +78,79 @@
       "type": "array"
      }
     },
+    "type": "object"
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "cron",
+   "description": {
+    "$lines": [
+     "Create, list, or manage scheduled tasks (cron jobs) for the current project.",
+     "",
+     "Actions:",
+     "  - add: Create a new scheduled task (requires name, schedule, task)",
+     "  - list: Show all cron jobs for this project",
+     "  - remove: Delete a cron job (requires job_id)",
+     "  - enable/disable: Toggle a cron job (requires job_id)",
+     "",
+     "Schedule formats:",
+     "  - Cron expression: \"0 9 * * *\" (daily at 9am), \"*/30 * * * *\" (every 30 min)",
+     "  - Interval: \"every 30m\", \"every 1h\", \"every 6h\"",
+     "",
+     "Recurring jobs may not fire more often than every 5 minutes. The job executes",
+     "automatically at the scheduled time and its result appears in this conversation;",
+     "runs that produce nothing noteworthy stay silent."
+    ]
+   },
+   "parameters": {
+    "properties": {
+     "action": {
+      "description": "Action to perform: add, list, remove, enable, or disable",
+      "enum": [
+       "add",
+       "list",
+       "remove",
+       "enable",
+       "disable"
+      ],
+      "type": "string"
+     },
+     "name": {
+      "default": "",
+      "description": "Name for the cron job",
+      "type": "string"
+     },
+     "schedule": {
+      "default": "",
+      "description": "Cron expression (e.g. '0 9 * * *') or interval like 'every 30m'",
+      "type": "string"
+     },
+     "timezone": {
+      "type": "string",
+      "description": "IANA timezone of the cron expression. Omit for the person's local time."
+     },
+     "task": {
+      "default": "",
+      "description": "The task prompt to execute on schedule",
+      "type": "string"
+     },
+     "template": {
+      "additionalProperties": true,
+      "type": "object",
+      "description": "marketing-autopilot budget authorisation (see autopilot/template.py); omit for ordinary tasks"
+     },
+     "job_id": {
+      "default": "",
+      "description": "Job ID to operate on",
+      "type": "string"
+     }
+    },
+    "required": [
+     "action"
+    ],
     "type": "object"
    }
   }
@@ -199,47 +272,6 @@
     "required": [
      "pattern"
     ],
-    "type": "object"
-   }
-  }
- },
- {
-  "type": "function",
-  "function": {
-   "name": "music_search",
-   "description": "Find eligible instrumental tracks to score a video, by moods such as 轻快, 美食, 舒缓, 动感 or 俏皮. Returns curated NetEase tracks with measured beats, or IMS tracks when the curated library has no eligible track. Pass an actual returned track_id in video_compose's music argument. Use exclude_track_ids when changing the current music. For live NetEase, pass query with your own keywords. When you select a live result, call again with prepare_track_id to fetch the audio and detect beats, then compose with the prepared track ID.",
-   "parameters": {
-    "properties": {
-     "query": {
-      "default": "",
-      "maxLength": 100,
-      "type": "string"
-     },
-     "prepare_track_id": {
-      "pattern": "^netease:[0-9]+$",
-      "type": "string"
-     },
-     "moods": {
-      "items": {
-       "type": "string"
-      },
-      "maxItems": 8,
-      "type": "array"
-     },
-     "duration_sec": {
-      "default": 15,
-      "exclusiveMinimum": 0,
-      "maximum": 600,
-      "type": "number"
-     },
-     "exclude_track_ids": {
-      "items": {
-       "type": "string"
-      },
-      "maxItems": 20,
-      "type": "array"
-     }
-    },
     "type": "object"
    }
   }
@@ -407,34 +439,8 @@
  {
   "type": "function",
   "function": {
-   "name": "share_file",
-   "description": "Send a file from the workspace back to the user as an attachment on your reply. The chat shows images and videos as playable previews and other files as a downloadable chip. Use when the user asks you to return, send, or share a file (report, screenshot, video, archive...). Any file type, up to 512 MB. Pass attach=false to register a workspace file as an asset without showing it, when another tool needs its asset_id. To send a file the user already owns (a generated video's asset_id, an earlier upload) pass asset_id instead of file_path: that needs no sandbox and never writes a link. This does NOT let you see the file's content — use view_image for that.",
-   "parameters": {
-    "properties": {
-     "file_path": {
-      "type": "string",
-      "description": "Absolute path to the file in the workspace to send to the user"
-     },
-     "asset_id": {
-      "maxLength": 512,
-      "type": "string",
-      "description": "An asset_id the user already owns (a finished video, an earlier upload). Re-sends it as a card on this reply without touching the workspace — works with no sandbox. Pass either file_path or asset_id."
-     },
-     "attach": {
-      "default": true,
-      "description": "True (default) shows the file to the user as an attachment on this reply. False registers it as an asset and returns its asset_id WITHOUT showing anything — use it for intermediate artefacts another tool consumes (audio extracted for transcription, a trimmed clip), so the chat is not spammed.",
-      "type": "boolean"
-     }
-    },
-    "type": "object"
-   }
-  }
- },
- {
-  "type": "function",
-  "function": {
    "name": "skill",
-   "description": "For a specialized task, search permitted workflows with skill_search before choosing a method or declaring a capability unavailable. Load the selected workflow by exact name (args optional) and follow its instructions. Reload for every new user request, including continued work or slash commands; reuse within that request. Skills do not grant additional permissions.",
+   "description": "Choose a matching workflow from available_skills, or use skill_search to discover other permitted workflows. Load it by exact name before acting. Reuse its instructions within the request. A workflow supplied with the current user request is already loaded. Skills do not grant permissions.",
    "parameters": {
     "properties": {
      "skill": {
@@ -582,136 +588,44 @@
  {
   "type": "function",
   "function": {
-   "name": "video_analyze",
+   "name": "web_fetch",
    "description": {
     "$lines": [
-     "Break a video down into a structured analysis you can create from: form (口播 / 画面+旁白 / 展示 / 剧情 / 混剪 / 字幕型), topic, audience, hook, timed structure, visual style, full script (from speech + on-screen text), topics, and concrete recreate_elements (presenter, scene, pace, caption style, music). Pass `source` as an owned asset_id, a workspace path, or a direct media URL. Frames are sampled with ffmpeg in the sandbox and shown to a vision model together with the transcript; the result is cached per source. Fewer than the configured minimum of frames is an error — the tool never analyses from text alone. Costs: transcription per minute plus the vision call's tokens (reported as credits=).",
+     "Fetches content from a specified URL and returns it in the requested format.",
      "",
-     "`action=\"screen_text\"` answers one question about a clip: does any text appear in the picture (captions, titles, watermarks, logos, text on objects)? It samples about one frame per second (6–16 frames), skips transcription, and returns has_text= plus every text seen with the seconds it appears at, copied verbatim including misspellings. Owned workspace assets are sampled directly from storage. Use it to resolve uncertain picture text, including accidental subtitles, when the existing visual review is insufficient. A retake written to the same workspace path is checked afresh (cache key includes the file's md5). Cost: one vision call (credits=)."
+     "- Takes a URL and optional format (text, markdown, html) as input",
+     "- Fetches the URL content and converts to requested format (text by default)",
+     "- Returns the content in the specified format",
+     "- Use this tool when you need to retrieve and analyze web content",
+     "",
+     "Usage notes:",
+     "  - The URL must be a fully-formed valid URL",
+     "  - HTTP URLs will be automatically upgraded to HTTPS",
+     "  - Format options: \"text\" (default), \"markdown\", or \"html\"",
+     "  - This tool is read-only and does not modify any files",
+     "  - Results may be truncated if the content is very large (>50KB)",
+     "  - When a redirect occurs, the tool will inform you — make a new request with the redirect URL"
     ]
    },
    "parameters": {
     "properties": {
-     "action": {
-      "default": "analyze",
-      "enum": [
-       "analyze",
-       "status",
-       "screen_text"
-      ],
+     "url": {
+      "description": "URL to fetch",
       "type": "string"
      },
-     "source": {
-      "maxLength": 2048,
-      "minLength": 1,
+     "format": {
+      "default": "text",
+      "description": "Output format: text, markdown, or html",
       "type": "string"
      },
-     "frames": {
-      "maximum": 16,
-      "minimum": 4,
-      "type": "integer"
-     },
-     "transcribe": {
-      "type": "boolean"
-     },
-     "force": {
-      "default": false,
-      "type": "boolean"
-     },
-     "job_id": {
-      "maxLength": 96,
-      "type": "string"
-     }
-    },
-    "type": "object"
-   }
-  }
- },
- {
-  "type": "function",
-  "function": {
-   "name": "video_compose",
-   "description": "Compose a finished MP4 from shots you already own — transitions, styled captions, animated banners — rendered on Aliyun IMS. Pass an OpenBox timeline (action=\"schema\" gives the exact format and the verified effect names) plus an idempotency_key. Set music={track_id, cut_after, in_sec, volume} with the ID from music_search; only track_id is required. Use action=\"replace_music\" with music and an idempotency_key to preserve all cuts of a completed composition in this chat. job_id may be omitted to use the latest completed cut. Shots reference asset_ids from video_generate or share_file; assets never leave the account. Use action=\"validate\" first: it is free and reports duration and warnings. Then submit and use await_ready(job_id) once for the finished playable cut.",
-   "parameters": {
-    "properties": {
-     "action": {
-      "enum": [
-       "schema",
-       "validate",
-       "submit",
-       "replace_music",
-       "status",
-       "await_ready",
-       "wait",
-       "cancel"
-      ],
-      "type": "string"
-     },
-     "timeline": {
-      "additionalProperties": true,
-      "type": "object"
-     },
-     "music": {
-      "properties": {
-       "track_id": {
-        "pattern": "^(?:netease:[0-9]+|icepublic-[0-9A-Za-z]+)$",
-        "type": "string"
-       },
-       "cut_after": {
-        "items": {
-         "type": "integer"
-        },
-        "maxItems": 16,
-        "type": "array"
-       },
-       "in_sec": {
-        "minimum": 0,
-        "type": "number"
-       },
-       "volume": {
-        "default": 0.28,
-        "exclusiveMinimum": 0,
-        "maximum": 1,
-        "type": "number"
-       }
-      },
-      "required": [
-       "track_id"
-      ],
-      "type": "object"
-     },
-     "idempotency_key": {
-      "maxLength": 180,
-      "minLength": 3,
-      "type": "string"
-     },
-     "filename": {
-      "maxLength": 200,
-      "type": "string"
-     },
-     "job_id": {
-      "maxLength": 96,
-      "type": "string"
-     },
-     "wait_seconds": {
-      "default": 25.0,
-      "maximum": 25.0,
-      "minimum": 0.0,
-      "type": "number"
-     },
-     "after_version": {
-      "default": 0,
-      "minimum": 0,
-      "type": "integer"
-     },
-     "wait_iteration": {
-      "default": 0,
-      "minimum": 0,
+     "timeout": {
+      "default": 30,
+      "description": "Timeout in seconds",
       "type": "integer"
      }
     },
     "required": [
-     "action"
+     "url"
     ],
     "type": "object"
    }
@@ -720,246 +634,53 @@
  {
   "type": "function",
   "function": {
-   "name": "video_generate",
-   "description": "Generate video. models lists capabilities; validate checks the shot and owned inputs without rendering. prepare_template loads a reusable storyboard and its reference frames. Submit a confirmed shot with a stable idempotency_key. Use exact spoken_line or native H3 <d>[Chinese] …</d>; set no_speech=true for shots without speech. Honor the selected model and asset roles. Clarify ambiguous asset intent; do not add a separate fee confirmation. status without job_id recovers chat jobs. Submit each shot as soon as its frames are ready. When blocked, await_ready(job_ids=[all outstanding IDs]) returns background_review shots together with picture, transcript and timings; ordinary shots return as ready. Use a new key for a requested fresh take. fetch materializes an owned video; attach shows its playable card.",
+   "name": "web_search",
+   "description": {
+    "$lines": [
+     "Search the web for information. Returns search results with titles, URLs, and snippets.",
+     "",
+     "Usage tips:",
+     "- Use search_depth=\"basic\" (default) for everyday queries. Use \"advanced\" for complex research needing high relevance (costs 2x).",
+     "- Set topic=\"news\" for real-time events (politics, sports, breaking news). Use \"finance\" for market/financial data.",
+     "- Set time_range=\"day\" or \"week\" to find only recent results.",
+     "- Set include_answer=true when you need a quick summarized answer in addition to source links.",
+     "- For simple factual lookups, include_answer=true with max_results=3 is usually sufficient.",
+     "- For deep research, use search_depth=\"advanced\" with max_results=10 and review the full results."
+    ]
+   },
    "parameters": {
     "properties": {
-     "action": {
-      "enum": [
-       "models",
-       "prepare_template",
-       "validate",
-       "submit",
-       "status",
-       "await_ready",
-       "wait",
-       "cancel",
-       "fetch",
-       "attach"
-      ],
+     "query": {
+      "description": "Search query",
       "type": "string"
      },
-     "template_id": {
-      "maxLength": 64,
-      "minLength": 1,
-      "type": "string"
-     },
-     "job_id": {
-      "maxLength": 96,
-      "type": "string"
-     },
-     "job_ids": {
-      "description": "await_ready: outstanding shots in this conversation.",
-      "items": {
-       "maxLength": 96,
-       "minLength": 1,
-       "type": "string"
-      },
-      "maxItems": 200,
-      "type": "array"
-     },
-     "idempotency_key": {
-      "maxLength": 180,
-      "minLength": 3,
-      "type": "string",
-      "description": "Stable per take: reuse on retry; change only for a requested fresh take."
-     },
-     "prompt": {
-      "maxLength": 32000,
-      "minLength": 1,
-      "type": "string"
-     },
-     "model": {
-      "maxLength": 160,
-      "type": "string",
-      "description": "The conversation's video model decides by default. Never pick a different model yourself. If the user requests a change, submit their selection to show the switch card."
-     },
-     "resolution": {
-      "enum": [
-       "480p",
-       "512p",
-       "720p",
-       "768p",
-       "1080p",
-       "2k"
-      ],
-      "type": "string",
-      "description": "Use the composer selection and a resolution supported by models."
-     },
-     "ratio": {
-      "maxLength": 16,
-      "type": "string",
-      "description": "Output aspect ratio. RunningHub Turbo uses adaptive with images and explicit ratio without images."
-     },
-     "duration": {
-      "maximum": 300,
-      "minimum": -1,
+     "max_results": {
+      "default": 5,
+      "description": "Maximum number of results to return",
       "type": "integer"
      },
-     "generate_audio": {
-      "type": "boolean"
+     "search_depth": {
+      "default": "basic",
+      "description": "Search depth: 'basic' (balanced), 'advanced' (highest relevance, 2x cost), 'fast' (lower latency), 'ultra-fast' (minimum latency). Only used with Tavily provider.",
+      "type": "string"
      },
-     "h3_profile": {
-      "enum": [
-       "standard",
-       "poster"
-      ],
+     "topic": {
+      "default": "general",
+      "description": "Search topic: 'general', 'news' (real-time events), or 'finance'. Only used with Tavily provider.",
+      "type": "string"
+     },
+     "time_range": {
       "type": "string",
-      "description": "ComfyUI H3 per shot. Use poster for an animated promotional image with approved lettering. Omit for standard action or dialogue."
+      "description": "Filter results by recency: 'day', 'week', 'month', or 'year'. Only used with Tavily provider."
      },
-     "poster_motion_region": {
-      "items": {
-       "type": "number"
-      },
-      "maxItems": 4,
-      "minItems": 4,
-      "type": "array",
-      "description": "Direct H3 poster only, with identical first and last artwork. Normalized [left, top, width, height] selects the part to animate. Keep approved text outside this rectangle. Omit for full-frame movement."
-     },
-     "spoken_line": {
-      "maxLength": 600,
-      "type": "string",
-      "description": "Verbatim dialogue for a speaking shot. On ComfyUI H3 use native <d> tags in prompt. Avoid @."
-     },
-     "no_speech": {
+     "include_answer": {
       "default": false,
-      "description": "The shot has no spoken words.",
+      "description": "Include an LLM-generated answer summarizing results. Only used with Tavily provider.",
       "type": "boolean"
-     },
-     "watermark": {
-      "type": "boolean"
-     },
-     "seed": {
-      "maximum": 2147483647,
-      "minimum": 0,
-      "type": "integer"
-     },
-     "shot": {
-      "maximum": 200,
-      "minimum": 1,
-      "type": "integer"
-     },
-     "input_assets": {
-      "description": "Owned asset IDs with explicit roles. Check models for supported combinations of frames and references.",
-      "items": {
-       "description": "One input asset, optionally with the role it plays in the shot.",
-       "properties": {
-        "asset_id": {
-         "description": "Copy the exact asset ID from the tool result, or use its exact filename when unique in this conversation. If validation suggests matches, verify the frame by name.",
-         "maxLength": 512,
-         "type": "string"
-        },
-        "role": {
-         "enum": [
-          "reference_image",
-          "reference_video",
-          "reference_audio",
-          "first_frame",
-          "last_frame"
-         ],
-         "type": "string",
-         "description": "Use the person's intent, never upload count/order: first_frame animates the starting image; last_frame pins the ending; reference_image supplies subject/style, not an endpoint. RunningHub Turbo requires explicit frame roles, even for one image."
-        }
-       },
-       "required": [
-        "asset_id"
-       ],
-       "type": "object"
-      },
-      "maxItems": 8,
-      "type": "array"
-     },
-     "allow_duplicate": {
-      "default": false,
-      "description": "Allow a requested new take before identical work finishes. Requires a new key.",
-      "type": "boolean"
-     },
-     "asset_id": {
-      "maxLength": 512,
-      "type": "string"
-     },
-     "wait_seconds": {
-      "default": 25.0,
-      "maximum": 25.0,
-      "minimum": 0.0,
-      "type": "number"
-     },
-     "after_version": {
-      "default": 0,
-      "minimum": 0,
-      "type": "integer"
-     },
-     "wait_iteration": {
-      "default": 0,
-      "minimum": 0,
-      "type": "integer"
      }
     },
     "required": [
-     "action"
-    ],
-    "type": "object"
-   }
-  }
- },
- {
-  "type": "function",
-  "function": {
-   "name": "video_transcribe",
-   "description": "Transcribe owned audio/video directly using asset_id and idempotency_key. Returns speech and measured sentence/word times (seconds) for cuts and captions. The recogniser expects the user's interface language; pass language (zh, en, vi) when the recording is in another.",
-   "parameters": {
-    "properties": {
-     "action": {
-      "enum": [
-       "submit",
-       "status",
-       "wait",
-       "cancel",
-       "retry"
-      ],
-      "type": "string"
-     },
-     "job_id": {
-      "maxLength": 96,
-      "type": "string"
-     },
-     "asset_id": {
-      "maxLength": 512,
-      "type": "string"
-     },
-     "language": {
-      "enum": [
-       "zh",
-       "en",
-       "vi",
-       "auto"
-      ],
-      "type": "string"
-     },
-     "idempotency_key": {
-      "maxLength": 180,
-      "minLength": 3,
-      "type": "string"
-     },
-     "wait_seconds": {
-      "default": 25.0,
-      "maximum": 25.0,
-      "minimum": 0.0,
-      "type": "number"
-     },
-     "after_version": {
-      "default": 0,
-      "minimum": 0,
-      "type": "integer"
-     },
-     "wait_iteration": {
-      "default": 0,
-      "minimum": 0,
-      "type": "integer"
-     }
-    },
-    "required": [
-     "action"
+     "query"
     ],
     "type": "object"
    }

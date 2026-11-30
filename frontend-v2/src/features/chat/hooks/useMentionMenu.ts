@@ -69,6 +69,8 @@ interface Args {
   scope?: MentionScope
   /** Called instead of inserting text when a resource is chosen. */
   onPickResource?: (resource: AttachableResource) => void
+  /** Return false to keep the draft and trigger intact when the pick is refused. */
+  onPickSkill: (name: string) => boolean
 }
 
 function matches(query: string, ...fields: Array<string | undefined>): boolean {
@@ -86,6 +88,7 @@ export function useMentionMenu({
   onReplace,
   scope,
   onPickResource,
+  onPickSkill,
 }: Args) {
   const trigger = useMemo(() => resolveTrigger(text, caret), [text, caret])
   const kind = trigger?.kind ?? null
@@ -144,7 +147,7 @@ export function useMentionMenu({
           kind: "skill",
           label: s.name,
           description: s.description,
-          insert: `@skill:${s.name}`,
+          insert: "",
         })),
     [skills.data, query],
   )
@@ -226,10 +229,11 @@ export function useMentionMenu({
   const select = useCallback(
     (item: MentionItem) => {
       if (!trigger) return
-      // A resource is attached, not typed: drop the trigger span entirely
+      if (item.kind === "skill" && !onPickSkill(item.label)) return
+      // Skills and resources become removable chips: drop the trigger span entirely
       // (replaceTrigger always leaves a trailing space, which would strand one
       // in the middle of a sentence) and hand the file to the composer.
-      const next = item.resource
+      const next = item.resource || item.kind === "skill"
         ? {
             text: text.slice(0, trigger.start) + text.slice(trigger.end),
             caret: trigger.start,
@@ -244,7 +248,7 @@ export function useMentionMenu({
         ta?.setSelectionRange(next.caret, next.caret)
       })
     },
-    [trigger, text, onReplace, textareaRef, onPickResource],
+    [trigger, text, onReplace, textareaRef, onPickResource, onPickSkill],
   )
 
   const onKeyDown = useCallback(

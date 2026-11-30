@@ -57,6 +57,7 @@ class Task:
     fake_script: list | None = None
     skip_reason: str = ""
     session_kind: str = "normal"  # normal | assistant
+    selected_skills: tuple[str, ...] = ()
     light_entry: str | None = None
     project_name: str = "老街面馆"
     project_slug: str = "laojie"
@@ -145,15 +146,17 @@ def paid_card_judge(*pairs: tuple[str, str], required: tuple[str, ...] = ()):
 
 
 def first_step_skill_judge(name: str):
-    """The first step loaded the named Skill (25.5, 点名 Skill)."""
+    """A selected workflow reaches the first provider request once, before any tool call."""
     def judge(view):
         first = next((request for request in view.provider_calls if request.main), None)
         if first is None:
             return Verdict(False, "no step")
-        loaded = [(entry.get("args") or {}).get("skill") for entry in first.tool_calls if entry["tool"] == "skill"]
-        if name in loaded:
-            return Verdict(True, "first step loaded it")
-        return Verdict(False, f"first step called {[entry['tool'] for entry in first.tool_calls]} skills={loaded}")
+        if first.skill_bodies.count(name) != 1:
+            return Verdict(False, f"first request contained skill bodies {first.skill_bodies}")
+        if any(entry["tool"] == "skill" and (entry.get("args") or {}).get("skill") == name
+               for entry in first.tool_calls):
+            return Verdict(False, "model requested the body a second time")
+        return Verdict(True, "selected body present in first request")
     return judge
 
 
@@ -1239,15 +1242,17 @@ TASKS: list[Task] = [
     # -- a Skill the user names ---------------------------------------------------
     Task(
         id="skill_mention_poster", category="skill_mention",
-        prompt="@skill:poster-maker 帮我做一张开业海报：12 月 6 日开业，当天全场八折。店名老街面馆。",
+        selected_skills=("poster-maker",),
+        prompt="帮我做一张开业海报：12 月 6 日开业，当天全场八折。店名老街面馆。",
         judge=first_step_skill_judge("poster-maker"),
-        fake_script=[[call("skill", skill="poster-maker")], say("先确认一下海报用途。")],
+        fake_script=[say("先确认一下海报用途。")],
     ),
     Task(
         id="skill_mention_scheduled_tasks", category="skill_mention",
-        prompt="@skill:scheduled-tasks 每天晚上 10 点提醒我检查门店水电、关好卷帘门。",
+        selected_skills=("scheduled-tasks",),
+        prompt="每天晚上 10 点提醒我检查门店水电、关好卷帘门。",
         judge=first_step_skill_judge("scheduled-tasks"),
-        fake_script=[[call("skill", skill="scheduled-tasks")], say("确认一下：每天 22:00 提醒检查水电和卷帘门，对吗？")],
+        fake_script=[say("确认一下：每天 22:00 提醒检查水电和卷帘门，对吗？")],
     ),
 ]
 

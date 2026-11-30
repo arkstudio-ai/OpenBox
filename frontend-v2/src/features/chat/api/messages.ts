@@ -121,6 +121,7 @@ export interface SendMessageVars {
   videoResolution?: string
   agent?: string
   attachments?: string[]
+  selectedSkills?: string[]
   clientMessageId: string
 }
 
@@ -138,6 +139,7 @@ export function sendPromptAsync(sessionId: string, vars: SendMessageVars) {
     attachments: vars.attachments?.length ? vars.attachments : undefined,
     client_message_id: vars.clientMessageId,
     voice_asset_id: vars.voiceMessage?.asset_id,
+    selected_skills: vars.selectedSkills?.length ? vars.selectedSkills : undefined,
   })
 }
 

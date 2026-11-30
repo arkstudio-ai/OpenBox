@@ -61,18 +61,20 @@ def _proxy_encoding():
     return load_local_encoding()
 
 
-def proxy_token_count(text: str) -> int:
-    """Stable CI proxy; provider usage remains the production authority."""
-
+def measure_proxy_tokens(text: str) -> tuple[int, str]:
+    """Return a count and the version of the estimator that actually produced it."""
     encoding = _proxy_encoding()
-    if encoding is None:
-        return max(token_estimate(text), (len(text.encode("utf-8")) + 2) // 3)
-    try:
-        return len(encoding.encode(text, disallowed_special=()))
-    except Exception:
-        # Metrics are observability, not permission to reject a working LLM
-        # request because a local proxy tokenizer changed underneath us.
-        return max(token_estimate(text), (len(text.encode("utf-8")) + 2) // 3)
+    if encoding is not None:
+        try:
+            return len(encoding.encode(text, disallowed_special=())), "o200k_base-v1"
+        except Exception:
+            # A locally unavailable tokenizer must not reject a model request.
+            pass
+    return max(token_estimate(text), (len(text.encode("utf-8")) + 2) // 3), "utf8-proxy-v1"
+
+
+def proxy_token_count(text: str) -> int:
+    return measure_proxy_tokens(text)[0]
 
 
 _NOOP_FUNCTION = {

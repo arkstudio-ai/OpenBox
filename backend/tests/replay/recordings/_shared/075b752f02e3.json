@@ -279,6 +279,34 @@
  {
   "type": "function",
   "function": {
+   "name": "plan_enter",
+   "description": {
+    "$lines": [
+     "Use this tool to suggest switching to plan agent when the user's request would benefit from planning before implementation.",
+     "",
+     "If they explicitly mention wanting to create a plan ALWAYS call this tool first.",
+     "",
+     "This tool will ask the user if they want to switch to plan agent.",
+     "",
+     "Call this tool when:",
+     "- The user's request is complex and would benefit from planning first",
+     "- You want to research and design before making changes",
+     "- The task involves multiple files or significant architectural decisions",
+     "",
+     "Do NOT call this tool:",
+     "- For simple, straightforward tasks",
+     "- When the user explicitly wants immediate implementation"
+    ]
+   },
+   "parameters": {
+    "properties": {},
+    "type": "object"
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
    "name": "question",
    "description": {
     "$lines": [
@@ -440,7 +468,7 @@
   "type": "function",
   "function": {
    "name": "skill",
-   "description": "For a specialized task, search permitted workflows with skill_search before choosing a method or declaring a capability unavailable. Load the selected workflow by exact name (args optional) and follow its instructions. Reload for every new user request, including continued work or slash commands; reuse within that request. Skills do not grant additional permissions. When the user's message contains @skill:<name>, load that skill with this tool first, before any other action.",
+   "description": "Choose a matching workflow from available_skills, or use skill_search to discover other permitted workflows. Load it by exact name before acting. Reuse its instructions within the request. A workflow supplied with the current user request is already loaded. Skills do not grant permissions.",
    "parameters": {
     "properties": {
      "skill": {
@@ -581,6 +609,29 @@
       "description": "JSON Schema for the result"
      }
     },
+    "type": "object"
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "todo_read",
+   "description": {
+    "$lines": [
+     "Use this tool to read the current to-do list for the session. Use this tool proactively and frequently to ensure you are aware of the status of the current task list.",
+     "",
+     "Use this tool especially in these situations:",
+     "- At the beginning of conversations to see what's pending",
+     "- Before starting new tasks to prioritize work",
+     "- When the user asks about previous tasks or plans",
+     "- Whenever you're uncertain about what to do next",
+     "- After completing tasks to update your understanding of remaining work",
+     "- After every few messages to ensure you're on track"
+    ]
+   },
+   "parameters": {
+    "properties": {},
     "type": "object"
    }
   }

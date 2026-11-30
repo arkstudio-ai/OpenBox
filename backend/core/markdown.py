@@ -1,10 +1,19 @@
 """YAML frontmatter parsing for Skill and Command files."""
+import re
 from typing import Any
 
 try:
     import frontmatter
 except ImportError:
     frontmatter = None
+
+
+_SKILL_NAME = re.compile(r"[^\x00-\x1f\x7f/\\]{1,500}\Z")
+
+
+def valid_skill_name(name: object) -> bool:
+    """A catalogue name is one path component and may contain display spaces."""
+    return isinstance(name, str) and name not in {".", ".."} and _SKILL_NAME.fullmatch(name) is not None
 
 
 def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:

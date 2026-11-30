@@ -73,7 +73,12 @@ class Composer extends ConsumerStatefulWidget {
 
   /// [attachments] are OSS asset ids the backend pulls into the sandbox
   /// before the run starts.
-  final Future<void> Function(String text, List<String> attachments) onSend;
+  final Future<void> Function(
+    String text,
+    List<String> attachments,
+    List<String> selectedSkills,
+  )
+  onSend;
 
   /// Fires each time the text field gains focus (onboarding composer tip).
   final VoidCallback? onFocus;
@@ -107,7 +112,8 @@ class _ComposerState extends ConsumerState<Composer> {
       !_voiceMode &&
       !_uploading &&
       _controller.text.isEmpty &&
-      _attachments.isEmpty;
+      _attachments.isEmpty &&
+      _selectedSkills.isEmpty;
 
   // Mention menu state (web `useMentionMenu`).
   MentionTrigger? _trigger;
@@ -120,10 +126,14 @@ class _ComposerState extends ConsumerState<Composer> {
   /// Resources pinned to the next message. Already in OSS, so nothing
   /// transfers here — the message only has to name them.
   final _attachments = <Resource>[];
+  final _selectedSkills = <String>{};
+  static const _maxSelectedSkills = 32;
   bool _uploading = false;
 
   bool get _canSend =>
-      (_controller.text.trim().isNotEmpty || _attachments.isNotEmpty) &&
+      (_controller.text.trim().isNotEmpty ||
+          _attachments.isNotEmpty ||
+          _selectedSkills.isNotEmpty) &&
       !_sending &&
       !_uploading;
 
@@ -142,6 +152,7 @@ class _ComposerState extends ConsumerState<Composer> {
     final draft = widget.draft;
     if (draft == null || draft.nonce == _appliedDraft) return;
     _appliedDraft = draft.nonce;
+    _selectedSkills.clear();
     _controller.value = TextEditingValue(
       text: draft.text,
       selection: TextSelection.collapsed(offset: draft.text.length),
@@ -158,6 +169,7 @@ class _ComposerState extends ConsumerState<Composer> {
   void didUpdateWidget(Composer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.sessionKey != widget.sessionKey) {
+      _selectedSkills.clear();
       _suggestionEpoch++;
       _dismissedSuggestionsId = null;
       _sending = false;
@@ -235,7 +247,7 @@ class _ComposerState extends ConsumerState<Composer> {
             kind: 'skill',
             label: s.name,
             description: s.description,
-            insert: '@skill:${s.name}',
+            insert: '',
           ),
     ];
     if (trigger.kind == MentionKind.at) {
@@ -377,12 +389,33 @@ class _ComposerState extends ConsumerState<Composer> {
   void _selectMention(MentionItem item) {
     final trigger = _trigger;
     if (trigger == null) return;
-    final next = replaceTrigger(_controller.text, trigger, item.insert);
+    final pickedSkill = item.kind == 'skill';
+    if (pickedSkill &&
+        _selectedSkills.length >= _maxSelectedSkills &&
+        !_selectedSkills.contains(item.label)) {
+      final message = ref
+          .read(i18nProvider)
+          .t(
+            'chat:composer.skillSelectionLimit',
+            vars: {'limit': _maxSelectedSkills},
+          );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+      return;
+    }
+    final next = pickedSkill
+        ? (
+            text: _controller.text.replaceRange(trigger.start, trigger.end, ''),
+            caret: trigger.start,
+          )
+        : replaceTrigger(_controller.text, trigger, item.insert);
     _controller.value = TextEditingValue(
       text: next.text,
       selection: TextSelection.collapsed(offset: next.caret),
     );
     setState(() {
+      if (pickedSkill) _selectedSkills.add(item.label);
       _dismissedKey = null;
       _trigger = null;
     });
@@ -390,7 +423,11 @@ class _ComposerState extends ConsumerState<Composer> {
   }
 
   Future<void> _submit() async {
-    var text = _controller.text.trim();
+    final skills = _selectedSkills.toList();
+    var text = [
+      for (final name in skills) '@skill:$name',
+      _controller.text.trim(),
+    ].join(' ').trim();
     if ((text.isEmpty && _attachments.isEmpty) || _sending) return;
     // Files alone still make a request the assistant can read as one.
     if (widget.assistant && text.isEmpty) {
@@ -403,12 +440,15 @@ class _ComposerState extends ConsumerState<Composer> {
     }
     setState(() => _sending = true);
     try {
-      await widget.onSend(text, [for (final r in _attachments) r.id]);
+      await widget.onSend(text, [for (final r in _attachments) r.id], skills);
       // Only now: a rejected send — a quota, a dropped connection — must not
       // eat what the person typed, with an empty box reading as success.
       if (mounted) {
         _controller.clear();
-        setState(_attachments.clear);
+        setState(() {
+          _attachments.clear();
+          _selectedSkills.clear();
+        });
       }
     } catch (_) {
       // The send path already reported it; the draft above is the remedy.
@@ -439,7 +479,7 @@ class _ComposerState extends ConsumerState<Composer> {
     setState(() => _sending = true);
     try {
       // Exactly the normal send path, with the current model/reasoning picks.
-      await widget.onSend(item.prompt, const []);
+      await widget.onSend(item.prompt, const [], const []);
     } catch (_) {
       // The send path reports the error. Never overwrite a new draft or
       // restore a failed request into a different conversation.
@@ -548,7 +588,11 @@ class _ComposerState extends ConsumerState<Composer> {
         ? null
         : IconButton(
             key: const Key('voice-message-mode'),
-            onPressed: _sending || _uploading || _attachments.isNotEmpty
+            onPressed:
+                _sending ||
+                    _uploading ||
+                    _attachments.isNotEmpty ||
+                    _selectedSkills.isNotEmpty
                 ? null
                 : () {
                     _focusNode.unfocus();
@@ -593,6 +637,22 @@ class _ComposerState extends ConsumerState<Composer> {
                       projectId: widget.session?.projectId,
                       onPick: _attachResource,
                     ),
+            ),
+          if (_selectedSkills.isNotEmpty)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                spacing: 4,
+                children: [
+                  for (final name in _selectedSkills)
+                    InputChip(
+                      label: Text('@skill:$name'),
+                      onDeleted: _sending
+                          ? null
+                          : () => setState(() => _selectedSkills.remove(name)),
+                    ),
+                ],
+              ),
             ),
           if (_attachments.isNotEmpty || _uploading)
             AttachmentStrip(

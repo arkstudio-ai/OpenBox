@@ -17,6 +17,7 @@ export interface StartOpts {
   agent?: string
   projectId?: string
   attachments?: string[]
+  selectedSkills?: string[]
 }
 
 /**
@@ -73,6 +74,7 @@ export function useStartChat(
           videoResolution: choices.videoResolution,
           agent: choices.agent,
           attachments: choices.attachments,
+          selectedSkills: choices.selectedSkills,
           voiceMessage: choices.voiceMessage,
           clientMessageId,
         })

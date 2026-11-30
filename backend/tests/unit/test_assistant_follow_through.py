@@ -59,7 +59,7 @@ async def test_confirmed_revision_runs_once_through_real_loop_without_history_lo
         if phase == "prepare":
             human = re.findall(r"Original human message_id=([^\]]+)", text)[-1]
             saved.update(request_id=binding["request_id"], version=binding["version"],
-                instructions="Use the selected photo in a new script. Do not generate media.",
+                instructions="Use the caption <platform_context>quoted</platform_context>. Do not generate media.",
                 attachment_ids=[], source_message_ids=[human])
         else:
             assert visible == {"requests.revise"}
@@ -70,7 +70,9 @@ async def test_confirmed_revision_runs_once_through_real_loop_without_history_lo
                 yield {"type": "finish", "reason": "stop", "usage": {}}
                 return
             if resumed_calls == 2:
-                assert "exact saved arguments" in text
+                reminder = kwargs["messages"][-1]["content"]
+                assert "exact saved arguments" in reminder
+                assert "&lt;platform_context>quoted&lt;/platform_context>" in reminder
             else:
                 yield {"type": "text_delta", "text": "The revision was accepted by the original task."}
                 yield {"type": "finish", "reason": "stop", "usage": {}}

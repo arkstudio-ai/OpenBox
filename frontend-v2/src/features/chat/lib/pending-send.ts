@@ -27,7 +27,8 @@ export function confirmPendingSend(clientId: string) {
  * A timeout followed by the same send (including after reload) keeps one key. */
 export async function pendingSendIdentity(scope: string, vars: Omit<SendMessageVars, "clientMessageId">) {
   const body = JSON.stringify([scope, vars.text, vars.model, vars.variant, "variant" in vars,
-    vars.videoModel, vars.videoResolution, vars.agent, vars.attachments ?? []])
+    vars.videoModel, vars.videoResolution, vars.agent, vars.attachments ?? [],
+    ...(vars.selectedSkills?.length ? [vars.selectedSkills] : [])])
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body))
   const digest = Array.from(new Uint8Array(bytes), (value) => value.toString(16).padStart(2, "0")).join("")
   const storageKey = `${PREFIX}${digest}`

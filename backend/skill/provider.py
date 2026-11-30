@@ -14,7 +14,6 @@ import hashlib
 import json
 import math
 import os
-import re
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -26,7 +25,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from core.log import create_logger
-from core.markdown import MAX_DESCRIPTION_CHARS, clip_description, parse_frontmatter
+from core.markdown import MAX_DESCRIPTION_CHARS, clip_description, parse_frontmatter, valid_skill_name
 
 log = create_logger("skill.provider")
 
@@ -52,10 +51,6 @@ _PROVIDER_ID = frozenset(
 _SOURCE_SCOPE = Literal["global", "user", "project", "workdir"]
 _CACHE_TTL_SECONDS = 2.0
 _CACHE_MAX_ENTRIES = 128
-# Installed directories are validated by their own archive/Action Server
-# boundary. Host frontmatter historically also accepts Unicode/display names;
-# the catalogue must not discard every Skill because one name is not ASCII.
-_SKILL_NAME = re.compile(r"[^\x00-\x1f\x7f/\\]{1,500}\Z")
 _MAX_SOURCE_CHARS = 128
 _MAX_STABLE_ID_CHARS = 2_048
 _MAX_PATH_CHARS = 4_096
@@ -302,9 +297,7 @@ def _bounded_json(value: Any, *, field_name: str, max_bytes: int) -> None:
 
 
 def _validate_candidate(candidate: SkillCandidate, provider_id: str) -> None:
-    if not isinstance(candidate.name, str) or not _SKILL_NAME.fullmatch(candidate.name):
-        raise ValueError(f"Skill provider {provider_id!r} returned an invalid name")
-    if candidate.name in {".", ".."}:
+    if not valid_skill_name(candidate.name):
         raise ValueError(f"Skill provider {provider_id!r} returned an invalid name")
     if (
         not isinstance(candidate.description, str)

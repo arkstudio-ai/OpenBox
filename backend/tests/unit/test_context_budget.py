@@ -105,6 +105,68 @@ def test_request_count_includes_tools_arguments_and_unicode(long_chat):
     assert count_payload("中文用户约束" * 1000) > len("中文用户约束" * 1000) // 4
 
 
+async def test_only_an_append_to_the_measured_request_can_reuse_provider_input(long_chat, monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from agent.model.request import _prepare_checkpointed_provider_attempt
+    from models.message import InputTokenAnchor, TokenUsage
+
+    model = "openai/gpt-4o"
+    history = [{"role": "user", "content": "original"},
+               {"role": "tool", "tool_call_id": "a", "content": "result"}]
+    prefix = RequestPrefix(system=["system"], tools=long_chat.tools, binding_digest="a" * 64)
+
+    async def surface():
+        return SimpleNamespace(event_sequence=2, event_digest="b" * 64)
+
+    async def project(_):
+        return history
+
+    async def checkpoint(*_):
+        pass
+
+    frozen = await _prepare_checkpointed_provider_attempt(
+        load_surface=surface, build_messages=project, checkpoint=checkpoint,
+        system=prefix.system, tools=prefix.tools, model_id=model,
+        provider_binding_digest=prefix.binding_digest, payload_dialect="litellm",
+        tool_choice=None, user_variant=None,
+    )
+    original = measure_request(model, history, prefix)
+    usage = TokenUsage(input=original.threshold + 5000, input_anchor=InputTokenAnchor(
+        prompt_digest=frozen.prompt_shape_digest, message_count=len(history),
+        estimated_tokens=original.estimated_input_tokens, estimator=original.estimator,
+    ))
+    appended = [*history, {"role": "user", "content": "next"}]
+    raw = measure_request(model, appended, prefix)
+    sized = measure_request(model, appended, prefix, previous_usage=usage)
+    assert sized.input_tokens == usage.input + raw.input_tokens - original.input_tokens
+    assert sized.under_pressure and not raw.under_pressure
+
+    for route, messages, current in (
+        ("openai/gpt-5.4", appended, prefix),
+        (model, appended, replace(prefix, binding_digest="c" * 64)),
+        (model, appended, replace(prefix, tools={})),
+        (model, appended, replace(prefix, system=["refreshed evidence"])),
+        (model, [history[0], {**history[1], "content": "pruned"}, appended[-1]], prefix),
+        (model, [{"role": "user", "content": "summary"}], prefix),
+    ):
+        actual = measure_request(route, messages, current, previous_usage=usage)
+        assert actual.input_tokens == actual.estimated_input_tokens
+        assert not actual.under_pressure
+    legacy = measure_request(model, appended, prefix, previous_usage=TokenUsage(input=usage.input))
+    assert legacy == raw
+
+    old_anchor = usage.input_anchor.model_copy(update={"estimator": None})
+    unversioned = usage.model_copy(update={"input_anchor": old_anchor})
+    assert measure_request(model, appended, prefix, previous_usage=unversioned) == raw
+    # A worker restart can produce identical wire bytes with a different local tokenizer.
+    monkeypatch.setattr("agent.tool_payload._proxy_encoding", lambda: None)
+    fallback = measure_request(model, appended, prefix)
+    assert fallback.estimator != original.estimator
+    assert measure_request(model, appended, prefix, previous_usage=usage) == fallback
+
+
 def test_unicode_count_remains_conservative_without_a_local_tokenizer(monkeypatch):
     monkeypatch.setattr("agent.tool_payload._proxy_encoding", lambda: None)
     value = "中文用户约束" * 1000
@@ -294,6 +356,9 @@ async def test_tool_output_crosses_the_budget_inside_the_same_run(
 
     surface = await load_canonical_model_surface("s1", user_id="u1")
     assert surface.messages[-1].finish == "stop"
+    persisted = surface.messages[-1].tokens
+    assert persisted.input_anchor is not None and persisted.input_anchor.message_count > 0
+    assert "input_anchor" not in persisted.model_dump()
     assert (await get_session("s1", user_id="u1")).status.value == "idle"
     parity = await verify_agent_event_parity("s1", user_id="u1")
     assert parity.ok, parity

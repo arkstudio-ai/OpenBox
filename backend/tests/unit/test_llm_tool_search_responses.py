@@ -536,6 +536,97 @@ def test_native_normalizer_finalize_requires_completed_and_closed_search():
         unfinished.finalize()
 
 
+async def test_native_binding_keeps_a_stable_skill_catalogue_and_separate_portable_fallback(monkeypatch):
+    from unittest.mock import AsyncMock
+    from agent.loop import _bind_provider_tools
+    from agent.prompts.layout import place_step_fragments
+    from agent.tools.prompt_visibility import build_tool_visibility_fragment
+    from agent.tools.runtime import assemble_tool_runtime
+    from permission.permission import Rule
+    from skill.skill_tool import portable_skill_prompt
+
+    config = OpenBoxConfig(provider={"openai": ProviderConfig(api_key="test-key")},
+        tool_exposure={"mode": "native_auto", "native_endpoint_allowlist": ["https://api.openai.com/v1"],
+                       "native_model_allowlist": ["gpt-5.*"]})
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    monkeypatch.setattr("session.internal_parts.get_provider_fallback_status", AsyncMock(return_value=None))
+    monkeypatch.setattr("skill.skill.list_skills", AsyncMock(return_value=[
+        SimpleNamespace(name=name, description="guide", source="project") for name in ("studio-kit", "private-kit")
+    ]))
+    catalogue = await portable_skill_prompt([Rule(permission="skill", pattern="private-kit", action="deny")], None)
+    resident = (("skill", catalogue),)
+    tools = {name: _tool(name) for name in ("skill", "capability_search", "lookup_optional", "review_optional")}
+    portable = build_tool_visibility_fragment(tools, strategy="portable", deferred_count=2, resident_prompts=resident)
+
+    async def bind(revealed):
+        runtime = assemble_tool_runtime(tools, mode="native_auto", agent_name="build", revealed_ids=revealed)
+        provider = SimpleNamespace(runtime=runtime, tools=dict(runtime.provider_tools))
+        material = SimpleNamespace(system=place_step_fragments(["workspace"], [], [portable, "structured"]).system,
+                                   last_assistant=None)
+        run = SimpleNamespace(provider_step=provider, step_request=material, model_id="openai/gpt-5.4",
+            exposure_mode="native_auto", sandbox_catalogue_availability="available", config=config,
+            session_id="test-native-prefix", user_id="user", ctx=SimpleNamespace(), output_schema=True,
+            resident_prompts=resident)
+        await _bind_provider_tools(run)
+        return run
+
+    wide, narrow = await bind(["lookup_optional"]), await bind([])
+    assert wide.ctx._native_binding.digest() == narrow.ctx._native_binding.digest()
+    assert "lookup_optional" in wide.provider_step.native_plan.direct_wire_names
+    assert "lookup_optional" in narrow.provider_step.native_plan.deferred_wire_names
+    assert narrow.step_request.system == wide.step_request.system
+    for run in (wide, narrow):
+        native, fallback = run.step_request.system, run.ctx._native_portable_system
+        assert "native tool search" in native[-2] and "capability_search" not in native[-2]
+        assert "lookup_optional" not in native[-2]
+        assert "Use capability_search" in fallback[-2] and "native tool search" not in fallback[-2]
+        assert "capability_search" in run.ctx._native_portable_tools and "capability_search" not in run.provider_step.tools
+        assert native[-1] == fallback[-1] == "structured"
+        for fragment in (native[-2], fallback[-2]):
+            assert fragment.count("studio-kit") == 1 and "private-kit" not in fragment
+
+
+async def test_native_rebuild_refreshes_both_system_prompts_from_their_original_bases(monkeypatch):
+    from unittest.mock import AsyncMock
+    from agent import loop
+    from agent.context.budget import RequestPrefix
+    from memory.turn_context import MemoryContribution
+
+    surface = SimpleNamespace(event_sequence=2, event_digest="b" * 64)
+    checkpoint = AsyncMock()
+    monkeypatch.setattr("session.agent_event_log.load_canonical_model_surface", AsyncMock(return_value=surface))
+    monkeypatch.setattr("session.agent_event_log.checkpoint_model_request", checkpoint)
+    monkeypatch.setattr("question.runtime.assert_current", AsyncMock())
+    _, plan = _native_plan()
+    provider = loop._ProviderStep(native_plan=plan,
+        binding=loop.StepToolBinding({}, frozenset(), {}, "a" * 64, "responses"))
+    ctx = loop.ToolContext(session_id="s", _native_portable_tools={"capability_search": _tool("capability_search")})
+    scope = loop.KindStep(session=None, session_id="s", user_id="u", run_id="run", generation=1)
+    prefix = RequestPrefix(system=["native"])
+    memory = MemoryContribution(None)
+    additional = SimpleNamespace(system=lambda parts: [*parts, "additional guidance"], refresh=AsyncMock())
+    material = SimpleNamespace(contributions=(memory, additional), single_candidate=False, user_variant=None)
+    project = AsyncMock(return_value=[{"role": "user", "content": "Hello"}])
+
+    async def freeze(settings):
+        memory.bundle = {"_semantic_packet": True, "settings": settings}
+        await loop._prepare_provider_attempt(material, provider, ctx, scope=scope, model_id="openai/gpt-5.4",
+            assert_current=AsyncMock(), message_id="a", turn_id="u", step=1, prefix=prefix, portable_base=("portable",),
+            budget=None, pressure=None, view=None, admit=None, project=project, request_context=None)
+        # The adapter receives this effective fallback until the next reauthorization.
+        ctx._native_portable_system = provider.frozen.native_portable_system
+        return provider.frozen
+
+    original = await freeze({"name": "Aster", "revision": 1})
+    for route, base in ((original.system, "native"), (original.native_portable_system, "portable")):
+        assert route[0] == base and "Aster" in route[1] and route[2:] == ["additional guidance"]
+    revoked = await freeze({})
+    assert revoked.system == ["native", "additional guidance"]
+    assert revoked.native_portable_system == ["portable", "additional guidance"]
+    assert original.prompt_shape_digest != revoked.prompt_shape_digest
+    assert checkpoint.await_args.kwargs["prompt_shape_digest"] == revoked.prompt_shape_digest
+
+
 def test_native_gate_requires_mode_endpoint_model_binding_and_sticky_state():
     cache = NativeCapabilityCache()
     kwargs = {

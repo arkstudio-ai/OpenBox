@@ -56,6 +56,9 @@ def _iso(value: datetime) -> str:
 
 def _message_snapshot(message: Message, parts: list[Part]) -> dict:
     """Return exactly the recoverable public ``MessageWithParts`` Surface."""
+    tokens = deepcopy(message.tokens)
+    if isinstance(tokens, dict):
+        tokens.pop("input_anchor", None)
     return {
         "id": message.id,
         "session_id": message.session_id,
@@ -68,7 +71,7 @@ def _message_snapshot(message: Message, parts: list[Part]) -> dict:
         "parent_id": message.parent_id,
         "finish": message.finish,
         "summary": message.summary,
-        "tokens": deepcopy(message.tokens),
+        "tokens": tokens,
         "error": deepcopy(message.error),
         "reaction": message.reaction,
         "reaction_reason": message.reaction_reason,

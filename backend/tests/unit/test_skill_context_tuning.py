@@ -1,9 +1,4 @@
-"""A4-A7: Skill catalogue, reload dedupe, stale-copy pruning and the @skill rule.
-
-Each change sits behind an agent_tuning switch. Off must mean today's request
-bytes and today's pruning; on is tested for what docs/KERNEL_DSH_COMPARISON_
-20261128.md section 21 asks of it.
-"""
+"""Skill directory budgets, reload dedupe and stale-copy pruning."""
 from __future__ import annotations
 
 import os
@@ -93,18 +88,11 @@ async def _deferred(rules=(), workspace_id=None, monkeypatch=None):
 
 # ── A4: resident built-in catalogue ─────────────────────────────────────────
 
-async def test_switches_off_keep_the_deferred_description_byte_identical(tuning, project, monkeypatch):
-    result = await _deferred(monkeypatch=monkeypatch)
-    assert result.deferred
-    assert result.tools["skill"].description == st.COMPACT_SKILL_DESCRIPTION
-
-
 async def test_catalogue_is_resident_without_any_directory_io(tuning, project, monkeypatch):
-    tuning(resident_skill_catalogue=True)
     result = await _deferred(monkeypatch=monkeypatch)
     skill = result.tools["skill"]
     # The definition points at the catalogue; the catalogue is the tool's prompt text.
-    assert skill.description == st.CATALOGUE_SKILL_DESCRIPTION
+    assert skill.description == st.COMPACT_SKILL_DESCRIPTION
     assert "<available_skills>" not in skill.description
     catalogue = await skill.resident_prompt([], None)
     assert catalogue.startswith(st.RESIDENT_CATALOGUE_LEAD + "\n<available_skills>")
@@ -117,7 +105,6 @@ async def test_catalogue_is_resident_without_any_directory_io(tuning, project, m
 
 
 async def test_catalogue_obeys_skill_permissions(tuning, project, monkeypatch):
-    tuning(resident_skill_catalogue=True)
     deny = Rule(permission="skill", pattern="alpha", action="deny")
     skill = (await _deferred([deny], monkeypatch=monkeypatch)).tools["skill"]
     catalogue = await skill.resident_prompt([deny], None)
@@ -129,24 +116,29 @@ async def test_catalogue_obeys_skill_permissions(tuning, project, monkeypatch):
     assert nothing.description == st.COMPACT_SKILL_DESCRIPTION
 
 
-async def test_workspace_list_narrows_the_catalogue(tuning, project, monkeypatch):
-    tuning(resident_skill_catalogue=True, workspaces=["ws_internal"])
-    other = await _deferred(workspace_id="ws_customer", monkeypatch=monkeypatch)
-    assert other.tools["skill"].description == st.COMPACT_SKILL_DESCRIPTION
-    assert await other.tools["skill"].resident_prompt([], "ws_customer") == ""
-    internal = await _deferred(workspace_id="ws_internal", monkeypatch=monkeypatch)
-    assert internal.tools["skill"].description == st.CATALOGUE_SKILL_DESCRIPTION
-    assert "  - alpha" in await internal.tools["skill"].resident_prompt([], "ws_internal")
+async def test_discovery_respects_guard_exceptions_and_independent_inherited_denials(tuning, project):
+    from agent.hooks import ToolHooks
 
+    def rule(pattern, action):
+        return Rule(permission="skill", pattern=pattern, action=action)
 
-async def test_switch_off_adds_no_resident_prompt_text(tuning, project, monkeypatch):
-    from agent.prompt_visibility import resident_prompt_texts
+    guard = [rule("*", "deny"), rule("alpha", "allow"), rule("beta", "allow"), rule("remote-*", "allow")]
+    hooks = ToolHooks(session_id="session", user_id="owner", config_rules=[rule("*", "allow")],
+        guard_rules=guard, authority_rule_planes=[[rule("*", "allow"), rule("beta", "deny")]],
+        authority_guard_planes=[[rule("remote-secret", "deny")]])
+    class Sandbox:
+        async def list_skills(self):
+            return [{"name": name} for name in ("remote-secret", "remote-visible", "other")]
 
-    tools = (await _deferred(monkeypatch=monkeypatch)).tools
-    assert await resident_prompt_texts(tools, ruleset=[], workspace_id=None) == ()
-    tuning(resident_skill_catalogue=True)
-    texts = await resident_prompt_texts(tools, ruleset=[], workspace_id=None)
-    assert [name for name, _text in texts] == ["skill"] and "  - alpha" in texts[0][1]
+    catalogue = await st.resident_skill_catalogue(hooks.permission_planes)
+    assert "alpha" in catalogue and "beta" not in catalogue
+    _, search = await st.build_skill_tools_with_listing(Sandbox(), hooks.permission_planes, compact=True)
+    for name in ("alpha", "beta", "remote-secret", "remote-visible", "other"):
+        ctx = ToolContext()
+        refusal = await hooks.authorize_tool("skill", {"skill": name}, ctx=ctx, check_only=True)
+        found = await search.execute({"name": name}, ctx)
+        assert (refusal is None) == (name in {"alpha", "remote-visible"})
+        assert bool(found.metadata.get("count")) == (refusal is None)
 
 
 async def test_resolved_portable_step_lists_the_same_built_ins_and_no_sandbox_rows(tuning, project, monkeypatch):
@@ -154,10 +146,6 @@ async def test_resolved_portable_step_lists_the_same_built_ins_and_no_sandbox_ro
         async def list_skills(self):
             return [{"name": "sandbox-only", "description": "Untrusted <text>"}]
 
-    off, _ = await st.build_skill_tools_with_listing(Sandbox(), [], enable_search=True, compact=True)
-    assert off.description == st.COMPACT_SKILL_DESCRIPTION
-
-    tuning(resident_skill_catalogue=True, skill_mention_rule=True)
     deferred = (await _deferred()).tools["skill"].description
 
     loader, search = await st.build_skill_tools_with_listing(
@@ -170,14 +158,15 @@ async def test_resolved_portable_step_lists_the_same_built_ins_and_no_sandbox_ro
     assert search is not None  # the sandbox row stays discoverable through search
 
 
-def test_catalogue_stays_inside_the_listing_budget():
-    skills = [{"name": f"skill-{index:04d}", "description": "x" * 500} for index in range(400)]
-    rendered = st._render_resident_catalogue(skills, hard_chars=st.LISTING_HARD_CHARS_DEFAULT)
-    assert 0 < len(rendered) <= st.LISTING_HARD_CHARS_DEFAULT
+@pytest.mark.parametrize("count", [100, 500])
+def test_catalogue_stays_inside_the_listing_budget(count):
+    from agent.model.tool_payload import proxy_token_count
+    skills = [{"name": f"门店中文流程-{i:04d}", "description": "把门店的实拍素材整理成带字幕的短片。" * 25}
+              for i in range(count)]
+    rendered = st._render_resident_catalogue(skills, hard_chars=st.RESIDENT_CATALOGUE_HARD_CHARS, budget=400)
+    assert 0 < len(rendered) <= st.RESIDENT_CATALOGUE_HARD_CHARS
     assert rendered.endswith("</available_skills>") and "skill_search" in rendered
-    from core.token import token_estimate
-    described = [line for line in rendered.splitlines() if ": " in line and line.startswith("  - ")]
-    assert token_estimate("\n".join(described)) <= st.LISTING_BUDGET_TOKENS
+    assert proxy_token_count(rendered) <= 400
 
 
 async def test_the_shipped_built_in_catalogue_fits_the_budget(tuning, monkeypatch):
@@ -189,24 +178,6 @@ async def test_the_shipped_built_in_catalogue_fits_the_budget(tuning, monkeypatc
     assert "video-production" in catalogue and "footage-edit" in catalogue
     assert len(catalogue) <= st.LISTING_HARD_CHARS_DEFAULT
     assert token_estimate(catalogue) <= st.LISTING_BUDGET_TOKENS
-
-
-# ── A7 stage one: the @skill:<name> rule ────────────────────────────────────
-
-async def test_mention_rule_reaches_every_loader_description(tuning, project, monkeypatch):
-    assert st.SKILL_MENTION_RULE not in st.COMPACT_SKILL_DESCRIPTION
-    tuning(skill_mention_rule=True)
-    deferred = (await _deferred(monkeypatch=monkeypatch)).tools["skill"].description
-    assert deferred == f"{st.COMPACT_SKILL_DESCRIPTION} {st.SKILL_MENTION_RULE}"
-    assert "@skill:<name>" in deferred
-
-    full, _ = await st.build_skill_tools_with_listing(None, [], enable_search=False)
-    assert f"- {st.SKILL_MENTION_RULE}" in full.description
-
-    tuning()
-    full_off, _ = await st.build_skill_tools_with_listing(None, [], enable_search=False)
-    assert full_off.description.startswith(st._BASE_DESCRIPTION + "\n\n<available_skills>")
-    assert st.SKILL_MENTION_RULE not in full_off.description
 
 
 # ── A5: unchanged reloads ───────────────────────────────────────────────────

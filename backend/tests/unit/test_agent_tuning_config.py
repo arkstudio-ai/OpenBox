@@ -59,7 +59,7 @@ def test_environment_overrides(monkeypatch):
 
 
 #: Round 2 prompt-structure switches (B1, B2, B6 in docs/KERNEL_DSH_COMPARISON_20261128.md section 21).
-PROMPT_STRUCTURE_SWITCHES = ("unified_base_prompt", "browser_prompt_on_demand", "stable_prompt_prefix")
+PROMPT_STRUCTURE_SWITCHES = ("unified_base_prompt", "browser_prompt_on_demand")
 
 
 def test_prompt_structure_switches_exist_and_default_off(tuning):
@@ -86,10 +86,8 @@ def test_prompt_structure_switches_are_independent_and_follow_the_workspace_list
 def test_prompt_structure_switches_have_environment_overrides(monkeypatch):
     monkeypatch.setenv("AGENT_TUNING_UNIFIED_BASE_PROMPT", "true")
     monkeypatch.setenv("AGENT_TUNING_BROWSER_PROMPT_ON_DEMAND", "false")
-    monkeypatch.setenv("AGENT_TUNING_STABLE_PROMPT_PREFIX", "true")
     data = config_mod._apply_env_overrides({})
-    assert data["agent_tuning"] == {"unified_base_prompt": True, "browser_prompt_on_demand": False,
-                                    "stable_prompt_prefix": True}
+    assert data["agent_tuning"] == {"unified_base_prompt": True, "browser_prompt_on_demand": False}
 
 
 def test_environment_override_rejects_non_boolean(monkeypatch):
@@ -151,9 +149,9 @@ def test_cleanup_switches_have_environment_overrides(monkeypatch, name):
 
 #: The remaining switches from gw2's internal profile in release 19702f65.
 PRODUCTION_SWITCHES = (
-    "relaxed_prompt", "consistent_prompt_rules", "tool_name_listing", "resident_skill_catalogue",
-    "skill_reload_dedupe", "prune_stale_skill_copies", "skill_mention_rule", "accepted_time_outside_system_prompt",
-    "unified_base_prompt", "stable_prompt_prefix", "batch_tool_fetch",
+    "relaxed_prompt", "consistent_prompt_rules", "tool_name_listing",
+    "skill_reload_dedupe", "prune_stale_skill_copies",
+    "unified_base_prompt", "batch_tool_fetch",
     "resident_tool_promotion", "unified_skill_registry",
 )
 INTERNAL = ["ws_internal_1", "ws_internal_2", "ws_internal_3", "ws_internal_4"]
@@ -170,25 +168,27 @@ def test_production_config_without_rollout_keeps_the_shared_workspace_list(confi
         assert agent_tuning_enabled(name, None) is False
 
 
+@pytest.mark.parametrize("retired", ["domain_intent_packs", "stable_prompt_prefix", "accepted_time_outside_system_prompt",
+                                    "resident_skill_catalogue", "skill_mention_rule"])
 @pytest.mark.parametrize("legacy_value", [False, True])
-def test_config_load_discards_retired_intent_settings(config_files, monkeypatch, legacy_value):
+def test_config_load_discards_retired_settings(config_files, monkeypatch, legacy_value, retired):
     config_files.project_file.write_text(json.dumps({"agent_tuning": {
-        "domain_intent_packs": legacy_value, "relaxed_prompt": True, "batch_tool_fetch": True,
-        "workspaces": ["shared"], "rollout": {"domain_intent_packs": ["old"], "batch_tool_fetch": ["pilot"]},
+        retired: legacy_value, "relaxed_prompt": True, "batch_tool_fetch": True,
+        "workspaces": ["shared"], "rollout": {retired: ["old"], "batch_tool_fetch": ["pilot"]},
     }}))
     if legacy_value:
-        monkeypatch.setenv("AGENT_TUNING_DOMAIN_INTENT_PACKS", "false")
-        monkeypatch.setenv("AGENT_TUNING_ROLLOUT_DOMAIN_INTENT_PACKS", "all")
+        monkeypatch.setenv(f"AGENT_TUNING_{retired.upper()}", "false")
+        monkeypatch.setenv(f"AGENT_TUNING_ROLLOUT_{retired.upper()}", "all")
 
     tuning = config_mod.get_config().agent_tuning
-    assert "domain_intent_packs" not in tuning.model_dump()
+    assert retired not in tuning.model_dump()
     assert tuning.rollout == {"batch_tool_fetch": ["pilot"]}
     assert agent_tuning_enabled("relaxed_prompt", "shared")
     assert not agent_tuning_enabled("relaxed_prompt", "pilot")
     assert agent_tuning_enabled("batch_tool_fetch", "pilot")
     assert not agent_tuning_enabled("batch_tool_fetch", "shared")
-    with pytest.raises(KeyError, match="domain_intent_packs"):
-        agent_tuning_enabled("domain_intent_packs", "old")
+    with pytest.raises(KeyError, match=retired):
+        agent_tuning_enabled(retired, "old")
 
 
 def test_rollout_list_gives_one_switch_its_own_workspaces(tuning):
@@ -211,10 +211,10 @@ def test_rollout_list_narrows_a_switch_of_a_deployment_wide_config(tuning):
 
 
 def test_rollout_all_opens_one_switch_everywhere(tuning):
-    tuning(relaxed_prompt=True, stable_prompt_prefix=True, workspaces=["ws_internal"],
-           rollout={"stable_prompt_prefix": "all"})
-    assert agent_tuning_enabled("stable_prompt_prefix", "ws_customer") is True
-    assert agent_tuning_enabled("stable_prompt_prefix", None) is True
+    tuning(relaxed_prompt=True, batch_tool_fetch=True, workspaces=["ws_internal"],
+           rollout={"batch_tool_fetch": "all"})
+    assert agent_tuning_enabled("batch_tool_fetch", "ws_customer") is True
+    assert agent_tuning_enabled("batch_tool_fetch", None) is True
     assert agent_tuning_enabled("relaxed_prompt", "ws_customer") is False
 
 

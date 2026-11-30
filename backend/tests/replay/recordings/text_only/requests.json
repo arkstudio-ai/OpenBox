@@ -7,7 +7,7 @@
     {
      "role": "system",
      "content": {
-      "$shared": "5ba32e6ec927"
+      "$shared": "9cad052c5324"
      }
     },
     {
@@ -16,7 +16,7 @@
     }
    ],
    "tools": {
-    "$shared": "806c61a36a51"
+    "$shared": "43bcf0272d97"
    },
    "stream": true,
    "stream_options": {

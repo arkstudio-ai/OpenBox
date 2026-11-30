@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 
+from models.message import InputTokenAnchor
+
 
 class StepOutcome(str, Enum):
     """What the loop should do next."""
@@ -46,3 +48,4 @@ class StepResult:
     #: The reply stopped at the provider's output limit and was kept, marked
     #: (``finish_reason`` stays ``stop``): shown as the answer, but partial.
     truncated: bool = False
+    input_anchor: InputTokenAnchor | None = None

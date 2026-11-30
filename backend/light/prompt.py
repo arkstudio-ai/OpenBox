@@ -93,7 +93,7 @@ async def light_mode_fragment(user_id: str | None, session, *, lang: str | None 
                               step_parts: list[str] | None = None) -> str:
     """Empty for ordinary chats; the Light rules (and the entry's steps) for guided ones.
 
-    ``step_parts`` (switch ``stable_prompt_prefix``, agent/prompts/layout.py):
+    The provider path supplies ``step_parts`` for the trailing step context:
     when a list is passed, a guided production's form, selected example and
     current result, which change as the form is saved and results arrive,
     are appended to it as one fragment instead of being returned; the

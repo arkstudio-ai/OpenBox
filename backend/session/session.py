@@ -1386,6 +1386,8 @@ async def update_message_info(
     values: dict = {}
     if info.tokens:
         values["tokens"] = info.tokens.model_dump()
+        if info.tokens.input_anchor is not None:
+            values["tokens"]["input_anchor"] = info.tokens.input_anchor.model_dump()
     if info.finish is not None:
         values["finish"] = info.finish
     if info.error is not None:

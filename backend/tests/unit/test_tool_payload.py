@@ -122,7 +122,10 @@ def test_proxy_tokenizer_failure_falls_back_without_blocking(monkeypatch):
         def encode(self, _text):
             raise RuntimeError("tokenizer unavailable")
 
+    monkeypatch.setattr(payload, "_proxy_encoding", lambda: None)
+    fallback = payload.measure_proxy_tokens("中文参数")
     monkeypatch.setattr(payload, "_proxy_encoding", lambda: BrokenEncoding())
+    assert payload.measure_proxy_tokens("中文参数") == fallback
     _schema, tools = _tools()
     metrics = measure_tool_definitions(tools, "responses")
     assert metrics.catalogue_wire_proxy_tokens > 0

@@ -408,6 +408,7 @@ class AssistantController
   Future<void> send(
     String text,
     List<String> attachments, {
+    List<String> selectedSkills = const [],
     Map<String, dynamic>? voiceMessage,
     String? clientId,
   }) async {
@@ -419,6 +420,7 @@ class AssistantController
       main.id,
       text,
       attachments,
+      if (selectedSkills.isNotEmpty) selectedSkills,
       if (voiceMessage != null) voiceMessage['asset_id'],
     ]);
     var saved = _stored('send');
@@ -484,6 +486,7 @@ class AssistantController
         'delivery': 'followup',
         'text': text,
         'attachment_ids': attachments,
+        if (selectedSkills.isNotEmpty) 'selected_skills': selectedSkills,
         if (voiceMessage != null) 'voice_asset_id': voiceMessage['asset_id'],
         ...asMap(saved['choices']),
       });

@@ -81,7 +81,6 @@ FRAGMENT_SHA256 = {
     ((), "portable", 0): "fa1bd6398f1e3355e0e4d212ec5b240c0a99b885add56e94ebc10fc2eeb5f573",
     (("read", "cron", "web_search", "computer", "todo_write"), "legacy_eager", 0):
         "7723d5366e13dec75ae9a5e2ac05741b318dfe85fa3bc35fb75467b2b5b35469",
-    (("read",), "native_openai", 5): "3e07b7ad3a7aca5c9e1b751f66b0b6c8027b2e82bdd36d9695accacfa3534a5f",
 }
 
 
@@ -469,6 +468,7 @@ async def test_loop_keeps_prompt_tools_and_lists_what_a_narrowed_step_can_fetch(
     async def step(**kwargs):
         steps.append({
             "tools": frozenset(kwargs["tools"]),
+            "messages": kwargs["llm_messages"],
             "visibility": next(part for part in kwargs["system"] if part.startswith("<tool_visibility>")),
         })
         return StepResult(outcome=StepOutcome.CONTINUE, finish_reason="tool_calls" if len(steps) == 1 else "stop",
@@ -533,8 +533,8 @@ async def test_loop_keeps_prompt_tools_and_lists_what_a_narrowed_step_can_fetch(
     else:
         assert "\n- cron\n" in first["visibility"] and "- cron: " not in first["visibility"]
     # The narrowed step can fetch web_search only (deferred in it); cron is outside its frontier.
-    rows = narrowed["visibility"].split(V._LISTING_HEADER, 1)[1].removesuffix("\n</tool_visibility>").split("\n")
-    assert [row.split(":")[0] for row in rows if row] == ["- web_search"]
+    assert narrowed["visibility"] == first["visibility"]
+    assert V.STEP_LISTED_FETCHABLE + "web_search." in narrowed["messages"][-1]["content"]
     # The listing is measured with the resident definitions, at the same size in every step.
     block = first["visibility"].split(V._LISTING_HEADER, 1)[1].removesuffix("\n</tool_visibility>")
     listing_chars = len(V._LISTING_HEADER + block) + 1

@@ -7,7 +7,7 @@
     {
      "role": "system",
      "content": {
-      "$shared": "aed00456448b"
+      "$shared": "7b716172066f"
      }
     },
     {
@@ -16,7 +16,7 @@
     }
    ],
    "tools": {
-    "$shared": "c2d965f46efd"
+    "$shared": "924c8e8eba5f"
    },
    "stream": true,
    "stream_options": {
@@ -39,7 +39,7 @@
     {
      "role": "system",
      "content": {
-      "$shared": "aed00456448b"
+      "$shared": "7b716172066f"
      }
     },
     {
@@ -56,7 +56,7 @@
     }
    ],
    "tools": {
-    "$shared": "c2d965f46efd"
+    "$shared": "924c8e8eba5f"
    },
    "stream": true,
    "stream_options": {

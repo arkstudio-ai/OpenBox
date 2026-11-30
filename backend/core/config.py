@@ -166,18 +166,10 @@ class AgentTuningConfig(BaseModel):
     #: A3: list eligible built-in tool names (one line each) in the prompt;
     #: schemas stay deferred.
     tool_name_listing: bool = False
-    #: A4: keep a compact built-in Skill catalogue resident in portable mode.
-    resident_skill_catalogue: bool = False
     #: A5: do not re-inject an unchanged Skill body that is still in context.
     skill_reload_dedupe: bool = False
     #: A6: let older copies of the same Skill body be pruned; keep the newest.
     prune_stale_skill_copies: bool = False
-    #: A7 stage one: tell the model to load a Skill the user names as
-    #: ``@skill:<name>`` before acting.
-    skill_mention_rule: bool = False
-    #: Render the request-accepted time outside the system prompt so the
-    #: system prompt stays byte-identical across turns.
-    accepted_time_outside_system_prompt: bool = False
     #: B1: one model-agnostic base prompt for the build and plan agents
     #: instead of the six model-family variants; tool and feature text only
     #: for eligible tools; the persona comes from the product form's prompt
@@ -188,11 +180,6 @@ class AgentTuningConfig(BaseModel):
     #: short browser section appears only when a browser-driving tool is
     #: eligible; the details live in the dev-browser Skill.
     browser_prompt_on_demand: bool = False
-    #: B6: guided-production, repair, recovery, assistant-report and other
-    #: per-run fragments go into one trailing platform-context message
-    #: instead of the system prompt (agent/prompts/layout.py), so the system
-    #: prompt and the history before them stay byte-stable across steps.
-    stable_prompt_prefix: bool = False
     #: B4: capability_search fetches several deferred tools by exact name in
     #: one call and answers each name in one line.
     batch_tool_fetch: bool = False
@@ -219,10 +206,12 @@ class AgentTuningConfig(BaseModel):
 
     @field_validator("rollout", mode="before")
     @classmethod
-    def _drop_retired_intent_scope(cls, value):
+    def _drop_retired_scopes(cls, value):
         """Ignore this retired scope when loading a pre-migration file or environment override."""
-        if isinstance(value, dict) and "domain_intent_packs" in value:
-            return {name: scope for name, scope in value.items() if name != "domain_intent_packs"}
+        if isinstance(value, dict):
+            retired = {"domain_intent_packs", "stable_prompt_prefix", "accepted_time_outside_system_prompt",
+                       "resident_skill_catalogue", "skill_mention_rule"}
+            return {name: scope for name, scope in value.items() if name not in retired}
         return value
 
     @model_validator(mode="after")

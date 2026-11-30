@@ -38,7 +38,7 @@ from agent.step_result import StepOutcome, StepResult
 from bus import bus
 from bus.events import SESSION_ERROR
 from core.log import create_logger
-from models.message import MessageWithParts, SessionStatus
+from models.message import MessageWithParts, SessionStatus, TokenUsage
 from session.session import create_user_message, get_session, set_session_status, update_session_context
 
 # The moved code keeps the logger it had in agent/loop.py.
@@ -87,16 +87,17 @@ class ContextPressure:
         self.stage_threshold: int | None = None
         # The request one step sizes while it freezes it (size_candidate).
         self.candidate_pruned = False
-        self.candidate_prune_tokens: int | None = None
-        self.candidate_observed = 0
+        self.previous_usage: TokenUsage | None = None
 
     # -- decisions ---------------------------------------------------------
 
-    def begin_step(self, model_id: str, *, stage_summary_allowed: bool) -> None:
+    def begin_step(self, model_id: str, *, stage_summary_allowed: bool, previous_usage: TokenUsage | None) -> None:
         """Fix this step's optional stage-summary band for its model."""
         # Imported per call, as run_loop did: tests patch the module function.
         from agent.context.budget import stage_summary_threshold
 
+        self.previous_usage = previous_usage
+        self.candidate_pruned = False
         self.stage_threshold = (
             stage_summary_threshold(model_id)
             if self.config.auto and self.config.stage_summary and not self.stage_summary_paused
@@ -123,12 +124,6 @@ class ContextPressure:
         """The request fits: proactive compaction starts its failure count afresh."""
         self.compact_fail_count = 0
 
-    def begin_candidate(self, observed: int) -> None:
-        """A new step's request is about to be frozen; it starts from ``observed``."""
-        self.candidate_pruned = False
-        self.candidate_prune_tokens = None
-        self.candidate_observed = observed
-
     def count_provider_compaction(self, finish_reason: str, *, candidate_compaction: bool) -> bool:
         """Count a provider-requested compaction; True once too many came in a row."""
         if finish_reason == "compact":
@@ -146,29 +141,24 @@ class ContextPressure:
         model_id: str,
         messages: list[dict],
         prefix: RequestPrefix,
-        observed: int,
         may_prune: bool,
         rebuild: Callable[[], Awaitable[list[dict]]],
     ) -> tuple[Any, list[dict]]:
         """Price a request, pruning old tool output once when it is under pressure.
 
         ``rebuild`` reloads the surface after pruning and returns the new
-        messages. Returns the budget (never below the ``observed`` usage, less
-        what pruning saved) and the messages it was measured on; the context
-        size is reported to the Session.
+        messages. Each projection is measured against the same prior request
+        anchor, including the projection rebuilt after pruning.
         """
         from agent.context.budget import measure_request
 
-        raw_budget = await asyncio.to_thread(measure_request, model_id, messages, prefix)
-        budget = replace(raw_budget, input_tokens=max(raw_budget.input_tokens, observed))
+        budget = await asyncio.to_thread(measure_request, model_id, messages, prefix, previous_usage=self.previous_usage)
 
         if may_prune and self.config.auto and budget.under_pressure:
             await prune_tool_outputs(self.session_id, user_id=self.user_id, aggressive=True,
                                      run_fence=self.run_fence)
             messages = await rebuild()
-            after_prune = await asyncio.to_thread(measure_request, model_id, messages, prefix)
-            saved = max(0, raw_budget.input_tokens - after_prune.input_tokens)
-            budget = replace(after_prune, input_tokens=max(after_prune.input_tokens, observed - saved))
+            budget = await asyncio.to_thread(measure_request, model_id, messages, prefix, previous_usage=self.previous_usage)
 
         await update_session_context(
             self.session_id, context=budget.input_tokens, limit=budget.context_limit, user_id=self.user_id,
@@ -279,17 +269,10 @@ class ContextPressure:
         """
         from agent.context.budget import measure_request
 
-        measured = await asyncio.to_thread(
-            measure_request, model_id, messages, prefix,
-        )
-        if self.candidate_prune_tokens is not None:
-            saved = max(0, self.candidate_prune_tokens - measured.input_tokens)
-            self.candidate_observed = max(0, self.candidate_observed - saved)
-            self.candidate_prune_tokens = None
-        sized = replace(measured, input_tokens=max(measured.input_tokens, self.candidate_observed))
+        sized = await asyncio.to_thread(measure_request, model_id, messages, prefix, previous_usage=self.previous_usage)
         if self.config.auto and sized.under_pressure and not self.candidate_pruned:
             await prune_tool_outputs(self.session_id, user_id=self.user_id, aggressive=True, run_fence=self.run_fence)
-            self.candidate_pruned, self.candidate_prune_tokens = True, measured.input_tokens
+            self.candidate_pruned = True
             return CANDIDATE_PRUNED
         await update_session_context(self.session_id, context=sized.input_tokens,
             limit=sized.context_limit, user_id=self.user_id)
@@ -314,7 +297,7 @@ class ContextPressure:
         self,
         prepared,
         *,
-        model_id: str,
+        prefix: RequestPrefix,
         load_messages: Callable[[], Awaitable[list[MessageWithParts]]],
     ) -> tuple[Any, StepResult | None, bool]:
         """Measure the frozen request once more before it is sent.
@@ -327,16 +310,17 @@ class ContextPressure:
 
         final_budget = await asyncio.to_thread(
             measure_request, prepared.model_id, prepared.llm_messages,
-            RequestPrefix(system=prepared.system, tools=prepared.tools,
+            replace(prefix, system=prepared.system, tools=prepared.tools,
                           variant=prepared.user_variant,
                           cache_key=prepared.prompt_cache_key,
                           native_plan=prepared.native_plan),
+            previous_usage=self.previous_usage,
         )
         stage_summary = self.needs_stage_summary(final_budget)
         if self.config.auto and (final_budget.under_pressure or stage_summary):
             request = await create_compaction(
                 self.session_id, auto=True, user_id=self.user_id,
-                messages=list(await load_messages()), model_id=model_id, run_fence=self.run_fence,
+                messages=list(await load_messages()), model_id=prepared.model_id, run_fence=self.run_fence,
                 stage_summary=stage_summary,
             )
             if request is not None:

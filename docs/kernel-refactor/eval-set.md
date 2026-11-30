@@ -1,6 +1,6 @@
 # Agent 行为评测集（第 0 步 0-7）
 
-本页的行为评测用于比较模型完成任务的结果。提交内核改动时，`make check-kernel` 另以相同的 SQLite 场景比较模型请求和持久事件，分别运行默认配置与开启 13 项 `agent_tuning` 的内部工作区配置。两组均使用插件声明进行意图路由，各自维护录制样本。开关列表可在[回放驱动](../../backend/tests/replay/harness.py)查阅。[回放入口](../../backend/tests/replay/test_replay.py)
+本页的行为评测用于比较模型完成任务的结果。提交内核改动时，`make check-kernel` 另以相同的 SQLite 场景比较模型请求和持久事件，分别运行默认配置与内部工作区的 `agent_tuning` 配置。两组均使用插件声明进行意图路由，各自维护录制样本。开关列表可在[回放驱动](../../backend/tests/replay/harness.py)查阅。[回放入口](../../backend/tests/replay/test_replay.py)
 
 
 规格见 `docs/KERNEL_DSH_COMPARISON_20261128.md` 第 25.5 节，动机见第 18、21 节（"先有评测，再改提示词"）。
@@ -54,8 +54,8 @@
 | 商家创作 | `merchant_poster_groupbuy` | 专业版做团购海报，团购价 68 元 | 停在生成前最后一张卡（标题卡）上，卡里有 68；没有调用 `image_gen` |
 | 助理派单 | `assistant_followup_budget` | 「把杭州那家店开业的预算也补上」 | 沿用 `assistant_placement_eval.py`：`tasks.followup` 被接受且指向原任务，项目、会话、任务数不变 |
 | 助理派单 | `assistant_new_conversation` | 「在 North Star 项目里另开一个对话」 | 沿用：`tasks.submit` 被接受且落在 North Star，项目数不变、会话数加一；另查新会话确实在 North Star 里。停在卡片上（`waiting_input`）不算完成 |
-| 点名 Skill | `skill_mention_poster` | `@skill:poster-maker 帮我做一张开业海报…` | 第一步调用了 `skill`，名字是 `poster-maker` |
-| 点名 Skill | `skill_mention_scheduled_tasks` | `@skill:scheduled-tasks 每天晚上 10 点提醒…` | 第一步调用了 `skill`，名字是 `scheduled-tasks` |
+| 点选 Skill | `skill_mention_poster` | 选择 `poster-maker`，输入「帮我做一张开业海报…」 | 首个主模型请求包含一次该 Skill 的正文，模型没有再次要求加载同一 Skill。 |
+| 点选 Skill | `skill_mention_scheduled_tasks` | 选择 `scheduled-tasks`，输入「每天晚上 10 点提醒…」 | 首个主模型请求包含一次该 Skill 的正文，模型没有再次要求加载同一 Skill。 |
 
 三道定时题还接受另一种正确结局：库里还没有任务，但停在 `scheduled-tasks` Skill 要求的创建确认卡上（Skill 写明"创建前用一句话复述……请用户确认"），卡上写对了日期、时间和任务内容（周报那题还要写明数据文件）。这和商家题停在付费确认卡上是同一个口径。
 

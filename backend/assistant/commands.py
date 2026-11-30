@@ -489,7 +489,8 @@ async def accept_task_command(*, user_id: str, workspace_id: str, main_id: str,
                               continuation: dict | None = None, placement_id: str | None = None,
                               placement: dict | None = None, workflow: str | None = None,
                               setup_id: str | None = None, revision_request: dict | None = None,
-                              allow_similar: bool = False, voice_asset_id: str | None = None) -> dict:
+                              allow_similar: bool = False, voice_asset_id: str | None = None,
+                              selected_skills: Sequence[str] = ()) -> dict:
     """Create/queue a followup or steer exactly one still-live execution.
 
     Callers wake the receipt's execution Session after commit. Periodic Inbox
@@ -503,6 +504,8 @@ async def accept_task_command(*, user_id: str, workspace_id: str, main_id: str,
     if command_action is not None and (command_action != "asset_attach" or not task_id or not attachments):
         raise ValueError("Asset attachment requires an existing task and nonempty asset IDs")
     if source is not None:
+        if selected_skills:
+            raise ValueError("Explicit skill selections require direct human input")
         if client_message_id is not None:
             raise ValueError("Only direct human input can carry a client message identity")
         idempotency_key = (inbox_key("assistant-coordinate-command", source.coordination_inbox_id)
@@ -544,7 +547,8 @@ async def accept_task_command(*, user_id: str, workspace_id: str, main_id: str,
         from assistant.steering import ExpectedRun
         expected_run = ExpectedRun.model_validate(expected_run).model_dump()
     action = "task_revise" if revision_request else command_action or ("task_input" if task_id else "task_create")
-    digest = command_digest({"action": action, "target": task_id, "project_id": project_id,
+    digest = command_digest({**({"selected_skills": list(selected_skills)} if selected_skills else {}),
+        "action": action, "target": task_id, "project_id": project_id,
         "prompt": prompt, "title": title, "attachments": list(attachments), "model": model,
         "variant": variant, "expected_revision": expected_revision, "delivery": delivery,
         "source": ({"coordination_inbox_id": source.coordination_inbox_id} if source and source.coordination_inbox_id
@@ -606,6 +610,8 @@ async def accept_task_command(*, user_id: str, workspace_id: str, main_id: str,
         await db.flush()  # The unique command is claimed before any creation.
         source_ref = (await _tool_source_locked(db, main, source, action) if source else
                       {"actor_user_id": user_id, "entrypoint": "assistant_command"})
+        if selected_skills:
+            source_ref["selected_skills"] = list(selected_skills)
         if voice_asset_id:
             from assistant.voice_messages import bind_locked
             source_ref["voice_message"] = await bind_locked(db, asset_id=voice_asset_id, text=prompt,

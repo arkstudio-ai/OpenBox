@@ -52,6 +52,7 @@ async def retry_body(session, user_id, message_id, options):
         # on an idempotent replay; fresh acceptance still checks its snapshot.
         replay = accepted is not None
         return PromptBody(text=source.prompt, attachments=list(source.attachments),
+            selected_skills=(source.origin_ref or {}).get("selected_skills", []) if source.origin == "human" else [],
             client_message_id=client_id, delivery="followup", agent=source.agent,
             model=(options.model if options and options.model else source.model),
             video_model=(options.video_model if options and options.video_model else source.video_model),

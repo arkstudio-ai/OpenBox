@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from typing import Iterable, Mapping
+from typing import TYPE_CHECKING, Iterable, Mapping
 
 from agent.tools.exposure import (
     AGENT_RESIDENT_IDS,
@@ -16,10 +16,13 @@ from core import config as core_config
 from core.config import agent_tuning_enabled
 from core.log import create_logger
 
+if TYPE_CHECKING:
+    from permission.permission import CataloguePermissions
+
 log = create_logger("agent.prompt_visibility")
 
 
-_PORTABLE_POLICY = (
+_TOOL_POLICY = (
     "The tool definitions supplied with this request determine which tools are directly callable. "
     "Treat instructions about tools as conditional on those definitions. "
     "Do not call or simulate unavailable tools.",
@@ -296,7 +299,7 @@ def step_tool_listing(
 async def resident_prompt_texts(
     tools: Mapping[str, object],
     *,
-    ruleset: list | None,
+    ruleset: CataloguePermissions,
     workspace_id: str | None,
 ) -> tuple[tuple[str, str], ...]:
     """(provider name, text) for each of ``tools`` with resident prompt text, by name.
@@ -326,7 +329,7 @@ def rendered_prompt_chars(prompts: Iterable[tuple[str, str]]) -> int:
 
 
 def build_tool_visibility_fragment(
-    visible_tool_names: Iterable[str],
+    visible_tool_names: Iterable[str] = (),
     *,
     strategy: str,
     deferred_count: int = 0,
@@ -336,12 +339,18 @@ def build_tool_visibility_fragment(
 ) -> str:
     """Describe tool access using the provider payload as the portable frontier.
 
-    ``listing`` (A3) and ``resident_prompts`` (A4, ``resident_prompt_texts``)
-    are rendered in portable mode only; both are empty while their switches
-    are off. ``stable`` (B6, see ``stable_tool_visibility``) says that
+    Portable search can list deferred tools by name. Native search and portable
+    search both carry the static permission-filtered resident prompts.
+    ``stable`` (see ``stable_tool_visibility``) says that
     ``visible_tool_names`` is the session's static set, which one step may
     narrow.
     """
+    if strategy == "native_openai":
+        return "\n".join(["<tool_visibility>", *_TOOL_POLICY,
+            "Use the provider's native tool search to discover deferred capabilities. "
+            "Only call tools whose definitions have been supplied or returned by that search.",
+            *(text for _name, text in resident_prompts), "</tool_visibility>"])
+
     visible = frozenset(visible_tool_names)
     if not visible:
         return (
@@ -354,7 +363,7 @@ def build_tool_visibility_fragment(
     if strategy == "portable":
         # Reprinting the active schema names here rewrote the system message
         # every time the portable planner added or removed an optional tool.
-        lines = ["<tool_visibility>", *_PORTABLE_POLICY]
+        lines = ["<tool_visibility>", *_TOOL_POLICY]
     elif stable:
         lines = [
             "<tool_visibility>",
@@ -374,11 +383,6 @@ def build_tool_visibility_fragment(
         lines.append(
             "Other eligible capabilities may exist. Use capability_search with one concise task "
             "phrase or exact names; returned typed schemas become callable on the next step."
-        )
-    elif deferred_count and strategy.startswith("native"):
-        lines.append(
-            "Other eligible capabilities are deferred. Use the provider's native tool search; "
-            "never guess an unreferenced tool name."
         )
     if strategy == "portable":
         # The listing is a stable directory of names, not this step's
@@ -400,16 +404,9 @@ def build_tool_visibility_fragment(
     return "\n".join(lines)
 
 
-# --- B6: a visibility fragment that does not change between steps ----------
-# (switch ``stable_prompt_prefix``, agent/prompts/layout.py). The fragment is
-# the last part of the system prompt. Built from one step's provider tools it
-# changed whenever a mode narrowed them: the review repair offers only
-# ``question`` ("correct") or nothing ("reply"), task recovery its task tools,
-# the assistant's report_only turn its report tools. Every such step then
-# rewrote the system message and lost the provider cache B6 is for. With the
-# switch on the fragment is built from the session's static tool set, the
-# same whitelist after permissions that A2 and A3 read, and the one thing a
-# step changes about it travels in the platform context instead.
+# Use the session's static, permission-filtered tool set for the system prompt.
+# Step-local changes (review, recovery, or report-only mode) travel with the
+# trailing platform context so they do not rewrite the shared system prefix.
 
 #: In the stable fragment of the eager strategies, after the static names.
 STABLE_NARROWING_SENTENCE = (
@@ -492,7 +489,7 @@ def stable_tool_visibility(
     resident_prompts: Iterable[tuple[str, str]] = (),
     fetchable: Iterable[str] = (),
 ) -> tuple[str, str]:
-    """(system fragment, platform-context lines) for one step under ``stable_prompt_prefix``.
+    """Build the shared system fragment and this step's platform-context lines.
 
     ``static_tools`` is the loop's ``prompt_tools`` (never one step's
     narrowing); ``step_tool_names``, ``deferred_count`` and ``fetchable``

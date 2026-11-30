@@ -54,9 +54,11 @@ class BuiltinToolsPlugin:
     name = "tool.builtin"
 
     def register(self, registry) -> None:
+        from skill.selection import SelectedSkillProjection
         from skill.tool_catalog import SkillToolCatalog
         from mcp.tool_catalog import MCPToolCatalog
 
         registry.add_tool_catalog(BuiltinTools())
         registry.add_tool_catalog(SkillToolCatalog())
+        registry.add_history_projection(SelectedSkillProjection())
         registry.add_tool_catalog(MCPToolCatalog())

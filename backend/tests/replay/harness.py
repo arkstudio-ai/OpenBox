@@ -84,9 +84,9 @@ TUNING_FROM_ENV = bool(os.environ.get("OPENBOX_REPLAY_TUNING"))
 
 # Remaining switches from the gw2 internal workspace profile in release 19702f65.
 INTERNAL_TUNING = (
-    "accepted_time_outside_system_prompt", "batch_tool_fetch", "consistent_prompt_rules",
-    "prune_stale_skill_copies", "relaxed_prompt", "resident_skill_catalogue",
-    "resident_tool_promotion", "skill_mention_rule", "skill_reload_dedupe", "stable_prompt_prefix",
+    "batch_tool_fetch", "consistent_prompt_rules",
+    "prune_stale_skill_copies", "relaxed_prompt",
+    "resident_tool_promotion", "skill_reload_dedupe",
     "tool_name_listing", "unified_base_prompt", "unified_skill_registry",
 )
 
@@ -293,6 +293,8 @@ def install_environment(monkeypatch, case: dict, workdir: Path, model: ScriptedM
     config = build_config(case)
     monkeypatch.setattr("core.config._config", config)
     monkeypatch.setattr("core.config.get_config", lambda: config)
+    # Price replay payloads with the same UTF-8 estimator on hosts with or without a vocabulary.
+    monkeypatch.setattr("agent.model.tool_payload._proxy_encoding", lambda: None)
 
     async def no_sandbox(*args, **kwargs):
         return None
@@ -358,7 +360,10 @@ async def run_case(case: dict, monkeypatch, workdir: Path) -> dict:
         model.turn = tools.turn = index
         model.replies = list(turn.get("replies") or [])
         tools.results = list(turn.get("tools") or [])
-        await create_user_message(SESSION, turn["user"], model=config.model, user_id=USER)
+        selection = turn.get("selected_skills")
+        await create_user_message(SESSION, turn["user"], model=config.model, user_id=USER,
+            origin="human" if selection is not None else "unknown",
+            origin_ref={"actor_user_id": USER, "selected_skills": selection} if selection is not None else None)
         await _run_turn(turn, permissions)
         if mismatches:
             raise ScriptMismatch("; ".join(mismatches))
@@ -373,7 +378,7 @@ async def run_case(case: dict, monkeypatch, workdir: Path) -> dict:
     normaliser = Normaliser(workdir)
     observed = {
         "requests": [{"turn": r["turn"], "body": normaliser.request(r["body"])} for r in model.requests],
-        "events": [normaliser.value(event) for event in events],
+        "events": [normaliser.event(event) for event in events],
         "messages": [normaliser.value(message) for message in messages],
     }
     if model.unscripted:
@@ -547,6 +552,18 @@ class Normaliser:
         if value is None or isinstance(value, (bool, int, float)):
             return value
         return repr(value)
+
+    def event(self, event: dict) -> dict:
+        row = self.value(event)
+        if row["kind"] == "message.updated":
+            tokens = row["payload"]["message"].get("tokens") or {}
+            anchor = tokens.get("input_anchor")
+            if anchor and isinstance(anchor.get("estimated_tokens"), int):
+                # The private estimate varies with the local vocabulary and generated paths.
+                anchor["estimated_tokens"] = "<estimate>"
+                if anchor.get("estimator") in {"request-v1/o200k_base-v1", "request-v1/utf8-proxy-v1"}:
+                    anchor["estimator"] = "<estimator>"
+        return row
 
     def request(self, body: dict) -> dict:
         # Digests in a request (prompt_cache_key) are derived from fixed ids, so they stay verbatim.

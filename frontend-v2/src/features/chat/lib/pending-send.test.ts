@@ -25,6 +25,8 @@ describe("pending send identity", () => {
       ["user1:workspace1:main", { ...body, attachments: ["b", "a"] }],
       ["user1:workspace1:main", { ...body, variant: "low" }],
     ] as const) expect((await pendingSendIdentity(scope, { ...next, attachments: [...next.attachments] })).id).not.toBe(original.id)
+    const picked = await pendingSendIdentity("user1:workspace1:main", { ...body, selectedSkills: ["poster-maker"] })
+    expect(picked.id).not.toBe(original.id)
     original.confirmed()
   })
 

@@ -625,9 +625,9 @@ def test_the_resident_skill_catalogue_has_its_own_small_cap():
 
 #: The switches gw2 runs for its internal workspaces (2026-11-29), and its memory flags.
 GW2_SWITCHES = (
-    "relaxed_prompt", "consistent_prompt_rules", "tool_name_listing", "resident_skill_catalogue",
-    "skill_reload_dedupe", "prune_stale_skill_copies", "skill_mention_rule",
-    "accepted_time_outside_system_prompt", "unified_base_prompt", "stable_prompt_prefix",
+    "relaxed_prompt", "consistent_prompt_rules", "tool_name_listing",
+    "skill_reload_dedupe", "prune_stale_skill_copies",
+    "unified_base_prompt",
     "batch_tool_fetch", "resident_tool_promotion", "unified_skill_registry",
 )
 GW2_MEMORY = dict(v2_write=True, auto_extract=True, index_sync=True, retrieval_v2=True, route_jev=True,

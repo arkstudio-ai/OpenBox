@@ -41,14 +41,11 @@ class ToolPermissionPolicy:
     ):
         self.session_id = session_id
         self.user_id = user_id
-        self.config_rules = config_rules or []
-        self.agent_rules = self._parse_agent_rules(agent_rules or [])
-        self.guard_rules = guard_rules or []
-        self.authority_rule_planes = self._parse_rule_planes(
-            authority_rule_planes
-        )
-        self.authority_guard_planes = self._parse_rule_planes(
-            authority_guard_planes
+        self.permission_planes = perm_mod.PermissionPlanes(
+            [*(config_rules or []), *self._parse_agent_rules(agent_rules or [])],
+            guard_rules or [],
+            tuple(self._parse_rule_planes(authority_rule_planes)),
+            tuple(self._parse_rule_planes(authority_guard_planes)),
         )
         self.workdir = workdir or "/workspace"
         self.call_history: list[tuple[str, str]] = []  # (tool_name, args_json)
@@ -115,6 +112,7 @@ class ToolPermissionPolicy:
         args: dict,
         *,
         ctx: ToolContext | None = None,
+        check_only: bool = False,
     ) -> ToolResult | None:
         """Apply doom-loop and permission policy to direct and nested calls."""
         refusal = await self._admit_call(tool_id, args, ctx)
@@ -170,12 +168,6 @@ class ToolPermissionPolicy:
                     },
                 )
 
-        merged_rules = (
-            self.config_rules + self.agent_rules
-            if self.agent_rules
-            else self.config_rules
-        )
-
         # Deployment policy is a non-bypassable guard. Agent rules and
         # persisted user approvals are deliberately evaluated later and cannot
         # loosen an effective configured deny. Preflight every permission plane
@@ -183,36 +175,12 @@ class ToolPermissionPolicy:
         # cannot be hidden behind an earlier ask in a multi-file operation.
         for permission_name, patterns in checks:
             for pattern in patterns:
-                guard = perm_mod.evaluate_guard(
-                    permission_name, pattern, self.guard_rules
-                )
-                inherited_guards = [
-                    perm_mod.evaluate_guard(permission_name, pattern, ruleset)
-                    for ruleset in self.authority_guard_planes
-                ]
-                if guard.action == "deny" or any(
-                    item.action == "deny" for item in inherited_guards
-                ):
-                    return ToolResult(
-                        title="Permission denied",
-                        output=f"Permission denied for tool '{tool_id}'. This tool is restricted by platform policy.",
-                        metadata={"blocked": True},
-                    )
-                trusted = perm_mod.evaluate(
-                    permission_name, pattern, merged_rules
-                )
-                inherited = [
-                    perm_mod.evaluate(permission_name, pattern, ruleset)
-                    for ruleset in self.authority_rule_planes
-                ]
-                if trusted.action == "deny" or any(
-                    item.action == "deny" for item in inherited
-                ):
-                    return ToolResult(
-                        title="Permission denied",
-                        output=f"Permission denied for tool '{tool_id}'. This tool is restricted in the current agent mode.",
-                        metadata={"blocked": True},
-                    )
+                decision = self.permission_planes.decision(permission_name, pattern)
+                if decision in {"guard_deny", "deny"}:
+                    reason = "by platform policy" if decision == "guard_deny" else "in the current agent mode"
+                    return ToolResult(title="Permission denied",
+                        output=f"Permission denied for tool '{tool_id}'. This tool is restricted {reason}.",
+                        metadata={"blocked": True})
 
         # Doom loop detection (check BEFORE normal permission). The repeat is
         # the model's own mistake (2026-10-31: share_file called three times
@@ -220,7 +188,7 @@ class ToolPermissionPolicy:
         # "allow" it only shows them tool names they cannot act on, and the
         # 5-minute card then expires under them. Block it and tell the model
         # what to change instead.
-        if self._check_doom_loop(tool_id, args):
+        if not check_only and self._check_doom_loop(tool_id, args):
             log.warning("Doom loop blocked: %s repeated %d times with identical arguments",
                         tool_id, DOOM_LOOP_THRESHOLD)
             return ToolResult(
@@ -248,13 +216,18 @@ class ToolPermissionPolicy:
                     permission=permission_name,
                     patterns=patterns,
                     input_data=args,
-                    config_rules=merged_rules,
-                    guard_rules=self.guard_rules,
-                    authority_rulesets=self.authority_rule_planes,
-                    authority_guard_rulesets=self.authority_guard_planes,
+                    config_rules=self.permission_planes.trusted,
+                    guard_rules=self.permission_planes.guards,
+                    authority_rulesets=self.permission_planes.inherited,
+                    authority_guard_rulesets=self.permission_planes.inherited_guards,
                     always=always_patterns,
                     user_id=self.user_id,
+                    **({"allow_prompt": False} if check_only else {}),
                 )
+        except perm_mod.PermissionApprovalRequiredError:
+            return ToolResult(title="Permission required",
+                output=f"Approval is required before running {tool_id}.",
+                metadata={"blocked": True, "approval_required": True})
         except perm_mod.PermissionUnavailableError:
             return ToolResult(title="Permission unavailable",
                 output="The original permission request is no longer valid. No approval was applied; request fresh confirmation.",
@@ -279,8 +252,8 @@ class ToolPermissionPolicy:
             )
 
         # Record call for doom loop detection
-        call_sig = json.dumps(args, sort_keys=True)
-        self.call_history.append((tool_id, call_sig))
+        if not check_only:
+            self.call_history.append((tool_id, json.dumps(args, sort_keys=True)))
         return None
 
     def _permission_checks(

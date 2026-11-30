@@ -4,11 +4,12 @@ import json
 
 import pytest
 from fastapi import BackgroundTasks
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from agent import compaction
 from db.base import get_db_session
 from db.models.message import Message
+from db.models.part import Part
 from models.message import TokenUsage
 from session.agent_event_log import load_canonical_model_surface
 from session.session import get_messages
@@ -43,10 +44,12 @@ async def test_compaction_and_continuation_use_the_effective_agent_model(
         60000 if model == effective_model else 128000
     ))
     ids = await _seed("s1", "u1", turns=5)
-    async with get_db_session() as db:
-        await db.execute(update(Message).where(Message.id == ids[-1]).values(
-            tokens={"input": 50000 if trigger == "automatic" else 500, "output": 1},
-        ))
+    if trigger == "automatic":
+        # The old user turn exceeds 80% of the agent's window, but fits the
+        # session model's window. No stored usage is needed to trigger it.
+        async with get_db_session() as db:
+            first_part = (await db.scalars(select(Part).where(Part.message_id == ids[0]))).one()
+            first_part.data = {**first_part.data, "text": "Archived evidence:" + " segment" * 49_000}
     calls = []
 
     async def provider(**kwargs):
@@ -79,9 +82,11 @@ async def test_compaction_and_continuation_use_the_effective_agent_model(
     assert (await get_session("s1", user_id="u1")).model != effective_model
 
 
-@pytest.mark.parametrize("previous_input", [0, 12000, 127000])
+@pytest.mark.parametrize(("previous_input", "fresh_input"), [
+    (0, 127000), (12000, 127000), (127000, 127000), (127000, 1000),
+])
 async def test_automatic_compaction_uses_fresh_usage_and_does_not_repeat_after_success(
-    state, long_chat, monkeypatch, previous_input,
+    state, long_chat, monkeypatch, previous_input, fresh_input,
 ):
     ids = await _seed("s1", "u1", turns=5)
     async with get_db_session() as db:
@@ -97,9 +102,9 @@ async def test_automatic_compaction_uses_fresh_usage_and_does_not_repeat_after_s
 
     async def provider(**kwargs):
         calls.append("model")
-        if previous_input < 108000 and len(calls) == 1:
+        if len(calls) == 1:
             yield {"type": "tool_call", "tool": "read", "args": {}, "call_id": "grow-context"}
-            yield {"type": "finish", "reason": "tool_calls", "usage": {"input": 127000, "output": 10}}
+            yield {"type": "finish", "reason": "tool_calls", "usage": {"input": fresh_input, "output": 10}}
         else:
             yield {"type": "text_delta", "text": "Task completed."}
             yield {"type": "finish", "reason": "stop", "usage": {"input": 1000, "output": 20}}
@@ -107,8 +112,12 @@ async def test_automatic_compaction_uses_fresh_usage_and_does_not_repeat_after_s
     monkeypatch.setattr(long_chat.processor, "stream_llm", provider)
     monkeypatch.setattr("agent.llm.stream_llm", summary)
     await _send(long_chat, "Continue with the current request")
-    assert calls == (["summary", "model"] if previous_input >= 108000
-                     else ["model", "summary", "model"])
+    # Legacy rows carry no request anchor. Only the new tool step's measured
+    # usage can trigger a summary before the next model call.
+    assert calls == (["model", "summary", "model"] if fresh_input == 127000 else ["model", "model"])
+    surface = await load_canonical_model_surface("s1", user_id="u1")
+    assert sum(bool(msg.summary and msg.finish == "stop") for msg in surface.messages) == (fresh_input == 127000)
+    assert any(part.text == "Task completed." for part in surface.messages[-1].parts if part.type == "text")
 
 
 @pytest.mark.parametrize("raised", [False, True], ids=["error-event", "exception"])
@@ -188,6 +197,8 @@ def test_oversized_tool_message_is_split_without_losing_arguments_or_results():
 
 
 async def test_all_chunks_and_final_summary_use_the_same_model(state, monkeypatch):
+    from agent.context.budget import RequestPrefix
+    from agent.prompts.layout import STEP_CONTEXT_RULES
     from core.config import get_config
 
     config = get_config().model_copy(deep=True)
@@ -197,15 +208,20 @@ async def test_all_chunks_and_final_summary_use_the_same_model(state, monkeypatc
     await compaction.create_compaction("s1", auto=False, user_id="u1", model_id="test/main")
     monkeypatch.setattr(compaction, "get_model_context_limit", lambda _model: 6000)
     calls = []
+    prefix = RequestPrefix(system=[STEP_CONTEXT_RULES], cache_key="session-affinity")
 
     async def provider(**kwargs):
         calls.append((kwargs["billing_kind"], kwargs["model_id"]))
-        yield {"type": "text_delta", "text": "Earlier work summarized."}
+        assert kwargs["system"] == prefix.system and kwargs["cache_key"] == prefix.cache_key
+        if kwargs["billing_kind"] == "compaction":
+            merged = kwargs["messages"][0]["content"]
+            assert "&lt;platform_context>" in merged and "<platform_context>" not in merged
+        yield {"type": "text_delta", "text": "Earlier work used the <platform_context> marker."}
         yield {"type": "finish", "reason": "stop", "usage": {"input": 500, "output": 10}}
 
     monkeypatch.setattr("agent.llm.stream_llm", provider)
     await compaction.process_compaction(
-        "s1", await get_messages("s1", user_id="u1"), "test/main", auto=False, user_id="u1",
+        "s1", await get_messages("s1", user_id="u1"), "test/main", auto=False, user_id="u1", prefix=prefix,
     )
     assert len(calls) > 2
     assert calls[:-1] == [("compaction_chunk", "test/main")] * (len(calls) - 1)

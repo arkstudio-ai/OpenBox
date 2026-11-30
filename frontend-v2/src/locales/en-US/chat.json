@@ -375,6 +375,7 @@
     "lines": "{{count}} lines"
   },
   "composer": {
+    "skillSelectionLimit": "You can select up to {{limit}} skills per message. Remove one to select another.",
     "placeholder": "Message, or use / for context and @ for resources",
     "placeholderRunning": "Running — you can still chime in…",
     "dropTitle": "Drop to upload into the sandbox",

@@ -490,7 +490,7 @@ async def accept_inbox_item_locked(
         legacy_human_retry = (
             # Linking may add routing metadata; the unchanged digest still
             # proves the original input lacked authenticated origin data.
-            origin == "human" and existing.origin == "unknown"
+            origin == "human" and existing.origin == "unknown" and not origin_ref.get("selected_skills")
             and existing.request_digest == _request_digest(
                 delivery=delivery, prompt=prompt, attachments=normalized_attachments,
                 agent=agent, model=model, video_model=video_model,
@@ -821,6 +821,7 @@ async def _claim_inbox_boundary_once(
         # uses the first materialized boundary tail.
         turn_id = existing_turn_id or driver_trigger or message_ids[rows[-1].id]
         step_id = f"{lease.run_id}:{lease.generation}:{step}"
+        batch_ref = {"input_batch_id": message_ids[rows[-1].id]} if len(rows) > 1 else {}
         now = await _database_utcnow(db)
         # SQLite's statement clock is second-resolution. A next-step claim in
         # that same second must still sort after the Assistant that requested
@@ -882,7 +883,7 @@ async def _claim_inbox_boundary_once(
                 model=row.model or owner.model,
                 synthetic=row.origin in NON_HUMAN_ORIGINS or is_system_client_id(row.client_id),
                 origin=row.origin or "unknown",
-                origin_ref={**(row.origin_ref or {}), "inbox_id": row.id},
+                origin_ref={**(row.origin_ref or {}), "inbox_id": row.id, **batch_ref},
                 variant=row.variant,
                 # Inbox deduplication uses a canonical domain hash. Human UI
                 # echoes retain their original client identity so a streamed

@@ -128,11 +128,15 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     }
   }
 
-  Future<void> _send(String text, List<String> attachments) async {
+  Future<void> _send(
+    String text,
+    List<String> attachments,
+    List<String> selectedSkills,
+  ) async {
     final state = ref.read(assistantControllerProvider(widget.scope));
     _wentStraightToWork(state.messages.isEmpty && !state.hasMore);
     try {
-      await controller.send(text, attachments);
+      await controller.send(text, attachments, selectedSkills: selectedSkills);
     } catch (error) {
       if (mounted) {
         final i18n = ref.read(i18nProvider);

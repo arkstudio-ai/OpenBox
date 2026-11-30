@@ -63,12 +63,12 @@ async def test_portable_system_time_stays_stable_within_the_user_request(monkeyp
     monkeypatch.setattr(DeviceLocale, "now", lambda _locale: next(clock))
     agent = AgentDef(name="build", description="Test")
     locale = DeviceLocale(timezone="Asia/Singapore")
-    options = {"device_locale": locale, "turn_started_at": "2026-11-24T03:00:00Z"}
+    options = {"device_locale": locale}
     before = await loop._build_system_prompt(agent, "test/model", **options)
     after = await loop._build_system_prompt(agent, "test/model", **options)
 
     assert before == after
-    assert "Local time when this user request was accepted: 2026-11-24T11:00+08:00" in "\n".join(after)
+    assert "Local time" not in "\n".join(after)
 
 
 @pytest.mark.parametrize(("language", "zone", "label"), [

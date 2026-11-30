@@ -42,11 +42,9 @@ async def failed_input(monkeypatch, *, linked):
             name="店内照片.jpg", mime="image/jpeg", oss_key=f"fixture/{asset}", size=5,
             status="ready", source="user", transient=False, is_deleted=False, created_at=datetime.now(timezone.utc)))
     body = routes.PromptBody(text="这张就是店里的照片。时长、字幕和音乐都不要改。", attachments=[asset],
-        delivery="followup", client_message_id="original-photo")
+        delivery="followup", selected_skills=["poster-maker", "poster-maker"], client_message_id="original-photo")
     receipt = (await routes._accept_managed_prompt(session, body, owner) if linked else
-        await inbox.accept_inbox_item(session_id=session.id, user_id=owner, delivery="followup",
-            prompt=body.text, attachments=[asset], origin="human", origin_ref={"actor_user_id": owner},
-            client_id="original-photo"))
+               await routes._accept_prompt(session, body, owner))
     lease = await reserve_run(session.id, owner)
     batch = await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True)
     async def unavailable(*args, **kwargs):
@@ -78,6 +76,7 @@ async def test_retry_reuses_task_exact_assets_and_one_new_submission(monkeypatch
     async with get_db_session() as db:
         original = await db.get(AgentInboxItem, value.original)
         retry = await db.get(AgentInboxItem, first["inboxId"])
+        assert retry.origin_ref["selected_skills"] == original.origin_ref["selected_skills"] == ["poster-maker"]
         assert retry.prompt == original.prompt and retry.attachments == original.attachments == [value.asset]
         assert original.outcome == "delivery_error" and original.delivery_attempts == 3
         assert retry.delivery_attempts == 0 and retry.state == "accepted"
@@ -96,6 +95,9 @@ async def test_retry_reuses_task_exact_assets_and_one_new_submission(monkeypatch
         assert (await inbox._deliver_claimed_batch(lease, batch)).should_run_provider
         surface = await load_canonical_model_surface(value.session.id, user_id=value.owner,
             run_fence=(value.session.id, lease.run_id, lease.generation), repair_tail=False)
+        replayed = next(message for message in surface.messages if message.id == batch.messages[0].id)
+        human_text = next(part for part in replayed.parts if part.type == "text" and part.origin == "human")
+        assert human_text.origin_ref["selected_skills"] == ["poster-maker"]
         ids = {message.id for message in surface.messages}
         assert batch.messages[0].id in ids and original.message_id not in ids
         assert value.error not in ids and delivered == [[value.asset]]

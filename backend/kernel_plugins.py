@@ -172,6 +172,7 @@ REQUIRED = (
     ("the desktop takeover card's answer", "tool.products", _has("answer_interpreters", "desktop_takeover")),
     ("the video model switch card", "video", lambda r: "video_model_switch" in r.card_kinds),
     ("the example pick card", "light.prompt", lambda r: "light_example_pick" in r.card_kinds),
+    ("user-selected Skill instructions", "tool.builtin", _has("history_projections", "skill.selected")),
     *_catalog_roles("skill", "tool.builtin", "the step's Skill directory",
                     "scope", "listing", "from_snapshot", "deferred_description"),
     *_catalog_roles("mcp", "tool.builtin", "the step's MCP directory",

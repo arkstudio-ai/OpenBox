@@ -35,15 +35,6 @@ Response must include:
 Any attempt to use tools is a critical violation. Respond with text ONLY."""
 
 
-def _accepted_time_outside_system_prompt(workspace_id: str | None) -> bool:
-    """The agent_tuning switch; a config without agent_tuning keeps it off."""
-    from core.config import agent_tuning_enabled
-    try:
-        return agent_tuning_enabled("accepted_time_outside_system_prompt", workspace_id or None)
-    except AttributeError:
-        return False
-
-
 #: Text origins that are a user's request (as in core.device_locale.for_turn).
 _REQUEST_ORIGINS = frozenset({"human", "assistant_delegation"})
 

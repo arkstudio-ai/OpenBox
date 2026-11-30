@@ -60,7 +60,7 @@
   "type": "function",
   "function": {
    "name": "capability_search",
-   "description": "Find eligible OpenBox capabilities whose full schemas are not visible yet. Search once with a concise task phrase or exact names; returned typed tools appear next step.",
+   "description": "Fetch OpenBox capabilities whose definitions are not supplied yet. When you know the names (for example from the built-in tool list), pass the tools the task will need in names, up to 5 in one call; each name is answered in one line and fetched definitions are supplied on the next step. Otherwise describe the capability in query.",
    "parameters": {
     "properties": {
      "query": {
@@ -574,7 +574,7 @@
   "type": "function",
   "function": {
    "name": "skill",
-   "description": "For a specialized task, search permitted workflows with skill_search before choosing a method or declaring a capability unavailable. Load the selected workflow by exact name (args optional) and follow its instructions. Reload for every new user request, including continued work or slash commands; reuse within that request. Skills do not grant additional permissions.",
+   "description": "Choose a matching workflow from available_skills, or use skill_search to discover other permitted workflows. Load it by exact name before acting. Reuse its instructions within the request. A workflow supplied with the current user request is already loaded. Skills do not grant permissions.",
    "parameters": {
     "properties": {
      "skill": {

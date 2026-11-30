@@ -1,10 +1,4 @@
-"""Prompt structure, round 2: B1 (unified_base_prompt), B2 (browser_prompt_on_demand), B6 (stable_prompt_prefix).
-
-docs/KERNEL_DSH_COMPARISON_20261128.md sections 4, 20 and 21;
-4bb0d546:docs/kernel-refactor/prompt-structure.md. With every switch off the prompts
-are byte-identical (also checked by test_agent_tuning_prompts.py and
-tests/replay); these tests check that each switch's on-state is sensible.
-"""
+"""Prompt composition, browser instructions and stable provider layout."""
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -222,7 +216,7 @@ async def test_persona_follows_the_product_form(tuning, offline_prompt, eligible
 
 async def test_personal_assistant_keeps_its_own_prompt(tuning, offline_prompt):
     from assistant.runtime import ASSISTANT_PROMPT
-    tuning(unified_base_prompt=True, browser_prompt_on_demand=True, stable_prompt_prefix=True)
+    tuning(unified_base_prompt=True, browser_prompt_on_demand=True)
     offline_prompt("light")
     parts = await _system("assistant", kind="assistant")
     text = "\n\n".join(parts)
@@ -232,7 +226,7 @@ async def test_personal_assistant_keeps_its_own_prompt(tuning, offline_prompt):
 
 async def test_no_persona_while_the_switch_is_off_or_for_other_agents(tuning, offline_prompt, eligible):
     offline_prompt("light")
-    tuning(browser_prompt_on_demand=True, stable_prompt_prefix=True)
+    tuning(browser_prompt_on_demand=True)
     off = "\n\n".join(await _system("build", tools=eligible["build"]))
     assert persona.CREATION not in off and persona.PRO not in off
     tuning(unified_base_prompt=True)
@@ -390,14 +384,14 @@ STEP = [{"role": "assistant", "content": "", "tool_calls": [{"id": "call_1", "ty
         {"role": "tool", "tool_call_id": "call_1", "content": "Bánh mì 32.000 ₫"}]
 
 
-async def _requests(state, *, enabled, eligible):
+async def _requests(state, *, eligible):
     agent, light_parts, (first, second) = _states()[state]
     stable = await _system(agent, tools=eligible["build"] if agent == "build" else None,
                            kind="assistant" if agent == "assistant" else "normal")
     tail = [build_tool_visibility_fragment(["read", "capability_search"], strategy="portable", deferred_count=3)]
     requests = []
     for history, fragments in ((HISTORY, first), (HISTORY + STEP, second)):
-        layout = L.place_step_fragments([*stable, *light_parts], fragments, tail, enabled=enabled)
+        layout = L.place_step_fragments([*stable, *light_parts], fragments, tail)
         requests.append((layout, build_litellm_messages(
             layout.system, L.with_step_context(list(history), layout.step_context), MODEL)))
     return requests
@@ -405,9 +399,9 @@ async def _requests(state, *, enabled, eligible):
 
 @pytest.mark.parametrize("state", sorted(_states()))
 async def test_system_prompt_and_history_stay_byte_stable_across_steps(tuning, offline_prompt, eligible, state):
-    tuning(unified_base_prompt=True, browser_prompt_on_demand=True, stable_prompt_prefix=True)
+    tuning(unified_base_prompt=True, browser_prompt_on_demand=True)
     offline_prompt("light")
-    (first, sent_first), (second, sent_second) = await _requests(state, enabled=True, eligible=eligible)
+    (first, sent_first), (second, sent_second) = await _requests(state, eligible=eligible)
     assert first.system == second.system
     assert sent_first[0] == sent_second[0] and sent_first[0]["role"] == "system"
     # Everything the first step sent, except its own platform context, is a prefix of the second step.
@@ -422,30 +416,12 @@ async def test_system_prompt_and_history_stay_byte_stable_across_steps(tuning, o
             assert sent[-1]["role"] != "user" or sent[-1]["content"] == HISTORY[-1]["content"]
 
 
-@pytest.mark.parametrize("state", sorted(_states()))
-async def test_without_the_switch_the_state_rewrites_the_system_prompt(tuning, offline_prompt, eligible, state):
-    offline_prompt("light")
-    (first, sent_first), (second, sent_second) = await _requests(state, enabled=False, eligible=eligible)
-    assert first.step_context is None and second.step_context is None
-    assert sent_first[0] != sent_second[0]  # the cache stops at the system message
-    assert sent_second[1:len(HISTORY) + 1] == HISTORY
-
-
-def test_switch_off_layout_is_todays_order():
-    system, fragments, tail = ["base", "env"], ["guided", "", "repair"], ["visibility", "structured"]
-    assert L.place_step_fragments(system, fragments, tail, enabled=False) == L.PromptLayout(
-        ["base", "env", "guided", "", "repair", "visibility", "structured"], None)
-    on = L.place_step_fragments(system, fragments, tail, enabled=True)
+def test_layout_keeps_the_visibility_fragment_in_the_system_tail():
+    on = L.place_step_fragments(["base", "env"], ["guided", "", "repair"], ["visibility", "structured"])
     # The block's rules go in front of the tail; the visibility fragment stays at -2/-1.
     assert on.system == ["base", "env", L.STEP_CONTEXT_RULES, "visibility", "structured"]
     assert on.step_context == "\n".join([L.STEP_CONTEXT_OPEN, L.STEP_CONTEXT_HEADER, "", "guided\n\nrepair",
                                          L.STEP_CONTEXT_CLOSE])
-
-
-def test_layout_follows_the_switch_and_its_workspace_list(tuning):
-    tuning(stable_prompt_prefix=True, workspaces=["ws_internal"])
-    assert L.place_step_fragments(["a"], ["b"], workspace_id="ws_internal").system == ["a", L.STEP_CONTEXT_RULES]
-    assert L.place_step_fragments(["a"], ["b"], workspace_id="ws_customer").system == ["a", "b"]
 
 
 def test_step_context_message_needs_a_fragment_and_a_user_message():
@@ -474,7 +450,6 @@ async def test_light_fragment_hands_the_guided_form_to_the_step_context(monkeypa
 
 
 async def test_unified_system_prompt_is_identical_between_steps(tuning, offline_prompt, eligible):
-    tuning(unified_base_prompt=True, browser_prompt_on_demand=True, stable_prompt_prefix=True,
-           accepted_time_outside_system_prompt=True)
+    tuning(unified_base_prompt=True, browser_prompt_on_demand=True)
     offline_prompt("light")
     assert await _system("build", tools=eligible["build"]) == await _system("build", tools=eligible["build"])

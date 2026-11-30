@@ -3,6 +3,7 @@
 - 状态：已完成 v2 分支验收。14 个批次均已实施，工具预加载在所有工作区统一使用产品插件声明。详见[实施与验收记录](#实施与验收记录)。
 - 负责模块：Agent、工具框架与平台加载器、Session、MCP、Assistant、Light、资产、图片与视频、Skill，以及提供工具目录的产品包
 - 基于：`v2@e84b891f`，2026-11-30。前序：[已完成的内核重构计划 2](agent-kernel-refactor.md)。兼容约定：[Python 模块迁移 ADR](../decisions/0002-kernel-module-compatibility.md)。
+- 后续工作见[计划 4 · Skill、上下文与单步执行](agent-step-context-refactor.md)。
 
 ## 重构前的基线与问题
 

@@ -132,14 +132,14 @@ def test_no_rules_means_no_filtering():
     assert len(_permitted(catalogue(5), [])) == 5
 
 
-def test_a_malformed_rule_does_not_hide_working_skills():
-    # Agent definitions are user-editable; one bad rule must not empty the list.
+def test_a_malformed_rule_cannot_disclose_unverified_skill_names():
+    # A malformed user-editable rule can prevent the evaluator from reaching a real denial.
     class Broken:
         permission = None
         pattern = None
         action = None
-    out = _permitted(catalogue(3), [Broken()])
-    assert len(out) == 3
+    deny = Rule(permission="skill", pattern="*", action="deny")
+    assert _permitted(catalogue(3), [deny, Broken()]) == []
 
 
 # ── the listing must reach the model ──

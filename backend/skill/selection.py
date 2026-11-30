@@ -1,0 +1,178 @@
+"""Project a human's selected workflows into this turn's model requests."""
+from __future__ import annotations
+
+import hashlib
+import json
+from html import escape
+
+from agent.extensions import plugin_state, set_plugin_state
+from core.log import create_logger
+from models.message import TextPart
+from skill.provider import ScopeKey, skill_registry_for
+from skill.skill_tool import SkillArgs, load_selected_skill, render_skill, visible_copy_digest, workspace_snapshot
+from tool.framework.tool import ToolResult
+
+log = create_logger("skill.selection")
+
+
+def _input_batch(message):
+    return next((part.origin_ref.get("input_batch_id") for part in getattr(message, "parts", ())
+                 if isinstance(part, TextPart) and part.origin_ref.get("inbox_id")), None)
+
+
+def _selected_parts(messages):
+    """The latest user input may contain several messages claimed at the same Inbox boundary."""
+    tail = next((i for i in reversed(range(len(messages))) if getattr(messages[i], "role", None) == "user"), None)
+    if tail is None:
+        return []
+    start = tail
+    batch = _input_batch(messages[tail])
+    if batch and batch == messages[tail].id:
+        while start and getattr(messages[start - 1], "role", None) == "user" and _input_batch(messages[start - 1]) == batch:
+            start -= 1
+    return [
+        (message, part)
+        for message in messages[start:tail + 1] for part in message.parts
+        if isinstance(part, TextPart) and part.origin == "human" and not part.synthetic and not part.ignored
+        and part.origin_ref.get("selected_skills")
+    ]
+
+
+async def _pin(ctx, part, pins):
+    """Merge first-use identities under the Session / run fence, without writing Skill bodies."""
+    from db.base import get_db_session
+    from db.models.part import Part
+    from session.agent_event_log import AgentEventPrefixDriftError, prepare_agent_event_write
+    from session.session import record_projection_in_tx, update_part_data_locked
+
+    fence = (ctx.session_id, ctx.run_id, ctx.run_generation)
+    async with get_db_session() as db:
+        owner = await prepare_agent_event_write(db, session_id=ctx.session_id, user_id=ctx.user_id, run_fence=fence)
+        row = await db.get(Part, part.id)
+        if (row is None or row.user_id != ctx.user_id or row.session_id != ctx.session_id
+                or row.message_id != part.message_id or row.type != "text"):
+            raise AgentEventPrefixDriftError("Selected Skill input is no longer present")
+        data = row.data
+        ref = data.get("origin_ref") or {}
+        if (data.get("origin") != "human" or data.get("synthetic") or data.get("ignored")
+                or ref.get("actor_user_id") != ctx.user_id
+                or ref.get("selected_skills") != part.origin_ref.get("selected_skills")):
+            raise AgentEventPrefixDriftError("Selected Skill input changed before it could be pinned")
+        previous = ref.get("selected_skill_versions", {})
+        if not isinstance(previous, dict):
+            raise AgentEventPrefixDriftError("Invalid persisted Skill version metadata")
+        if any(name in previous and previous[name] != identity for name, identity in pins.items()):
+            raise AgentEventPrefixDriftError("The request already selected a different Skill version")
+        merged = {**previous, **pins}
+        if merged != previous:
+            data, message_id = await update_part_data_locked(db, owner, part.id,
+                {**data, "origin_ref": {**ref, "selected_skill_versions": merged}},
+                user_id=ctx.user_id, run_fence=fence)
+            await record_projection_in_tx(db, ctx.session_id, ctx.user_id, "part.committed",
+                {"part": data, "operation": "updated"}, message_id=message_id, part_id=part.id)
+
+
+async def _load_pinned(ctx, part, names):
+    """Revalidate each pinned body, reusing its rendered form only within this provider step."""
+    cached_bodies = plugin_state(ctx, "skill.selection_bodies", {})
+    bodies = {}
+    new_pins = {}
+    pinned = part.origin_ref.get("selected_skill_versions", {})
+    if not isinstance(pinned, dict):
+        return {}
+    registry = skill_registry_for(ctx.sandbox)
+    scope = ScopeKey(user_id=ctx.user_id, project_id=ctx.project_id, workdir=ctx.workdir)
+    try:
+        snapshot = await workspace_snapshot(registry, scope, ctx.workspace_id)
+    except Exception as exc:
+        log.warning("Selected Skill catalogue unavailable error_type=%s", type(exc).__name__)
+        return {}
+    for name in names:
+        selected = snapshot.selection(name)
+        if selected is None or not snapshot.available or (snapshot.stale and name not in pinned):
+            continue
+        # Some remote providers version their directory metadata separately from body edits.
+        # Revalidate the selected source before each freeze even when rendering was cached.
+        skill = await load_selected_skill(name, ctx, registry, snapshot)
+        if isinstance(skill, ToolResult):
+            continue
+        # Stable IDs can be absolute filesystem paths. Store only a digest in the public Part.
+        identity = hashlib.sha256(json.dumps([selected.provider_id, selected.candidate.stable_id,
+            selected.provider_revision, skill.content], ensure_ascii=False).encode()).hexdigest()
+        if name in pinned and pinned[name] != identity:
+            continue
+        key = (name, identity)
+        if key not in cached_bodies:
+            cached_bodies[key] = await render_skill(skill, SkillArgs(skill=name), ctx, snapshot=snapshot,
+                                                    require_full_body=True)
+        bodies[name] = cached_bodies[key]
+        if name not in pinned:
+            new_pins[name] = identity
+    if new_pins:
+        await _pin(ctx, part, new_pins)
+    set_plugin_state(ctx, "skill.selection_bodies", cached_bodies)
+    return bodies
+
+
+async def _instructions(ctx, part, loaded, messages):
+    names = part.origin_ref["selected_skills"]
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        return ""
+    names = tuple(dict.fromkeys(names))
+    allowed = []
+    approvals = []
+    already_approved = set()
+    if ctx.available_tools and "skill" in ctx.available_tools and ctx._authorize_tool is not None:
+        for name in names:
+            refusal = await ctx._authorize_tool("skill", {"skill": name}, ctx=ctx, check_only=True)
+            if refusal is not None and not refusal.metadata.get("approval_required"):
+                continue
+            if visible_copy_digest(messages, name, current_turn_only=True):
+                already_approved.add(name)
+            elif refusal is None:
+                allowed.append(name)
+            else:
+                approvals.append(name)
+
+    bodies = await _load_pinned(ctx, part, allowed) if allowed else {}
+    fragments = [result.output for name, result in bodies.items() if name not in loaded]
+    loaded.update({name: result.metadata["skill_sha256"] for name, result in bodies.items()})
+    if fragments:
+        fragments.insert(0, "The user selected the following workflows. Follow the supplied instructions "
+                            "without loading these skills again.")
+    if approvals:
+        fragments.append("Use the skill tool to request approval for the selected workflow(s): "
+                         + ", ".join(escape(name) for name in approvals))
+    missing = [name for name in names if name not in bodies and name not in approvals and name not in already_approved]
+    if missing:
+        fragments.append("Selected workflows unavailable under the current access or version: "
+                         + ", ".join(escape(name) for name in missing) + ". Ask the user to reselect them.")
+    return "\n\n".join(fragments)
+
+
+class SelectedSkillProjection:
+    name = "skill.selected"
+
+    def needs_refresh(self, messages):
+        return bool(_selected_parts(messages))
+
+    async def project(self, messages, *, ctx=None, session_id=None, user_id=None, for_compaction=False):
+        if ctx is None or for_compaction:
+            return messages
+        if plugin_state(ctx, "skill.selected"):
+            set_plugin_state(ctx, "skill.selected", {})
+        loaded = {}
+        additions = {}
+        for user, part in _selected_parts(messages):
+            if part.origin_ref.get("actor_user_id") != ctx.user_id or user.session_id != ctx.session_id:
+                continue
+            text = await _instructions(ctx, part, loaded, messages)
+            if text:
+                additions.setdefault(user.id, []).append(TextPart(text=text))
+        if loaded:
+            set_plugin_state(ctx, "skill.selected", loaded)
+        if not additions:
+            return messages
+        # Detached parts keep the instructions out of persisted history and summaries.
+        return [message.model_copy(update={"parts": [*message.parts, *additions[message.id]]})
+                if message.id in additions else message for message in messages]

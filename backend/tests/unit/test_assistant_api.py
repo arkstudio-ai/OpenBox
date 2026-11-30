@@ -92,12 +92,16 @@ async def test_http_get_is_read_only_ensure_is_unique_and_human_turn_is_idempote
                                               for _ in range(2)))
         assert first.json() == second.json()
         main_id = first.json()["session_id"]
-        payload = {"client_id": "phone-turn-1", "text": "Hello", "delivery": "followup"}
+        long_name = "作品集 " + "图" * 496
+        payload = {"client_id": "phone-turn-1", "text": "Hello", "delivery": "followup",
+                   "selected_skills": [" Poster maker ", " Poster maker ", long_name]}
         one, two = await asyncio.gather(*(client.post("/api/assistant/turns", json=payload) for _ in range(2)))
         assert one.status_code == two.status_code == 202 and one.json() == two.json()
         assert len(one.json()["inbox_client_id"]) == 64
         assert one.json()["state"] == "accepted" and one.json()["message_id"] is None
         for changed, status in (({"text": "Changed"}, 409), ({"origin": "human"}, 422),
+                                ({"selected_skills": []}, 409), ({"selected_skills": ["../other"]}, 422),
+                                ({"selected_skills": [".."]}, 422), ({"selected_skills": [long_name + "字"]}, 422),
                                 ({"delivery": "steer"}, 422), ({"attachment_ids": ["a", "a"]}, 422)):
             assert (await client.post("/api/assistant/turns", json={**payload, **changed})).status_code == status
         async with get_db_session() as db:
@@ -112,6 +116,7 @@ async def test_http_get_is_read_only_ensure_is_unique_and_human_turn_is_idempote
             assert await db.get(AgentDriverState, main_id) is None
             item = await db.get(AgentInboxItem, one.json()["inbox_id"])
             assert item.origin == "human" and item.origin_ref["actor_user_id"] == owner
+            assert item.origin_ref["selected_skills"] == [" Poster maker ", long_name]
 
 
 async def test_http_task_receipts_replay_before_revision_and_are_owner_scoped(monkeypatch):

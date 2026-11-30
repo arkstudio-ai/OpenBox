@@ -295,6 +295,28 @@ def evaluate_guard(permission: str, pattern: str, ruleset: Ruleset) -> Rule:
     )
 
 
+@dataclass(frozen=True)
+class PermissionPlanes:
+    """Evaluate each authority independently; an allow in one cannot undo another's denial."""
+    trusted: Ruleset
+    guards: Ruleset = field(default_factory=list)
+    inherited: tuple[Ruleset, ...] = ()
+    inherited_guards: tuple[Ruleset, ...] = ()
+
+    def decision(self, permission: str, target: str) -> Literal["guard_deny", "deny", "ask", "allow"]:
+        guard_actions = [evaluate_guard(permission, target, plane).action
+                         for plane in (self.guards, *self.inherited_guards) if plane]
+        if "deny" in guard_actions:
+            return "guard_deny"
+        actions = [evaluate(permission, target, plane).action for plane in (self.trusted, *self.inherited)]
+        if "deny" in actions:
+            return "deny"
+        return "ask" if "ask" in actions or "ask" in guard_actions else "allow"
+
+
+CataloguePermissions = PermissionPlanes | Ruleset | None
+
+
 EDIT_TOOLS = ["edit", "write", "patch", "multiedit", "apply_patch"]
 
 
@@ -472,6 +494,7 @@ async def ask(
     is_doom_loop: bool = False,
     always: list[str] | None = None,
     user_id: str = "default",
+    allow_prompt: bool = True,
 ) -> None:
     """Check permission and block until authorized if needed.
 
@@ -486,10 +509,8 @@ async def ask(
         metadata = {}
 
     user_rules = _get_user_approved(user_id)
-    trusted_rules = config_rules or []
-    deployment_guards = guard_rules or []
-    inherited_rulesets = authority_rulesets or []
-    inherited_guard_rulesets = authority_guard_rulesets or []
+    planes = PermissionPlanes(config_rules or [], guard_rules or [], tuple(authority_rulesets or ()),
+                              tuple(authority_guard_rulesets or ()))
 
     # Resolve the complete call before publishing a prompt. Trusted
     # config/Agent policy is authoritative: persisted user approvals may only
@@ -498,27 +519,11 @@ async def ask(
     # in multi-file tools.
     needs_confirmation = False
     for pattern in patterns:
-        trusted_actions = [
-            evaluate(permission, pattern, trusted_rules),
-            *(
-                evaluate(permission, pattern, ruleset)
-                for ruleset in inherited_rulesets
-            ),
-        ]
-        guard_actions = [
-            evaluate_guard(permission, pattern, deployment_guards),
-            *(
-                evaluate_guard(permission, pattern, ruleset)
-                for ruleset in inherited_guard_rulesets
-            ),
-        ]
-        if any(rule.action == "deny" for rule in [*trusted_actions, *guard_actions]):
+        decision = planes.decision(permission, pattern)
+        if decision in {"deny", "guard_deny"}:
             _trace_rule(session_id, user_id, permission, pattern, input_data, "deny")
             raise PermissionDeniedError(permission, pattern)
-        if (
-            all(rule.action == "allow" for rule in trusted_actions)
-            and all(rule.action != "ask" for rule in guard_actions)
-        ):
+        if decision == "allow":
             _trace_rule(session_id, user_id, permission, pattern, input_data, "allow")
             continue
 
@@ -533,6 +538,8 @@ async def ask(
 
     if not needs_confirmation:
         return
+    if not allow_prompt:
+        raise PermissionApprovalRequiredError(permission)
 
     request_id = generate_id()
     created_at = datetime.now(timezone.utc)
@@ -797,6 +804,10 @@ def list_pending(user_id: str | None = None) -> list[PermissionRequest]:
     if user_id is None:
         return requests
     return [r for r in requests if r.user_id == user_id]
+
+
+class PermissionApprovalRequiredError(Exception):
+    """A non-interactive permission check would need the ordinary approval flow."""
 
 
 class PermissionDeniedError(Exception):

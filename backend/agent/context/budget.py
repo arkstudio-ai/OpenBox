@@ -9,7 +9,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from agent.model.tool_payload import build_tool_definitions, proxy_token_count
+from agent.model.tool_payload import build_tool_definitions, measure_proxy_tokens
+from models.message import TokenUsage
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,8 @@ class RequestPrefix:
     variant: str | None = None
     cache_key: str = ""
     native_plan: Any = None
+    binding_digest: str = ""
+    tool_choice: str | None = None
 
 
 @dataclass(frozen=True)
@@ -27,6 +30,8 @@ class ContextBudget:
     output_tokens: int
     context_limit: int
     threshold: int
+    estimated_input_tokens: int
+    estimator: str
 
     @property
     def under_pressure(self) -> bool:
@@ -43,8 +48,8 @@ def stage_summary_threshold(model_id: str) -> int | None:
     return (cutoff * 92 // 100_000 * 1000 or None) if cutoff else None
 
 
-def count_payload(value: Any) -> int:
-    """Count complete text/schema content without treating image bytes as text."""
+def _measure_payload(value: Any) -> tuple[int, str]:
+    """Count the input, tagging the text estimator and the image/serialization rules."""
     images = 0
 
     def normalized(item):
@@ -65,7 +70,13 @@ def count_payload(value: Any) -> int:
     # 4K/image is a conservative proxy for ordinary desktop screenshots.
     # Exact image pricing is provider-specific; observed usage also calibrates
     # the next request and overflow recovery remains available.
-    return proxy_token_count(text) + images * 4096
+    tokens, estimator = measure_proxy_tokens(text)
+    return tokens + images * 4096, f"request-v1/{estimator}"
+
+
+def count_payload(value: Any) -> int:
+    """Count complete text/schema content without treating image bytes as text."""
+    return _measure_payload(value)[0]
 
 
 def request_payload(model_id: str, messages: list[dict], prefix: RequestPrefix) -> dict:
@@ -92,17 +103,41 @@ def threshold_tokens(model_id: str, *, output_tokens: int = 0) -> int:
     return max(1, min(int(limit * cfg.threshold_ratio), limit - reserved))
 
 
+def _calibrated_input(estimated: int, estimator: str, model_id: str, messages: list[dict], prefix: RequestPrefix,
+                      definitions: list[dict], previous: TokenUsage | None) -> int:
+    """Carry the observed estimation error forward only for the exact frozen prefix."""
+    anchor = previous.input_anchor if previous else None
+    if (anchor is None or anchor.estimator != estimator or previous.input <= anchor.estimated_tokens
+            or not prefix.binding_digest or prefix.native_plan is not None or len(messages) < anchor.message_count):
+        return estimated
+
+    from session.agent_event_log import model_prompt_shape_digest, model_tool_definition_digest
+
+    digest = model_prompt_shape_digest(
+        system=prefix.system, messages=messages[:anchor.message_count], model_id=model_id,
+        provider_binding_digest=prefix.binding_digest,
+        tool_schema_digest=model_tool_definition_digest(definitions),
+        tool_choice=prefix.tool_choice, variant=prefix.variant, prompt_cache_key=prefix.cache_key,
+    )
+    if digest != anchor.prompt_digest:
+        return estimated
+    return estimated + previous.input - anchor.estimated_tokens
+
+
 def measure_request(model_id: str, messages: list[dict], prefix: RequestPrefix,
                     *, max_output_tokens: int | None = None,
-                    observed_tokens: int = 0) -> ContextBudget:
+                    previous_usage: TokenUsage | None = None) -> ContextBudget:
     from agent.context.compaction import get_model_context_limit
     from agent.timing import span
     from agent.model.llm import request_output_tokens
 
     with span("request.measure_context"):
         output = request_output_tokens(model_id, prefix.variant, max_output_tokens)
+        payload = request_payload(model_id, messages, prefix)
+        estimated, estimator = _measure_payload(payload)
         return ContextBudget(
-            input_tokens=max(count_payload(request_payload(model_id, messages, prefix)), observed_tokens),
+            input_tokens=_calibrated_input(estimated, estimator, model_id, messages, prefix, payload["tools"], previous_usage),
+            estimated_input_tokens=estimated, estimator=estimator,
             output_tokens=output,
             context_limit=get_model_context_limit(model_id),
             threshold=threshold_tokens(model_id, output_tokens=output),

@@ -9,6 +9,7 @@ from agent.inbox import InboxAttachmentError, InboxIdempotencyConflict, schedule
 from assistant import commands, events, history, inputs, reads, reporting, retry, service, snapshot
 from assistant.policy import AssistantError
 from assistant.continuation_types import ContinuationRequest
+from models.message import SelectedSkills
 from assistant.steering import ExpectedRun
 from assistant.schedule_types import CreateFields, Patch as SchedulePatch
 from auth.middleware import get_current_user
@@ -62,6 +63,7 @@ class ScheduleUpdateBody(ScheduleRunBody):
 
 
 class InputBody(Body):
+    selected_skills: SelectedSkills = Field(default_factory=list)
     text: str = Field(min_length=1, max_length=65536)
     attachment_ids: list[Identity] = Field(default_factory=list, max_length=32)
     delivery: Literal["followup"]
@@ -178,7 +180,7 @@ async def _scope(user):
 
 
 def _input(body):
-    return {"prompt": body.text, "attachments": body.attachment_ids, "model": body.model, "variant": body.variant,
+    return {"prompt": body.text, "selected_skills": body.selected_skills, "attachments": body.attachment_ids, "model": body.model, "variant": body.variant,
             "variant_explicit": "variant" in body.model_fields_set,
             "video_model": body.video_model, "video_resolution": body.video_resolution}
 
@@ -291,7 +293,7 @@ async def turn(body: TurnBody, current_user: dict = Depends(get_current_user)):
         attachments=body.attachment_ids, model=body.model, variant=body.variant,
         variant_explicit="variant" in body.model_fields_set,
         video_model=body.video_model, video_resolution=body.video_resolution,
-        voice_asset_id=body.voice_asset_id)
+        voice_asset_id=body.voice_asset_id, selected_skills=body.selected_skills)
     if receipt["state"] == "accepted":
         schedule_inbox_wake(scope["main_id"], scope["user_id"])
     return receipt

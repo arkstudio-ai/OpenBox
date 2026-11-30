@@ -262,12 +262,14 @@ def test_paid_card_judge(tmp_path):
 def test_first_step_skill_judge(tmp_path):
     judge = BY_ID["skill_mention_poster"].judge
     env = make_env(tmp_path)
-    first = provider_call("m1", tc("skill", skill="poster-maker"), tc("example_pick"))
-    assert judge(make_view(env, calls=[first])).passed is True
-    searched_first = provider_call("m1", tc("skill_search", query="海报"))
-    later = provider_call("m2", tc("skill", skill="poster-maker"))
-    assert judge(make_view(env, calls=[searched_first, later])).passed is False
-    assert judge(make_view(env, calls=[provider_call("m1", tc("skill", skill="imagegen"))])).passed is False
+    first = provider_call("m1", tc("example_pick"))
+    first.skill_bodies = ["poster-maker"]
+    assert judge(make_view(env, calls=[first])).passed
+    first.tool_calls.append(tc("skill", skill="poster-maker"))
+    assert not judge(make_view(env, calls=[first])).passed
+    wrong = provider_call("m1")
+    wrong.skill_bodies = ["imagegen"]
+    assert not judge(make_view(env, calls=[wrong])).passed
     assert judge(make_view(env)).passed is False
 
 

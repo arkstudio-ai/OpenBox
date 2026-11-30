@@ -9,7 +9,7 @@ import {
   type RefObject,
 } from "react"
 import { useTranslation } from "react-i18next"
-import { ArrowUp, Square } from "lucide-react"
+import { ArrowUp, Square, X } from "lucide-react"
 import { cn } from "@/shared/lib/cn"
 import { toast } from "@/shared/ui/Toast"
 import { useConfigQuery } from "../api/config"
@@ -49,6 +49,7 @@ export interface ComposerSubmit {
   agent?: string
   /** OSS asset ids of the message's attachments. */
   attachments?: string[]
+  selectedSkills?: string[]
 }
 
 interface Props {
@@ -113,6 +114,8 @@ function canSubmitText(text: string, attachmentCount: number, uploading: boolean
   return (text.trim().length > 0 || attachmentCount > 0) && !uploading
 }
 
+const EMPTY_DRAFT = { text: "", selectedSkills: [] as string[] }
+const MAX_SELECTED_SKILLS = 32
 const MAX_HEIGHT = 200 // matches max-h-50
 
 /** The single round button that morphs between send and stop. */
@@ -179,7 +182,9 @@ export function Composer({
 }: Props) {
   const { t } = useTranslation("chat")
   const { data: config } = useConfigQuery()
-  const [text, setText] = useState("")
+  const [draft, setDraft] = useState(EMPTY_DRAFT)
+  const { text, selectedSkills } = draft
+  const editText = (text: string) => setDraft((current) => ({ ...current, text }))
   const [caret, setCaret] = useState(0)
   const taRef = useRef<HTMLTextAreaElement>(null)
   const composing = useRef(false)
@@ -219,18 +224,27 @@ export function Composer({
     textareaRef: taRef,
     containerId,
     onReplace: (nextText, nextCaret) => {
-      setText(nextText)
+      editText(nextText)
       setCaret(nextCaret)
     },
     scope: resourceScope,
     onPickResource: attachments.addResource,
+    onPickSkill: (name) => {
+      if (selectedSkills.includes(name)) return true
+      if (selectedSkills.length >= MAX_SELECTED_SKILLS) {
+        toast("info", t("composer.skillSelectionLimit", { limit: MAX_SELECTED_SKILLS }))
+        return false
+      }
+      setDraft({ ...draft, selectedSkills: [...selectedSkills, name] })
+      return true
+    },
   })
 
   const openResources = useMentionTrigger({
     text,
     textareaRef: taRef,
     onReplace: (nextText, nextCaret) => {
-      setText(nextText)
+      editText(nextText)
       setCaret(nextCaret)
     },
   })
@@ -247,7 +261,7 @@ export function Composer({
   useEffect(() => {
     if (!externalDraft || appliedDraft.current === externalDraft.nonce) return
     appliedDraft.current = externalDraft.nonce
-    setText(externalDraft.text)
+    setDraft({ text: externalDraft.text, selectedSkills: [] })
     setCaret(externalDraft.text.length)
     const ta = taRef.current
     if (ta) {
@@ -257,56 +271,57 @@ export function Composer({
   }, [externalDraft])
 
   const hasAttachments = attachments.items.length > 0
-  const canSend = canSubmitText(text, attachments.items.length, attachments.uploading)
+  const canSend = canSubmitText(text, attachments.items.length + selectedSkills.length, attachments.uploading)
   const showStop = busy && !!onStop
 
-  const submitRequest = (request: string, assetIds?: string[]) =>
+  const submitRequest = (request: string, assetIds?: string[], skills?: string[]) =>
     onSubmit(request, {
       model: activeId,
       variant: reasoning.value,
       videoModel: video.pending,
       videoResolution: video.pendingResolution,
       attachments: assetIds,
+      ...(skills?.length ? { selectedSkills: skills } : {}),
     })
 
   const suggestionChips = useComposerSuggestions({
     busy,
     draft: text,
-    hasAttachments,
+    hasAttachments: hasAttachments || selectedSkills.length > 0,
     suggestions,
     sessionKey,
     onSend: submitRequest,
     onFill: (prompt) => {
-      setText(prompt)
+      editText(prompt)
       setCaret(prompt.length)
       taRef.current?.focus()
     },
     onFailure: (prompt) => {
-      setText((current) => current || prompt)
+      setDraft((current) => current.text || current.selectedSkills.length ? current : { ...current, text: prompt })
       taRef.current?.focus()
     },
   })
 
   const submit = () => {
     if (!canSend) return
-    const decorated = assistant ? text.trim() || t("assistant.attachedRequest", { count: attachments.items.length })
-      : attachments.decorate(text.trim())
+    const prompt = [...selectedSkills.map((name) => `@skill:${name}`), text.trim()].join(" ").trim()
+    const decorated = assistant ? prompt || t("assistant.attachedRequest", { count: attachments.items.length })
+      : attachments.decorate(prompt)
     const assetIds = attachments.assetIds()
     const savedAttachments = attachments.items
     // Clear optimistically so the composer feels immediate, but keep the draft
     // and put it back if the send never lands. Discarding it up front meant a
     // rejected send — a quota, a dropped connection — silently ate what the
     // person had typed, with the empty box reading as success.
-    const draft = text
-    setText("")
+    setDraft(EMPTY_DRAFT)
     attachments.clear()
 
     // `video.pending`, not `video.activeId`: sending the resolved default
     // would pin every conversation to it, including ones that never chose.
-    const result = submitRequest(decorated, assetIds)
+    const result = submitRequest(decorated, assetIds, selectedSkills)
     if (result && typeof result.then === "function") {
       void result.catch(() => {
-        setText((current) => (current ? current : draft))
+        setDraft((current) => current === EMPTY_DRAFT ? draft : current)
         attachments.restore(savedAttachments)
       })
     }
@@ -349,6 +364,16 @@ export function Composer({
           </SuggestionDock>
         )}
         <InputGroup dragging={drop.dragging} {...drop.dragHandlers}>
+          {selectedSkills.length > 0 && <div className="scr flex gap-1 overflow-x-auto px-4 pt-2">
+            {selectedSkills.map((name) => <button key={name} type="button"
+              aria-label={`${t("common:action.delete")} @skill:${name}`}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-hair px-2 py-0.5 text-xs"
+              onClick={() => setDraft((current) => ({
+                ...current, selectedSkills: current.selectedSkills.filter((item) => item !== name),
+              }))}>
+              @skill:{name}<X className="size-3" aria-hidden="true" />
+            </button>)}
+          </div>}
           <AttachmentRow items={attachments.items} onRemove={attachments.remove} />
 
           {/* Mention-menu anchor: relative so G2 can absolutely-position its
@@ -360,7 +385,7 @@ export function Composer({
               autoFocus={autoFocus}
               rows={1}
               onChange={(e) => {
-                setText(e.target.value)
+                editText(e.target.value)
                 setCaret(e.target.selectionStart ?? e.target.value.length)
               }}
               onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
@@ -387,7 +412,7 @@ export function Composer({
           </div>
 
           <div className="flex flex-wrap items-center gap-1 px-3">
-            <RecordedVoiceInput draftKey={sessionKey ?? "new"} disabled={hasAttachments}
+            <RecordedVoiceInput draftKey={sessionKey ?? "new"} disabled={hasAttachments || selectedSkills.length > 0}
               onSend={(text, voiceMessage) => onSubmit(text, {
                 model: activeId, variant: reasoning.value, videoModel: video.pending,
                 videoResolution: video.pendingResolution, voiceMessage,

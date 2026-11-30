@@ -22,6 +22,7 @@ export interface SendOpts {
   videoResolution?: string
   agent?: string
   attachments?: string[]
+  selectedSkills?: string[]
 }
 
 function isFollowupReceipt(response: unknown): boolean {
@@ -69,6 +70,7 @@ export function useSendChat(sessionId: string, submit?: SendRequest): (text: str
         videoResolution: choices.videoResolution,
         agent: choices.agent,
         attachments: choices.attachments,
+        selectedSkills: choices.selectedSkills,
         voiceMessage: choices.voiceMessage,
         clientMessageId,
       }

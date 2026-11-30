@@ -367,7 +367,7 @@
   "type": "function",
   "function": {
    "name": "skill",
-   "description": "For a specialized task, search permitted workflows with skill_search before choosing a method or declaring a capability unavailable. Load the selected workflow by exact name (args optional) and follow its instructions. Reload for every new user request, including continued work or slash commands; reuse within that request. Skills do not grant additional permissions.",
+   "description": "Choose a matching workflow from available_skills, or use skill_search to discover other permitted workflows. Load it by exact name before acting. Reuse its instructions within the request. A workflow supplied with the current user request is already loaded. Skills do not grant permissions.",
    "parameters": {
     "properties": {
      "skill": {
@@ -391,7 +391,7 @@
   "type": "function",
   "function": {
    "name": "skill_search",
-   "description": "Discover permitted specialized workflows using a short task description or an exact name. Then use skill to load the selected instructions.",
+   "description": "Search the permitted Skill directory by exact name or short keywords. Returns at most five names and short hints; use skill(name=...) next to load the selected instructions.",
    "parameters": {
     "properties": {
      "query": {
@@ -508,6 +508,70 @@
       "description": "JSON Schema for the result"
      }
     },
+    "type": "object"
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "todo_write",
+   "description": {
+    "$lines": [
+     "Track progress for a non-trivial, multi-step task. Skip this tool for a single",
+     "straightforward action or a purely conversational request.",
+     "",
+     "Full-replacement contract: every call must supply the complete current list,",
+     "including unchanged and newly added items. Omitted items are removed. Keep",
+     "items marked \"(added by user)\", and never revive an item the user cancelled.",
+     "",
+     "Exactly one task may be `in_progress` while work is underway. Mark a task",
+     "`in_progress` before starting it, mark it `completed` immediately after it",
+     "finishes, then start the next task. Do not complete several tasks together at",
+     "the end, and never finish a run with an `in_progress` item.",
+     "",
+     "Statuses are `pending`, `in_progress`, `completed`, and `cancelled`. Keep items",
+     "specific and actionable; split complex work into independently verifiable",
+     "steps, and cancel work that is no longer needed."
+    ]
+   },
+   "parameters": {
+    "properties": {
+     "todos": {
+      "description": "The complete, updated todo list",
+      "items": {
+       "description": "A single todo item provided by the LLM.",
+       "properties": {
+        "content": {
+         "description": "Brief description of the task",
+         "type": "string"
+        },
+        "status": {
+         "default": "pending",
+         "description": "Current status of the task: pending, in_progress, completed, cancelled",
+         "type": "string"
+        },
+        "priority": {
+         "default": "medium",
+         "description": "Priority level of the task: high, medium, low",
+         "type": "string"
+        },
+        "active_form": {
+         "type": "string",
+         "description": "Present-tense wording for this task while it runs, e.g. 'Computing the year-on-year split'. Shown as the heading while the task is in progress."
+        }
+       },
+       "required": [
+        "content"
+       ],
+       "type": "object"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "todos"
+    ],
     "type": "object"
    }
   }

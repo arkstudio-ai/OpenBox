@@ -16,20 +16,21 @@ describe("sendPromptAsync", () => {
     vi.mocked(http.post).mockResolvedValue({ ok: true })
 
     await sendPromptAsync("s1", {
-      text: "first",
+      text: "@skill:poster-maker",
       model: "openai/gpt-5.4",
       variant: null,
       clientMessageId: "c1",
     })
     await sendPromptAsync("s1", {
-      text: "second",
+      text: "@skill:poster-maker",
+      selectedSkills: ["poster-maker"],
       model: "openai/gpt-5.4",
       variant: "high",
       clientMessageId: "c2",
     })
 
-    expect(vi.mocked(http.post).mock.calls[0][1]).toMatchObject({ variant: null })
-    expect(vi.mocked(http.post).mock.calls[1][1]).toMatchObject({ variant: "high" })
+    expect(vi.mocked(http.post).mock.calls[0][1]).toMatchObject({ variant: null, selected_skills: undefined })
+    expect(vi.mocked(http.post).mock.calls[1][1]).toMatchObject({ variant: "high", selected_skills: ["poster-maker"] })
   })
 })
 

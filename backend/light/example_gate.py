@@ -61,10 +61,11 @@ async def skill_loaded(session_id: str, skill: str) -> bool:
     return False
 
 
-async def _skill_refusal(session, entry, tool: str):
+async def _skill_refusal(session, entry, tool: str, ctx=None):
     """Turn the call back until the entry's skill is loaded; None when it is, or after enough refusals."""
     from tool.framework.tool import ToolResult
-    if await skill_loaded(session.id, entry.skill):
+    from agent.extensions import plugin_state
+    if entry.skill in plugin_state(ctx, "skill.selected", ()) or await skill_loaded(session.id, entry.skill):
         _refused.pop(session.id, None)
         return None
     count = _refused.get(session.id, 0)
@@ -153,7 +154,7 @@ async def before(ctx, *, tool: str, step_ids: list[str | None] | None = None):
         guided = _guided_entry(session) if session is not None else None
         if guided is None or session.parent_id or unattended(session, ctx.session_id):
             return None
-        refusal = await _skill_refusal(session, guided, tool)
+        refusal = await _skill_refusal(session, guided, tool, ctx)
         if refusal is not None:
             return refusal
         entry = _entry(session)

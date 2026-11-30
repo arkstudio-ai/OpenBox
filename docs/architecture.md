@@ -33,4 +33,4 @@ Fork 和压缩保留相关事件范围与未完成交互。持有旧 generation 
 
 仓库根目录的 `make check-kernel` 检查导入方向、接口与状态规模、执行空间调用及每轮 SQL 预算，并用默认与内部部署两种开关组合回放相同场景。新增产品行为另运行对应的定向测试或行为评测。[后端开发约定](../backend/AGENTS.md) · [回放用例](../backend/tests/replay/test_replay.py) · [行为评测](kernel-refactor/eval-set.md)
 
-上层依赖的分类见[计划 2](plans/agent-kernel-refactor.md)。工具执行、媒体插件和回合状态的验收，以及旧意图规则的退役条件，见[计划 3](plans/agent-media-refactor.md#实施与验收记录)。第一轮迁移及两次审查见 [DSH 对照记录](KERNEL_DSH_COMPARISON_20261128.md)第 26 至 29 节。
+上层依赖的分类见[计划 2](plans/agent-kernel-refactor.md)。工具执行、媒体插件和回合状态的验收，以及所有工作区共用的插件预加载规则，见[计划 3](plans/agent-media-refactor.md#实施与验收记录)。第一轮迁移及两次审查见 [DSH 对照记录](KERNEL_DSH_COMPARISON_20261128.md)第 26 至 29 节。

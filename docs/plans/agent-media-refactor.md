@@ -1,6 +1,6 @@
 # Agent 重构计划 3 · 工具执行、产品插件与内核结构
 
-- 状态：已完成 v2 分支验收。13 个代码批次已实施，批次 7 已核实部署条件，旧意图规则按条件保留。详见[实施与验收记录](#实施与验收记录)。
+- 状态：已完成 v2 分支验收。14 个批次均已实施，工具预加载在所有工作区统一使用产品插件声明。详见[实施与验收记录](#实施与验收记录)。
 - 负责模块：Agent、工具框架与平台加载器、Session、MCP、Assistant、Light、资产、图片与视频、Skill，以及提供工具目录的产品包
 - 基于：`v2@e84b891f`，2026-11-30。前序：[已完成的内核重构计划 2](agent-kernel-refactor.md)。兼容约定：[Python 模块迁移 ADR](../decisions/0002-kernel-module-compatibility.md)。
 
@@ -53,12 +53,12 @@ Light 与 Agent 工具共享媒体域的业务操作。工具将结果格式化�
 | 5 · H3 执行资源与 Skill | 两份工作流 JSON 随 ComfyUI 适配器发布，各保留一个权威副本。H3 Skill 继续提供提示词和 API 指南，随 Skill 声明需要展示的资料，移除通用加载器对 H3 名字的特判。同步更新指南里的旧资源链接、打包规则与已安装 wheel 的检查。[H3 指南](../../backend/.openbox/skills/comfyui-h3/references/api.md) · [打包配置](../../backend/pyproject.toml) |
 | P1 · Assistant 计划与工具授权 | 计划来源校验、复核提示、预算收尾文案和助理工具授权归 Assistant。先核对现有插件能否在原时点介入。内核在每次模型派发前复核，工具执行前先处理业务拒绝，再进入通用权限裁决。[请求构造](../../backend/agent/loop.py) · [工具准入](../../backend/agent/hooks.py) · [Assistant 计划](../../backend/assistant/plans.py) |
 | 6 · 模型上下文窗口 | 将模型配置覆盖、模型族默认值和窗口查询放回 `agent/model/`，由压缩层读取。现有调用者仍能使用旧入口。完成后移除 `model.capabilities → context.compaction` 这一条逆向依赖，更新方向基线。[模型能力](../../backend/agent/model/capabilities.py) · [压缩](../../backend/agent/context/compaction.py) · [方向清单](../../backend/tests/unit/kernel_agent_directions.txt) |
-| 7 · 意图规则收尾 | 在批次 3 后，对照默认和内部配置下的意图命中、工具顺序、预算及可执行集合。两组回放和行为评测相符，且部署配置确认已采用插件声明时，移除旧表并处理旧开关配置。若仍有部署依赖旧语义，记录具体差异、适用工作区与重启条件，将清理标记为待决。[双路径对照](../../backend/tests/unit/test_domain_intent_packs.py) · [行为评测](../kernel-refactor/eval-set.md) |
+| 7 · 意图规则收尾 | 依产品决定对所有工作区启用插件声明，移除内核静态规则、旧预算排序和灰度开关。存量配置须能直接启动。验收默认与内部配置的意图命中、预算和回放，以及空注册表和自定义工具。[意图路由回归](../../backend/tests/unit/test_domain_intent_packs.py) · [行为评测](../kernel-refactor/eval-set.md) |
 | S1 · 产品目录与平台换代 | 图片目录随批次 4 交付，发布、热点和自动营销各自提供工具清单。将平台插件版本替换、失败回退和退役协调移入已有 `tool/platform_loader/`。框架注册表持有唯一活动映射，保留原子切换、在途保护和旧导入入口。生产内核插件继续在启动时装配。[内置清单](../../backend/tool/catalogs/builtin.py) · [换代协调](../../backend/tool/framework/registry.py) · [版本生命周期](../../backend/tool/platform_loader/lifecycle.py) |
 | S2 · 依赖检查覆盖根模块 | 先把 `ToolDispatchOutcome` 放到双方可依赖的模块，解除 `hooks ↔ NestedToolRuntime` 循环，保留旧类型入口。按真实依赖方向登记剩余根模块，检查新增实现必须归层，区分新发现的历史逆向边与新增违规。批次 6 处理既有的模型窗口逆向边。[依赖检查](../../backend/tests/unit/test_kernel_structure.py) · [结果消费方](../../backend/agent/tools/nested_runtime.py) |
 | S3 · 回合与单步状态 | 把本步输入、提示与历史投影归入请求材料，把本步结果与待提交内容归入结算材料，按步骤创建和释放。`_Run` 持有跨步状态，`_ProviderStep` 继续持有供应商尝试。保留 `run_loop` 入口和冻结、复查、派发、提交顺序。[回合编排](../../backend/agent/loop.py) |
 
-先交付 A1–A3，再迁移 Light、视频及其他产品规则。批次 7 在批次 3 之后单独核实部署开关。结构整理放在产品边界明确之后，最后收拢 `_Run`。每个批次都可以独立核对调用入口和行为变化。
+先交付 A1–A3，再迁移 Light、视频及其他产品规则。批次 7 在批次 3 之后核对原部署范围并统一路由。结构整理放在产品边界明确之后，最后收拢 `_Run`。每个批次都可以独立核对调用入口和行为变化。
 
 ## 验收
 
@@ -74,7 +74,7 @@ Light 与 Agent 工具共享媒体域的业务操作。工具将结果格式化�
 | 5 · 安装包独立运行 | 从已安装 wheel 加载两种执行图，只改变 Skill 指南时构建出的图保持一致。单独停用该指南后，适配器仍能构图，已有作业仍可查询。启用指南时模型能读到原有参考内容。 | [安装包](../../backend/tests/integration/test_kernel_wheel.py) · [ComfyUI 图](../../backend/tests/unit/test_video_comfyui.py) |
 | P1 · 计划或权限在重试前变化 | 让计划来源失效、修改权限或耗尽本轮预算。派发前能复核最新证据，业务拒绝仍先于权限提问；复核提示和预算文案只在原条件下出现。 | [计划校验](../../backend/tests/unit/test_assistant_plans.py) · [助理预算](../../backend/tests/unit/test_assistant_budget.py) · [工具流水线](../../backend/tests/unit/test_tool_pipeline.py) |
 | 6 · 压缩与模型读取同一窗口 | 对指定配置、已知模型族和未知模型，通过模型能力、压缩与旧入口读取相同上限；压缩回放保持一致。 | [模型能力](../../backend/tests/unit/test_model_capabilities.py) · [压缩上限](../../backend/tests/unit/test_compaction_output_limit.py) |
-| 7 · 新旧规则判定 | 对同一输入比较显式请求、已有作业、多个工具包竞争和缺少插件等情形。逐项解释预期差异，记录旧配置去向后再决定退役。 | [意图规则](../../backend/tests/unit/test_domain_intent_packs.py) · [双配置回放](../../backend/tests/replay/test_replay.py) |
+| 7 · 插件规则统一 | 对同一输入验证名单内、名单外和无工作区时均使用插件声明，覆盖已有作业、工具包竞争、缺少插件和读取旧配置。 | [意图规则](../../backend/tests/unit/test_domain_intent_packs.py) · [双配置回放](../../backend/tests/replay/test_replay.py) |
 | S1 · 产品装配与平台替换 | 生产工具 ID、顺序和旧入口一致。换代前已开始的调用完成，尚未开始的旧调用受到拒绝，替换失败继续使用原版本。 | [生产装配](../../backend/tests/unit/test_kernel_plugins.py) · [平台换代](../../backend/tests/unit/test_platform_plugin_lifecycle.py) |
 | S2 · 根模块分类与循环 | 逐项核对原先未登记的 24 个根模块，记录新看见的历史边。加入一个未分类实现或一条新增逆向边应使检查失败；嵌套派发沿用同一结果类型。 | [方向检查](../../backend/tests/unit/test_kernel_structure.py) · [步内派发](../../backend/tests/unit/test_tool_runtime_loop.py) |
 | S3 · 步骤结束、重试及接管 | 运行多步回合，在冻结后追加事件或中断首次尝试；下一次派发复查历史，旧步材料不会泄入新步，结算仅提交一次。记录迁移前后槽位及字段归属，与默认和内部回放比较。 | [请求重试](../../backend/tests/unit/test_agent_loop_retry.py) · [双配置回放](../../backend/tests/replay/test_replay.py) |
@@ -83,7 +83,7 @@ Light 与 Agent 工具共享媒体域的业务操作。工具将结果格式化�
 
 ## 交付与文档去向
 
-每批以可独立回退的改动交付，在本页记录验证环境和结果，提交后补入提交号。沿用旧幂等键、路由指纹、供应商句柄及资产 ID。发现重复提交、跨会话读取、旧作业无法认回或回放权限扩大时，回退该批实现，按原记录核对在途任务。逐批记录进展及跨批验收结果。若第 7 批仍待部署确认，在索引注明其状态和下一步。
+每批以可独立回退的改动交付，在本页记录验证环境和结果，提交后补入提交号。沿用旧幂等键、路由指纹、供应商句柄及资产 ID。发现重复提交、跨会话读取、旧作业无法认回或回放权限扩大时，回退该批实现，按原记录核对在途任务。逐批记录进展及跨批验收结果。本地分支的完成状态与实际部署分别登记。
 
 实施后把媒体调用与恢复契约写入[媒体手册](../media.md)，Light 的回执消费写入[Light 手册](../LIGHT_MODE_BACKEND.md)，工具注册和 Skill 资源归属分别更新到[插件接口](../kernel-refactor/plugin-interfaces.md)和[Skill 生命周期](../SKILL_PROVIDER_LIFECYCLE.md)。在[计划状态索引](../README.md#计划状态)区分分支验收、待决事项和实际发布。
 
@@ -104,16 +104,18 @@ Light 与 Agent 工具共享媒体域的业务操作。工具将结果格式化�
 | 5 | `ebe5f904`。两份执行图原样随适配器发布。已安装 wheel 移除 Skill 指南后仍能读取两图，旧视频导入入口的 17 个符号保持兼容。 |
 | P1 | `6a64703a`。Assistant 拥有计划复核、预算提示和工具授权。请求构造与重试沿用原复核时点，业务拒绝先于通用权限提问。 |
 | 6 | `9a1bb837`。模型与压缩读取同一窗口计算，保留压缩模块旧入口并移除一条内部逆向导入。 |
-| 7 | 已完成配置核对、双配置回放及行为对比。旧配置的适用范围与退役条件见下段。 |
+| 7 | `1ddefa55`。全部工作区使用插件声明。已移除内核静态表、重复触发器及旧开关，预算沿用规划时的注册表快照。见下段的升级与验证记录。 |
 | S1 | `4acd5056`、`8f2124dd`。图片、热点、发布和自动营销拥有各自的工具目录。默认工具顺序以及分别停用这四项时其余工具的顺序均已验证。平台版本切换、失败回退和在途调用保护由平台加载器与注册表协作。 |
 | S2 | `03ec1574`。31 个顶层实现及全部 5 个一级子包均已登记层级，含包初始化文件。嵌套派发和 hooks 共用结果类型。目前记录 6 条内部逆向边，其中 2 条沿用、4 条由扩大覆盖后显现，已移除原模型窗口逆向边。 |
 | S3 | `26ba70a6`。单步请求持有 16 个字段、单步结算持有 8 个字段。`_Run` 从 128 个槽位降到 105 个，供应商尝试仍有 17 个。多步、重试、早退与终态回归均通过。 |
 
-### 批次 7 的保留决定
+### 全部工作区统一使用插件声明
 
-gw2 生效配置为 `domain_intent_packs=true`，适用范围是 4 个工作区的名单。名单外的工作区使用旧表。两条路径对默认生产工具的意图命中、顺序和预算一致。插件路径只预加载平台内置工具，并读取已安装插件声明，空注册表不会预加载工具。旧路径仍提供静态表及旧计划格式。这些差异对自定义工具和非完整装配可见。[意图规则回归](../../backend/tests/unit/test_domain_intent_packs.py)
+首次验收时，gw2 的旧程序仅对 4 个工作区开启插件规则。随后确定新版统一替换全部工作区的实现。新版根据已安装工具包的 `intent_packs()` 决定本步预加载哪些工具，预算使用同一步保存的规则及顺序。自定义和 MCP 工具继续遵守发现和权限流程。未声明或声明失败的插件不贡献预加载项，其他插件照常参与。[意图路由](../../backend/agent/tools/exposure.py) · [预算排序](../../backend/agent/tools/exposure_budget.py) · [工具包声明](../../backend/tool/catalogs/domain_packs.py)
 
-保留旧表和开关。重启删除工作的条件为所有部署和工作区已切换到插件声明，或产品明确采用新的统一语义。届时复核实际生效配置，重跑默认与内部回放、意图规则对照及以下三项行为评测，再移除旧路径。
+升级时可直接读取带旧 `domain_intent_packs` 布尔值、名单或环境覆盖的配置，这些值对预加载均无效。共享工作区名单仍作用于其他独立开关，包括 `resident_tool_promotion`。这项决定已在 v2 代码中生效，生产环境以实际替换的版本为准。[配置兼容](../../backend/tests/unit/test_agent_tuning_config.py) · [路由覆盖](../../backend/tests/unit/test_domain_intent_packs.py)
+
+本次退役验收使用当前代码和既有回放样本。意图、常驻工具和产品入口的 192 项定向测试通过，配置回归 40 项通过，`make check-kernel` 44 项通过。默认与内部配置回放均与仓库样本一致。三项受控行为评测（菜单评审、代码修复、定时差评汇总）在默认配置和其余 13 个内部开关开启时各完成 3/3。默认配置下逐任务工具序列和指标与退役前两条路径的受控基线一致。[回放](../../backend/tests/replay/test_replay.py) · [行为评测说明](../kernel-refactor/eval-set.md)
 
 ### 整合验证
 
@@ -123,4 +125,4 @@ gw2 生效配置为 `domain_intent_packs=true`，适用范围是 4 个工作区�
 | 回合、Assistant、Inbox、上下文窗口、工具装配与暴露策略 | 一次整合运行 18 个文件、448 项通过。另跑 Light 按钮、工具名清单和意图开关 85 项通过。 |
 | 工具与媒体定向回归 | 批量绑定、目录指令和 MCP 相关测试 159 项通过。视频与 Light 组合 35 个文件、763 项通过。图片、平台换代、账本与插件结构另一次组合 124 项通过。最后的原有 Skill、视频、Light 和 wheel 组合 144 项通过。不同组合有重叠。 |
 | 已安装 wheel 和实际数据库 | 独立 wheel 安装检查通过。临时 PostgreSQL 18.6 实例的视频提交与拒绝归属回归 14 项通过。 |
-| 受控行为评测 | 默认与插件配置各跑一次菜单评审、代码修复、定时差评汇总。两组均完成 3/3，逐任务工具序列和指标相同。平均步骤加提问 3.67、平均每步 0.90 次工具调用、格式错误 0。使用 `--fake-model`，未执行线上付费生成。 |
+| 退役前的受控行为基线 | 默认与插件配置各跑一次菜单评审、代码修复、定时差评汇总。两组均完成 3/3，逐任务工具序列和指标相同。平均步骤加提问 3.67、平均每步 0.90 次工具调用、格式错误 0。使用 `--fake-model`，未执行线上付费生成。 |

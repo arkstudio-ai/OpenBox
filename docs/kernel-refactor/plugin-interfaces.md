@@ -203,14 +203,14 @@ class ToolPack(Protocol):              # 工具包（记忆第一段起有使用
 
 ## 工具包的两个可选方法（第二轮 B3、B4，2026-11-29）
 
-`ToolPack` 可以再有两个方法，和 `Plugin` 的可选钩子一样按 `getattr` 读，没有就是不声明；类型在 `agent/intent_packs.py`。
+`ToolPack` 可以再有两个方法，和 `Plugin` 的可选钩子一样按 `getattr` 读，没有就是不声明；类型见[意图包协议](../../backend/agent/tools/intent_packs.py)。
 
 | 方法 | 返回 | 谁读、什么时候读 | 失败策略 |
 |---|---|---|---|
-| `intent_packs()` | `IntentPack` 序列：成员（最重要的在前）、显式触发 `when_requested(IntentRequest)`、产品状态触发 `when_active(ExposureSignals)`、表内位置 `order`、预算优先级 `precedence` | `agent_tuning.domain_intent_packs` 打开时，规划器每个注册表读一次（`registered_intent_packs()`） | 抛异常或返回别的类型：这个包不贡献意图包，记日志；单个触发抛异常按"未触发"处理 |
+| `intent_packs()` | `IntentPack` 序列：成员（最重要的在前）、显式触发 `when_requested(IntentRequest)`、产品状态触发 `when_active(ExposureSignals)`、表内位置 `order`、预算优先级 `precedence` | 所有工作区均从已安装的注册表读取声明，本步预算沿用规划时的同一份声明 | 抛异常或返回别的类型：这个包不贡献意图包，记日志；单个触发抛异常按"未触发"处理 |
 | `resident_candidates()` | `ResidentCandidate(tool_id, rank)` 序列 | `agent_tuning.resident_tool_promotion` 打开时，规划器每步读 | 同上，不贡献候选 |
 
-两条硬规则由内核保证，声明改不了：只有平台面的内置工具会被预加载或升常驻，沙箱和 MCP 工具即使被点名也不会；升常驻只用常驻预算（2.4 万，含 A3 清单）剩下的部分，排在所有其他选择之后。只声明、不带工具的包用 `IntentToolPack`；现有的声明在 `tool/domain_packs.py`（通用工具）和 `video/tool_pack.py`（视频），由 `main.py` 注册。说明和数字见 `4bb0d546:docs/kernel-refactor/tool-exposure-round2.md`。
+两条硬规则由内核保证，声明改不了：只有平台面的内置工具会被预加载或升常驻，沙箱和 MCP 工具即使被点名也不会；升常驻只用常驻预算（2.4 万，含 A3 清单）剩下的部分，排在所有其他选择之后。只声明、不带工具的包用 `IntentToolPack`；通用工具包和视频工具包由生产入口装配。[通用工具声明](../../backend/tool/catalogs/domain_packs.py) · [视频工具声明](../../backend/video/tool_pack.py) · [生产装配](../../backend/kernel_plugins.py)说明和数字见 `4bb0d546:docs/kernel-refactor/tool-exposure-round2.md`。
 
 ## 记忆第二、三段：上下文提供者、隔离、临时输出、历史投影、事务参与者（2026-11-29）
 

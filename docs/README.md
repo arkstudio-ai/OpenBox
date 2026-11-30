@@ -33,7 +33,7 @@
 | 待核实 | [聊天容量与轨迹隔离](plans/CHAT_CAPACITY_PLAN.md) | 第 8 节记录旧 trace 压测已完成，P0–P3 缺少对应验收；v2 已有[持久化 Inbox](../backend/agent/inbox.py)。 | 按现实现重核四阶段缺口，分开记录同时提交且可排队的容量、实际并行执行的容量。 |
 | 待核实 | [餐饮门店运营案例](plans/OPS_CASE_PLAN.md) | 餐饮、日报和周报的取舍已记录；[门店接口](../backend/api/stores.py)可定位，M0 商家案例到 M3 周报的证据仍需串联。 | 先找一份 M0 商家案例，核对绑定、九数云授权和首份周报的实际交付。 |
 | 待核实 | [10 月用户反馈七项修复](plans/USER_FEEDBACK_FIX_PLAN_20261010.md) | 语音保活已有 `3fa1f4e1`，后续反馈修复合入 `12a5e507`。七项建议横跨 App、后端和舰队。 | 按原编号对照发布与验收，优先确认存量卡片处置和舰队版本，再结项。 |
-| 已完成 | [Agent 重构计划 3 · 工具执行、产品插件与内核结构](plans/agent-media-refactor.md) | v2 分支验收通过。上层导入 41 → 37，顶层 31 个实现均已归层。 | [分批提交与验证](plans/agent-media-refactor.md#实施与验收记录)。gw2 仅对 4 个工作区启用了插件意图规则，[旧规则退役条件](plans/agent-media-refactor.md#批次-7-的保留决定)已登记。 |
+| 已完成 | [Agent 重构计划 3 · 工具执行、产品插件与内核结构](plans/agent-media-refactor.md) | v2 分支验收通过。上层导入 41 → 37，顶层 31 个实现均已归层。 | [分批提交与验证](plans/agent-media-refactor.md#实施与验收记录)。新版对[所有工作区统一使用插件声明](plans/agent-media-refactor.md#全部工作区统一使用插件声明)。 |
 | 已完成 | [Agent 内核重构计划 2](plans/agent-kernel-refactor.md) | v2 九批完成，上层导入 88 → 41，默认与内部两组模型回放通过。 | [内核架构](architecture.md) · [兼容决定](decisions/0002-kernel-module-compatibility.md) · [实施与验收](plans/agent-kernel-refactor.md#实施与验收记录) |
 | 已完成 | [原任务续跑绑定](plans/run-continuation-binding.md) | v2 三处读取已改走运行参与者。154 项定向测试和 25 项内核检查全部通过。 | 接口与事务约定见[插件契约](kernel-refactor/plugin-interfaces.md)。 |
 | 已完成 | [退役 Kubernetes 沙箱](plans/retire-kubernetes.md) | v2 工作树已移除旧部署入口、沙箱实现和专用工作区备份接口，已验证配置拒绝旧值。 | 环境升级前按[部署说明](DEPLOY.md)核对 provider 和存量数据。 |

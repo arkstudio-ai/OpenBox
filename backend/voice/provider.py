@@ -56,7 +56,7 @@ class _DeleteAck:
 
 @dataclass(frozen=True)
 class ProviderEvent:
-    """One provider event the bridge cares about (docs/VOICE_CALL_BACKEND.md §7)."""
+    """One provider event the bridge cares about (4bb0d546:docs/VOICE_CALL_BACKEND.md §7)."""
     kind: str
     response_id: str | None = None
     audio: bytes = b""

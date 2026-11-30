@@ -7,7 +7,7 @@ entry, the scene and this shop (``light.examples.candidates``) and files a
 there. The answer is written to the conversation in the same transaction that
 resumes the call: ``sessions.light_example_id`` is the picked example, or
 ``none`` when the owner wanted none of them. From then on the system prompt's
-参考样例 section holds that one example (docs/LIGHT_EXAMPLE_PICK_PLAN.md).
+参考样例 section holds that one example (docs/plans/LIGHT_EXAMPLE_PICK_PLAN.md).
 
 No card is shown, and the skill goes on with its own defaults, when the
 library has nothing to show, when nobody is there to answer (cron, 省心托管),

@@ -1,5 +1,5 @@
 """A finished clip made for a goal its task has left is still shown, once, and only into a conversation at
-rest (docs/VOICE_DISPATCH_PLAN_20261112.md §4.4; light-test 2026-11-09: two paid clips stayed invisible)."""
+rest (docs/plans/VOICE_DISPATCH_PLAN_20261112.md §4.4; light-test 2026-11-09: two paid clips stayed invisible)."""
 from sqlalchemy import select, update
 
 from assistant.commands import accept_task_command

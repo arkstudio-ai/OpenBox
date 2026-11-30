@@ -1,4 +1,4 @@
-"""The welcome credits behind the first video (docs/LIGHT_MODE_PLAN.md §3.4).
+"""The welcome credits behind the first video (4bb0d546:docs/LIGHT_MODE_PLAN.md §3.4).
 
 Two one-time ledger rows, both ``kind="signup_gift"`` so the bill reads
 「新人首条视频」: a fixed grant when the workspace is created, and a top-up of

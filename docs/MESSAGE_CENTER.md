@@ -1,6 +1,6 @@
 # 消息中心（M1 后端 + M2 Web + M3 App + M4 后台界面）
 
-方案与拍板见 [MESSAGE_CENTER_PLAN.md](MESSAGE_CENTER_PLAN.md)。本文是后端接口与行为说明（M1）、Web 用户侧（M2）、App 端（M3）与超管后台界面（M4）的实现说明。
+方案与拍板见 [MESSAGE_CENTER_PLAN.md](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/MESSAGE_CENTER_PLAN.md)。本文是后端接口与行为说明（M1）、Web 用户侧（M2）、App 端（M3）与超管后台界面（M4）的实现说明。
 
 一句话：`notifications` 表是消息中心唯一真源；每条手机推送先是一条 inbox 记录，push payload 里的 `notificationId` 指回它；第一方公告由后台编辑，发布时扇出成每人一条记录；专题页是站内 Markdown。
 

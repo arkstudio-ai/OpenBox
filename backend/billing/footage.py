@@ -1,4 +1,4 @@
-"""你拍我剪 prices: by finished cut, not by IMS minutes (docs/LIGHT_MODE_PLAN.md §5.3, §8 #6).
+"""你拍我剪 prices: by finished cut, not by IMS minutes (4bb0d546:docs/LIGHT_MODE_PLAN.md §5.3, §8 #6).
 
 Two lines on the bill, both quoted before anything is spent:
 
@@ -28,7 +28,7 @@ DEFAULTS = {
     "analyze_per_minute": "1",
     "compose_ladder": [{"up_to_sec": 60, "credits": "5"}, {"up_to_sec": 180, "credits": "9"}],
     "compose_per_extra_minute": "2",
-    "source": "docs/LIGHT_MODE_PLAN.md §8 #6（2026-10-31 拍板）",
+    "source": "4bb0d546:docs/LIGHT_MODE_PLAN.md §8 #6（2026-10-31 拍板）",
 }
 
 

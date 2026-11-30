@@ -1,6 +1,6 @@
 """Short lock-screen copy shared by business events and admin previews.
 
-One row per kind, three languages (docs/LIGHT_MODE_I18N_PLAN.md §2.4). ``locale``
+One row per kind, three languages (4bb0d546:docs/LIGHT_MODE_I18N_PLAN.md §2.4). ``locale``
 is normalised with ``core.ui_language.normalize`` (``zh*`` → zh-CN, ``vi*`` →
 vi-VN, anything else → en-US) and a string missing from a language is taken
 along ``core.ui_language.FALLBACK`` (vi-VN → en-US).
@@ -173,7 +173,7 @@ def relocalize(kind: str, title: str, body: str, locale: str | None) -> tuple[st
     """A stored row's title and body in ``locale``: re-rendered when the row came from a template, else as stored.
 
     The inbox is read far more often than it is written and the person may switch the interface language
-    at any time (docs/LIGHT_MODE_I18N_PLAN.md §2.4), so the list follows the language of the request
+    at any time (4bb0d546:docs/LIGHT_MODE_I18N_PLAN.md §2.4), so the list follows the language of the request
     rather than the one in force when the row was written."""
     if not locale:
         return title, body

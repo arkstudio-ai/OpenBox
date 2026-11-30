@@ -1,4 +1,4 @@
-// 简明模式 (docs/SESSION_TRAJECTORY_LITE_PLAN.md): the operator-facing view of the
+// 简明模式 (4bb0d546:docs/SESSION_TRAJECTORY_LITE_PLAN.md): the operator-facing view of the
 // same recordings — users, a user's turns, one turn as a step flow.
 export { TrajectoryUsersPage } from "./components/UsersPage"
 export { TrajectoryUserTurnsPage } from "./components/UserTurnsPage"

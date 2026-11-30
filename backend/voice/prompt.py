@@ -1,6 +1,6 @@
 """What the front desk is told, and what a voice turn tells the personal assistant.
 
-The front prompt (docs/ASSISTANT_VOICE_FIX_PLAN.md §5.4, docs/VOICE_CALL_BACKEND.md
+The front prompt (4bb0d546:docs/ASSISTANT_VOICE_FIX_PLAN.md §5.4, 4bb0d546:docs/VOICE_CALL_BACKEND.md
 §28) lets the front desk talk in its own way and keeps facts to tool outputs and
 background notes. The session prompt is the rules plus facts read at connect
 time (all best effort: missing facts are left out, never invented) plus two

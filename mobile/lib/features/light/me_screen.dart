@@ -14,7 +14,7 @@ import '../../shared/utils/format.dart';
 import '../../shared/widgets/ui_mode_switch.dart';
 import '../billing/state/billing_providers.dart';
 
-/// The 「我的」 tab (docs `LIGHT_MODE_PLAN.md` §4.2, impl §4.2 T7): the
+/// The 「我的」 tab (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.2, impl §4.2 T7): the
 /// account with its credits, the doors to the pages Light does not redraw —
 /// plans, the authorization centre, the cloud desktop, resources, Settings —
 /// and the interface mode switch, so the way back to 专业 is one tap away.

@@ -76,7 +76,7 @@ final lightPhotoPickerProvider = Provider<LightPhotoPicker>(
   (_) => ImagePickerLightPhotoPicker(),
 );
 
-/// The context input bar of a topic chat (docs `LIGHT_MODE_PLAN.md` §4.4):
+/// The context input bar of a topic chat (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.4):
 /// the step's quick chips, a text box, camera and album. Chips show while
 /// the conversation is still at its opening card; after that the cards in
 /// the transcript carry the choices. Photos upload on send and ride along

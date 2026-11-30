@@ -18,7 +18,7 @@
 
 ## 当前结论
 
-2026-11-16：语音消息扩展到与 Agent 对话的入口，Web 与 Flutter 同期实现，Android 版本为 1.2.0(117)，已于同日部署阿里云并发送飞书产品交流群，详见 [发版记录](MOBILE_RELEASE_1_2_0_117_20261116.md)。范围包括普通任务、新建对话、首页四个创作对话（视频、海报、菜单、素材剪辑）及对话中的自由回答卡片；录音不接入普通表单、设置或搜索。
+2026-11-16：语音消息扩展到与 Agent 对话的入口，Web 与 Flutter 同期实现，Android 版本为 1.2.0(117)，已于同日部署阿里云并发送飞书产品交流群，详见 [发版记录](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/MOBILE_RELEASE_1_2_0_117_20261116.md)。范围包括普通任务、新建对话、首页四个创作对话（视频、海报、菜单、素材剪辑）及对话中的自由回答卡片；录音不接入普通表单、设置或搜索。
 
 - 对话输入支持按住录音、上滑取消、最长 60 秒、失败重试；录音转写后发送到当前 Agent，保留可播放的语音气泡和文字。新建对话的重试复用已经创建的会话与消息编号。问题卡的录音只填入回答框，仍需用户确认。
 - 通用 `POST /api/assets/{asset_id}/transcribe` 复用现有转写服务，不创建个人助理会话。会话输入携带 `voice_asset_id`，服务端校验资源所有者、工作区和缓存转写正文，将录音元数据与幂等收件记录绑定；助理派生任务继续沿用任务命令契约。复用既有 `voice_input_enabled` 和转写配置，无新增环境变量或数据库迁移。
@@ -27,7 +27,7 @@
 
 2026-10-04：`codex/long-term-memory-plan` 补入 Flutter 个人助理文字入口，状态为**进行中**。固定入口、独立且按来源校验的主会话、任务/结果卡、原执行会话链接、暂停/继续/取消、版本化问答与授权回复、分页原报告、可视区域已读和侧栏 badge 已接同一后端契约。未知提交结果保留原幂等编号，账号或工作区切换会丢弃旧响应；旧主会话 URL 先读取类型，再跳转固定入口，不加载普通聊天缓存。
 
-本轮 448 项 Flutter 测试、analyze、locale 字节一致、800 行门禁及 Web i18n 检查通过；Android debug 和 iOS simulator debug 构建通过，iOS 包含 arm64/x86_64。390×844 的组件测试截图检查了基本换行与按钮布局，但不是原生设备实测。该阶段后续验收包括完整请求展示凭据、自然语言答复接入、附件、长历史、进程退出恢复、跨工作区/多设备和真实 provider；未部署、未发布，也未据此完成个人助理四个增量。范围和证据见 [实现记录](PERSONAL_ASSISTANT_IMPLEMENTATION.json)。
+本轮 448 项 Flutter 测试、analyze、locale 字节一致、800 行门禁及 Web i18n 检查通过；Android debug 和 iOS simulator debug 构建通过，iOS 包含 arm64/x86_64。390×844 的组件测试截图检查了基本换行与按钮布局，但不是原生设备实测。该阶段后续验收包括完整请求展示凭据、自然语言答复接入、附件、长历史、进程退出恢复、跨工作区/多设备和真实 provider；未部署、未发布，也未据此完成个人助理四个增量。范围和证据见 [实现记录](plans/PERSONAL_ASSISTANT_IMPLEMENTATION.json)。
 
 2026-10-04 后续：在 `9e05cb82` 基础上接入问题和权限请求的完整审阅弹窗。只有全部原文在前台、无遮挡的可视区域中展示后，才提交同一后端的签名展示凭据；长段落、跳读、字号/布局变化、后台和弹窗遮挡均有检查。版本变化、切换账号/工作区、关闭后的迟到响应和五分钟过期会撤下正文或回复提示；查看请求本身不执行批准。完整 Flutter 测试 465 项通过，最终相关套件 36 项、静态分析及 Android/iOS 调试构建通过。原生真实请求与自然语言回复、附件、多项目、跨设备等联调仍未验收，整体状态仍为进行中。
 
@@ -102,7 +102,7 @@
 
 ## 2. 工作空间多租户与协作
 
-参考：[B1 工作空间审计](B1_WORKSPACE_AUDIT.md)。
+参考：[B1 工作空间审计](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/B1_WORKSPACE_AUDIT.md)。
 
 ### Web 已有
 
@@ -138,7 +138,7 @@
 
 ## 3. 云桌面开通、状态与未就绪引导
 
-参考：[桌面执行通道](A1_DESKTOP_CHANNEL.md) 与 [舰队/预热池](A3_A4_FLEET_POOL.md)。
+参考：[桌面执行通道](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/A1_DESKTOP_CHANNEL.md) 与 [舰队/预热池](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/A3_A4_FLEET_POOL.md)。
 
 ### 对齐前差异（已解决）
 
@@ -164,7 +164,7 @@
 
 ## 4. 积分、套餐、用量与订单
 
-参考：[计费方案](BILLING_PLAN.md)。
+参考：[计费方案](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/BILLING_PLAN.md)。
 
 ### Web 已有
 
@@ -186,7 +186,7 @@ Apple 当前 [App Review Guidelines 3.1.1](https://developer.apple.com/app-store
 
 - [ ] 产品/法务确定 iOS 路径：IAP、仅展示已在其他端购买的权益、符合地区 entitlement 的外链，或暂不提供购买。
 - [x] 技术路径按当前决定先接支付宝官方 App SDK；私钥只在服务端签名，App 不携带商户私钥，SDK 结果不作为到账依据。
-- [x] 将实现、模拟器回退和发布门禁补进 `BILLING_PLAN.md`；待商户 key 到齐后再做真机付款与审核材料。
+- [x] 将实现、模拟器回退和发布门禁补进 `4bb0d546:docs/BILLING_PLAN.md`；待商户 key 到齐后再做真机付款与审核材料。
 
 ### 建议拆分
 
@@ -279,12 +279,12 @@ Web `/app/admin/fleet` 是仅 `user.role === "admin"` 可见的运维台，覆�
 - `flutter analyze` 无问题；全部 **65 项 Flutter tests** 通过（原 44 项回归 + 21 项新增）。覆盖 API 方法/参数、跨用户/空间旧响应、排队请求换号、POST 不自动重试、角色/配置门禁、解绑确认、防双击、前后台恢复、冷启动历史、失败/过期二维码、PNG 静区和聊天完整二维码。
 - 后端 `test_douyin_publish_tool.py` + `test_platform_accounts.py` 共 **23 项**通过；Web `npm run check` 通过（**217 项测试**、TypeScript 与 locale 门禁；lint 0 errors，保留 25 个已有 warnings）。
 - locale 逐字节门禁、Dart 单文件 ≤800 行门禁、`git diff --check` 通过；Android debug APK 与 iOS arm64 simulator 构建通过，`API_BASE`/`WEB_BASE` 均显式指定 `https://ai.bossipai.com.cn`。
-- iPhone 17 Pro / iOS 26.5 模拟器保留现有登录，连接生产验证授权中心空态、授权 QR 生成及系统保存面板；取消保存后临时文件已清理。最终安装包复测通过侧栏入口、返回聊天、Home 后回前台，原订购/云桌面入口保留。未绑定真实抖音账号、未发布视频。安全截图：[授权中心空态](evidence/mobile-auth-center-20260907/production-empty.png)；不存档含有效 OAuth state 的二维码截图。
+- iPhone 17 Pro / iOS 26.5 模拟器保留现有登录，连接生产验证授权中心空态、授权 QR 生成及系统保存面板；取消保存后临时文件已清理。最终安装包复测通过侧栏入口、返回聊天、Home 后回前台，原订购/云桌面入口保留。未绑定真实抖音账号、未发布视频。安全截图：[授权中心空态](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/evidence/mobile-auth-center-20260907/production-empty.png)；不存档含有效 OAuth state 的二维码截图。
 - [ ] Android/iOS 真机：已装/未装抖音、取消授权、授权成功后返回 App、投稿取消/成功、回调延迟、杀进程后从最近投稿查到最终结果。
 
 ## 10. 超管系统与技能商店改版（2026-09-08）
 
-来源：`docs/ADMIN_CONSOLE_SKILL_STORE_PLAN.md`，分支 `codex/admin-console`。这一轮把技能商店从「第三方目录 + 即发即上架」改成「官方技能 + 经审核的用户投稿」，并把 Web 的「舰队管理」升级成「超管系统」。
+来源：`4bb0d546:docs/ADMIN_CONSOLE_SKILL_STORE_PLAN.md`，分支 `codex/admin-console`。这一轮把技能商店从「第三方目录 + 即发即上架」改成「官方技能 + 经审核的用户投稿」，并把 Web 的「舰队管理」升级成「超管系统」。
 
 ### 超管系统：原有省略决策已被 §13 替代
 
@@ -329,7 +329,7 @@ Web `/app/admin` 下的三个栏目（舰队管理 / 技能管理 / 订阅管理
 
 2026-09-10 流光占位增量（`eda8b75`）：Web 与 iOS/Android 共用 pending/completed/unavailable 状态和截止时间；原生占位与按钮同高，支持小屏横滑、键盘、明暗主题和减少动态效果。全量 308 项测试、analyze、release bundle、locale 和行数门禁通过；补齐已有导航的 3 个中英文 locale key。本次前后端已部署阿里云，原生安装包未发布。
 
-完整配置、交互与测试命令见 [下一步建议说明](next-step-suggestions.md)。
+完整配置、交互与测试命令见 [下一步建议说明](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/next-step-suggestions.md)。
 
 ## 12. 云电脑登录态与技能上传补齐（2026-09-10）
 
@@ -425,8 +425,8 @@ Web `/app/admin` 下的三个栏目（舰队管理 / 技能管理 / 订阅管理
 
 | 日期 | 功能块 | 提交 | 验收证据 |
 |---|---|---|---|
-| 2026-09-16 | iOS 1.0.21 (32) TestFlight 发布 | 归档源码 `c3c4897` | analyze、Release 归档、分发签名、Apple 校验/上传通过；Apple 状态 `VALID` / `IN_BETA_TESTING`，现有“运营测试组”已关联构建，中文测试说明已保存。Xcode 27 要求最低 iOS 15；不增加管理端 trace 页面。见 [发布记录](MOBILE_RELEASE_1_0_21_20260916.md) |
-| 2026-09-16 | 1.0.20+31 聊天可靠性更新与 gw2 联调 | 基线 `08f5d952` | 381 项测试、拆分后 24 项历史回归、analyze、locale/800 行门禁与 iOS 构建通过；生产 SSO、三轮聊天、后台/冷启动恢复、1,347 轮历史分页和原生管理入口通过。125 个事件全部投影，28 次历史读取全为 200。移动端不新增管理端 trace 页面。见 [验收记录](MOBILE_RELEASE_1_0_20_20260916.md) |
+| 2026-09-16 | iOS 1.0.21 (32) TestFlight 发布 | 归档源码 `c3c4897` | analyze、Release 归档、分发签名、Apple 校验/上传通过；Apple 状态 `VALID` / `IN_BETA_TESTING`，现有“运营测试组”已关联构建，中文测试说明已保存。Xcode 27 要求最低 iOS 15；不增加管理端 trace 页面。见 [发布记录](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/MOBILE_RELEASE_1_0_21_20260916.md) |
+| 2026-09-16 | 1.0.20+31 聊天可靠性更新与 gw2 联调 | 基线 `08f5d952` | 381 项测试、拆分后 24 项历史回归、analyze、locale/800 行门禁与 iOS 构建通过；生产 SSO、三轮聊天、后台/冷启动恢复、1,347 轮历史分页和原生管理入口通过。125 个事件全部投影，28 次历史读取全为 200。移动端不新增管理端 trace 页面。见 [验收记录](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/MOBILE_RELEASE_1_0_20_20260916.md) |
 | 2026-09-10 | Codex CLI 移动 UI 重构与键盘焦点修复 | 本轮 worktree，基线 `a69b141` | 246 项测试、静态分析、翻译/800 行门禁、双端 debug 构建；iOS 26.5 真实键盘、表单、超管与只读查询验收，详见 §13 |
 | 2026-09-10 | 移动超管：舰队 / 技能 / 订阅 | 本轮 worktree，基线 `a69b141` | 230 项 Flutter 测试、静态分析、locale/800 行门禁、双端构建；iOS 实连生产验证菜单与只读流程，危险写操作隔离测试，详见 §13 |
 | 2026-09-10 | 云电脑登录态、通知、HTTPS 技能图标与批量上传 | 本轮 worktree，基线 `a69b141` | 194 项 Flutter 测试、analyze、locale/800 行门禁、Android/iOS 构建；iOS 26.5 实连生产检查登录页跳转、通知已读与原生文件选择器，完整边界见 §12 |
@@ -453,9 +453,9 @@ Web `/app/admin` 下的三个栏目（舰队管理 / 技能管理 / 订阅管理
 - 320px、大字体、中英文和明暗主题回归发现文档切换复用了滚动位置；为每份文档设置独立滚动键后，切换文档从正确位置开始，返回原文保留阅读位置。补齐 Web 中缺失的原生资源选择文案，未删掉原生文案。
 - `flutter analyze --no-pub`、locale 逐字节检查、800 行门禁和相关 234 项测试通过。Android debug APK、iOS debug simulator 构建通过，后者含 `x86_64 arm64`；使用项目默认生产域名配置，未发布或安装到用户真机。
 - 全量测试首次为 431 通过、5 失败：其中新文档的 4 项已在上述回归中修复并通过；剩余既有 `desktop_api_test.dart` 把所有付费套餐都当成 10 分，与已恢复的真实价格 49900 分等不符，未改动价格或该历史断言。本次没有将全量测试标记为全绿。
-- 详细路由、服务端验证及本地运行状态见 [协议中心实施记录](LEGAL_CENTER_IMPLEMENTATION.md)。
+- 详细路由、服务端验证及本地运行状态见 [协议中心实施记录](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/LEGAL_CENTER_IMPLEMENTATION.md)。
 - 2026-09-29：原生登录页的「记住我」与协议确认改用同一复选框行，统一大小、文字起点与多行对齐，整行保留至少 44px 点击高度；注册、SSO 共用协议组件同步生效。`flutter analyze --no-pub` 与 14 项认证测试通过，已在连接本地服务的 iPhone 17 / iOS 26.5 模拟器热更新并检查布局。
-- 同日整合 `main` 的 `45aa4fde`：同步新文案并保留原生通知、定时和筛选入口使用的键，修正授权到期测试的旧文案匹配；locale、静态检查和双端 debug 构建通过。全量测试剩余既有价格断言失败，具体结果见 [合并验证](LEGAL_CENTER_IMPLEMENTATION.md#合并-main-验证2026-09-29)。
+- 同日整合 `main` 的 `45aa4fde`：同步新文案并保留原生通知、定时和筛选入口使用的键，修正授权到期测试的旧文案匹配；locale、静态检查和双端 debug 构建通过。全量测试剩余既有价格断言失败，具体结果见 [合并验证](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/LEGAL_CENTER_IMPLEMENTATION.md#合并-main-验证2026-09-29)。
 
 ## 2026-10-07：知识库（记忆、主题与文件）
 
@@ -492,7 +492,7 @@ Web `/app/admin` 下的三个栏目（舰队管理 / 技能管理 / 订阅管理
 
 ## 2026-10-07：个人助理语音通话
 
-状态：**已完成（两端同期实现）**。设计见 [语音通话总规格](VOICE_CALL_SPEC.md)、[PC 悬浮窗](VOICE_CALL_WEB.md)、[移动端](VOICE_CALL_MOBILE.md)。
+状态：**已完成（两端同期实现）**。设计见 [语音通话总规格](VOICE_CALL_SPEC.md)、[PC 悬浮窗](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/VOICE_CALL_WEB.md)、[移动端](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/VOICE_CALL_MOBILE.md)。
 
 | 能力 | Web（frontend-v2） | 移动端（Flutter） |
 | --- | --- | --- |
@@ -506,7 +506,7 @@ Web `/app/admin` 下的三个栏目（舰队管理 / 技能管理 / 订阅管理
 
 本轮修复的移动端通用问题：所有 toast 文字的黄色双下划线（toast 宿主在 Navigator 之上，缺少 Material），见 `mobile/lib/shared/widgets/toast.dart`。
 
-- 2026-10-07 追加：两端设置页都有“语音通话”标签（选音色、试听、下一通生效），文案同一份；语音里念确认卡并由用户口头确认（服务端校验），两端无需改动。手机端助理页仍不显示主会话确认卡（既有差异，见 [修复计划 §9.6](ASSISTANT_VOICE_FIX_PLAN.md#96-已知问题)）。
+- 2026-10-07 追加：两端设置页都有“语音通话”标签（选音色、试听、下一通生效），文案同一份；语音里念确认卡并由用户口头确认（服务端校验），两端无需改动。手机端助理页仍不显示主会话确认卡（既有差异，见 [修复计划 §9.6](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/ASSISTANT_VOICE_FIX_PLAN.md#96-已知问题)）。
 
 ## 2026-10-13：聊天输入区底部提示
 

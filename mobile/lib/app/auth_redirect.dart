@@ -10,7 +10,7 @@ import '../shared/router/paths.dart';
 /// [introSeen] is only asked for a signed-out visit to the landing page;
 /// [firstVideoEntry] only when a sign-in page is left behind, to pick between
 /// the guided first video and the chat home. [uiMode] decides which home a
-/// signed-in account has (docs `LIGHT_MODE_PLAN.md` §4.2): Light's four tabs
+/// signed-in account has (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.2): Light's four tabs
 /// or the pro workspace; absent means pro, today's UI. Null means "stay where
 /// you are".
 String? authRedirect({

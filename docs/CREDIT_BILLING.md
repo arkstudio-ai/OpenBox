@@ -1,6 +1,6 @@
 # Token 积分计费与支付接入
 
-2026-09-07 更新：付费套餐与无影云自动开通、Free 普通对话、到期停用但保留机器的规则见 [订阅 Sandbox 生命周期](SUBSCRIPTION_SANDBOX.md)。该实现不改变本文的模型积分计量；云电脑不再需要用户先手动开通。
+2026-09-07 更新：付费套餐与无影云自动开通、Free 普通对话、到期停用但保留机器的规则见 [订阅 Sandbox 生命周期](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/SUBSCRIPTION_SANDBOX.md)。该实现不改变本文的模型积分计量；云电脑不再需要用户先手动开通。
 
 2026-09-18 恢复正式价格：按用户要求，默认 `billing/plans.json` 已恢复提交 `9b298e04` 确认的价格：Pro **¥499/月、¥5,988/年**，Max **¥1,999/月、¥23,988/年**。Free、积分额度、有效期及额外充值规则不变。生产环境应清空 `BILLING_PLANS_FILE` 并重启后端；`billing/plans.payment-test.json` 仅供显式启用的支付测试，仍保留 ¥0.10。价格改动只影响新订单，既有订单、付款链接及已购订阅保留原快照。
 
@@ -250,7 +250,7 @@ uv run --extra test pytest tests/unit/test_alipay.py tests/unit/test_billing.py 
 `rates.json` 新增 `media` 段（IMS 云剪辑官方价，按输出分钟、按短边定档、不足 1 分钟按 1 分钟、失败不计费）。
 `billing/media.py`：`quote_compose` 提交前报价；`precheck_compose` 在 enforce 下校验会话 workspace 余额；
 `settle_compose` 在 IMS 成功后按实际时长写一条 `usage_events`（kind=`video_compose`，幂等键 `compose:<job_id>`），
-enforce 走 `post_ledger` 扣积分，shadow 只记录。视频生成与转写仍未落账。详见 `docs/VIDEO_RENDER_ENGINE_SELECTION.md` §5.5。
+enforce 走 `post_ledger` 扣积分，shadow 只记录。视频生成与转写仍未落账。详见 `4bb0d546:docs/VIDEO_RENDER_ENGINE_SELECTION.md` §5.5。
 
 ## 2026-09-09 媒体计费第二条：视频生成（video_generate）
 
@@ -282,7 +282,7 @@ enforce 走 `post_ledger` 扣积分，shadow 只记录。视频生成与转写�
 
 ## 2026-10-10 管理员定价：成本口径 + 数据库覆盖 + 定价页
 
-方案见 `docs/ADMIN_PRICING_PLAN.md`。要点：
+方案见 `4bb0d546:docs/ADMIN_PRICING_PLAN.md`。要点：
 
 - `rates.json` 每条价目多了 `cost` 块（`basis` / `channel` / `currency` / 单价 / `source` / `verified_at`；视频还可带 `duration_bands`），
   记录「我们实际走的渠道向我们收多少」。首批口径：gemini 按 RovinAI 充值价（¥6/¥30/¥0.7 每 M），Seedance 三条按 TokenHub（= 火山刊例），
@@ -312,3 +312,21 @@ enforce 走 `post_ledger` 扣积分，shadow 只记录。视频生成与转写�
 - 视频（元 / 成片秒）表列值：极致 Seedance 2.5 1080p 8.30；质量 Seedance 2.0 1080p 5.55；标准 Wan 3.0 1080p 2.70 / 720p 1.40；灵活 MiniMax-H3 768p 0.25。表未列的分辨率按同档「售价 ÷ 成本」倍率推导并取两位：Seedance 2.5 480p 1.49 / 720p 3.35；Seedance 2.0 480p 0.99 / 720p 2.23；Wan 480p 0.70；Wan Prime 1.01 / 2.03 / 4.05；Seedance 2.0 Fast 0.80 / 1.80；H3 480p / 512p 0.17、2K 0.42；H3-Max-Turbo（快速档，表未列）0.50 / 0.77。
 - 云端合成五档与表一致（见上一条），图片 / 转写 / 语音 / 热点不在表内，售价未动。
 
+## 超管订阅与空间积分
+
+网页和原生移动端入口：**超管 → 订阅管理**。搜索用户名、邮箱或空间名称，打开目标空间详情。
+
+积分和订阅属于空间。一个用户拥有多个空间时，先核对空间，再提交操作；仅全局 `admin` 可操作，空间管理员没有这项权限。
+
+- **充值积分**：增加可用积分，支持 6 位小数，单次大于 0 且不超过 1,000,000。免费账号也可获得人工积分；这项操作不更改套餐、不产生支付订单。
+- **开通 / 续期**：选择专业版或旗舰版，以及 1 个月或 1 年。接在现有订阅（包括排队续期）之后，没有有效订阅时立即生效。包含套餐周期积分和对应权益，按原有订阅规则发放。
+- **调整订阅**：在订阅历史中调整所选时段的套餐和到期时间。已有订单和已发积分保留，新到期时间不能与其他时段重叠。套餐切换沿用现有按套餐和周期去重的积分发放规则。
+- **终止订阅**：立即结束所选时段，保留其他排队续期、订单记录和已发积分，不触发支付退款。没有其他当前有效时段时回到免费套餐。
+
+所有操作必须填写原因并确认目标账号和空间。已删除空间或停用账号不可写入。详情页的“积分账本”和“管理操作记录”显示变更结果、操作人及原因。
+
+遇到网络超时或服务器错误，界面会保留原操作。使用“确认并重试原操作”，服务端按原请求编号核对，避免重复到账。网页同一标签页刷新、移动端关闭重开表单也会恢复待确认操作。修改过的订阅使用旧页面提交时会被拒绝，刷新后再核对。
+
+写接口位于 `/api/admin/billing/workspaces/{workspace_id}`，包括 `POST /credits`、`POST /subscriptions`、`PATCH /subscriptions/{id}` 和 `POST /subscriptions/{id}/cancel`。在同一数据库事务中持有空间积分账户锁，更新账本或订阅并保存审计回执；每次写入重新核对当前账号的超管权限。
+
+定价写入口见[超管定价 API](../backend/api/admin_pricing.py)，当前价目与覆盖规则见本文的管理员定价章节。

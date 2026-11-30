@@ -1,5 +1,5 @@
 /// First-video contracts (backend `api/first_video.py`, docs
-/// `LIGHT_MODE_IMPL_PLAN.md` §3): the one free 15-second vertical video a new
+/// `4bb0d546:docs/LIGHT_MODE_IMPL_PLAN.md` §3): the one free 15-second vertical video a new
 /// account makes without typing, and its mirror in the account preferences.
 ///
 /// Lives in shared/models because the routing layer (sign-in branching, push
@@ -207,7 +207,7 @@ class FirstVideoPrefs {
 }
 
 /// What a fresh sign-in learned about the account's first video, and so where
-/// it lands (`Paths.postAuthDestination`; docs/FIRST_VIDEO.md).
+/// it lands (`Paths.postAuthDestination`; docs/LIGHT_MODE_BACKEND.md).
 enum FirstVideoEntry {
   /// `extra.first_video.status == "offered"` (written at sign-up): the
   /// guided flow, from its first screen.

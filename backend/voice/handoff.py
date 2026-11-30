@@ -61,7 +61,7 @@ CHECK += (
     "不要重写或复述授权原文，后台会根据这个来源标识绑定真实原话。其余字段遵守上述 JSON 结构。")
 
 
-# Asked before the reply, not after it (docs/VOICE_DISPATCH_PLAN_20261112.md §4.1): one short four-way
+# Asked before the reply, not after it (docs/plans/VOICE_DISPATCH_PLAN_20261112.md §4.1): one short four-way
 # question. Measured 2026-11-12 on the incident utterances with qwen3.8-flash: p50 0.55 s, p90 0.82 s,
 # 77/81 right; the long check above took 0.98 / 1.51 s on the same model and 2.6 / 4.1 s on the summary model.
 ROUTES = ("chat", "lookup", "answer", "dispatch", "card")

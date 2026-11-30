@@ -16,7 +16,7 @@ import '../config/env.dart';
 /// frontend-v2/src/locales — keep them in sync, never edit independently.
 const supportedLangs = ['zh-CN', 'en-US', 'vi-VN'];
 
-/// Where a language looks when it lacks a key (docs `LIGHT_MODE_I18N_PLAN.md`
+/// Where a language looks when it lacks a key (docs `4bb0d546:docs/LIGHT_MODE_I18N_PLAN.md`
 /// §2.2): Vietnamese may show English; Chinese and English look nowhere, so a
 /// missing key shows as the key and the locale gate (`scripts/check_locales`)
 /// is what keeps them complete.

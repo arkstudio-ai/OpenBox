@@ -202,3 +202,15 @@ Wiki 逐段验证引用后，另行核验段落是否得到引用的完整来源
 
 当前导入范围是文档文字；扫描 PDF 的 OCR、图片/图表理解和原排版复刻尚未实现。
 扫描页面会明确提示需要可提取文字的版本，不以空正文宣称导入成功。这些样例与单测不能代表开放领域准确率。
+
+## 记忆的遗忘与可见性
+
+“仅这条记忆及其派生数据”立即停止该记忆及相关旧事实的复用，隐藏不可用的来源正文、历史正文和调试输入，使依赖 Wiki 失效，并异步删除所有已知 generation 的向量。它保留原始聊天以及 SQL 中按该模式保留的来源记录。
+
+“同时遗忘所选来源副本”必须选择明确的 source ID；它还清除这些记忆来源副本及相关记忆修订中的正文，级联停止依赖它们的记忆。原始聊天、项目和 Session 不在此操作范围内。
+
+清理状态在 Qdrant 确认删除、核对全部已知 generation 且无活跃旧写入租约后才完成。旧 worker 崩溃时等待租约及网络宽限期；关闭 rollout 或移出白名单不阻止已授权的 DELETE/REVOKE 清理。不能把“已停止使用”当作物理清理完成。
+
+调试正文默认保留 14 天。后台维护到期后清除 run/step 的内容快照及 replay grant，保留 usage、hash 和请求身份等诊断元数据。
+
+Provider 配置与迁移说明可在[当时的实施记录](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/LONG_TERM_MEMORY_IMPLEMENTATION.md)回查。当前编纂、引用校验、导出和权限重查的职责见 [Wiki 编纂模块](../backend/wiki_compiler/README.md)，内核接入见[记忆插件契约](kernel-refactor/memory-stage2-3.md)。

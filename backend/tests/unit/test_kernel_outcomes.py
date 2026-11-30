@@ -1,6 +1,6 @@
 """The kernel side of typed outcomes, hold checks, run participants and turn policies.
 
-Contracts in docs/kernel-refactor/assistant-outcomes.md: registration order,
+Contracts in docs/kernel-refactor/plugin-interfaces.md: registration order,
 first answer wins where an answer is asked for, every participant runs where
 work is done, nothing happens without a registration, names are unique.
 """

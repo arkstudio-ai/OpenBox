@@ -1,4 +1,4 @@
-"""The reference example library behind the Light entries (docs/LIGHT_MODE_IMPL_PLAN.md §11).
+"""The reference example library behind the Light entries (4bb0d546:docs/LIGHT_MODE_IMPL_PLAN.md §11).
 
 The content team approves work in the console; this module is the other
 half: find the examples that fit this shop (entry → industry → shop type →
@@ -10,7 +10,7 @@ shop type, tags, rating and notes.
 The owner can also choose: after the entry's type step the ``example_pick``
 tool shows up to three finished pieces (``candidates``), and the one picked is
 kept on the conversation (``sessions.light_example_id``). From then on the
-prompt section holds that one example only (docs/LIGHT_EXAMPLE_PICK_PLAN.md).
+prompt section holds that one example only (docs/plans/LIGHT_EXAMPLE_PICK_PLAN.md).
 """
 from __future__ import annotations
 

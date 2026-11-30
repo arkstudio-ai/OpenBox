@@ -80,7 +80,7 @@ class ChatScreen extends ConsumerStatefulWidget {
   /// import each other, the composition layer wires them together).
   final ComposerResourceSlot? resources;
 
-  /// Light 模式 (docs `LIGHT_MODE_PLAN.md` §4.4): a topic page supplies its
+  /// Light 模式 (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.4): a topic page supplies its
   /// own input bar in place of the composer, fed what the composer would be.
   final ChatInputBuilder? inputBuilder;
   final ComposerDraft? draft;

@@ -1,4 +1,4 @@
-"""Turn summaries for the lite admin view (docs/SESSION_TRAJECTORY_LITE_PLAN.md §6.1).
+"""Turn summaries for the lite admin view (4bb0d546:docs/SESSION_TRAJECTORY_LITE_PLAN.md §6.1).
 
 ``trajectory_records.turn_id`` is added nullable: rows projected before this
 migration keep NULL until ``python -m trajectory.ops.turns_backfill`` copies the

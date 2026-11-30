@@ -19,7 +19,7 @@ call sites did, so the same function runs with the same arguments in the same
 order and a test that patches the function still reaches it. Every stage opens
 its own transaction, as before; none runs in the caller's.
 
-The last wave (docs/kernel-refactor/assistant-outcomes.md) adds what the rest
+The last wave (docs/kernel-refactor/plugin-interfaces.md) adds what the rest
 of the kernel used to import:
 
 - the outcome classifier: a Task hold aborts, an exhausted turn budget ends the
@@ -196,7 +196,7 @@ class ConfirmationAnswer:
 
 # ---------------------------------------------------------------------------
 # Typed outcomes, Task holds, run participants and turn policies
-# (docs/kernel-refactor/assistant-outcomes.md)
+# (docs/kernel-refactor/plugin-interfaces.md)
 # ---------------------------------------------------------------------------
 
 #: A held tool call's card, as processor._held_outcome wrote it.
@@ -333,7 +333,7 @@ class AssistantPlugin:
         for interpreter in (TaskSetupAnswer(), PlacementAnswer(), ConfirmationAnswer()):
             registry.add_answer_interpreter(interpreter)
         # --- Outcomes: exception outcomes, the Task hold check, the run reservation
-        # participant and the two turn policies (docs/kernel-refactor/assistant-outcomes.md).
+        # participant and the two turn policies (docs/kernel-refactor/plugin-interfaces.md).
         registry.add_outcome_classifier(AssistantOutcomes())
         registry.add_hold_check(TaskHoldCheck())
         registry.add_run_participant(TaskRunParticipant())
@@ -341,7 +341,7 @@ class AssistantPlugin:
         registry.add_follow_through(FollowThroughReminders())
         # --- Interaction: question and approval hooks, the answer-time Task hold and the
         # main session's resume through its Inbox (assistant/interaction.py,
-        # docs/kernel-refactor/assistant-interaction.md). Keep this block separate.
+        # docs/kernel-refactor/plugin-interfaces.md). Keep this block separate.
         # Its run participant (the report stop) is a second ``RunParticipant``
         # beside ``TaskRunParticipant``: they define different methods.
         from assistant.interaction import register_interaction

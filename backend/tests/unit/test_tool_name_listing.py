@@ -1,7 +1,7 @@
 """A3: eligible built-in tool names are visible, their schemas stay deferred.
 
 docs/KERNEL_DSH_COMPARISON_20261128.md section 21 ("关于 A3"), under the
-rules of docs/TOOL_SCHEMA_DEFERRED_LOADING_PLAN.md: permission before
+rules of 4bb0d546:docs/TOOL_SCHEMA_DEFERRED_LOADING_PLAN.md: permission before
 catalogue, no sandbox-plane names, a list built from the static whitelist
 (the same in every ordinary step; a narrowed step lists only what it can
 fetch), a size that counts against the 24K resident budget, and an error

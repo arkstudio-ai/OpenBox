@@ -124,7 +124,7 @@ def test_round_two_switch_environment_override(monkeypatch):
     assert data["agent_tuning"] == {"unified_skill_registry": True}
 
 
-# Round 2 wave 2 cleanup (docs/kernel-refactor/cleanup-round2.md).
+# Round 2 wave 2 cleanup (4bb0d546:docs/kernel-refactor/cleanup-round2.md).
 CLEANUP_SWITCHES = ("tool_output_overflow_in_sandbox", "unified_model_channel_rules")
 
 
@@ -150,7 +150,7 @@ def test_cleanup_switches_have_environment_overrides(monkeypatch, name):
 
 # Per-switch rollout lists: one switch at a time, in place of the shared ``workspaces``.
 
-#: What gw2 runs since 2026-11-29 11:18 (docs/DEPLOY.md): 14 switches and 4 internal workspaces, no rollout.
+#: What gw2 runs since 2026-11-29 11:18 (4bb0d546:docs/DEPLOY.md): 14 switches and 4 internal workspaces, no rollout.
 PRODUCTION_SWITCHES = (
     "relaxed_prompt", "consistent_prompt_rules", "tool_name_listing", "resident_skill_catalogue",
     "skill_reload_dedupe", "prune_stale_skill_copies", "skill_mention_rule", "accepted_time_outside_system_prompt",

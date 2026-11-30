@@ -185,7 +185,7 @@ def confirmation_card(continuation: dict | None) -> dict | None:
 async def pending_cards(user_id: str, workspace_id: str, main_id: str, *, message_id: str | None = None) -> list[dict]:
     """Cards in the main session waiting for the user, oldest first.
 
-    For a call to read them aloud (docs/ASSISTANT_VOICE_FIX_PLAN.md 1.3): the
+    For a call to read them aloud (4bb0d546:docs/ASSISTANT_VOICE_FIX_PLAN.md 1.3): the
     action, the card text (what will be done, then "影响：…"), the exact option
     labels and whether the action is high-risk. A card is answered with
     question.question.reply(card_id, [[label]], user_id); the suspended tool

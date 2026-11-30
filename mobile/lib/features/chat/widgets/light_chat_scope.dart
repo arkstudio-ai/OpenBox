@@ -8,7 +8,7 @@ typedef LightResultActionsBuilder =
     Widget Function(BuildContext context, ArtifactGroup group);
 
 /// Marks a transcript as shown on a Light 模式 topic page (docs
-/// `LIGHT_MODE_PLAN.md` §4.4): tool traces fold to one plain-words line,
+/// `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.4): tool traces fold to one plain-words line,
 /// question cards wear the big-chip skin, and result cards carry the page's
 /// own actions. Everything else renders as in the pro chat — the
 /// conversation itself is the same.

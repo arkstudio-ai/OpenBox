@@ -1,4 +1,4 @@
-// Wire types of the lite view (backend/trajectory/lite.py, turns.py; docs/SESSION_TRAJECTORY_LITE_PLAN.md §6.3).
+// Wire types of the lite view (backend/trajectory/lite.py, turns.py; 4bb0d546:docs/SESSION_TRAJECTORY_LITE_PLAN.md §6.3).
 import type { RecordSummary, Seq } from "../types/protocol"
 
 export const TURN_STATUSES = [

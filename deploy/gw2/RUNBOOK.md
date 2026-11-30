@@ -424,7 +424,7 @@ Keep a terminal probing the public site during every switch, as in previous rele
 ### Turn summaries backfill (trace migration t0006, one-off)
 
 The first worker start on an image at or past `t0006_turn_summaries` adds `trajectory_records.turn_id` and the
-`trajectory_turn_summaries` table (docs/SESSION_TRAJECTORY_LITE_PLAN.md §6, §11). New batches fill both; rows projected
+`trajectory_turn_summaries` table (4bb0d546:docs/SESSION_TRAJECTORY_LITE_PLAN.md §6, §11). New batches fill both; rows projected
 before the migration do not, so the lite admin view shows no turns for them until this runs once, after the worker is
 healthy on the new image:
 

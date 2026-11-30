@@ -1,4 +1,4 @@
-"""The Light jobs the personal assistant can hand to a helper (docs/LIGHT_MODE_IMPL_PLAN.md §11).
+"""The Light jobs the personal assistant can hand to a helper (4bb0d546:docs/LIGHT_MODE_IMPL_PLAN.md §11).
 
 A ``tasks.submit`` ``work_type`` named after a Light home entry starts a helper
 room that loads that entry's cloud skill and never touches the desktop. The

@@ -6,7 +6,7 @@ one honest terminal ``StepFinishPart``; a step that changed files records a
 running are closed as aborted; the run's terminal Session status is
 published only after the atomic lease release (or the recovery marker)
 committed. Moved out of ``agent/loop.py`` unchanged; the loop re-exports
-these names (docs/kernel-refactor/core-split.md).
+these names (4bb0d546:docs/kernel-refactor/core-split.md).
 """
 import asyncio
 from collections.abc import Mapping

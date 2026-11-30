@@ -1,4 +1,4 @@
-"""voice_lines: a call as it was said, for the dispatch metrics (docs/VOICE_DISPATCH_PLAN_20261112.md M0).
+"""voice_lines: a call as it was said, for the dispatch metrics (docs/plans/VOICE_DISPATCH_PLAN_20261112.md M0).
 
 Written only while ``voice.line_log`` is on.
 

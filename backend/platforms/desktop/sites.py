@@ -1,7 +1,7 @@
 """Static catalogue of sites whose login state lives in the desktop browser.
 
 Values were established by reconnaissance on a real desktop on 2026-09-08
-(docs/A5_DESKTOP_LOGIN_STATE.md §3.10): which cookies mean "there is a
+(4bb0d546:docs/A5_DESKTOP_LOGIN_STATE.md §3.10): which cookies mean "there is a
 session", which JSON endpoint the site's own frontend calls that answers
 differently when logged out, and where a nickname can be read from. A site
 marked `recon_pending` is listed but never probed at level 2.
@@ -88,7 +88,7 @@ SITES: tuple[DesktopSite, ...] = (
         inactivity_ttl_days=30,
     ),
     DesktopSite(
-        # 抖音热点宝. Established 2026-09-09 (docs/spikes/M0_AUTOPILOT_SPIKES_20260909.md
+        # 抖音热点宝. Established 2026-09-09 (4bb0d546:docs/spikes/M0_AUTOPILOT_SPIKES_20260909.md
         # §A 续): it does NOT share the creator-centre session — opening it
         # redirects to an open.douyin.com OAuth page ("使用抖音账号登录 生活服务热点中心")
         # that the person scans once; the resulting cookies live on

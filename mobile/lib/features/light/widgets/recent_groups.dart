@@ -10,7 +10,7 @@ import '../../../shared/router/paths.dart';
 import '../../../shared/utils/format.dart';
 import '../state/light_providers.dart';
 
-/// 「最近做的」 (docs `LIGHT_MODE_PLAN.md` §4.7 #15): one row per
+/// 「最近做的」 (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.7 #15): one row per
 /// conversation, its images and videos mixed, opening the conversation.
 class LightRecentSection extends ConsumerWidget {
   const LightRecentSection({super.key});

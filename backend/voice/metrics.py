@@ -1,4 +1,4 @@
-"""The six numbers the dispatch plan is judged by (docs/VOICE_DISPATCH_PLAN_20261112.md §4.7).
+"""The six numbers the dispatch plan is judged by (docs/plans/VOICE_DISPATCH_PLAN_20261112.md §4.7).
 
 Read-only, over one time window of calls. Three come from rows every call
 already writes (turns, Inbox items, assistant commands); three need what was

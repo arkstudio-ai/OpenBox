@@ -1,4 +1,4 @@
-"""The Light reference example library (docs/LIGHT_MODE_IMPL_PLAN.md §11).
+"""The Light reference example library (4bb0d546:docs/LIGHT_MODE_IMPL_PLAN.md §11).
 
 Revision ID: pl28e9f0a1b2
 Revises: pk17d8e9f0a1

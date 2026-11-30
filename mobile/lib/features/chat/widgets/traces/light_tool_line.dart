@@ -10,7 +10,7 @@ import '../../../../shared/widgets/spinner.dart';
 import '../../utils/light_tool_names.dart';
 import '../../utils/turn_view.dart';
 
-/// The tool chain as Light 模式 shows it (docs `LIGHT_MODE_PLAN.md` §4.4):
+/// The tool chain as Light 模式 shows it (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.4):
 /// one line — "正在做：生成视频" while it runs, "做了 3 步" after — with
 /// nothing to unfold. The pro chat keeps the full timeline.
 class LightToolLine extends ConsumerWidget {

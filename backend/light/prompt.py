@@ -1,4 +1,4 @@
-"""What the agent is told when the person is in Light mode (docs/LIGHT_MODE_PLAN.md §4.4).
+"""What the agent is told when the person is in Light mode (4bb0d546:docs/LIGHT_MODE_PLAN.md §4.4).
 
 One stable fragment per session: it names the entry and its steps, so every
 ``question`` card can carry a ``step_id`` the App lights up, and it asks for the
@@ -29,7 +29,7 @@ LANGUAGE_NAMES = {"zh-CN": "中文", "en-US": "英文（English）", "vi-VN": "�
 
 
 def output_language_line(lang: str | None) -> str:
-    """One line per fragment (docs/LIGHT_MODE_I18N_PLAN.md §2.4): replies, card titles and options, on-screen text."""
+    """One line per fragment (4bb0d546:docs/LIGHT_MODE_I18N_PLAN.md §2.4): replies, card titles and options, on-screen text."""
     name = LANGUAGE_NAMES.get(lang or DEFAULT_LANG, LANGUAGE_NAMES[DEFAULT_LANG])
     line = (
         f"默认对用户的所有输出（回复、卡片、文案、菜单、海报、成片标题、字幕及新生成的对白和旁白）用{name}。"
@@ -131,7 +131,7 @@ async def light_mode_fragment(user_id: str | None, session, *, lang: str | None 
     return "\n".join(parts)
 
 
-# --- the personal assistant's view of Light (docs/LIGHT_MODE_IMPL_PLAN.md §11) -----------------------
+# --- the personal assistant's view of Light (4bb0d546:docs/LIGHT_MODE_IMPL_PLAN.md §11) -----------------------
 
 #: App route of a home entry's topic page (``Paths.lightTopic``).
 TOPIC_PATH = "/light/topic/{entry_id}"

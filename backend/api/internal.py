@@ -65,7 +65,7 @@ def internal_token(x_internal_token: str = Header(default="")) -> None:
 TRAJECTORY_AUDIT_ACTIONS = frozenset({
     "admin.trajectory.list", "admin.trajectory.view", "admin.trajectory.payload",
     "admin.trajectory.payload_link", "admin.trajectory.export", "admin.trajectory.download", "trajectory.subscribe",
-    # Lite view reads (docs/SESSION_TRAJECTORY_LITE_PLAN.md §6.3).
+    # Lite view reads (4bb0d546:docs/SESSION_TRAJECTORY_LITE_PLAN.md §6.3).
     "admin.trajectory.lite_users", "admin.trajectory.lite_turns", "admin.trajectory.lite_turn",
     "admin.trajectory.lite_replay",
 })
@@ -255,7 +255,7 @@ async def trajectory_audit(batch: TrajectoryAuditBatch) -> dict:
     return {"accepted": len(batch.entries), "written": written}
 
 
-# -- Lite trajectory view (docs/SESSION_TRAJECTORY_LITE_PLAN.md §14): credits per turn, failed-turn alerts --
+# -- Lite trajectory view (4bb0d546:docs/SESSION_TRAJECTORY_LITE_PLAN.md §14): credits per turn, failed-turn alerts --
 
 class TrajectoryUsageWindow(BaseModel):
     key: str = Field(min_length=1, max_length=128)

@@ -1,7 +1,7 @@
 """Prompt structure, round 2: B1 (unified_base_prompt), B2 (browser_prompt_on_demand), B6 (stable_prompt_prefix).
 
 docs/KERNEL_DSH_COMPARISON_20261128.md sections 4, 20 and 21;
-docs/kernel-refactor/prompt-structure.md. With every switch off the prompts
+4bb0d546:docs/kernel-refactor/prompt-structure.md. With every switch off the prompts
 are byte-identical (also checked by test_agent_tuning_prompts.py and
 tests/replay); these tests check that each switch's on-state is sensible.
 """

@@ -21,7 +21,7 @@
 - **实时语音通话**（`backend/voice/`）：个人助理的电话前台。网页是悬浮通话窗，手机是通话页；通话中能汇报任务结果，按积分计费。
 - **左栏改版**：网页和手机都改了。网页的搜索还能搜对话正文。
 
-个人助理和新左栏没有开关，部署后所有用户可见；长期记忆和语音通话默认关闭，需要配置后才生效。开关、数据库迁移和生产升级演练见 [docs/MEMORY_ASSISTANT_VOICE_RELEASE_20261008.md](docs/MEMORY_ASSISTANT_VOICE_RELEASE_20261008.md)。
+个人助理和新左栏没有开关，部署后所有用户可见；长期记忆和语音通话默认关闭，需要配置后才生效。部署流程见[部署手册](docs/DEPLOY.md)，当时的开关、迁移与验证见[升级演练](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/MEMORY_ASSISTANT_VOICE_RELEASE_20261008.md)。
 
 ---
 
@@ -141,7 +141,6 @@ OpenBox/
 │   ├── api/ · auth/ · db/ · bus/ · cache/ · blob/
 │   └── main.py
 ├── frontend-v2/      # 主推的 React 19 UI（持续开发）
-├── frontend/         # 旧版 v1 UI（仅作迁移参考）
 ├── mobile/           # Flutter App（iOS / Android）
 ├── demos/            # 独立演示（实时语音）
 ├── container/        # 沙箱镜像(action_server)
@@ -187,9 +186,7 @@ v2 生产镜像定义在 `frontend-v2/Dockerfile`。镜像如何构建、传输�
 
 ## 文档
 
-设计文档见 [`docs/`](docs/):`OPENAGENT_DESIGN.md`(Agent 架构)、`FRONTEND_DESIGN.md`、`API_INTERFACES.md`、`MULTI_USER_STORAGE_PLAN.md`、`CRON_SYSTEM_PLAN.md`、`PTY_UPGRADE_PLAN.md`、`PERFORMANCE_OPTIMIZATION.md`、[`DEPLOY.md`](docs/DEPLOY.md)(AWS 开发 + 阿里云生产部署)、[`LOGTO_PROD.md`](docs/LOGTO_PROD.md)(各环境 Logto SSO)、[`WUYING_SANDBOX.md`](docs/WUYING_SANDBOX.md)(把沙箱跑在阿里云无影云电脑上)。
-
-长期记忆、个人助理与语音：[`MEMORY_ASSISTANT_VOICE_RELEASE_20261008.md`](docs/MEMORY_ASSISTANT_VOICE_RELEASE_20261008.md)（更新内容与上线须知）、[`LONG_TERM_MEMORY_PLAN.md`](docs/LONG_TERM_MEMORY_PLAN.md)、[`CONSUMER_KNOWLEDGE_IMPLEMENTATION.md`](docs/CONSUMER_KNOWLEDGE_IMPLEMENTATION.md)、[`PERSONAL_ASSISTANT_DESIGN_V2.md`](docs/PERSONAL_ASSISTANT_DESIGN_V2.md)、[`VOICE_CALL_SPEC.md`](docs/VOICE_CALL_SPEC.md)，以及开发日志 [`DEVLOG.md`](docs/DEVLOG.md)。
+从[文档目录](docs/README.md)或 [v2 内核架构](docs/architecture.md)开始。发布与回滚见[部署手册](docs/DEPLOY.md)，旧设计、发版和验收证据见[历史索引](docs/history.md)。
 
 ---
 

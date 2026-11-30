@@ -1,4 +1,4 @@
-"""The project brief as a kernel prompt section (docs/kernel-refactor/billing-plugin.md).
+"""The project brief as a kernel prompt section (4bb0d546:docs/kernel-refactor/billing-plugin.md).
 
 ``agent.loop._build_system_prompt`` used to import ``project.brief`` and
 append the owner's brief between the plugin sections ordered below

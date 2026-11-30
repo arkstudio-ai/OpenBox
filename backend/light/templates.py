@@ -1,4 +1,4 @@
-"""Fixed prompts behind the first video a new user gets (docs/LIGHT_MODE_PLAN.md §3.3).
+"""Fixed prompts behind the first video a new user gets (4bb0d546:docs/LIGHT_MODE_PLAN.md §3.3).
 
 Industry × template → a prompt with and without a reference image. The shop
 name never goes into the prompt (the model draws wrong characters); it is

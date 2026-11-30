@@ -2,7 +2,7 @@
 
 No network: RunningHub, the result CDN and OSS are httpx mock transports.
 Prices and the 40310 behaviour were measured live on 2026-10-10
-(docs/RUNNINGHUB_IMAGE_CHANNEL.md).
+(4bb0d546:docs/RUNNINGHUB_IMAGE_CHANNEL.md).
 """
 import json
 import struct

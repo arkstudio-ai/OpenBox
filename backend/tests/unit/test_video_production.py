@@ -1361,7 +1361,7 @@ def test_video_skill_teaches_craft_and_leaves_enforcement_to_the_tools():
     metadata, skill = parse_frontmatter(text)
 
     # A dependency declaration, not a grant: loading a skill never widens the
-    # callable tool set (see docs/SKILL_TOOL_DECOUPLING_PLAN.md).
+    # callable tool set (see 4bb0d546:docs/SKILL_TOOL_DECOUPLING_PLAN.md).
     assert set(metadata["allowed-tools"]) == {
         # C5 起三个必停点都用 question 出卡，技能因此依赖它。
         "question",

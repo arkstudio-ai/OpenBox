@@ -4,7 +4,7 @@ import '../../../shared/appearance/tokens.dart';
 import '../../../shared/appearance/type_scale.dart';
 import '../../../shared/models/light.dart';
 
-/// The step bar over a topic chat (docs `LIGHT_MODE_PLAN.md` §4.4): the
+/// The step bar over a topic chat (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.4): the
 /// entry's `steps[]`, lit from what the agent's cards say, never from a
 /// guess. [activeIndex] is the step the latest card asked about; steps
 /// before it are done. [workingIndex] is a step the agent is busy on after

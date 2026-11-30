@@ -1,6 +1,6 @@
 # Light 模式（后端，M2）
 
-> 2026-10-31。方案 `LIGHT_MODE_PLAN.md` §4，实施拆解 `LIGHT_MODE_IMPL_PLAN.md` §4.1。本文是 App 对接的契约与运维事实。首条视频见 `FIRST_VIDEO.md`。
+> App 对接的后端契约。首条视频、素材剪辑与翻译术语见下文。
 
 ## 接口
 
@@ -14,7 +14,7 @@
 | `GET /api/light/mode` / `PUT /api/light/mode {"ui_mode":"light"\|"pro"}` | 界面模式 |
 | `GET /api/light/language` / `PUT /api/light/language {"ui_language":"zh-CN"\|"en-US"\|"vi-VN"}` | 界面语言的服务端副本（`extra.ui_language`，与 `ui_mode` 同一处）；`PUT /api/auth/me/preferences {"ui_language": …}` 也写同一个键 |
 
-### 语言（I1 / I3，`LIGHT_MODE_I18N_PLAN.md` §2.1、§2.4）
+### 语言
 
 - 语言值只有 `zh-CN` / `en-US` / `vi-VN`。回退表：zh-CN → 无，en-US → 无，vi-VN → en-US。
 - **同步管道**：每个请求带 `Accept-Language: <lang>`。ASGI 中间件（`core/ui_language.py::UILanguageMiddleware`）按主标签归一化到 `request.state.ui_language`：`zh*` → zh-CN、`vi*` → vi-VN、其余与 `*` → en-US；带 q 值的列表取第一个；没有头或空头 = 没有。`get_current_user` 返回的 dict 多一个 `ui_language`：请求头 > 偏好 `extra.ui_language` > `zh-CN`（旧 App 不带头、没写过偏好，行为与现在一致）。
@@ -93,9 +93,143 @@ GET /api/light/recent →
 
 ## 你拍我剪（M3）
 
-见 `LIGHT_FOOTAGE_EDIT.md`：新工具 `footage_analyze`（无桌面读素材）、`file_assets.meta`（迁移 `pj06c7d8e9f0`）、`Timeline.audio` / `Shot.volume`、`billing/footage.py` 两行计价、技能 `footage-edit`、通知 `footage_edit_ready/failed`。入口 `footage_edit` 已转主入口（免费档可用）。
+见 `4bb0d546:docs/LIGHT_FOOTAGE_EDIT.md`：新工具 `footage_analyze`（无桌面读素材）、`file_assets.meta`（迁移 `pj06c7d8e9f0`）、`Timeline.audio` / `Shot.volume`、`billing/footage.py` 两行计价、技能 `footage-edit`、通知 `footage_edit_ready/failed`。入口 `footage_edit` 已转主入口（免费档可用）。
 
 ## 未做
 
 - 已经打开的 Light 对话不会实时刷出托管运行的新消息（重新进入或点通知即可看到）。
 - 「直接发」与店务模板只做了服务端与 App 选项，测试机没有云桌面，未实测。
+
+## 首条视频
+
+全部带现有鉴权头与 `X-Workspace-Id`（缺省用默认工作空间）。
+
+| 调用 | 作用 |
+|---|---|
+| `GET /api/first-video` | 本工作空间首条视频的状态 |
+| `POST /api/first-video` | 提交表单，启动生成；同一工作空间只跑一次，重复 POST 返回同一作业 |
+| `GET /api/first-video/templates` | 表单选项：行业、模板、预计耗时 |
+
+```
+POST body: { "industry": "food"|"beauty"|"retail"|"other",   // 缺省 other
+             "shop_name": string|null, "headline": string|null,
+             "template": "signature"|"ambience"|"promo",      // 招牌推荐 / 门店氛围 / 活动促销
+             "asset_id": string|null }                        // 参考图：本人已 complete 的 image/* 资产
+→ FirstVideoState = { "status": "none"|"skipped"|"submitted"|"running"|"ready"|"failed",
+                      "session_id", "job_id", "asset_id",       // asset_id 只在 ready 时给，是最终成片
+                      "eta_seconds", "error": {"code","message"}|null }
+```
+
+- `GET /templates` 的每个模板带 `sample_url`：这一模板的真实样片（签名链接，12 小时；模板文件里写 `oss:<key>`）。App 选模板页的卡片用随包截帧做封面，点播放键拉这条样片。
+- 行业会回写 `assistant_profile.business`（只接受 food / beauty / retail）。
+- 状态存在 `user_preferences.extra.first_video`（独立键；不进 `onboarding`，那张表被手机整体替换）。App 跳过整个流程时写 `PUT /api/auth/me/preferences {"extra":{"first_video":{"status":"skipped"}}}`。
+- **谁进六屏**：注册时后端写 `extra.first_video = {"status":"offered"}`；App 只在 `status == "offered"` 时进六屏。**没有这个键的是上线前的老账号，视为已跳过**，不用回填。`GET /api/first-video` 对 `offered` 返回 `status="none"`。
+- 完成/失败各推一条通知：kind `first_video_ready` / `first_video_failed`，链接是成片所在会话。
+- 错误：`400 FIRST_VIDEO_INVALID`（参考图不是本人的图片等）。余额从不成为拒绝理由（见下）。
+
+### 赠送额度
+
+- 注册即送：`plans.json` free 档 `signup_gift_credits`（现 4 积分），kind `signup_gift`，幂等键 `signup_gift:{ws}`，密码注册与 Logto 首登两条路径都发；账单标签「新人首条视频」。
+- 提交首条视频时若余额不够一条（15 秒 H3 768p = 3.75 积分），一次性补差额，幂等键 `first_video_topup:{ws}`。只在 `BILLING_MODE=enforce` 下执行。
+
+## 素材剪辑
+
+| 包 | 落点 | 说明 |
+|---|---|---|
+| F1 媒体探测 | 迁移 `pj06c7d8e9f0`（`file_assets.meta JSON`）、`video/media_probe.py`、`api/assets.py` `/complete` | 视频上传完成后台探测写 `meta`（`duration_sec / width / height`（已按旋转换算显示方向）`/ rotation / orientation / codec / fps / has_audio / media_id`）；`ensure_meta` 按需补探 |
+| F2 采帧 | `tool/footage_analyze.py` | OSS `video/snapshot` 签名链接直接喂视觉模型，每段 4–5 帧（约 3 秒一帧，宽 360），不经桌面、不落盘。**上传即读**：你拍我剪会话里的视频在 `/complete` 时就后台读画面和人声（同一段两者并行），结果缓存在 `file_assets.meta.reading`，agent 调工具时直接取或等在途的那次；视觉调用 20 秒没回就再问一次、先回的算数，单次 45 秒放弃；回复里的围栏、前后说明和尾逗号都能读 |
+| F3 转写 | 同上；`video_transcribe` 放开 `video/*` | fun-asr 读视频 URL；`_dashscope_transcribe` 现在返回 `sentences[{from_sec,to_sec,text}]` |
+| F4 音轨 | `video/timeline.py` `Timeline.audio[]`、`Shot.volume`；`video/ims_compiler.py`；`video/bgm_library.py` | 音床（BGM / 配音）各占一条 `AudioTrack`。**配乐（11-03）**：IMS 公共曲库按 MediaId 引用（`audio[].library_id = icepublic-…`，不落我们的 OSS），曲库按需向 IMS 拉一次缓存一天、拉不到用仓库快照（45 首 8 标签）；比成片短就循环（接缝处淡出淡入，剩不到 4 秒不再起头、在那里淡出结束）、长就截；`duck_under_captions` 在字幕段压低（你拍我剪的字幕只跟人声走）；首尾淡入淡出。只在你拍我剪用，首条视频 / Light 做视频 / 托管不加 |
+| F5 合成完成链 | `video/compose_recovery.py`（阶段 A 已上） | 合成在本轮等待预算外完成时，补扫唤醒对话取回成片。你拍我剪的合成提交后进程内每 4 秒盯一次，完成即把成片直接贴进对话并配固定一句话（不再起一轮 agent）；其他会话仍走唤醒 |
+| F6 费率 | `billing/footage.py`、`rates.json` `media.footage` | 素材分析：整批素材按分钟向上取整，1 积分/分钟，每批只收一次（`footage_analyze:{session}:{素材集合}`）；成片：你拍我剪会话里的合成按阶梯结算（≤60 秒 5、≤180 秒 9、之后每分钟 +2），账单标题「素材分析」「成片」 |
+| F7 技能 | `.openbox/skills/footage-edit/`（SKILL.md + `references/structure-templates.md`） | 不调 `video_generate` / `image_gen`；`footage_analyze` 一次读全部素材 → 一张方案卡（镜头、字幕、花字、原声、两行价格）→ `video_compose`。默认 40–60 秒、≥3 段时每段至少用一次；结构模板写在技能里不再翻参考文件；合成不查 schema，validate 一次就 submit，提交后不等、一句话收尾。说「剪」「素材」或带视频附件就直接带上视频工具（不再先搜工具）；时间线的嵌套对象以 JSON 文本传来也能读 |
+| F8 入口与 App | `entries.json` `footage_edit` 转主入口（免费档可用）；`LightInputBar(allowVideo, maxPhotos: 10)` | 相册多选照片和视频（`pickMultipleMedia`，最多 10 段），单段 >200 MB 跳过并提示；视频按流上传，逐段显示「正在上传第 n/N 段」 |
+| F9 通知 | `notifications/*` 新 kind `footage_edit_ready / footage_edit_failed`；`tool/video_compose.py` `poll_compose_job` | 你拍我剪会话的合成落定即推送，链接回对话 |
+
+新工具 `footage_analyze`（`sandbox_required=False`）注册在 build agent 与 video 意图包里。
+
+## 翻译与术语
+
+> - 品牌名 `bossip` 三语都保留原样，不翻。
+> - 平台名用英文：Douyin、TikTok、Meituan、Dianping、Xiaohongshu、WeChat。
+> - 越南语允许夹英文专有名词（PDF、MB、AI、Light、Pro、OK），不强行造词。
+> - 中文版术语不变；英文版复用现有 `en-US` 文案；越南语以英文为源、中文校对语气（对象是小店老板，口语、短句，用「bạn」称呼用户，助理自称「tôi」）。
+
+| 中文 | 英文 | 越南语 | 备注 |
+| --- | --- | --- | --- |
+| 助理 / 个人助理 | Assistant / Personal assistant | Trợ lý / Trợ lý riêng | 文字助理，tab 名用「Trợ lý」 |
+| 帮手 | Helper | Trợ thủ | 助理派出去干活的子任务角色 |
+| 任务单 | Task card / Task | Phiếu việc | 「一件一张任务单」= mỗi việc một phiếu |
+| 现场 | The work | Hiện trường | 「去现场」= Đến hiện trường |
+| 回报 | Report (back) | Báo lại | 「做好了我回报」= Xong tôi báo lại |
+| 积分 | Credits | Điểm | 「{{n}} 积分」= {{n}} điểm |
+| 套餐 | Plan | Gói | 开通套餐 = Mở gói；餐饮语境的「家庭套餐」用 combo |
+| 云电脑 / 云桌面 | Cloud desktop | Máy tính đám mây | 不区分「云电脑」「云桌面」 |
+| 省心托管 | Running for you / autopilot | Tự động lo giúp | 「以后省心托管这个」= Từ nay tự động làm việc này；「托管中的事」= Việc đang tự động làm |
+| 样片 | Sample | Video mẫu / Mẫu | 图片样例用 Mẫu |
+| 成片 | Final video / Clip | Video thành phẩm | |
+| 你拍我剪 | You shoot, we cut | Bạn quay, tôi cắt | 入口名 |
+| 做一条视频 | Make a video | Làm một video | 入口名 |
+| 做菜单 | Make a menu | Làm thực đơn | 入口名 |
+| 做海报 | Make a poster | Làm poster | 入口名 |
+| 发到抖音 | Post to Douyin | Đăng lên Douyin | |
+| 掌柜 / 老板 | Shop owner / you | Chủ quán / bạn | 对用户直接称呼用 bạn |
+| 成绩复盘 | Weekly review | Tổng kết tuần | |
+| 语音助手 | Voice assistant | Trợ lý giọng nói | 首页卡与语音通话 |
+| 首页 | Home | Trang chủ | tab |
+| 消息 | Inbox | Tin nhắn | tab 与消息中心 |
+| 我的 | Me | Tôi | tab |
+| 设置 | Settings | Cài đặt | |
+| 授权中心 | Authorization center | Trung tâm ủy quyền | |
+| 资源 | Resources | Tài nguyên | |
+| 记忆 | Memory | Ghi nhớ | |
+| 工作区 | Workspace | Không gian làm việc | |
+| 项目 | Project | Dự án | |
+| 对话 | Chat / Conversation | Cuộc trò chuyện | 动词「说」用 nói/nhắn |
+| 技能 | Skill | Kỹ năng | |
+| 档位 | Tier | Mức | 深度 / 专业 / 快速 = Sâu / Chuyên nghiệp / Nhanh |
+| 专业（模式） | Pro | Pro | 界面模式名保留英文 |
+| 充值 | Top up | Nạp điểm | |
+| 退出登录 | Sign out | Đăng xuất | |
+| 素材 | Footage / material | Tư liệu | 视频片段用 clip |
+| 旁白 | Narration / voiceover | Lời dẫn | |
+| 字幕 | Subtitles | Phụ đề | |
+| 花字 | On-screen text | Chữ trên hình | |
+| 海报 | Poster | Poster | |
+| 菜单 | Menu | Thực đơn | |
+| 门店 | Shop / store | Cửa hàng / quán | 餐饮口语用 quán |
+| 通知 | Notification | Thông báo | |
+| 发布 | Publish / post | Đăng | |
+
+### 任务五态
+
+| 中文 | 英文 | 越南语 |
+| --- | --- | --- |
+| 在做 | In progress | Đang làm |
+| 等你 | Needs you | Chờ bạn |
+| 停了 | Stopped | Đã dừng |
+| 做完了 | Done | Đã xong |
+| 出错了 | Failed / Something went wrong | Có lỗi |
+
+### 常用按钮
+
+| 中文 | 英文 | 越南语 |
+| --- | --- | --- |
+| 确定 | OK | OK |
+| 取消 | Cancel | Hủy |
+| 保存 | Save | Lưu |
+| 删除 | Delete | Xóa |
+| 重试 | Retry | Thử lại |
+| 继续 | Continue / Resume | Tiếp tục |
+| 暂停 | Pause | Tạm dừng |
+| 下一步 | Next | Tiếp theo |
+| 先跳过 | Skip for now | Để sau |
+| 就这样 | That's it | Cứ vậy |
+| 开始 | Start | Bắt đầu |
+| 返回 | Back | Quay lại |
+| 关闭 | Close | Đóng |
+| 复制 | Copy | Sao chép |
+| 已复制 | Copied | Đã sao chép |
+| 加载中… | Loading… | Đang tải… |
+
+越南语术语仍需母语审校。

@@ -1,4 +1,4 @@
-"""省心托管: keep doing a Light result on a schedule (docs/LIGHT_MODE_PLAN.md §4.3, IMPL §4.4).
+"""省心托管: keep doing a Light result on a schedule (4bb0d546:docs/LIGHT_MODE_PLAN.md §4.3, IMPL §4.4).
 
 A switch on a result card turns into an ordinary cron job whose ``template``
 is a :class:`LightAutopilotTemplate` — the three answers (when, make only or

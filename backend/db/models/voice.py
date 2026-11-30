@@ -78,7 +78,7 @@ class VoiceTurn(Base):
 
 
 class VoiceLine(Base):
-    """One line of a call as it was said, kept only while ``voice.line_log`` is on (docs/VOICE_DISPATCH_PLAN_20261112.md M0).
+    """One line of a call as it was said, kept only while ``voice.line_log`` is on (docs/plans/VOICE_DISPATCH_PLAN_20261112.md M0).
 
     The measurements a turn row cannot give: what the assistant claimed and
     when, how long a telling ran, and which tellings the user cut off. ``kind``

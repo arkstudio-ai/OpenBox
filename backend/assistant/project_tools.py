@@ -1,4 +1,4 @@
-"""Creating a project the user asked for (docs/ASSISTANT_VOICE_FIX_PLAN.md 2).
+"""Creating a project the user asked for (4bb0d546:docs/ASSISTANT_VOICE_FIX_PLAN.md 2).
 
 The assistant resolves a request or approval from the conversation, including
 delegated naming, then hands work to it in the same turn. Without approval it

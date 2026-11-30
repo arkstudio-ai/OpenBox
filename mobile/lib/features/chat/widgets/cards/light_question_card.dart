@@ -12,7 +12,7 @@ import 'desktop_takeover_detail.dart';
 import 'question_resources.dart';
 import 'video_approval_detail.dart';
 
-/// The Light 模式 skin of a question card (docs `LIGHT_MODE_PLAN.md` §4.4):
+/// The Light 模式 skin of a question card (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.4):
 /// the same question, drawn as one big chip per option so the answer is a
 /// tap, with the text box and attachments below for when it is not.
 ///

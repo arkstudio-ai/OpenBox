@@ -4,7 +4,7 @@
 names (an applied plan decision switches mode without a new human turn);
 ``assistant.follow_through`` gives a reply that promised later work one
 corrective step. These tests pin how the loop consults them, so that making
-them registered policies (docs/kernel-refactor/assistant-outcomes.md) keeps
+them registered policies (docs/kernel-refactor/plugin-interfaces.md) keeps
 the same calls, in the same order, with the same effect.
 """
 from __future__ import annotations

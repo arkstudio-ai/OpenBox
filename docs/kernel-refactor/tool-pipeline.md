@@ -29,7 +29,7 @@
 - 不注册任何插件时，`define_tool` 只做第 1、4、7 步。
 - 顺序由 `tests/unit/test_tool_pipeline.py` 钉住；同一个顺序测试（把截止时间换成原来的 `run_tool_body`）在 `main@75b6af0f` 上也通过。
 
-**`agent/hooks.py` 还在直接调用同样的函数**（它不在这一轮的改动范围里）。用上这些接口的改法，行为不变（合并时已按此改，见 `round2-wave1.md`）：
+**`agent/hooks.py` 还在直接调用同样的函数**（它不在这一轮的改动范围里）。用上这些接口的改法，行为不变（合并时已按此改，见 `4bb0d546:docs/kernel-refactor/round2-wave1.md`）：
 
 ```python
 # _dispatch_execute_body：准入和包装
@@ -50,7 +50,7 @@ isinstance(e, (RunRevoked, LeaseLostError, *tool_control_exceptions()))
 from agent.execution_space import PathTarget    # 代替 sandbox.client.PathResolveTarget，字段相同
 ```
 
-这样 `agent/hooks.py` 对上层的 import 还能再少 7 条（`assistant.budget` 3、`assistant.scheduling` 2、`sandbox.resource_operation` 1、`sandbox.client` 1）。`agent/processor.py` 按两种异常分出不同结局，这是"结局类型"的问题（`assistant-probe.md` 第 (ii) 节），这个接口不解决。
+这样 `agent/hooks.py` 对上层的 import 还能再少 7 条（`assistant.budget` 3、`assistant.scheduling` 2、`sandbox.resource_operation` 1、`sandbox.client` 1）。`agent/processor.py` 按两种异常分出不同结局，这是"结局类型"的问题（`4bb0d546:docs/kernel-refactor/assistant-probe.md` 第 (ii) 节），这个接口不解决。
 
 ## 2. 内置工具目录
 
@@ -91,7 +91,7 @@ from agent.execution_space import PathTarget    # 代替 sandbox.client.PathReso
 
 顺序就是原来分支的顺序。所有处理器都在锁住会话的那个事务里运行，拿到的是同一个 `db`，调用位置和原来完全一样；代码是原样搬过去的（`memory/continuations.py`、`assistant/plugin.py`、`tool/desktop_takeover.py`）。没注册的种类：拒绝时得到通用的"Question skipped"，答复时报"Unknown saved question continuation"，和原来遇到未知种类一样。
 
-`question/` 里剩下的上层依赖都属于 `assistant-probe.md` 第 (iii) 节的"交互插件"：提问时绑定和刷新版本摘要、读时的可见性、回复的接管、应用前复核和应用后结算（`apply_guard`、`decision_for`、`finish_decision`、`emit_question_change`）、助理主会话经 Inbox 续跑，以及应用答案前在调用方事务里带锁的挂起检查（第 (i) 节的 `ANSWER_APPLY`）。这些涉及加锁顺序，验收要在 PostgreSQL 上跑锁竞争测试，这一轮没做。
+`question/` 里剩下的上层依赖都属于 `4bb0d546:docs/kernel-refactor/assistant-probe.md` 第 (iii) 节的"交互插件"：提问时绑定和刷新版本摘要、读时的可见性、回复的接管、应用前复核和应用后结算（`apply_guard`、`decision_for`、`finish_decision`、`emit_question_change`）、助理主会话经 Inbox 续跑，以及应用答案前在调用方事务里带锁的挂起检查（第 (i) 节的 `ANSWER_APPLY`）。这些涉及加锁顺序，验收要在 PostgreSQL 上跑锁竞争测试，这一轮没做。
 
 ## 5. 文件和进程两个执行接口
 

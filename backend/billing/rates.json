@@ -636,18 +636,18 @@
       }
     },
     "image-gen": {
-      "_comment": "Image generation, credits per output image, by model with a default. per_image is a price, or a {resolution tier: price} map for models the provider prices by tier. The openai entries are placeholders from docs/BILLING_PLAN.md §2 (per_call 0.3); the RunningHub entries are official price-preview cost at 1 CNY = 1 credit, no margin (docs/RUNNINGHUB_IMAGE_CHANNEL.md).",
+      "_comment": "Image generation, credits per output image, by model with a default. per_image is a price, or a {resolution tier: price} map for models the provider prices by tier. The openai entries are placeholders from 4bb0d546:docs/BILLING_PLAN.md §2 (per_call 0.3); the RunningHub entries are official price-preview cost at 1 CNY = 1 credit, no margin (4bb0d546:docs/RUNNINGHUB_IMAGE_CHANNEL.md).",
       "default": {
         "vendor": "openai",
         "currency": "CNY",
         "per_image": "0.30",
-        "source": "docs/BILLING_PLAN.md §2 占位"
+        "source": "4bb0d546:docs/BILLING_PLAN.md §2 占位"
       },
       "gpt-image-2": {
         "vendor": "openai",
         "currency": "CNY",
         "per_image": "0.30",
-        "source": "docs/BILLING_PLAN.md §2 占位"
+        "source": "4bb0d546:docs/BILLING_PLAN.md §2 占位"
       },
       "rhart-image-n-pro": {
         "vendor": "runninghub",
@@ -687,7 +687,7 @@
         "verified_at": "2026-11-16",
         "operations": ["text-to-image", "image-to-image"],
         "source": "https://docs.volcengine.com/docs/ark/model-pricing",
-        "verification": "Official list price at 1 CNY = 1 credit, no margin: an output image up to 2.61 megapixels is the 1k price, a larger one the 2k price (tool/image_volcengine.py picks the tier from the requested pixels). Ark also charges 0.02 CNY per input image after the first; that is not passed on. Paid runs 2026-11-16 (docs/VOLCENGINE_IMAGE_CHANNEL.md) returned usage in output tokens (pixels / 256), not CNY."
+        "verification": "Official list price at 1 CNY = 1 credit, no margin: an output image up to 2.61 megapixels is the 1k price, a larger one the 2k price (tool/image_volcengine.py picks the tier from the requested pixels). Ark also charges 0.02 CNY per input image after the first; that is not passed on. Paid runs 2026-11-16 (4bb0d546:docs/VOLCENGINE_IMAGE_CHANNEL.md) returned usage in output tokens (pixels / 256), not CNY."
       },
       "seedream-v5-pro": {
         "vendor": "runninghub",
@@ -701,29 +701,29 @@
       }
     },
     "stt": {
-      "_comment": "Speech-to-text, credits per minute of audio, 不足 1 分钟按 1 分钟计. Placeholder from docs/BILLING_PLAN.md §2 (fun-asr 0.05/min).",
+      "_comment": "Speech-to-text, credits per minute of audio, 不足 1 分钟按 1 分钟计. Placeholder from 4bb0d546:docs/BILLING_PLAN.md §2 (fun-asr 0.05/min).",
       "fun-asr": {
         "vendor": "aliyun-dashscope",
         "currency": "CNY",
         "per_minute": "0.05",
         "min_minutes": 1,
-        "source": "docs/BILLING_PLAN.md §2 占位"
+        "source": "4bb0d546:docs/BILLING_PLAN.md §2 占位"
       }
     },
     "footage": {
-      "_comment": "你拍我剪: 素材分析按整批素材的分钟数（不足 1 分钟按 1），成片按时长阶梯。docs/LIGHT_MODE_PLAN.md §5.3 / §8 #6，billing/footage.py 读取。",
+      "_comment": "你拍我剪: 素材分析按整批素材的分钟数（不足 1 分钟按 1），成片按时长阶梯。4bb0d546:docs/LIGHT_MODE_PLAN.md §5.3 / §8 #6，billing/footage.py 读取。",
       "analyze_per_minute": "1",
       "compose_ladder": [{"up_to_sec": 60, "credits": "5"}, {"up_to_sec": 180, "credits": "9"}],
       "compose_per_extra_minute": "2",
-      "source": "docs/LIGHT_MODE_PLAN.md §8 #6（2026-10-31 拍板）"
+      "source": "4bb0d546:docs/LIGHT_MODE_PLAN.md §8 #6（2026-10-31 拍板）"
     },
     "hot-trends": {
-      "_comment": "Hot-list collection, credits per live collection (cache hits are free). Covers our desktop-browser time; placeholder until ops sets a sale price (docs/AUTO_MARKETING_AUTOPILOT_PLAN.md §5).",
+      "_comment": "Hot-list collection, credits per live collection (cache hits are free). Covers our desktop-browser time; placeholder until ops sets a sale price (docs/plans/AUTO_MARKETING_AUTOPILOT_PLAN.md §5).",
       "default": {
         "vendor": "openbox-desktop",
         "currency": "CNY",
         "per_fetch": "0.20",
-        "source": "docs/AUTO_MARKETING_AUTOPILOT_PLAN.md §5 占位"
+        "source": "docs/plans/AUTO_MARKETING_AUTOPILOT_PLAN.md §5 占位"
       }
     },
     "voice-realtime": {

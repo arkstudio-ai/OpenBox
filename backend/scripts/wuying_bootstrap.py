@@ -35,7 +35,7 @@ TUNNEL_PORT = 18_000        # loopback port on the relay host
 VIDEO_PRODUCTION_SKILL_DIR = (
     REPO / "backend" / ".openbox" / "skills" / "video-production"
 )
-IMAGE_BASELINE = REPO / "docs" / "image-baseline-dpkg.txt"
+IMAGE_BASELINE = pathlib.Path(__file__).resolve().with_name("image-baseline-dpkg.txt")
 
 
 def install_desktop_tools(d: Desktop) -> None:

@@ -5,7 +5,7 @@ definitions of a step (or the native tool search plan that replaces them);
 the loop enforces the hard limits on the result before any provider
 request, then ``log_step_tool_payload`` writes the step's ``tool_payload``
 line and the exposure budget's warnings. Moved out of ``run_loop``
-unchanged, logging as agent.loop (docs/kernel-refactor/core-split.md).
+unchanged, logging as agent.loop (4bb0d546:docs/kernel-refactor/core-split.md).
 """
 from __future__ import annotations
 

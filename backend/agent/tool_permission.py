@@ -12,7 +12,7 @@ the tool's argument format and on the sandbox. ``ToolHooks`` (agent/hooks.py)
 supplies those (``_extract_patterns``, ``_canonical_permission_patterns``) and
 the product admission check, so this module imports nothing above the kernel.
 Moved out of ``agent/hooks.py`` and ``agent/loop.py`` (the default rule sets)
-unchanged otherwise; see docs/kernel-refactor/core-split.md.
+unchanged otherwise; see 4bb0d546:docs/kernel-refactor/core-split.md.
 """
 import json
 

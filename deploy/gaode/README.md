@@ -40,3 +40,9 @@ ECS `i-uf6fm76cksm8z1cd7bqs`（cn-shanghai，`/opt/openbox`；2026-11-17 起带 
 - 域名：DNS A 记录 `gaode-test.bossipai.com.cn → 106.52.167.53`（lighthouse）已加；lighthouse `/opt/nginx/conf.d/gaode-test.conf` 含 80（ACME + 301）和 443（照 gaode.conf，上游 `http://106.14.89.214`，证书 `/etc/nginx/ssl/gaode-test/`）。Let's Encrypt 证书 2026-10-14 签发，到期 2027-01-12；续期脚本 `/usr/local/sbin/renew-bossip-gaode-test-cert.sh` + `bossip-gaode-test-cert-renew.timer`（每日 05:57，`enable` 后还要 `start`，否则 list-timers 显示 n/a）。**坑**：本机 DNS 被代理劫持成 198.18.x 假 IP，解析/传播检查必须在 lighthouse 上用 `dig @8.8.8.8` 做；DNS 刚加 1 分钟内 certbot 会在 secondary validation 报 NXDOMAIN，等公共解析一致后再签。
 - 未配：备份 timer、云监控告警（测试环境不配）；发布顺序应为 测试机 → 高德线上，镜像同 tag。
 - 测试机不做备份、不接云监控告警（库可随时重迁，坏了按上面步骤重克隆）；镜像升级与高德机同一套 `/opt/openbox` 流程，先在这台验证再升生产。
+
+## 联调验收
+
+在目标环境先验证鉴权、限流和错误体，再按[客户接口规格第 9 节](../../docs/external/bossip-Video-API-Gaode-v1.5.md#9-完整调用时序)走完整调用时序。复用相同 `client_message_id` 检查幂等，检查确认卡上传附件、终态、账单用量和下载链接刷新。记录实际版本、模型档位、终态以及未覆盖的用例；成片用实际下载结果验收。
+
+联调脚本的 `--preflight-only` 只检查连通性和错误契约。完整脚本及参数见 [gaode_flow_e2e.py](../../backend/scripts/gaode_flow_e2e.py)。[浏览器控制台](gaode-console.html)可交互检查相同流程。旧轮次的环境、失败样本及复测结果见[历史索引](../../docs/history.md)。

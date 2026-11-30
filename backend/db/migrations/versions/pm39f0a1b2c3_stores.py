@@ -1,7 +1,7 @@
 """stores: one 门店 per workspace, the Light home's shop name and default topic.
 
 The table of PR #60 (`e2c4a6b8d0f1`, not merged) plus `headline`, carried on
-the Light line so the home can read it (docs/LIGHT_MODE_IMPL_PLAN.md §6).
+the Light line so the home can read it (4bb0d546:docs/LIGHT_MODE_IMPL_PLAN.md §6).
 
 Revision ID: pm39f0a1b2c3
 Revises: pl28e9f0a1b2

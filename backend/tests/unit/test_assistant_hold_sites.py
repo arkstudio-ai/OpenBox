@@ -7,7 +7,7 @@ expired one, checkpointing a model request) and must stay there: same
 state, with the same exemption (the Task resume command id). The other three
 open their own transaction (the run's start, each step, the lease monitor).
 These tests pin that placement; routing the sites through a registered hold
-check (docs/kernel-refactor/assistant-outcomes.md) must keep it.
+check (docs/kernel-refactor/plugin-interfaces.md) must keep it.
 
 The lock order is read from the order of the statements. SQLite does not
 render ``FOR UPDATE``; with ``ASSISTANT_TEST_DATABASE_URL`` set the file runs

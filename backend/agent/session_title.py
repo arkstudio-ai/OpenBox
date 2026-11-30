@@ -3,7 +3,7 @@
 The loop starts ``_ensure_title`` alongside the first reply and never awaits
 it; a failed or superseded generation falls back to the message's first
 line, or is skipped. Moved out of ``agent/loop.py`` unchanged; the loop
-re-exports these names (docs/kernel-refactor/core-split.md).
+re-exports these names (4bb0d546:docs/kernel-refactor/core-split.md).
 """
 from core.log import create_logger
 from models.message import MessageWithParts

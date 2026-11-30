@@ -1,7 +1,7 @@
 """Volcengine Ark Seedream behind image_gen: request shape, limits, price tier.
 
 No network. The limits and the request shape were measured live on 2026-11-16
-against doubao-seedream-5-0-pro-260628 (docs/VOLCENGINE_IMAGE_CHANNEL.md).
+against doubao-seedream-5-0-pro-260628 (4bb0d546:docs/VOLCENGINE_IMAGE_CHANNEL.md).
 """
 import struct
 from decimal import Decimal

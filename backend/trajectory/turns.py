@@ -1,4 +1,4 @@
-"""Per-turn summaries for the lite admin view (docs/SESSION_TRAJECTORY_LITE_PLAN.md §6.1-6.2).
+"""Per-turn summaries for the lite admin view (4bb0d546:docs/SESSION_TRAJECTORY_LITE_PLAN.md §6.1-6.2).
 
 A turn summary is a pure function of the projected record summaries that share
 a ``turn_id``: the projection worker recomputes the rows of every turn a batch

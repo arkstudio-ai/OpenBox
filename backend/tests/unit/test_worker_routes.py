@@ -33,7 +33,7 @@ CONTRACT = {
     ("GET", f"{PREFIX}/sessions/{{session_id}}/blobs/{{sha256}}"),
     # Asset outputs that do not fit a worker read: a signed link to the business object (api.md §2.2 row 8b).
     ("GET", f"{PREFIX}/sessions/{{session_id}}/payloads/{{payload_id}}/link"),
-    # Lite view (docs/SESSION_TRAJECTORY_LITE_PLAN.md §6.3).
+    # Lite view (4bb0d546:docs/SESSION_TRAJECTORY_LITE_PLAN.md §6.3).
     ("GET", f"{PREFIX}/users"),
     ("GET", f"{PREFIX}/users/{{user_id}}/turns"),
     ("GET", f"{PREFIX}/sessions/{{session_id}}/turns/{{turn_id}}"),

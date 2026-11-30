@@ -1,4 +1,4 @@
-"""The three assistants follow the interface language (docs/LIGHT_MODE_I18N_PLAN.md §2.5).
+"""The three assistants follow the interface language (4bb0d546:docs/LIGHT_MODE_I18N_PLAN.md §2.5).
 
 The personal assistant's prompt (Light and 专业), the helper room a Light job is handed to, and the voice
 front desk: each is told the language the App is in, and the voice line's fixed sentences never fall to

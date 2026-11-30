@@ -26,7 +26,7 @@ const externalAndroidOutputs = {
   AndroidAudioDeviceType.lineDigital,
 };
 
-/// The call's audio session (docs/VOICE_CALL_MOBILE.md §4).
+/// The call's audio session (4bb0d546:docs/VOICE_CALL_MOBILE.md §4).
 ///
 /// iOS: `playAndRecord` + `voiceChat` (the system's voice processing) with
 /// Bluetooth headsets allowed. `defaultToSpeaker` is deliberately left out:

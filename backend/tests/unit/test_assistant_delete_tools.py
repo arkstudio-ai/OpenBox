@@ -1,4 +1,4 @@
-"""projects.delete, sessions.delete and tasks.delete on real SQL (docs/ASSISTANT_VOICE_FIX_PLAN.md 4).
+"""projects.delete, sessions.delete and tasks.delete on real SQL (4bb0d546:docs/ASSISTANT_VOICE_FIX_PLAN.md 4).
 
 Deletion follows the deletion boundary (backend/AGENTS.md): only the user's own
 target, named on their explicit request, after they confirm the impact read

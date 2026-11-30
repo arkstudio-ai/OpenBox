@@ -1,4 +1,4 @@
-"""The look of a library example, in words (docs/LIGHT_EXAMPLE_PICK_PLAN.md §10).
+"""The look of a library example, in words (docs/plans/LIGHT_EXAMPLE_PICK_PLAN.md §10).
 
 An owner picks an example with their eyes; the agent that makes the new piece
 never sees it. What it used to get was the example's own generation prompt, cut

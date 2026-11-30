@@ -1,4 +1,4 @@
-"""assistant_ask and the direct reads inside a call (docs/ASSISTANT_VOICE_FIX_PLAN.md §5.1, §5.2, §5.5).
+"""assistant_ask and the direct reads inside a call (4bb0d546:docs/ASSISTANT_VOICE_FIX_PLAN.md §5.1, §5.2, §5.5).
 
 An immediate acknowledgement; results as background notes told once in the
 front desk's own words; real progress steps; reads answered without the

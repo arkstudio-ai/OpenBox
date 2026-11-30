@@ -39,7 +39,7 @@ _PORTABLE_POLICY = (
 # mode the eligible platform built-ins that are deferred by default are
 # listed by name with a one-line purpose; their schemas stay deferred and
 # are fetched with capability_search. The rules of
-# docs/TOOL_SCHEMA_DEFERRED_LOADING_PLAN.md still hold:
+# 4bb0d546:docs/TOOL_SCHEMA_DEFERRED_LOADING_PLAN.md still hold:
 # - the input is the static whitelist after permission filtering, so denied
 #   tools never appear and per-step narrowing never changes the text;
 # - only platform-plane built-ins are listed; sandbox MCP tools and the

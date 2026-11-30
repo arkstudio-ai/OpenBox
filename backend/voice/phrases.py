@@ -6,7 +6,7 @@ terminal transport notices have fallback text; normal speech is model generated.
 import json
 
 #: Call languages: ``zh`` / ``en`` / ``vi`` (the interface languages zh-CN / en-US / vi-VN). The model-facing
-#: instruction blocks below exist in zh and en only; a ``vi`` call gets the en block (docs/LIGHT_MODE_I18N_PLAN.md
+#: instruction blocks below exist in zh and en only; a ``vi`` call gets the en block (4bb0d546:docs/LIGHT_MODE_I18N_PLAN.md
 #: §2.2: vi-VN falls back to en-US), while the spoken fallback sentences are in all three.
 LANGS = ("zh", "en", "vi")
 FALLBACK = {"vi": "en"}

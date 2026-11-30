@@ -1,4 +1,4 @@
-"""The first video a new user gets without talking to the agent (docs/LIGHT_MODE_PLAN.md §3).
+"""The first video a new user gets without talking to the agent (4bb0d546:docs/LIGHT_MODE_PLAN.md §3).
 
 Three calls, all workspace-scoped like the rest of ``/api``:
 

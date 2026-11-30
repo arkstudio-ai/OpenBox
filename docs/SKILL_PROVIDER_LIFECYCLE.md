@@ -80,3 +80,21 @@ in a process-global tenant map. `register()`, `unregister()`, and `dispose()`
 make test teardown and runtime client teardown explicit. The historical
 host-only `skill.skill.list_skills()` / `get_skill()` calls remain available for
 management integrations, while Agent resolution uses the scoped provider API.
+
+## 工具和技能的维护边界
+
+内置技能及其资源由 [backend/.openbox/skills](../backend/.openbox/skills) 提供；工具可见性、延迟加载和调用准入分别由[工具注册](../backend/tool/registry.py)与[工具流水线](kernel-refactor/tool-pipeline.md)承接。涉及口播视频的交互、素材与交付要求见[视频技能](../backend/.openbox/skills/video-production/SKILL.md)。已移除的 SkillJob 设计保存在[当时的移除决定](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/archive/SKILL_SCRIPT_RUNTIME_REBUILD_PLAN.md)。
+
+## 商店发布与已安装副本
+
+- 商店条目支持新增 Skill / MCP、编辑展示名称/描述/图标及 SKILL.md 或 MCP 配置、删除和回收站恢复。
+- 展示图标支持 Emoji 或 HTTPS 图片地址，图片加载失败有回退；不接收可执行 HTML / data URL。
+- 批量上传支持多选 ZIP、连续追加文件、移除待上传项、逐文件结果、仅重试失败项。普通用户的原有上传窗口也支持多选压缩包。
+- 每个管理端 ZIP 对应一个技能，SKILL.md 在根目录或一个包装目录内；保留脚本与附件。拒绝路径穿越、链接、重复路径、加密/损坏文件；清理 Finder 元数据，不执行导入包内的脚本。
+- 每批最多 20 个文件、单文件 32 MiB、整批 128 MiB；解压后 64 MiB、最多 2,000 个条目。新条目默认下架，同名不覆盖。
+- 编辑使用 revision 校验，过期表单返回 409；替换 SKILL.md 保留原包其他文件，公开版本不覆盖作者个人归档和已安装副本。
+- 删除是可恢复的商店删除，不自动卸载用户副本；恢复默认下架。批量删除按项报告结果，写入操作原因和审计。
+- 「用户安装」默认展示「虚拟机实际安装」，保留「平台安装记录」作为历史视图。安装流水不能作为当前文件存在的证据。
+- 先选择具体桌面及空间成员，再手动扫描 Skill / MCP，包括手动安装和技能合集。合集以实际安装目录为单位卸载，并显示影响范围。
+- 扫描和卸载不经过 sandbox 自动分配入口，不新建/启动桌面。只使用已分配桌面的既有连接，绑定 workspace 与 user scope；离线、超时或部分扫描失败明确显示未知状态。
+- 卸载前重新确认目标与来源；内置/未知来源 Skill 不允许删除。卸载后重新读取确认，失败或结果不确定不报告成功；保留个人归档并暂停该归档的自动恢复，避免删除后重新出现。

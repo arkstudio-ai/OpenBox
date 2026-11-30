@@ -47,10 +47,10 @@ def production_extensions() -> KernelExtensions:
     # The domain tool packs declare when their tools are preloaded (B3).
     # BillingPlugin admits and meters every model call and gates priced plan
     # confirmations, in every BILLING_MODE; ProjectPlugin adds the owner's project
-    # brief to the system prompt (docs/kernel-refactor/billing-plugin.md).
+    # brief to the system prompt (4bb0d546:docs/kernel-refactor/billing-plugin.md).
     # AssistantPlugin also takes part in durable questions, approvals and run
     # ends, and NotificationsPlugin sends their push notices
-    # (docs/kernel-refactor/assistant-interaction.md).
+    # (docs/kernel-refactor/plugin-interfaces.md).
     return (KernelExtensions()
             .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
             .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin())

@@ -966,7 +966,7 @@ python backend/scripts/wuying_bootstrap.py --image-mode \
   --desktop-id ecd-... --region cn-shanghai
 python backend/scripts/wuying_image_verify.py \
   --desktop-id ecd-... --region cn-shanghai \
-  --baseline docs/image-baseline-dpkg.txt
+  --baseline backend/scripts/image-baseline-dpkg.txt
 ```
 
 The verified Shanghai image produced by this procedure on 2026-09-03 is
@@ -1036,3 +1036,16 @@ could not have worked in shared mode at all. It is `cn-shanghai` now.
 `WUYING_OFFICE_SITE_ID` is regional in the same way and is only read when
 creating per-user desktops; if per_user is ever completed, that value has to
 belong to `WUYING_REGION_ID`'s directory too.
+
+## Subscription desktops and renewal
+
+WebSocket 票据记录经过成员校验的当前工作空间，终端与浏览器 relay 用它检查套餐；旧票据及扩展登录仍兼容个人默认空间，不能用请求参数随意指定其他空间。
+
+- `billing_subscriptions.starts_at <= now < ends_at` 且非 Free 才可访问，和积分余额、`BILLING_MODE=off/shadow/enforce` 无关。缓存 SandboxClient 每次 HTTP 请求重新检查；桌面票据发放前再次检查；预览转发同样检查归属空间的订阅。
+- 终端与浏览器 relay WebSocket 每次用户输入检查，另有 5 秒停用 watchdog；无影云面板轮询后关闭 SDK 会话。消费者撤销 ECD 授权并调用 [DisconnectDesktopSessions](https://help.aliyun.com/zh/wuying-workspace/developer-reference/api-ecd-2020-09-30-disconnectdesktopsessions) 断开已有云端会话，通常在到期后一个扫描周期内完成。已经提交的远端命令不在本次实现中强制终止。
+- 云授权撤销需要服务端和 ECD 可用。停机期间无法即时调用云 API，重启后补做；后端请求权限仍按订阅时间即时判断。ECD 的 [ModifyEntitlement](https://help.aliyun.com/zh/wuying-workspace/developer-reference/api-ecd-2020-09-30-modifyentitlement) 只支持 Running 状态，Stopped/过期机器不会为了撤权而被启动，后续扫描会继续检查。
+- 停用**不调用** stop/delete/release/recycle/rebuild，不软删除记录，不清空 `workspace_id`，不移回预热池。桌面/磁盘/密钥和归属保留；机器 ID 不变。
+- 为已付款且仍有有效期的用户按需维护月付容量：当 ECD 包月即将结束、付费服务期仍需这台机器时，为**原机器**续一个月。购买意图同样落库、防止重复续费；不启用云厂商 AutoRenew。原库存自动续费任务跳过这些受订阅任务管理的机器。Free 不触发基础设施续费。
+- “保留”是 OpenBox 不主动回收，不等于保证阿里云无限期保存过期资源。云厂商到期释放/运维删除后不能保证原盘仍存在，本次不自动重建来掩盖数据丢失。用户续费复用的前提是原机器仍存在。
+
+包月到期后的本地标记与云侧状态应分别核对。早期验收把 Expired 状态下的真机续费列为待观察项；回查时核对对应实例、到期时间和供应商结果。见[包月验收记录](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/A2_PREPAID_DESKTOP.md)及[回收策略的待决范围](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/SUBSCRIPTION_SANDBOX.md)。

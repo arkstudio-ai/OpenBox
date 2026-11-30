@@ -30,7 +30,7 @@ ResponseBody _ok() => ResponseBody.fromString(
 );
 
 void main() {
-  // docs/LIGHT_MODE_I18N_PLAN.md §2.1: the server renders Light copy in the
+  // 4bb0d546:docs/LIGHT_MODE_I18N_PLAN.md §2.1: the server renders Light copy in the
   // language the App is in, read from this header on every request.
   test('API requests carry the active device language and time zone', () async {
     var lang = 'zh-CN';

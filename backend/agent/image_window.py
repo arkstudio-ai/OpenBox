@@ -4,7 +4,7 @@ Message projection records which image a part needs (``_image_ref_for_part``)
 and bounds how many reach the model, newest first (``_cap_images``).
 ``resolve_images`` fetches and inlines the bytes on the path that actually
 calls a model. Moved out of ``agent/loop.py`` unchanged; the loop re-exports
-these names (docs/kernel-refactor/core-split.md).
+these names (4bb0d546:docs/kernel-refactor/core-split.md).
 """
 from agent.timing import measured_span as latency_measured_span
 from core.log import create_logger

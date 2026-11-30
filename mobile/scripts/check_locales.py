@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Locale gate for the web / Flutter bundles (docs/LIGHT_MODE_I18N_PLAN.md 2.2).
+"""Locale gate for the web / Flutter bundles (4bb0d546:docs/LIGHT_MODE_I18N_PLAN.md 2.2).
 
 Checks:
   1. mirror   mobile/assets/locales/<lang> is byte-identical to the web dir

@@ -32,9 +32,7 @@ the host UI lives in `frontend-v2/src/features/memory/wiki/`. The reader borrows
 the upstream viewer's page, citation and provenance patterns while retaining
 OpenBox's live authorization and invalidation checks. Prompt/output changes are
 versioned by `CompilePolicy.prompt_version` (`markdown-paragraph-citations-v3`).
-See `docs/WIKI_READER_IMPLEMENTATION.md` for the reader and
-`docs/WIKI_PLATFORM_IMPLEMENTATION.md` for organization, exchange, profiles,
-workflows, upstream interoperability and the completed acceptance matrix.
+See the [knowledge base guide](../../docs/CONSUMER_KNOWLEDGE_IMPLEMENTATION.md) for reader behaviour and the [historical acceptance matrix](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/WIKI_PLATFORM_IMPLEMENTATION.md) for the validated scope.
 
 Profiles use a closed local declaration contract. Imported profiles and workflow
 history remain inert metadata. They cannot install commands, providers, gates or

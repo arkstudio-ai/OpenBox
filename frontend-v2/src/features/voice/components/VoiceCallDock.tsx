@@ -1,4 +1,4 @@
-// The floating call window (docs/VOICE_CALL_WEB.md §3). The workspace shell
+// The floating call window (4bb0d546:docs/VOICE_CALL_WEB.md §3). The workspace shell
 // mounts it once, so a call outlives route changes; between calls it renders
 // nothing. Below dialogs and sheets (z-50) and toasts (z-60) on purpose.
 import { useAssistantNames } from "@/shared/appearance/useAssistantNames"

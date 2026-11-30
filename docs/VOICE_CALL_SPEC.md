@@ -1,6 +1,6 @@
 # 语音通话总规格：体验、状态机、协议、文案
 
-状态：**实施规格，待用户确认后开工**。日期：2026-10-07。上游方案：[个人助理实时语音接入方案](PERSONAL_ASSISTANT_VOICE_PLAN.md)（为什么这样做、实测依据）。本文是三端共同遵守的契约；后端、PC、移动端各自的实现细节见 [后端](VOICE_CALL_BACKEND.md)、[PC 悬浮窗](VOICE_CALL_WEB.md)、[移动端](VOICE_CALL_MOBILE.md)。
+本文是语音通话的跨端契约，覆盖状态机、协议、文案和验收范围。服务端、Web 与 App 的源码位置见[实现入口](#实现入口)。
 
 文中“现有”指已核对的源码；其余为待实现要求。所有事件名、字段名、文案 key 以本文为准，三端不得各自另起名字。
 
@@ -105,7 +105,7 @@ idle/user_speaking ─response.created─► responding ─response.done─► i
 6. 用户挂断时仍有 `pending_calls` → `ended` 事件带 `pending_turns: n`，客户端提示 `voice:ended.pendingHint`；后台继续办。
 7. 固定短语与结果朗读都是前台模型的一次回复：只在 `idle` 触发；同一时刻只有一个回复；用户开口时服务端 VAD 自动取消（`interrupt_response=true`），桥接器照常发 `playback.clear`。接通后的招呼 `greeting` 在 `session.updated` 后立即触发。
 
-第二轮（2026-10-07，[修复计划](ASSISTANT_VOICE_FIX_PLAN.md) §5）起规则 2–4 改为：`assistant_ask` 一到就回传 `{"status":"accepted"}`；结果作为“后台备注”（user 角色的文字消息）在空闲窗口注入，紧接着请前台用自己的话转述一次；有工作在办且安静超过 `late_after_seconds`（默认 12）时，前台用一句话说后台真实在做的步骤（每件事最多 3 次，间隔 ≥12 秒）。招呼不再是固定文本。客户端事件与状态不变，见[后端文档 §16](VOICE_CALL_BACKEND.md)。
+第二轮（2026-10-07，[修复计划](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/ASSISTANT_VOICE_FIX_PLAN.md) §5）起规则 2–4 改为：`assistant_ask` 一到就回传 `{"status":"accepted"}`；结果作为“后台备注”（user 角色的文字消息）在空闲窗口注入，紧接着请前台用自己的话转述一次；有工作在办且安静超过 `late_after_seconds`（默认 12）时，前台用一句话说后台真实在做的步骤（每件事最多 3 次，间隔 ≥12 秒）。招呼不再是固定文本。客户端事件与状态不变，见[后端文档 §16](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/VOICE_CALL_BACKEND.md)。
 
 ## 5. 协议
 
@@ -193,7 +193,7 @@ idle/user_speaking ─response.created─► responding ─response.done─► i
 | 后台回复 | 主会话这一轮的回复文本 → 清洗（去链接留标签、去列表/标题/代码标记、去 ID 样式串、超过 300 字截断到句末并加“详细的我写在对话里了”） → `function_call_output.speech` | 前台逐字朗读：`response.create` 的 `response.instructions` 要求“逐字朗读：我这边查到了，<speech>”（实测逐字一致） |
 | 打招呼、还在办、结果在对话里、积分用完了 | 固定短语文本（第 7 节表格） | 前台按 response 级指令原样说，同一个声音 |
 
-前台提示词、后台语音轮次附加提示见 [后端文档 §9](VOICE_CALL_BACKEND.md)。
+前台提示词、后台语音轮次附加提示见 [后端文档 §9](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/VOICE_CALL_BACKEND.md)。
 
 ## 7. 文案（命名空间 `voice`）
 
@@ -347,7 +347,7 @@ Audio 3.1 通话使用云端 `server_vad`，沿用 `vad_threshold` 和 `silence_
 
 ## 9. 限额、费用、隐私
 
-- 音色：用户在“设置 → 语音通话”里选（15 个中英文音色，均在当前模型上实测可用，可试听）；下一通电话起生效，通话中途不换；未选或选择已下架时用配置默认（Tina，阿里官方默认「甜甜」，2026-10-09 对齐）。详见 [后端 §17](VOICE_CALL_BACKEND.md#17-读卡确认说了不做的兜底音色选择2026-10-07修复计划-13-9)。
+- 音色：用户在“设置 → 语音通话”里选（15 个中英文音色，均在当前模型上实测可用，可试听）；下一通电话起生效，通话中途不换；未选或选择已下架时用配置默认（Tina，阿里官方默认「甜甜」，2026-10-09 对齐）。详见 [后端 §17](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/VOICE_CALL_BACKEND.md#17-读卡确认说了不做的兜底音色选择2026-10-07修复计划-13-9)。
 
 - 2026-10-12 起移除单次通话上限和倒计时；旧 `max_call_seconds` / `VOICE_MAX_CALL_SECONDS` 配置不再生效，`ready.max_seconds=null`。没有每日时长配额：通话和其他用量一样走积分（1 积分 = 1 元）。
 - 积分：计费模式 enforce 时，拨号前余额 ≤ 0 → 关闭码 4029；通话中累计费用达到开始时的余额 → `limit{reason:credits}`，前台说“积分用完了，这通电话先到这里，充值后可以接着打。”后以 `ended{reason:quota}` 结束。挂断后按百炼返回的用量（文字/语音 × 输入/输出四种 token，单价在 `billing/rates.json` 的 `media.voice-realtime`）写一条 `usage_events`（kind `voice_call`，标题“语音通话”，每通一条），enforce 扣积分，shadow 只记录。客户端费用显示为“本次消耗 0.0035 积分”。
@@ -387,3 +387,14 @@ Audio 3.1 通话使用云端 `server_vad`，沿用 `vad_threshold` 和 `silence_
 - 服务端可发送非终止 `notice`，`code=handoff_check_unavailable` 表示当前语音交办检查两次均未成功；客户端显示提示，保持通话，不据此创建任务或确认卡片。下一次用户发言或新交办已接收时清除提示。
 - 交办检查使用 `authorization_source` 指向当前允许读取的用户发言；服务端绑定原话。旧的 authorization 原文格式仍接受严格校验。无效 JSON/来源可重试一次，始终检查当前发言身份与幂等状态。
 - 视频业务档位逐项遵守配置名称，保留快速、灵活、标准、质量、极致各自模型绑定。历史 standard/premium 选择保留其明确记录的模型，不改变已创建任务。
+
+## 实现入口
+
+| 环节 | 维护位置 |
+|---|---|
+| 通话入口、桥接与供应商适配 | [通话 API](../backend/api/voice.py)、[桥接](../backend/voice/bridge.py)、[Provider](../backend/voice/provider.py) |
+| Web 悬浮窗与状态 | [Web 语音模块](../frontend-v2/src/features/voice) |
+| App 音频会话、中断与恢复 | [Flutter 语音模块](../mobile/lib/features/voice) |
+| 交办、任务确认与已选答案 | [个人助理 V2](PERSONAL_ASSISTANT_DESIGN_V2.md)、[语音交办进度](plans/VOICE_DISPATCH_PLAN_20261112.md) |
+
+通话的产品状态、提示和权限沿用本文。定位单端回归时同时检查前后台切换、音频中断、WebSocket 断连和返回任务页后的恢复。

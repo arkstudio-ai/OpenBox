@@ -10,7 +10,7 @@ import '../models/ui_mode.dart';
 import '../router/paths.dart';
 import 'toast.dart';
 
-/// 界面模式 — Light or 专业 (docs `LIGHT_MODE_PLAN.md` §4.7 #9). Two cards;
+/// 界面模式 — Light or 专业 (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.7 #9). Two cards;
 /// choosing one saves it and opens that mode's home, so the switch is seen
 /// to take effect rather than waiting for the next launch.
 ///

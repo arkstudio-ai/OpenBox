@@ -22,4 +22,4 @@ upstream output through the browser, then fed the browser-downloaded OpenBox
 bundle into upstream `readOkfBundle` and `okfDocToPage`. Five knowledge pages were
 recognized; the six raw references were skipped as pages, as intended. Local
 run evidence and reproduction entry points are listed in
-`docs/WIKI_PLATFORM_IMPLEMENTATION.md`.
+`4bb0d546:docs/WIKI_PLATFORM_IMPLEMENTATION.md`.

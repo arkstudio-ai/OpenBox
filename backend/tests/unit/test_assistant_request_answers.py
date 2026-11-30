@@ -1,4 +1,4 @@
-"""Answering for the user, relaxed for file choices and gated by risk (docs/ASSISTANT_VOICE_FIX_PLAN.md 3.1).
+"""Answering for the user, relaxed for file choices and gated by risk (4bb0d546:docs/ASSISTANT_VOICE_FIX_PLAN.md 3.1).
 
 A file-choice question is the assistant's to answer: with an option that needs
 no file, or with the user's own files. Such an answer, one about money,

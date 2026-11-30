@@ -1,4 +1,4 @@
-"""voice.dispatch_mode=server, plan M2 (docs/VOICE_DISPATCH_PLAN_20261112.md §4.2, §4.3, §4.8): an unsupported
+"""voice.dispatch_mode=server, plan M2 (docs/plans/VOICE_DISPATCH_PLAN_20261112.md §4.2, §4.3, §4.8): an unsupported
 status is taken back, a result the user spoke over is offered once more, progress goes on within a budget."""
 from tests.support.voice_fakes import audio, done, event, item, started, transcript
 from tests.unit.test_voice_dispatch_route import routed

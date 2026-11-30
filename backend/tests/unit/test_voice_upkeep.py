@@ -1,4 +1,4 @@
-"""Long calls (docs/ASSISTANT_VOICE_FIX_PLAN.md §5.3): summaries, deleted items, a fresh provider session."""
+"""Long calls (4bb0d546:docs/ASSISTANT_VOICE_FIX_PLAN.md §5.3): summaries, deleted items, a fresh provider session."""
 import asyncio
 from datetime import datetime
 

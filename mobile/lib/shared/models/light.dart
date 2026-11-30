@@ -249,7 +249,7 @@ class LightEntry {
   final String kind;
 
   /// An in-app action instead of a topic chat: `voice_call` dials the
-  /// assistant from the card (docs `LIGHT_MODE_I18N_PLAN.md` §3).
+  /// assistant from the card (docs `4bb0d546:docs/LIGHT_MODE_I18N_PLAN.md` §3).
   final String? action;
   final String skill;
   final String? defaultTier;

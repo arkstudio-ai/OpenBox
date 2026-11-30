@@ -86,10 +86,10 @@
 
 ## 测试
 
-环境和 `test-baseline-a9da02c8.md` 一样：主检出的 `.venv`，import 解析到 worktree，`TRAJECTORY_RECORDING_ENABLED=false`、`LITELLM_MODE=PRODUCTION`、`LITELLM_LOCAL_MODEL_COST_MAP=True`，没有私有配置、PostgreSQL、Redis。
+环境和 `4bb0d546:docs/kernel-refactor/test-baseline-a9da02c8.md` 一样：主检出的 `.venv`，import 解析到 worktree，`TRAJECTORY_RECORDING_ENABLED=false`、`LITELLM_MODE=PRODUCTION`、`LITELLM_LOCAL_MODEL_COST_MAP=True`，没有私有配置、PostgreSQL、Redis。
 
 - `make check-kernel`：四个提交每个都是 25 项通过。
-- 依赖内核的那一批（`baseline-tools/select_kernel_tests.py` 选出 387 个文件），加上 import 或替换了记忆模块、或碰到这次改动的调用点的测试文件（按 import 和替换目标 grep，多出 53 个），合计 440 个文件，一个文件一个 pytest 进程，每个 600 秒上限，四批并行：6,339 个用例，0 失败，0 出错，0 超时，122 个跳过，都是要 PostgreSQL 的。没有失败，所以没有要拿到 `main@23d2ae4a` 的导出上对照的用例。
+- 依赖内核的那一批（`backend/tests/manual/kernel_baseline/select_kernel_tests.py` 选出 387 个文件），加上 import 或替换了记忆模块、或碰到这次改动的调用点的测试文件（按 import 和替换目标 grep，多出 53 个），合计 440 个文件，一个文件一个 pytest 进程，每个 600 秒上限，四批并行：6,339 个用例，0 失败，0 出错，0 超时，122 个跳过，都是要 PostgreSQL 的。没有失败，所以没有要拿到 `main@23d2ae4a` 的导出上对照的用例。
 - 新加的两个文件都在里面：`test_memory_turn_context.py` 15 个，`test_memory_settlement_participant.py` 7 个。前者的三个真实循环用例另外在 `main@23d2ae4a` 的导出上跑过，也通过，说明它们钉住的是原有行为。
 
 ## 本波改到的别人范围里的文件
@@ -101,4 +101,4 @@
 
 - `make check-kernel`。
 - `cd backend && .venv/bin/python -m pytest tests/unit/test_memory_turn_context.py tests/unit/test_memory_settlement_participant.py tests/unit/test_memory_plugin.py -q -p no:cacheprovider`。
-- 依赖内核的那一批按 `test-baseline-a9da02c8.md` 的"评估点怎么对照"跑，结果见下。
+- 依赖内核的那一批按 `4bb0d546:docs/kernel-refactor/test-baseline-a9da02c8.md` 的"评估点怎么对照"跑，结果见下。

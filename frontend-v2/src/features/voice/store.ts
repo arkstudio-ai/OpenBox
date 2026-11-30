@@ -1,4 +1,4 @@
-// The one call in this tab (docs/VOICE_CALL_WEB.md §7). Module-level, so a call
+// The one call in this tab (4bb0d546:docs/VOICE_CALL_WEB.md §7). Module-level, so a call
 // survives route changes, drawers and settings pages. The session does the
 // work; this keeps what the window shows and the call's latency marks.
 import { create } from "zustand"

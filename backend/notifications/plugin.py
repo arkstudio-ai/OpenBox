@@ -1,7 +1,7 @@
 """Push and inbox notices for durable questions, approvals and finished runs.
 
 The kernel used to call ``notifications.events`` itself from question/ and
-permission/ (docs/kernel-refactor/assistant-interaction.md). These hooks call
+permission/ (docs/kernel-refactor/plugin-interfaces.md). These hooks call
 the same functions at the same points, in the same transactions, so the
 notification row locks (``auth.mobile.lock_notification``) are taken where
 they were. Each method resolves the function when it is called.

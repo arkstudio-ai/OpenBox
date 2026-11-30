@@ -1,4 +1,4 @@
-"""The one line a telling's status comes from (docs/VOICE_DISPATCH_PLAN_20261112.md §4.2).
+"""The one line a telling's status comes from (docs/plans/VOICE_DISPATCH_PLAN_20261112.md §4.2).
 
 voice.dispatch_mode=server only. The server writes what it verified: which task, and one of the status
 words the task card already uses (在做 / 等你 / 停了 / 做完了 / 出错了) or one of the two handover words

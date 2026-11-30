@@ -1,4 +1,4 @@
-// The assistant's top-bar entry (docs/VOICE_CALL_WEB.md §2), beside "我的任务"
+// The assistant's top-bar entry (4bb0d546:docs/VOICE_CALL_WEB.md §2), beside "我的任务"
 // and in its style. During a call it brings the window back instead of dialling again.
 import { Phone } from "lucide-react"
 import { useTranslation } from "react-i18next"

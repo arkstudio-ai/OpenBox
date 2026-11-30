@@ -5,7 +5,7 @@
 * ``GET  /api/light/recent``  → latest image/video results grouped by conversation
 * ``GET/PUT /api/light/mode`` → ``ui_mode`` (light | pro)
 * ``GET/PUT /api/light/language`` → ``ui_language`` (zh-CN | en-US | vi-VN), the stored copy of the App's
-  language setting; every request also sends it as ``Accept-Language`` (docs/LIGHT_MODE_I18N_PLAN.md §2.1)
+  language setting; every request also sends it as ``Accept-Language`` (4bb0d546:docs/LIGHT_MODE_I18N_PLAN.md §2.1)
 * ``/api/light/autopilot``     → 省心托管: create from a result, list, pause/resume/change, cancel
 """
 from decimal import Decimal

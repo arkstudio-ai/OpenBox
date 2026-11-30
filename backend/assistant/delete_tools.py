@@ -1,6 +1,6 @@
 """Deleting a project, a conversation or a task on the user's explicit request.
 
-docs/ASSISTANT_VOICE_FIX_PLAN.md 4 under the deletion boundary (backend/AGENTS.md,
+4bb0d546:docs/ASSISTANT_VOICE_FIX_PLAN.md 4 under the deletion boundary (backend/AGENTS.md,
 docs/DELETION_BOUNDARY.md): nothing is deleted on inference. The model names one
 of the user's own targets in this workspace and cites the user's words; the tool
 reads the impact from the database and shows it on a confirmation card in the

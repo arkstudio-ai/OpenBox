@@ -174,7 +174,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: Paths.app,
         builder: (context, state) => const _EmptyChatRoute(),
       ),
-      // Light 模式 (docs `LIGHT_MODE_PLAN.md` §4.2): the four tabs and the
+      // Light 模式 (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.2): the four tabs and the
       // topic pages. Lives beside `/app`; `authRedirect` picks the home.
       lightShellRoute(resources: composerResourceSlot),
       ...lightRoutes(resources: composerResourceSlot),

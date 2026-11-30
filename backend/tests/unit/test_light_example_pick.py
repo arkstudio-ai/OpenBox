@@ -1,4 +1,4 @@
-"""The Light example card (docs/LIGHT_EXAMPLE_PICK_PLAN.md): which examples it shows, what the answer
+"""The Light example card (docs/plans/LIGHT_EXAMPLE_PICK_PLAN.md): which examples it shows, what the answer
 writes, and what the prompt holds afterwards."""
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace

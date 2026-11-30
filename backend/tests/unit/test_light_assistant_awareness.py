@@ -1,5 +1,5 @@
 """The personal assistant knows which interface the user is in and what the Light home offers
-(docs/LIGHT_MODE_IMPL_PLAN.md §11): the prompt section, the four Light work types, the light.entries tool."""
+(4bb0d546:docs/LIGHT_MODE_IMPL_PLAN.md §11): the prompt section, the four Light work types, the light.entries tool."""
 import pytest
 from sqlalchemy import func, select
 
@@ -69,7 +69,7 @@ async def test_light_mode_lists_the_home_directory_with_availability_and_links(f
     assert "不出现模型名" in section and "light.entries" in section
     # 2026-11-07: on the phone the owner cannot tap a link, and a redirect must not sound like a handover
     # The phone's dispatch rule lives in the voice-turn block (voice/prompt.py PHONE_DISPATCH); Light only
-    # points at it, so there is no second wording to drift (docs/VOICE_DISPATCH_PLAN_20261112.md §4.6).
+    # points at it, so there is no second wording to drift (docs/plans/VOICE_DISPATCH_PLAN_20261112.md §4.6).
     assert "派活规则以那段来电上下文里写的为准" in section
     assert "不能说「已交办」「正在处理」" in section and "用页面上选好的那款做" in section
     # never the internals the Light rules forbid

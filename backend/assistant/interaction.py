@@ -1,7 +1,7 @@
 """The personal assistant's part in durable questions, approvals and run ends.
 
 These are the hooks question/, permission/ and question/runtime.py used to
-import from the assistant (docs/kernel-refactor/assistant-interaction.md). Each
+import from the assistant (docs/kernel-refactor/plugin-interfaces.md). Each
 method resolves the assistant function when it is called, so the same function
 runs with the same arguments, at the same point, in the same transaction and
 after the same locks as before, and a test that patches the function still

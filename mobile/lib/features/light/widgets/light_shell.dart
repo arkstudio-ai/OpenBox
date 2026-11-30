@@ -5,7 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/i18n/i18n.dart';
 
-/// The four tabs of Light 模式 (docs `LIGHT_MODE_PLAN.md` §4.2): 首页 / 助理 /
+/// The four tabs of Light 模式 (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.2): 首页 / 助理 /
 /// 消息 / 我的 on a `StatefulShellRoute`, each branch keeping its own state.
 /// The app layer supplies the badge counts; this widget only draws the bar.
 ///

@@ -118,7 +118,7 @@ async def test_undecodable_frame_fails_before_upload(monkeypatch, source):
     oss.put_object.assert_not_awaited()
 
 
-# From the production base c1185d18 (docs/kernel-refactor/production-alignment.md).
+# From the production base c1185d18 (4bb0d546:docs/kernel-refactor/production-alignment.md).
 def _frame(size):
     data = BytesIO()
     Image.new('RGB', size).save(data, format='PNG')

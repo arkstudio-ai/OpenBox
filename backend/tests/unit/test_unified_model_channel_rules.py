@@ -2,7 +2,7 @@
 
 Off, the recorded wire (tests/unit/test_model_adapter_wire.py) is unchanged.
 On, the Responses channel differs only where the two channels used to
-(docs/kernel-refactor/model-adapter.md, "有意保留的差别"):
+(4bb0d546:docs/kernel-refactor/model-adapter.md, "有意保留的差别"):
 
 - a chat reply cut at ``max_output_tokens`` is kept and marked truncated,
   exactly as LiteLLM keeps a ``length`` reply; a cut without text, or with

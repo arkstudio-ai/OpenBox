@@ -1,6 +1,6 @@
 # 移动通知接口与单手机登录
 
-已接通通知基础设施、业务触发、生命周期上报和设置入口，支持 iOS APNs、Android 极光，以及最后一部手机登录生效。服务端配置与初次迁移见 [发布记录](MOBILE_PUSH_DEPLOY_20260910.md)。
+已接通通知基础设施、业务触发、生命周期上报和设置入口，支持 iOS APNs、Android 极光，以及最后一部手机登录生效。服务端配置与初次迁移见 [发布记录](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/MOBILE_PUSH_DEPLOY_20260910.md)。
 
 系统通知只在 App 不可见或超时推断离线时允许投递；所有前台页面都保持安静。Android 小米通道已启用，其余厂商适配器及配置入口也已接入，参数配置见 [Android 厂商推送配置](ANDROID_PUSH_VENDORS.md)。
 

@@ -7,7 +7,7 @@ import '../models/ui_mode.dart';
 import 'auth_store.dart';
 import 'providers.dart';
 
-/// Per-account interface mode (docs `LIGHT_MODE_IMPL_PLAN.md` §4.2 T1). The
+/// Per-account interface mode (docs `4bb0d546:docs/LIGHT_MODE_IMPL_PLAN.md` §4.2 T1). The
 /// server copy (`extra.ui_mode`, read and written through `/api/light/mode`)
 /// is the truth; a device cache bridges the first paint and an offline start
 /// so the router can pick the right home before the network answers.

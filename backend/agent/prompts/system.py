@@ -970,7 +970,7 @@ PROMPT_GEMINI_RELAXED = _apply_once(PROMPT_GEMINI, _GEMINI_RELAXED_EDITS)
 # And every tool the prompt tells the model to use must be one it can see or
 # fetch: tool-specific text is gated on the agent's eligible tool set, the
 # per-tool fragments with required tools that section 4.9 of
-# docs/TOOL_SCHEMA_DEFERRED_LOADING_PLAN.md asked for.
+# 4bb0d546:docs/TOOL_SCHEMA_DEFERRED_LOADING_PLAN.md asked for.
 
 #: Tools every variant's prose is written around. They are in the
 #: whitelist of each agent that uses these prompts (build, plan), so their

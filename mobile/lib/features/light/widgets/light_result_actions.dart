@@ -16,7 +16,7 @@ import '../state/light_start.dart';
 import 'autopilot_switch.dart';
 
 /// The result card's own buttons on a Light topic page (docs
-/// `LIGHT_MODE_PLAN.md` §4.3 ④ 成片卡): save to the album, publish to Douyin
+/// `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.3 ④ 成片卡): save to the album, publish to Douyin
 /// (or, without a desktop, the page that unlocks it), and make another one in
 /// the same conversation. Publishing and "another" are ordinary chat turns,
 /// so the agent keeps the context of this result.

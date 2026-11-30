@@ -1,4 +1,4 @@
-"""Three interface languages on the server (docs/LIGHT_MODE_I18N_PLAN.md §2.1, §2.2, §2.4).
+"""Three interface languages on the server (4bb0d546:docs/LIGHT_MODE_I18N_PLAN.md §2.1, §2.2, §2.4).
 
 The language pipe (``Accept-Language`` → ``request.state`` → ``current_user["ui_language"]``, the stored
 ``extra.ui_language``), the three ``entries.<lang>.json`` files and their purity rules, the notification

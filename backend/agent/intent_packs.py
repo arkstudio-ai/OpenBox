@@ -3,7 +3,7 @@
 An intent pack names a few platform tools whose definitions the portable
 planner sends on the first step, before any discovery, when the current user
 turn asks for that kind of work (an explicit trigger) or durable product state
-needs the controls (an active trigger). docs/TOOL_SCHEMA_DEFERRED_LOADING_PLAN.md
+needs the controls (an active trigger). 4bb0d546:docs/TOOL_SCHEMA_DEFERRED_LOADING_PLAN.md
 sections 4.4 and 4.5; docs/KERNEL_DSH_COMPARISON_20261128.md section 21, B3.
 
 The kernel owns the mechanism only:

@@ -504,7 +504,7 @@ async def accept_inbox_item_locked(
     else:
         # An ordinary input route may have checked for a Task just before a
         # link committed. Recheck under the Session lock before inserting it.
-        # Not a session-kind policy (docs/kernel-refactor/round2-wave3.md): it is
+        # Not a session-kind policy (4bb0d546:docs/kernel-refactor/round2-wave3.md): it is
         # the assistant's admission rule for every other kind's linked sessions,
         # waiting for an in-transaction admission check at input acceptance.
         if owner.kind != "assistant" and origin != "system_recovery":

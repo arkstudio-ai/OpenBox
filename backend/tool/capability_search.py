@@ -96,7 +96,7 @@ def _rank(
 # Once names are visible (the A3 listing), the model names every tool it will
 # need in one call and each name is answered in one line, instead of five-line
 # search blocks that crowd the result budget. The rules of
-# docs/TOOL_SCHEMA_DEFERRED_LOADING_PLAN.md 2.3, 2.4 and 4.6 still hold: only
+# 4bb0d546:docs/TOOL_SCHEMA_DEFERRED_LOADING_PLAN.md 2.3, 2.4 and 4.6 still hold: only
 # the step's discovery frontier is revealed; nothing becomes callable in this
 # response; a name that is unknown, denied or outside the frontier gets the
 # same words, so the answer never confirms that a hidden tool exists; the

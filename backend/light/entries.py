@@ -1,11 +1,11 @@
 """The Light home: which buttons exist, what each one leads to, and how it opens.
 
 Server-side JSON so copy and defaults change with a backend restart, not an
-App release (docs/LIGHT_MODE_PLAN.md §4.3, §4.5). Availability is not here:
+App release (4bb0d546:docs/LIGHT_MODE_PLAN.md §4.3, §4.5). Availability is not here:
 it depends on the workspace (plan, desktop, bound platforms) and is computed
 in ``light/mode.py`` when the list is served.
 
-Three files, one per interface language (docs/LIGHT_MODE_I18N_PLAN.md §2.4):
+Three files, one per interface language (4bb0d546:docs/LIGHT_MODE_I18N_PLAN.md §2.4):
 ``entries.zh-CN.json`` is the structure plus the Chinese copy; ``entries.en-US.json``
 and ``entries.vi-VN.json`` hold copy only (title, subtitle, price_hint, step and
 subtype labels, sample label/description/needs, the opening card), matched by
@@ -88,7 +88,7 @@ class Entry(BaseModel):
     subtitle: str = Field(default="", max_length=60)
     kind: str = Field(pattern=r"^(primary|secondary|coming_soon)$")
     #: An in-app action instead of a topic chat: ``voice_call`` dials the personal assistant
-    #: (docs/LIGHT_MODE_I18N_PLAN.md §3). Such an entry has no skill, steps or opening card.
+    #: (4bb0d546:docs/LIGHT_MODE_I18N_PLAN.md §3). Such an entry has no skill, steps or opening card.
     action: Literal["voice_call"] | None = None
     skill: str = Field(default="", max_length=64)
     default_tier: str | None = Field(default=None, pattern=r"^(ultra|high|medium|low|fast)$")

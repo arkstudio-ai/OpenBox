@@ -1,4 +1,4 @@
-"""voice.dispatch_mode=server, the rest of M1 (docs/VOICE_DISPATCH_PLAN_20261112.md §4.2, §4.3, §4.8):
+"""voice.dispatch_mode=server, the rest of M1 (docs/plans/VOICE_DISPATCH_PLAN_20261112.md §4.2, §4.3, §4.8):
 status from one verified line, the opened task card said once, the conclusion first, a change bound to its card."""
 import json
 

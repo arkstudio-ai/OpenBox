@@ -1,4 +1,4 @@
-"""Lite view routes on the worker (docs/SESSION_TRAJECTORY_LITE_PLAN.md §6.3): authorization, audit, shapes."""
+"""Lite view routes on the worker (4bb0d546:docs/SESSION_TRAJECTORY_LITE_PLAN.md §6.3): authorization, audit, shapes."""
 from datetime import datetime, timezone
 
 import httpx

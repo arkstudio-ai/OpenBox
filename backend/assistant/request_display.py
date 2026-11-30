@@ -23,7 +23,7 @@ TTL_SECONDS = 300
 DOMAIN = b"assistant-request-display-v1:"
 DISPLAYED = "assistant.request.displayed"
 #: Where else a complete display can happen: a call reads the whole request
-#: aloud (docs/ASSISTANT_VOICE_FIX_PLAN.md 1.3). No channel means the card UI.
+#: aloud (4bb0d546:docs/ASSISTANT_VOICE_FIX_PLAN.md 1.3). No channel means the card UI.
 CHANNELS = frozenset({"voice"})
 
 

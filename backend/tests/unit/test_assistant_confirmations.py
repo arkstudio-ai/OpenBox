@@ -1,6 +1,6 @@
 """One confirmation-card protocol for every high-risk assistant action, on real SQL.
 
-docs/ASSISTANT_VOICE_FIX_PLAN.md 1.2: a card in the main session says what will
+4bb0d546:docs/ASSISTANT_VOICE_FIX_PLAN.md 1.2: a card in the main session says what will
 be done and, on its second line, the impact; 确认 lets exactly that input through
 once; an unanswered card expires after ten minutes and the next call asks
 again. 1.3: a call lists the waiting cards (pending_cards) and answers them

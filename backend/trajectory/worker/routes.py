@@ -1,7 +1,7 @@
 """Admin trajectory HTTP API served by the trajectory worker (SPEC §8.12).
 
 Paths, parameters, responses, error mapping, no-store headers and audit actions
-are the contract of docs/trajectory-rearch/maps/api.md §2. Additive parts:
+are the contract of 4bb0d546:docs/trajectory-rearch/maps/api.md §2. Additive parts:
 ``expand=refs`` on record detail, ``GET .../blobs/{sha256}``, ``?meta=1`` on
 payloads and ``capabilities.refs`` in the session header. No session or
 execution mutator is reachable from here.
@@ -164,7 +164,7 @@ async def records(session_id: str, through_seq: str | None = None, before: str |
                                                    limit=limit, kind=kind, status=status, agent_id=agent_id, **extra))
 
 
-# -- Lite view (docs/SESSION_TRAJECTORY_LITE_PLAN.md §6.3): users, a user's turns, one turn, the label dictionary --
+# -- Lite view (4bb0d546:docs/SESSION_TRAJECTORY_LITE_PLAN.md §6.3): users, a user's turns, one turn, the label dictionary --
 
 @router.get("/users")
 @errors

@@ -13,7 +13,7 @@ A desktop belongs to one workspace, and a slug is unique only per (workspace,
 user), so a directory is compared with the projects of the workspace that owns
 the desktop being scanned. Another tenant having deleted a project of the same
 name says nothing about this directory. When the owning workspace is not known
-nothing is moved and nothing is purged (docs/kernel-refactor/project-reaper.md).
+nothing is moved and nothing is purged (4bb0d546:docs/kernel-refactor/project-reaper.md).
 """
 from __future__ import annotations
 

@@ -7,7 +7,7 @@ idempotent record so the same video is never analysed (and billed) twice for
 one person. The sampling itself runs in the person's sandbox with ffmpeg —
 the bytes never pass through the backend.
 
-Hard rule (measured 2026-09-09, docs/spikes/M0_AUTOPILOT_SPIKES_20260909.md §B):
+Hard rule (measured 2026-09-09, 4bb0d546:docs/spikes/M0_AUTOPILOT_SPIKES_20260909.md §B):
 with no frames the model invents the picture in confident detail. Fewer than
 ``video_analysis.min_frames`` uploaded frames is a failure, never a text-only
 fallback.

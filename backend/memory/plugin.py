@@ -6,7 +6,7 @@ kernel imports nothing from ``memory``. The entry point registers two units
 into ``agent.extensions.KernelExtensions``:
 
 - ``MemoryCleanup`` carries the obligations that never stop with the feature
-  (9.1 rule 7, docs/LONG_TERM_MEMORY_IMPLEMENTATION.md "遗忘语义"): the index
+  (9.1 rule 7, 4bb0d546:docs/LONG_TERM_MEMORY_IMPLEMENTATION.md "遗忘语义"): the index
   worker delivers DELETE/REVOKE outbox events whatever the rollout flags,
   reconciles pending deletions, expires memories and purges expired debug
   snapshots; the document worker finishes removing deleted files' originals.

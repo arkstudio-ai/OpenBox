@@ -2,7 +2,7 @@
 
 The names are the contract with ``trajectory.ops.cms`` and the gw2 drills, so a
 snapshot always lists every one of them: those of SPEC §8.13, then those wave 3
-added (docs/trajectory-rearch/WAVE3.md, shared contract 5). The registry is
+added (4bb0d546:docs/trajectory-rearch/WAVE3.md, shared contract 5). The registry is
 process-wide and thread-safe (blob uploads and file scans may report from
 worker threads), and recording a value never raises. The worker services set
 the gauges of their own loops; ``TraceDbSizeSampler`` samples
@@ -30,7 +30,7 @@ COUNTERS = (
     # Wave 3 (shared contract 5).
     "blob_put_raw_bytes", "audit_dead_letters", "failed_batches",
     "read_rejected", "read_timed_out", "read_too_large",
-    # Lite view (docs/SESSION_TRAJECTORY_LITE_PLAN.md §14): failed turns announced to the platform admins.
+    # Lite view (4bb0d546:docs/SESSION_TRAJECTORY_LITE_PLAN.md §14): failed turns announced to the platform admins.
     "turn_alerts_sent",
 )
 GAUGES = (

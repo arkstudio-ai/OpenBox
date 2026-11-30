@@ -523,7 +523,7 @@ class VoiceConfig(BaseModel):
     """Realtime voice calls through a Bailian Omni or Audio model.
 
     The key never leaves the backend; an empty ``api_key`` falls back to
-    DASHSCOPE_API_KEY (docs/VOICE_CALL_BACKEND.md §3).
+    DASHSCOPE_API_KEY (4bb0d546:docs/VOICE_CALL_BACKEND.md §3).
     """
 
     enabled: bool = False
@@ -561,7 +561,7 @@ class VoiceConfig(BaseModel):
     summary_model: str = "openai/qwen3.8-flash"
     # QA only: log each turn's transcript to check the front desk invents nothing.
     debug_transcripts: bool = False
-    # Who decides that the user's words are work to hand over (docs/VOICE_DISPATCH_PLAN_20261112.md §4.1).
+    # Who decides that the user's words are work to hand over (docs/plans/VOICE_DISPATCH_PLAN_20261112.md §4.1).
     # model: the realtime model calls assistant_ask, checked only after a reply that did not. server: every
     # utterance is routed by route_model as it is heard and work is handed over by the server itself.
     # dispatch_server_users puts single users on "server" while the mode stays "model".
@@ -650,7 +650,7 @@ class VideoAnalysisConfig(BaseModel):
 
 
 class VideoComposeConfig(BaseModel):
-    """Cloud composition of an OpenBox timeline (docs/VIDEO_RENDER_ENGINE_SELECTION.md).
+    """Cloud composition of an OpenBox timeline (4bb0d546:docs/VIDEO_RENDER_ENGINE_SELECTION.md).
 
     The renderer is Aliyun IMS; assets are read from and the MP4 is written to
     the configured OSS asset bucket, so nothing leaves the account. IMS must be

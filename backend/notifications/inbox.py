@@ -111,7 +111,7 @@ def validate_link(link, *, first_party: bool = False) -> dict | None:
         if isinstance(link.get("jobId"), str):
             out["jobId"] = link["jobId"]
     elif kind == "admin_trajectory_turn":
-        # The lite trajectory view of one turn (docs/SESSION_TRAJECTORY_LITE_PLAN.md §14); admins only, no workspace.
+        # The lite trajectory view of one turn (4bb0d546:docs/SESSION_TRAJECTORY_LITE_PLAN.md §14); admins only, no workspace.
         for field in ("userId", "sessionId", "turnId"):
             value = link.get(field)
             if not isinstance(value, str) or not 1 <= len(value) <= 128:

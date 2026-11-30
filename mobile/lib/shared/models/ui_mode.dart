@@ -1,4 +1,4 @@
-/// Which interface the account uses (docs `LIGHT_MODE_PLAN.md` §4): `light`
+/// Which interface the account uses (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4): `light`
 /// is the four-tab home built for a shop owner, `pro` the full workspace with
 /// its drawer. Deliberately not `ColorMode.light`, which is about colours.
 library;

@@ -1,4 +1,4 @@
-"""Lite admin view (docs/SESSION_TRAJECTORY_LITE_PLAN.md): turn summaries, their reads and the label dictionary."""
+"""Lite admin view (4bb0d546:docs/SESSION_TRAJECTORY_LITE_PLAN.md): turn summaries, their reads and the label dictionary."""
 from datetime import datetime, timedelta, timezone
 
 import pytest

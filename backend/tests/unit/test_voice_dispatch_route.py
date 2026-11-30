@@ -1,5 +1,5 @@
 """voice.dispatch_mode=server: the user's words are routed as they are heard, and work is handed over by the
-server whether or not the spoken reply remembers to (docs/VOICE_DISPATCH_PLAN_20261112.md §4.1)."""
+server whether or not the spoken reply remembers to (docs/plans/VOICE_DISPATCH_PLAN_20261112.md §4.1)."""
 import json
 
 import pytest

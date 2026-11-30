@@ -5,7 +5,7 @@ A plain value: which resource, which control epoch, and who held control
 (``assistant/resource_control.py``) issues and validates fences and re-exports
 this type; the kernel's effect ledger only records one with an effect and
 hands it back. Moved here unchanged so the ledger no longer imports the
-assistant (docs/kernel-refactor/assistant-outcomes.md).
+assistant (docs/kernel-refactor/plugin-interfaces.md).
 """
 from dataclasses import dataclass
 

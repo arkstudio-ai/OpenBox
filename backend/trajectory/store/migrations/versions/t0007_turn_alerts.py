@@ -1,4 +1,4 @@
-"""Failed-turn alerts (docs/SESSION_TRAJECTORY_LITE_PLAN.md §14): when a turn's failure was announced.
+"""Failed-turn alerts (4bb0d546:docs/SESSION_TRAJECTORY_LITE_PLAN.md §14): when a turn's failure was announced.
 
 Rows that are already ``failed`` when this runs are stamped as announced so the
 first worker pass after the upgrade does not notify about history.

@@ -1,4 +1,4 @@
-"""Light example pick: a scene on each example, and the pick on the conversation (docs/LIGHT_EXAMPLE_PICK_PLAN.md).
+"""Light example pick: a scene on each example, and the pick on the conversation (docs/plans/LIGHT_EXAMPLE_PICK_PLAN.md).
 
 ``light_examples.scene`` is what the piece was made for (a poster's purpose, a
 cut's type, a menu's style); ``pick_count`` is how often owners chose it on the

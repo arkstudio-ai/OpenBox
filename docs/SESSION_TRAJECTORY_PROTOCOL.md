@@ -2,7 +2,7 @@
 
 本文件概述轨迹改造后业务 backend（生产者）、spool、轨迹 worker 与超管接口之间的约定，取代 v1 的业务事务内记录器（已下线）。
 字段级细节以 [trajectory-rearch/SPEC.md](trajectory-rearch/SPEC.md) §3–§8 为准，SPEC 顶部的 “Scope changes after v1” 优先于其正文；
-UI 字段见 [UI 字段规格](SESSION_TRAJECTORY_UI_SPEC.md)，部署见 [deploy/gw2/RUNBOOK.md](../deploy/gw2/RUNBOOK.md)。
+UI 字段见 [UI 字段规格](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/SESSION_TRAJECTORY_UI_SPEC.md)，部署见 [deploy/gw2/RUNBOOK.md](../deploy/gw2/RUNBOOK.md)。
 旧录制（v1 数据）不保留，也没有转换工具。
 
 ## 1. 开关
@@ -137,3 +137,9 @@ WebSocket 协议不变。提示 `trajectory.available` 的 data 为 `{user_id,ow
 - **归档**：事件投影后写成 OSS 段（zstd，读回校验 sha256），PostgreSQL 日分区在 `TRAJECTORY_HOT_DAYS`（7 天）后删除；
   幂等键保留 `TRAJECTORY_DEDUPE_DAYS`（3 天），导出保留 `TRAJECTORY_EXPORT_RETENTION_DAYS`（30 天）。
 - **spool**：文件在摄取事务提交后删除；总预算 `TRAJECTORY_SPOOL_MAX_BYTES`（2 GiB），超出后新行丢弃并记 gap。
+
+## 回放与容量
+
+回放遇到检查点响应 413 时，退回到保持原 watermark 的分页事件流。单个事件仍超限则显示明确错误，避免重复读取同一检查点。原始输入被生产者丢弃时，gap 标记记录缺口。该标记无法恢复已丢弃的正文。
+
+Lite 监控按用户、轮次、轮详情组织。读模型的补算及发布顺序见[部署手册](../deploy/gw2/RUNBOOK.md)，工作进程与存储保证见[轨迹架构](trajectory-rearch/SPEC.md)，容量目标见[容量计划](plans/CHAT_CAPACITY_PLAN.md)。

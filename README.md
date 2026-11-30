@@ -21,7 +21,7 @@ English | [中文](README.zh-CN.md)
 - **Realtime voice calls** (`backend/voice/`): a phone front desk for the assistant, in a floating window on web and on a call page on mobile. It tells task results during the call, and calls are billed in credits.
 - **Redesigned sidebar** on web and mobile. On the web, search also reads message content.
 
-Personal assistant and the new sidebar have no switch. Long-term memory and voice are off until configured. Switches, migrations and the rehearsal of the production upgrade are in [docs/MEMORY_ASSISTANT_VOICE_RELEASE_20261008.md](docs/MEMORY_ASSISTANT_VOICE_RELEASE_20261008.md) (Chinese).
+Personal assistant and the new sidebar have no switch. Long-term memory and voice are off until configured. See the [deployment guide](docs/DEPLOY.md) and the [versioned upgrade rehearsal](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/MEMORY_ASSISTANT_VOICE_RELEASE_20261008.md).
 
 ---
 
@@ -141,7 +141,6 @@ OpenBox/
 │   ├── api/ · auth/ · db/ · bus/ · cache/ · blob/
 │   └── main.py
 ├── frontend-v2/      # Primary React 19 UI (active development)
-├── frontend/         # Legacy v1 UI (migration reference only)
 ├── mobile/           # Flutter app (iOS / Android)
 ├── demos/            # standalone demos (realtime voice)
 ├── container/        # sandbox image (action_server)
@@ -187,9 +186,7 @@ The v2 production image is defined in `frontend-v2/Dockerfile`. How that image i
 
 ## Documentation
 
-Design docs in [`docs/`](docs/): `OPENAGENT_DESIGN.md` (agent architecture), `FRONTEND_DESIGN.md`, `API_INTERFACES.md`, `MULTI_USER_STORAGE_PLAN.md`, `CRON_SYSTEM_PLAN.md`, `PTY_UPGRADE_PLAN.md`, `PERFORMANCE_OPTIMIZATION.md`, [`DEPLOY.md`](docs/DEPLOY.md) (AWS dev + Alibaba Cloud prod deployment), [`LOGTO_PROD.md`](docs/LOGTO_PROD.md) (Logto SSO per environment), [`WUYING_SANDBOX.md`](docs/WUYING_SANDBOX.md) (running the sandbox on an Alibaba Cloud desktop).
-
-Long-term memory, the personal assistant and voice: [`MEMORY_ASSISTANT_VOICE_RELEASE_20261008.md`](docs/MEMORY_ASSISTANT_VOICE_RELEASE_20261008.md) (what changed and how to ship it), [`LONG_TERM_MEMORY_PLAN.md`](docs/LONG_TERM_MEMORY_PLAN.md), [`CONSUMER_KNOWLEDGE_IMPLEMENTATION.md`](docs/CONSUMER_KNOWLEDGE_IMPLEMENTATION.md), [`PERSONAL_ASSISTANT_DESIGN_V2.md`](docs/PERSONAL_ASSISTANT_DESIGN_V2.md), [`VOICE_CALL_SPEC.md`](docs/VOICE_CALL_SPEC.md), and the running log [`DEVLOG.md`](docs/DEVLOG.md).
+Start with the [documentation index](docs/README.md) or the [v2 agent architecture](docs/architecture.md). The [deployment guide](docs/DEPLOY.md) covers environments and rollback. The [history index](docs/history.md) links to versioned designs, release records and verification evidence.
 
 ---
 

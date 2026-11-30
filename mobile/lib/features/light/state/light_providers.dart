@@ -93,7 +93,7 @@ class LightConversation {
   bool get isTopic => session.lightEntry != null;
 }
 
-/// The 「对话」 list (docs `LIGHT_MODE_IMPL_PLAN.md` §4.2 T6): the workspace's
+/// The 「对话」 list (docs `4bb0d546:docs/LIGHT_MODE_IMPL_PLAN.md` §4.2 T6): the workspace's
 /// conversations — topic chats and plain ones alike — newest first, with the
 /// assistant's own view of them merged in where it answers.
 final lightConversationsProvider =

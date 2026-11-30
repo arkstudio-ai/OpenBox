@@ -140,9 +140,9 @@
   // rhart-image-n-g31-flash (Nano Banana 2); the last two require a runninghub.ai provider.
   // A doubao-seedream-* model id goes straight to Volcengine Ark with that provider's
   // credential (base_url https://ark.cn-beijing.volces.com/api/v3), for example
-  // doubao-seedream-5-0-pro-260628: see docs/VOLCENGINE_IMAGE_CHANNEL.md.
+  // doubao-seedream-5-0-pro-260628: see docs/media.md (Seedream parameter mapping).
   // Other models use the configured provider's compatible Images API.
-  // See docs/RUNNINGHUB_IMAGE_CHANNEL.md.
+  // See docs/media.md (RunningHub configuration).
   "image_generation": {
     // Settings exposes Default / RunningHub; the concrete RunningHub model is centrally managed.
     "runninghub_provider": "runninghub",
@@ -317,7 +317,7 @@
   },
 
   // Cloud composition of an OpenBox timeline on Aliyun IMS (video_compose tool;
-  // docs/VIDEO_RENDER_ENGINE_SELECTION.md). Reads shots from and writes the MP4
+  // 4bb0d546:docs/VIDEO_RENDER_ENGINE_SELECTION.md). Reads shots from and writes the MP4
   // to the OSS asset bucket — the same OSS_BUCKET / OSS_REGION from the env
   // file — so nothing leaves the account. Credentials are the Alibaba Cloud
   // access key the OSS transfer already uses (ALIBABA_CLOUD_ACCESS_KEY_ID /

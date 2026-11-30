@@ -1,6 +1,6 @@
 # 助理搬出内核：会话类型策略（第二轮第三波，2026-11-29）
 
-依据：`docs/KERNEL_DSH_COMPARISON_20261128.md` 9.1、第 16 节（因产品或会话类型而不同的行为归插件）；`assistant-probe.md`；`plugin-interfaces.md`、`prompt-structure.md`、`memory-stage2-3.md`、`core-split.md`；助理设计文档 `docs/PERSONAL_ASSISTANT_DESIGN.md`、`docs/PERSONAL_ASSISTANT_DESIGN_V2.md`。分支 `worktree-agent-a5f70a2915cf2c71c`，从 `main@a71883bf` 开出。没有推送，没有部署，没有改数据库结构。
+依据：`docs/KERNEL_DSH_COMPARISON_20261128.md` 9.1、第 16 节（因产品或会话类型而不同的行为归插件）；`4bb0d546:docs/kernel-refactor/assistant-probe.md`；`plugin-interfaces.md`、`4bb0d546:docs/kernel-refactor/prompt-structure.md`、`memory-stage2-3.md`、`4bb0d546:docs/kernel-refactor/core-split.md`；助理设计文档 `4bb0d546:docs/PERSONAL_ASSISTANT_DESIGN.md`、`docs/PERSONAL_ASSISTANT_DESIGN_V2.md`。分支 `worktree-agent-a5f70a2915cf2c71c`，从 `main@a71883bf` 开出。没有推送，没有部署，没有改数据库结构。
 
 这一波分三组并行：本组管内核里 `kind == "assistant"` 的分支，以及异常、挂起、提问以外剩下的助理 import；异常类型、Task 挂起、选 agent 和强制再走一步归"结局"组；`question/**` 和 Inbox 续跑归"交互"组。
 
@@ -74,7 +74,7 @@
 | `agent/inbox.py:504` | 关联了 Task 的普通会话只能经任务输入，否则 `AssistantError` | 结局组 | 留下：是调用方事务里的准入拒绝（试探 (i) 的 `LockedAdmissionGuard`），不是助理类型自己的行为 |
 | `agent/inbox.py:759` | 主会话的输入顺序 | 本组 | 已改：`select_turn_locked` |
 | `agent/inbox.py:1906` | 附件只留引用 | 本组 | 已改：`uses_sandbox` |
-| `agent/driver.py:1320` | 停止时结算汇报 | 结局组 | 留下（`driver.py`）；**合并时已改**：`RunParticipant.cancel_requested_locked`（`round2-wave3.md`） |
+| `agent/driver.py:1320` | 停止时结算汇报 | 结局组 | 留下（`driver.py`）；**合并时已改**：`RunParticipant.cancel_requested_locked`（`4bb0d546:docs/kernel-refactor/round2-wave3.md`） |
 | `question/runtime.py:767` | 取消会话时结算汇报 | 交互组 | 留下（`question/**`） |
 | `question/continuation.py:161` | 主会话的答复经 Inbox 续跑 | 交互组 | 留下（Inbox 续跑） |
 | `session/abort.py:263` | 中断说明以助理身份写 | 本组 | 已改：`interruption_marker` |
@@ -126,11 +126,11 @@
 
 ## 测试
 
-环境和 `test-baseline-a9da02c8.md` 一样：主检出的 `.venv`，import 解析到本 worktree（`agent.__file__`、`assistant.__file__` 核对过），`TRAJECTORY_RECORDING_ENABLED=false`、`LITELLM_MODE=PRODUCTION`、`LITELLM_LOCAL_MODEL_COST_MAP=True`，没有私有配置、Docker、Redis。输出都在 `/private/tmp/claude-501/-Volumes-fanxiang-workspace2-OpenBox/65ad3bdc-74f5-4847-8ff1-8d8816e34147/scratchpad/w3-kind/`。
+环境和 `4bb0d546:docs/kernel-refactor/test-baseline-a9da02c8.md` 一样：主检出的 `.venv`，import 解析到本 worktree（`agent.__file__`、`assistant.__file__` 核对过），`TRAJECTORY_RECORDING_ENABLED=false`、`LITELLM_MODE=PRODUCTION`、`LITELLM_LOCAL_MODEL_COST_MAP=True`，没有私有配置、Docker、Redis。输出都在 `/private/tmp/claude-501/-Volumes-fanxiang-workspace2-OpenBox/65ad3bdc-74f5-4847-8ff1-8d8816e34147/scratchpad/w3-kind/`。
 
 ### 内核相关的那一批
 
-`baseline-tools/` 的选法选出 395 个依赖内核的文件（unit 389、integration 5、replay 1），再加上 import 了 `assistant`、`main`、`api`、`light` 或文件名带 `assistant` 的 87 个文件（全部助理单元和验收测试都在这两组里），共 482 个。一个文件一个 pytest 进程，每个 600 秒上限，四批并行，实际 37 分钟（07:57–08:34，机器上另外两组也在跑测试，负载 13–19），各文件耗时合计 8,843 秒，没有超时。
+`backend/tests/manual/kernel_baseline/` 的选法选出 395 个依赖内核的文件（unit 389、integration 5、replay 1），再加上 import 了 `assistant`、`main`、`api`、`light` 或文件名带 `assistant` 的 87 个文件（全部助理单元和验收测试都在这两组里），共 482 个。一个文件一个 pytest 进程，每个 600 秒上限，四批并行，实际 37 分钟（07:57–08:34，机器上另外两组也在跑测试，负载 13–19），各文件耗时合计 8,843 秒，没有超时。
 
 | | 文件 | 用例 | 通过 | 失败 | 出错 | 跳过 |
 |---|---|---|---|---|---|---|
@@ -204,4 +204,4 @@
 
 - `make check-kernel`。
 - `cd backend && .venv/bin/python -m pytest tests/unit/test_session_kind_policy.py tests/unit/test_prompt_structure.py tests/unit/test_chat_identity.py tests/unit/test_light_assistant_awareness.py -q -p no:cacheprovider`。
-- 内核相关的那一批按 `test-baseline-a9da02c8.md` 的"评估点怎么对照"跑；再加 import 了 `assistant`、`main`、`api`、`light` 的测试文件。
+- 内核相关的那一批按 `4bb0d546:docs/kernel-refactor/test-baseline-a9da02c8.md` 的"评估点怎么对照"跑；再加 import 了 `assistant`、`main`、`api`、`light` 的测试文件。

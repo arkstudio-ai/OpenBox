@@ -1,6 +1,6 @@
 import '../../../shared/models/json.dart';
 
-/// One merchant store per workspace (docs/OPS_CASE_PLAN.md §3.1). The Light
+/// One merchant store per workspace (docs/plans/OPS_CASE_PLAN.md §3.1). The Light
 /// home reads its name; the backend reads the rest.
 class Store {
   const Store({required this.id, required this.name, this.headline});

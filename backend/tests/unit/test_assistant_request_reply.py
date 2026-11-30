@@ -1,4 +1,4 @@
-"""requests.reply from a call (docs/ASSISTANT_VOICE_FIX_PLAN.md 3.2).
+"""requests.reply from a call (4bb0d546:docs/ASSISTANT_VOICE_FIX_PLAN.md 3.2).
 
 A spoken answer is a human turn of the main session (entrypoint
 ``assistant_voice``), and a call that read the whole request aloud records the

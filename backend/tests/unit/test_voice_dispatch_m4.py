@@ -1,4 +1,4 @@
-"""Plan M4 (docs/VOICE_DISPATCH_PLAN_20261112.md §4.5, §4.6): a small question is answered within the assistant's
+"""Plan M4 (docs/plans/VOICE_DISPATCH_PLAN_20261112.md §4.5, §4.6): a small question is answered within the assistant's
 turn, the phone's dispatch rule is written once, and every work type a helper can get has its guidance."""
 import typing
 

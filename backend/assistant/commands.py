@@ -58,7 +58,7 @@ async def workflow_guidance(workflow: str, user_id: str | None, *, lang: str | N
     """What the room is told before the brief; a Light job also hears which language the owner's App is in.
 
     The room is not the guided session, so ``light.prompt.light_mode_fragment`` never reaches it; the same
-    ``output_language_line`` is appended here (docs/LIGHT_MODE_I18N_PLAN.md §2.5)."""
+    ``output_language_line`` is appended here (4bb0d546:docs/LIGHT_MODE_I18N_PLAN.md §2.5)."""
     guidance = VIDEO_WORKFLOW_GUIDANCE[workflow]
     if workflow in LIGHT_WORKFLOWS.values():
         from core.ui_language import ui_language_for
@@ -141,7 +141,7 @@ def merged_revisions(earlier: list[str], prompt: str) -> str:
     """The instruction a helper reads once for several changes queued behind its current work.
 
     A replaced instruction is not always restated by the next one ("再加个字幕" after "改成 30 秒"): replacing
-    alone would lose it, running each would redo the work per change (docs/VOICE_DISPATCH_PLAN_20261112.md §4.4).
+    alone would lose it, running each would redo the work per change (docs/plans/VOICE_DISPATCH_PLAN_20261112.md §4.4).
     """
     if not earlier:
         return prompt

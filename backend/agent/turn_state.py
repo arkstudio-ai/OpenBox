@@ -4,7 +4,7 @@ Pure functions over the canonical message surface, free of I/O: the
 backwards scan for the last user / assistant / finished messages, whether a
 message still has tool calls awaiting results, the run's termination rule,
 and which agent runs the next step. Moved out of ``agent/loop.py``
-unchanged; the loop re-exports these names (docs/kernel-refactor/core-split.md).
+unchanged; the loop re-exports these names (4bb0d546:docs/kernel-refactor/core-split.md).
 """
 from dataclasses import dataclass
 

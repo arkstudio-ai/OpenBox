@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Print the voice dispatch metrics for the last days (docs/VOICE_DISPATCH_PLAN_20261112.md §4.7).
+"""Print the voice dispatch metrics for the last days (docs/plans/VOICE_DISPATCH_PLAN_20261112.md §4.7).
 
 Read-only. Run from ``backend/`` with the server's environment, so
 ``DATABASE_URL`` resolves (inside the backend container: ``python scripts/voice_metrics.py``):

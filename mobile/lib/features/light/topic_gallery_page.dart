@@ -14,7 +14,7 @@ import 'state/light_providers.dart';
 import 'state/light_start.dart';
 import 'widgets/entry_card.dart';
 
-/// The front page of a topic (docs `LIGHT_MODE_PLAN.md` §4.7 #16): the
+/// The front page of a topic (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.7 #16): the
 /// sample gallery, by subtype, with a one-line description and what to
 /// prepare for each look; a clip sample plays full screen from its tile.
 /// 「就做这种」 starts the chat with the pick written into its opening card;

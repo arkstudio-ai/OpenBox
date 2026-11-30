@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""How fast and how right a model routes what the user just said (docs/VOICE_DISPATCH_PLAN_20261112.md M0).
+"""How fast and how right a model routes what the user just said (docs/plans/VOICE_DISPATCH_PLAN_20261112.md M0).
 
 M1 moves the "is this work to hand over?" decision ahead of the spoken reply,
 so it has to come back in about two seconds. This measures candidates on the

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Make the Light gallery samples through the real pipeline (docs/LIGHT_MODE_PLAN.md §4.3).
+"""Make the Light gallery samples through the real pipeline (4bb0d546:docs/LIGHT_MODE_PLAN.md §4.3).
 
 Each sample in ``light/entries.zh-CN.json`` gets one real output, made the way a
 person's would be: video samples through ``video_generate`` on the entry's

@@ -11,7 +11,7 @@ import '../../../shared/utils/format.dart';
 import '../../billing/state/billing_providers.dart';
 import '../../store/state/store_provider.dart';
 
-/// Top of the Light home (docs `LIGHT_MODE_PLAN.md` §4.2): the shop (or the
+/// Top of the Light home (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.2): the shop (or the
 /// person) by name, a greeting, and the credit balance — which
 /// opens the plans and usage page.
 class LightHomeHeader extends ConsumerWidget {

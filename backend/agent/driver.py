@@ -976,7 +976,7 @@ async def reserve_run(
 
         if initial_phase != "finalizing":
             # Session row locked above, driver state below: the hold checks
-            # lock only their own rows in between (docs/kernel-refactor/assistant-outcomes.md).
+            # lock only their own rows in between (docs/kernel-refactor/plugin-interfaces.md).
             await require_unheld_locked(db, session, HoldPoint.RUN_RESERVE, lock=True, claims=claims)
 
         state_result = await db.execute(

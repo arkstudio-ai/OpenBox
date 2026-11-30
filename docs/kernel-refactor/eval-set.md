@@ -84,32 +84,32 @@
 
 ```bash
 .venv/bin/python -m tests.manual.agent_behavior_eval --model openai/MiniMax-M3.1-Flash --repeats 3 \
-    --label baseline-1 --output ../docs/kernel-refactor/eval-results/baseline-1.json
+    --label baseline-1 --output ../test-results/kernel-eval/baseline-1.json
 .venv/bin/python -m tests.manual.agent_behavior_eval --model openai/MiniMax-M3.1-Flash --repeats 3 \
-    --label baseline-2 --output ../docs/kernel-refactor/eval-results/baseline-2.json
+    --label baseline-2 --output ../test-results/kernel-eval/baseline-2.json
 ```
 
 `portable` 对照 `legacy_eager`（不改代码）：
 
 ```bash
 .venv/bin/python -m tests.manual.agent_behavior_eval --model openai/MiniMax-M3.1-Flash --repeats 3 \
-    --exposure legacy_eager --label legacy-eager --output ../docs/kernel-refactor/eval-results/legacy-eager.json
+    --exposure legacy_eager --label legacy-eager --output ../test-results/kernel-eval/legacy-eager.json
 ```
 
 某项优化（以 A1 为例，`--tuning` 可以写多次，名字见 `core/config.py` 的 `AgentTuningConfig`）：
 
 ```bash
 .venv/bin/python -m tests.manual.agent_behavior_eval --model openai/MiniMax-M3.1-Flash --repeats 3 \
-    --tuning relaxed_prompt --label a1 --output ../docs/kernel-refactor/eval-results/a1.json
+    --tuning relaxed_prompt --label a1 --output ../test-results/kernel-eval/a1.json
 ```
 
 QWEN 和 GEMINI 两个家族各取示例配置里的一个模型，每题 1 遍，只看格式错误和明显的退步：
 
 ```bash
 .venv/bin/python -m tests.manual.agent_behavior_eval --model openai/qwen3.8-max --repeats 1 --tuning relaxed_prompt \
-    --label a1-qwen --output ../docs/kernel-refactor/eval-results/a1-qwen.json
+    --label a1-qwen --output ../test-results/kernel-eval/a1-qwen.json
 .venv/bin/python -m tests.manual.agent_behavior_eval --model openai/gemini-3.8-flash --repeats 1 --tuning relaxed_prompt \
-    --label a1-gemini --output ../docs/kernel-refactor/eval-results/a1-gemini.json
+    --label a1-gemini --output ../test-results/kernel-eval/a1-gemini.json
 ```
 
 其他参数：`--tasks` 只跑某些题目或类别（如 `--tasks merchant code_fix_pricing`），`--keep-dirs` 保留每次运行的临时目录，`--verbose` 显示平台的警告日志。每跑完一次就写一次结果文件，中途停掉也不丢已跑完的部分。
@@ -122,8 +122,8 @@ QWEN 和 GEMINI 两个家族各取示例配置里的一个模型，每题 1 遍�
 
 ```bash
 .venv/bin/python -m tests.manual.agent_behavior_eval --compare \
-    ../docs/kernel-refactor/eval-results/baseline-1.json ../docs/kernel-refactor/eval-results/baseline-2.json \
-    ../docs/kernel-refactor/eval-results/a1.json --a1
+    ../test-results/kernel-eval/baseline-1.json ../test-results/kernel-eval/baseline-2.json \
+    ../test-results/kernel-eval/a1.json --a1
 ```
 
 | 规则 | 通过条件 |
@@ -139,3 +139,7 @@ QWEN 和 GEMINI 两个家族各取示例配置里的一个模型，每题 1 遍�
 ## 这套评测回答不了的
 
 真实用户的任务分布、长会话、云桌面上的行为。假模型跑通只说明脚本、主循环和判定接得上，不说明任何模型的表现。
+
+## 基线与结果
+
+基线选取、分批执行及汇总脚本在 [kernel_baseline](../../backend/tests/manual/kernel_baseline)。调用方式见各脚本的命令行说明。新的输出写入仓库忽略的 `test-results/kernel-eval/`，对照历史结果时同时核对提交、模型、重复次数和开关。原始结果见[历史索引](../history.md)。

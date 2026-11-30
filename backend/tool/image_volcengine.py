@@ -3,7 +3,7 @@
 Ark's ``/api/v3/images/generations`` speaks the OpenAI Images dialect closely
 enough that image_gen's synchronous "openai" channel carries it; this module
 holds only the differences. Everything below was measured against
-``doubao-seedream-5-0-pro-260628`` on 2026-11-16 (docs/VOLCENGINE_IMAGE_CHANNEL.md):
+``doubao-seedream-5-0-pro-260628`` on 2026-11-16 (4bb0d546:docs/VOLCENGINE_IMAGE_CHANNEL.md):
 
 * editing is the same endpoint with ``image: [url, ...]``; ``/images/edits`` is 404;
 * ``size`` is exact pixels, area 921,600 to 4,624,220; ``auto`` is refused;

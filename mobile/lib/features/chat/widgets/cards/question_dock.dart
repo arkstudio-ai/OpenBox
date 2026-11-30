@@ -263,7 +263,7 @@ class _QuestionDockState extends ConsumerState<QuestionDock> {
     if (draft.answered(page) && page < _count - 1) _goTo(page + 1);
   }
 
-  /// Light 模式 (docs `LIGHT_MODE_PLAN.md` §4.4): a single choice on a
+  /// Light 模式 (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.4): a single choice on a
   /// one-question card is the whole answer, so the tap sends it; on a longer
   /// card it turns the page as the pro chips do.
   Future<void> _pickLight(

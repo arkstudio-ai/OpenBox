@@ -4,7 +4,7 @@ Every function works on the trace database only (``trajectory_turn_summaries``,
 ``trajectory_records`` and the metadata replicas). Audience filtering follows
 ``repository.list_sessions``: rows are checked through ``visible_sessions``
 before a page or a cursor is released, and a viewer-less call (internal use)
-skips the check. docs/SESSION_TRAJECTORY_LITE_PLAN.md §6.3.
+skips the check. 4bb0d546:docs/SESSION_TRAJECTORY_LITE_PLAN.md §6.3.
 """
 import json
 import os

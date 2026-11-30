@@ -1,4 +1,4 @@
-"""「任务完成」 must not reach the owner before the Light cut does (docs/LIGHT_FOOTAGE_EDIT.md)."""
+"""「任务完成」 must not reach the owner before the Light cut does (4bb0d546:docs/LIGHT_FOOTAGE_EDIT.md)."""
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import uuid4

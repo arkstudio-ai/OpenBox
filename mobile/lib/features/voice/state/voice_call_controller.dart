@@ -81,7 +81,7 @@ final voiceCallDepsProvider = Provider<VoiceCallDeps>((ref) {
   );
 });
 
-/// The one place a call lives (docs/VOICE_CALL_MOBILE.md §6). The page and
+/// The one place a call lives (4bb0d546:docs/VOICE_CALL_MOBILE.md §6). The page and
 /// the call bar are two views of it; closing the page never ends the call.
 /// Not auto-disposed, so a call outlives every screen.
 final voiceCallControllerProvider =

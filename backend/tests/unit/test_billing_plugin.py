@@ -1,4 +1,4 @@
-"""Billing as a kernel plugin (docs/kernel-refactor/billing-plugin.md).
+"""Billing as a kernel plugin (4bb0d546:docs/kernel-refactor/billing-plugin.md).
 
 The kernel no longer imports ``billing``; ``billing/plugin.py`` registers the
 model meter and the plan confirmation gate. These tests pin that admission,

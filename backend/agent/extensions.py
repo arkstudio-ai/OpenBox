@@ -385,7 +385,7 @@ class AnswerGate(Protocol):
     def accepted_locked(self, session, questions: list, answers: list) -> None: ...
 
 
-# Question and approval interaction (docs/kernel-refactor/assistant-interaction.md).
+# Question and approval interaction (docs/kernel-refactor/plugin-interfaces.md).
 # A product takes part in a durable question's life without the kernel importing
 # it: it binds a question when it is asked, filters what is read, may take a reply
 # over, verifies and settles its decision around the continuation, keeps a
@@ -751,7 +751,7 @@ class SettlementParticipant(Protocol):
 
 
 # Typed outcomes, Task holds, run participants and turn policies
-# (docs/kernel-refactor/assistant-outcomes.md). A plugin declares what its
+# (docs/kernel-refactor/plugin-interfaces.md). A plugin declares what its
 # exceptions mean; the kernel keeps, per call site, what each meaning does there.
 
 
@@ -2453,7 +2453,7 @@ def accept_answer_locked(session, questions: list, answers: list) -> None:
 
 # ---------------------------------------------------------------------------
 # Typed outcomes, Task holds and turn policies: the kernel's call points
-# (docs/kernel-refactor/assistant-outcomes.md has the per-site table). The run
+# (docs/kernel-refactor/plugin-interfaces.md has the per-site table). The run
 # participants' call points are with the interaction ones below.
 # ---------------------------------------------------------------------------
 

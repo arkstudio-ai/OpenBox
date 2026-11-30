@@ -39,7 +39,7 @@ abstract final class Paths {
 
   /// Where a sign-in lands. A deep link's `redirect` keeps its destination;
   /// otherwise the account's first-video state decides (docs
-  /// `FIRST_VIDEO.md`): offered at sign-up and untouched → the guided flow,
+  /// `docs/LIGHT_MODE_BACKEND.md`): offered at sign-up and untouched → the guided flow,
   /// in flight → its making page, anything else (including accounts from
   /// before the flow, which have no record) → the chat home.
   static String postAuthDestination(
@@ -67,7 +67,7 @@ abstract final class Paths {
 
   static String chat(String sessionId) => '/app/s/$sessionId';
 
-  /// Light 模式 (docs `LIGHT_MODE_PLAN.md` §4.2): four tabs on a stateful
+  /// Light 模式 (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.2): four tabs on a stateful
   /// shell, outside `/app` so the pro route tree stays exactly as it is.
   /// `home` is the mode's own start; `lightAssistant` / `lightInbox` embed the
   /// personal assistant and the message centre; `me` holds the account.
@@ -78,7 +78,7 @@ abstract final class Paths {
   static const List<String> lightTabs = [home, lightAssistant, lightInbox, me];
   static bool isLightTab(String path) => lightTabs.contains(path);
 
-  /// The topic pages (docs `LIGHT_MODE_PLAN.md` §4.4) sit on the root
+  /// The topic pages (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.4) sit on the root
   /// navigator above the tabs: the sample gallery of one entry, then the
   /// guided conversation it started.
   static String lightTopic(String entryId) =>

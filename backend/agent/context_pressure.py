@@ -17,7 +17,7 @@ run looks at its context size, which used to be spread over ``run_loop``:
 
 ``ContextPressure`` keeps the counters these decisions share across the
 steps of one run. Behaviour is unchanged from the inline code it replaces
-(docs/kernel-refactor/core-split.md).
+(4bb0d546:docs/kernel-refactor/core-split.md).
 """
 from __future__ import annotations
 

@@ -11,7 +11,7 @@ later by querying it, never by submitting again.
 
 Parameters follow RunningHub's capability table (HM-RunningHub/OpenClaw_RH_Skills,
 capabilities.json 2026-08-18); prices were read from the official
-price-preview API on 2026-10-10 (docs/RUNNINGHUB_IMAGE_CHANNEL.md).
+price-preview API on 2026-10-10 (4bb0d546:docs/RUNNINGHUB_IMAGE_CHANNEL.md).
 """
 from __future__ import annotations
 

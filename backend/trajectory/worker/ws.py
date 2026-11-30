@@ -1,6 +1,6 @@
 """Read-only, revocable admin trajectory watermark subscriptions (SPEC §8.12).
 
-The protocol of docs/trajectory-rearch/maps/api.md §3. A refusal happens after
+The protocol of 4bb0d546:docs/trajectory-rearch/maps/api.md §3. A refusal happens after
 ``accept`` so browsers see 4401/4403 instead of 1006, and uvicorn pings every
 20 s (``ws_ping_interval``). A notification is forwarded as the published
 5-key watermark; only ``subscribe`` reads the trace database, and only the

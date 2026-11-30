@@ -18,7 +18,7 @@ import 'widgets/light_input_bar.dart';
 import 'widgets/light_result_actions.dart';
 import 'widgets/step_bar.dart';
 
-/// A topic chat (docs `LIGHT_MODE_PLAN.md` §4.4): the entry's step bar over
+/// A topic chat (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.4): the entry's step bar over
 /// the ordinary conversation, the Light transcript skin, and the context
 /// input bar instead of the composer. The conversation is a real session;
 /// the pro chat opens the very same one with plain cards.

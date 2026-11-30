@@ -1,4 +1,4 @@
-"""Recorded-session replay for the agent loop (docs/kernel-refactor/replay-feasibility.md).
+"""Recorded-session replay for the agent loop (4bb0d546:docs/kernel-refactor/replay-feasibility.md).
 
 A case (``cases/<name>.json``) is a scripted session: the user turns, every
 model reply in order, and the result of every scripted tool call. The harness

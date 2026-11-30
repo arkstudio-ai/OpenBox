@@ -65,8 +65,7 @@ flutter build ios --simulator --debug \
 
 ## Light 模式（2026-11-01，M2 App 工作包 T1–T8）
 
-方案与拆解见 [`docs/LIGHT_MODE_PLAN.md`](../docs/LIGHT_MODE_PLAN.md) §4 与
-[`docs/LIGHT_MODE_IMPL_PLAN.md`](../docs/LIGHT_MODE_IMPL_PLAN.md) §4.2；后端契约见
+流程、语言和接口的后端契约见
 `docs/LIGHT_MODE_BACKEND.md`（`feat/light-mode-backend`）。这条线在集成分支 `light-mode`
 上单独开发、单独测，不进 gw2 生产。
 
@@ -188,7 +187,7 @@ iOS 无需额外 SSO 配置(ASWebAuthenticationSession 直接吃 callbackUrlSche
 | 左侧 Sidebar | 抽屉 `SessionDrawer`；手机没有 hover，项目行常驻显示 `+` 新建对话入口，不把核心动作藏在长按菜单里 |
 | Workspace switcher / Team / invite | `active_workspace_store.dart` + 抽屉切换器 + 设置页 Team + `/invite/:token`；所有业务缓存按当前 workspace 隔离，他人会话只读 |
 | Logto logout | `shared/api/logto_session.dart` + `auth_store.dart`：OpenBox session 与 Logto SSO session 同时退出；移动端登录使用 `prompt=consent`，由 ephemeral 浏览会话与显式 end-session 避免复用旧账号；Android 完成回跳，iOS ephemeral session 与安全存储令牌一并清理 |
-| `/app/billing/:tab?` | `/app/billing/:tab` 订购/用量/订单三页；余额显示在用户行，订单回前台主动核对；支付宝 Android/iOS 原生 SDK 接线见 `docs/BILLING_PLAN.md` §6 |
+| `/app/billing/:tab?` | `/app/billing/:tab` 订购/用量/订单三页；余额显示在用户行，订单回前台主动核对；支付宝 Android/iOS 原生 SDK 接线见 `4bb0d546:docs/BILLING_PLAN.md` §6 |
 | `/app/auth-center` / `douyin_publish` 二维码 | `features/auth_center` + `shared/api/platform_accounts_api.dart`：多账号、同机授权/投稿、QR 原生保存、最近投稿及回前台状态恢复；聊天 QR 完整显示并附快捷操作 |
 | 右侧 WorkbenchPanel(菜单 tab + 审阅/终端/浏览器/文件/云桌面/定时) | 路由 `/app/w/:sessionId` = **菜单页**(`WorkbenchScreen` + `WorkbenchMenu`,与 web `MenuTab` 同一份入口与实时提示);点一行 push `WorkbenchSurfacePage` —— 手机没有 tab 条,返回手势和返回箭头就是 web 那条 tab 条的替代 |
 | DesktopTab(Wuying Web SDK) | `desktop_bridge.dart`(SDK 引导页 + JS 桥)+ `desktop_tab.dart`(Flutter UI)。原生轮询 `/api/desktop/ticket`(202→task_id 重试),WebView 装载 SDK,JS channel 回报 connected/error。**桌面固定 1920×1080**:客户端用 `uiConfig.fixedResolution`/`maxResolution` 锁住分辨率 —— 手机的视口一直在变(旋转/全屏/键盘),不锁住 SDK 会反过来把远端分辨率改掉,agent 看的桌面就在它脚下变形了;iframe **直接定尺**而不是 CSS transform 缩放,变换过的画面会让 SDK 观测到与手指落点不同的坐标系。**横屏全屏**:`SystemChrome` 切 landscape + `immersiveSticky`,`onImmersive` 回调让 `WorkbenchSurfacePage` 摘掉 AppBar(不 push 新路由 —— 重新挂载 WebView 会把流打断);退出/dispose 都恢复竖屏。**指针**:`setMouseMode('Client')` 绝对坐标,手指点哪就点哪(相对模式需要指针锁定,WebView 给不了,实测点击直接失效,所以不提供)。**键盘**:`session.openSoftKeyboard(true)` 打开 SDK 自带的画面内键盘 —— 这是文字进 guest 的唯一通道,带 Esc/F1-F12/Ctrl/Alt 和切 guest 输入法的 中/En 键 |

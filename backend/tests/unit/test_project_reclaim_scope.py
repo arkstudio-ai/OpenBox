@@ -8,7 +8,7 @@ having deleted a project of the same name says nothing about this directory.
 
 Everything here is offline: an in-memory SQLite database (tests/conftest.py)
 and a fake desktop filesystem that answers the reclaim's own shell commands.
-See docs/kernel-refactor/project-reaper.md.
+See 4bb0d546:docs/kernel-refactor/project-reaper.md.
 """
 from __future__ import annotations
 

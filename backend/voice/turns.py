@@ -293,7 +293,7 @@ class TurnsMixin:
 
     @property
     def server_dispatch(self) -> bool:
-        """voice.dispatch_mode=server for this call (docs/VOICE_DISPATCH_PLAN_20261112.md)."""
+        """voice.dispatch_mode=server for this call (docs/plans/VOICE_DISPATCH_PLAN_20261112.md)."""
         return self.handoff is not None and self.handoff.early
 
     def _init_turns(self) -> None:

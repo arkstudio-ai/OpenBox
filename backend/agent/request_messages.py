@@ -6,7 +6,7 @@ local time, the wire names of historical tool calls under the current
 binding, the Todo notices and pacing reminders, per-turn reference text put
 ahead of the newest user message, and the step-limit prompt. None of it is
 persisted. Moved out of ``agent/loop.py`` unchanged; the loop re-exports
-these names (docs/kernel-refactor/core-split.md).
+these names (4bb0d546:docs/kernel-refactor/core-split.md).
 """
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone

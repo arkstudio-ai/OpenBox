@@ -84,7 +84,7 @@ SKILL_ADMIN = IntentPack(
 
 
 #: B4 (agent_tuning.resident_tool_promotion): the deferred built-ins the
-#: behaviour eval used most (docs/kernel-refactor/eval-results/*-final.json,
+#: behaviour eval used most (4bb0d546:docs/kernel-refactor/eval-results/*-final.json,
 #: 2026-11-28: web_search 34-49 calls a round, web_fetch 9-20, cron 8-12),
 #: kept resident while the resident budget allows. Ranks order them across
 #: packs.

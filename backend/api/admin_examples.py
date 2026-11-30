@@ -1,4 +1,4 @@
-"""Platform-admin console for the Light reference example library (docs/LIGHT_MODE_IMPL_PLAN.md §11).
+"""Platform-admin console for the Light reference example library (4bb0d546:docs/LIGHT_MODE_IMPL_PLAN.md §11).
 
 Collect one finished session's output (``prefill`` then ``create``), make an
 example by hand from existing assets, edit, enable or disable, list with

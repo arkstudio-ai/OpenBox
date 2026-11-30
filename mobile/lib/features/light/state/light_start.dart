@@ -14,7 +14,7 @@ import '../api/light_api.dart';
 import 'light_providers.dart';
 
 /// Where a greyed-out entry sends the person to lift what blocks it (docs
-/// `LIGHT_MODE_PLAN.md` §4.2: 免费档缺云电脑的入口显示为灰卡，写清楚缺什么并一键去开通).
+/// `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.2: 免费档缺云电脑的入口显示为灰卡，写清楚缺什么并一键去开通).
 /// A desktop comes with a paid plan, so without one the plans page is the
 /// answer either way; with one, the desktop page activates it.
 String? lightUnavailableTarget(

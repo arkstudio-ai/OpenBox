@@ -1,4 +1,4 @@
-"""Reference examples for the Light entries (docs/LIGHT_MODE_IMPL_PLAN.md §11).
+"""Reference examples for the Light entries (4bb0d546:docs/LIGHT_MODE_IMPL_PLAN.md §11).
 
 One row per approved piece of work the content team put in the library: which
 entry it came from, the industry and shop type it suits, the recipe (the

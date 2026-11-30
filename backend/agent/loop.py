@@ -14,7 +14,7 @@ projection (``message_projection``) and per-request additions
 (``provider_request``), the retry loops (``provider_retry``), token
 accounting, the permission decision (``tool_permission``), the turn-state
 rules (``turn_state``) and the run's durable boundaries (``run_boundaries``).
-See docs/kernel-refactor/core-split.md.
+For the original split, see 4bb0d546:docs/kernel-refactor/core-split.md.
 """
 import asyncio
 import copy

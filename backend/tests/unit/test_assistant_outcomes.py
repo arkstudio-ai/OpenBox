@@ -5,7 +5,7 @@ something different with each kind at each place: stop the run (a Task hold),
 close the step as failed (a refusal), settle the turn (an exhausted budget),
 or close the turn (a changed plan review). These tests pin every one of those
 mappings on the code as it is, so that routing the sites through a registered
-outcome classifier (docs/kernel-refactor/assistant-outcomes.md) changes none.
+outcome classifier (docs/kernel-refactor/plugin-interfaces.md) changes none.
 
 Five kinds are raised at every site: ``hold`` (TaskSchedulingHeld), ``budget``
 (AssistantBudgetExceeded), ``plan`` (PlanReviewChanged), ``refusal`` (any other

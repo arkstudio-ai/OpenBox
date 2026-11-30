@@ -3,7 +3,7 @@
 After each step of the plan agent the loop creates or refreshes one
 ``PlanPart`` from the plan file the step wrote. Moved out of
 ``agent/loop.py`` unchanged; the loop re-exports ``_upsert_plan_part``
-(docs/kernel-refactor/core-split.md).
+(4bb0d546:docs/kernel-refactor/core-split.md).
 """
 from core.log import create_logger
 from models.message import PlanPart

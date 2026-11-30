@@ -1,0 +1,19 @@
+# Agent 内核
+
+请求进入后端后，Session Driver 取得本轮的执行权，Agent 循环构造模型请求并调度工具。生成的事件写入会话历史。产品能力在应用启动时装配；工具、模型、计费和恢复各有独立的执行边界。
+
+| 要回答的问题 | 源码与约定 |
+|---|---|
+| 谁可以继续执行这一轮 | [Driver](../backend/agent/driver.py) 用 run id 与 generation 检查所有权。[Inbox](../backend/agent/inbox.py) 持久化 followup、steer、inject 输入及其消费状态。 |
+| 一步怎样变成模型调用和工具结果 | [主循环](../backend/agent/loop.py) 编排步骤，[模型适配器](../backend/agent/model_adapter.py) 表达请求，[ToolRuntime](../backend/agent/tool_runtime.py) 承接工具调用。[调度器](../backend/agent/tool_scheduler.py) 只并行允许并发的工具，按模型请求顺序提交结果。 |
+| Fork、压缩和恢复读什么 | [会话事件](../backend/session/agent_event_log.py) 保存可重建的历史。Fork 和压缩需要保留事件范围与未完成的交互。恢复从 [recovery_service](../backend/agent/recovery_service.py) 进入，外部操作按已持久化状态对账。 |
+| 新的业务能力放哪里 | 在所属产品包实现协议，在 [production_extensions](../backend/kernel_plugins.py) 装配。接口顺序、事务和失败策略见[插件契约](kernel-refactor/plugin-interfaces.md)、[工具流水线](kernel-refactor/tool-pipeline.md)、[上下文提供者](kernel-refactor/memory-stage2-3.md)及[会话类型策略](kernel-refactor/assistant-session-kind.md)。 |
+| 如何验证改动 | [开发约定](../backend/AGENTS.md) 定义内核目录和导入方向。`make check-kernel` 检查导入、单轮 SQL 预算及回放；提示词、工具暴露或开关效果另看[行为评测](kernel-refactor/eval-set.md)。 |
+
+### 恢复和副作用
+
+持有旧 generation 的执行者不能再代表当前任务写入结果。已发往远端的请求可能已经生效。图片生成使用[副作用账本](../backend/agent/effect_ledger.py)保存稳定操作标识、提交和对账状态；结果未知时进入人工核对。视频转存重试复用已付费任务的结果，详情见[媒体通道与恢复](media.md)。
+
+### 继续重构
+
+[DSH 对照与决策记录](KERNEL_DSH_COMPARISON_20261128.md)第 27、28 节记录分支基线、验证结果和剩余问题。11 月 29 日记录的上层导入为 91 处，其中助理 39 处；审查新改动时应重新运行导入检查。涉及预算、问题回答、任务挂起和准入顺序的变动，应保留锁顺序、失败顺序和相应回放样本。

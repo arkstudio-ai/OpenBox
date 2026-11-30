@@ -1,7 +1,7 @@
 """One call's state machine between the client, the front desk and the personal assistant.
 
-Rules: docs/VOICE_CALL_SPEC.md §4.2, docs/VOICE_CALL_BACKEND.md §8 and the
-second round, docs/ASSISTANT_VOICE_FIX_PLAN.md §5. Measured against the
+Rules: docs/VOICE_CALL_SPEC.md §4.2, 4bb0d546:docs/VOICE_CALL_BACKEND.md §8 and the
+second round, 4bb0d546:docs/ASSISTANT_VOICE_FIX_PLAN.md §5. Measured against the
 provider: ``response.create`` while a reply is active is refused, and a
 second output for one call_id is refused. So every call_id gets exactly one
 output (``assistant_ask`` at once; its result comes later as a note, see

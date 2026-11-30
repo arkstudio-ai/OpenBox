@@ -2,7 +2,7 @@
 """End-to-end rehearsal of the 高德 integration against a live /v1 deployment.
 
 Plays the partner's whole sequence with one API key, exactly as their server
-would (docs/external/OpenBox-Video-API-Gaode-v1.1.md §9):
+would (docs/external/bossip-Video-API-Gaode-v1.5.md §9):
 
     upload material → create session → send the brief → poll messages every
     2–3 s → answer each confirmation card → collect the final file → re-send

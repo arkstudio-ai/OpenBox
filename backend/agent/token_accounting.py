@@ -6,7 +6,7 @@ replaced history; ``observed_context_tokens`` adds what arrived since, so
 compaction is decided on the request about to be sent rather than on an old
 usage. ``step_token_usage`` turns a step's raw provider usage into the
 ``TokenUsage`` stored on its message and added to the Session total.
-Written inline in ``run_loop`` before (docs/kernel-refactor/core-split.md).
+Written inline in ``run_loop`` before (4bb0d546:docs/kernel-refactor/core-split.md).
 """
 from collections.abc import Callable
 

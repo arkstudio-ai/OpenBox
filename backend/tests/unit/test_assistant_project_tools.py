@@ -1,4 +1,4 @@
-"""projects.create on real SQL (docs/ASSISTANT_VOICE_FIX_PLAN.md 2).
+"""projects.create on real SQL (4bb0d546:docs/ASSISTANT_VOICE_FIX_PLAN.md 2).
 
 The assistant creates the project the user names, returns the user's existing
 one instead of a duplicate (the default project included), records the user's

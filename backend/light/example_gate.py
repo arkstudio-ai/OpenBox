@@ -1,4 +1,4 @@
-"""The example card is a step of the page, not a favour the agent may forget (docs/LIGHT_EXAMPLE_PICK_PLAN.md §11).
+"""The example card is a step of the page, not a favour the agent may forget (docs/plans/LIGHT_EXAMPLE_PICK_PLAN.md §11).
 
 The skills tell the agent to call ``example_pick`` right after the type step.
 It does not always: on gw2 one guided menu chat in three went straight to the

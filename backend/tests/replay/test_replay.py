@@ -70,7 +70,7 @@ REPAIR_TEXT = "Replay test: the review repair mode is active from the second ste
 
 @pytest.mark.parametrize("stable", [False, True])
 async def test_stable_prompt_prefix_moves_run_state_out_of_the_system_prompt(stable, state, monkeypatch, tmp_path):
-    """B6 (docs/kernel-refactor/prompt-structure.md): with stable_prompt_prefix a run-state
+    """B6 (4bb0d546:docs/kernel-refactor/prompt-structure.md): with stable_prompt_prefix a run-state
     fragment that appears from step 2 on (here the review repair mode) travels in one
     trailing platform-context message. Every request then has the same system message
     and repeats the previous request except that last message. With the switch off the

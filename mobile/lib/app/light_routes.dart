@@ -30,7 +30,7 @@ import '../shared/router/paths.dart';
 
 typedef ResourceSlotOf = ComposerResourceSlot Function(WidgetRef ref);
 
-/// Light 模式 routes (docs `LIGHT_MODE_IMPL_PLAN.md` §4.2 T2): the four-tab
+/// Light 模式 routes (docs `4bb0d546:docs/LIGHT_MODE_IMPL_PLAN.md` §4.2 T2): the four-tab
 /// shell. Composition only — each tab is a feature's own screen with the
 /// app-level wiring the pro routes give it (assistant scope, voice button,
 /// task sheet, resource slot). The pro route tree is untouched; `authRedirect`

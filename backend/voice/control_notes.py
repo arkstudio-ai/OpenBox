@@ -64,7 +64,7 @@ def note_text(kind: str, title: str, lang: str, *, by_user_on_page: bool = False
 
 def created_text(title: str, observed: str, lang: str) -> str:
     """A task card opened during the call, with the state its row has: the one audible sign that the work
-    really left the call (docs/VOICE_DISPATCH_PLAN_20261112.md §4.3). A fact for the front desk to word."""
+    really left the call (docs/plans/VOICE_DISPATCH_PLAN_20261112.md §4.3). A fact for the front desk to word."""
     working = observed in ("running", "resuming")
     if english(lang):
         name = f"“{title}”" if title else "the new task"

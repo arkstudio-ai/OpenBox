@@ -1,4 +1,4 @@
-# 内核插件接口草案（第 2 步，2026-11-28）
+# 内核插件接口
 
 > 2026-11-29 第二次审查之后，注册表的几条规则变了：注册时按接口检查必需的方法和成对的钩子，缺了启动失败；工具阶段每次调用只跑一次（守卫在准备和执行前各查一次）；插件的启动、后台和关闭钩子各自隔离；恢复钩子排在 external effects 之前。细节见 `docs/KERNEL_DSH_COMPARISON_20261128.md` 第 29 节，本文其余部分是当时的记录。
 
@@ -113,7 +113,7 @@ class ToolPack(Protocol):              # 工具包（记忆第一段起有使用
 | 回合观察者 | 原来调用 `trajectory.record` 的位置不变。带 `db` 的事实由观察者挂在该会话最外层提交之后，回滚即丢，嵌套提交不触发；不带 `db` 的立即入队 | 实现不得抛出；`emit*` 永不抛出（SPEC §5.3）。身份和录制标记方法在调用方事务里读写业务行（§5.6 的 `SessionExecution.trace_context`），不碰轨迹表 | 同一进程内按调用顺序；事件 id、时间戳在调用点生成，序号仍只由 worker 分配。这一轮只允许一个 recorder，原因是内核把它的身份穿过调用点传递 |
 | 调用包装 | 模型调用：发请求前 `begin_model_call`，之后流、用量、结束各一次。工具：hooks 分派时 `begin_tool_body`，`define_tool` 校验通过后取 `tool_body`，体结束后 `finish`/`close` | 记录失败只记一次日志（`_not_recorded`），从不让请求或令牌等录制；流式块不等入队 | 和被包住的调用同序；一个调用一个观察者。这一轮只允许一个，计费计量以后作为第二个时再定扇出顺序 |
 | 计时端口 | `run_loop` 进入时开一个计时器，退出时写四行日志；预取任务开子计时器，被等待时转发外部等待 | 没有端口时计时器为空，全部操作是空操作 | 只有一个 |
-| 恢复周期 | `recover_agent_work_once` 跑完内核自己的固定顺序（过期 Driver、中断和子任务 outbox、历史修复、预约任务、Inbox、external effects，`docs/AGENT_KERNEL_ARCHITECTURE.md:97-98`）之后，按注册顺序逐个调用 | 每个钩子单独 `try`，出错记日志，不影响内核的恢复和后面的钩子 | 内核在前，插件在后，按注册顺序。记忆的补排（`memory.extraction_jobs`）原来排在 effects 之前，记忆第一段起是钩子，排在 effects 之后；2026-11-29 第二次审查后改回 effects 之前：插件钩子在 Inbox 恢复之后、external effects 之前跑（见计划第 29 节） |
+| 恢复周期 | `recover_agent_work_once` 跑完内核自己的固定顺序（过期 Driver、中断和子任务 outbox、历史修复、预约任务、Inbox、external effects，`4bb0d546:docs/AGENT_KERNEL_ARCHITECTURE.md:97-98`）之后，按注册顺序逐个调用 | 每个钩子单独 `try`，出错记日志，不影响内核的恢复和后面的钩子 | 内核在前，插件在后，按注册顺序。记忆的补排（`memory.extraction_jobs`）原来排在 effects 之前，记忆第一段起是钩子，排在 effects 之后；2026-11-29 第二次审查后改回 effects 之前：插件钩子在 Inbox 恢复之后、external effects 之前跑（见计划第 29 节） |
 | 提示词段落 | `_build_system_prompt` 组装非助理 agent 的提示词时渲染两次：`order < 500` 的在内核静态段落之后、项目简介之前（账号设置段 order 0，排在最前，见 `assistant-session-kind.md`）；其余在项目简介之后，放在最后。绑定在会话类型上的 agent（助理）的提示词由那个类型的策略整份组装，不经过插件段落 | 出错跳过该段并记日志（`Prompt section skipped`）；声明了 `required = True` 的段落出错时异常到调用方 | `order` 升序，同序按注册顺序 |
 | 工具包 | `tools()`：`register_builtin_tools()` 注册完内置工具后注册进同一个注册表，按 id 查工具的内核代码（批量、嵌套调用、压缩）照常找得到。`admit()`：`resolve_step_tools` 取出 agent 的工具之后收窄这一步的工具集。`before_call()`：`ToolHooks.authorize_tool` 里、权限策略之前 | `tools()` 出错，这个包的工具不注册；`admit()` 出错，这一步去掉这个包自己的工具（失败即关闭）；`before_call()` 的异常照原样抛给调用方，从不当作放行 | 注册顺序；重名报错；第一个拒绝结果生效 |
 | 后台服务 | `start_background(app)`：内核自己的后台服务（恢复、提问 worker、平台插件监视）启动之后。`stop_background(app)`：返回按名字的停止操作，入口把它们和自己的放进同一次并行停止 | 和入口自己的服务一样：每个停止操作单独记日志，出错不影响别的 | 启动按注册顺序；停止一起发出；名字重复报错。`shutdown(app)` 在 agent 循环排空、worker 停止之后 |
@@ -153,7 +153,7 @@ class ToolPack(Protocol):              # 工具包（记忆第一段起有使用
 
 | 单元 | 内容 | 为什么分开 |
 |---|---|---|
-| `MemoryCleanup`（`memory.cleanup`） | 索引 worker（outbox 的 DELETE/REVOKE 投递不看开关、待删除核对、到期、调试快照清除）；文档 worker（已删除文件原件的清理）；关闭时关掉共享的 provider 连接池 | 这些是清理义务（9.1 规则 7，`docs/LONG_TERM_MEMORY_PLAN.md:575`）。入口始终注册它，不注册 `MemoryPlugin` 时它照样跑 |
+| `MemoryCleanup`（`memory.cleanup`） | 索引 worker（outbox 的 DELETE/REVOKE 投递不看开关、待删除核对、到期、调试快照清除）；文档 worker（已删除文件原件的清理）；关闭时关掉共享的 provider 连接池 | 这些是清理义务（9.1 规则 7，`4bb0d546:docs/LONG_TERM_MEMORY_PLAN.md:575`）。入口始终注册它，不注册 `MemoryPlugin` 时它照样跑 |
 | `MemoryPlugin`（`memory`） | 三个提示词段落；工具包（6 个记忆工具、每步准入、调用前检查）；抽取任务补排的恢复钩子；抽取、Wiki、Wiki 组织三个 worker；读取通道预热；约 10 个记忆路由 | 记忆功能本身。不注册时没有记忆段落、记忆工具和记忆路由，抽取和 Wiki 不跑，对话照常 |
 
 接口为此做的增补（都已写进上面的接口和时机表）：
@@ -187,7 +187,7 @@ class ToolPack(Protocol):              # 工具包（记忆第一段起有使用
 | `intent_packs()` | `IntentPack` 序列：成员（最重要的在前）、显式触发 `when_requested(IntentRequest)`、产品状态触发 `when_active(ExposureSignals)`、表内位置 `order`、预算优先级 `precedence` | `agent_tuning.domain_intent_packs` 打开时，规划器每个注册表读一次（`registered_intent_packs()`） | 抛异常或返回别的类型：这个包不贡献意图包，记日志；单个触发抛异常按"未触发"处理 |
 | `resident_candidates()` | `ResidentCandidate(tool_id, rank)` 序列 | `agent_tuning.resident_tool_promotion` 打开时，规划器每步读 | 同上，不贡献候选 |
 
-两条硬规则由内核保证，声明改不了：只有平台面的内置工具会被预加载或升常驻，沙箱和 MCP 工具即使被点名也不会；升常驻只用常驻预算（2.4 万，含 A3 清单）剩下的部分，排在所有其他选择之后。只声明、不带工具的包用 `IntentToolPack`；现有的声明在 `tool/domain_packs.py`（通用工具）和 `video/tool_pack.py`（视频），由 `main.py` 注册。说明和数字见 `docs/kernel-refactor/tool-exposure-round2.md`。
+两条硬规则由内核保证，声明改不了：只有平台面的内置工具会被预加载或升常驻，沙箱和 MCP 工具即使被点名也不会；升常驻只用常驻预算（2.4 万，含 A3 清单）剩下的部分，排在所有其他选择之后。只声明、不带工具的包用 `IntentToolPack`；现有的声明在 `tool/domain_packs.py`（通用工具）和 `video/tool_pack.py`（视频），由 `main.py` 注册。说明和数字见 `4bb0d546:docs/kernel-refactor/tool-exposure-round2.md`。
 
 ## 记忆第二、三段：上下文提供者、隔离、临时输出、历史投影、事务参与者（2026-11-29）
 
@@ -195,7 +195,7 @@ class ToolPack(Protocol):              # 工具包（记忆第一段起有使用
 
 ## 模型计量和答复闸门（第二轮第二波，2026-11-29）
 
-计费搬出内核用的两个接口，都在 `agent/extensions.py`，唯一的使用者是 `billing/plugin.py`。说明、顺序和测试见 `docs/kernel-refactor/billing-plugin.md`。
+计费搬出内核用的两个接口，都在 `agent/extensions.py`，唯一的使用者是 `billing/plugin.py`。说明、顺序和测试见 `4bb0d546:docs/kernel-refactor/billing-plugin.md`。
 
 ```python
 class ModelMeter(Protocol):            # 每次模型调用的准入和计量；注册表里只有一个
@@ -223,7 +223,7 @@ class AnswerGate(Protocol):            # 用户对持久化提问的答复；按
 
 ## 带类型的结局、Task 挂起检查、运行参与者、回合策略（助理搬迁第三波，2026-11-29）
 
-助理搬出内核时加的五个接口，都在 `agent/extensions.py`，使用者是 `assistant/plugin.py`（运行参与者另有 `assistant/interaction.py` 的汇报停止和 `notifications/plugin.py` 的运行结束通知）。每个调用点怎样落实每种结局、挂起检查在哪个事务里、改动前后的对照，见 `docs/kernel-refactor/assistant-outcomes.md`。
+助理搬出内核时加的五个接口，都在 `agent/extensions.py`，使用者是 `assistant/plugin.py`（运行参与者另有 `assistant/interaction.py` 的汇报停止和 `notifications/plugin.py` 的运行结束通知）。每个调用点怎样落实每种结局、挂起检查在哪个事务里、改动前后的对照，见 `4bb0d546:docs/kernel-refactor/assistant-outcomes.md`。
 
 ```python
 class Outcome(StrEnum): ABORT; END_TURN; FAIL_TURN; FAIL_STEP   # REFUSALS = {ABORT, FAIL_TURN, FAIL_STEP}
@@ -280,7 +280,12 @@ class FollowThrough(Protocol):         # 只在循环本来会再走一步时被
 
 ## 提问、审批和运行收尾的交互（第三波，2026-11-29）
 
-四个接口：`QuestionInteraction`（提问时绑定、读的可见性、接管回复、应用前复核和应用后结算、脱离代际的决定、经 Inbox 续跑；应用答案前的挂起合并时改成了上一节 `HoldCheck` 的 `ANSWER_APPLY` 点）、`AnswerExtra`（答复带的有名字的值）、`RunParticipant`（`cancel_session` 的停止、`finish_run` 的收尾；和上一节驱动的预留、接管、释放是同一个接口，合并时并成一个，见 `round2-wave3.md`）、`ApprovalInteraction`（权限请求的登记、接管回复、等待持久决定、关闭）。每个方法都可选，按注册顺序调用；`_locked` 结尾的在内核锁住会话行的事务里运行。使用者是 `AssistantPlugin`（`assistant/interaction.py`）和新的 `NotificationsPlugin`（`notifications/plugin.py`）。调用点、事务、加锁顺序和锁竞争测试见 `docs/kernel-refactor/assistant-interaction.md`。`question/`、`permission/` 对上层的 import 为 0。
+四个接口：`QuestionInteraction`（提问时绑定、读的可见性、接管回复、应用前复核和应用后结算、脱离代际的决定、经 Inbox 续跑；应用答案前的挂起合并时改成了上一节 `HoldCheck` 的 `ANSWER_APPLY` 点）、`AnswerExtra`（答复带的有名字的值）、`RunParticipant`（`cancel_session` 的停止、`finish_run` 的收尾；和上一节驱动的预留、接管、释放是同一个接口，合并时并成一个，见 `4bb0d546:docs/kernel-refactor/round2-wave3.md`）、`ApprovalInteraction`（权限请求的登记、接管回复、等待持久决定、关闭）。每个方法都可选，按注册顺序调用；`_locked` 结尾的在内核锁住会话行的事务里运行。使用者是 `AssistantPlugin`（`assistant/interaction.py`）和新的 `NotificationsPlugin`（`notifications/plugin.py`）。调用点、事务、加锁顺序和锁竞争测试见 `4bb0d546:docs/kernel-refactor/assistant-interaction.md`。`question/`、`permission/` 对上层的 import 为 0。
+
+### 加锁顺序
+
+- 内核事务里的挂点：会话行（`lock_owned_session`，`FOR UPDATE`）→ `SessionExecution`（不加行锁，靠会话行串行）→ 插件自己的行（`AssistantTask FOR UPDATE`、`AgentDriverState FOR UPDATE`、通知的 advisory 锁）。
+- 助理接管的答复（`maybe_reply`）和审批答复：在插件自己的事务里按"操作者（`FOR KEY SHARE`）→ 主会话（语言答复时）→ 执行会话 → Task"加锁，再回调内核的 `resolve_locked`。暂停（`accept_control_command`）也是"操作者 → 主会话 → 执行会话 → Task → 驱动状态"。所以各条路径在执行会话和 Task 之间的先后一致。
 
 ## 会话类型策略（第二轮第三波，2026-11-29）
 

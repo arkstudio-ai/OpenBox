@@ -1,4 +1,4 @@
-"""Cards read out and answered inside a call (docs/ASSISTANT_VOICE_FIX_PLAN.md §1.3).
+"""Cards read out and answered inside a call (4bb0d546:docs/ASSISTANT_VOICE_FIX_PLAN.md §1.3).
 
 A turn that stops at a confirmation card comes back with the card; the front
 desk reads it and asks; the user's clear yes or no is answered with

@@ -439,7 +439,7 @@ async def deliver_superseded(job) -> bool:
     """Show a finished segment made for a goal its task has since left, without an agent turn.
 
     light-test 2026-11-09: two 45-second clips finished after the request went back to 30 seconds; nothing
-    could take them up and they stayed invisible though paid for (docs/VOICE_DISPATCH_PLAN_20261112.md §4.4).
+    could take them up and they stayed invisible though paid for (docs/plans/VOICE_DISPATCH_PLAN_20261112.md §4.4).
     Only into a conversation at rest — no live run, no card waiting, nothing queued: messages written into a
     suspended turn break its transcript (2026-11-04). Otherwise it is swept again. Its own exchange, like
     video/compose_recovery.py ``deliver``; the job is claimed first so two sweeps post it once.

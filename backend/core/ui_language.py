@@ -1,4 +1,4 @@
-"""The interface language a request or a user is in (docs/LIGHT_MODE_I18N_PLAN.md §2.1).
+"""The interface language a request or a user is in (4bb0d546:docs/LIGHT_MODE_I18N_PLAN.md §2.1).
 
 One source (the App's language setting), two pipes:
 

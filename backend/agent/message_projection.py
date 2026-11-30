@@ -7,7 +7,7 @@ items in stream order, image references (fetched later by
 ``agent/image_window.py``). The same history always projects to the same
 bytes. It was the body of ``agent.loop._to_llm_messages``, which still
 supplies the part guards that belong to layers above the kernel
-(docs/kernel-refactor/core-split.md).
+(4bb0d546:docs/kernel-refactor/core-split.md).
 """
 import json as _json
 from collections.abc import Callable, Mapping

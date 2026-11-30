@@ -4,7 +4,7 @@ A model request is built from one canonical Event prefix, frozen (deep
 copies of system, messages and tool definitions), hashed and checkpointed
 with a compare-and-swap on that prefix; if the prefix moved, the request is
 rebuilt instead of sent. Moved out of ``agent/loop.py`` unchanged; the loop
-re-exports these names (docs/kernel-refactor/core-split.md).
+re-exports these names (4bb0d546:docs/kernel-refactor/core-split.md).
 """
 import asyncio
 import copy

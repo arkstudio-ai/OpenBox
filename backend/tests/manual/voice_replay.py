@@ -4,7 +4,7 @@
         [--base http://127.0.0.1:8081] [--utterances .local-dev/voice-qa/replay_utterances.txt] \\
         [--log .local-dev/assistant-backend.log] [--with-actions] [--out report.json]
 
-docs/ASSISTANT_VOICE_FIX_PLAN.md §5.7. Logs in as the QA account in tem.md
+4bb0d546:docs/ASSISTANT_VOICE_FIX_PLAN.md §5.7. Logs in as the QA account in tem.md
 (read here, never printed), opens one call and plays each line (one per line
 in the file) synthesized with macOS ``say -v Tingting`` as 100 ms frames, like
 a microphone, waiting until the call is quiet in between (or a maximum). Then

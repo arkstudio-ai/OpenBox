@@ -84,7 +84,7 @@ class PreferencesUpdate(BaseModel):
     #: explicit ``{}`` clears it (settings → replay the tour).
     onboarding: dict | None = None
     #: Interface language (``zh-CN`` / ``en-US`` / ``vi-VN``), stored as ``extra["ui_language"]``
-    #: (docs/LIGHT_MODE_I18N_PLAN.md §2.1); pushes, autopilot and voice read it when no request is in hand.
+    #: (4bb0d546:docs/LIGHT_MODE_I18N_PLAN.md §2.1); pushes, autopilot and voice read it when no request is in hand.
     ui_language: Literal["zh-CN", "en-US", "vi-VN"] | None = None
 
 

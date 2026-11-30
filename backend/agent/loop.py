@@ -2659,13 +2659,6 @@ async def _finalize_run(r: _Run):
         "generation": r.lease.generation,
     })
 
-    # F1: Clear instruction file claims
-    try:
-        from session.instruction import clear_all_claims
-        clear_all_claims()
-    except Exception:
-        pass
-
     # Finalization is part of the run's ownership window.  Publishing IDLE
     # before this settled let a new turn start while the old cleanup was
     # still scanning the same transcript; it could then mark the new

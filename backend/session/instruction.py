@@ -1,11 +1,10 @@
 """Instruction files: long-term memory via AGENTS.md / CLAUDE.md / CONTEXT.md.
 
-Loads instruction files from project and global directories.
-These are injected into every LLM call as part of the system prompt,
-providing persistent project-level context across sessions.
+Explicit deployment policy contributes to the system prompt. A file read
+can also supply rules from ancestors of that file in the bound workspace.
 """
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import aiofiles
 
@@ -14,9 +13,6 @@ from core.log import create_logger
 log = create_logger("instruction")
 
 INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md", "CONTEXT.md"]
-
-# Track which instruction files have been loaded for which message
-_claims: dict[str, set[str]] = {}  # message_id -> set of loaded file paths
 
 
 async def instruction_system_with_config(config, *, discover_local: bool = True) -> list[str]:
@@ -70,51 +66,47 @@ async def instruction_system_with_config(config, *, discover_local: bool = True)
     return results
 
 
-async def instruction_resolve(filepath: str, message_id: str) -> list[dict]:
-    """Find directory-level instruction files for a given filepath.
+async def instruction_resolve(filepath: str, ctx) -> list[dict]:
+    """Collect visible ancestor instructions from the same workspace as the read."""
+    from agent.execution_space import PathTarget
 
-    Called when the Read tool reads a file. Discovers instruction files
-    between the file's directory and the project root, excluding
-    already-loaded ones.
+    root, source = PurePosixPath(ctx.workdir), PurePosixPath(filepath)
+    if not root.is_absolute() or not source.is_relative_to(root):
+        return []
+    files = ctx.files
+    root_target, source_target = await files.resolve_paths([PathTarget(str(root)), PathTarget(str(source))])
+    root, source = PurePosixPath(root_target.canonical_path), PurePosixPath(source_target.canonical_path)
+    if root not in source.parents:
+        return []
 
-    Returns list of {"filepath": ..., "content": ...} dicts.
-    """
-    system_paths = await _get_system_paths()
-    already_loaded = _get_loaded(message_id)
-
-    results = []
-    current = os.path.dirname(os.path.abspath(filepath))
-    root = str(_find_project_root(Path.cwd()))
-
-    while current.startswith(root) and current != os.path.dirname(root):
-        for filename in INSTRUCTION_FILES:
-            candidate = os.path.join(current, filename)
-            if (os.path.isfile(candidate)
-                    and candidate not in system_paths
-                    and candidate not in already_loaded):
-                _claim(message_id, candidate)
-                content = await _read_file(candidate)
+    scope = (id(files), ctx.message_id)
+    # Hold the backend while its identity is a key. A sibling can bind another
+    # namespace that uses exactly the same absolute paths.
+    _, claimed = ctx._instruction_claims.setdefault(scope, (files, set()))
+    available = {}
+    for directory in source.parents:
+        entries = {item["name"] for item in await files.list_files(str(directory)) if not item.get("is_dir")}
+        candidates = [str(directory / name) for name in INSTRUCTION_FILES
+                      if name in entries and directory / name != source and str(directory / name) not in claimed]
+        if candidates:
+            resolved = await files.resolve_paths([PathTarget(path, allow_missing=True) for path in candidates])
+            for path, target in zip(candidates, resolved, strict=True):
+                # Only a rule at its own canonical location can add implicit context.
+                if target.canonical_path != path:
+                    continue
+                authorize = ctx._authorize_tool
+                if authorize and await authorize("read", {"file_path": path}) is not None:
+                    continue
+                content = await files.read_file_if_exists(path)
                 if content:
-                    results.append({
-                        "filepath": candidate,
-                        "content": f"Instructions from: {candidate}\n{content}",
-                    })
-
-        if current == root:
+                    available[path] = content
+        if directory == root:
             break
-        current = os.path.dirname(current)
-
+    # Commit atomically after all I/O. Failed or parallel reads cannot consume
+    # a rule that was never delivered, or attach the same rule to two results.
+    results = [{"filepath": path, "content": content} for path, content in available.items() if path not in claimed]
+    claimed.update(available)
     return results
-
-
-def clear_claims(message_id: str) -> None:
-    """Clear instruction file claims for a message."""
-    _claims.pop(message_id, None)
-
-
-def clear_all_claims() -> None:
-    """Clear all instruction file claims (call on session end)."""
-    _claims.clear()
 
 
 # ─── Private helpers ───
@@ -164,40 +156,3 @@ async def _fetch_url(url: str) -> str | None:
     except Exception as e:
         log.warning(f"Failed to fetch instruction URL {url}: {e}")
         return None
-
-
-async def _get_system_paths() -> set[str]:
-    """Get paths of system-level instruction files."""
-    paths: set[str] = set()
-    cwd = Path.cwd()
-    root = _find_project_root(cwd)
-
-    for filename in INSTRUCTION_FILES:
-        found = _find_up(filename, cwd, root)
-        if found:
-            paths.update(found)
-            break
-
-    config_home = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
-    for p in [
-        os.path.join(config_home, "openbox", "AGENTS.md"),
-        os.path.join(config_home, "openagent", "AGENTS.md"),
-        os.path.expanduser("~/.claude/CLAUDE.md"),
-    ]:
-        if os.path.isfile(p):
-            paths.add(p)
-            break
-
-    return paths
-
-
-def _get_loaded(message_id: str) -> set[str]:
-    """Get already-loaded instruction files for a message."""
-    return _claims.get(message_id, set())
-
-
-def _claim(message_id: str, path: str) -> None:
-    """Mark an instruction file as loaded for a message."""
-    if message_id not in _claims:
-        _claims[message_id] = set()
-    _claims[message_id].add(path)

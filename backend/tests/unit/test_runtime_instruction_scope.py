@@ -20,3 +20,80 @@ async def test_remote_runtime_excludes_host_discovery_but_keeps_explicit_policy(
     local = '\n'.join(await instruction_system_with_config(config))
     assert 'host repository maintenance only' in local
     assert 'operator personal instructions' in local
+
+
+async def test_read_collects_only_allowed_rules_from_this_workdir_and_message(tmp_path, monkeypatch):
+    import asyncio
+    from copy import copy
+    from pathlib import PurePosixPath
+
+    from agent.execution_space import BoundExecutionSpace, using_execution_space
+    from tool.builtin.read import read_tool
+    from tool.framework.tool import ToolContext, ToolResult
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "AGENTS.md").write_text("host rule")
+    content = {
+        "/workspace/project": "directory listing",
+        "/workspace/project/src/a.txt": "document",
+        "/workspace/project/src/AGENTS.md": "nested rule",
+        "/workspace/project/src/CLAUDE.md": "denied rule",
+        "/workspace/project/src/CONTEXT.md": "symlink rule",
+        "/workspace/project/AGENTS.md": "root rule",
+        "/workspace/AGENTS.md": "outer rule",
+        "/workspace/project-other/a.txt": "other document",
+    }
+
+    listed = []
+
+    class Files:
+        async def resolve_paths(self, targets):
+            return [SimpleNamespace(canonical_path="/workspace/private" if target.path.endswith("/CONTEXT.md")
+                                    else target.path) for target in targets]
+
+        async def read_file(self, path, **kwargs):
+            return content[path]
+
+        async def read_file_if_exists(self, path):
+            await asyncio.sleep(0)
+            assert content[path] not in {"symlink rule", "denied rule", "outer rule"}
+            return content[path]
+
+        async def list_files(self, path):
+            listed.append(path)
+            return [{"name": PurePosixPath(key).name, "is_dir": False}
+                    for key in content if str(PurePosixPath(key).parent) == path]
+
+    async def authorize(tool, args):
+        assert tool == "read"
+        if args["file_path"].endswith("CLAUDE.md"):
+            return ToolResult(metadata={"blocked": True})
+
+    bound = BoundExecutionSpace(Files(), None)
+
+    async def read(ctx, path):
+        with using_execution_space(ctx, bound):
+            return (await read_tool.execute({"file_path": path}, ctx)).output
+
+    first = ToolContext(session_id="instruction-one", message_id="message", workdir="/workspace/project",
+                        sandbox=object(), _authorize_tool=authorize)
+    other = ToolContext(session_id="instruction-two", message_id="message", workdir=first.workdir,
+                        sandbox=object(), _authorize_tool=authorize)
+    reads = await asyncio.gather(read(copy(first), "src/a.txt"), read(copy(first), "src/a.txt"))
+    assert all(value.startswith("document") for value in reads)
+    together = "".join(reads)
+    assert together.count("nested rule") == together.count("root rule") == 1
+    assert all(excluded not in together for excluded in ("host rule", "denied rule", "outer rule", "symlink rule"))
+    assert "root rule" in await read(other, "src/a.txt")
+    assert await read(first, "src/a.txt") == "document"
+    assert await read(first, first.workdir) == "directory listing"
+    assert await read(other, "/workspace/project-other/a.txt") == "other document"
+    assert set(listed) == {"/workspace/project/src", "/workspace/project"}
+
+    class OtherRules(Files):
+        async def read_file_if_exists(self, path):
+            return "rules from second execution space"
+
+    with using_execution_space(first, BoundExecutionSpace(OtherRules(), None)):
+        second_space = await read_tool.execute({"file_path": "src/a.txt"}, first)
+    assert "rules from second execution space" in second_space.output

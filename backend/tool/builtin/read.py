@@ -87,36 +87,32 @@ async def execute(args: ReadArgs, ctx: ToolContext) -> ToolResult:
             offset=args.offset,
             limit=args.limit,
         )
-        if _binary_content(content):
-            return _binary_result(args.file_path)
-
-        # F1: Inject directory-level instruction files (AGENTS.md / CLAUDE.md)
-        try:
-            from session.instruction import instruction_resolve
-            instructions = await instruction_resolve(
-                execution_path,
-                ctx.message_id,
-            )
-            if instructions:
-                extra = "\n\n".join(
-                    f"[Directory instructions from: {inst['filepath']}]\n{inst['content']}"
-                    for inst in instructions
-                )
-                content = content + "\n\n" + extra
-        except Exception as e:
-            log.debug(f"Instruction resolve skipped: {e}")
-
-        await record_modification_time(ctx, files, execution_path)
-
-        return ToolResult(
-            title=args.file_path,
-            output=content,
-        )
     except Exception as e:
-        return ToolResult(
-            title=f"Error reading {args.file_path}",
-            output=str(e),
+        return ToolResult(title=f"Error reading {args.file_path}", output=str(e))
+    if _binary_content(content):
+        return _binary_result(args.file_path)
+
+    from session.instruction import instruction_resolve
+    try:
+        instructions = await instruction_resolve(execution_path, ctx)
+    except Exception as exc:
+        from agent.driver import LeaseLostError
+        from agent.extensions import stops_tool_call
+        from question.question import QuestionSuspended
+        from question.runtime import RunRevoked
+        if isinstance(exc, (LeaseLostError, QuestionSuspended, RunRevoked)) or stops_tool_call(exc):
+            raise
+        log.debug("Directory instructions unavailable: %s", type(exc).__name__)
+        instructions = []
+    if instructions:
+        extra = "\n\n".join(
+            f"[Directory instructions from: {inst['filepath']}]\n{inst['content']}"
+            for inst in instructions
         )
+        content += "\n\n" + extra
+
+    await record_modification_time(ctx, files, execution_path)
+    return ToolResult(title=args.file_path, output=content)
 
 
 READ_DESCRIPTION = """\

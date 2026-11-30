@@ -88,6 +88,9 @@ class ToolContext:
     # registry after a plugin/catalogue generation has changed.
     _tool_execution_lookup: Any = None
     _step_tool_binding: Any = None
+    # Sibling reads share claims for this context's assistant message. A new step
+    # or independent turn gets its own set, including when turns run concurrently.
+    _instruction_claims: dict[tuple[int, str], tuple[Any, set[str]]] = field(default_factory=dict, repr=False, kw_only=True)
     _assistant_context: InitVar[dict[str, Any] | None] = _UNSET  # PLUGIN_FIELDS
     memory_turn: InitVar[Any] = _UNSET  # PLUGIN_FIELDS
     memory_read_budget: InitVar[Any] = _UNSET  # PLUGIN_FIELDS

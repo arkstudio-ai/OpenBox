@@ -404,7 +404,7 @@ async def _job(
         await _check(ctx)
         await report("validating")
         valid = await execute(request.model_copy(update={"action": "validate"}), ctx)
-        if not valid.output.startswith("valid=true"):
+        if valid.metadata.get("valid") is not True:
             log.warning("remake validation refused session=%s key=%s title=%s", ctx.session_id, attempt_key, valid.title)
             if valid.metadata.get("frame_validation"):
                 raise stopped(f"未提交。{valid.output}", "Khung hình tham chiếu chưa đạt yêu cầu để quay.",

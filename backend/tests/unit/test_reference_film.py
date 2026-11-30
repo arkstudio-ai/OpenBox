@@ -69,7 +69,7 @@ async def test_remake_refreshes_only_a_confirmed_download_failure(monkeypatch, e
 
     async def execute(args, ctx):
         if args.action == "validate":
-            return ToolResult(title="preview", output="valid=true")
+            return ToolResult(title="preview", output="参数已通过校验", metadata={"valid": True})
         if args.action == "submit":
             submitted.append(args)
             return ToolResult(title="accepted", output="", metadata={"job_id": f"job{len(submitted)}"})
@@ -87,6 +87,22 @@ async def test_remake_refreshes_only_a_confirmed_download_failure(monkeypatch, e
     if replacement_count:
         replacement_key = f"original:shot3:retry:media:{remake._digest(run['id'])[:12]}"
         assert submitted[1] == request.model_copy(update={"idempotency_key": replacement_key})
+
+
+@pytest.mark.parametrize("metadata", [{}, {"valid": False}, {"valid": "true"}, {"valid": False, "frame_validation": True}])
+async def test_remake_requires_explicit_validation_before_paid_submit(monkeypatch, metadata):
+    from light import remake
+
+    execute = AsyncMock(return_value=ToolResult(output="valid=true", metadata=metadata))
+    monkeypatch.setattr(remake.video_production, "execute_generate", execute)
+    monkeypatch.setattr(remake, "_existing_job", AsyncMock(return_value=None))
+    monkeypatch.setattr(remake, "_check", AsyncMock())
+    with pytest.raises(remake.RemakeStopped, match="未提交" if metadata.get("frame_validation") else "未通过"):
+        await remake._job(ToolContext(user_id="u", session_id="s"),
+                          VideoGenerateArgs(action="submit", prompt="拍摄", idempotency_key="shot"),
+                          kind="segment", label="镜头", run={"id": "run", "existing": []})
+    execute.assert_awaited_once()
+    assert execute.await_args.args[0].action == "validate"
 
 
 async def test_remake_resume_does_not_retry_a_failed_refresh_in_the_same_run(monkeypatch):

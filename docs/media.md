@@ -6,6 +6,14 @@
 | 视频 | [时间线](../backend/video/timeline.py) 保存镜头与素材，[IMS 编译器](../backend/video/ims_compiler.py) 映射到合成请求。生成、合成、下载和转存是不同阶段，分别记录状态。 |
 | 产品入口 | [Light 后端](LIGHT_MODE_BACKEND.md) 约定首条视频和素材剪辑。[积分与支付](CREDIT_BILLING.md) 说明模型价格和用量。[高德 v1.5](external/bossip-Video-API-Gaode-v1.5.md) 约定外部客户可见的成片和确认卡。 |
 
+## 接入与恢复的边界
+
+Agent 与 Skill 继续调用 `image_gen`、`video_generate` 等稳定工具。接入同能力的新平台时，在对应媒体域补充适配器，登记模型映射、鉴权、结果和计费语义。制作步骤和提示词归 Skill。有独立输入、产物和操作的能力才单独注册产品工具。[图片适配器](../backend/image/providers/adapters.py) · [视频适配器](../backend/video/providers/generation.py)
+
+图片适配器可以直接返回成品，也可以返回任务号、回执和收取成品的方法。恢复 worker 启动时显式注册图片恢复器。图片域核验回执、资产和计费，通用账本在锁内检查所有者、幂等键和运行代次。结果未知时进入人工核对。[图片装配](../backend/image/plugin.py) · [图片恢复](../backend/image/recovery.py) · [副作用账本](../backend/agent/effect_ledger.py)
+
+视频前台查询和后台恢复共用任务持久化与路由核验。切换默认平台后，新任务使用新默认值，已提交任务沿用原来的供应商和任务号。取回已入库的资产时检查归属。Light 与视频工具共用每日提交额度查询，镜头编辑与生成校验共用口播文本比较规则。[视频作业](../backend/video/jobs.py) · [路由与供应商](../backend/video/providers/generation.py) · [后台恢复](../backend/video/job_recovery.py)
+
 ## 视频转存恢复
 
 - 每次恢复仍先按任务保存的供应商路由查询状态，使用这次查询得到的结果链接。

@@ -11,7 +11,9 @@ Session Driver 为每个回合分配 `run_id` 和 `generation`。Inbox 持久化
 | 工具选择、暴露预算、别名和调度 | [agent/tools/](../backend/agent/tools/) 以本步有效目录构造执行范围。直接调用和批量子调用使用同一份绑定。|
 | 公开协议、注册与分发 | [agent/extensions/](../backend/agent/extensions/) 维护唯一注册表，按能力分发。应用在 [kernel_plugins.py](../backend/kernel_plugins.py) 注册和校验生产必需能力。|
 | 工具框架、通用实现和平台插件 | [tool/framework/](../backend/tool/framework/) 定义工具和执行规则，[tool/builtin/](../backend/tool/builtin/) 放通用实现，[tool/platform_loader/](../backend/tool/platform_loader/) 发现、加载及退出旧版平台插件。|
-| 产品规则与供应商 | [Light](../backend/light/) 拥有制作流程；[Assistant](../backend/assistant/) 拥有 Task、审批、预算和交付；[图片](../backend/image/)与[视频](../backend/video/)拥有各自的工具和供应商。产品插件注册专属工具，通用目录按原有顺序装配。|
+| 产品规则与供应商 | [Light](../backend/light/) 拥有制作流程；[Assistant](../backend/assistant/) 拥有 Task、审批、预算和交付；[图片](../backend/image/)与[视频](../backend/video/)拥有各自的工具和供应商。图片、发布、热点和自动营销各自注册工具目录，生产装配保持工具顺序。|
+
+每轮由 `_Run` 持有租约、预算、取消信号和跨步历史。每次进入步骤循环都会重新创建 `_StepRequest`（输入、系统提示和历史投影）、`_ProviderStep`（工具绑定和模型尝试）和 `_StepReply`（用量、终态和待结算结果）。末次回复的截断状态保留到整轮结算。模型上下文窗口由模型配置与模型族默认值共同决定，压缩和 API 读取同一入口。[回合编排](../backend/agent/loop.py) · [模型窗口](../backend/agent/model/capabilities.py)
 
 ## 一次模型请求
 
@@ -31,4 +33,4 @@ Fork 和压缩保留相关事件范围与未完成交互。持有旧 generation 
 
 仓库根目录的 `make check-kernel` 检查导入方向、接口与状态规模、执行空间调用及每轮 SQL 预算，并用默认与内部部署两种开关组合回放相同场景。新增产品行为另运行对应的定向测试或行为评测。[后端开发约定](../backend/AGENTS.md) · [回放用例](../backend/tests/replay/test_replay.py) · [行为评测](kernel-refactor/eval-set.md)
 
-迁移批次、验证结果和保留依赖的理由归集在[内核重构计划](plans/agent-kernel-refactor.md)。第一轮迁移及两次审查见 [DSH 对照记录](KERNEL_DSH_COMPARISON_20261128.md)第 26 至 29 节。
+上层依赖的分类见[计划 2](plans/agent-kernel-refactor.md)。工具执行、媒体插件和回合状态的验收，以及旧意图规则的退役条件，见[计划 3](plans/agent-media-refactor.md#实施与验收记录)。第一轮迁移及两次审查见 [DSH 对照记录](KERNEL_DSH_COMPARISON_20261128.md)第 26 至 29 节。

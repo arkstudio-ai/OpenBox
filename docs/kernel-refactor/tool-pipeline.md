@@ -6,6 +6,10 @@
 
 Skill 生成会话权限过滤后的说明和索引。MCP 负责目录可用性以及具体资源的权限对象。Light、Assistant、视频各在产品插件注册静态工具。注册目录通过锚点保留工具在请求中的迭代顺序；编排层只消费有效定义。Light 的按钮工具必须交付与本次动作、规范工具 ID 和状态一致的回执，产品工作流才会结束回合。[Skill 目录](../../backend/skill/tool_catalog.py) · [MCP 目录](../../backend/mcp/tool_catalog.py) · [Light 工作流](../../backend/light/workflow.py)
 
+批量调用先解析本步工具绑定，再求和超时、统计付费调用和派发子工具。付费调用超限会拒绝整批。平台换代由加载器协调，注册表原子替换活动版本并保护已经开始的调用。[批量调度](../../backend/tool/framework/batch.py) · [平台换代](../../backend/tool/platform_loader/reconcile.py)
+
+`read` 在本步的 `ctx.files` 上查找所读文件的目录指令，向上止于工作区根，读取记录按回合、消息及文件后端隔离。部署显式配置的指令仍由服务端加载。MCP 的普通工具和动态工具共用结果处理。超长 JSON 保存到同一文件后端的会话目录，过长的单行另提供可分段读取的文本视图。保存失败时保留有界预览，轨迹录制继续遵循独立策略。[目录指令](../../backend/session/instruction.py) · [MCP 结果处理](../../backend/mcp/mcp_tool.py)
+
 ## 审批和实际执行
 
 工具调用选择一次 `BoundExecutionSpace`。路径检查、读取、写入、修改时间和补丁使用同一文件后端。命令执行、输出流、取消和终止使用绑定的进程后端。物理桌面通过沙箱插件提供对应适配器，继续记录路径探测、资源与运行围栏；测试可绑定本地或内存实现且无需云桌面。[执行空间](../../backend/agent/execution_space.py) · [沙箱插件](../../backend/sandbox/plugin.py) · [执行空间守卫](../../backend/tests/unit/test_kernel_execution_space.py)

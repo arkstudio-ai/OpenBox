@@ -85,6 +85,8 @@ management integrations, while Agent resolution uses the scoped provider API.
 
 内置技能及其资源由 [backend/.openbox/skills](../backend/.openbox/skills) 提供；工具可见性、延迟加载和调用准入分别由[工具注册](../backend/tool/framework/registry.py)与[工具流水线](kernel-refactor/tool-pipeline.md)承接。涉及口播视频的交互、素材与交付要求见[视频技能](../backend/.openbox/skills/video-production/SKILL.md)。已移除的 SkillJob 设计保存在[当时的移除决定](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/archive/SKILL_SCRIPT_RUNTIME_REBUILD_PLAN.md)。
 
+内置 Skill 可在前置元数据的 `inline-references` 列出要随正文展示的 Markdown 文件名。加载器从该 Skill 的 `references/` 读取。ComfyUI H3 通过此声明提供提示词和 API 指南，两份运行工作流 JSON 随视频适配器打入 wheel。调整指南或停用 Skill 后，供应商仍可构图并处理已有作业。[H3 声明](../backend/.openbox/skills/comfyui-h3/SKILL.md) · [加载器](../backend/skill/skill_tool.py) · [运行资源](../backend/video/providers/workflows/)
+
 ## 商店发布与已安装副本
 
 - 商店条目支持新增 Skill / MCP、编辑展示名称/描述/图标及 SKILL.md 或 MCP 配置、删除和回收站恢复。

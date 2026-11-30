@@ -13,6 +13,10 @@
 
 
 
+生产装配分别注册图片、发布、热点和自动营销目录。图片插件同时注册副作用恢复器，恢复 worker 启动后就能对账历史任务。视频目录提供本步的活动状态读取器，资产交付工具包按用户和会话提供可交付资产 ID。产品可以自行声明按钮唯一工具应直接可见，编排层在权限过滤后的集合上应用这项声明。[生产装配](../../backend/kernel_plugins.py) · [图片插件](../../backend/image/plugin.py) · [视频状态](../../backend/video/exposure.py) · [资产信号](../../backend/assets/exposure.py)
+
+Assistant 的计划选择器可在请求构造时通过 `validate_request` 复核计划来源，通过 `revision_fragment` 提供复查提示。会话类型可实现 `authorize_tool`，用持久化归属判定工具调用能否继续进入权限流程。预算可用 `final_reply_prompt` 提供收尾提示。[请求分发](../../backend/agent/extensions/runs.py) · [工具准入](../../backend/agent/hooks.py) · [Assistant 会话策略](../../backend/assistant/session_kind.py)
+
 ## 回合预算与请求复用
 
 会话类型通过 `open_turn_budget` 返回本轮预算。主循环绑定到 `current_turn_budget`。摘要读取公开的 `session_id`，每个分块、重试和最终摘要均在发送前调用一次 `admit("request", identity)`。预算只记录本会话的调用。Assistant 的工具额度、运行围栏和超时由其工具插件在自己的预算上执行。[预算协议](../../backend/agent/extensions/contracts.py) · [摘要入口](../../backend/agent/context/compaction.py)

@@ -38,7 +38,7 @@ def business_video_tiers(config, videos):
 def catalogue():
     from core.config import get_config
     from api.metadata import _chat_models, _video_models
-    from agent.context.compaction import get_model_context_limit
+    from agent.model.capabilities import get_model_context_limit
     from agent.vision import supports_vision
     config = get_config()
     videos = _video_models(config)

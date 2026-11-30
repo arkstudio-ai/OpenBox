@@ -54,7 +54,7 @@ async def get_config():
     # passed through raw, so the frontend always receives a real number and a
     # real boolean — it has no business re-deriving either from a model id.
     from agent.agent import default_agent_name
-    from agent.context.compaction import get_model_context_limit
+    from agent.model.capabilities import get_model_context_limit
     from agent.vision import supports_vision
     from voice.config import enabled as voice_enabled
     from assistant.voice_messages import enabled as voice_input_enabled

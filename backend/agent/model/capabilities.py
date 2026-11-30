@@ -83,9 +83,67 @@ class ModelCapabilities:
     cache_key_param: bool
 
 
+def get_model_context_limit(model_id: str) -> int:
+    """Get the context window limit for a model.
+
+    Priority:
+    1. Config models[].context_limit (user override in openbox.json)
+    2. Model-family heuristic (built-in defaults)
+    """
+    # 1. Check config for per-model override
+    try:
+        from core.config import get_config
+        config = get_config()
+        for m in config.models:
+            if m.id == model_id and m.context_limit:
+                return m.context_limit
+    except Exception:
+        pass
+
+    # 2. Model-family heuristic
+    return _heuristic_context_limit(model_id)
+
+
+#: Ordered (substrings, limit) rules — first match wins, so the narrower id
+#: must come first: "gpt-5.4-mini" also contains "gpt-5.4", and matching the
+#: wrong one would hand a 400k model a 1M budget and overflow every long run.
+_CONTEXT_RULES: tuple[tuple[tuple[str, ...], int], ...] = (
+    # GPT-5 is quoted with a much larger window direct from OpenAI, but the
+    # gateways people actually route through — Codex-backed ones in
+    # particular — cap it at 256k, and a deployment here was measured at
+    # exactly that. Guessing high is the failure that hurts, so the default
+    # matches the smaller real-world number and config raises it.
+    (("gpt-5",), 256_000),
+    (("gpt-4o", "o1", "o3"), 128_000),
+    # Claude: the 4.5-era Haiku is the one that stayed at 200k.
+    (("haiku-4-5", "haiku-4.5", "haiku-3", "claude-3"), 200_000),
+    (("opus-5", "sonnet-5", "fable-5", "opus-4-8", "opus-4.8", "opus-4-7", "opus-4.7",
+      "opus-4-6", "opus-4.6", "sonnet-4-6", "sonnet-4.6"), 1_000_000),
+    (("claude",), 200_000),
+    # DeepSeek V4 raised the whole line to 1M; the retiring legacy ids did not.
+    (("deepseek-v4", "deepseek-v5"), 1_000_000),
+    (("deepseek",), 128_000),
+    (("gemini",), 1_000_000),
+)
+
+
+def _heuristic_context_limit(model_id: str) -> int:
+    """Best guess at a context window from the model id alone.
+
+    Only reached for models the config does not describe — a subagent override,
+    or a fresh install running off the example config. Guessing too high is the
+    dangerous direction: compaction never fires and the provider rejects the
+    request outright, so unknown models get the conservative 200k.
+    """
+    lowered = model_id.lower()
+    for names, limit in _CONTEXT_RULES:
+        if any(name in lowered for name in names):
+            return limit
+    return 200_000
+
+
 def model_capabilities(model_id: str) -> ModelCapabilities:
     """Resolve ``model_id``'s row of the capability table."""
-    from agent.context.compaction import get_model_context_limit
     from agent.vision import supports_vision
 
     provider = _detect_provider(model_id)

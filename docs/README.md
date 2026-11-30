@@ -25,7 +25,7 @@
 
 | 状态 | 主题与原稿 | 判断依据 | 下一步或收尾去向 |
 |---|---|---|---|
-| 草案 | [Agent 内核重构计划 2](plans/agent-kernel-refactor.md) | 接续计划 1 的已交付工作。以 `v2@97a8637b` 为基线，列出目录迁移、可替换接口和事务恢复的八批改动。 | 从压缩与主循环的依赖开始评审，在同一稿跟踪实施与验收。 |
+| 草案 | [Agent 内核重构计划 2](plans/agent-kernel-refactor.md) | 接续计划 1 的已交付工作。以 `v2@97a8637b` 为基线，列出目录迁移、可替换接口和事务恢复的九批改动。11 月 30 日已对照代码评审一轮，补充了度量、各批预期数字和待拍板事项。 | 批次 1、2 不依赖待拍板事项，可先实施。其余批次开工前先定[待拍板](plans/agent-kernel-refactor.md#待拍板)事项，在同一稿跟踪实施与验收。 |
 | 实施中 | [自动营销定时任务](plans/AUTO_MARKETING_AUTOPILOT_PLAN.md) | 热点采集等已有实施记录，定时模板已有[实现](../backend/autopilot/template.py)。第 7 节 F1–F4 仍列为后续阶段。 | 先核对 F1 连续五天观察的成本、发布成功率和降级次数，再判断放量条件。 |
 | 实施中 | [Light 挑样例](plans/LIGHT_EXAMPLE_PICK_PLAN.md) | M1–M3 有发版记录，后续视频参考卡含剪辑清单（`56c516c8`）。M4 补库是独立的内容交付。 | 按入口和类型复核启用样例数量，补齐缺口后用真机验证选择流程。 |
 | 实施中 | [视频复刻与模板中心 · HTML 设计稿](plans/LIGHT_VIDEO_AGENT_REMAKE_PROPOSAL_20261125.html) | `b39556a2` 已接入草稿、试用和审核；[模板测试](../backend/tests/unit/test_media_template_library.py)覆盖复用。HTML 的跨账号成片是拟议验收。 | 用相同 App 构建核对作者发布、另一账号换商品制作及成片回执；把剩余差距回写本稿。 |

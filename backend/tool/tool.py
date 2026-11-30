@@ -87,6 +87,7 @@ class ToolContext:
     # execute through this immutable lookup instead of re-reading the global
     # registry after a plugin/catalogue generation has changed.
     _tool_execution_lookup: Any = None
+    _step_tool_binding: Any = None
     _assistant_context: InitVar[dict[str, Any] | None] = _UNSET  # PLUGIN_FIELDS
     memory_turn: InitVar[Any] = _UNSET  # PLUGIN_FIELDS
     memory_read_budget: InitVar[Any] = _UNSET  # PLUGIN_FIELDS

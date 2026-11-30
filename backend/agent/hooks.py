@@ -707,15 +707,8 @@ class ToolHooks(ToolPermissionPolicy):
                 allow_scoped_skills=(tool_id == "read"),
             )]
         elif tool_id == "apply_patch":
-            from tool.apply_patch import parse_patch
-
-            targets = [
-                PathTarget(
-                    path=ctx.resolve_file_path(operation["path"]),
-                    allow_missing=(operation["type"] in {"add", "delete"}),
-                )
-                for operation in parse_patch(args.get("patch", ""))
-            ]
+            targets = [PathTarget(path=ctx.resolve_file_path(target.path), allow_missing=target.allow_missing)
+                       for target in self._patch_targets(args)]
         elif tool_id in {"grep", "glob"}:
             execution_path = ctx.resolve_file_path(
                 str(args.get("path") or "/workspace"),
@@ -788,6 +781,14 @@ class ToolHooks(ToolPermissionPolicy):
             path = str(getattr(self, "workdir", "/workspace") or "/workspace")
         return path.rstrip("/") or "/"
 
+    @staticmethod
+    def _patch_targets(args):
+        from agent.catalogue_sources import tool_catalog
+        catalog = tool_catalog("builtin")
+        if catalog is None:
+            raise ValueError("Patch permission targets unavailable")
+        return catalog.patch_targets(args)
+
     def _extract_patterns(self, tool_id: str, args: dict) -> list[str]:
         """The subject a permission rule matches against, taken from the args.
 
@@ -802,9 +803,7 @@ class ToolHooks(ToolPermissionPolicy):
         elif tool_id in ("read", "write", "edit", "multiedit"):
             return [args.get("file_path", "")]
         elif tool_id == "apply_patch":
-            from tool.apply_patch import parse_patch
-
-            return [operation["path"] for operation in parse_patch(args.get("patch", ""))]
+            return [target.path for target in self._patch_targets(args)]
         elif tool_id == "glob":
             path = self._effective_search_path(args)
             pattern = str(args.get("pattern") or "").lstrip("/")
@@ -825,9 +824,11 @@ class ToolHooks(ToolPermissionPolicy):
             # server/URI tuple through a fixed-size, unambiguous subject before
             # the executor can fetch any body bytes. Existing rule evaluation
             # remains last-match-wins.
-            from tool.mcp_tool import _canonical_resource_id
-
-            return [_canonical_resource_id(args.get("server"), args.get("uri"))]
+            from agent.catalogue_sources import tool_catalog
+            catalog = tool_catalog("mcp")
+            if catalog is None:
+                raise ValueError("MCP resource permission targets unavailable")
+            return [catalog.resource_subject(args)]
         elif tool_id == "web_fetch":
             return [args.get("url", "")]
         return ["*"]

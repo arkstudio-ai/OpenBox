@@ -1048,28 +1048,13 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
         session=r.session, session_id=r.session_id, user_id=r.user_id,
         run_id=r.lease.run_id, generation=r.lease.generation))
     view_tools = r.kind_policy.view_tools(r.assistant_view) if r.assistant_view is not None else None
-    if view_tools is not None:
-        eligible_tools = {name: tool for name, tool in eligible_tools.items()
-                          if name in view_tools and tool.id in view_tools}
     r.reserved_tools = reserved_tools(r.session.kind)
-    if r.reserved_tools:
-        eligible_tools = {name: tool for name, tool in eligible_tools.items()
-                          if tool.id not in r.reserved_tools}
-    # Modes the run's own tool results put it in (proposal repair, task recovery).
-    r.restrictions = []
-    for restriction in tool_restrictions():
-        state = restriction.state(r.doom_loop_history)
-        if state:
-            r.restrictions.append((restriction, state))
-            eligible_tools = {name: tool for name, tool in eligible_tools.items()
-                              if restriction.admits(state, tool.id)}
-    # The session's persistent isolation policies (memory's: no memory capability).
+    r.restrictions = [(restriction, state) for restriction in tool_restrictions()
+                      if (state := restriction.state(r.doom_loop_history))]
     from agent.extensions import context_isolated, withheld_tools
     r.isolated = context_isolated(r.session)
     r.withheld_tools = withheld_tools(r.session)
-    if r.withheld_tools:
-        eligible_tools = {name: tool for name, tool in eligible_tools.items()
-                          if name not in r.withheld_tools and tool.id not in r.withheld_tools}
+    eligible_tools = _step_tool_scope(r, eligible_tools, view_tools)
     # Prompt text (A2, A3) names tools from the session's static
     # whitelist, never from this step's guided, repair or recovery
     # narrowing above, so the system prompt stays stable across steps.
@@ -1279,6 +1264,15 @@ async def _bind_step_context(r: _Run) -> "_StepFlow | None":
     r.ctx._commit_tool_reveal = functools.partial(_commit_reveals, r)
 
 
+def _step_tool_scope(r: _Run, tools, allowed):
+    """Apply the same product and permission frontier to eager and deferred catalogues."""
+    return {name: info for name, info in tools.items()
+            if (allowed is None or (name in allowed and info.id in allowed))
+            and info.id not in r.reserved_tools
+            and name not in r.withheld_tools and info.id not in r.withheld_tools
+            and all(restriction.admits(state, info.id) for restriction, state in r.restrictions)}
+
+
 async def _activate_tool_catalog(r: _Run, resolved, call_ctx):
     """Catalogue callback: widen discovery to the deferred catalogue under the same authority."""
     from agent.subagent_authority import restrict_tools
@@ -1287,11 +1281,8 @@ async def _activate_tool_catalog(r: _Run, resolved, call_ctx):
     # newly found tool to this response's execution lookup.
     permitted = restrict_tools(resolved.tools, r.inherited_authority)
     permitted = r.restrict_guided_tools(permitted, r.session, r.guided_action)
-    if r.reserved_tools:
-        permitted = {name: info for name, info in permitted.items() if info.id not in r.reserved_tools}
-    if r.withheld_tools:
-        permitted = {name: info for name, info in permitted.items()
-                     if name not in r.withheld_tools and info.id not in r.withheld_tools}
+    allowed = r.kind_policy.view_tools(r.assistant_view) if r.assistant_view is not None else None
+    permitted = _step_tool_scope(r, permitted, allowed)
     discovered = assemble_tool_runtime(permitted, mode=r.exposure_mode,
         agent_name=r.agent_name, signals=r.exposure_signals, editor_id=r.editor_id,
         synthetic_tools=r.synthetic_tools, exposure_config=r.config.tool_exposure)
@@ -2256,11 +2247,7 @@ async def _attempt_provider_step(r: _Run):
         doom_loop_history=r.doom_loop_history,
         user_variant=r.prepared_attempt.user_variant,
         prompt_tokens=max(final_budget.input_tokens, r.observed),
-        execution_lookup=r.runtime.execution_lookup,
-        step_executable_ids=r.runtime.step_executable_ids,
-        provider_to_canonical=r.runtime.provider_to_canonical,
-        provider_binding_digest=r.provider_binding_digest,
-        provider_dialect=r.payload_dialect,
+        binding=r.runtime.bind_provider(r.provider_binding_digest, r.payload_dialect),
         prompt_cache_key=r.prepared_attempt.prompt_cache_key,
         # "required" makes the model pick some tool; the system
         # prompt names which one. Left unset otherwise so ordinary

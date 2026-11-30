@@ -132,6 +132,7 @@ REQUIRED = (
     ("the desktop takeover card's answer", "tool.products", _has("answer_interpreters", "desktop_takeover")),
     ("the server-filed cards (video model switch, example pick)", "tool.products",
      lambda r: {"video_model_switch", "light_example_pick"} <= set(r.card_kinds)),
+    ("the step's Skill listing and MCP directory", "tool.builtin", _has("tool_catalogs", "skill", "mcp")),
     ("the product-form persona", "light.prompt", _has("prompt_sections", "light.persona")),
     ("the owner's project brief", "project", _has("prompt_sections", "project.brief")),
     ("the general tool packs' preload declarations", "platform.tool_packs", _has("tool_packs", *_GENERAL_PACKS)),

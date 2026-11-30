@@ -42,12 +42,11 @@ def deferred_tools(tools, load):
             return await selected.execute(args, ctx)
 
         description = info.description
-        if tool_id == "skill":
-            from tool.skill_tool import COMPACT_SKILL_DESCRIPTION
-            description = COMPACT_SKILL_DESCRIPTION
-        elif tool_id == "skill_search":
-            description = ("Discover permitted specialized workflows using a short task description "
-                           "or an exact name. Then use skill to load the selected instructions.")
+        if tool_id in {"skill", "skill_search"}:
+            from agent.catalogue_sources import tool_catalog
+            catalog = tool_catalog("skill")
+            if catalog is not None:
+                description = catalog.deferred_description(tool_id)
         return replace(info, execute=execute, description=description)
 
     return {name: wrap(name, info) if name in {"capability_search", "skill_search", "skill"}

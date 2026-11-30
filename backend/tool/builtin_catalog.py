@@ -13,6 +13,12 @@ from __future__ import annotations
 class BuiltinTools:
     name = "builtin"
 
+    def patch_targets(self, args):
+        from agent.execution_space import PathTarget
+        from tool.apply_patch import parse_patch
+        return [PathTarget(path=op["path"], allow_missing=op["type"] in {"add", "delete"})
+                for op in parse_patch(args.get("patch", ""))]
+
     def tools(self) -> list:
         from tool.bash import bash_tool
         from tool.read import read_tool
@@ -26,7 +32,6 @@ class BuiltinTools:
         from tool.question_tool import question_tool
         from tool.todo_tool import todo_write_tool, todo_read_tool
         from tool.plan import plan_enter_tool, plan_exit_tool
-        from tool.skill_tool import skill_search_tool, skill_tool
         from tool.web_fetch import web_fetch_tool
         from tool.web_search import web_search_tool
         from tool.invalid import invalid_tool
@@ -64,7 +69,7 @@ class BuiltinTools:
             bash_tool, read_tool, write_tool, edit_tool, apply_patch_tool,
             glob_tool, grep_tool, task_tool, batch_tool, question_tool,
             todo_write_tool, todo_read_tool, plan_enter_tool, plan_exit_tool,
-            skill_tool, skill_search_tool, web_fetch_tool, web_search_tool, invalid_tool,
+            web_fetch_tool, web_search_tool, invalid_tool,
             multiedit_tool, cron_tool, view_image_tool, share_file_tool, image_gen_tool, image_to_pdf_tool, example_pick_tool,
             light_production_form_tool, media_template_tool, light_remake_tool, light_wan_story_tool, gallery_tool,
             video_generate_tool, video_transcribe_tool, video_compose_tool, music_search_tool, video_analyze_tool, footage_analyze_tool, hot_trends_tool, desktop_publish_tool, autopilot_run_tool,
@@ -79,4 +84,9 @@ class BuiltinToolsPlugin:
     name = "tool.builtin"
 
     def register(self, registry) -> None:
+        from skill.tool_catalog import SkillToolCatalog
+        from mcp.tool_catalog import MCPToolCatalog
+
         registry.add_tool_catalog(BuiltinTools())
+        registry.add_tool_catalog(SkillToolCatalog())
+        registry.add_tool_catalog(MCPToolCatalog())

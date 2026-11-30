@@ -338,11 +338,12 @@ async def test_batch_reraises_a_stage_refusal_instead_of_reporting_it_as_a_child
 
 def test_builtin_tools_come_from_the_catalog_then_the_packs(monkeypatch):
     from tool import registry as tool_registry
-    from tool.builtin_catalog import BuiltinTools
 
     production = main._build_kernel_extensions(None)
-    assert [catalog.name for catalog in production.tool_catalogs] == ["builtin"]
-    listed = BuiltinTools().tools()
+    assert [catalog.name for catalog in production.tool_catalogs] == ["builtin", "skill", "mcp"]
+    with ext.use(production):
+        listed = ext.catalog_tools()
+    assert [t.id for t in listed].index("skill") < [t.id for t in listed].index("web_fetch")
     assert [tool.id for tool in listed[:5]] == ["bash", "read", "write", "edit", "apply_patch"]
     assert listed[-1].id == "desktop_takeover" and len({tool.id for tool in listed}) == len(listed)
 

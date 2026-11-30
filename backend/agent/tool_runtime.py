@@ -22,6 +22,17 @@ except ImportError:  # pragma: no cover
     ExposureBudgetResult = object  # type: ignore[misc,assignment]
 
 
+@dataclass(frozen=True, slots=True)
+class StepToolBinding:
+    """The execution frontier and wire identity for one provider attempt."""
+
+    execution_lookup: Mapping[str, ToolInfo]
+    executable_ids: frozenset[str]
+    provider_to_canonical: Mapping[str, str]
+    provider_digest: str
+    dialect: str
+
+
 @dataclass(frozen=True)
 class ToolRuntime:
     """One immutable binding between catalogue, provider and executor."""
@@ -48,6 +59,10 @@ class ToolRuntime:
         unknown_provider_names = set(self.provider_tools) - set(self.provider_to_canonical)
         if unknown_provider_names:
             raise ValueError("every provider definition needs a canonical binding")
+
+    def bind_provider(self, digest: str, dialect: str) -> StepToolBinding:
+        return StepToolBinding(self.execution_lookup, self.step_executable_ids,
+                               self.provider_to_canonical, digest, dialect)
 
     def canonical_id_for_provider_name(self, name: str) -> str | None:
         return self.provider_to_canonical.get(name)

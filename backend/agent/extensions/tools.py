@@ -17,9 +17,23 @@ log = create_logger("agent.extensions")
 def catalog_tools() -> list:
     """The installed catalogs' tools, in registration order; a catalog's exception reaches the caller."""
     found = []
+    before = {}
     for catalog in extensions().tool_catalogs:
-        found.extend(catalog.tools())
-    return found
+        anchor = getattr(catalog, "insert_before", None)
+        if anchor is None:
+            found.extend(catalog.tools())
+        else:
+            before.setdefault(anchor, []).extend(catalog.tools())
+    if not before:
+        return found
+    ordered = []
+    for tool in found:
+        ordered.extend(before.pop(tool.id, ()))
+        ordered.append(tool)
+    # A product may run alone without the platform tool marking its position.
+    for tools in before.values():
+        ordered.extend(tools)
+    return ordered
 
 
 def pack_tools() -> list:

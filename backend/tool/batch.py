@@ -24,7 +24,7 @@ def image_batch_limit() -> int:
     return min(value, MAX_CONCURRENT_IMAGES)
 
 
-def image_call_count(tool_id: str, args: dict, lookup) -> int:
+def image_call_count(tool_id: str, args: dict, lookup, wire_names=None) -> int:
     info = lookup.get(tool_id) if lookup is not None else None
     canonical = getattr(info, "id", tool_id)
     if canonical == "image_gen":
@@ -33,9 +33,10 @@ def image_call_count(tool_id: str, args: dict, lookup) -> int:
         invocations = args.get("invocations") or []
         if isinstance(invocations, list):
             # Recursion is rejected by the dispatcher, never traversed here.
-            return sum((getattr(lookup.get(i.get("tool")), "id", i.get("tool"))
-                        if lookup is not None else i.get("tool")) == "image_gen"
-                       for i in invocations if isinstance(i, dict))
+            names = wire_names or {}
+            child_ids = (names.get(item.get("tool"), item.get("tool")) for item in invocations if isinstance(item, dict))
+            return sum((getattr(lookup.get(child), "id", child) if lookup is not None else child) == "image_gen"
+                       for child in child_ids)
     return 0
 
 
@@ -53,6 +54,14 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
     """Execute multiple tool calls in parallel."""
     if len(args.invocations) > 25:
         return ToolResult(title="Error", output="Maximum 25 invocations allowed.", metadata={"error": True, "blocked": True})
+    # A child can name its canonical ID or the provider alias from this attempt.
+    # Resolve the alias before applying recursion, billing and permission checks.
+    binding = ctx._step_tool_binding
+    if binding is not None:
+        args = args.model_copy(update={"invocations": [
+            inv.model_copy(update={"tool": binding.provider_to_canonical.get(inv.tool, inv.tool)})
+            for inv in args.invocations
+        ]})
     rejected = image_batch_rejection(image_call_count("batch", args.model_dump(), ctx._tool_execution_lookup))
     if rejected is not None:
         return rejected

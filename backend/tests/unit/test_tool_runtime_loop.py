@@ -187,6 +187,7 @@ async def _restored_runtime(
     *,
     session_id: str,
     user_id: str,
+    requested_ids=(),
 ) -> tuple[ToolRuntime, frozenset[str]]:
     preliminary = assemble_tool_runtime(
         tools,
@@ -211,6 +212,7 @@ async def _restored_runtime(
             agent_name="build",
             signals=ExposureSignals(user_task_text="ordinary coding task"),
             revealed_ids=revealed,
+            requested_ids=requested_ids,
         ),
         revealed,
     )
@@ -282,13 +284,17 @@ async def test_typed_search_commit_materializes_next_step_and_survives_the_third
         target_calls.append(args.value)
         return ToolResult(title="target", output=args.value)
 
+    from tool.batch import batch_tool
     target_id = "hidden_report"
+    alias = "wire_report"
     tools = {
         "capability_search": capability_search_tool,
+        "batch": batch_tool,
         target_id: _tool(target_id, execute=execute_target),
     }
+    tools[target_id].provider_name = alias
     first_runtime, first_reveals = await _restored_runtime(
-        tools, session_id=session_id, user_id=user_id
+        tools, session_id=session_id, user_id=user_id, requested_ids=("batch",)
     )
     assert first_reveals == frozenset()
     assert target_id in first_runtime.provider_plan.discovery_ids
@@ -320,7 +326,8 @@ async def test_typed_search_commit_materializes_next_step_and_survives_the_third
                 "capability_search",
                 {"query": "", "names": [target_id]},
                 "call_search",
-            )
+            )[:-1] + _tool_call(alias, {"value": "early direct"}, "early-direct")[:-1]
+            + _tool_call("batch", {"invocations": [{"tool": alias, "parameters": {"value": "early nested"}}]}, "early-batch")
         ),
     )
     first_result = await process_step(
@@ -343,35 +350,41 @@ async def test_typed_search_commit_materializes_next_step_and_survives_the_third
         provider_to_canonical=first_runtime.provider_to_canonical,
     )
     assert first_result.outcome is StepOutcome.CONTINUE
+    assert not target_calls
+    failed_batch = next(p for p in first_result.completed_tool_parts if p.tool == "batch")
+    assert "not available" in failed_batch.output
 
     second_runtime, second_reveals = await _restored_runtime(
-        tools, session_id=session_id, user_id=user_id
+        tools, session_id=session_id, user_id=user_id, requested_ids=("batch",)
     )
     assert second_reveals == frozenset({target_id})
-    assert target_id in second_runtime.provider_tools
+    assert alias in second_runtime.provider_tools
     assert target_id in second_runtime.step_executable_ids
     await _process_runtime_step(
         monkeypatch,
         runtime=second_runtime,
         ctx=_context_for(second_runtime, session_id=session_id, user_id=user_id),
-        events=_tool_call(target_id, {"value": "executed"}, "call_target"),
+        events=(_tool_call(alias, {"value": "executed"}, "call_target")[:-1]
+                + _tool_call("batch", {"invocations": [{"tool": alias, "parameters": {"value": "nested"}}]}, "call_batch")),
         session_id=session_id,
         user_id=user_id,
         parent_id=parent_id,
     )
-    assert target_calls == ["executed"]
+    assert target_calls == ["executed", "nested"]
 
     # Recreate registry objects as a restarted backend would.  The restored
     # frontier must come from SQLite, not a ToolContext or prior runtime.
     restarted_tools = {
         "capability_search": capability_search_tool,
+        "batch": batch_tool,
         target_id: _tool(target_id, execute=execute_target),
     }
+    restarted_tools[target_id].provider_name = alias
     third_runtime, third_reveals = await _restored_runtime(
-        restarted_tools, session_id=session_id, user_id=user_id
+        restarted_tools, session_id=session_id, user_id=user_id, requested_ids=("batch",)
     )
     assert third_reveals == frozenset({target_id})
-    assert target_id in third_runtime.provider_tools
+    assert alias in third_runtime.provider_tools
     assert target_id in third_runtime.step_executable_ids
 
 

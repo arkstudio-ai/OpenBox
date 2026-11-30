@@ -39,6 +39,7 @@ from agent.driver import LeaseLostError
 from agent.extensions import Outcome, outcome_of, refusal_of
 from agent.hooks import ToolHooks
 from agent.llm import provider_tool_binding, stream_llm
+from agent.tool_runtime import StepToolBinding
 from agent.model.stream import iter_until_abort as _iter_until_abort
 from agent.provider_retry import (  # noqa: F401 - the replay limits are re-exported for tests
     MAX_STREAM_REPLAYS,
@@ -393,16 +394,14 @@ class _Step:
         # process_step's arguments
         "session_id", "user_id", "session", "agent_def", "system", "llm_messages", "tools",
         "model_id", "ctx", "hooks", "assistant_info", "sandbox", "abort", "doom_loop_history",
-        "user_variant", "prompt_tokens", "tool_choice", "execution_lookup",
-        "step_executable_ids", "provider_to_canonical", "provider_binding_digest",
-        "provider_dialect", "prompt_cache_key", "tool_body_timeout_seconds", "before_tools",
+        "user_variant", "prompt_tokens", "tool_choice", "binding", "prompt_cache_key", "tool_body_timeout_seconds", "before_tools",
         # first set in _open_step
         "run_ticket", "collected_text", "collected_reasoning", "text_part_id",
         "reasoning_part_id", "text_checkpoint_at", "reasoning_checkpoint_at",
         "pending_tool_calls", "streaming_tool_parts", "total_usage", "finish_reason", "truncated",
         "completed_tool_parts", "agent_switch", "step_start_time", "provider_event_received",
-        "stale_tool_indexes", "streaming_tool_cards", "stream_finished", "execution_tools",
-        "response_executable", "run_fence", "wire_to_canonical", "visible_wire_names",
+        "stale_tool_indexes", "streaming_tool_cards", "stream_finished",
+        "response_executable", "run_fence", "visible_wire_names",
         # first set in _stream_response
         "questions_waiting",
     )
@@ -439,6 +438,7 @@ async def process_step(
     prompt_cache_key: str = "",
     tool_body_timeout_seconds: float | None = None,
     before_tools=None,
+    binding: StepToolBinding | None = None,
 ) -> StepResult:
     """Run one LLM turn: stream it, persist its parts, execute its tool calls.
 
@@ -446,6 +446,17 @@ async def process_step(
     result so the caller stays the only writer.
     """
     from question.runtime import RunRevoked
+    if binding is None:
+        # Direct callers may still pass the original individual arguments.
+        lookup = dict(tools if execution_lookup is None else execution_lookup)
+        names = dict(provider_to_canonical) if provider_to_canonical is not None else {key: key for key in tools}
+        if (provider_binding_digest is None) != (provider_dialect is None):
+            raise ValueError("provider binding digest and dialect must be supplied together")
+        if provider_binding_digest is None:
+            provider = provider_tool_binding(model_id, provider_to_canonical=names)
+            provider_binding_digest, provider_dialect = provider.digest(), provider.dialect
+        binding = StepToolBinding(lookup, frozenset(lookup if step_executable_ids is None else step_executable_ids),
+                                  names, provider_binding_digest, provider_dialect)
     s = _Step(
         session_id=session_id,
         user_id=user_id,
@@ -464,11 +475,7 @@ async def process_step(
         user_variant=user_variant,
         prompt_tokens=prompt_tokens,
         tool_choice=tool_choice,
-        execution_lookup=execution_lookup,
-        step_executable_ids=step_executable_ids,
-        provider_to_canonical=provider_to_canonical,
-        provider_binding_digest=provider_binding_digest,
-        provider_dialect=provider_dialect,
+        binding=binding,
         prompt_cache_key=prompt_cache_key,
         tool_body_timeout_seconds=tool_body_timeout_seconds,
         before_tools=before_tools,
@@ -522,39 +529,19 @@ async def _open_step(s: _Step) -> None:
     # True once the provider stream has ended; failures after that point come
     # from tool execution, not from the model response.
     s.stream_finished = False
-    s.execution_tools = dict(s.execution_lookup) if s.execution_lookup is not None else dict(s.tools)
-    executable_ids = (
-        frozenset(s.step_executable_ids)
-        if s.step_executable_ids is not None
-        else frozenset(s.execution_tools)
-    )
+    executable_ids = s.binding.executable_ids
     s.response_executable = set(executable_ids)
     s.run_fence = getattr(s.ctx, "run_fence", None)
-
-    s.wire_to_canonical = (
-        dict(s.provider_to_canonical)
-        if s.provider_to_canonical is not None
-        else {name: name for name in s.tools}
-    )
-    if (s.provider_binding_digest is None) != (s.provider_dialect is None):
-        raise ValueError("provider binding digest and dialect must be supplied together")
-    if s.provider_binding_digest is None:
-        binding = provider_tool_binding(
-            s.model_id,
-            provider_to_canonical=s.wire_to_canonical,
-        )
-        s.provider_binding_digest = binding.digest()
-        s.provider_dialect = binding.dialect
-    assert s.provider_dialect is not None
+    s.ctx._step_tool_binding = s.binding
     s.visible_wire_names = tuple(sorted(
         name
-        for name, canonical_id in s.wire_to_canonical.items()
+        for name, canonical_id in s.binding.provider_to_canonical.items()
         if canonical_id in executable_ids and name in s.tools
     ))
     # Nested dispatchers must observe the same execution frontier as direct
     # calls; the complete eligible catalogue is never placed here.
     s.ctx.available_tools = frozenset(s.response_executable)
-    s.ctx._tool_execution_lookup = s.execution_tools
+    s.ctx._tool_execution_lookup = s.binding.execution_lookup
 
 
 def _stop_requested(s: _Step) -> bool:
@@ -938,9 +925,9 @@ async def _on_tool_call_start(s: _Step, event) -> None:
         **_tool_part_runtime_identity(
             event,
             stream_seq=int(tc_index),
-            wire_to_canonical=s.wire_to_canonical,
-            provider_binding_digest=s.provider_binding_digest,
-            provider_dialect=s.provider_dialect,
+            wire_to_canonical=s.binding.provider_to_canonical,
+            provider_binding_digest=s.binding.provider_digest,
+            provider_dialect=s.binding.dialect,
         ),
         session_id=s.session_id,
         message_id=s.assistant_info.id,
@@ -1049,7 +1036,8 @@ async def _validate_tool_calls(s: _Step) -> None:
     )
     from tool.batch import image_batch_rejection, image_call_count
     image_limit_failure = image_batch_rejection(sum(image_call_count(
-        str(s.wire_to_canonical.get(event["tool"], event["tool"])), event.get("args") or {}, s.execution_tools,
+        str(s.binding.provider_to_canonical.get(event["tool"], event["tool"])), event.get("args") or {}, s.binding.execution_lookup,
+        s.binding.provider_to_canonical,
     ) for event in s.pending_tool_calls))
 
     if has_call_id_conflict or image_limit_failure is not None:
@@ -1073,9 +1061,9 @@ async def _validate_tool_calls(s: _Step) -> None:
                 **_tool_part_runtime_identity(
                     tc_event,
                     stream_seq=_event_stream_seq(tc_event, tc_idx),
-                    wire_to_canonical=s.wire_to_canonical,
-                    provider_binding_digest=s.provider_binding_digest,
-                    provider_dialect=s.provider_dialect,
+                    wire_to_canonical=s.binding.provider_to_canonical,
+                    provider_binding_digest=s.binding.provider_digest,
+                    provider_dialect=s.binding.dialect,
                 ),
                 error=image_limit_failure.output if image_limit_failure is not None else (
                     "Provider returned conflicting tool calls with the same call id; "
@@ -1093,7 +1081,7 @@ async def _validate_tool_calls(s: _Step) -> None:
             from agent.recording import public_value, requested_tool_schema
             wire_name = tc_event.get("tool", "")
             schema, schema_source = requested_tool_schema(s.ctx, wire_name,
-                s.execution_tools.get(s.wire_to_canonical.get(wire_name, wire_name)))
+                s.binding.execution_lookup.get(s.binding.provider_to_canonical.get(wire_name, wire_name)))
             await record_trace("tool.requested", {"tool": wire_name,
                 "provider_call_id": tc_event.get("call_id"), "arguments_raw": tc_event.get("arguments_raw"),
                 "requested_arguments": public_value(tc_event.get("args") or {}),
@@ -1134,9 +1122,9 @@ async def _validate_tool_calls(s: _Step) -> None:
                         duplicate_event,
                         duplicate_index,
                     ),
-                    wire_to_canonical=s.wire_to_canonical,
-                    provider_binding_digest=s.provider_binding_digest,
-                    provider_dialect=s.provider_dialect,
+                    wire_to_canonical=s.binding.provider_to_canonical,
+                    provider_binding_digest=s.binding.provider_digest,
+                    provider_dialect=s.binding.dialect,
                 ),
                 error="Duplicate provider tool-call event ignored; the original executes once.",
                 title="Duplicate tool call ignored",
@@ -1155,8 +1143,8 @@ async def _run_tool_calls(s: _Step) -> None:
     # commit through contiguous scheduler slots in model order.
     if (s.before_tools is not None and not _stop_requested(s)
             and any(_needs_runtime_preparation(
-                s.execution_tools.get(s.wire_to_canonical.get(call["tool"])),
-                call["args"], s.execution_tools) for call in s.pending_tool_calls)):
+                s.binding.execution_lookup.get(s.binding.provider_to_canonical.get(call["tool"])),
+                call["args"], s.binding.execution_lookup) for call in s.pending_tool_calls)):
         await _assert_current(s)
         await s.before_tools()
     s.ctx.message_id = s.assistant_info.id
@@ -1188,9 +1176,9 @@ def _part_for_call(
             **_tool_part_runtime_identity(
                 tc_event,
                 stream_seq=_event_stream_seq(tc_event, tc_idx),
-                wire_to_canonical=s.wire_to_canonical,
-                provider_binding_digest=s.provider_binding_digest,
-                provider_dialect=s.provider_dialect,
+                wire_to_canonical=s.binding.provider_to_canonical,
+                provider_binding_digest=s.binding.provider_digest,
+                provider_dialect=s.binding.dialect,
             ),
             session_id=s.session_id,
             message_id=s.assistant_info.id,
@@ -1202,8 +1190,8 @@ def _part_for_call(
 def _parallel_classifier(s: _Step, tc_event: dict):
     """Whether a call may run alongside its neighbours (unknown means no)."""
     def classify() -> bool:
-        canonical_id = s.wire_to_canonical.get(tc_event["tool"])
-        tool_info = s.execution_tools.get(str(canonical_id))
+        canonical_id = s.binding.provider_to_canonical.get(tc_event["tool"])
+        tool_info = s.binding.execution_lookup.get(str(canonical_id))
         # Fail closed: absent/unknown/non-boolean values are exclusive.
         return getattr(tool_info, "parallel_safe", False) is True
 
@@ -1221,7 +1209,7 @@ def _scheduled_call(s: _Step, tc_event: dict) -> ScheduledToolCall:
         timed_out=functools.partial(_time_out_tool_call, s, state, tc_event),
         parallel_safe=_parallel_classifier(s, tc_event),
         body_timeout=lambda: tool_body_timeout(
-            s.execution_tools.get(str(s.wire_to_canonical.get(tc_event["tool"]))),
+            s.binding.execution_lookup.get(str(s.binding.provider_to_canonical.get(tc_event["tool"]))),
             tc_event["args"], s.ctx,
         ),
     )
@@ -1255,7 +1243,7 @@ async def _prepare_tool_call(s: _Step, state: dict, tc_event: dict) -> ToolCallP
     await _assert_current(s)
     tool_name = tc_event["tool"]
     tool_args = tc_event["args"]
-    canonical_tool_id = s.wire_to_canonical.get(tool_name)
+    canonical_tool_id = s.binding.provider_to_canonical.get(tool_name)
     native_error_code = tc_event.get("native_error_code")
     tool_part, is_new = _part_for_call(s,
         tc_event,
@@ -1264,7 +1252,7 @@ async def _prepare_tool_call(s: _Step, state: dict, tc_event: dict) -> ToolCallP
     state["tool_part"] = tool_part
     state["is_new"] = is_new
     from agent.recording import public_value, requested_tool_schema
-    tool_info = s.execution_tools.get(str(canonical_tool_id))
+    tool_info = s.binding.execution_lookup.get(str(canonical_tool_id))
     call_trace = recording.context_of(s.ctx)
     if call_trace is not None:
         call_trace = call_trace.derive(call_id=tool_part.id, part_id=tool_part.id,
@@ -1393,7 +1381,7 @@ async def _prepare_tool_call(s: _Step, state: dict, tc_event: dict) -> ToolCallP
         )
         return ToolCallPreparation.ready(_ToolCallOutcome(tool_part))
 
-    tool_info = s.execution_tools.get(str(canonical_tool_id))
+    tool_info = s.binding.execution_lookup.get(str(canonical_tool_id))
     if tool_info is None:
         tool_part.status = ToolStatus.ERROR
         tool_part.error = f"Tool '{tool_name}' has no executable binding for this step."

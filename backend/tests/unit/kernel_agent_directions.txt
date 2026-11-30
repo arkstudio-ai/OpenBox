@@ -1,2 +1,6 @@
 context.compaction -> driver
 model.native_tool_search -> tools.exposure
+subagent_authority -> subagent_composition
+tools.nested_runtime -> effect_ledger
+turn_state -> agent
+turn_state -> recovery

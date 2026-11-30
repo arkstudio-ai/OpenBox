@@ -18,6 +18,7 @@ import hashlib
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
+from agent.tools.result_metadata import ToolDispatchOutcome
 from models.message import ToolPartData, ToolStatus
 from tool.framework.tool import ToolContext, ToolResult
 
@@ -201,7 +202,6 @@ class NestedToolRuntime:
             if result is not None:
                 # Permission/policy rejection still receives the same terminal
                 # event and cleanup boundary as an executor failure.
-                from agent.hooks import ToolDispatchOutcome
 
                 hook_outcome = ToolDispatchOutcome(
                     result,

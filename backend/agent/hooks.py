@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from agent.execution_space import BoundExecutionSpace, using_execution_space
 from agent.tools.permission import ToolPermissionPolicy
+from agent.tools.result_metadata import ToolDispatchOutcome
 from bus import bus
 from bus.events import TOOL_RUNNING, TOOL_COMPLETED, TOOL_ERROR
 from tool.framework.tool import ToolResult, ToolContext
@@ -100,15 +101,6 @@ class PreparedToolExecution:
     blocked_result: ToolResult | None = None
     cleaned: bool = False
     execution_space: BoundExecutionSpace | None = None
-
-
-@dataclass(frozen=True)
-class ToolDispatchOutcome:
-    """A body result parked until its model-order post/terminal commit."""
-
-    result: ToolResult
-    terminal_event: str | None = None  # completed | error | None
-    terminal_error: str = ""
 
 
 class ToolHooks(ToolPermissionPolicy):

@@ -1,4 +1,17 @@
-"""Metadata retained on persisted direct and nested tool results."""
+"""Results shared between direct and nested tool dispatch."""
+from dataclasses import dataclass
+
+from tool.framework.tool import ToolResult
+
+
+@dataclass(frozen=True)
+class ToolDispatchOutcome:
+    """A body result parked until its model-order post/terminal commit."""
+
+    result: ToolResult
+    terminal_event: str | None = None  # completed | error | None
+    terminal_error: str = ""
+
 
 PERSISTED_TOOL_METADATA_KEYS = frozenset({
     "guided_action_finished",

@@ -39,16 +39,31 @@ def test_compatibility_imports_use_one_registry():
 # The orchestration layer owns the turn. Shared root modules below it are
 # independent of the per-step tool, context and model packages.
 _RANK = {
-    "extensions": 0, "timing": 0, "recording": 0, "step_result": 0,
-    "model": 1, "context": 2, "tools": 3,
+    "__init__": 0, "extensions": 0, "timing": 0, "recording": 0, "step_result": 0,
+    "input_origin": 0, "plan_part": 0, "resource_fence": 0, "schema": 0,
+    "execution_space": 0, "subagent_authority": 0, "turn_state": 0,
+    "model": 1, "vision": 1, "caching": 1, "agent": 1,
+    "context": 2, "prompts": 2, "doom_loop": 2, "suggestion_context": 2,
+    "tools": 3, "structured_output": 3, "subagent_composition": 3,
+    "hooks": 4, "attachment_delivery": 4, "effect_ledger": 4, "recovery": 4,
+    "recovery_service": 4, "run_boundaries": 4, "session_title": 4,
+    "subagent_runtime": 4, "suggestions": 4, "task_handoff": 4,
     "driver": 4, "inbox": 4, "loop": 4, "processor": 4,
 }
+
+
+def test_all_agent_root_modules_have_a_layer():
+    root = BACKEND / "agent"
+    roots = {path.relative_to(root).with_suffix("").parts[0] for path in root.rglob("*.py")}
+    assert roots == _RANK.keys()
 
 
 def _agent_module(name):
     parts = canonical_module(name).split(".")
     if parts[0] != "agent" or len(parts) < 2:
         return None
+    if len(parts) > 2 and parts[-1] == "__init__":
+        parts.pop()
     return ".".join(parts[1:3])
 
 
@@ -70,9 +85,7 @@ def reverse_imports():
     edges = set()
     for path in (BACKEND / "agent").rglob("*.py"):
         source = _agent_module(".".join(path.relative_to(BACKEND).with_suffix("").parts))
-        source_rank = _RANK.get(source.split(".")[0])
-        if source_rank is None:
-            continue
+        source_rank = _RANK[source.split(".")[0]]
         visitor = _Visitor(path)
         visitor.visit(ast.parse(path.read_text(), filename=str(path)))
         for module, _, _ in visitor.found:

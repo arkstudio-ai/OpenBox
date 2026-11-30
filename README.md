@@ -4,9 +4,9 @@ English | [中文](README.zh-CN.md)
 
 **An AI Agent execution platform** — give an LLM a safe, isolated sandbox to read, write, run code, and drive a browser, with production-grade orchestration, context management, and multi-tenant isolation.
 
-> A general-purpose agent runtime (inspired by OpenCode/Claude Code), rewritten in Python around **Pydantic AI + LiteLLM**, with every file/command operation confined to a per-session **WUYING cloud-desktop sandbox** (the Docker / Kubernetes providers are retained but are no longer the production path). Deployed on AWS (dev) and Alibaba Cloud (prod) — see [docs/DEPLOY.md](docs/DEPLOY.md).
+> A general-purpose agent runtime (inspired by OpenCode/Claude Code), rewritten in Python around **Pydantic AI + LiteLLM**, using a **WUYING cloud desktop** in production and a Docker sandbox for local development. Deployed on AWS (dev) and Alibaba Cloud (prod) — see [docs/DEPLOY.md](docs/DEPLOY.md).
 
-> **Frontend direction:** [`frontend-v2/`](frontend-v2/) is the primary and actively developed OpenBox web UI. The original [`frontend/`](frontend/) is retained only as a legacy migration reference.
+> **Frontend direction:** [`frontend-v2/`](frontend-v2/) is the primary and actively developed OpenBox web UI.
 
 ---
 
@@ -85,7 +85,7 @@ Most "let an LLM run code" demos break the moment they hit production. OpenBox t
 ## Key capabilities
 
 - **Agent loop** (`backend/agent/`): `loop.py` outer orchestration, `compaction.py` auto context summarization, `caching.py` prompt cache, `retry.py` resilient retries, `hooks.py` lifecycle hooks.
-- **Sandbox manager** (`backend/sandbox/`): `wuying.py` (production provider), `docker.py` / `kubernetes.py` (legacy providers), `manager.py` lifecycle (create on session start, destroy on end).
+- **Sandbox manager** (`backend/sandbox/`): `wuying.py` (production provider), `docker.py` (local provider), `manager.py` lifecycle (create on session start, destroy on end).
 - **22+ built-in tools**: bash, read, write, edit, glob, grep, mcp, skill, web_fetch, web_search, question, todo, plan, batch, …
 - **Fine-grained permissions** (`backend/permission/`): per-tool approval flow with interactive user confirmation.
 - **Context and memory**: in-memory current turn → DB-persisted compacted history → long-term instruction files → **long-term user memory** (`backend/memory/`): verified facts with per-user and per-project scopes, Qdrant vector recall with rerank, and a knowledge base whose topic pages are compiled automatically (`backend/wiki_compiler/`).
@@ -105,7 +105,7 @@ Most "let an LLM run code" demos break the moment they hit production. OpenBox t
 - FastAPI + Uvicorn · **Pydantic AI** (agent loop) · **LiteLLM** (100+ providers)
 - PostgreSQL (SQLAlchemy async + Alembic) · Redis (session / ticket / context cache)
 - Qdrant (memory vector index) · DashScope embeddings, rerank and realtime voice · JEV (memory routing)
-- Docker SDK + Kubernetes client (sandbox) · Azure Blob Storage (user files)
+- Docker SDK (local sandbox) · Azure Blob Storage (user files)
 - JWT + Logto OIDC (enterprise SSO)
 
 **Frontend v2** (React 19)
@@ -127,7 +127,7 @@ Most "let an LLM run code" demos break the moment they hit production. OpenBox t
 OpenBox/
 ├── backend/
 │   ├── agent/        # agent loop, compaction, caching, retry, hooks
-│   ├── sandbox/      # docker.py + kubernetes.py providers, manager
+│   ├── sandbox/      # Docker and WUYING providers, sandbox manager
 │   ├── tool/         # built-in tools
 │   ├── permission/   # per-tool approval
 │   ├── mcp/          # MCP integration
@@ -142,9 +142,9 @@ OpenBox/
 │   └── main.py
 ├── frontend-v2/      # Primary React 19 UI (active development)
 ├── mobile/           # Flutter app (iOS / Android)
-├── demos/            # standalone demos (realtime voice)
-├── container/        # sandbox image (action_server)
-├── k8s/              # legacy GKE/AKS manifests (frozen — not the production path)
+├── container/        # sandbox image and desktop runtime (Action Server, browser relay)
+├── extension/        # browser extension source (npm ci && npm run zip)
+├── deploy/           # environment-specific Compose files and operations
 ├── docs/             # architecture & design docs
 └── docker-compose.yml   # local dev only; the production compose lives on the servers (docs/DEPLOY.md)
 ```
@@ -164,6 +164,8 @@ cd backend && uv sync && cd ..
 make backend
 ```
 
+For local memory indexing, start Qdrant from the repository root with `docker compose --project-directory . -f deploy/local/compose.yml up -d qdrant-memory`.
+
 In a new terminal, start the primary frontend:
 
 ```bash
@@ -180,7 +182,7 @@ npm run check          # i18n parity + ESLint + TypeScript + Vitest
 npx playwright test    # E2E; requires the backend and a devtest account
 ```
 
-The v2 production image is defined in `frontend-v2/Dockerfile`. How that image is built, shipped and released to the AWS dev host and the Alibaba Cloud prod host is documented in [docs/DEPLOY.md](docs/DEPLOY.md). The GKE/AKS manifests in `k8s/` are frozen legacy.
+The v2 production image is defined in `frontend-v2/Dockerfile`. How that image is built, shipped and released to the AWS dev host and the Alibaba Cloud prod host is documented in [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ---
 

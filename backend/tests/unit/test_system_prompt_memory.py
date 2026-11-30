@@ -29,7 +29,6 @@ async def test_environment_prompt_describes_wuying_without_docker_claims(monkeyp
     environment = next(part for part in parts if part.startswith("You are powered"))
     assert "Alibaba Cloud Wuying workstation" in environment
     assert "Docker" not in environment
-    assert "Kubernetes" not in environment
     assert "root (full system access)" not in environment
 
 

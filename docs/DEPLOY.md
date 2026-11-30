@@ -30,10 +30,7 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 | 源码 | 有 `/opt/openbox/src`（git checkout），可就地构建 | **无源码**，镜像从外部装载 |
 | 沙箱 | `SANDBOX_PROVIDER=wuying` | `SANDBOX_PROVIDER=wuying` |
 
-
-
-
-
+在 v2 中，本地 Docker 使用 `SANDBOX_PROVIDER=docker`（默认值），无影桌面使用 `wuying`。升级前请检查实际部署环境的配置。旧值 `kubernetes` 会在后端加载配置时触发校验错误。仍有工作区留在旧集群时，先用原版本导出并核对数据，再切换执行环境。
 
 ### 2026-09-08 19:30：A5 二期 P2（desktop_login 工具 + dev-browser 技能前置检查）
 
@@ -265,7 +262,7 @@ docker compose up -d
 
 `/opt/openbox/docker-compose.yml` 与 `docker-compose.override.yml` 只存在于两台服务器上。
 仓库根目录的 `docker-compose.yml` 是**本地开发用**的另一份（从源码 build、挂
-`docker.sock`、用的还是旧版 `frontend/`），**不是线上那份**，不要混用。
+`docker.sock`、前端构建目录为 `frontend-v2/`），**不是线上那份**，不要混用。
 
 ### 2. 生产代码没有对应的 git 提交（2026-09-04 发现）
 

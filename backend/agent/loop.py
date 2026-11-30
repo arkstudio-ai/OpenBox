@@ -3212,10 +3212,6 @@ async def _build_system_prompt(
         platform = "linux (Alibaba Cloud Wuying workstation)"
         access = "action-server managed workspace access"
         package_managers = "pip and npm/npx; system packages depend on workspace policy"
-    elif sandbox_provider == "kubernetes":
-        platform = "linux (Kubernetes sandbox)"
-        access = "sandbox-scoped user access"
-        package_managers = "pip and npm/npx; system packages depend on the sandbox image"
     else:
         platform = "linux (Docker sandbox)"
         access = "sandbox-scoped user access"

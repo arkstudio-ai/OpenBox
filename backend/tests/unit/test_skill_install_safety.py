@@ -36,7 +36,6 @@ def server(tmp_path):
     src = src.replace('Path("/data/mcp/config.json")', f'Path(r"{tmp_path}/data/mcp/config.json")')
     src = src.replace('Path("/workspace/skills")', f'Path(r"{tmp_path}/workspace/skills")')
     src = src.replace('Path("/workspace/exports")', f'Path(r"{tmp_path}/workspace/exports")')
-    src = src.replace('Path("/data/.manifest.json")', f'Path(r"{tmp_path}/data/.manifest.json")')
     src = src.replace('if __name__ == "__main__":', "if False:")
 
     # Supply the real source location so action_server can import its sibling

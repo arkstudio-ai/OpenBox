@@ -38,8 +38,7 @@ dependencies = [
     # Native Alipay RSA2 signing and verification.
     "cryptography>=44.0.0",
     "croniter>=6.0.0",
-    # GKE sandbox + backup
-    "kubernetes>=29.0.0",
+    # GCS blob storage for memory documents
     "google-cloud-storage>=2.14.0",
     # Wuying cloud-desktop view (ECD GetConnectionTicket)
     "alibabacloud-ecd20200930>=4.0.0",

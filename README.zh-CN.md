@@ -4,9 +4,9 @@
 
 **一个 AI Agent 执行平台** —— 给大模型一个安全隔离的沙箱,让它读写文件、运行代码、操作浏览器,并配套生产级的编排、上下文管理与多租户隔离。
 
-> 一个通用 Agent 运行时(灵感来自 OpenCode / Claude Code),用 Python 围绕 **Pydantic AI + LiteLLM** 重写,所有文件 / 命令操作都限制在每个 Session 独占的 **无影云桌面沙箱**内执行(Docker / Kubernetes 引擎仍保留，但已不是生产路径)。部署在 AWS(开发)与阿里云(生产)，见 [docs/DEPLOY.md](docs/DEPLOY.md)。
+> 一个通用 Agent 运行时(灵感来自 OpenCode / Claude Code),用 Python 围绕 **Pydantic AI + LiteLLM** 重写,生产使用**无影云桌面**执行文件和命令操作，本地开发可用 Docker 沙箱。部署在 AWS(开发)与阿里云(生产)，见 [docs/DEPLOY.md](docs/DEPLOY.md)。
 
-> **前端方向：**[`frontend-v2/`](frontend-v2/) 是 OpenBox 当前主推且持续开发的 Web UI；原 [`frontend/`](frontend/) 仅作为旧版迁移参考保留。
+> **前端方向：**[`frontend-v2/`](frontend-v2/) 是 OpenBox 当前主推且持续开发的 Web UI。
 
 ---
 
@@ -85,7 +85,7 @@
 ## 核心能力
 
 - **Agent 循环**(`backend/agent/`):`loop.py` 外层编排、`compaction.py` 上下文自动摘要、`caching.py` 提示缓存、`retry.py` 重试、`hooks.py` 生命周期钩子。
-- **沙箱管理**(`backend/sandbox/`):`wuying.py`(生产引擎)、`docker.py` / `kubernetes.py`(遗留引擎)、`manager.py` 生命周期(Session 开始建、结束销毁)。
+- **沙箱管理**(`backend/sandbox/`):`wuying.py`(生产引擎)、`docker.py`(本地开发)、`manager.py` 生命周期(Session 开始建、结束销毁)。
 - **22+ 内置工具**:bash、read、write、edit、glob、grep、mcp、skill、web_fetch、web_search、question、todo、plan、batch……
 - **细粒度权限**(`backend/permission/`):逐工具审批流 + 用户交互式确认。
 - **上下文与记忆**：内存当前轮 → 数据库压缩历史 → 长期 instruction 文件 → **用户长期记忆**（`backend/memory/`）。长期记忆每条都经过核验，分个人和项目两种范围，用 Qdrant 向量召回加精排；配套的知识库会自动生成主题页（`backend/wiki_compiler/`）。
@@ -105,7 +105,7 @@
 - FastAPI + Uvicorn · **Pydantic AI**(Agent 循环)· **LiteLLM**(100+ 供应商)
 - PostgreSQL(SQLAlchemy async + Alembic)· Redis(session / ticket / 上下文缓存)
 - Qdrant（记忆向量索引）· DashScope 向量、精排与实时语音 · JEV（记忆路由）
-- Docker SDK + Kubernetes client(沙箱)· Azure Blob Storage(用户文件)
+- Docker SDK（本地沙箱）· Azure Blob Storage(用户文件)
 - JWT + Logto OIDC(企业 SSO)
 
 **前端 v2**(React 19)
@@ -127,7 +127,7 @@
 OpenBox/
 ├── backend/
 │   ├── agent/        # Agent 循环、压缩、缓存、重试、钩子
-│   ├── sandbox/      # docker.py + kubernetes.py 双引擎、manager
+│   ├── sandbox/      # Docker 和无影沙箱、生命周期管理
 │   ├── tool/         # 内置工具
 │   ├── permission/   # 逐工具审批
 │   ├── mcp/          # MCP 集成
@@ -142,9 +142,9 @@ OpenBox/
 │   └── main.py
 ├── frontend-v2/      # 主推的 React 19 UI（持续开发）
 ├── mobile/           # Flutter App（iOS / Android）
-├── demos/            # 独立演示（实时语音）
-├── container/        # 沙箱镜像(action_server)
-├── k8s/              # 遗留 GKE/AKS 清单(冻结，非生产路径)
+├── container/        # 沙箱镜像与桌面执行服务（Action Server、浏览器中继）
+├── extension/        # 浏览器扩展源码（npm ci && npm run zip）
+├── deploy/           # 本地依赖及各环境的部署配置和运维脚本
 ├── docs/             # 架构与设计文档
 └── docker-compose.yml   # 仅本地开发;生产 compose 在服务器上(见 docs/DEPLOY.md)
 ```
@@ -164,6 +164,8 @@ cd backend && uv sync && cd ..
 make backend
 ```
 
+本地记忆索引需要 Qdrant 时，在仓库根目录执行 `docker compose --project-directory . -f deploy/local/compose.yml up -d qdrant-memory`。
+
 在新终端启动主推前端:
 
 ```bash
@@ -180,7 +182,7 @@ npm run check          # i18n 对齐 + ESLint + TypeScript + Vitest
 npx playwright test    # E2E；需要后端和 devtest 账号
 ```
 
-v2 生产镜像定义在 `frontend-v2/Dockerfile`。镜像如何构建、传输并发布到 AWS 开发机与阿里云生产机，见 [docs/DEPLOY.md](docs/DEPLOY.md)。`k8s/` 里的 GKE/AKS 清单属冻结遗留内容。
+v2 生产镜像定义在 `frontend-v2/Dockerfile`。镜像如何构建、传输并发布到 AWS 开发机与阿里云生产机，见 [docs/DEPLOY.md](docs/DEPLOY.md)。
 
 ---
 

@@ -882,24 +882,13 @@ class OpenBoxConfig(BaseModel):
     )
 
     # -- Sandbox --
-    sandbox_provider: str = "docker"               # "docker" | "kubernetes" | "wuying"
+    sandbox_provider: Literal["docker", "wuying"] = "docker"
     sandbox_image: str = "openbox-sandbox:latest"
     container_name_prefix: str = "openbox-sandbox-"
     container_port_range: tuple[int, int] = (10000, 19999)
     action_server_port: int = 8000
     container_ready_timeout: int = 30
     container_ready_interval: float = 0.5
-
-    # -- Kubernetes (GKE) --
-    k8s_namespace: str = "openbox-sandbox"
-    k8s_storage_class: str = "standard-rwo"
-    k8s_storage_size: str = "10Gi"
-    k8s_sandbox_cpu_request: str = "250m"
-    k8s_sandbox_cpu_limit: str = "1000m"
-    k8s_sandbox_memory_request: str = "256Mi"
-    k8s_sandbox_memory_limit: str = "1Gi"
-    k8s_sandbox_service_account: str = ""           # SA for sandbox pods (Workload Identity)
-    sandbox_idle_timeout: int = 1800                # idle reclaim seconds (30 min)
 
     # -- WUYING cloud desktop (sandbox_provider="wuying") --
     # A long-lived Alibaba Cloud desktop running the action server, reached over
@@ -1319,15 +1308,6 @@ def _apply_env_overrides(data: dict) -> dict:
         "sandbox_provider": "SANDBOX_PROVIDER",
         "sandbox_image": "SANDBOX_IMAGE",
         "container_name_prefix": "CONTAINER_NAME_PREFIX",
-        "k8s_namespace": "K8S_NAMESPACE",
-        "k8s_storage_class": "K8S_STORAGE_CLASS",
-        "k8s_storage_size": "K8S_STORAGE_SIZE",
-        "k8s_sandbox_cpu_request": "K8S_SANDBOX_CPU_REQUEST",
-        "k8s_sandbox_cpu_limit": "K8S_SANDBOX_CPU_LIMIT",
-        "k8s_sandbox_memory_request": "K8S_SANDBOX_MEMORY_REQUEST",
-        "k8s_sandbox_memory_limit": "K8S_SANDBOX_MEMORY_LIMIT",
-        "k8s_sandbox_service_account": "K8S_SANDBOX_SERVICE_ACCOUNT",
-        "sandbox_idle_timeout": "SANDBOX_IDLE_TIMEOUT",
         "wuying_endpoint": "WUYING_ENDPOINT",
         "wuying_api_key": "WUYING_API_KEY",
         "wuying_desktop_id": "WUYING_DESKTOP_ID",
@@ -1416,8 +1396,6 @@ def _apply_env_overrides(data: dict) -> dict:
         value = os.environ.get(env_var)
         if value is not None:
             if field_name == "port":
-                data[field_name] = int(value)
-            elif field_name == "sandbox_idle_timeout":
                 data[field_name] = int(value)
             elif field_name in {"db_pool_size", "db_pool_overflow", "jwt_access_expire_minutes",
                                 "jwt_refresh_expire_days", "max_containers_per_user", "max_sessions_per_user",

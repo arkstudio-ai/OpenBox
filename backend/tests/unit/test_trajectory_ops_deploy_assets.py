@@ -1,4 +1,4 @@
-"""Deployment assets of the trajectory worker topology: compose overlay, scripts, systemd units, k8s manifests."""
+"""Deployment assets of the trajectory worker topology: Compose overlay, scripts and systemd units."""
 import hashlib
 import json
 import os
@@ -12,7 +12,6 @@ from configparser import ConfigParser
 from pathlib import Path
 
 import pytest
-import yaml
 
 from trajectory.ops import cms, lifecycle
 
@@ -1277,70 +1276,3 @@ def test_units_pass_systemd_analyze_verify(tmp_path):
     for path in UNITS_DIR.iterdir():
         (tmp_path / path.name).write_text(path.read_text().replace("/opt/openbox/deploy/gw2", str(DEPLOY)))
     subprocess.run(["systemd-analyze", "verify", *map(str, sorted(tmp_path.iterdir()))], check=True)
-
-
-def container_environment(container: dict, documents: list[dict]) -> dict:
-    values = {}
-    for source in container.get("envFrom", []):
-        if "configMapRef" in source:
-            config = next(doc for doc in documents if doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == source["configMapRef"]["name"])
-            values.update(config["data"])
-    for item in container.get("env", []):
-        values[item["name"]] = item.get("value", item.get("valueFrom"))
-    return values
-
-
-@pytest.mark.parametrize("manifest", ["base.yaml", "aks.yaml"])
-def test_k8s_runs_the_worker_as_a_sidecar_with_routes(manifest):
-    text = (REPO / "k8s" / manifest).read_text()
-    assert "untested" in text.splitlines()[1]
-    assert "openbox_trace" in text  # the trace database URL uses the dedicated role
-    documents = [doc for doc in yaml.safe_load_all(text) if doc]
-    assert "openbox-backend-worker" not in {doc["metadata"]["name"] for doc in documents}
-    deployment = next(doc for doc in documents if doc["kind"] == "Deployment" and doc["metadata"]["name"] == "openbox-backend")
-    assert deployment["spec"]["replicas"] == 1
-    pod = deployment["spec"]["template"]["spec"]
-    containers = {container["name"]: container for container in pod["containers"]}
-    backend, worker = containers["backend"], containers["trajectory-worker"]
-    assert {"name": "trajectory-spool", "emptyDir": {}} in pod["volumes"]
-    for container in (backend, worker):
-        assert {"name": "trajectory-spool", "mountPath": "/var/lib/openbox/trajectory-spool"} in container["volumeMounts"]
-    assert worker["image"] == backend["image"]
-    # A pod is Ready only while every container is: a probe on the sidecar would take the business backend out of
-    # its Service whenever the worker or the trace database is unhealthy, so the sidecar has none and keeps
-    # retrying its migrations instead of crash-looping.
-    assert not {"readinessProbe", "livenessProbe", "startupProbe"} & set(worker)
-    assert backend["readinessProbe"]["httpGet"] == {"path": "/health", "port": 8080}
-    assert worker["command"][:2] == ["/bin/sh", "-ec"]
-    script = worker["command"][2]
-    assert "until alembic -c alembic_trajectory.ini upgrade head; do" in script
-    assert script.rstrip().endswith("exec python -m trajectory.worker")
-    subprocess.run(["/bin/sh", "-n", "-c", script], check=True)
-
-    backend_env = container_environment(backend, documents)
-    assert backend_env["TRAJECTORY_WORKER_MODE"] == "external" and "TRAJECTORY_SINK" not in backend_env
-    worker_env = container_environment(worker, documents)
-    assert worker_env["TRAJECTORY_WORKER_MODE"] == "external"
-    assert worker_env["TRAJECTORY_BACKEND_INTERNAL_URL"] == "http://127.0.0.1:8080"
-    assert backend_env["TRAJECTORY_SPOOL_DIR"] == worker_env["TRAJECTORY_SPOOL_DIR"] == "/var/lib/openbox/trajectory-spool"
-    # The worker never receives the business database URL.
-    assert worker_env.get("DATABASE_URL", "") == ""
-
-    service = next(doc for doc in documents if doc["kind"] == "Service" and doc["metadata"]["name"] == "openbox-trajectory-worker")
-    assert service["spec"]["selector"] == {"app": "openbox-backend"}
-    assert service["spec"]["ports"][0]["targetPort"] == 8090
-    if manifest == "base.yaml":
-        # GKE health-checks the worker through its own BackendConfig; nothing is derived from a probe.
-        annotation = json.loads(service["metadata"]["annotations"]["cloud.google.com/backend-config"])
-        backend_config = next(
-            doc for doc in documents if doc["kind"] == "BackendConfig" and doc["metadata"]["name"] == annotation["default"]
-        )
-        assert backend_config["spec"]["healthCheck"] == {"type": "HTTP", "requestPath": "/health", "port": 8090}
-        assert backend_config["spec"]["timeoutSec"] == 3600
-    ingress = next(doc for doc in documents if doc["kind"] == "Ingress")
-    routes = {
-        path["path"]: path["backend"]["service"] for rule in ingress["spec"]["rules"] for path in rule["http"]["paths"]
-    }
-    for path in ("/api/admin/trajectories", "/ws/admin/trajectories"):
-        assert routes[path] == {"name": "openbox-trajectory-worker", "port": {"number": 8090}}
-    assert routes["/api"]["name"] == "openbox-backend"

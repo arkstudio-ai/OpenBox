@@ -145,7 +145,6 @@ async def test_actual_subprocess_receipt_persists_without_claiming_descendant_dr
     ("POST", "/mcp/tools/fixture/tool", {"arguments": {}}),
     ("GET", "/proxy/9222/json/new", None),
     ("POST", "/dev-browser/start", {}),
-    ("POST", "/restore", {"bucket": "fixture"}),
 ])
 async def test_closed_gate_rejects_all_routes_before_handler_including_get_proxy(journal, method, path, payload, monkeypatch):
     journal.bind(FENCE, "bind", journal.status()["journal_id"])

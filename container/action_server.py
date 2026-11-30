@@ -4,7 +4,6 @@ import fcntl
 import hashlib
 import json
 import logging
-import math
 import os
 import platform
 import pty
@@ -67,7 +66,7 @@ from cache_api import configured_store, execution_environment as cache_execution
 from cache_control import CacheError
 from cache_control import PROTOCOL as CACHE_PROTOCOL
 
-# Persist beside other desktop state, outside workspace backup/restore. An
+# Persist beside other desktop state, outside the session workspace. An
 # unconfigured legacy image does not advertise this protocol. A configured
 # but unreadable/corrupt journal fails startup rather than disabling the gate.
 _resource_db_path = os.environ.get("OPENBOX_RESOURCE_CONTROL_DB", "")
@@ -3768,195 +3767,6 @@ async def refresh_mcp_server(name: str):
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Refresh failed: {e}")
-
-
-# ============================================================
-# Backup / Restore (GKE mode)
-# ============================================================
-
-MANIFEST_PATH = Path("/data/.manifest.json")
-BACKUP_EXCLUDE = {
-    "node_modules", ".git", "__pycache__", ".venv", "venv",
-    ".next", ".nuxt", "dist", "build", ".cache",
-}
-
-
-class BackupRequest(BaseModel):
-    provider: str = "gcs"
-    bucket: str = ""
-    prefix: str = ""
-
-
-def _scan_workspace(base: Path) -> dict[str, float]:
-    """Scan /workspace and return {relative_path: mtime} excluding large dirs."""
-    result = {}
-    for p in base.rglob("*"):
-        if p.is_file():
-            parts = p.relative_to(base).parts
-            if any(part in BACKUP_EXCLUDE for part in parts):
-                continue
-            try:
-                result[str(p.relative_to(base))] = p.stat().st_mtime
-            except OSError:
-                pass
-    return result
-
-
-def _load_manifest() -> dict:
-    if execution_user():
-        return storage_request("json_read", {"path": str(MANIFEST_PATH), "default": {"files": {}}}, _exec_env())
-    if MANIFEST_PATH.exists():
-        try:
-            return json.loads(MANIFEST_PATH.read_text())
-        except (json.JSONDecodeError, OSError):
-            pass
-    return {"files": {}}
-
-
-def _save_manifest(manifest: dict):
-    if execution_user():
-        storage_request("json_write", {"path": str(MANIFEST_PATH)}, _exec_env(), json.dumps(manifest).encode())
-        return
-    MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    MANIFEST_PATH.write_text(json.dumps(manifest, indent=2))
-
-
-def _validated_backup_files(manifest):
-    if not isinstance(manifest, dict) or not isinstance(manifest.get("files", {}), dict):
-        raise HTTPException(status_code=400, detail="Invalid backup manifest")
-    files = manifest.get("files", {})
-    for relative, mtime in files.items():
-        if (not isinstance(relative, str) or not relative or "\\" in relative or "\0" in relative
-                or any(part in {"", ".", ".."} for part in relative.split("/"))
-                or type(mtime) not in (int, float) or abs(mtime) > 10**12 or not math.isfinite(mtime)):
-            raise HTTPException(status_code=400, detail="Invalid path or timestamp in backup manifest")
-    return files
-
-
-@app.post("/backup")
-def backup_workspace(req: BackupRequest):
-    """Incremental backup of /workspace to cloud storage.
-
-    Runs synchronously (FastAPI thread pool) to avoid blocking the event loop
-    with GCS SDK calls, which would stall health checks.
-    """
-    if not req.bucket:
-        return JSONResponse(status_code=200, content={"uploaded": 0, "message": "no bucket configured"})
-
-    try:
-        from google.cloud import storage as gcs
-    except ImportError:
-        raise HTTPException(status_code=501, detail="google-cloud-storage not installed")
-
-    workspace = Path("/workspace")
-    manifest = _load_manifest()
-    old_files = _validated_backup_files(manifest)
-    if execution_user():
-        snapshot = storage_request("workspace_scan", {"exclude": sorted(BACKUP_EXCLUDE)}, _exec_env())
-        current_files = snapshot["files"]
-        if any(path.startswith(prefix + "/") for prefix in snapshot["skipped_directories"] for path in old_files):
-            raise HTTPException(status_code=409, detail="Backup directory became a symlink; existing cloud files were retained")
-    else:
-        current_files = _scan_workspace(workspace)
-
-    client = gcs.Client()
-    bucket = client.bucket(req.bucket)
-
-    uploaded = 0
-    deleted = 0
-    total_size = 0
-
-    # Upload new or modified files
-    for rel_path, mtime in current_files.items():
-        if rel_path in old_files and old_files[rel_path] >= mtime:
-            continue
-        file_path = workspace / rel_path
-        blob_key = f"{req.prefix}{rel_path}" if req.prefix else rel_path
-        blob = bucket.blob(blob_key)
-        data = (storage_request("workspace_read", {"path": rel_path, "mtime": mtime}, _exec_env())
-                if execution_user() else file_path.read_bytes())
-        blob.upload_from_string(data)
-        total_size += len(data)
-        uploaded += 1
-
-    # Delete removed files from cloud
-    for rel_path in old_files:
-        if rel_path not in current_files:
-            blob_key = f"{req.prefix}{rel_path}" if req.prefix else rel_path
-            blob = bucket.blob(blob_key)
-            try:
-                blob.delete()
-            except Exception:
-                pass
-            deleted += 1
-
-    manifest["files"] = {k: v for k, v in current_files.items()}
-    _save_manifest(manifest)
-
-    # Upload manifest to cloud as well
-    manifest_key = f"{req.prefix}.manifest.json" if req.prefix else ".manifest.json"
-    bucket.blob(manifest_key).upload_from_string(json.dumps(manifest))
-
-    return {
-        "uploaded": uploaded,
-        "deleted": deleted,
-        "total_size": f"{total_size / (1024 * 1024):.1f}MB",
-    }
-
-
-@app.post("/restore")
-def restore_workspace(req: BackupRequest):
-    """Restore /workspace from cloud storage.
-
-    Runs synchronously (FastAPI thread pool) to avoid blocking the event loop
-    with GCS SDK calls, which would stall health checks.
-    """
-    if not req.bucket:
-        return JSONResponse(status_code=200, content={"restored": 0, "message": "no bucket configured"})
-
-    try:
-        from google.cloud import storage as gcs
-    except ImportError:
-        raise HTTPException(status_code=501, detail="google-cloud-storage not installed")
-
-    client = gcs.Client()
-    bucket = client.bucket(req.bucket)
-    workspace = Path("/workspace")
-
-    # Download manifest
-    manifest_key = f"{req.prefix}.manifest.json" if req.prefix else ".manifest.json"
-    manifest_blob = bucket.blob(manifest_key)
-    if not manifest_blob.exists():
-        return {"restored": 0, "message": "no backup found"}
-
-    manifest = json.loads(manifest_blob.download_as_bytes())
-    files_map = _validated_backup_files(manifest)
-
-    restored = 0
-    total_size = 0
-
-    for rel_path, mtime in files_map.items():
-        blob_key = f"{req.prefix}{rel_path}" if req.prefix else rel_path
-        blob = bucket.blob(blob_key)
-        if not blob.exists():
-            continue
-        data = blob.download_as_bytes()
-        if execution_user():
-            storage_request("workspace_write", {"path": rel_path, "mtime": mtime}, _exec_env(), data)
-        else:
-            file_path = workspace / rel_path
-            file_path.parent.mkdir(parents=True, exist_ok=True)
-            file_path.write_bytes(data)
-            os.utime(file_path, (mtime, mtime))
-        total_size += len(data)
-        restored += 1
-
-    _save_manifest(manifest)
-
-    return {
-        "restored": restored,
-        "total_size": f"{total_size / (1024 * 1024):.1f}MB",
-    }
 
 
 def main(argv=None):

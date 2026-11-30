@@ -1,8 +1,7 @@
 # WUYING Cloud Desktop as a Sandbox
 
 `SANDBOX_PROVIDER=wuying` runs the sandbox execution plane on an Alibaba Cloud
-WUYING cloud desktop (无影云电脑) instead of a local Docker container or a
-Kubernetes pod. The control plane — agent loop, permissions, event bus, the API
+WUYING cloud desktop (无影云电脑). The control plane — agent loop, permissions, event bus, the API
 — still runs wherever you started the backend.
 
 Use it when you want a persistent, full-fat Linux desktop as the agent's
@@ -20,7 +19,7 @@ can be attached to over the WUYING client to see what the agent did.
 - [Operations](#operations)
 - [现有无影云组件更新：视频准备与交互延迟修复](#wuying-latency-rollout)
 - [Troubleshooting](#troubleshooting)
-- [What differs from the Docker and Kubernetes providers](#what-differs-from-the-docker-and-kubernetes-providers)
+- [Docker and WUYING sandbox lifecycles](#docker-and-wuying-sandbox-lifecycles)
 - [Per-user desktops (WUYING_MODE=per_user)](#per-user-desktops-wuying_modeper_user)
 
 ---
@@ -106,8 +105,6 @@ restrict,port-forwarding,permitlisten="18000" ssh-ed25519 AAAA…
 | A relay host | Any always-on host with a public IP and sshd that both the desktop and your laptop can reach. An ECS in the same account is the obvious choice. |
 | `aliyun` CLI | Configured with credentials that can call `ecd` and (optionally) `ecs`. Check with `aliyun sts GetCallerIdentity`. |
 | Outbound from the desktop | Package mirrors must be reachable. The bootstrap uses mainland mirrors throughout. |
-| Docker on the developer machine | Builds the pinned Linux/amd64 Node 22 + HyperFrames + GSAP media bundle locally; the desktop never runs `npm install`. |
-| OpenBox OSS configuration | Used as a short-lived internal transfer channel for the media bundle. The temporary object is deleted after installation. |
 
 The bootstrap needs **no SSH credentials for either machine**: it drives the
 desktop through `aliyun ecd run-command` and the relay through `aliyun ecs
@@ -133,27 +130,19 @@ another on the relay.
 
 Idempotent — re-run it to repair or upgrade a desktop. It will:
 
-1. Create `/workspace`, `/data/skills`, `/data/mcp/logs` and the persistent and
-   temporary media-job directories.
-2. Upload `container/action_server.py`, `container/media_jobs.py`, the pinned
-   media configuration, and the system-owned `video-production` skill under
-   `/opt/openbox/skills`. Then install the Python dependencies from the
-   Tsinghua PyPI mirror. The skill carries workflow instructions only; provider
-   credentials remain in the backend environment.
-3. Build the Linux/amd64 Node 22 + HyperFrames 0.7.94 + GSAP 3.14.2 bundle in
-   local Docker, upload it as a temporary OSS object, let the desktop download
-   it through the OSS internal endpoint, verify its SHA-256, and atomically
-   install it under `/opt/openbox/media`. Both the local archive and temporary
-   OSS object are removed afterwards.
-4. Install the `dev-browser` relay and its npm dependencies. Skip with
-   `--skip-dev-browser` if you do not need browser automation.
-5. Generate an ed25519 key on the desktop and install
-   `openbox-action-server.service` + `openbox-tunnel.service`.
-6. Add the desktop's public key to the relay's `authorized_keys`, scoped as
+1. Create `/workspace`, `/data/skills` and `/data/mcp/logs`. Install FFmpeg
+   and CJK fonts if they are missing.
+2. Upload the Action Server modules from `container/` and the system-owned
+   `video-production` skill. Install the Action Server's Python dependencies.
+3. Install the `dev-browser` relay and its pinned npm dependencies. The
+   `--skip-dev-browser` option skips this step.
+4. Generate an ed25519 key on the desktop and install
+   `openbox-action-server.service` and `openbox-tunnel.service`.
+5. Add the desktop's public key to the relay's `authorized_keys`, scoped as
    above. Without `--relay-instance` it prints the line for you to add by hand.
 
 Files are shipped as gzip + base64 chunks because `run-command` caps its payload
-at 16KB; `action_server.py` alone is ~85KB.
+at 16KB.
 
 It prints a generated `SESSION_API_KEY` at the end. Keep it — the backend and the
 desktop must agree on it.
@@ -270,29 +259,9 @@ Everything on the desktop is systemd and self-heals across reboots:
 | `openbox-action-server.service` | The execution plane on `:8000` |
 | `openbox-tunnel.service` | Reverse tunnel to the relay |
 
-The action server also owns the durable media queue. The build agent receives
-the media tools from its fixed allowlist; loading `video-production` on demand
-adds detailed workflow guidance only and never changes schema availability.
-The queue's SQLite state lives in
-`/data/openbox-media`, while per-attempt files and the reusable input cache live
-under `/tmp/openbox-media`. Queue concurrency and FFmpeg threads come from
-`container/media-jobs.json` (defaults: one render and four FFmpeg threads).
-Linear spoken-video concatenation uses the pure-FFmpeg fast path; HyperFrames
-and Chrome start only when the request explicitly selects the HTML-animation
-engine.
-
-Recommended values for the current 4-core, 8-GB-class desktop are:
-
-| Media setting | Default | Purpose |
-|---|---:|---|
-| `render_engine` | `auto` | Select FFmpeg for the current linear timeline; `hyperframes` is an explicit opt-in. |
-| `max_concurrency` | `1` | Other sessions remain queued and receive a queue position. |
-| `output_fps` | `24` | Avoids rendering unused 30-fps frames for normal speech. |
-| `ffmpeg_threads` | `4` | Uses the available CPU cores on the fast path. |
-| `ffmpeg_preset` / `ffmpeg_crf` | `veryfast` / `21` | Production-speed H.264 with good short-video quality. |
-| `hyperframes_workers` | `1` | Prevents multiple Chrome renderers from exhausting RAM. |
-| `hyperframes_low_memory_mode` | `true` | Forces the safe low-memory profile. |
-| `hyperframes_video_frame_format` | `jpg` | Appropriate for camera footage; use PNG for UI/screen recordings. |
+Desktop video composition uses FFmpeg through the Action Server. The
+[video production skill](../backend/.openbox/skills/video-production/SKILL.md)
+contains the workflow and scripts. Provider settings and credentials live in the backend.
 
 The **dev-browser relay is not** a systemd unit. The backend starts it on demand
 when a browser skill loads, and verifies live CDP/relay endpoints rather than
@@ -337,9 +306,8 @@ aliyun ecd run-command --api-version 2020-09-30 \
 aliyun ecs RunCommand --RegionId cn-hangzhou --InstanceId.1 <relay-instance> \
   --Type RunShellScript --CommandContent 'ss -lntp | grep 18000'
 
-# Authenticated media queue status through the laptop tunnel
-curl -H "X-API-Key: $WUYING_API_KEY" \
-  http://127.0.0.1:18000/media/jobs/status
+# Action Server liveness through the laptop tunnel
+curl -fsS http://127.0.0.1:18000/alive
 ```
 
 Expect `127.0.0.1:18000` on the relay. `0.0.0.0:18000` means the port is exposed
@@ -353,7 +321,7 @@ python backend/scripts/wuying_bootstrap.py --desktop-id … --relay … --api-ke
 ```
 
 For a reviewed, full Action Server module update, the existing deploy script
-supports a retained-backup mode. This updates the five service modules, but
+supports a retained-backup mode. This updates the seven service modules, but
 does **not** synchronize the video-production skill:
 
 ```bash
@@ -405,8 +373,7 @@ procedure below instead of re-running bootstrap or the default deploy mode.
    待更新，在下次恢复并通过验收前不得进入新流程。当前没有通用的自动版本准入开关，
    发布方必须安排维护窗口或先补齐准入机制，不能假定已有自动保护。
 3. 阻止目标桌面接收新任务，等待该桌面的 Agent run、shell、浏览器/桌面操作、媒体任务
-   和资源操作租约结束；Web 页面对话空闲或 `/media/jobs/status` 为空，单独都不足以证明
-   整台桌面已空闲。保持这个门禁直到文件校验和服务验收完成。
+   和资源操作租约结束。Web 页面对话空闲时仍需核对桌面上的任务。保持这个门禁直到文件校验和服务验收完成。
 4. 固定本次源码提交并记录哈希；不要在上传过程中切换分支或修改源文件。保留本轮输出的
    release 路径、更新前后摘要和验收结果。保留用户工作区、浏览器数据、用户技能、密钥、
    桌面绑定以及现有执行身份/资源控制逻辑；不运行 `wuying_bootstrap.py`。
@@ -781,11 +748,10 @@ restarting services or touching IBus/profile data. It narrowly permits the
 current user's own `.config/obx-chrome` directory through the inherited gate,
 preserves other profile restrictions, exposes missing Node commands without
 overwriting existing ones, and stages/validates dependencies before promotion.
-The bootstrap and backend install it automatically, together with
-`backend/sandbox/assets/dev-browser-package-lock.json`. The repository entry
-point `container/repair_browser_runtime.py` is only a local forwarding CLI;
-upload the standalone backend implementation and its lock file when doing
-manual guest maintenance. On the guest, run as root:
+Bootstrap and backend repair both ship the lock file from
+`container/dev-browser/package-lock.json`. For manual maintenance, upload the
+standalone repair script and install the lock file as
+`/opt/openbox/tools/dev-browser-package-lock.json`. On the guest, run as root:
 
 ```bash
 python3 /opt/openbox/tools/repair_browser_runtime.py --install-deps --register-service
@@ -827,8 +793,7 @@ conversation's browser history end to end.
 
 To take a fresh one: `POST /api/admin/fleet/desktops/<ecd-id>/diag` with
 `{"via": "auto"}` uses the application channel and falls back to Cloud
-Assistant when the tunnel is down. The collector is `backend/sandbox/obx_diag.py` (`container/obx_diag.py` only forwards to it);
-the backend ships its own copy inline with every request, so the report format
+Assistant when the tunnel is down. The collector lives in `backend/sandbox/obx_diag.py`. The backend ships its own copy inline with every request, so the report format
 never depends on what the desktop has installed. The runtime repair also
 installs it at `/opt/openbox/tools/obx_diag.py` for hands-on use:
 
@@ -854,15 +819,15 @@ The probes behind `GET /api/browser/status` and the `browser_mode` tool tell
 desktop answered, the port did not), `http` and `parse`; a grey dot in the
 settings page now comes with that word.
 
-## What differs from the Docker and Kubernetes providers
+## Docker and WUYING sandbox lifecycles
 
-| | Docker / Kubernetes | WUYING |
+| | Docker | WUYING (shared mode) |
 |---|---|---|
 | Lifecycle | OpenBox creates and destroys containers | The desktop is provisioned out of band; `create` is idempotent, `delete`/`stop` are **no-ops** |
-| Isolation | Container per user (Docker) or pod (K8s) | One shared desktop; sessions separated by `/workspace/sessions/<id>` only |
-| Reachability | Local port / in-cluster service | Two-hop tunnel |
+| Isolation | Container per user | One shared desktop; sessions separated by `/workspace/sessions/<id>` only |
+| Reachability | Local port | Two-hop tunnel |
 | Clean slate | Docker starts fresh each boot | State persists — installed packages, files, everything |
-| Startup | Docker cleans up; K8s reconciles | Reconciles (health-checks the endpoint) |
+| Startup | Reconciles local containers | Reconciles (health-checks the endpoint) |
 
 The no-op `delete_container` matters: `SandboxManager.release()` destroys a
 container once its last session ends. Left alone, that would try to delete

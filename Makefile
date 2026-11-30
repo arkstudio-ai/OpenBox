@@ -1,6 +1,7 @@
-.PHONY: dev build sandbox-image backend frontend clean up down help deps migrate start stop restart deploy retire-legacy-worker k8s-apply k8s-apply-aks check-kernel
+.PHONY: dev build sandbox-image backend frontend clean up down help deps migrate start stop restart deploy retire-legacy-worker check-kernel
 
 BACKEND_ENTRYPOINT := uv run python scripts/backend_entrypoint.py
+DEV_COMPOSE := docker compose --project-directory . -f deploy/local/compose.yml
 FRONTEND_DIR := frontend-v2
 FRONTEND_PORT := 3000
 # Kernel guards (see backend/AGENTS.md). A git worktree without its own backend/.venv
@@ -92,10 +93,10 @@ install: ## Install all dependencies
 	cd $(FRONTEND_DIR) && npm install
 
 deps: ## Start dev dependencies (PG + Redis + Azurite)
-	docker compose -f docker-compose.dev.yml up -d
+	$(DEV_COMPOSE) up -d
 
 deps-down: ## Stop dev dependencies
-	docker compose -f docker-compose.dev.yml down
+	$(DEV_COMPOSE) down
 
 migrate: retire-legacy-worker ## Run database migrations
 	cd backend && $(BACKEND_ENTRYPOINT) --migrate-only
@@ -108,14 +109,6 @@ retire-legacy-worker: ## Remove this checkout's obsolete SkillJob Compose worker
 		echo "Removing retired SkillJob worker container(s) before migration..."; \
 		docker rm -f $$containers; \
 	fi
-
-k8s-apply: ## Retire the old worker, then apply the GKE/base manifest
-	kubectl -n openbox delete deployment openbox-backend-worker --ignore-not-found=true
-	kubectl apply -f k8s/base.yaml
-
-k8s-apply-aks: ## Retire the old worker, then apply the AKS manifest
-	kubectl -n openbox delete deployment openbox-backend-worker --ignore-not-found=true
-	kubectl apply -f k8s/aks.yaml
 
 test: ## Run backend tests
 	cd backend && uv run pytest tests/ -v

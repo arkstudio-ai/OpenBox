@@ -1,15 +1,13 @@
-"""Real filesystem/uid isolation; cloud storage is an in-memory test double.
+"""Filesystem and process isolation under the configured execution user.
 
 Use the same explicit disposable-container invocation as
 test_execution_identity_linux.py. Never mount an existing data volume.
 """
 import asyncio
-import json
 import os
 from pathlib import Path
 import subprocess
 import sys
-import types
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -140,89 +138,6 @@ class StorageIdentityLinuxTests(unittest.TestCase):
                 if process.poll() is None:
                     process.kill()
                 process.wait(timeout=3)
-
-    def test_backup_restore_use_scoped_files_without_giving_cloud_credentials_to_workers(self):
-        import httpx
-        from file_worker import storage_request
-        # Only the provider is substituted. Every file read/write, manifest,
-        # permission transition and HTTP route remains the production path.
-        blobs, uploads, deletes = {}, [], []
-        class Blob:
-            def __init__(self, key):
-                self.key = key
-            def exists(self):
-                return self.key in blobs
-            def download_as_bytes(self):
-                return blobs[self.key]
-            def upload_from_string(self, data):
-                uploads.append(self.key)
-                blobs[self.key] = data.encode() if isinstance(data, str) else data
-            def delete(self):
-                deletes.append(self.key)
-                blobs.pop(self.key, None)
-        class Client:
-            def bucket(self, name):
-                if name != "fixture-only":
-                    raise AssertionError("Unexpected bucket")
-                return types.SimpleNamespace(blob=Blob)
-        originals = {name: sys.modules.get(name) for name in ("google", "google.cloud", "google.cloud.storage")}
-        google, cloud, storage = (types.ModuleType(name) for name in originals)
-        google.cloud, cloud.storage = cloud, storage
-        storage.Client = Client
-        sys.modules.update({"google": google, "google.cloud": cloud, "google.cloud.storage": storage})
-        binary = bytes(range(256)) * 1000
-        mtime = 1_800_000_000.125
-        env = self.server._exec_env()
-        storage_request("workspace_write", {"path": "storage-fixture/source.bin", "mtime": mtime}, env, binary)
-        async def run():
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.server.app), base_url="http://fixture") as client:
-                backup = await client.post("/backup", headers=self.headers, json={"bucket": "fixture-only"})
-                self.assertEqual(backup.status_code, 200, backup.text)
-                self.assertEqual(blobs["storage-fixture/source.bin"], binary)
-                self.assertEqual(self.server.MANIFEST_PATH.stat().st_uid, self.account.pw_uid)
-                blobs["storage-fixture/restored.bin"] = binary[::-1]
-                blobs[".manifest.json"] = json.dumps({"files": {"storage-fixture/restored.bin": mtime}}).encode()
-                restored = await client.post("/restore", headers=self.headers, json={"bucket": "fixture-only"})
-                self.assertEqual(restored.status_code, 200, restored.text)
-                target = Path("/workspace/storage-fixture/restored.bin")
-                self.assertEqual(target.read_bytes(), binary[::-1])
-                self.assertEqual(target.stat().st_uid, self.account.pw_uid)
-                self.assertAlmostEqual(target.stat().st_mtime, mtime)
-                # Validate every remote manifest entry before the first write.
-                blobs["storage-fixture/must-not-appear"] = b"forbidden"
-                blobs[".manifest.json"] = json.dumps({"files": {
-                    "storage-fixture/must-not-appear": mtime, "../outside": mtime}}).encode()
-                rejected = await client.post("/restore", headers=self.headers, json={"bucket": "fixture-only"})
-                self.assertEqual(rejected.status_code, 400, rejected.text)
-                self.assertFalse(Path("/workspace/storage-fixture/must-not-appear").exists())
-                secret = Path(os.environ["PRIVATE_FIXTURE"])
-                alias = Path("/workspace/storage-fixture/private-link")
-                alias.symlink_to(secret.parent)
-                path = "storage-fixture/private-link/" + secret.name
-                blobs[path] = b"must-not-write"
-                blobs[".manifest.json"] = json.dumps({"files": {path: mtime}}).encode()
-                rejected = await client.post("/restore", headers=self.headers, json={"bucket": "fixture-only"})
-                self.assertEqual(rejected.status_code, 502, rejected.text)
-                self.assertEqual(secret.read_text(), "root-only-test-record")
-                # An old directory replaced with a link is not evidence of
-                # deletion; no cloud upload/delete may start for that snapshot.
-                storage_request("json_write", {"path": str(self.server.MANIFEST_PATH)}, env,
-                    json.dumps({"files": {path: mtime}}).encode())
-                uploads.clear()
-                deletes.clear()
-                rejected = await client.post("/backup", headers=self.headers, json={"bucket": "fixture-only"})
-                self.assertEqual(rejected.status_code, 409, rejected.text)
-                self.assertEqual(uploads, [])
-                self.assertEqual(deletes, [])
-                alias.unlink()
-        try:
-            asyncio.run(run())
-        finally:
-            for name, module in originals.items():
-                if module is None:
-                    sys.modules.pop(name, None)
-                else:
-                    sys.modules[name] = module
 
 
 if __name__ == "__main__":

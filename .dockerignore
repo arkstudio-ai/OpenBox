@@ -3,6 +3,7 @@
 !backend/
 !backend/**
 !container/
+!container/*.py
 !container/dev-browser/
 !container/dev-browser/**
 !mobile/
@@ -22,7 +23,10 @@
 **/.DS_Store
 **/*.log
 backend/tests/
-backend/docs/
+**/.mypy_cache/
+**/.ruff_cache/
+**/htmlcov/
+**/.coverage*
 backend/.openbox/*.db
 backend/.openbox/*.db-*
 # Local trajectory spool and blobs can hold unredacted recording data.

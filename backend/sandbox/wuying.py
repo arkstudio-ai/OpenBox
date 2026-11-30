@@ -1,7 +1,6 @@
 """WUYING (无影云电脑) sandbox provider.
 
-Unlike the Docker and Kubernetes providers, this one does not own a container
-lifecycle. The sandbox is a long-lived Alibaba Cloud WUYING cloud desktop that
+The sandbox is a long-lived Alibaba Cloud WUYING cloud desktop that
 was provisioned out of band; the action server runs there as a systemd unit and
 is reached over a tunnel endpoint (``wuying_endpoint``).
 

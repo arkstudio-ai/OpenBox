@@ -18,6 +18,14 @@ def test_database_config_defaults():
     assert config.db_pool_overflow == 20
 
 
+def test_retired_sandbox_selection_is_rejected(monkeypatch):
+    from core.config import _apply_env_overrides
+
+    monkeypatch.setenv("SANDBOX_PROVIDER", "kubernetes")
+    with pytest.raises(ValidationError, match="sandbox_provider"):
+        OpenBoxConfig(**_apply_env_overrides({}))
+
+
 def test_redis_config_defaults():
     config = OpenBoxConfig()
     assert "redis://" in config.redis_url

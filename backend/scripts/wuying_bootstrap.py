@@ -374,7 +374,7 @@ tar xzf /tmp/dev-browser.tgz -C /opt/openbox/skills 2>/dev/null
 """, timeout=1200)
     d.put(REPO / "backend" / "sandbox" / "browser_runtime_repair.py",
           "/opt/openbox/tools/repair_browser_runtime.py")
-    d.put(REPO / "backend" / "sandbox" / "assets" / "dev-browser-package-lock.json",
+    d.put(REPO / "container" / "dev-browser" / "package-lock.json",
           "/opt/openbox/tools/dev-browser-package-lock.json")
     d.run("python3 /opt/openbox/tools/repair_browser_runtime.py --install-deps --register-service", timeout=360)
 

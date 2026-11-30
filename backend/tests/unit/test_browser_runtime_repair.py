@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from sandbox.browser_runtime import runtime_files
+
 MODULE = Path(__file__).resolve().parents[2] / "sandbox" / "browser_runtime_repair.py"
 spec = importlib.util.spec_from_file_location("repair_browser_runtime", MODULE)
 repair = importlib.util.module_from_spec(spec)
@@ -111,13 +113,12 @@ def test_failed_dependency_install_preserves_existing_modules(tmp_path, monkeypa
     assert (modules / 'keep').read_text() == 'old runtime'
 
 
-def test_installer_and_bootstrap_have_identical_pinned_dependencies():
-    root = Path(__file__).resolve().parents[3]
-    assert (root / 'container/dev-browser/package-lock.json').read_bytes() == (
-        root / 'backend/sandbox/assets/dev-browser-package-lock.json').read_bytes()
-    package = json.loads((root / 'container/dev-browser/package.json').read_text())
-    lock = json.loads((root / 'container/dev-browser/package-lock.json').read_text())
-    assert package['dependencies'] == lock['packages']['']['dependencies']
+def test_repair_payload_uses_the_relay_package_lock():
+    relay = Path(__file__).resolve().parents[3] / 'container/dev-browser'
+    lock = (relay / 'package-lock.json').read_text()
+    package = json.loads((relay / 'package.json').read_text())
+    assert runtime_files()['dev-browser-package-lock.json'] == lock
+    assert package['dependencies'] == json.loads(lock)['packages']['']['dependencies']
 
 
 def test_missing_lock_refuses_unpinned_network_install(tmp_path, monkeypatch):

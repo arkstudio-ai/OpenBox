@@ -32,8 +32,6 @@ from sandbox import events
 
 log = create_logger("sandbox.diag")
 
-# Lives beside this module so the backend image carries it; container/obx_diag.py
-# is only a repository CLI forwarding here.
 DIAG_SCRIPT_PATH = Path(__file__).resolve().parent / "obx_diag.py"
 #: Where the browser runtime repair installs the collector on the desktop.
 DIAG_TOOL = "/opt/openbox/tools/obx_diag.py"

@@ -1,4 +1,4 @@
-"""SandboxProvider abstract interface — unifies Docker and Kubernetes sandbox backends."""
+"""SandboxProvider abstract interface — shared by Docker and WUYING sandbox backends."""
 import hashlib
 import re
 from abc import ABC, abstractmethod
@@ -10,7 +10,7 @@ from models.container import ContainerInfo, ContainerStatus
 
 
 def _slug(value: str, *, max_length: int = 24) -> str:
-    """Create a stable, lowercase identifier safe for Docker/K8s names."""
+    """Create a stable, lowercase identifier safe for sandbox resource names."""
     safe = re.sub(r"[^a-zA-Z0-9-]+", "-", value).strip("-").lower()
     return (safe[:max_length] or "default").strip("-") or "default"
 
@@ -20,7 +20,7 @@ def stable_resource_alias(value: str, *, max_length: int = 63) -> str:
 
     Character replacement and truncation alone are not an identity function:
     ``alice@example.com`` and ``alice-example-com`` (or two long ids sharing a
-    prefix) otherwise select the same container/PVC. Keep a readable stem, but
+    prefix) otherwise select the same sandbox resource. Keep a readable stem, but
     bind every infrastructure name to the exact raw id with a hash suffix.
     """
     if max_length < 14:
@@ -39,7 +39,7 @@ def build_sandbox_name(user_id: str, project_id: str = "default") -> str:
 class SandboxProvider(ABC):
     """Abstract base class for sandbox container providers.
 
-    Both DockerManager and KubernetesProvider implement this interface,
+    DockerManager and WuyingProvider implement this interface,
     allowing the rest of the codebase to be agnostic about the runtime.
     """
 
@@ -92,11 +92,11 @@ class SandboxProvider(ABC):
 
     @abstractmethod
     async def reconcile(self) -> None:
-        """Restore in-memory state from the actual runtime (K8s pods / Docker containers)."""
+        """Restore in-memory state from the sandbox runtime."""
 
     @abstractmethod
     async def cleanup_all(self) -> None:
-        """Clean up all sandbox resources (Docker: remove containers, K8s: clear memory state)."""
+        """Release provider-owned runtime resources."""
 
     # Optional: image build support (Docker only)
     def image_exists(self, image: str | None = None) -> bool:

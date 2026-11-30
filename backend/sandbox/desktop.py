@@ -506,7 +506,7 @@ class NoDesktopError(RuntimeError):
 async def has_display(client) -> bool:
     """Whether this sandbox has an X display to drive.
 
-    Checked before installing anything: plain docker/k8s sandboxes are
+    Checked before installing anything: plain Docker sandboxes are
     headless, and spending a 5-minute apt install to then fail with
     "cannot open display" is a miserable way to learn that.
     """

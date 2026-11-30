@@ -25,7 +25,7 @@ _FILE_ROUTES = {"/upload", "/download", "/list_files", "/write_file", "/read_fil
 _RESPONSE_HEADERS = {"content-type", "content-length", "content-disposition", "etag", "cache-control"}
 _INTERNAL_OPERATIONS = {"skill_projection", "skill_initialize"}
 _JSON_LIMIT = 8 * 1024 * 1024
-_STORAGE_OPERATIONS = {"json_read", "json_write", "workspace_scan", "workspace_read", "workspace_write"}
+_STORAGE_OPERATIONS = {"json_read", "json_write"}
 
 
 def handles(path):
@@ -38,11 +38,7 @@ class FileWorkerError(RuntimeError):
 
 
 def storage_request(operation, arguments, env, data=b""):
-    """Synchronous bridge for existing config/GCS callers, with private spools.
-
-    Cloud credentials stay in the caller. Anonymous temporary files avoid
-    pipe deadlocks and extra in-memory copies for binary backup payloads.
-    """
+    """Read or atomically write JSON configuration as the execution user."""
     from execution_identity import configured_user, prepare_child
     if not configured_user() or operation not in _STORAGE_OPERATIONS:
         raise FileWorkerError("Isolated storage operation is unavailable")
@@ -66,17 +62,12 @@ def storage_request(operation, arguments, env, data=b""):
             header = json.loads(line)
             if not isinstance(header, dict) or header.get("status") != 200:
                 raise FileWorkerError("Storage operation failed")
-            if header.get("kind") == "json":
-                body = outgoing.read(_JSON_LIMIT + 1)
-                if len(body) > _JSON_LIMIT:
-                    raise FileWorkerError("Storage metadata exceeds its limit")
-                return json.loads(body)
-            if operation != "workspace_read" or header.get("kind") != "binary":
+            if header.get("kind") != "json":
                 raise FileWorkerError("Invalid storage response kind")
-            body = outgoing.read()
-            if len(body) != header.get("size"):
-                raise FileWorkerError("Incomplete workspace snapshot")
-            return body
+            body = outgoing.read(_JSON_LIMIT + 1)
+            if len(body) > _JSON_LIMIT:
+                raise FileWorkerError("Storage metadata exceeds its limit")
+            return json.loads(body)
         except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
             raise FileWorkerError("Storage executor unavailable") from exc
         finally:
@@ -84,30 +75,6 @@ def storage_request(operation, arguments, env, data=b""):
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGKILL)
                 process.wait(timeout=3)
-
-
-@contextlib.contextmanager
-def _workspace_parent(relative, *, create=False):
-    # Resolve each component through an anchored directory FD. Checking
-    # resolve() first would leave a symlink-swap window before the real write.
-    from pathlib import PurePosixPath
-    if not isinstance(relative, str) or not relative or "\\" in relative or "\0" in relative:
-        raise FileWorkerError("Invalid workspace path")
-    parts = relative.split("/")
-    if any(part in {"", ".", ".."} for part in parts) or PurePosixPath(relative).is_absolute():
-        raise FileWorkerError("Invalid workspace path")
-    descriptor = os.open("/workspace", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        for component in parts[:-1]:
-            if create:
-                with contextlib.suppress(FileExistsError):
-                    os.mkdir(component, mode=0o755, dir_fd=descriptor)
-            child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
-            os.close(descriptor)
-            descriptor = child
-        yield descriptor, parts[-1]
-    finally:
-        os.close(descriptor)
 
 
 def _atomic_json_write(path, value):
@@ -159,79 +126,6 @@ def _storage_operation(envelope):
             raise FileWorkerError("Stored JSON must be an object")
         _atomic_json_write(Path(args["path"]), value)
         result = {"written": True}
-    elif operation == "workspace_scan":
-        # An unreadable file is not a deletion. Refuse the snapshot before
-        # the cloud caller can remove an object absent from an incomplete scan.
-        excluded = set(args.get("exclude", []))
-        files, skipped = {}, []
-        def fail(error):
-            raise error
-        for directory, dirs, names in os.walk("/workspace", followlinks=False, onerror=fail):
-            dirs[:] = [name for name in dirs if name not in excluded]
-            for name in dirs:
-                path = Path(directory) / name
-                if path.is_symlink():
-                    skipped.append(path.relative_to("/workspace").as_posix())
-            for name in names:
-                relative = (Path(directory) / name).relative_to("/workspace").as_posix()
-                if any(part in excluded for part in relative.split("/")):
-                    continue
-                with _workspace_parent(relative) as (parent, leaf):
-                    descriptor = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-                    try:
-                        entry = os.fstat(descriptor)
-                        if not stat.S_ISREG(entry.st_mode):
-                            raise FileWorkerError("Backup source is not a regular file")
-                        files[relative] = entry.st_mtime
-                    finally:
-                        os.close(descriptor)
-        result = {"files": files, "skipped_directories": skipped}
-    elif operation == "workspace_read":
-        with _workspace_parent(args["path"]) as (parent, leaf):
-            descriptor = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-            with os.fdopen(descriptor, "rb") as source:
-                before = os.fstat(source.fileno())
-                if not stat.S_ISREG(before.st_mode):
-                    raise FileWorkerError("Backup source is not a regular file")
-                if before.st_mtime != args["mtime"]:
-                    raise FileWorkerError("Backup source changed after scanning")
-                _write(json.dumps({"status": 200, "kind": "binary", "size": before.st_size}).encode() + b"\n")
-                remaining = before.st_size
-                while remaining:
-                    chunk = source.read(min(CHUNK, remaining))
-                    if not chunk:
-                        raise FileWorkerError("Backup source was truncated")
-                    _write(chunk)
-                    remaining -= len(chunk)
-                after = os.fstat(source.fileno())
-                if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
-                    raise FileWorkerError("Backup source changed while reading")
-        return
-    elif operation == "workspace_write":
-        size = envelope.get("size", 0)
-        if type(size) is not int or size < 0:
-            raise FileWorkerError("Invalid restore payload")
-        with _workspace_parent(args["path"], create=True) as (parent, leaf):
-            import secrets
-            staging = ".openbox-restore-" + secrets.token_hex(16)
-            descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
-            try:
-                with os.fdopen(descriptor, "wb") as target:
-                    remaining = size
-                    while remaining:
-                        chunk = _read_exact(min(CHUNK, remaining))
-                        target.write(chunk)
-                        remaining -= len(chunk)
-                    target.flush()
-                    os.utime(target.fileno(), (args["mtime"], args["mtime"]))
-                    os.fsync(target.fileno())
-                # Replace the directory entry, never follow an old symlink.
-                os.replace(staging, leaf, src_dir_fd=parent, dst_dir_fd=parent)
-                os.fsync(parent)
-            finally:
-                with contextlib.suppress(FileNotFoundError):
-                    os.unlink(staging, dir_fd=parent)
-        result = {"written": size}
     else:
         raise FileWorkerError("Unsupported storage operation")
     encoded = json.dumps(result, ensure_ascii=True).encode()

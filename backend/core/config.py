@@ -49,6 +49,10 @@ class CompactionConfig(BaseModel):
     # tail entirely (summary-only, the pre-0.2 behaviour).
     tail_turns: int | None = None
 
+    def input_threshold(self, context_limit: int, output_tokens: int) -> int:
+        reserve = max(self.reserved or 0, output_tokens)
+        return max(1, min(int(context_limit * self.threshold_ratio), context_limit - reserve))
+
     @model_validator(mode="after")
     def retention_fits_threshold(self):
         if self.retain_ratio >= self.threshold_ratio:

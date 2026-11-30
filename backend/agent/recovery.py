@@ -18,6 +18,7 @@ from sqlalchemy import and_, or_, select
 from agent.driver import (
     DriverBusyError,
     DriverQuotaExceededError,
+    DriverRecoveryRequiredError,
     RecoveredDriver,
     StaleRecoveryError,
     reserve_recovered_run,
@@ -436,6 +437,9 @@ async def resume_reserved_prompts(
                 # committed but before the previous worker released it.
                 initial_phase="finalizing" if answer_id is not None else "reserved",
             )
+        except DriverRecoveryRequiredError:
+            invalid.append(record)
+            continue
         except DriverQuotaExceededError:
             # A hard cluster slot is not an invalid wake. Leave the exact
             # expired marker untouched so the next periodic pass can retry it.

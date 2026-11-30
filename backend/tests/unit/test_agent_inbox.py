@@ -545,6 +545,9 @@ async def test_boundary_fifo_drains_step_before_one_turn():
         projection = SelectedSkillProjection()
         surface = await load_canonical_model_surface(session_id, user_id=user_id)
         assert projection.needs_refresh(surface.messages)
+        texts = await inbox.current_run_input_texts(session_id, user_id, lease.run_id, lease.generation)
+        assert [part.text for part in texts] == ["s1", "s2", "f1"]
+        assert not await inbox.current_run_input_texts(session_id, user_id, lease.run_id, lease.generation + 1)
         pending = await inbox.get_inbox_item(follow_two.id, user_id=user_id)
         assert pending is not None and pending.state == "accepted"
         late_steer = await inbox.accept_inbox_item(
@@ -559,6 +562,8 @@ async def test_boundary_fifo_drains_step_before_one_turn():
             include_next_turn=False,
         )
         assert [item.id for item in second_boundary.receipts] == [late_steer.id]
+        texts = await inbox.current_run_input_texts(session_id, user_id, lease.run_id, lease.generation)
+        assert [part.text for part in texts] == ["late step"]
         assert second_boundary.receipts[0].turn_id == batch.receipts[0].turn_id
         assert second_boundary.receipts[0].step_id.endswith(":2")
         surface = await load_canonical_model_surface(session_id, user_id=user_id)

@@ -89,7 +89,8 @@ async def test_default_send_preempts_current_turn_and_returns_complete_answer(
         ), timeout=5)
         if asynchronous:
             assert response["ok"] is True
-            await asyncio.wait_for(asyncio.gather(*tuple(api._background_tasks)), timeout=5)
+            from agent.inbox import quiesce_inbox_tasks
+            await quiesce_inbox_tasks(timeout=5)
         else:
             assert response["finish"] == "stop"
             assert any(part.get("text") == "New answer" for part in response["parts"])
@@ -105,6 +106,177 @@ async def test_default_send_preempts_current_turn_and_returns_complete_answer(
         retiring.cancel()
         await asyncio.gather(retiring, return_exceptions=True)
         await old.release()
+
+
+async def test_default_prompt_retry_shares_one_result_across_both_routes(state, loop_harness, monkeypatch):
+    from fastapi import HTTPException
+    from agent.inbox import quiesce_inbox_tasks
+    from db.base import get_db_session
+    from db.models.session import Session
+    from sqlalchemy import select
+    from db.models.agent_inbox import AgentInboxItem
+
+    entered, finish = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def provider(**kwargs):
+        calls.append(kwargs["messages"])
+        entered.set()
+        await finish.wait()
+        yield {"type": "text_delta", "text": "One answer"}
+        yield {"type": "finish", "reason": "stop", "usage": {}}
+
+    monkeypatch.setattr(loop_harness.processor, "stream_llm", provider)
+    monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock(return_value=[]))
+    monkeypatch.setattr(api, "_remember_prompt_history", lambda *_: None)
+    user = {"user_id": "u1", "workspace_id": "w1"}
+    body = api.PromptBody(text="Once only", client_message_id="submission")
+    sync = asyncio.create_task(api.send_message("s1", body, user))
+    try:
+        first, duplicate = await asyncio.gather(*(api.send_message_async("s1", body, user) for _ in range(2)))
+        await asyncio.wait_for(entered.wait(), 5)
+        assert first["inboxId"] == duplicate["inboxId"]
+        async with get_db_session() as db:
+            item = (await db.scalars(select(AgentInboxItem).where(AgentInboxItem.session_id == "s1"))).one()
+            assert item.id == first["inboxId"] and item.state == "claimed"
+        for change in ({"text": "Changed"}, {"delivery": "followup"}, {"selected_skills": ["guide"]}):
+            with pytest.raises(HTTPException) as exc:
+                await api.send_message_async("s1", body.model_copy(update=change), user)
+            assert exc.value.status_code == 409
+        assert (await driver.get_driver_state("s1")).abort_requested_at is None
+    finally:
+        finish.set()
+    answer = await asyncio.wait_for(sync, 5)
+    await quiesce_inbox_tasks(timeout=5)
+    async with get_db_session() as db:
+        (await db.get(Session, "s1")).model = "changed/default"
+    # Replaying an already consumed request must not preempt subsequent work.
+    unrelated = await driver.reserve_run("s1", "u1")
+    try:
+        monkeypatch.setattr(api, "check_concurrent_agents", AsyncMock(side_effect=AssertionError("retry checked quota")))
+        replay = await api.send_message_async("s1", body, user)
+        assert replay["runId"] == item.run_id and replay["state"] == "settled"
+        assert (await api.send_message("s1", body, user))["id"] == answer["id"]
+        assert not unrelated.abort.is_set()
+        assert len(calls) == 1
+        assert [m.role for m in await get_messages("s1", user_id="u1")] == ["user", "assistant"]
+    finally:
+        await unrelated.release(session_status="idle")
+
+
+async def test_new_plain_input_supersedes_only_unclaimed_plain_input(state, loop_harness, monkeypatch):
+    from agent import inbox
+    from db.base import get_db_session
+    from db.models.agent_inbox import AgentInboxItem
+    from sqlalchemy import select
+
+    user = {"user_id": "u1", "workspace_id": "w1"}
+    original = api.PromptBody(text="First intent", client_message_id="a")
+    latest = api.PromptBody(text="Replacement", client_message_id="b")
+    seen = []
+
+    async def provider(**kwargs):
+        seen.append([m["content"] for m in kwargs["messages"] if m["role"] == "user"])
+        yield {"type": "text_delta", "text": "Done"}
+        yield {"type": "finish", "reason": "stop", "usage": {}}
+
+    monkeypatch.setattr(loop_harness.processor, "stream_llm", provider)
+    monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock(return_value=[]))
+    monkeypatch.setattr(api, "_remember_prompt_history", lambda *_: None)
+    with monkeypatch.context() as paused:
+        paused.setattr(inbox, "wake_inbox_session", AsyncMock(return_value=None))
+        await api.send_message_async("s1", original, user)
+        queued = await api.send_message_async("s1", api.PromptBody(
+            text="Queued followup", client_message_id="queued", delivery="followup"), user)
+        accepted = await api.send_message_async("s1", latest, user)
+        assert (await api.send_message_async("s1", original, user))["state"] == "canceled"
+        assert (await api.send_message_async("s1", latest, user))["inboxId"] == accepted["inboxId"]
+    # A recovered dispatcher with no HTTP request in flight finds B first, then the explicit queue.
+    await inbox.wake_inbox_session("s1", "u1")
+    await inbox.quiesce_inbox_tasks(timeout=5)
+    assert len(seen) == 2 and "Replacement" in str(seen[0]) and "Queued followup" not in str(seen[0])
+    assert "Queued followup" in str(seen[1])
+    assert "First intent" not in str(seen)
+    async with get_db_session() as db:
+        rows = {row.client_id: row for row in await db.scalars(select(AgentInboxItem))}
+        assert rows["a"].state == "canceled" and rows["a"].run_id is None
+        assert rows["b"].generation < rows["queued"].generation and rows["queued"].id == queued["inboxId"]
+
+
+async def test_plain_prompt_interrupts_a_running_inbox_turn_once(state, loop_harness, monkeypatch):
+    from agent import inbox
+    first_running = asyncio.Event()
+    requests = []
+
+    async def provider(**kwargs):
+        requests.append(kwargs["messages"])
+        if len(requests) == 1:
+            first_running.set()
+            await asyncio.Event().wait()
+        yield {"type": "text_delta", "text": "Replacement answer"}
+        yield {"type": "finish", "reason": "stop", "usage": {}}
+
+    monkeypatch.setattr(loop_harness.processor, "stream_llm", provider)
+    monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock(return_value=[]))
+    monkeypatch.setattr(api, "_remember_prompt_history", lambda *_: None)
+    user = {"user_id": "u1", "workspace_id": "w1"}
+    old = api.PromptBody(text="Old", client_message_id="old-input")
+    new = api.PromptBody(text="New", client_message_id="new-input")
+    first = await api.send_message_async("s1", old, user)
+    await asyncio.wait_for(first_running.wait(), 5)
+    answer = await asyncio.wait_for(api.send_message("s1", new, user), 10)
+    assert any(p.get("text") == "Replacement answer" for p in answer["parts"])
+    await inbox.quiesce_inbox_tasks(timeout=5)
+    old_receipt = await inbox.get_inbox_item(first["inboxId"], user_id="u1")
+    assert old_receipt.outcome == "aborted" and len(requests) == 2
+    assert (await api.send_message_async("s1", old, user))["runId"] == first["runId"]
+    assert any((m.client_message_id or "").startswith("tabort:") for m in await get_messages("s1", user_id="u1"))
+
+
+async def test_recovery_cannot_replay_a_reserved_prompt_after_new_input(state, loop_harness, monkeypatch):
+    from agent import inbox
+    from agent.recovery import resume_reserved_prompts
+    from tests.unit.test_agent_recovery import _expire
+
+    user = {"user_id": "u1", "workspace_id": "w1"}
+    owner = await get_session("s1", user_id="u1")
+    first = await api._accept_prompt(owner, api.PromptBody(text="Original", client_message_id="old"), "u1")
+    dead = await driver.reserve_run("s1", "u1")
+    await inbox.claim_inbox_boundary(dead, step=1, include_next_turn=True)
+    await _expire(dead)
+    [snapshot] = await driver.recover_expired_driver_records()
+    # A reaper took its snapshot before a different worker admitted the replacement.
+    new = api.PromptBody(text="Replacement", client_message_id="new")
+    await api._accept_prompt(owner, new, "u1")
+    requests = []
+
+    async def provider(**kwargs):
+        requests.append(kwargs["messages"])
+        yield {"type": "text_delta", "text": "New answer"}
+        yield {"type": "finish", "reason": "stop", "usage": {}}
+
+    monkeypatch.setattr(loop_harness.processor, "stream_llm", provider)
+    monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock(return_value=[]))
+    assert await resume_reserved_prompts([snapshot]) == ([], [snapshot])
+    answer = await asyncio.wait_for(api.send_message("s1", new, user), 10)
+    await inbox.quiesce_inbox_tasks(timeout=5)
+    assert len(requests) == 1 and "Replacement" in str(requests[0])
+    assert answer["finish"] == "stop"
+    assert (await inbox.get_inbox_item(first.id, user_id="u1")).state == "settled"
+
+
+async def test_pre_receipt_message_id_cannot_preempt_or_dispatch_again(state):
+    from fastapi import HTTPException
+    user = {"user_id": "u1", "workspace_id": "w1"}
+    old = await create_user_message("s1", "Legacy input", client_message_id="saved", user_id="u1")
+    lease = await driver.reserve_run("s1", "u1", trigger_message_id=old.id)
+    try:
+        with pytest.raises(HTTPException) as exc:
+            await api.send_message_async("s1", api.PromptBody(text="Legacy input", client_message_id="saved"), user)
+        assert exc.value.status_code == 409
+        assert not lease.abort.is_set()
+    finally:
+        await lease.release(session_status="idle")
 
 
 async def test_stop_cancels_waiting_question_after_driver_has_released(state):

@@ -17,7 +17,7 @@ from __future__ import annotations
 import copy
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Awaitable, Callable, Hashable, Iterator
+from typing import Any, Awaitable, Callable, Hashable, Iterator, TypeVar
 
 
 class ReadMemo:
@@ -45,6 +45,24 @@ def reading(memo: ReadMemo | None) -> Iterator[None]:
         yield
     finally:
         _current.reset(token)
+
+
+_T = TypeVar("_T")
+_MISSING = object()
+
+
+def read_resource(key: Hashable, create: Callable[[], _T]) -> _T:
+    """Share a reader's private resource during preparation; outside it, construct a fresh one."""
+    memo = _current.get()
+    if memo is None or not memo.open:
+        return create()
+    cached = memo.values.get(key, _MISSING)
+    if cached is not _MISSING:
+        return cached
+    value = create()
+    if memo.open:
+        memo.values[key] = value
+    return value
 
 
 async def memoized(key: Hashable, load: Callable[[], Awaitable[Any]]) -> Any:

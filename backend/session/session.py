@@ -1633,6 +1633,7 @@ async def get_messages(
     user_id: str | None = None,
     *,
     latest: bool = False,
+    message_id: str | None = None,
 ) -> list[MessageWithParts]:
     """Get messages for a session with their parts in a single query.
 
@@ -1662,6 +1663,8 @@ async def get_messages(
         # 200 every new user prompt disappeared from the loop, compaction,
         # abort, fork and Cron delivery paths.
         query = select(MessageORM).where(MessageORM.session_id == session_id)
+        if message_id is not None:
+            query = query.where(MessageORM.id == message_id)
         if latest:
             query = query.order_by(MessageORM.created_at.desc(), MessageORM.id.desc())
         else:
@@ -1682,7 +1685,7 @@ async def get_messages(
         # outgrows the driver's bind-parameter limit on the longest, cron-fed
         # sessions. A page keeps to its own messages.
         part_filter = (
-            PartORM.session_id == session_id if not offset and limit is None
+            PartORM.session_id == session_id if message_id is None and not offset and limit is None
             else PartORM.message_id.in_([m.id for m in messages])
         )
         parts_result = await db.execute(

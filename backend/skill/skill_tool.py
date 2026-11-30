@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import html
 import re
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
@@ -442,15 +442,27 @@ async def load_selected_skill(
     return skill
 
 
-async def render_skill(skill: SkillDefinition, args: SkillArgs, ctx: ToolContext, *,
-                       snapshot: SkillCatalogSnapshot | None = None, require_full_body: bool = False) -> ToolResult:
+@dataclass
+class SkillContent:
+    text: str
+    lines: list[str]
+    files: list[str]
+    host_only: bool
+
+    @property
+    def digest(self):
+        return _skill_digest("\n".join(self.lines))
+
+
+def prepare_skill_content(skill: SkillDefinition, args: SkillArgs, *, scoped: bool) -> SkillContent:
+    """Build the exact stable instruction block, including any inline reference files."""
     content = skill.content
     if args.args:
         content = content.replace("$ARGUMENTS", args.args)
     base_dir = skill.base_dir
     files = list(skill.files)
     host_only = bool(skill.path and not base_dir)
-    if host_only and snapshot is not None:
+    if host_only and scoped:
         files = _host_files(skill.path)
 
     output_parts = [
@@ -487,12 +499,18 @@ async def render_skill(skill: SkillDefinition, args: SkillArgs, ctx: ToolContext
             output_parts.append(f"  ... and {len(files) - 50} more files")
         output_parts.append("</skill_files>")
     output_parts.append("</skill_content>")
-    output_parts, digest_metadata = _skill_block_or_unchanged(args.skill, output_parts, ctx, require_full_body=require_full_body)
+    return SkillContent(content, output_parts, files, host_only)
+
+
+async def render_skill(skill: SkillDefinition, args: SkillArgs, ctx: ToolContext, *,
+                       snapshot: SkillCatalogSnapshot | None = None, prepared: SkillContent | None = None) -> ToolResult:
+    block = prepared or prepare_skill_content(skill, args, scoped=snapshot is not None)
+    output_parts, digest_metadata = _skill_block_or_unchanged(args.skill, block.lines, ctx, require_full_body=prepared is not None)
     if args.skill == "dev-browser":
-        output_parts.extend(["", await _browser_readiness(ctx)])
+        output_parts = [*output_parts, "", await _browser_readiness(ctx)]
         if guidance := _browser_workflow_guidance(ctx):
             output_parts.append(guidance)
-    await _record_skill_loaded(args.skill, content, output_parts, files, host_only, ctx)
+    await _record_skill_loaded(args.skill, block.text, output_parts, block.files, block.host_only, ctx)
     return ToolResult(
         title=_loaded_title(args.skill, digest_metadata),
         output="\n".join(output_parts),

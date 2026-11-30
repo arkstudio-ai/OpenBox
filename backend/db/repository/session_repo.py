@@ -84,19 +84,14 @@ class PgSessionRepo:
             )
             return result.scalar_one()
 
-    async def count_busy(self, user_id: str) -> int:
+    async def count_busy(self, user_id: str, *, db=None) -> int:
+        query = select(func.count()).select_from(Session).where(
+            Session.user_id == user_id, Session.status.in_(("busy", "compacting")), Session.is_deleted.is_(False),
+        )
+        if db is not None:
+            return await db.scalar(query)
         async with get_db_session() as session:
-            result = await session.execute(
-                select(func.count()).select_from(Session).where(
-                    Session.user_id == user_id,
-                    # Compaction is part of the same live Agent turn; treating
-                    # its brief status transition as a free slot can overbook a
-                    # tenant under concurrent admission.
-                    Session.status.in_(("busy", "compacting")),
-                    Session.is_deleted == False,  # noqa: E712
-                )
-            )
-            return result.scalar_one()
+            return await session.scalar(query)
 
 
 def _to_dict(row: Session) -> dict:

@@ -9,47 +9,16 @@ from api import sessions
 
 
 @pytest.mark.asyncio
-async def test_hydrates_terminal_run_pointer_from_latest_message(monkeypatch):
-    pointer = SimpleNamespace(id="assistant-1")
-    complete = SimpleNamespace(
-        id="assistant-1",
-        model="openai/gpt-5.6-luna",
-        finish="stop",
-        parts=[{"type": "text", "text": "done"}],
-    )
-    calls = []
+async def test_hydrates_exact_receipt_even_after_a_newer_turn(monkeypatch):
+    receipt = SimpleNamespace(result_message_id="assistant-1", message_id="user-1")
+    complete = SimpleNamespace(id="assistant-1", finish="stop", parts=[{"type": "text", "text": "done"}])
 
-    async def get_messages(session_id, **kwargs):
-        calls.append((session_id, kwargs))
+    async def get_messages(session_id, *, user_id, message_id):
+        assert (session_id, user_id, message_id) == ("session-1", "user-1", "assistant-1")
         return [complete]
 
     monkeypatch.setattr(sessions.session_mod, "get_messages", get_messages)
-
-    hydrated = await sessions._hydrate_completed_message(
-        "session-1", "user-1", pointer,
-    )
-
-    assert hydrated is complete
-    assert calls == [("session-1", {
-        "user_id": "user-1",
-        "latest": True,
-        "limit": 1,
-    })]
-
-
-@pytest.mark.asyncio
-async def test_keeps_pointer_if_newer_unrelated_message_won_the_tail(monkeypatch):
-    pointer = SimpleNamespace(id="assistant-1")
-    newer = SimpleNamespace(id="assistant-2")
-
-    async def get_messages(*_args, **_kwargs):
-        return [newer]
-
-    monkeypatch.setattr(sessions.session_mod, "get_messages", get_messages)
-
-    assert await sessions._hydrate_completed_message(
-        "session-1", "user-1", pointer,
-    ) is pointer
+    assert await sessions._hydrate_inbox_result("session-1", "user-1", receipt) is complete
 
 
 @pytest.mark.asyncio

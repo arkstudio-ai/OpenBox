@@ -45,7 +45,7 @@ async def test_selected_workflow_in_the_first_provider_request_only_when_authori
         from session.agent_event_log import load_canonical_model_surface
         surface = await load_canonical_model_surface(harness.SESSION, user_id=harness.USER)
         identity = surface.messages[0].parts[0].origin_ref["selected_skill_versions"]["demo-guide"]
-        assert len(identity) == 64 and all(char in "0123456789abcdef" for char in identity)
+        assert identity.startswith("v2:") and len(identity.removeprefix("v2:")) == 64
     if rule == "ask":
         assert "request approval" in first
 
@@ -128,6 +128,29 @@ async def test_final_projection_rechecks_the_actual_skill_and_authority(monkeypa
     assert not plugin_state(ctx, "skill.selected")
     permitted = True
     assert content in await body()
+    # Changing another entry refreshes discovery but leaves this selection active.
+    owner.candidates.append(candidate("another", ScopeKey()))
+    owner.generation += 1
+    assert content in await body()
+    previous_candidate = owner.candidates[0]
+    owner.candidates[0] = replace(previous_candidate, stable_id="replacement")
+    owner.generation += 1
+    assert content not in await body()
+    owner.candidates[0] = previous_candidate
+    owner.generation += 1
+    assert content in await body()
+
+    # Historical, unversioned identities can upgrade only while the original
+    # content, source and old scope-wide revision are still provable.
+    from skill.selection import _version_digest
+    legacy_pin = _version_digest([owner.id, previous_candidate.stable_id, "r1", content])
+    part.origin_ref["selected_skill_versions"] = {"guide": legacy_pin}
+    assert content not in await body()
+    legacy_pin = _version_digest([owner.id, previous_candidate.stable_id, f"r{owner.generation}", content])
+    part.origin_ref["selected_skill_versions"] = {"guide": legacy_pin}
+    assert content in await body()
+    assert part.origin_ref["selected_skill_versions"]["guide"].startswith("v2:")
+
     # At the same provider revision the body itself changed.
     content = "Different instructions"
     assert content not in await body()
@@ -148,3 +171,88 @@ async def test_final_projection_rechecks_the_actual_skill_and_authority(monkeypa
     monkeypatch.setattr(owner, "load", unavailable)
     assert content not in await body()
     assert not plugin_state(ctx, "skill.selected")
+
+
+async def test_compaction_resumes_only_its_original_selected_workflow(state, monkeypatch, tmp_path):
+    monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
+    case = {
+        "skills": {"guide": "---\nname: guide\ndescription: Guide\n---\nRESUMED_WORKFLOW_BODY"},
+        "turns": [
+            {"user": "Process the records in this workspace. " * 20, "selected_skills": ["guide"],
+             "replies": [
+                 {"tool_calls": [{"id": "read_tasks", "name": "todo_read", "arguments": {}}],
+                  "usage": {"prompt_tokens": 170000, "completion_tokens": 20}},
+                 {"text": "Records checked."},
+                 {"text": "Finished."},
+             ]},
+            {"user": "A different task", "replies": [{"text": "OK"}]},
+        ],
+    }
+    observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+    first, summary, resumed, new_turn = [str(request["body"]["messages"]) for request in observed["requests"]]
+    assert first.count("RESUMED_WORKFLOW_BODY") == resumed.count("RESUMED_WORKFLOW_BODY") == 1
+    assert "Context was compacted" in resumed
+    assert "Process the records in this workspace." not in resumed
+    assert "RESUMED_WORKFLOW_BODY" not in summary and "RESUMED_WORKFLOW_BODY" not in new_turn
+
+
+@pytest.mark.parametrize("size", [100, 500])
+async def test_request_preparation_reads_each_skill_digest_once(size, state, monkeypatch, tmp_path):
+    import hashlib
+    from collections import Counter
+    from pathlib import Path
+
+    original = hashlib.file_digest
+    reads = Counter()
+    def count(file, *args, **kwargs):
+        if Path(file.name).is_relative_to(tmp_path):
+            reads[file.name] += 1
+        return original(file, *args, **kwargs)
+    monkeypatch.setattr(hashlib, "file_digest", count)
+    monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
+    case = {"skills": {f"guide-{i}": f"---\nname: guide-{i}\ndescription: Short\n---\nUNIQUE_INSTRUCTIONS_{i}."
+                       for i in range(size)},
+            "turns": [{"user": "Do the work", "selected_skills": ["guide-0"], "replies": [{"text": "OK"}]}]}
+    observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+    assert len(observed["requests"]) == 1
+    assert "UNIQUE_INSTRUCTIONS_0." in str(observed["requests"][0]["body"]["messages"])
+    assert len(reads) == size
+    assert sum(reads.values()) == size
+
+
+async def test_pin_detects_changed_inline_reference_and_new_same_name_winner(monkeypatch, tmp_path):
+    from skill import selection, skill_tool
+    from skill.provider import HostFilesystemSkillProvider, SkillRegistry
+    from tool.framework.tool import ToolContext
+
+    root = tmp_path / ".openbox" / "skills"
+    directory = root / "guide"
+    reference = directory / "references" / "details.md"
+    reference.parent.mkdir(parents=True)
+    reference.write_text("Original reference")
+    markdown = "---\nname: guide\ninline-references: [details.md]\n---\nAn honest guide."
+    (directory / "SKILL.md").write_text(markdown)
+    # Treat this fixture as a built-in so the real renderer reads its references.
+    monkeypatch.setattr(skill_tool, "__file__", str(tmp_path / "skill" / "skill_tool.py"))
+    registry = SkillRegistry()
+    registry.register(HostFilesystemSkillProvider("builtin", 20, roots=[root]))
+    monkeypatch.setattr(selection, "skill_registry_for", lambda _: registry)
+    async def save(ctx, part, pins):
+        part.origin_ref["selected_skill_versions"] = pins
+    monkeypatch.setattr(selection, "_pin", save)
+    async def allow(*args, **kwargs):
+        return None
+    ctx = ToolContext(session_id="session", user_id="owner", available_tools=frozenset({"skill"}), _authorize_tool=allow)
+    user = MessageWithParts(id="input", session_id="session", role="user", parts=[TextPart(
+        text="Go", origin="human", origin_ref={"actor_user_id": "owner", "selected_skills": ["guide"]})])
+    projection = SelectedSkillProjection()
+    async def project():
+        return (await projection.project([user], ctx=ctx))[0].parts[-1].text
+
+    assert "Original reference" in await project()
+    reference.write_text("Changed reference")
+    assert "unavailable" in await project()
+    reference.write_text("Original reference")
+    assert "Original reference" in await project()
+    registry.register(HostFilesystemSkillProvider("new-winner", 10, roots=[root]))
+    assert "unavailable" in await project()

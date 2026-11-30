@@ -96,6 +96,7 @@ class RecoveredDriver:
     generation: int
     phase: str
     trigger_message_id: str | None
+    abort_requested: bool = False
 
 
 class DriverRecoveryRequiredError(DriverBusyError):
@@ -1007,6 +1008,7 @@ async def reserve_run(
                     generation=state.generation,
                     phase=state.phase,
                     trigger_message_id=state.trigger_message_id,
+                    abort_requested=state.abort_requested_at is not None,
                 )
             )
 
@@ -1129,6 +1131,11 @@ async def reserve_recovered_run(
             raise StaleRecoveryError(
                 f"recovery marker changed for session {record.session_id}"
             )
+
+        if initial_phase == "reserved" and state.abort_requested_at is not None:
+            # A preemption may commit after the reaper inspected this exact
+            # marker. An interrupted reservation only permits tail settlement.
+            raise DriverRecoveryRequiredError(record)
 
         await _enforce_agent_quota_locked(
             db,
@@ -1268,6 +1275,25 @@ async def reserve_aborted_run_settlement(
     )
 
 
+async def mark_run_abort_locked(db, session_id: str, user_id: str, *,
+                                run_id: str | None = None, generation: int | None = None,
+                                include_expired: bool = False):
+    """Mark a generation in the caller's transaction, including a superseded recovery marker when requested."""
+    now = _database_now(db)
+    target = update(AgentDriverState).where(
+        AgentDriverState.session_id == session_id, AgentDriverState.user_id == user_id,
+        AgentDriverState.phase != "idle", AgentDriverState.lease_expires_at.is_not(None),
+    )
+    if not include_expired:
+        target = target.where(AgentDriverState.lease_expires_at > now)
+    if run_id is not None:
+        target = target.where(AgentDriverState.run_id == run_id, AgentDriverState.generation == generation)
+    result = await db.execute(target.values(abort_requested_at=now, updated_at=now)
+                              .returning(AgentDriverState.run_id, AgentDriverState.generation)
+                              .execution_options(synchronize_session=False))
+    return result.one_or_none()
+
+
 async def request_abort(
     session_id: str,
     user_id: str,
@@ -1303,29 +1329,8 @@ async def request_abort(
             ).with_for_update())
             if stopped_session is None:
                 return False
-        database_now = _database_now(db)
-        conditions = [
-            AgentDriverState.session_id == session_id,
-            AgentDriverState.user_id == user_id,
-            AgentDriverState.phase != "idle",
-            AgentDriverState.lease_expires_at.is_not(None),
-            AgentDriverState.lease_expires_at > database_now,
-        ]
-        if exact:
-            conditions.extend(
-                (
-                    AgentDriverState.run_id == expected_run_id,
-                    AgentDriverState.generation == expected_generation,
-                )
-            )
-        result = await db.execute(
-            update(AgentDriverState)
-            .where(*conditions)
-            .values(abort_requested_at=database_now, updated_at=database_now)
-            .execution_options(synchronize_session=False)
-        )
-        matched = bool(result.rowcount)
-        result.close()
+        matched = await mark_run_abort_locked(db, session_id, user_id, run_id=expected_run_id,
+                                              generation=expected_generation) is not None
         if matched and stopped_session is not None:
             # A run participant may close the stopped run itself in this transaction
             # (the assistant's report run); the stop then ends that run here.
@@ -1530,6 +1535,7 @@ async def recover_expired_driver_records() -> list[RecoveredDriver]:
                 generation=state.generation,
                 phase=state.phase,
                 trigger_message_id=state.trigger_message_id,
+                abort_requested=state.abort_requested_at is not None,
             )
             for state in states
         ]

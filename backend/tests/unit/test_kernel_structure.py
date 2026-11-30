@@ -19,7 +19,7 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
         declared = {name for cls in protocol.__mro__ if cls.__module__ == contracts.__name__
                     for name, member in vars(cls).items() if not name.startswith("_") and callable(member)}
         assert not declared.difference(interface.methods, interface.optional), interface.protocol
-    assert len(_Run.__slots__) <= 104
+    assert len(_Run.__slots__) <= 79
     assert len(_StepRequest.__slots__) <= 15
     assert len(_StepReply.__slots__) <= 5
     assert len(_ProviderStep.__slots__) <= 17

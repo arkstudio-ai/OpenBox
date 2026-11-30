@@ -13,7 +13,7 @@ Session Driver 为每个回合分配 `run_id` 和 `generation`。Inbox 持久化
 | 工具框架、通用实现和平台插件 | [tool/framework/](../backend/tool/framework/) 定义工具和执行规则，[tool/builtin/](../backend/tool/builtin/) 放通用实现，[tool/platform_loader/](../backend/tool/platform_loader/) 发现、加载及退出旧版平台插件。|
 | 产品规则与供应商 | [Light](../backend/light/) 拥有制作流程；[Assistant](../backend/assistant/) 拥有 Task、审批、预算和交付；[图片](../backend/image/)与[视频](../backend/video/)拥有各自的工具和供应商。图片、发布、热点和自动营销各自注册工具目录，生产装配保持工具顺序。|
 
-每轮由 `_Run` 持有租约、预算、取消信号和跨步历史。每步新建 `_StepRequest` 保存输入、系统提示和历史投影，`_ProviderStep` 保存工具绑定和模型尝试。进入结算时再创建 `_StepReply`，记录结束原因和后续步骤决定。末次回复的截断状态保留到整轮结算。模型上下文窗口由模型配置与模型族默认值共同决定，压缩和 API 读取同一入口。[回合编排](../backend/agent/loop.py) · [模型窗口](../backend/agent/model/capabilities.py)
+每轮由 `_Run` 持有租约、预算、取消信号和跨步历史。每步新建 `_StepRequest` 保存输入、系统提示和历史投影。`_ProviderStep` 持有本步的工具目录、执行绑定、结构化结果和模型尝试。延迟发现与工具回执绑定到创建它们的步骤。进入结算时再创建 `_StepReply`，记录结束原因和后续步骤决定。末次回复的截断状态保留到整轮结算。模型上下文窗口由模型配置与模型族默认值共同决定，压缩和 API 读取同一入口。[回合编排](../backend/agent/loop.py) · [模型窗口](../backend/agent/model/capabilities.py)
 
 ## 一次模型请求
 
@@ -21,15 +21,17 @@ Session Driver 为每个回合分配 `run_id` 和 `generation`。Inbox 持久化
 
 首次派发与重试使用同一请求准备入口。它接收本步材料、工具绑定、模型标识和租约核验函数，以当前事件版本冻结请求。准入只持有预算和复核会话模式所需的能力。结算根据 `StepResult`、取消信号和产品策略决定继续、暂停或结束，由编排层写入事件。[请求与结算](../backend/agent/loop.py) · [结果判定](../backend/agent/step_result.py)
 
-模型请求复用静态 system 前缀。当前步骤可调用的工具、修复指令和产品状态置于请求末尾，用户消息的接收时间跟随对应消息。预算按本次实际发送的消息、工具定义和模型输出预留估算。只有路由、工具、历史前缀和估算器均一致，才沿用上次供应商输入高于当时本地估数的差额。历史改写、工具收窄、旧记录缺少依据或原生工具搜索可能降级时，重新估算。[请求布局](../backend/agent/prompts/layout.py) · [计量](../backend/agent/context/budget.py)
+模型请求复用静态 system 前缀。当前步骤可调用的工具、修复指令和产品状态置于请求末尾，用户消息的接收时间跟随对应消息。预算按本次实际发送的消息、工具定义和模型输出预留估算。只有路由、工具、历史前缀和估算器均一致，才沿用上次供应商输入高于当时本地估数的差额。历史改写、工具收窄、旧记录缺少依据或原生工具搜索可能降级时，重新估算。同一次发送尝试中，候选与冻结请求的载荷、有效限制及校准依据一致时共享一次本地完整计量，传输重试独立核验。[请求布局](../backend/agent/prompts/layout.py) · [计量](../backend/agent/context/budget.py)
 
-用户点选的 Skill 由历史投影插件按当前权限送入本轮模型请求。Skill 目录、搜索和工具准入共用同一权限判断，平台规则或父 Agent 禁止的 Skill 不会出现在目录中。普通任务可以根据短目录直接用 `skill` 加载，或先用 `skill_search` 搜索用户安装的工作流。[Skill 生命周期](SKILL_PROVIDER_LIFECYCLE.md) · [选择投影](../backend/skill/selection.py)
+用户点选的 Skill 由历史投影插件按当前权限送入本轮模型请求。自动压缩后，插件通过 Driver 触发消息和已消费的输入批次找回本轮选择，重新核验来源、正文和权限。Skill 目录、搜索和工具准入共用同一权限判断，平台规则或父 Agent 禁止的 Skill 不会出现在目录中。普通任务可以根据短目录直接用 `skill` 加载，或先用 `skill_search` 搜索用户安装的工作流。[Skill 生命周期](SKILL_PROVIDER_LIFECYCLE.md) · [选择投影](../backend/skill/selection.py)
 
 每次 provider 尝试冻结工具的规范 ID、可执行范围、线上别名、绑定摘要和方言。便携发现模式中，本步搜索结果从下一步才可调用。批量子调用同样先解析本次请求的别名，再检查权限和执行范围。路径审批和实际文件读写、命令启动与取消绑定到当次执行空间。[工具绑定](../backend/agent/tools/runtime.py) · [工具流水线](kernel-refactor/tool-pipeline.md) · [执行空间](../backend/agent/execution_space.py)
 
 Light 为海报、视频等制作会话选择工作流，将按钮动作、工具白名单、输出语言和回执结算放在同一产品内。海报文案保存后才能结束准备；已生成海报需要模型检查成图再交付。视频按模板检查工具、动作和终态，暂停时保留原始错误。普通聊天沿用语言提示并隐藏按钮专用工具。[Light 工作流](../backend/light/workflow.py) · [工作流选择](../backend/agent/tools/catalogue_sources.py)
 
 ## 事务与恢复
+
+普通聊天的同步和异步入口共用持久 Inbox。客户端重用同一投递标识时，服务端先比较原始请求摘要，再决定是否抢占当前代际。同一请求沿用原回执；不同请求复用标识返回 409。新的普通输入可取代尚未领取的普通输入，显式排队的 followup 继续排队。
 
 输入触发的任务关联、审核基线、审批和结果写入使用调用方已有的数据库事务。失败回滚后，重试沿用原输入和运行标识。恢复钩子分三个阶段，依次在回收过期 Driver 前、唤醒 Inbox 前、对账外部副作用前执行。[Inbox 事务事件](../backend/agent/extensions/inbox.py) · [Assistant 恢复](../backend/assistant/recovery_hooks.py) · [恢复服务](../backend/agent/recovery_service.py)
 

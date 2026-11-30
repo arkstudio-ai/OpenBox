@@ -73,6 +73,32 @@ def measure_proxy_tokens(text: str) -> tuple[int, str]:
     return max(token_estimate(text), (len(text.encode("utf-8")) + 2) // 3), "utf8-proxy-v1"
 
 
+def measure_wire_input(value: object) -> tuple[int, str]:
+    """Count the input, tagging the text estimator and the image/serialization rules."""
+    images = 0
+
+    def normalized(item):
+        nonlocal images
+        if isinstance(item, dict):
+            kind = item.get("type")
+            # In a JSON schema's properties, "type" can itself be a nested
+            # schema object. Only provider content blocks carry a string tag.
+            if isinstance(kind, str) and kind in {"image_url", "input_image"}:
+                images += 1
+                return {"type": "image", "detail": item.get("detail", "auto")}
+            return {key: normalized(child) for key, child in item.items()}
+        if isinstance(item, (list, tuple)):
+            return [normalized(child) for child in item]
+        return item
+
+    text = json.dumps(normalized(value), ensure_ascii=False, separators=(",", ":"), default=str)
+    # 4K/image is a conservative proxy for ordinary desktop screenshots.
+    # Exact image pricing is provider-specific; observed usage also calibrates
+    # the next request and overflow recovery remains available.
+    tokens, estimator = measure_proxy_tokens(text)
+    return tokens + images * 4096, f"request-v1/{estimator}"
+
+
 def proxy_token_count(text: str) -> int:
     return measure_proxy_tokens(text)[0]
 

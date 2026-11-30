@@ -84,7 +84,7 @@ async def accept_session_input(session, *, user_id, text, client_id, delivery=No
                                attachments=(), model=None, variant=None, variant_explicit=False,
                                agent=None, expected_revision=None, has_unsupported_options=False,
                                video_model=None, video_resolution=None, expected_run=None, voice_asset_id=None,
-                               selected_skills=()):
+                               selected_skills=(), session_request_digest=None):
     """Compatibility adapter: linked execution input must still advance Task intent.
 
     Old clients do not know Task revisions. Only that compatibility path reads
@@ -110,6 +110,11 @@ async def accept_session_input(session, *, user_id, text, client_id, delivery=No
             if legacy:
                 await task_locked(db, user_id=user_id, workspace_id=session.workspace_id,
                                   main_id=task.assistant_session_id, task_id=task.id)
+                original = (legacy.origin_ref or {}).get("session_request_digest")
+                if original and session_request_digest is not None:
+                    if original != session_request_digest:
+                        raise AssistantError(409, "ASSISTANT_INPUT_CONFLICT", "Client message ID was used for different input")
+                    return _receipt(legacy)
                 # A retry spanning the link must return its original receipt,
                 # including settled inputs. Never turn it into a new intent or
                 # upgrade unknown authorship to human.

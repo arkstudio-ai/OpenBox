@@ -63,12 +63,12 @@ async def check_session_quota(user_id: str, config) -> None:
         )
 
 
-async def check_concurrent_agents(user_id: str, config) -> None:
+async def check_concurrent_agents(user_id: str, config, *, db=None) -> None:
     """Raise 429 if the user already has ``max_concurrent_agents`` busy sessions."""
     from db.repository.session_repo import PgSessionRepo
 
     repo = PgSessionRepo()
-    busy = await repo.count_busy(user_id)
+    busy = await repo.count_busy(user_id) if db is None else await repo.count_busy(user_id, db=db)
     limit = config.max_concurrent_agents
 
     if busy >= limit:

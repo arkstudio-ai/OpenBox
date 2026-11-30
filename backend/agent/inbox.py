@@ -17,7 +17,7 @@ from typing import Any, Callable, Literal, Sequence
 import uuid
 import weakref
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import JSON, func, or_, select, type_coerce
 
 from agent.extensions.inbox import (
     BindInput, ClaimBoundary, NewInput, SubmissionChanged, TurnResult, apply_inbox_locked, bind_voice_locked,
@@ -510,6 +510,14 @@ async def accept_inbox_item_locked(
             attachment_ids=normalized_attachments,
             workspace_id=owner.workspace_id,
         )
+        if origin == "human" and origin_ref.get("prompt_delivery") == "replace":
+            from agent.driver import mark_run_abort_locked
+            await _cancel_accepted_locked(db, owner, _replacement_prompt(),
+                reason="Superseded by newer user input", error_code="PROMPT_SUPERSEDED")
+            previous_run = await mark_run_abort_locked(db, session_id, user_id, include_expired=True)
+            if previous_run is not None:
+                origin_ref = {**origin_ref, "replaces_run_id": previous_run.run_id,
+                              "replaces_generation": previous_run.generation}
         now = await _database_utcnow(db)
         # Server-only proposal binding is not part of the client's request
         # digest: a replay must keep the first admitted baseline unchanged.
@@ -638,6 +646,17 @@ def human_input():
                AgentInboxItem.origin.not_in(tuple(sorted(NON_HUMAN_ORIGINS))))
 
 
+def _replacement_prompt():
+    return type_coerce(AgentInboxItem.origin_ref, JSON)["prompt_delivery"].as_string() == "replace"
+
+
+def _turn_order():
+    # A new ordinary chat interrupts the running generation. Its turn precedes
+    # opted-in queued followups, including when another worker owns the wake.
+    return (_replacement_prompt().desc().nulls_last(),
+            AgentInboxItem.created_at, AgentInboxItem.id)
+
+
 async def first_superseding_input_locked(db, *, session_id: str, user_id: str) -> AgentInboxItem | None:
     """While a card owns the next turn, only the oldest human followup may be claimed.
 
@@ -648,7 +667,7 @@ async def first_superseding_input_locked(db, *, session_id: str, user_id: str) -
         AgentInboxItem.session_id == session_id, AgentInboxItem.user_id == user_id,
         AgentInboxItem.state == "accepted", AgentInboxItem.delivery == "followup",
         AgentInboxItem.target == "next-turn", human_input(),
-    ).order_by(AgentInboxItem.created_at, AgentInboxItem.id).limit(1).with_for_update())
+    ).order_by(*_turn_order()).limit(1).with_for_update())
 
 
 async def _selected_boundary_rows(
@@ -703,7 +722,7 @@ async def _selected_boundary_rows(
                 AgentInboxItem.state == "accepted",
                 AgentInboxItem.target == "next-turn",
             )
-            .order_by(AgentInboxItem.created_at, AgentInboxItem.id)
+            .order_by(*_turn_order())
             .limit(1)
             .with_for_update()
         )
@@ -759,7 +778,9 @@ async def _claim_inbox_boundary_once(
                 db, session_id=lease.session_id, user_id=lease.user_id,
                 include_next_turn=include_next_turn,
             )
-        if not rows:
+        # An already reserved worker can reach its first claim after a new
+        # input committed its preemption. Leave that input for the successor.
+        if not rows or any((row.origin_ref or {}).get("replaces_run_id") == lease.run_id for row in rows):
             return ClaimedBatch((), (), ())
         if fault is not None:
             fault("selected")
@@ -1196,68 +1217,41 @@ async def cancel_inbox_items(
     error_code: str | None = None,
 ) -> tuple[str, ...]:
     """Cancel accepted input only; a claimed item belongs to its exact run."""
-    canceled: list[str] = []
-    async with get_db_session() as db:
-        from session.agent_event_log import (
-            append_agent_event_locked,
-            ensure_surface_seed_locked,
-            prepare_agent_event_write,
-        )
+    from session.agent_event_log import prepare_agent_event_write
 
-        owner = await prepare_agent_event_write(
-            db,
-            session_id=session_id,
-            user_id=user_id,
-            run_fence=None,
-        )
-        query = select(AgentInboxItem).where(
-            AgentInboxItem.session_id == session_id,
-            AgentInboxItem.user_id == user_id,
-            AgentInboxItem.state == "accepted",
-        )
-        if item_ids is not None:
-            if not item_ids:
-                return ()
-            query = query.where(AgentInboxItem.id.in_(item_ids))
-        rows = list(
-            (
-                await db.execute(
-                    query.order_by(
-                        AgentInboxItem.created_at, AgentInboxItem.id
-                    ).with_for_update()
-                )
-            )
-            .scalars()
-            .all()
-        )
-        if not rows:
-            return ()
-        await ensure_surface_seed_locked(db, owner)
-        now = await _database_utcnow(db)
-        for row in rows:
-            row.state = "canceled"
-            row.outcome = "canceled"
-            row.error = {"message": reason[:512]}
-            if error_code:
-                row.error["code"] = error_code
-            row.canceled_at = now
-            row.updated_at = now
-            await apply_inbox_locked(db, SubmissionChanged(owner, row, "canceled", now))
-            await append_agent_event_locked(
-                db,
-                owner,
-                kind="inbox.canceled",
-                payload={
-                    "item_id": row.id,
-                    "state": "canceled",
-                    "reason": reason[:512],
-                    **({"code": error_code} if error_code else {}),
-                },
-                idempotency_key=f"inbox:{row.id}:canceled",
-            )
-            canceled.append(row.id)
-    _notify(canceled)
-    return tuple(canceled)
+    if item_ids is not None and not item_ids:
+        return ()
+    async with get_db_session() as db:
+        owner = await prepare_agent_event_write(db, session_id=session_id, user_id=user_id, run_fence=None)
+        filters = () if item_ids is None else (AgentInboxItem.id.in_(item_ids),)
+        return await _cancel_accepted_locked(db, owner, *filters, reason=reason, error_code=error_code)
+
+
+async def _cancel_accepted_locked(db, owner, *filters, reason: str, error_code: str | None = None) -> tuple[str, ...]:
+    from question.runtime import _after_commit
+    from session.agent_event_log import append_agent_event_locked, ensure_surface_seed_locked
+
+    rows = (await db.scalars(select(AgentInboxItem).where(
+        AgentInboxItem.session_id == owner.id, AgentInboxItem.user_id == owner.user_id,
+        AgentInboxItem.state == "accepted", *filters,
+    ).order_by(AgentInboxItem.created_at, AgentInboxItem.id).with_for_update())).all()
+    if not rows:
+        return ()
+    await ensure_surface_seed_locked(db, owner)
+    now = await _database_utcnow(db)
+    error = {"message": reason[:512], **({"code": error_code} if error_code else {})}
+    for row in rows:
+        row.state = row.outcome = "canceled"
+        row.error = error
+        row.canceled_at = row.updated_at = now
+        await apply_inbox_locked(db, SubmissionChanged(owner, row, "canceled", now))
+        await append_agent_event_locked(db, owner, kind="inbox.canceled",
+            payload={"item_id": row.id, "state": "canceled", "reason": error["message"],
+                     **({"code": error_code} if error_code else {})},
+            idempotency_key=f"inbox:{row.id}:canceled")
+    canceled = tuple(row.id for row in rows)
+    _after_commit(db, lambda: _notify(canceled))
+    return canceled
 
 
 async def _has_waking_input(session_id: str, user_id: str) -> bool:
@@ -1314,8 +1308,17 @@ async def _reserve_and_claim(session_id: str, user_id: str):
     from agent.extensions import Outcome, outcome_of
 
     try:
-        lease = await reserve_run(session_id, user_id)
-    except (DriverBusyError, DriverRecoveryRequiredError, LookupError):
+        try:
+            lease = await reserve_run(session_id, user_id)
+        except DriverRecoveryRequiredError as exc:
+            if not exc.record.abort_requested:
+                return None
+            from agent.recovery import repair_interrupted_session
+            repaired = await repair_interrupted_session(session_id, user_id, recovered=exc.record)
+            if repaired.skipped:
+                return None
+            lease = await reserve_run(session_id, user_id)
+    except (DriverBusyError, LookupError):
         return None
     except Exception as exc:
         # A hold check's refusal (a paused Task) leaves the input accepted for a later wake.
@@ -1609,16 +1612,41 @@ async def _record_delivery_success(lease, *, item_id: str) -> None:
         )
 
 
-async def latest_turn_input_locked(db, *, session_id, user_id, trigger_message_id):
-    """The newest consumed boundary, retaining the original logical trigger."""
-    inputs = select(AgentInboxItem.message_id).where(
+def _consumed_inputs(session_id, user_id, trigger_message_id):
+    return select(AgentInboxItem.message_id).where(
         AgentInboxItem.session_id == session_id, AgentInboxItem.user_id == user_id,
         AgentInboxItem.turn_id == trigger_message_id, AgentInboxItem.state.in_(("claimed", "settled")),
         or_(AgentInboxItem.outcome.is_(None), AgentInboxItem.outcome.not_in(NEVER_RAN_OUTCOMES)))
+
+
+async def latest_turn_input_locked(db, *, session_id, user_id, trigger_message_id):
+    """The newest consumed boundary, retaining the original logical trigger."""
+    inputs = _consumed_inputs(session_id, user_id, trigger_message_id)
     return await db.scalar(select(MessageRow.id).where(
         MessageRow.session_id == session_id, MessageRow.user_id == user_id, MessageRow.role == "user",
         or_(MessageRow.id == trigger_message_id, MessageRow.id.in_(inputs)),
     ).order_by(MessageRow.created_at.desc(), MessageRow.id.desc()).limit(1))
+
+
+async def current_run_input_texts(session_id: str, user_id: str, run_id: str, generation: int):
+    """Original text parts at the driver's latest consumed boundary, including after compaction."""
+    from db.models.part import Part
+    from models.message import TextPart
+
+    trigger = select(AgentDriverState.trigger_message_id).where(
+        AgentDriverState.session_id == session_id, AgentDriverState.user_id == user_id,
+        AgentDriverState.run_id == run_id, AgentDriverState.generation == generation).scalar_subquery()
+    async with get_db_session() as db:
+        latest = await latest_turn_input_locked(db, session_id=session_id, user_id=user_id, trigger_message_id=trigger)
+        if not latest:
+            return []
+        inputs = _consumed_inputs(session_id, user_id, trigger)
+        step = inputs.with_only_columns(AgentInboxItem.step_id).where(AgentInboxItem.message_id == latest).scalar_subquery()
+        siblings = inputs.where(AgentInboxItem.step_id == step)
+        rows = await db.scalars(select(Part).where(
+            Part.session_id == session_id, Part.user_id == user_id, Part.type == "text",
+            or_(Part.message_id == latest, Part.message_id.in_(siblings))).order_by(Part.created_at, Part.id))
+        return [TextPart.model_validate({**row.data, "id": row.id, "message_id": row.message_id}) for row in rows]
 
 
 async def create_delivery_error_locked(db, owner, *, lease, parent_id, turn_id, error, now):

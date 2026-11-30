@@ -9,7 +9,7 @@ from agent.extensions import plugin_state, set_plugin_state
 from core.log import create_logger
 from models.message import TextPart
 from skill.provider import ScopeKey, skill_registry_for
-from skill.skill_tool import SkillArgs, load_selected_skill, render_skill, visible_copy_digest, workspace_snapshot
+from skill.skill_tool import SkillArgs, load_selected_skill, prepare_skill_content, render_skill, visible_copy_digest, workspace_snapshot
 from tool.framework.tool import ToolResult
 
 log = create_logger("skill.selection")
@@ -18,6 +18,18 @@ log = create_logger("skill.selection")
 def _input_batch(message):
     return next((part.origin_ref.get("input_batch_id") for part in getattr(message, "parts", ())
                  if isinstance(part, TextPart) and part.origin_ref.get("inbox_id")), None)
+
+
+def _selected(part):
+    return (isinstance(part, TextPart) and part.origin == "human" and not part.synthetic
+            and not part.ignored and part.origin_ref.get("selected_skills"))
+
+
+def _compaction_resume(user):
+    return user is not None and any(
+        isinstance(part, TextPart) and part.synthetic and part.origin == "system_recovery"
+        and part.origin_ref.get("entrypoint") in {"compaction_continuation", "stage_summary_continuation"}
+        for part in user.parts)
 
 
 def _selected_parts(messages):
@@ -33,8 +45,7 @@ def _selected_parts(messages):
     return [
         (message, part)
         for message in messages[start:tail + 1] for part in message.parts
-        if isinstance(part, TextPart) and part.origin == "human" and not part.synthetic and not part.ignored
-        and part.origin_ref.get("selected_skills")
+        if _selected(part)
     ]
 
 
@@ -61,7 +72,9 @@ async def _pin(ctx, part, pins):
         previous = ref.get("selected_skill_versions", {})
         if not isinstance(previous, dict):
             raise AgentEventPrefixDriftError("Invalid persisted Skill version metadata")
-        if any(name in previous and previous[name] != identity for name, identity in pins.items()):
+        observed = part.origin_ref.get("selected_skill_versions", {})
+        if any(name in previous and previous[name] != identity and
+               (name not in observed or previous[name] != observed[name]) for name, identity in pins.items()):
             raise AgentEventPrefixDriftError("The request already selected a different Skill version")
         merged = {**previous, **pins}
         if merged != previous:
@@ -70,6 +83,10 @@ async def _pin(ctx, part, pins):
                 user_id=ctx.user_id, run_fence=fence)
             await record_projection_in_tx(db, ctx.session_id, ctx.user_id, "part.committed",
                 {"part": data, "operation": "updated"}, message_id=message_id, part_id=part.id)
+
+
+def _version_digest(fields):
+    return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
 
 
 async def _load_pinned(ctx, part, names):
@@ -97,16 +114,29 @@ async def _load_pinned(ctx, part, names):
         if isinstance(skill, ToolResult):
             continue
         # Stable IDs can be absolute filesystem paths. Store only a digest in the public Part.
-        identity = hashlib.sha256(json.dumps([selected.provider_id, selected.candidate.stable_id,
-            selected.provider_revision, skill.content], ensure_ascii=False).encode()).hexdigest()
-        if name in pinned and pinned[name] != identity:
+        source = [selected.provider_id, selected.candidate.stable_id]
+        args = SkillArgs(skill=name)
+        try:
+            instructions = prepare_skill_content(skill, args, scoped=True)
+        except (OSError, ValueError) as exc:
+            log.warning("Selected Skill instructions unavailable error_type=%s", type(exc).__name__)
             continue
+        candidate = selected.candidate
+        identity = "v2:" + _version_digest([*source, candidate.source, candidate.scope.user_id,
+                                            candidate.scope.project_id, candidate.scope.workdir, instructions.digest])
+        previous = pinned.get(name)
+        if name in pinned and previous != identity:
+            # A historical pin can migrate only while its old full proof still matches.
+            # Its old proof covered only SKILL.md, not the bundle listing, included
+            # references or remote resource base. Those require a new selection.
+            if instructions.files or skill.base_dir or previous != _version_digest(
+                    [*source, selected.provider_revision, skill.content]):
+                continue
         key = (name, identity)
         if key not in cached_bodies:
-            cached_bodies[key] = await render_skill(skill, SkillArgs(skill=name), ctx, snapshot=snapshot,
-                                                    require_full_body=True)
+            cached_bodies[key] = await render_skill(skill, args, ctx, snapshot=snapshot, prepared=instructions)
         bodies[name] = cached_bodies[key]
-        if name not in pinned:
+        if previous != identity:
             new_pins[name] = identity
     if new_pins:
         await _pin(ctx, part, new_pins)
@@ -154,7 +184,8 @@ class SelectedSkillProjection:
     name = "skill.selected"
 
     def needs_refresh(self, messages):
-        return bool(_selected_parts(messages))
+        latest = next((m for m in reversed(messages) if getattr(m, "role", None) == "user"), None)
+        return _compaction_resume(latest) or bool(_selected_parts(messages))
 
     async def project(self, messages, *, ctx=None, session_id=None, user_id=None, for_compaction=False):
         if ctx is None or for_compaction:
@@ -163,7 +194,14 @@ class SelectedSkillProjection:
             set_plugin_state(ctx, "skill.selected", {})
         loaded = {}
         additions = {}
-        for user, part in _selected_parts(messages):
+        latest = next((m for m in reversed(messages) if getattr(m, "role", None) == "user"), None)
+        if _compaction_resume(latest) and latest.session_id == ctx.session_id:
+            from agent.inbox import current_run_input_texts
+            inputs = await current_run_input_texts(ctx.session_id, ctx.user_id, ctx.run_id, ctx.run_generation)
+            selected = [(latest, part) for part in inputs if _selected(part)]
+        else:
+            selected = _selected_parts(messages)
+        for user, part in selected:
             if part.origin_ref.get("actor_user_id") != ctx.user_id or user.session_id != ctx.session_id:
                 continue
             text = await _instructions(ctx, part, loaded, messages)

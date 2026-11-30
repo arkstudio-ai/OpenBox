@@ -59,6 +59,8 @@ def _content(request):
 
 
 async def _drain_tasks(harness):
+    from agent.inbox import quiesce_inbox_tasks
+    await quiesce_inbox_tasks(timeout=20)
     for tasks in (api._background_tasks, harness.loop._background_tasks):
         while tasks:
             await asyncio.wait_for(asyncio.gather(*list(tasks)), timeout=20)

@@ -95,6 +95,7 @@ class ModelRequest:
     cache_key: str = ""
     trace_ctx: Any = None
     native: NativeToolSearch | None = None
+    portable_fallback: bool = False
 
 
 @dataclass(frozen=True)

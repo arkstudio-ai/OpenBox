@@ -49,7 +49,7 @@ from agent.context.pressure import (
     roll_assistant_history,
 )
 from agent.context.stall import CONTEXT_STALLED_MESSAGE, ContextStallDetector, recent_step_input_tokens
-from agent.extensions import KindStep, agent_session_kind, reserved_tools, session_kind, tool_restrictions
+from agent.extensions import KindStep, agent_session_kind, context_isolated, session_kind
 from agent.hooks import ToolHooks
 from agent.tools.permission import _get_permission_rules, _get_platform_guard_rules
 from agent.context.token_accounting import current_context_usage, step_token_usage
@@ -94,14 +94,15 @@ from agent.model.llm import (
 )
 from agent.tools.payload_report import log_step_tool_payload, measure_step_tool_payload
 from agent.tools.runtime import (
-    StepToolBinding, ToolRuntime,
+    StepToolBinding,
     assemble_tool_runtime,
     effective_exposure_mode,
     enforce_serialized_payload_limits,
 )
 from agent.tools.exposure_signals import collect_exposure_signals
-from agent.tools.exposure import RevealBudgetExceeded, continuation_ids, preferred_editor_id, step_requested_ids
-from agent.tools.prompt_visibility import build_tool_visibility_fragment
+from agent.tools.exposure import continuation_ids, preferred_editor_id
+from agent.tools.step_catalogue import StepCatalogue, StepToolScope
+from agent.tools.prompt_visibility import StepToolPrompt, build_tool_visibility_fragment
 from agent.model.retry import ContextOverflowError, is_context_overflow, is_retryable, retry_delay
 from agent.context.history import to_llm_messages as _to_llm_messages
 from agent.plan_part import _upsert_plan_part
@@ -240,7 +241,7 @@ class _StepFlow(Enum):
 class _ProviderStep:
     """Tool binding, request attempts and result belonging to one logical step."""
 
-    runtime: ToolRuntime | None = None
+    catalogue: StepCatalogue | None = None
     tools: dict[str, ToolInfo] = field(default_factory=dict)
     binding: StepToolBinding | None = None
     replay_provider_to_canonical: dict[str, str] = field(default_factory=dict)
@@ -251,7 +252,7 @@ class _ProviderStep:
     budget_attempts: int = 0
     retries: int = 0
     frozen: FrozenProviderAttempt | None = None
-    tool_choice: str | None = None
+    structured: dict | None = None
     admitted: bool = False
     compact: bool = False
     error: dict | None = None
@@ -275,6 +276,10 @@ class _StepRequest:
         "transient_context_present", "plan_review_context_present", "single_candidate",
         "todo_notice_snapshot", "llm_messages", "user_variant",
     )
+
+    @property
+    def previous_agent(self) -> str | None:
+        return getattr(self.last_assistant, "agent", None) or None
 
 
 @dataclass(slots=True)
@@ -324,18 +329,8 @@ class _Run:
         # first set in _resolve_step_agent
         "agent_name", "agent_def", "original_model", "retry_model",
         # first set in _assemble_step_tools
-        "config_rules", "platform_guard_rules", "requested_exposure_mode", "exposure_mode",
-        "session_workdir", "resolved_step_tools", "workflow",
-        "assistant_view", "reserved_tools", "restrictions",
-        "withheld_tools", "isolated", "prompt_tools", "tool_listing",
-        "resident_prompts",  # (provider name, text) of the static tools' resident prompt text (A4)
-        "sandbox_catalogue_availability", "effective_authority", "structured", "output_schema",
-        "synthetic_tools", "exposure_signals", "tool_scope", "editor_id",
-        "revealed_ids",
-        # first set in _bind_step_context
-        "device_locale", "hooks", "discovery_catalog", "discovery_ids",
-        # first set in _bind_provider_tools
-        "prev_assistant_agent",
+        "exposure_mode", "assistant_view", "hooks",
+        "device_locale",
         # first set in _size_step_request
         "request_prefix",
         # first set in _open_assistant_step
@@ -435,6 +430,9 @@ async def _run_steps(r: _Run) -> None:
                 if flow is not None:
                     break
         finally:
+            catalogue = r.provider_step.catalogue
+            if catalogue is not None and catalogue.activated:
+                r.remote_catalogue_requested = True
             _close_step_reads(r)
         if flow is _StepFlow.BREAK:
             return
@@ -1015,11 +1013,10 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
     # it again here appended the config's permission rules a second
     # time.
 
-    r.config_rules = _get_permission_rules(r.config)
-    r.platform_guard_rules = _get_platform_guard_rules(r.config)
-    r.requested_exposure_mode = r.config.tool_exposure.mode
+    config_rules = _get_permission_rules(r.config)
+    guard_rules = _get_platform_guard_rules(r.config)
     r.exposure_mode = effective_exposure_mode(
-        r.requested_exposure_mode,
+        r.config.tool_exposure.mode,
         r.agent_name,
         portable_opt_in=r.agent_def.portable_opt_in,
     )
@@ -1038,14 +1035,14 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
     # providers must never infer a long-lived backend process cwd.
     latency_phase("tool_catalogue")
     with latency_span("catalogue.workdir"):
-        r.session_workdir = await workdir_for_session(r.session)
+        workdir = await workdir_for_session(r.session)
     # Create hooks with config permission rules + agent permission rules
     r.hooks = ToolHooks(
         session_id=r.session_id,
         user_id=r.user_id,
-        config_rules=r.config_rules,
+        config_rules=config_rules,
         agent_rules=r.agent_def.permission,
-        guard_rules=r.platform_guard_rules,
+        guard_rules=guard_rules,
         authority_rule_planes=(
             r.inherited_authority.permission_planes
             if r.inherited_authority is not None else ()
@@ -1054,7 +1051,7 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
             r.inherited_authority.guard_planes
             if r.inherited_authority is not None else ()
         ),
-        workdir=r.session_workdir,
+        workdir=workdir,
     )
     # Tools revealed by an earlier run of this session must stay
     # callable without another capability_search: a deferred step
@@ -1065,13 +1062,13 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
         getattr(r.session, "tool_exposure_state", None), r.agent_name,
     )
     with latency_span("catalogue.resolve_tools"):
-        r.resolved_step_tools = await resolve_step_tools(
+        resolved = await resolve_step_tools(
             r.agent_def,
             r.sandbox,
-            r.config_rules,
+            config_rules,
             user_id=r.user_id,
             project_id=r.session.project_id or "",
-            workdir=r.session_workdir,
+            workdir=workdir,
             include_discovery=r.exposure_mode
             in {"shadow", "portable", "native_auto"},
             return_catalogue_state=True,
@@ -1083,81 +1080,35 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
             workspace_id=r.session.workspace_id,
         )
     latency_phase("context")
-    from agent.subagent_authority import (
-        compose_subagent_authority,
-        restrict_tools,
-    )
+    from agent.subagent_authority import compose_subagent_authority
 
-    eligible_tools = restrict_tools(
-        r.resolved_step_tools.tools,
-        r.inherited_authority,
-    )
-    static_tools = eligible_tools
-    from agent.tools.catalogue_sources import step_workflow
-    r.workflow = step_workflow(r.session, r.last_user)
-    eligible_tools = r.workflow.tools(eligible_tools)
-    # The kind's view of this step (the assistant's turn mode) narrows the tools to
-    # its scope; tools reserved to other kinds are never offered here.
     r.assistant_view = await r.kind_policy.step_view(KindStep(
         session=r.session, session_id=r.session_id, user_id=r.user_id,
         run_id=r.lease.run_id, generation=r.lease.generation))
-    view_tools = r.kind_policy.view_tools(r.assistant_view) if r.assistant_view is not None else None
-    r.reserved_tools = reserved_tools(r.session.kind)
-    r.restrictions = [(restriction, state) for restriction in tool_restrictions()
-                      if (state := restriction.state(r.doom_loop_history))]
-    from agent.extensions import context_isolated, withheld_tools
-    r.isolated = context_isolated(r.session)
-    r.withheld_tools = withheld_tools(r.session)
-    eligible_tools = _step_tool_scope(r, eligible_tools, view_tools)
-    # Prompt text (A2, A3) names tools from the session's static
-    # whitelist, never from this step's guided, repair or recovery
-    # narrowing above, so the system prompt stays stable across steps.
-    r.prompt_tools = r.workflow.tools(static_tools, for_prompt=True)
-    if r.reserved_tools:
-        r.prompt_tools = {name: tool for name, tool in r.prompt_tools.items()
-                        if tool.id not in r.reserved_tools}
-    if r.withheld_tools:
-        r.prompt_tools = {name: tool for name, tool in r.prompt_tools.items()
-                        if name not in r.withheld_tools and tool.id not in r.withheld_tools}
-    # A3 is fitted to the resident budget from prompt_tools, and its
-    # rendered size is measured with the resident definitions in the
-    # modes whose visibility fragment shows it (portable strategy). So is
-    # the tools' resident prompt text (A4's built-in Skill catalogue), which
-    # portable mode shows beside the listing instead of in a definition.
-    from agent.tools.prompt_visibility import (
-        rendered_listing_chars,
-        rendered_prompt_chars,
-        resident_prompt_texts,
-        tool_name_listing,
+    allowed = r.kind_policy.view_tools(r.assistant_view) if r.assistant_view is not None else None
+    scope = StepToolScope.for_step(r.session, r.last_user, r.inherited_authority, allowed, r.doom_loop_history)
+    eligible_tools = scope.tools(resolved.tools)
+    portable = r.exposure_mode in {"portable", "native_auto"}
+    prompt = await StepToolPrompt.prepare(
+        scope.tools(resolved.tools, for_prompt=True), portable=portable, permissions=r.hooks.permission_planes,
+        workspace_id=r.session.workspace_id, agent_name=r.agent_name, model_id=r.model_id, config=r.config.tool_exposure,
     )
-    r.resident_prompts = (await resident_prompt_texts(
-        r.prompt_tools, ruleset=r.hooks.permission_planes,
-        workspace_id=r.session.workspace_id) if r.exposure_mode in {"portable", "native_auto"} else ())
-    prompt_chars = rendered_prompt_chars(r.resident_prompts)
-    r.tool_listing = tool_name_listing(r.prompt_tools, agent_name=r.agent_name, model_id=r.model_id,
-                                     workspace_id=r.session.workspace_id,
-                                     exposure_config=r.config.tool_exposure, prompt_chars=prompt_chars)
-    listing_chars = (rendered_listing_chars(r.tool_listing) + prompt_chars
-                     if r.exposure_mode in {"portable", "native_auto"} else 0)
-    r.sandbox_catalogue_availability = (
-        r.resolved_step_tools.catalogue_availability
-    )
-    r.effective_authority = compose_subagent_authority(
+    authority = compose_subagent_authority(
         tool_ids=eligible_tools,
-        permission_rules=[*r.config_rules, *r.agent_def.permission],
-        guard_rules=r.platform_guard_rules,
+        permission_rules=[*config_rules, *r.agent_def.permission],
+        guard_rules=guard_rules,
         inherited=r.inherited_authority,
     )
 
     # Structured output is a synthetic tool rather than a provider
     # response_format: every provider that can call tools supports it.
     # `structured` is a one-slot mailbox the tool writes into.
-    r.structured = {}
-    r.output_schema = requested_schema(r.last_user)
-    r.synthetic_tools = {}
-    if r.output_schema:
-        r.synthetic_tools[STRUCTURED_OUTPUT_TOOL] = create_structured_output_tool(
-            r.output_schema, lambda payload: r.structured.setdefault("value", payload)
+    schema = requested_schema(r.last_user)
+    synthetic_tools = {}
+    if schema:
+        structured = r.provider_step.structured = {}
+        synthetic_tools[STRUCTURED_OUTPUT_TOOL] = create_structured_output_tool(
+            schema, lambda payload: structured.setdefault("value", payload)
         )
 
     # A stage checkpoint is synthetic. Continue planning tools for
@@ -1165,83 +1116,35 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
     if r.exposure_user is None or not is_stage_summary_continuation(r.last_user):
         r.exposure_user = r.last_user
     with latency_span("context.exposure_signals"):
-        r.exposure_signals = await collect_exposure_signals(
+        signals = await collect_exposure_signals(
             r.exposure_user,
             session_id=r.session_id,
             user_id=r.user_id,
             # Workspace scope for resident_tool_promotion.
             workspace_id=r.session.workspace_id,
         )
-    r.tool_scope = ((r.exposure_user.id, r.model_id)
+    reuse_scope = ((r.exposure_user.id, r.model_id)
                   if r.session.kind == "normal" and r.agent_name == "build" and r.exposure_mode == "portable"
                   else None)
-    if r.tool_scope != r.reuse_tool_scope:
+    if reuse_scope != r.reuse_tool_scope:
         r.used_tool_ids.clear()
-        r.reuse_tool_scope = r.tool_scope
-    r.editor_id = preferred_editor_id(r.model_id, eligible_tools)
-    with latency_span("context.assemble_catalogue"):
-        preliminary_runtime = assemble_tool_runtime(
-            eligible_tools,
-            mode=r.exposure_mode,
-            agent_name=r.agent_name,
-            signals=r.exposure_signals,
-            used_tool_ids=r.used_tool_ids,
-            editor_id=r.editor_id,
-            synthetic_tools=r.synthetic_tools,
-            exposure_config=r.config.tool_exposure,
-            resident_prompt_chars=listing_chars,
-        )
-    r.revealed_ids = frozenset()
-    if r.exposure_mode in {"portable", "native_auto"} and not r.resolved_step_tools.deferred:
-        try:
-            from session.internal_parts import get_valid_revealed_ids
-
-            with latency_span("context.restore_reveals"):
-                r.revealed_ids = await get_valid_revealed_ids(
-                    session_id=r.session_id,
-                    user_id=r.user_id,
-                    agent_id=r.agent_name,
-                    catalog_generation=preliminary_runtime.eligible_catalog.generation,
-                    schema_digests={
-                        tool_id: entry.schema_digest
-                        for tool_id, entry in preliminary_runtime.eligible_catalog.entries.items()
-                    },
-                    catalogue_availability=r.sandbox_catalogue_availability,
-                )
-        except Exception as exc:
-            # A rollout against an old/unavailable state store starts
-            # from an empty frontier; it must never widen to eager.
-            log.warning(
-                "Could not restore tool reveal state error_type=%s",
-                type(exc).__name__,
-            )
-    r.provider_step.runtime = preliminary_runtime
-    if r.exposure_mode in {"portable", "native_auto"} and (r.revealed_ids or r.continued_tools):
-        with latency_span("context.replan_catalogue"):
-            r.provider_step.runtime = assemble_tool_runtime(
-                preliminary_runtime.eligible_catalog,
-                mode=r.exposure_mode,
-                agent_name=r.agent_name,
-                signals=r.exposure_signals,
-                revealed_ids=r.revealed_ids,
-                requested_ids=step_requested_ids(r.fresh_reveals, r.revealed_ids, r.continued_tools),
-                used_tool_ids=r.used_tool_ids,
-                editor_id=r.editor_id,
-                synthetic_tools=r.synthetic_tools,
-                exposure_config=r.config.tool_exposure,
-                resident_prompt_chars=listing_chars,
-            )
-    if (
-        r.provider_step.runtime.budget_result is not None
-        and r.provider_step.runtime.budget_result.catalogue_decision == "fail_closed"
-    ):
-        raise RuntimeError("Tool catalogue exceeds the configured provider ceiling")
-    r.provider_step.tools = dict(r.provider_step.runtime.provider_tools)
+        r.reuse_tool_scope = reuse_scope
+    plan = functools.partial(
+        assemble_tool_runtime, mode=r.exposure_mode, agent_name=r.agent_name, signals=signals,
+        used_tool_ids=frozenset(r.used_tool_ids), editor_id=preferred_editor_id(r.model_id, eligible_tools),
+        synthetic_tools=synthetic_tools, exposure_config=r.config.tool_exposure,
+    )
+    catalogue = await StepCatalogue.prepare(
+        eligible_tools, resolved, scope, prompt, plan, portable=portable, session_id=r.session_id, user_id=r.user_id,
+        agent_id=r.agent_name, fresh=r.fresh_reveals, continued=r.continued_tools,
+    )
+    r.provider_step.catalogue = catalogue
+    r.provider_step.tools = dict(catalogue.runtime.provider_tools)
+    await _bind_step_context(r, catalogue, authority)
 
 
-async def _bind_step_context(r: _Run) -> "_StepFlow | None":
+async def _bind_step_context(r: _Run, catalogue: StepCatalogue, authority) -> None:
     """Build the step's ToolContext and ToolHooks and its catalogue callbacks."""
-    provider_step = r.provider_step
     from agent import recording
     # Sessions run in their project's directory, so a follow-up
     # conversation lands on the files the last one left behind.
@@ -1265,10 +1168,10 @@ async def _bind_step_context(r: _Run) -> "_StepFlow | None":
         abort=r.abort,
         _assert_current=r.lease.assert_current,
         _assert_all_current=getattr(r.lease, "assert_tool_current", None),
-        workdir=r.session_workdir,
-        available_tools=provider_step.runtime.step_executable_ids,
-        _capability_catalog=provider_step.runtime.eligible_catalog,
-        _capability_discovery_ids=frozenset(provider_step.runtime.provider_plan.discovery_ids),
+        workdir=r.hooks.workdir,
+        available_tools=catalogue.runtime.step_executable_ids,
+        _capability_catalog=catalogue.runtime.eligible_catalog,
+        _capability_discovery_ids=frozenset(catalogue.runtime.provider_plan.discovery_ids),
         _capability_max_search_calls=(
             r.config.tool_exposure.max_search_calls_per_step
         ),
@@ -1278,9 +1181,9 @@ async def _bind_step_context(r: _Run) -> "_StepFlow | None":
         _capability_max_result_chars=(
             r.config.tool_exposure.max_search_result_chars_per_step
         ),
-        _subagent_authority_snapshot=r.effective_authority.to_json(),
+        _subagent_authority_snapshot=authority.to_json(),
     )
-    r.workflow.bind_context(r.ctx)
+    catalogue.scope.workflow.bind_context(r.ctx)
     recording.attach(r.ctx, r.step_traces[r.step].derive(request_id=r.last_step_requests.get(r.step))
                      if r.step in r.step_traces else None)
 
@@ -1289,89 +1192,30 @@ async def _bind_step_context(r: _Run) -> "_StepFlow | None":
 
     r.ctx._authorize_tool = r.hooks.authorize_tool
 
-    r.discovery_catalog = provider_step.runtime.eligible_catalog
-    r.discovery_ids = frozenset(provider_step.runtime.provider_plan.discovery_ids)
-
-    if r.resolved_step_tools.deferred:
-        r.ctx._activate_tool_catalog = functools.partial(_activate_tool_catalog, r)
-
-    r.ctx._commit_tool_reveal = functools.partial(_commit_reveals, r)
+    if catalogue.deferred:
+        r.ctx._activate_tool_catalog = functools.partial(catalogue.activate, r.ctx)
 
 
-def _step_tool_scope(r: _Run, tools, allowed):
-    """Apply the same product and permission frontier to eager and deferred catalogues."""
-    return {name: info for name, info in tools.items()
-            if (allowed is None or (name in allowed and info.id in allowed))
-            and info.id not in r.reserved_tools
-            and name not in r.withheld_tools and info.id not in r.withheld_tools
-            and all(restriction.admits(state, info.id) for restriction, state in r.restrictions)}
-
-
-async def _activate_tool_catalog(r: _Run, resolved, call_ctx):
-    """Catalogue callback: widen discovery to the deferred catalogue under the same authority."""
-    from agent.subagent_authority import restrict_tools
-    r.remote_catalogue_requested = True
-    # Same static authority as initial resolution. Never add a
-    # newly found tool to this response's execution lookup.
-    permitted = restrict_tools(resolved.tools, r.inherited_authority)
-    permitted = r.workflow.tools(permitted)
-    allowed = r.kind_policy.view_tools(r.assistant_view) if r.assistant_view is not None else None
-    permitted = _step_tool_scope(r, permitted, allowed)
-    discovered = assemble_tool_runtime(permitted, mode=r.exposure_mode,
-        agent_name=r.agent_name, signals=r.exposure_signals, editor_id=r.editor_id,
-        synthetic_tools=r.synthetic_tools, exposure_config=r.config.tool_exposure)
-    if discovered.budget_result is not None and discovered.budget_result.catalogue_decision == "fail_closed":
-        raise RuntimeError("Tool catalogue exceeds the configured provider ceiling")
-    r.discovery_catalog = discovered.eligible_catalog
-    r.discovery_ids = frozenset(r.discovery_catalog.entries) - r.provider_step.runtime.step_executable_ids
-    r.sandbox_catalogue_availability = resolved.catalogue_availability
-    call_ctx._capability_catalog = r.discovery_catalog
-    call_ctx._capability_discovery_ids = r.discovery_ids
-
-
-async def _commit_reveals(
-    r: _Run,
-    ids: tuple[str, ...],
-    generation: str,
-    digests: dict[str, str],
-) -> None:
-    """Catalogue callback: persist the tools a capability search revealed for later steps."""
-    if r.sandbox_catalogue_availability == "unavailable":
-        # The fail-small runtime is intentionally incomplete. Do
-        # not persist its generation or replace last-known-good
-        # reveal evidence while the sandbox directory is unknown.
-        raise RuntimeError("sandbox catalogue is unavailable")
-    if generation != r.discovery_catalog.generation:
-        raise ValueError("stale capability catalogue generation")
-    if any(tool_id not in r.discovery_ids for tool_id in ids):
-        raise ValueError("capability result is outside the discovery frontier")
-    # A second search in the same step must also fit the first search's promises.
-    promised = step_requested_ids(r.ctx._capability_revealed_ids.union(ids), r.discovery_catalog.entries)
-    next_runtime = assemble_tool_runtime(
-        r.discovery_catalog, mode=r.exposure_mode, agent_name=r.agent_name,
-        signals=r.exposure_signals, revealed_ids=r.revealed_ids,
-        requested_ids=promised, used_tool_ids=r.used_tool_ids, editor_id=r.editor_id,
-        synthetic_tools=r.synthetic_tools,
-        exposure_config=r.config.tool_exposure,
-    )
-    if not promised <= next_runtime.step_executable_ids:
-        raise RevealBudgetExceeded("Requested tool schemas cannot fit the next step's definition budget; no tools were revealed. Narrow the capability request.")
+async def _commit_reveals(catalogue: StepCatalogue, ctx: ToolContext, config, message_id: str,
+                          ids: tuple[str, ...], generation: str, digests: dict[str, str]) -> None:
+    """Persist a capability search against its originating step and tool call."""
+    catalog = catalogue.check_reveal(ctx, ids, generation)
     from session.internal_parts import ToolRevealEvent, commit_tool_reveals
 
     from agent.hooks import current_tool_context
     call_origin = current_tool_context()
     events = []
     for stream_seq, tool_id in enumerate(ids):
-        entry = r.discovery_catalog.entries.get(tool_id)
+        entry = catalog.entries.get(tool_id)
         if entry is None or digests.get(tool_id) != entry.schema_digest:
             raise ValueError("capability schema digest changed")
         events.append(
             ToolRevealEvent(
-                session_id=r.session_id,
-                user_id=r.user_id,
-                message_id=r.assistant_info.id,
-                origin_part_id=call_origin.part_id if call_origin is not None else r.ctx.part_id,
-                agent_id=r.agent_name,
+                session_id=ctx.session_id,
+                user_id=ctx.user_id,
+                message_id=message_id,
+                origin_part_id=call_origin.part_id if call_origin is not None else ctx.part_id,
+                agent_id=ctx.agent_id,
                 canonical_tool_id=tool_id,
                 schema_digest=entry.schema_digest,
                 catalog_generation=generation,
@@ -1381,8 +1225,8 @@ async def _commit_reveals(
         )
     await commit_tool_reveals(
         tuple(events),
-        ttl_seconds=r.config.tool_exposure.reveal_ttl_seconds,
-        max_reveals=r.config.tool_exposure.max_persisted_reveals,
+        ttl_seconds=config.reveal_ttl_seconds,
+        max_reveals=config.max_persisted_reveals,
     )
 
 
@@ -1416,29 +1260,31 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
     """Assemble the system prompt for this step."""
     request_material = r.step_request
     provider_step = r.provider_step
+    catalogue = provider_step.catalogue
+    isolated = context_isolated(r.session)
     request_material.system = await _build_system_prompt(
         r.agent_def,
         r.model_id,
-        workdir=r.session_workdir,
+        workdir=r.hooks.workdir,
         user_id=r.user_id,
         project_id=r.session.project_id or "",
         workspace_id=r.session.workspace_id,
         sandbox=r.sandbox,
-        include_user_memory=not r.isolated and not any(c.replaces_user_context for c in request_material.contributions),
-        memory_isolated=r.isolated,
+        include_user_memory=not isolated and not any(c.replaces_user_context for c in request_material.contributions),
+        memory_isolated=isolated,
         session_kind=r.session.kind,
         memory_packet=any(c.carries_settings() for c in request_material.contributions),
         device_locale=r.device_locale,
-        prompt_tool_ids=frozenset(r.prompt_tools),
+        prompt_tool_ids=frozenset(catalogue.prompt.tools),
     )
     from agent.prompts.layout import place_step_fragments
-    workflow_fragment, step_fragments = await r.workflow.prompt(
+    workflow_fragment, step_fragments = await catalogue.scope.workflow.prompt(
         user_id=r.user_id, language=r.device_locale.language, ctx=r.ctx, first_step=r.step == 1,
         stable=True, include_language=agent_session_kind(r.agent_def.name) is None,
     )
     if workflow_fragment:
         request_material.system.append(workflow_fragment)
-    for restriction, state in r.restrictions:
+    for restriction, state in catalogue.scope.restrictions:
         step_fragments.append(restriction.instruction(state))
     if r.continuation is not None:
         step_fragments.append(r.continuation.instruction)
@@ -1454,19 +1300,19 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
     # A3 names only what this step can fetch: guided, repair and recovery
     # steps narrow the discovery frontier (agent/prompt_visibility.py).
     from agent.tools.prompt_visibility import fetchable_names, stable_tool_visibility
-    fetchable = fetchable_names(provider_step.runtime.eligible_catalog, provider_step.runtime.provider_plan.discovery_ids)
+    fetchable = fetchable_names(catalogue.runtime.eligible_catalog, catalogue.runtime.provider_plan.discovery_ids)
     visibility, visibility_note = stable_tool_visibility(
-        r.prompt_tools, provider_step.tools.keys(),
-        strategy=provider_step.runtime.provider_plan.strategy,
-        deferred_count=len(provider_step.runtime.provider_plan.deferred_ids),
+        catalogue.prompt.tools, provider_step.tools.keys(),
+        strategy=catalogue.runtime.provider_plan.strategy,
+        deferred_count=len(catalogue.runtime.provider_plan.deferred_ids),
         agent_name=r.agent_name, model_id=r.model_id,
-        synthetic_names=r.synthetic_tools.keys(), listing=r.tool_listing,
-        resident_prompts=r.resident_prompts, fetchable=fetchable,
+        synthetic_names=(STRUCTURED_OUTPUT_TOOL,) if provider_step.structured is not None else (), listing=catalogue.prompt.listing,
+        resident_prompts=catalogue.prompt.resident, fetchable=fetchable,
     )
     if visibility_note:
         step_fragments.append(visibility_note)
     system_tail = [visibility]
-    if r.output_schema:
+    if provider_step.structured is not None:
         system_tail.append(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
     prompt_layout = place_step_fragments(request_material.system, step_fragments, system_tail)
     request_material.system, request_material.step_context = prompt_layout.system, prompt_layout.step_context
@@ -1481,8 +1327,9 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
     # messages. Structured output has a stable replay-only name even
     # on later turns where it is not an active tool definition.
     provider_step = r.provider_step
+    runtime = provider_step.catalogue.runtime
     dialect = tool_dialect_for_model(r.model_id)
-    provider_step.replay_provider_to_canonical = dict(provider_step.runtime.provider_to_canonical)
+    provider_step.replay_provider_to_canonical = dict(runtime.provider_to_canonical)
     provider_step.replay_provider_to_canonical.setdefault(
         STRUCTURED_OUTPUT_TOOL,
         STRUCTURED_OUTPUT_TOOL,
@@ -1493,7 +1340,7 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
         dialect=dialect,
         config=r.config,
     )
-    provider_step.binding = provider_step.runtime.bind_provider(provider_binding.digest(), dialect)
+    provider_step.binding = runtime.bind_provider(provider_binding.digest(), dialect)
 
     # Native Tool Search is a binding-scoped canary, never a provider
     # name shortcut.  Until this complete gate passes, native_auto is
@@ -1501,8 +1348,8 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
     provider_step.native_plan = None
     if (
         r.exposure_mode == "native_auto"
-        and provider_step.runtime.provider_plan.deferred_ids
-        and r.sandbox_catalogue_availability != "unavailable"
+        and runtime.provider_plan.deferred_ids
+        and provider_step.catalogue.availability != "unavailable"
     ):
         from agent.model.native_tool_search import (
             NATIVE_CAPABILITY_CACHE,
@@ -1516,7 +1363,7 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
         exposure_dump = r.config.tool_exposure.model_dump(mode="json")
         config_generation = native_config_generation(
             exposure_dump,
-            catalogue_generation=provider_step.runtime.eligible_catalog.generation,
+            catalogue_generation=runtime.eligible_catalog.generation,
         )
         provider_step.capability_key = NativeCapabilityKey(
             adapter="openai_responses_tool_search_v1",
@@ -1549,16 +1396,16 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
 
         catalog_provider_names = {
             entry.provider_name
-            for entry in provider_step.runtime.eligible_catalog.entries.values()
+            for entry in runtime.eligible_catalog.entries.values()
         }
         native_synthetic = {
             provider_name: tool
-            for provider_name, tool in provider_step.runtime.provider_tools.items()
+            for provider_name, tool in runtime.provider_tools.items()
             if provider_name not in catalog_provider_names
         }
         candidate_native_plan = build_openai_responses_native_plan(
-            provider_step.runtime.eligible_catalog,
-            provider_step.runtime.provider_plan,
+            runtime.eligible_catalog,
+            runtime.provider_plan,
             synthetic_tools=native_synthetic,
         )
         configured_endpoint = provider_api_base(r.model_id, config=r.config)
@@ -1572,7 +1419,7 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
             config_generation=config_generation,
             session_id=r.session_id,
             cache=NATIVE_CAPABILITY_CACHE,
-            has_deferred_tools=bool(provider_step.runtime.provider_plan.deferred_ids),
+            has_deferred_tools=bool(runtime.provider_plan.deferred_ids),
             catalogue_wire_chars=candidate_native_plan.catalogue_wire_chars,
             catalogue_wire_hard_chars=(
                 r.config.tool_exposure.native_wire_hard_chars
@@ -1593,11 +1440,14 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
                 r.config.tool_exposure.max_persisted_reveals
             )
 
-            r.ctx._native_record_capability = functools.partial(_record_native_capability, r)
-            visibility_index = -2 if r.output_schema else -1
+            r.ctx._native_record_capability = functools.partial(
+                _record_native_capability, session_id=r.session_id, user_id=r.user_id,
+                key=provider_step.capability_key, ttl_seconds=r.config.tool_exposure.reveal_ttl_seconds,
+            )
+            visibility_index = -2 if provider_step.structured is not None else -1
             from agent.prompts.layout import quote_platform_tags
             request_material.system[visibility_index] = quote_platform_tags(build_tool_visibility_fragment(
-                strategy="native_openai", resident_prompts=r.resident_prompts,
+                strategy="native_openai", resident_prompts=provider_step.catalogue.prompt.resident,
             ))
         else:
             log.info(
@@ -1607,19 +1457,14 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
     provider_step.current_wire_by_canonical = _wire_by_canonical(
         provider_step.replay_provider_to_canonical
     )
-    # Determine previous assistant agent for transition detection
-    r.prev_assistant_agent = None
-    if request_material.last_assistant and request_material.last_assistant.agent:
-        r.prev_assistant_agent = request_material.last_assistant.agent
-
     request_material.transient_context_present = False
     request_material.plan_review_context_present = False
 
 
 async def _record_native_capability(
-    r: _Run,
     status: str,
     reason: str = "",
+    *, session_id: str, user_id: str, key: "NativeCapabilityKey", ttl_seconds: int,
 ) -> None:
     """Native tool search callback: remember whether this binding supports it."""
     from agent.model.native_tool_search import NATIVE_CAPABILITY_CACHE
@@ -1627,18 +1472,18 @@ async def _record_native_capability(
     if status not in {"supported", "unsupported"}:
         raise ValueError("invalid native capability status")
     NATIVE_CAPABILITY_CACHE.record(
-        r.session_id,
-        r.provider_step.capability_key,
+        session_id,
+        key,
         status,
-        ttl_seconds=r.config.tool_exposure.reveal_ttl_seconds,
+        ttl_seconds=ttl_seconds,
         reason=reason,
     )
     await set_provider_fallback_status(
-        session_id=r.session_id,
-        user_id=r.user_id,
-        capability_key_digest=r.provider_step.capability_key.digest(),
+        session_id=session_id,
+        user_id=user_id,
+        capability_key_digest=key.digest(),
         status=status,
-        ttl_seconds=r.config.tool_exposure.reveal_ttl_seconds,
+        ttl_seconds=ttl_seconds,
         reason=reason,
     )
 
@@ -1679,7 +1524,7 @@ async def _build_projected_llm_messages(
         current_wire_by_canonical=provider_step.current_wire_by_canonical,
         legacy_aliases=_legacy_tool_aliases(
             provider_step.replay_provider_to_canonical,
-            provider_step.runtime.execution_lookup,
+            provider_step.catalogue.runtime.execution_lookup,
         ),
     )
     provider_replay_by_message: dict[str, list[dict]] = {}
@@ -1722,7 +1567,7 @@ async def _build_projected_llm_messages(
     # final checkpoint on the sizing pass below. Re-running this
     # builder against the checkpointed prefix is then read-only.
     if not for_compaction and (r.step > 1 or r.agent_def.name == "plan" or (
-        r.agent_def.name == "build" and r.prev_assistant_agent == "plan"
+        r.agent_def.name == "build" and r.step_request.previous_agent == "plan"
     )):
         finished_id = r.last_finished.id if r.last_finished else None
         result = await _insert_reminders(
@@ -1730,7 +1575,7 @@ async def _build_projected_llm_messages(
             r.agent_def,
             last_finished_id=finished_id if r.step > 1 else None,
             session=r.session,
-            prev_agent=r.prev_assistant_agent,
+            prev_agent=r.step_request.previous_agent,
             sandbox=r.sandbox,
             last_user_msg_id=r.last_user.id,
             user_id=r.user_id,
@@ -1759,7 +1604,7 @@ async def _build_projected_llm_messages(
     result = await resolve_images(result, r.model_id,
         media_sources=media_sources, media_inputs=inline_media,
         resource_images=r.ctx._resource_image_inputs, image_inputs=r.ctx._image_input_uris,
-        compact_generated=r.workflow.compact_generated)
+        compact_generated=r.provider_step.catalogue.scope.workflow.compact_generated)
     if r.assistant_view is not None and not for_compaction:
         r.kind_policy.request_built(r.assistant_view, r.ctx, result)
     return result
@@ -1781,7 +1626,7 @@ async def _measure_tool_payload(r: _Run) -> "_StepFlow | None":
         not request_material.compaction_pending and bool(provider_step.tools) and (
             (r.assistant_view is not None and r.kind_policy.single_candidate(r.assistant_view))
             or (r.session.kind == "normal" and r.agent_def.name == "build"
-                and r.prev_assistant_agent != "plan")
+                and r.step_request.previous_agent != "plan")
         )
     )
     from session.todo import notice_snapshot
@@ -1794,7 +1639,7 @@ async def _measure_tool_payload(r: _Run) -> "_StepFlow | None":
         )
 
     payload = measure_step_tool_payload(
-        provider_step.tools, provider_step.runtime, provider_step.native_plan, provider_step.binding.dialect, request_material.llm_messages,
+        provider_step.tools, provider_step.catalogue.runtime, provider_step.native_plan, provider_step.binding.dialect, request_material.llm_messages,
     )
     exposure_config = r.config.tool_exposure
     try:
@@ -1829,8 +1674,8 @@ async def _measure_tool_payload(r: _Run) -> "_StepFlow | None":
         r.last_assistant_msg = r.last_step_info
         return _StepFlow.BREAK
     log_step_tool_payload(
-        payload, tools=provider_step.tools, runtime=provider_step.runtime, native_plan=provider_step.native_plan,
-        exposure_mode=r.exposure_mode, requested_exposure_mode=r.requested_exposure_mode,
+        payload, tools=provider_step.tools, runtime=provider_step.catalogue.runtime, native_plan=provider_step.native_plan,
+        exposure_mode=r.exposure_mode, requested_exposure_mode=r.config.tool_exposure.mode,
         exposure_config=exposure_config,
     )
 
@@ -1853,7 +1698,7 @@ async def _size_step_request(r: _Run) -> "_StepFlow | None":
     r.pressure.begin_step(r.model_id, previous_usage=current_context_usage(request_material.msgs, request_material.scan),
                           stage_summary_allowed=(
         r.session.kind == "normal" and r.agent_name == "build"
-        and not getattr(r.session, "api_key_id", None) and not r.workflow.active
+        and not getattr(r.session, "api_key_id", None) and not r.provider_step.catalogue.scope.workflow.active
     ))
 
     request_material.user_variant = None
@@ -1862,7 +1707,7 @@ async def _size_step_request(r: _Run) -> "_StepFlow | None":
     r.request_prefix = RequestPrefix(
         system=copy.deepcopy(request_material.system), tools=_freeze_provider_tools(r.provider_step.tools) or {},
         variant=request_material.user_variant, cache_key=cache_key, native_plan=copy.deepcopy(r.provider_step.native_plan),
-        binding_digest=r.provider_step.binding.provider_digest, tool_choice="required" if r.output_schema else None,
+        binding_digest=r.provider_step.binding.provider_digest, tool_choice="required" if r.provider_step.structured is not None else None,
     )
 
     # Price the complete request after reminders, images and tool
@@ -1963,7 +1808,9 @@ async def _open_assistant_step(r: _Run) -> "_StepFlow | None":
     )
     r.run_message_ids.add(r.assistant_info.id)
     r.last_step_info = r.assistant_info
-    r.run_message_ids.add(r.assistant_info.id)
+    r.ctx._commit_tool_reveal = functools.partial(
+        _commit_reveals, r.provider_step.catalogue, r.ctx, r.config.tool_exposure, r.assistant_info.id,
+    )
 
     # Snapshot immediately before tool execution, not every text reply.
     r.start_snapshot = None
@@ -1994,8 +1841,6 @@ async def _run_provider_step(r: _Run) -> "_StepFlow | None":
     provider_step = r.provider_step
     from agent import recording
     from agent.recording import record as record_trace
-
-    provider_step.tool_choice = "required" if r.output_schema else None
 
     material = r.step_request
     admit = None
@@ -2163,7 +2008,7 @@ async def _prepare_provider_attempt(
             model_id=model_id,
             provider_binding_digest=provider_step.binding.provider_digest,
             payload_dialect=provider_step.binding.dialect,
-            tool_choice=provider_step.tool_choice,
+            tool_choice=prefix.tool_choice,
             user_variant=request_material.user_variant,
             prompt_cache_key=prefix.cache_key,
             native_plan=provider_step.native_plan,
@@ -2419,13 +2264,14 @@ async def _settle_step_result(result: StepResult, *, structured: bool, workflow,
 async def _apply_step_result(r: _Run) -> None:
     provider_step = r.provider_step
     reply, error = await _settle_step_result(
-        provider_step.result, structured="value" in r.structured, workflow=r.workflow, abort=r.abort,
+        provider_step.result, structured=provider_step.structured is not None and "value" in provider_step.structured,
+        workflow=provider_step.catalogue.scope.workflow, abort=r.abort,
         ends_turn=(functools.partial(r.kind_policy.ends_turn, r.assistant_view, r.ctx)
                    if r.assistant_view is not None else None),
     )
     r.step_reply = reply
     if reply.structured_complete:
-        r.assistant_info.structured = r.structured["value"]
+        r.assistant_info.structured = provider_step.structured["value"]
     if error is not None:
         r.failed, r.assistant_info.error = True, error
     if r.pressure.count_provider_compaction(reply.finish_reason, candidate_compaction=provider_step.compact):
@@ -2458,7 +2304,7 @@ async def _apply_step_result(r: _Run) -> None:
     if r.reuse_tool_scope is not None:
         for part in provider_step.result.completed_tool_parts:
             tool_id = getattr(part, "canonical_tool_id", None) or getattr(part, "tool", None)
-            if tool_id in provider_step.runtime.step_executable_ids:
+            if tool_id in provider_step.catalogue.runtime.step_executable_ids:
                 r.used_tool_ids.add(tool_id)
     # Older searches are still in the persisted reveal set, at ordinary priority.
     r.fresh_reveals = frozenset(r.ctx._capability_revealed_ids).difference(
@@ -2985,7 +2831,6 @@ _STEP_PHASES = (
     _claim_step_inputs,
     _resolve_step_agent,
     _assemble_step_tools,
-    _bind_step_context,
     _gather_step_context,
     _build_step_system,
     _bind_provider_tools,

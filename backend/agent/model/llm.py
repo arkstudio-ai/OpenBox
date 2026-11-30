@@ -720,6 +720,7 @@ def _model_request(
     cache_key: str,
     max_output_tokens: int | None,
     native: NativeToolSearch | None = None,
+    portable_fallback: bool = False,
 ) -> ModelRequest:
     """Resolve one model call once: credentials, capabilities, reasoning, output allowance."""
     return ModelRequest(
@@ -736,7 +737,7 @@ def _model_request(
         purpose=purpose,
         cache_key=cache_key,
         trace_ctx=trace_ctx,
-        native=native,
+        native=native, portable_fallback=portable_fallback,
     )
 
 
@@ -763,6 +764,7 @@ async def _stream_responses_api(
     purpose: str = "chat",
     cache_key: str = "",
     max_output_tokens: int | None = None,
+    portable_fallback: bool = False,
 ) -> AsyncIterator[dict]:
     """Stream one request through the OpenAI Responses API (GPT-5.x reasoning)."""
     native = None
@@ -780,7 +782,7 @@ async def _stream_responses_api(
                 trace_ctx=trace_ctx,
                 purpose=purpose,
                 cache_key=cache_key,
-                max_output_tokens=max_output_tokens,
+                max_output_tokens=max_output_tokens, portable_fallback=True,
             )
 
         native = NativeToolSearch(
@@ -793,7 +795,7 @@ async def _stream_responses_api(
         request = _model_request(
             model_id, system, messages, tools, variant=variant, tool_choice=tool_choice,
             trace_ctx=trace_ctx, purpose=purpose, cache_key=cache_key,
-            max_output_tokens=max_output_tokens, native=native,
+            max_output_tokens=max_output_tokens, native=native, portable_fallback=portable_fallback,
         )
     except Exception as e:
         # agent_tuning.unified_model_channel_rules: as on the Chat Completions

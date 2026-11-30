@@ -5,11 +5,10 @@ an additional lower bound, never an excuse to omit newly added input.
 """
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from agent.model.tool_payload import build_tool_definitions, measure_proxy_tokens
+from agent.model.tool_payload import build_tool_definitions, measure_wire_input
 from models.message import TokenUsage
 
 
@@ -38,6 +37,25 @@ class ContextBudget:
         return self.input_tokens >= self.threshold
 
 
+@dataclass(slots=True)
+class AttemptMeasurement:
+    """One completed measurement, released before the transport attempt runs."""
+
+    last: tuple[tuple, ContextBudget] | None = None
+
+
+def _measurement_key(value):
+    """Freeze ordered JSON containers, sharing immutable text and inline image strings."""
+    if isinstance(value, dict):
+        return (dict, tuple((_measurement_key(key), _measurement_key(item)) for key, item in value.items()))
+    if isinstance(value, (tuple, list)):
+        return (list, tuple(map(_measurement_key, value)))
+    if value is None or isinstance(value, str):
+        return value
+    # JSON spells true, 1 and 1.0 differently, although Python compares them equal.
+    return (type(value), str(value))
+
+
 def stage_summary_threshold(model_id: str) -> int | None:
     from agent.extensions import long_context_cutoff
 
@@ -48,35 +66,9 @@ def stage_summary_threshold(model_id: str) -> int | None:
     return (cutoff * 92 // 100_000 * 1000 or None) if cutoff else None
 
 
-def _measure_payload(value: Any) -> tuple[int, str]:
-    """Count the input, tagging the text estimator and the image/serialization rules."""
-    images = 0
-
-    def normalized(item):
-        nonlocal images
-        if isinstance(item, dict):
-            kind = item.get("type")
-            # In a JSON schema's properties, "type" can itself be a nested
-            # schema object. Only provider content blocks carry a string tag.
-            if isinstance(kind, str) and kind in {"image_url", "input_image"}:
-                images += 1
-                return {"type": "image", "detail": item.get("detail", "auto")}
-            return {key: normalized(child) for key, child in item.items()}
-        if isinstance(item, (list, tuple)):
-            return [normalized(child) for child in item]
-        return item
-
-    text = json.dumps(normalized(value), ensure_ascii=False, separators=(",", ":"), default=str)
-    # 4K/image is a conservative proxy for ordinary desktop screenshots.
-    # Exact image pricing is provider-specific; observed usage also calibrates
-    # the next request and overflow recovery remains available.
-    tokens, estimator = measure_proxy_tokens(text)
-    return tokens + images * 4096, f"request-v1/{estimator}"
-
-
 def count_payload(value: Any) -> int:
     """Count complete text/schema content without treating image bytes as text."""
-    return _measure_payload(value)[0]
+    return measure_wire_input(value)[0]
 
 
 def request_payload(model_id: str, messages: list[dict], prefix: RequestPrefix) -> dict:
@@ -97,10 +89,7 @@ def threshold_tokens(model_id: str, *, output_tokens: int = 0) -> int:
     from agent.context.compaction import get_model_context_limit
     from core.config import get_config
 
-    cfg = get_config().compaction
-    limit = get_model_context_limit(model_id)
-    reserved = max(cfg.reserved or 0, output_tokens)
-    return max(1, min(int(limit * cfg.threshold_ratio), limit - reserved))
+    return get_config().compaction.input_threshold(get_model_context_limit(model_id), output_tokens)
 
 
 def _calibrated_input(estimated: int, estimator: str, model_id: str, messages: list[dict], prefix: RequestPrefix,
@@ -126,22 +115,40 @@ def _calibrated_input(estimated: int, estimator: str, model_id: str, messages: l
 
 def measure_request(model_id: str, messages: list[dict], prefix: RequestPrefix,
                     *, max_output_tokens: int | None = None,
-                    previous_usage: TokenUsage | None = None) -> ContextBudget:
+                    previous_usage: TokenUsage | None = None,
+                    memo: AttemptMeasurement | None = None) -> ContextBudget:
     from agent.context.compaction import get_model_context_limit
     from agent.timing import span
     from agent.model.llm import request_output_tokens
 
+    output = request_output_tokens(model_id, prefix.variant, max_output_tokens)
+    limit = get_model_context_limit(model_id)
+    threshold = threshold_tokens(model_id, output_tokens=output)
+    payload = request_payload(model_id, messages, prefix)
+    if memo is not None:
+        # Compare the wire bytes, not the identity of mutable message/schema lists.
+        # Calibration also consumes the original, pre-adapter message prefix.
+        anchor = previous_usage.input_anchor if previous_usage else None
+        calibration = (
+            (previous_usage.input, anchor.model_dump(), prefix.system, messages[:anchor.message_count])
+            if anchor is not None and prefix.native_plan is None else None
+        )
+        inputs = (model_id, prefix.binding_digest, prefix.variant, prefix.tool_choice, prefix.cache_key,
+                  prefix.native_plan is not None, output, limit, threshold, payload, calibration)
+        key = _measurement_key(inputs)
+        if memo.last is not None and memo.last[0] == key:
+            return memo.last[1]
+
     with span("request.measure_context"):
-        output = request_output_tokens(model_id, prefix.variant, max_output_tokens)
-        payload = request_payload(model_id, messages, prefix)
-        estimated, estimator = _measure_payload(payload)
-        return ContextBudget(
+        estimated, estimator = measure_wire_input(payload)
+        budget = ContextBudget(
             input_tokens=_calibrated_input(estimated, estimator, model_id, messages, prefix, payload["tools"], previous_usage),
             estimated_input_tokens=estimated, estimator=estimator,
-            output_tokens=output,
-            context_limit=get_model_context_limit(model_id),
-            threshold=threshold_tokens(model_id, output_tokens=output),
+            output_tokens=output, context_limit=limit, threshold=threshold,
         )
+    if memo is not None:
+        memo.last = key, budget
+    return budget
 
 
 def summary_output_tokens(model_id: str, prefix: RequestPrefix) -> int:

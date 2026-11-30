@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Iterable, Mapping
 
 from agent.tools.exposure import (
@@ -326,6 +327,25 @@ async def resident_prompt_texts(
 def rendered_prompt_chars(prompts: Iterable[tuple[str, str]]) -> int:
     """Characters the resident prompt texts add to the visibility fragment, separators included."""
     return sum(len(text) + 1 for _name, text in prompts)
+
+
+@dataclass(frozen=True, slots=True)
+class StepToolPrompt:
+    """Static definitions and the directory text charged to the step's prompt budget."""
+
+    tools: Mapping[str, object]
+    listing: tuple[tuple[str, str], ...]
+    resident: tuple[tuple[str, str], ...]
+    chars: int
+
+    @classmethod
+    async def prepare(cls, tools, *, portable, permissions, workspace_id, agent_name, model_id, config):
+        resident = (await resident_prompt_texts(tools, ruleset=permissions, workspace_id=workspace_id)
+                    if portable else ())
+        chars = rendered_prompt_chars(resident)
+        listing = tool_name_listing(tools, agent_name=agent_name, model_id=model_id, workspace_id=workspace_id,
+                                    exposure_config=config, prompt_chars=chars)
+        return cls(tools, listing, resident, chars + rendered_listing_chars(listing) if portable else 0)
 
 
 def build_tool_visibility_fragment(

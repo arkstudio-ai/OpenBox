@@ -64,6 +64,10 @@ class PromptBody(BaseModel):
     #: agent loop starts, and attached to the user message as file parts.
     attachments: list[str] | None = Field(default=None, max_length=32)
 
+    def submission_digest(self) -> str:
+        from assistant.commands import command_digest
+        return command_digest({**self.model_dump(), "variant_explicit": "variant" in self.model_fields_set})
+
     def human_reference(self, user_id: str) -> dict:
         reference: dict = {"actor_user_id": user_id, "entrypoint": "session_prompt"}
         if self.selected_skills:
@@ -322,7 +326,8 @@ async def _accept_managed_prompt(session, body: PromptBody, user_id: str):
             expected_run=body.expected_run.model_dump() if body.expected_run else None,
             video_model=body.video_model, video_resolution=body.video_resolution,
             has_unsupported_options=body.format is not None, voice_asset_id=body.voice_asset_id,
-            selected_skills=body.selected_skills)
+            selected_skills=body.selected_skills,
+            session_request_digest=body.submission_digest() if body.client_message_id else None)
     except AssistantError as exc:
         raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from exc
     except InboxIdempotencyConflict as exc:
@@ -331,47 +336,69 @@ async def _accept_managed_prompt(session, body: PromptBody, user_id: str):
         raise HTTPException(400, str(exc)) from exc
 
 
-async def _accept_prompt(session, body: PromptBody, user_id: str):
-    """Commit acceptance before any driver reservation or sandbox wake."""
+async def _accept_prompt(session, body: PromptBody, user_id: str, *, check_quota: bool = False):
+    """Accept the input and fence the generation it replaces in one transaction."""
+    from sqlalchemy import select
+    from agent.inbox import InboxAttachmentError, InboxIdempotencyConflict, _receipt, accept_inbox_item_locked
     from assistant.policy import AssistantError
-    from agent.inbox import (
-        InboxAttachmentError,
-        InboxIdempotencyConflict,
-        accept_inbox_item,
-    )
+    from db.base import get_db_session
+    from db.models.agent_inbox import AgentInboxItem
+    from db.models.message import Message
+    from session.agent_event_log import prepare_agent_event_write
+    from session.status import discard_pending_abort
 
-    chosen_model = _resolve_prompt_model(session, body.model)
-    chosen_variant = _resolve_prompt_variant(session, body, chosen_model)
+    replace_active = body.delivery is None and body.voice_asset_id is None
     try:
-        return await accept_inbox_item(
-            session_id=session.id,
-            user_id=user_id,
-            delivery=body.delivery or "followup",
-            prompt=body.text,
-            attachments=body.attachments or (),
-            client_id=body.client_message_id,
-            agent=body.agent or session.agent,
-            model=chosen_model,
-            video_model=(
-                body.video_model.strip() or None
-                if body.video_model is not None
-                else session.video_model
-            ),
-            variant=chosen_variant,
-            video_resolution=body.video_resolution,
-            output_format=body.format,
-            voice_asset_id=body.voice_asset_id,
-            origin="human",
-            origin_ref=body.human_reference(user_id),
-        )
+        async with get_db_session() as db:
+            owner = await prepare_agent_event_write(db, session_id=session.id, user_id=user_id, run_fence=None)
+            reference = body.human_reference(user_id)
+            existing = None
+            if body.client_message_id:
+                existing = await db.scalar(select(AgentInboxItem).where(
+                    AgentInboxItem.session_id == owner.id, AgentInboxItem.user_id == user_id,
+                    AgentInboxItem.client_id == body.client_message_id))
+                # Hash submitted choices before resolving mutable session defaults.
+                digest = body.submission_digest()
+                if existing is not None and (original := (existing.origin_ref or {}).get("session_request_digest")):
+                    if original != digest:
+                        raise InboxIdempotencyConflict("inbox client id is already bound to different input")
+                    return _receipt(existing)
+                if existing is None:
+                    # Pre-Inbox releases wrote a transcript row without a replayable request digest.
+                    old_message = await db.scalar(select(Message.id).where(
+                        Message.session_id == owner.id, Message.user_id == user_id,
+                        Message.role == "user", Message.client_message_id == body.client_message_id).limit(1))
+                    if old_message:
+                        raise InboxIdempotencyConflict("Message already saved. Reload the original conversation.")
+                    reference["session_request_digest"] = digest
+                elif replace_active:
+                    raise InboxIdempotencyConflict("Retry this message with its original delivery")
+            if existing is None and (check_quota or replace_active) and owner.status not in _ACTIVE_SESSION_STATUSES:
+                await check_concurrent_agents(user_id, get_config(), db=db)
+            if replace_active and existing is None:
+                reference["prompt_delivery"] = "replace"
+            chosen_model = _resolve_prompt_model(owner, body.model)
+            receipt = await accept_inbox_item_locked(
+                db, owner, delivery=body.delivery or "followup", prompt=body.text,
+                attachments=body.attachments or (), client_id=body.client_message_id, agent=body.agent or owner.agent,
+                model=chosen_model, variant=_resolve_prompt_variant(owner, body, chosen_model),
+                video_model=body.video_model if body.video_model is not None else owner.video_model,
+                video_resolution=body.video_resolution, output_format=body.format, voice_asset_id=body.voice_asset_id,
+                origin="human", origin_ref=reference,
+            )
     except AssistantError as exc:
         raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from exc
     except InboxIdempotencyConflict as exc:
         raise HTTPException(409, str(exc)) from exc
-    except InboxAttachmentError as exc:
+    except (InboxAttachmentError, ValueError) as exc:
         raise HTTPException(400, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    if receipt.created and replace_active:
+        discard_pending_abort(session.id)
+        if target := receipt.origin_ref.get("replaces_run_id"):
+            from session.abort import abort_session_turn
+            await abort_session_turn(session.id, user_id, reason="preempted", was_active=True,
+                                     expected_run_id=target, expected_generation=receipt.origin_ref["replaces_generation"])
+    return receipt
 
 
 def _remember_prompt_history(user_id: str, text: str) -> None:
@@ -388,10 +415,9 @@ async def _hydrate_inbox_result(session_id: str, user_id: str, receipt):
     target_id = receipt.result_message_id or receipt.message_id
     if target_id is None:
         raise HTTPException(409, "The accepted prompt has no materialized result")
-    messages = await session_mod.get_messages(session_id, user_id=user_id)
-    for message in messages:
-        if message.id == target_id:
-            return message
+    messages = await session_mod.get_messages(session_id, user_id=user_id, message_id=target_id)
+    if messages:
+        return messages[0]
     raise HTTPException(409, "The accepted prompt result is unavailable")
 
 
@@ -451,25 +477,6 @@ async def _public_messages(session, messages, user_id):
         return await public_messages(session, messages, actor_user_id=user_id)
     except AssistantError as exc:
         raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from exc
-
-
-async def _hydrate_completed_message(session_id: str, user_id: str, result):
-    """Return the final persisted Message rather than run_loop's light pointer.
-
-    The loop deliberately keeps only the terminal Assistant identity in memory
-    after a stop.  The synchronous HTTP endpoint, however, promises a complete
-    message.  Re-read the newest row so its model, finish, error and Parts match
-    what a reconnect immediately observes.
-    """
-    latest = await session_mod.get_messages(
-        session_id,
-        user_id=user_id,
-        latest=True,
-        limit=1,
-    )
-    if latest and latest[-1].id == result.id:
-        return latest[-1]
-    return result
 
 
 # ─── Sandbox Status ───
@@ -707,83 +714,6 @@ def _announce_session_update(session, updates: dict, user_id: str) -> None:
 
 # ─── Messages ───
 
-async def _send_legacy_prompt(session, body: PromptBody, user_id: str, *, asynchronous: bool):
-    """Preserve the main API while using generation-fenced kernel writes."""
-    if body.client_message_id:
-        # A voice retry cannot fall through to legacy text preemption merely
-        # by losing its audio field (and erase the original recording binding).
-        from sqlalchemy import select
-        from db.base import get_db_session
-        from db.models.agent_inbox import AgentInboxItem
-        async with get_db_session() as db:
-            old = await db.scalar(select(AgentInboxItem).where(
-                AgentInboxItem.session_id == session.id, AgentInboxItem.user_id == user_id,
-                AgentInboxItem.client_id == body.client_message_id))
-            if old is not None and (old.origin_ref or {}).get("selected_skills"):
-                raise HTTPException(409, "Retry this message with its original delivery and selected skills")
-            if old is not None and (old.origin_ref or {}).get("voice_message"):
-                raise HTTPException(409, "Retry this message with its original recording")
-    active = session.status in _ACTIVE_SESSION_STATUSES
-    if not active:
-        await check_concurrent_agents(user_id, get_config())
-    # Validate explicit model/variant choices before replacing ongoing work.
-    chosen_model = _resolve_prompt_model(session, body.model)
-    chosen_variant = _resolve_prompt_variant(session, body, chosen_model)
-    lease = await _reserve_prompt_run(session.id, user_id, require_unlinked=True)
-    fence = (session.id, lease.run_id, lease.generation)
-    try:
-        video_selection = {}
-        if body.video_model is not None:
-            video_selection["video_model"] = body.video_model.strip() or None
-        if body.video_resolution is not None:
-            video_selection["video_resolution"] = body.video_resolution.strip() or None
-        await session_mod.update_session(
-            session.id, user_id=user_id, model=chosen_model,
-            variant=chosen_variant, run_fence=fence, **video_selection,
-        )
-        message = await session_mod.create_user_message(
-            session_id=session.id, text=body.text, agent=body.agent or session.agent,
-            model=chosen_model, variant=chosen_variant,
-            client_message_id=body.client_message_id, output_format=body.format,
-            user_id=user_id, run_fence=fence, bind_trigger=True,
-            origin="human", origin_ref=body.human_reference(user_id),
-        )
-        if body.attachments:
-            await _attach_file_parts(
-                session.id, message.id, user_id, session.workspace_id,
-                body.attachments, run_fence=fence,
-            )
-    except BaseException:
-        await lease.release(session_status="idle")
-        raise
-    _remember_prompt_history(user_id, body.text)
-    if asynchronous:
-        task = asyncio.create_task(_run_loop_with_log(
-            session.id, user_id, body.attachments, session.workspace_id, lease=lease,
-        ))
-        _background_tasks.add(task)
-        task.add_done_callback(_background_tasks.discard)
-        return {"ok": True, "runId": lease.run_id}
-    from agent.driver import bind_current_lease, reset_current_lease
-    lease_context = bind_current_lease(lease)
-    try:
-        if body.attachments:
-            try:
-                await _deliver_attachments(session.id, user_id, body.attachments, session.workspace_id)
-            except Exception as exc:
-                import logging
-                logging.getLogger("sessions").warning(
-                    "Attachment delivery failed for %s: %s", session.id, type(exc).__name__,
-                )
-        from agent.loop import run_loop
-        result = await run_loop(session.id, user_id=user_id, lease=lease)
-        completed = await _hydrate_completed_message(session.id, user_id, result or message)
-        return (await _public_messages(session, [completed], user_id))[0]
-    finally:
-        reset_current_lease(lease_context)
-        await lease.release(session_status="error")
-
-
 @router.get("/session/{session_id}/message")
 async def get_messages(session_id: str, offset: int = 0, limit: int = 200, current_user: dict = Depends(get_current_user)):
     user_id = current_user["user_id"]
@@ -839,12 +769,10 @@ async def send_message(
     body: PromptBody,
     current_user: dict = Depends(get_current_user),
 ):
-    """Send synchronously; explicit delivery modes use the durable Inbox."""
+    """Return the exact terminal answer to the accepted prompt."""
     user_id = current_user["user_id"]
     session = await _require_session_owned(session_id, current_user)
     receipt = await _accept_managed_prompt(session, body, user_id)
-    if receipt is None and body.delivery is None and body.voice_asset_id is None:
-        return await _send_legacy_prompt(session, body, user_id, asynchronous=False)
     if receipt is None:
         receipt = await _accept_prompt(session, body, user_id)
     if receipt.created:
@@ -876,6 +804,11 @@ async def send_message(
     if terminal.state == "canceled":
         detail = (terminal.error or {}).get("message", "Prompt canceled")
         raise HTTPException(409, detail)
+    if (terminal.origin_ref.get("prompt_delivery") == "replace"
+            and terminal.run_id is not None and terminal.generation is not None):
+        # The synchronous plain-chat response has always included run finalization.
+        from agent.driver import wait_for_generation_end
+        await wait_for_generation_end(session_id, run_id=terminal.run_id, generation=terminal.generation)
     answer = await _hydrate_inbox_result(session_id, user_id, terminal)
     return (await _public_messages(session, [answer], user_id))[0]
 
@@ -886,28 +819,19 @@ async def send_message_async(
     body: PromptBody,
     current_user: dict = Depends(get_current_user),
 ):
-    """Send asynchronously; explicit delivery modes use the durable Inbox."""
+    """Return the durable receipt for this submission."""
     user_id = current_user["user_id"]
-    config = get_config()
     session = await _require_session_owned(session_id, current_user)
     receipt = await _accept_managed_prompt(session, body, user_id)
-    if receipt is None and body.delivery is None and body.voice_asset_id is None:
-        return await _send_legacy_prompt(session, body, user_id, asynchronous=True)
-    if receipt is None and session.status not in _ACTIVE_SESSION_STATUSES:
-        # Replacing this Session's own active turn reuses its existing quota
-        # slot. New work on an idle Session must acquire a fresh slot.
-        await check_concurrent_agents(user_id, config)
-
     if receipt is None:
-        receipt = await _accept_prompt(session, body, user_id)
+        receipt = await _accept_prompt(session, body, user_id, check_quota=True)
     if receipt.created:
         _remember_prompt_history(user_id, body.text)
 
-    run_id = receipt.run_id
     if receipt.state == "accepted" and body.delivery != "inject":
         from agent.inbox import wake_inbox_session
 
-        run_id = await wake_inbox_session(session_id, user_id) or run_id
+        await wake_inbox_session(session_id, user_id)
     from agent.inbox import get_inbox_item
 
     current = await get_inbox_item(receipt.id, user_id=user_id, session_id=session_id)
@@ -917,7 +841,7 @@ async def send_message_async(
         "clientMessageId": (receipt.origin_ref or {}).get("client_message_id") or receipt.client_id,
         "delivery": receipt.delivery,
         "state": current.state if current is not None else receipt.state,
-        "runId": (current.run_id if current is not None else None) or run_id,
+        "runId": current.run_id if current is not None else receipt.run_id,
     }
 
 
@@ -951,85 +875,6 @@ async def cancel_inbox_item(
             return {"ok": True, "inboxId": item_id, "state": "canceled"}
         raise HTTPException(409, "Inbox item has already been claimed")
     return {"ok": True, "inboxId": item_id, "state": "canceled"}
-
-
-async def _attach_file_parts(
-    session_id: str,
-    message_id: str,
-    user_id: str,
-    workspace_id: str,
-    asset_ids: list[str],
-    *,
-    run_fence: tuple[str, str, int] | None = None,
-) -> None:
-    from sqlalchemy import select
-    from core.identifier import ascending
-    from db.base import get_db_session
-    from db.models.file_asset import FileAsset
-    from db.models.session import Session as SessionRow
-    from models.message import FilePart, FileRelation
-    from project.workspace import asset_sandbox_path
-
-    async with get_db_session() as db:
-        rows = (
-            await db.execute(
-                select(FileAsset).where(
-                    FileAsset.id.in_(asset_ids),
-                    FileAsset.user_id == user_id,
-                    FileAsset.workspace_id == workspace_id,
-                    FileAsset.status == "ready",
-                )
-            )
-        ).scalars().all()
-        # An attachment picked before the chat existed has no home yet; sending
-        # it is what files it, so the resource centre sees it under this
-        # conversation's project.
-        project_id = (
-            await db.execute(
-                select(SessionRow.project_id).where(SessionRow.id == session_id)
-            )
-        ).scalar_one_or_none()
-        changed = False
-        for row in rows:
-            if not row.session_id:
-                row.session_id = session_id
-                changed = True
-            if not row.project_id and project_id:
-                row.project_id = project_id
-                changed = True
-        if changed:
-            await db.commit()
-    by_id = {r.id: r for r in rows}
-    for asset_id in asset_ids:
-        row = by_id.get(asset_id)
-        if not row:
-            continue
-        await session_mod.save_part(
-            FilePart(
-                id=ascending("part"),
-                path=asset_sandbox_path(
-                    user_id,
-                    project_id,
-                    row.name,
-                    asset_id=row.id,
-                ),
-                mime_type=row.mime,
-                asset_id=row.id,
-                oss_key=row.oss_key,
-                size=row.size,
-                relation=FileRelation(
-                    group_id=f"message:{message_id}:attachments",
-                    role="input",
-                    kind="user_attachment",
-                    label=row.name,
-                ),
-                session_id=session_id,
-                message_id=message_id,
-            ),
-            is_new=True,
-            user_id=user_id,
-            run_fence=run_fence,
-        )
 
 
 # ─── Session fork ───
@@ -1697,28 +1542,14 @@ async def get_diff(session_id: str, full: bool = False, current_user: dict = Dep
 async def _run_loop_with_log(
     session_id: str,
     user_id: str,
-    attachment_ids: list[str] | None = None,
-    workspace_id: str | None = None,
     *,
     lease,
 ):
-    """Wrapper that logs exceptions from run_loop.
-
-    Attachments land in the session's tenant/project namespace BEFORE the loop
-    starts, so every path already written into the message is resolvable.
-    """
+    """Run a directly reserved command and release it if startup fails."""
     from agent.driver import bind_current_lease, reset_current_lease
     lease_context = bind_current_lease(lease)
     loop_started = False
     try:
-        if attachment_ids:
-            try:
-                await _deliver_attachments(
-                    session_id, user_id, attachment_ids, workspace_id
-                )
-            except Exception as e:
-                import logging
-                logging.getLogger("sessions").warning(f"attachment delivery failed for {session_id}: {e}")
         from agent.loop import run_loop
         loop_started = True
         await run_loop(session_id, user_id=user_id, lease=lease)
@@ -1729,35 +1560,3 @@ async def _run_loop_with_log(
         reset_current_lease(lease_context)
         if not loop_started:
             await lease.release(session_status="error")
-
-
-async def _deliver_attachments(
-    session_id: str,
-    user_id: str,
-    asset_ids: list[str],
-    workspace_id: str | None = None,
-) -> None:
-    """Pull the message's OSS assets into the sandbox via obx-file."""
-    from sqlalchemy import select
-    from core.oss import get_oss
-    from db.base import get_db_session
-    from db.models.file_asset import FileAsset
-    from sandbox.manager import sandbox_manager
-    from sandbox.assets import deliver
-
-    async with get_db_session() as db:
-        rows = (
-            await db.execute(
-                select(FileAsset).where(
-                    FileAsset.id.in_(asset_ids),
-                    FileAsset.user_id == user_id,
-                    *([FileAsset.workspace_id == workspace_id] if workspace_id else []),
-                    FileAsset.status == "ready",
-                )
-            )
-        ).scalars().all()
-    if not rows:
-        return
-    client = await sandbox_manager.get_client(session_id, user_id=user_id)
-    await deliver(client, f"{user_id}:{session_id}", get_oss(), rows,
-                  user_id=user_id, workspace_id=workspace_id)

@@ -1,0 +1,121 @@
+"""Tool access, discovery and reveal planning for one model step."""
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from agent.extensions import ToolRestriction, reserved_tools, tool_restrictions, withheld_tools
+from agent.subagent_authority import SubagentAuthority, restrict_tools
+from agent.timing import span
+from agent.tools.catalogue_sources import StepWorkflow, step_workflow
+from agent.tools.exposure import EligibleCatalog, RevealBudgetExceeded, step_requested_ids
+from agent.tools.prompt_visibility import StepToolPrompt
+from agent.tools.resolution import CatalogueAvailability, ResolvedStepTools
+from agent.tools.runtime import ToolRuntime
+from core.log import create_logger
+from tool.framework.tool import ToolContext, ToolInfo
+
+log = create_logger("agent.step_catalogue")
+
+
+@dataclass(frozen=True, slots=True)
+class StepToolScope:
+    """Apply the same workflow and access rules to initial and deferred definitions."""
+
+    workflow: StepWorkflow
+    inherited: SubagentAuthority | None
+    reserved: frozenset[str]
+    withheld: frozenset[str]
+    allowed: frozenset[str] | None
+    restrictions: tuple[tuple[ToolRestriction, Any], ...]
+
+    @classmethod
+    def for_step(cls, session, last_user, inherited, allowed, history):
+        active = tuple((rule, state) for rule in tool_restrictions() if (state := rule.state(history)))
+        return cls(step_workflow(session, last_user), inherited, reserved_tools(session.kind),
+                   withheld_tools(session), allowed, active)
+
+    def tools(self, definitions: Mapping[str, ToolInfo], *, for_prompt: bool = False) -> dict[str, ToolInfo]:
+        static = restrict_tools(definitions, self.inherited)
+        scoped = self.workflow.tools(static, for_prompt=for_prompt)
+        tools = {name: tool for name, tool in scoped.items()
+                 if tool.id not in self.reserved and name not in self.withheld and tool.id not in self.withheld}
+        if for_prompt:
+            return tools
+        return {name: tool for name, tool in tools.items()
+                if (self.allowed is None or (name in self.allowed and tool.id in self.allowed))
+                and all(rule.admits(state, tool.id) for rule, state in self.restrictions)}
+
+
+@dataclass(slots=True)
+class StepCatalogue:
+    """The advertised runtime stays fixed when a tool discovers additional entries."""
+
+    runtime: ToolRuntime
+    scope: StepToolScope
+    prompt: StepToolPrompt
+    plan: Callable[..., ToolRuntime]
+    availability: CatalogueAvailability
+    deferred: bool
+    revealed_ids: frozenset[str]
+    activated: bool = False
+
+    @classmethod
+    async def prepare(cls, eligible, resolved: ResolvedStepTools, scope: StepToolScope, prompt: StepToolPrompt,
+                      plan, *, portable, session_id, user_id, agent_id, fresh, continued):
+        with span("context.assemble_catalogue"):
+            runtime = plan(eligible, resident_prompt_chars=prompt.chars)
+        revealed = frozenset()
+        if portable and not resolved.deferred:
+            from session.internal_parts import get_valid_revealed_ids
+
+            try:
+                catalog = runtime.eligible_catalog
+                with span("context.restore_reveals"):
+                    revealed = await get_valid_revealed_ids(
+                        session_id=session_id, user_id=user_id, agent_id=agent_id,
+                        catalog_generation=catalog.generation,
+                        schema_digests={key: entry.schema_digest for key, entry in catalog.entries.items()},
+                        catalogue_availability=resolved.catalogue_availability,
+                    )
+            except Exception as exc:
+                log.warning("Could not restore tool reveal state error_type=%s", type(exc).__name__)
+        if portable and (revealed or continued):
+            with span("context.replan_catalogue"):
+                runtime = plan(runtime.eligible_catalog, resident_prompt_chars=prompt.chars, revealed_ids=revealed,
+                               requested_ids=step_requested_ids(fresh, revealed, continued))
+        cls.check_budget(runtime)
+        return cls(runtime, scope, prompt, plan, resolved.catalogue_availability, resolved.deferred, revealed)
+
+    @staticmethod
+    def check_budget(runtime: ToolRuntime) -> None:
+        if runtime.budget_result is not None and runtime.budget_result.catalogue_decision == "fail_closed":
+            raise RuntimeError("Tool catalogue exceeds the configured provider ceiling")
+
+    async def activate(self, step_ctx: ToolContext, resolved: ResolvedStepTools, call_ctx: ToolContext) -> None:
+        self.activated = True
+        discovered = self.plan(self.scope.tools(resolved.tools), used_tool_ids=())
+        self.check_budget(discovered)
+        catalog = discovered.eligible_catalog
+        ids = frozenset(catalog.entries) - self.runtime.step_executable_ids
+        self.availability = resolved.catalogue_availability
+        # An isolated tool call has its own context. Publish its discovery for
+        # sibling searches without widening this step's execution binding.
+        for ctx in (step_ctx, call_ctx):
+            ctx._capability_catalog = catalog
+            ctx._capability_discovery_ids = ids
+
+    def check_reveal(self, ctx: ToolContext, ids: tuple[str, ...], generation: str) -> EligibleCatalog:
+        if self.availability == "unavailable":
+            raise RuntimeError("sandbox catalogue is unavailable")
+        catalog = ctx._capability_catalog
+        if generation != catalog.generation:
+            raise ValueError("stale capability catalogue generation")
+        if any(tool_id not in ctx._capability_discovery_ids for tool_id in ids):
+            raise ValueError("capability result is outside the discovery frontier")
+        promised = step_requested_ids(ctx._capability_revealed_ids.union(ids), catalog.entries)
+        next_runtime = self.plan(catalog, revealed_ids=self.revealed_ids, requested_ids=promised)
+        if not promised <= next_runtime.step_executable_ids:
+            raise RevealBudgetExceeded("Requested tool schemas cannot fit the next step's definition budget; no tools were revealed. Narrow the capability request.")
+        return catalog

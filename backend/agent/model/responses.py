@@ -7,6 +7,7 @@ carry OpenAI's native Tool Search (``agent.native_tool_search``).
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import json
@@ -37,7 +38,7 @@ from agent.model.adapter import (
     tool_call_start,
 )
 from agent.timing import ProviderStream, provider_wait
-from agent.model.tool_payload import build_tool_definitions
+from agent.model.tool_payload import build_tool_definitions, measure_wire_input
 from core.log import create_logger
 
 log = create_logger("agent.llm")
@@ -528,6 +529,20 @@ class ResponsesAdapter:
                         ),
                         "response_chain_id": response_chain_id,
                     }
+
+            if request.portable_fallback:
+                # The provider declined native tools. Price the actual replacement
+                # before opening a second HTTP stream with a different tool set.
+                from agent.model.capabilities import get_model_context_limit
+                from agent.model.retry import ContextOverflowError
+                from core.config import get_config
+
+                config = get_config().compaction
+                if config.auto:
+                    payload = {"input": wire.body["input"], "tools": wire.body.get("tools", [])}
+                    count, _ = await asyncio.to_thread(measure_wire_input, payload)
+                    if count >= config.input_threshold(get_model_context_limit(model_id), request.output_tokens):
+                        raise ContextOverflowError("Portable tool request exceeds the context window budget")
 
             await run.open(wire.body, capture_level="provider_wire")
             limits = run.progress_limits()

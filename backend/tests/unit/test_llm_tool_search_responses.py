@@ -560,13 +560,13 @@ async def test_native_binding_keeps_a_stable_skill_catalogue_and_separate_portab
 
     async def bind(revealed):
         runtime = assemble_tool_runtime(tools, mode="native_auto", agent_name="build", revealed_ids=revealed)
-        provider = SimpleNamespace(runtime=runtime, tools=dict(runtime.provider_tools))
+        step_catalogue = SimpleNamespace(runtime=runtime, availability="available", prompt=SimpleNamespace(resident=resident))
+        provider = SimpleNamespace(catalogue=step_catalogue, tools=dict(runtime.provider_tools), structured={})
         material = SimpleNamespace(system=place_step_fragments(["workspace"], [], [portable, "structured"]).system,
                                    last_assistant=None)
         run = SimpleNamespace(provider_step=provider, step_request=material, model_id="openai/gpt-5.4",
-            exposure_mode="native_auto", sandbox_catalogue_availability="available", config=config,
-            session_id="test-native-prefix", user_id="user", ctx=SimpleNamespace(), output_schema=True,
-            resident_prompts=resident)
+            exposure_mode="native_auto", config=config,
+            session_id="test-native-prefix", user_id="user", ctx=SimpleNamespace())
         await _bind_provider_tools(run)
         return run
 
@@ -584,6 +584,15 @@ async def test_native_binding_keeps_a_stable_skill_catalogue_and_separate_portab
         assert native[-1] == fallback[-1] == "structured"
         for fragment in (native[-2], fallback[-2]):
             assert fragment.count("studio-kit") == 1 and "private-kit" not in fragment
+
+    # A late capability receipt must belong to the step which opened the channel.
+    persist = AsyncMock()
+    monkeypatch.setattr("agent.model.native_tool_search.NATIVE_CAPABILITY_CACHE", NativeCapabilityCache())
+    monkeypatch.setattr("session.internal_parts.set_provider_fallback_status", persist)
+    key = narrow.provider_step.capability_key.digest()
+    narrow.provider_step = SimpleNamespace()
+    await narrow.ctx._native_record_capability("supported")
+    assert persist.await_args.kwargs["capability_key_digest"] == key
 
 
 async def test_native_rebuild_refreshes_both_system_prompts_from_their_original_bases(monkeypatch):
@@ -1037,7 +1046,16 @@ async def test_real_native_stream_waits_for_reveal_before_public_tool_call(monke
 
 
 @pytest.mark.asyncio
-async def test_real_responses_adapter_pre_stream_fallback_is_one_portable_request(monkeypatch):
+@pytest.mark.parametrize("auto,oversized", [(True, False), (True, True), (False, True)])
+async def test_real_responses_adapter_pre_stream_fallback_is_one_portable_request(monkeypatch, auto, oversized):
+    from agent.context.budget import count_payload
+    from agent.model.retry import ContextOverflowError, is_context_overflow
+    from core.config import ModelConfig
+
+    config = OpenBoxConfig(models=[ModelConfig(id="openai/gpt-5.4", context_limit=16_000, max_tokens=1024)])
+    config.compaction.auto = auto
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+
     _catalog, native_plan = _native_plan(deferred=("read",))
     responses = [
         _FakeResponse(400, body=b"defer_loading is not supported for this model"),
@@ -1076,6 +1094,8 @@ async def test_real_responses_adapter_pre_stream_fallback_is_one_portable_reques
         "bash": _tool("bash"),
         "capability_search": _tool("capability_search"),
     }
+    if oversized:
+        portable_tools["capability_search"].description = "portable fallback tool " * 20_000
     events = [
         event
         async for event in LLM._stream_responses_api(
@@ -1090,13 +1110,24 @@ async def test_real_responses_adapter_pre_stream_fallback_is_one_portable_reques
             native_record_capability=record,
         )
     ]
+    primary = captures[0][2]["json"]
+    assert count_payload({"input": primary["input"], "tools": primary["tools"]}) < config.compaction.input_threshold(
+        16_000, primary["max_output_tokens"],
+    )
+    assert capability_results == [("unsupported", "pre_stream_http_400")]
+    if auto and oversized:
+        assert len(captures) == 1
+        assert any(tool.get("type") == "tool_search" for tool in captures[0][2]["json"]["tools"])
+        assert len(events) == 1 and events[0]["type"] == "error"
+        assert isinstance(events[0]["error"], ContextOverflowError)
+        assert is_context_overflow(str(events[0]["error"]))
+        return
     assert len(captures) == 2
     native_payload, portable_payload = [capture[2]["json"] for capture in captures]
     assert any(tool.get("type") == "tool_search" for tool in native_payload["tools"])
     assert not any(tool.get("type") == "tool_search" for tool in portable_payload["tools"])
     assert any(tool.get("name") == "capability_search" for tool in portable_payload["tools"])
     assert all(item.get("type") != "tool_search_call" for item in portable_payload["input"])
-    assert capability_results == [("unsupported", "pre_stream_http_400")]
     assert [event["type"] for event in events] == ["finish"]
 
 

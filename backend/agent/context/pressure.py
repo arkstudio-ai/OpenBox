@@ -33,7 +33,7 @@ from agent.context.compaction import (
     process_compaction,
     prune_tool_outputs,
 )
-from agent.context.budget import RequestPrefix
+from agent.context.budget import AttemptMeasurement, ContextBudget, RequestPrefix, measure_request
 from agent.step_result import StepOutcome, StepResult
 from bus import bus
 from bus.events import SESSION_ERROR
@@ -88,6 +88,7 @@ class ContextPressure:
         # The request one step sizes while it freezes it (size_candidate).
         self.candidate_pruned = False
         self.previous_usage: TokenUsage | None = None
+        self.measurement = AttemptMeasurement()
 
     # -- decisions ---------------------------------------------------------
 
@@ -97,6 +98,7 @@ class ContextPressure:
         from agent.context.budget import stage_summary_threshold
 
         self.previous_usage = previous_usage
+        self.measurement.last = None
         self.candidate_pruned = False
         self.stage_threshold = (
             stage_summary_threshold(model_id)
@@ -104,6 +106,10 @@ class ContextPressure:
             and stage_summary_allowed
             else None
         )
+
+    async def _measure(self, model_id: str, messages: list[dict], prefix: RequestPrefix) -> ContextBudget:
+        return await asyncio.to_thread(measure_request, model_id, messages, prefix,
+                                       previous_usage=self.previous_usage, memo=self.measurement)
 
     def needs_stage_summary(self, sized) -> bool:
         """Whether a sized request falls in the optional stage-summary band."""
@@ -150,15 +156,13 @@ class ContextPressure:
         messages. Each projection is measured against the same prior request
         anchor, including the projection rebuilt after pruning.
         """
-        from agent.context.budget import measure_request
-
-        budget = await asyncio.to_thread(measure_request, model_id, messages, prefix, previous_usage=self.previous_usage)
+        budget = await self._measure(model_id, messages, prefix)
 
         if may_prune and self.config.auto and budget.under_pressure:
             await prune_tool_outputs(self.session_id, user_id=self.user_id, aggressive=True,
                                      run_fence=self.run_fence)
             messages = await rebuild()
-            budget = await asyncio.to_thread(measure_request, model_id, messages, prefix, previous_usage=self.previous_usage)
+            budget = await self._measure(model_id, messages, prefix)
 
         await update_session_context(
             self.session_id, context=budget.input_tokens, limit=budget.context_limit, user_id=self.user_id,
@@ -191,8 +195,6 @@ class ContextPressure:
         produced, for remeasuring; ``after_compaction`` runs once the Session
         is busy again (the loop's step trace).
         """
-        from agent.context.budget import measure_request
-
         auto = True
         stage_summary = budget is not None and self.needs_stage_summary(budget)
         if pending:
@@ -267,9 +269,7 @@ class ContextPressure:
         pruning (rebuild the candidate), ``CANDIDATE_COMPACT`` when a
         compaction was created instead, or ``CANDIDATE_EXHAUSTED``.
         """
-        from agent.context.budget import measure_request
-
-        sized = await asyncio.to_thread(measure_request, model_id, messages, prefix, previous_usage=self.previous_usage)
+        sized = await self._measure(model_id, messages, prefix)
         if self.config.auto and sized.under_pressure and not self.candidate_pruned:
             await prune_tool_outputs(self.session_id, user_id=self.user_id, aggressive=True, run_fence=self.run_fence)
             self.candidate_pruned = True
@@ -300,22 +300,20 @@ class ContextPressure:
         prefix: RequestPrefix,
         load_messages: Callable[[], Awaitable[list[MessageWithParts]]],
     ) -> tuple[Any, StepResult | None, bool]:
-        """Measure the frozen request once more before it is sent.
+        """Apply the current limits to the final, authorized provider request.
 
         Returns ``(budget, result, stage_summary)``: ``result`` is None to
         dispatch, or the step's COMPACT / ERROR result when a compaction was
         created (or could not be) instead.
         """
-        from agent.context.budget import measure_request
-
-        final_budget = await asyncio.to_thread(
-            measure_request, prepared.model_id, prepared.llm_messages,
+        final_budget = await self._measure(
+            prepared.model_id, prepared.llm_messages,
             replace(prefix, system=prepared.system, tools=prepared.tools,
                           variant=prepared.user_variant,
                           cache_key=prepared.prompt_cache_key,
-                          native_plan=prepared.native_plan),
-            previous_usage=self.previous_usage,
+                          native_plan=prepared.native_plan, tool_choice=prepared.tool_choice),
         )
+        self.measurement.last = None  # A transport retry has its own admission and estimate.
         stage_summary = self.needs_stage_summary(final_budget)
         if self.config.auto and (final_budget.under_pressure or stage_summary):
             request = await create_compaction(

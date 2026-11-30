@@ -24,6 +24,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
 
+from db.read_memo import read_resource
 from core.log import create_logger
 from core.markdown import MAX_DESCRIPTION_CHARS, clip_description, parse_frontmatter, valid_skill_name
 
@@ -627,8 +628,13 @@ class SkillRegistry:
             )
 
         key = (scope, epoch, revisions) if precedence == "legacy" else (scope, epoch, revisions, precedence)
+        prepared = read_resource(("skill.snapshot", self, scope, precedence), dict)
+        if prepared.get("key") == key:
+            return prepared["snapshot"]
         cached = self._cache.get(key)
         if cached is not None and self._clock() < cached.expires_at:
+            if cached.snapshot.complete:
+                prepared.update(key=key, snapshot=cached.snapshot)
             self._cache.move_to_end(key)
             return cached.snapshot
 
@@ -639,7 +645,10 @@ class SkillRegistry:
             )
             self._inflight[key] = task
         try:
-            return await asyncio.shield(task)
+            result = await asyncio.shield(task)
+            if result.complete:
+                prepared.update(key=key, snapshot=result)
+            return result
         finally:
             if self._inflight.get(key) is task and task.done():
                 self._inflight.pop(key, None)
@@ -1012,7 +1021,19 @@ def _normalize_tools(value: Any) -> tuple[str, ...]:
     return tuple(result)
 
 
+def host_file_digest(path: Path, stat: os.stat_result) -> str:
+    """Reuse the digest of these exact host bytes within this request's read memo."""
+    def read():
+        with path.open("rb") as content:
+            return hashlib.file_digest(content, "sha256").hexdigest()
+
+    return read_resource(("skill.host_digest", path, stat.st_dev, stat.st_ino, stat.st_ctime_ns,
+                          stat.st_mtime_ns, stat.st_size), read)
+
+
 def _host_fingerprint(roots: Sequence[Path]) -> tuple[str, tuple[SkillDiagnostic, ...], bool]:
+    # Each stat is still fresh. Reopening every unchanged SKILL.md during every
+    # revision check would multiply directory I/O by the number of freeze passes.
     entries: list[tuple[str, int, int, str]] = []
     diagnostics: list[SkillDiagnostic] = []
     complete = True
@@ -1040,9 +1061,7 @@ def _host_fingerprint(roots: Sequence[Path]) -> tuple[str, tuple[SkillDiagnostic
                 md_stat = md.stat()
                 # A same-size edit or sync can preserve mtime. Bind advertised
                 # definitions and subsequent loads to the actual file bytes.
-                with md.open("rb") as content:
-                    digest = hashlib.file_digest(content, "sha256").hexdigest()
-                entries.append((str(md), md_stat.st_mtime_ns, md_stat.st_size, digest))
+                entries.append((str(md), md_stat.st_mtime_ns, md_stat.st_size, host_file_digest(md, md_stat)))
         except OSError as exc:
             complete = False
             diagnostics.append(
@@ -1106,18 +1125,12 @@ class HostFilesystemSkillProvider:
 
     async def observe(self, scope: ScopeKey) -> SkillProviderSnapshot:
         candidate_scope, roots = self._scope_and_roots(scope)
-        revision = await self.revision(scope)
+        if self._disposed:
+            raise RuntimeError(f"Skill provider {self.id!r} is disposed")
         fingerprint, diagnostics, complete = await asyncio.to_thread(
             _host_fingerprint, roots
         )
-        expected_prefix = revision.split(":", 1)[0]
-        if fingerprint != expected_prefix:
-            complete = False
-            diagnostics = (*diagnostics, SkillDiagnostic(
-                code="host_revision_raced",
-                provider_id=self.id,
-                message=f"Skill provider {self.id!r} changed during scan",
-            ))
+        revision = f"{fingerprint}:{self._epoch}:{self._invalidations.get(scope, 0)}"
         candidates: dict[str, SkillCandidate] = {}
         scan_diagnostics = list(diagnostics)
         observed_files = 0
@@ -1690,7 +1703,7 @@ def create_default_skill_registry(
 def skill_registry_for(sandbox=None) -> SkillRegistry:
     """Return the sandbox-owned registry, never a process-global tenant map."""
     if sandbox is None:
-        return create_default_skill_registry(None)
+        return read_resource("skill.host_registry", create_default_skill_registry)
     registry = getattr(sandbox, "_openbox_skill_registry", None)
     if isinstance(registry, SkillRegistry) and not registry.disposed:
         return registry

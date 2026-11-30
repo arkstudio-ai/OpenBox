@@ -167,6 +167,90 @@ async def test_only_an_append_to_the_measured_request_can_reuse_provider_input(l
     assert measure_request(model, appended, prefix, previous_usage=usage) == fallback
 
 
+@pytest.mark.parametrize("scenario,attempts", [("plain", 1), ("selected", 1), ("retry", 2)])
+async def test_identical_projections_are_measured_once_per_provider_attempt(
+    state, monkeypatch, tmp_path, scenario, attempts,
+):
+    from unittest.mock import Mock
+
+    from agent.context import budget
+    from agent.model import tool_payload
+    from tests.replay import harness
+
+    monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
+    # The replay harness pins its golden files to the fallback. Exercise the
+    # real local vocabulary here, including both gates around a selected Skill.
+    encoding = tool_payload._proxy_encoding()
+    install_environment = harness.install_environment
+
+    def install(*args):
+        config = install_environment(*args)
+        monkeypatch.setattr(tool_payload, "_proxy_encoding", lambda: encoding)
+        return config
+
+    monkeypatch.setattr(harness, "install_environment", install)
+    measure = Mock(wraps=budget.measure_wire_input)
+    monkeypatch.setattr(budget, "measure_wire_input", measure)
+    turn = {"user": "Work on this task", "replies": [{"text": "Done"}]}
+    if scenario == "selected":
+        turn["selected_skills"] = ["guide"]
+    if scenario == "retry":
+        turn["replies"].insert(0, {"rate_limited": {"message": "429 Too Many Requests", "retry_after_ms": 5}})
+    case = {
+        "skills": {"guide": "---\nname: guide\ndescription: Guide\n---\nUSE_THE_GUIDE"},
+        "config": {"permission": {"skill": {"guide": "allow"}}},
+        "turns": [turn],
+    }
+    observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+    assert len(observed["requests"]) == attempts
+    assert ("USE_THE_GUIDE" in str(observed["requests"][0]["body"]["messages"])) == (scenario == "selected")
+    assert measure.call_count == attempts
+
+
+def test_attempt_measurement_tracks_actual_wire_and_budget_settings(monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from agent.context.budget import AttemptMeasurement
+    from models.message import InputTokenAnchor, TokenUsage
+
+    model = "openai/gpt-5.4"
+    config = OpenBoxConfig()
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    plan = SimpleNamespace(tools=[{"type": "function", "name": "read"}])
+    prefix = RequestPrefix(system=["Rules"], native_plan=plan, binding_digest="a" * 64)
+    messages = [{"role": "user", "content": "A"}]
+    memo = AttemptMeasurement()
+
+    def sized(current=prefix, route=model, output=1024, usage=None):
+        return measure_request(route, messages, current, max_output_tokens=output, previous_usage=usage, memo=memo)
+
+    initial = sized()
+    assert sized() is initial
+    # Mutations can occur in place even though the prefix dataclass is frozen.
+    messages[0]["content"] = "A " * 200
+    assert sized().estimated_input_tokens > initial.estimated_input_tokens
+    prior = sized()
+    plan.tools[0]["description"] = "Instructions " * 200
+    assert sized().estimated_input_tokens > prior.estimated_input_tokens
+    native = sized()
+    assert sized(replace(prefix, native_plan=None)) is not native
+    assert sized(route="openai/gpt-4o") is not native
+    prior = sized()
+    assert sized(output=2048).output_tokens != prior.output_tokens
+    prior = sized()
+    config.compaction.threshold_ratio = 0.7
+    assert sized().threshold < prior.threshold
+    portable = replace(prefix, native_plan=None)
+    prior = sized(portable)
+    assert sized(replace(portable, binding_digest="b" * 64)) is not prior
+    prior = sized(portable)
+    usage = TokenUsage(input=1000, input_anchor=InputTokenAnchor(
+        prompt_digest="d" * 64, message_count=1, estimated_tokens=20, estimator=prior.estimator,
+    ))
+    assert sized(portable, usage=usage) is not prior
+
+
 def test_unicode_count_remains_conservative_without_a_local_tokenizer(monkeypatch):
     monkeypatch.setattr("agent.tool_payload._proxy_encoding", lambda: None)
     value = "中文用户约束" * 1000

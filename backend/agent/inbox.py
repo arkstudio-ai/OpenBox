@@ -1866,13 +1866,9 @@ async def deliver_claimed_attachments(
 
 
 def uses_guided_asset_delivery(session, origin_ref: dict | None) -> bool:
-    """Guided actions reference owned OSS assets through their cloud tools."""
-    origin = origin_ref or {}
-    return bool(
-        getattr(session, "light_production", None)
-        and origin.get("entrypoint") == "light_production"
-        and origin.get("action") in {"prepare", "render"}
-    )
+    from agent.tools.catalogue_sources import use_asset_references
+    return use_asset_references(session, origin_ref)
+
 
 
 async def _deliver_claimed_attachments(

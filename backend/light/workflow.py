@@ -14,6 +14,16 @@ class ProductionTurn:
         self.action = production_form.turn_action(session, user_message)
         self.compact_generated = self.action == "render" and getattr(session, "light_entry", None) == "video"
 
+    @staticmethod
+    def use_asset_references(session, origin_ref):
+        """Guided actions reference owned OSS assets through their cloud tools."""
+        origin = origin_ref or {}
+        return bool(
+            getattr(session, "light_production", None)
+            and origin.get("entrypoint") == "light_production"
+            and origin.get("action") in {"prepare", "render"}
+        )
+
     @property
     def active(self):
         return bool(self.action)
@@ -21,6 +31,10 @@ class ProductionTurn:
     def tools(self, tools, *, for_prompt=False):
         action = None if for_prompt else self.action
         allowed = production_form.restrict_guided_tools(tools, self.session, action)
+        if len(allowed) == 1:
+            name, tool = next(iter(allowed.items()))
+            if tool.id in {"light_wan_story", "light_gallery"}:
+                allowed = {name: replace(tool, resident_when_sole=True)}
         if action not in {"prepare", "render"} or getattr(self.session, "light_entry", None) != "poster":
             return allowed
         owned = "light_production_form" if action == "prepare" else "image_gen"

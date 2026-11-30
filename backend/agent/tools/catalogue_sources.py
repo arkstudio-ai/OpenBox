@@ -49,3 +49,12 @@ def session_display_title(session):
         if display is not None and (title := display(session)) is not None:
             return title
     return session.title or ""
+
+
+def use_asset_references(session, origin_ref) -> bool:
+    """Product delivery preferences never grant access to the referenced asset."""
+    for catalog in extensions().tool_catalogs:
+        decide = getattr(catalog, "use_asset_references", None)
+        if decide and decide(session, origin_ref):
+            return True
+    return False

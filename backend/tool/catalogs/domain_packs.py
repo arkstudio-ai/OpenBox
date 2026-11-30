@@ -92,6 +92,12 @@ WEB_RESIDENT = (ResidentCandidate("web_search", 10), ResidentCandidate("web_fetc
 AUTOMATION_RESIDENT = (ResidentCandidate("cron", 30),)
 
 
+class DeliveryToolPack(IntentToolPack):
+    async def deliverable_asset_ids(self, user_id, session_id):
+        from assets.exposure import deliverable_asset_ids
+        return await deliverable_asset_ids(user_id, session_id)
+
+
 def general_tool_packs() -> tuple[IntentToolPack, ...]:
     return (
         IntentToolPack("platform.planning", PLANNING),
@@ -99,7 +105,7 @@ def general_tool_packs() -> tuple[IntentToolPack, ...]:
         IntentToolPack("platform.web", RESEARCH, resident=WEB_RESIDENT),
         IntentToolPack("platform.browser", BROWSER),
         IntentToolPack("platform.vision", VISION),
-        IntentToolPack("platform.delivery", DELIVERY),
+        DeliveryToolPack("platform.delivery", DELIVERY),
         IntentToolPack("platform.automation", AUTOMATION, resident=AUTOMATION_RESIDENT),
         IntentToolPack("platform.image", IMAGE),
         IntentToolPack("platform.skill_admin", SKILL_ADMIN),

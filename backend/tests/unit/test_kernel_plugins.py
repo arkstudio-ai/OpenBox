@@ -129,6 +129,7 @@ def test_an_extra_voice_verifier_refuses_production_startup():
     ("skill", "tools"), ("skill", "scope"), ("skill", "listing"), ("skill", "from_snapshot"), ("skill", "deferred_description"),
     ("mcp", "tools"), ("mcp", "discover"), ("mcp", "resource_tool"), ("mcp", "resource_subject"),
     ("light", "tools"), ("light", "turn_workflow"), ("light", "fallback_workflow"), ("light", "session_title"),
+    ("light", "use_asset_references"), ("video", "activity_reader"),
 ])
 def test_production_catalogues_require_the_methods_the_kernel_calls(monkeypatch, name, method):
     registry = kernel_plugins.production_extensions()

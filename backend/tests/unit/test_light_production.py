@@ -900,3 +900,45 @@ async def test_specific_workflow_precedes_plain_chat_defaults_in_any_plugin_orde
         assert list(ordinary.tools(tools)) == ["read"]
         assert await ordinary.prompt(user_id=None, language="vi", ctx=None, first_step=True,
                                      stable=True, include_language=True) == (output_language_line("vi"), [])
+
+
+@pytest.mark.parametrize("template,tool_id", [("gallery", "light_gallery"), ("wan_story", "light_wan_story")])
+def test_button_keeps_only_its_allowed_tool_resident(template, tool_id):
+    from agent.tools.exposure import build_eligible_catalog, portable_plan
+    from light.tool_catalog import LightToolCatalog
+    from light.workflow import ProductionTurn
+    from models.message import TextPart
+    from tool.video_template import GALLERY_WISHES
+
+    session = SimpleNamespace(light_entry="video",
+                              light_production={"template": GALLERY_WISHES if template == "gallery" else template})
+    user = SimpleNamespace(parts=[TextPart(text="button", origin="human",
+        origin_ref={"entrypoint": "light_production", "action": "render"})])
+    workflow = ProductionTurn(session, user)
+    original = next(tool for tool in LightToolCatalog().tools() if tool.id == tool_id)
+
+    def direct(tools):
+        return portable_plan(build_eligible_catalog(tools), agent_name="build").direct_ids
+
+    assert direct(workflow.tools({tool_id: original})) == (tool_id,)
+    assert direct(workflow.tools({})) == ()
+    assert direct({tool_id: original}) == ()
+
+
+def test_only_guided_prepare_and_render_select_cloud_asset_references():
+    from agent.extensions import KernelExtensions, use
+    from agent.inbox import uses_guided_asset_delivery
+    from light.tool_catalog import LightToolCatalog
+
+    session = SimpleNamespace(light_production={"template": "wan_story"})
+    registry = KernelExtensions()
+    button = {"entrypoint": "light_production", "action": "render"}
+    with use(KernelExtensions()):
+        assert not uses_guided_asset_delivery(session, button)
+    registry.add_tool_catalog(LightToolCatalog())
+    with use(registry):
+        for action in ("prepare", "render"):
+            assert uses_guided_asset_delivery(session, dict(button, action=action))
+        assert not uses_guided_asset_delivery(session, dict(button, action="review"))
+        assert not uses_guided_asset_delivery(session, dict(button, entrypoint="chat"))
+        assert not uses_guided_asset_delivery(SimpleNamespace(light_production=None), button)

@@ -15,6 +15,10 @@ class LightToolCatalog:
         return [example_pick_tool, light_production_form_tool, media_template_tool,
                 light_remake_tool, light_wan_story_tool, gallery_tool]
 
+    def use_asset_references(self, session, origin_ref):
+        from light.workflow import ProductionTurn
+        return ProductionTurn.use_asset_references(session, origin_ref)
+
     def turn_workflow(self, session, user_message):
         if getattr(session, "light_entry", None) or getattr(session, "light_production", None):
             return self.fallback_workflow(session, user_message)

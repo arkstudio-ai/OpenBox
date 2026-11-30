@@ -325,6 +325,8 @@ class ToolInfo:
     # tool's note only says what was omitted, since a second call would
     # repeat its side effects (another bash command, a new paid Task child).
     narrowable_output: bool = False
+    # A scoped workflow may require its sole permitted tool on this step.
+    resident_when_sole: bool = False
 
 
 def define_tool(

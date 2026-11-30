@@ -544,8 +544,8 @@ def portable_plan(
     direct: set[str] = set(AGENT_RESIDENT_IDS.get(agent_name, frozenset())) & eligible
     reasons: dict[str, str] = {tool_id: "resident" for tool_id in direct}
 
-    # The mobile button has already selected this workflow and fenced out every other tool.
-    if len(eligible) == 1 and eligible <= {"light_wan_story", "light_gallery"}:
+    # A workflow can keep its sole eligible tool available without a discovery step.
+    if len(eligible) == 1 and getattr(next(iter(catalog.tools.values())), "resident_when_sole", False) is True:
         direct.update(eligible)
         reasons.update(dict.fromkeys(eligible, "resident"))
 

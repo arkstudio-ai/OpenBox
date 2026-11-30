@@ -56,6 +56,10 @@ class VideoToolCatalog:
     name = "video"
     insert_before = "computer"
 
+    def activity_reader(self, user_id, session_id):
+        from video.exposure import activity_reader
+        return activity_reader(user_id, session_id)
+
     def tools(self):
         from video.tools.production import video_generate_tool, video_transcribe_tool
         from video.tools.compose import video_compose_tool

@@ -10,17 +10,13 @@ import asyncio
 import mimetypes
 import re
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
-
-from db.base import get_db_session
-from db.models.file_asset import FileAsset
-from db.models.video_job import VideoJob
-from db.models.video_production import VideoApproval, VideoProduction
+from agent.tools.catalogue_sources import tool_catalog
 
 if TYPE_CHECKING:
     from agent.tools.exposure import ExposureSignals
@@ -28,23 +24,6 @@ if TYPE_CHECKING:
 
 _URL = re.compile(r'https?://[^\s<>"\']+', re.IGNORECASE)
 _URL_TRAILING_PUNCTUATION = ".,;:!?)]}，。；：！？）】"
-
-_RUNNING_VIDEO_JOB_STATUSES = (
-    "submitting",
-    "dispatching",
-    "queued",
-    "in_progress",
-    "generating",
-    "finalizing",
-    "transcribing",
-)
-_RECOVERY_VIDEO_JOB_STATUSES = (
-    "dispatch_unknown",
-    "transfer_failed",
-    "extraction_completed",
-    "transcript_ready",
-)
-_MAX_DELIVERABLE_ASSETS = 32
 
 # Product-state probes are deliberately cached for only a short window.  This
 # is long enough to keep recovery controls visible across a transient database
@@ -69,21 +48,9 @@ _PRODUCT_STATE_LKG: dict[
 ] = {}
 
 
-@dataclass
-class _VideoStateRead:
-    user_id: str
-    session_id: str
-    task: asyncio.Task | None = None
-
-    async def read(self, name: str) -> bool:
-        if self.task is None:
-            self.task = asyncio.create_task(_read_video_states(self.user_id, self.session_id))
-        return (await self.task)[name]
-
-
-# One fresh statement per collector invocation. This is not a cross-step or
-# cross-request cache, and exposes only activity flags, never authorization.
-_VIDEO_STATE_READ: ContextVar[_VideoStateRead | None] = ContextVar("video_state_read", default=None)
+# Each collector binds the reader belonging to its own frozen step.
+_VideoReader = Callable[[str], Awaitable[bool]]
+_VIDEO_STATE_READ: ContextVar[tuple[str, str, _VideoReader] | None] = ContextVar("video_state_read", default=None)
 
 
 def _prune_product_state_lkg(now: float) -> None:
@@ -231,39 +198,11 @@ async def _has_open_todos(session_id: str) -> bool:
     return any(item.status not in {"completed", "cancelled"} for item in todo.items)
 
 
-def _video_state_queries(user_id: str, session_id: str):
-    production = select(VideoProduction.id).where(
-        VideoProduction.user_id == user_id, VideoProduction.session_id == session_id,
-        # Error, approval and revision states still need recovery controls.
-        VideoProduction.status != "delivered")
-    jobs = select(VideoJob.id).where(VideoJob.user_id == user_id, VideoJob.session_id == session_id)
-    approval = select(VideoApproval.id).join(VideoProduction, VideoApproval.production_id == VideoProduction.id).where(
-        VideoApproval.user_id == user_id, VideoApproval.session_id == session_id,
-        VideoProduction.user_id == user_id, VideoProduction.session_id == session_id,
-        VideoProduction.status != "delivered")
-    return {"production": production, "job": jobs.where(VideoJob.status.in_(_RUNNING_VIDEO_JOB_STATUSES)),
-        "approval": approval, "recovery": jobs.where(VideoJob.status.in_(_RECOVERY_VIDEO_JOB_STATUSES))}
-
-
-async def _read_video_states(user_id: str, session_id: str) -> dict[str, bool]:
-    queries = _video_state_queries(user_id, session_id)
-    async with get_db_session() as db:
-        row = (await db.execute(select(*(query.exists() for query in queries.values())))).one()
-    return dict(zip(queries, (bool(value) for value in row)))
-
-
 async def _has_video_state(name: str, user_id: str, session_id: str) -> bool:
-    shared = _VIDEO_STATE_READ.get()
-    if shared is not None and (shared.user_id, shared.session_id) == (user_id, session_id):
-        try:
-            return await shared.read(name)
-        except Exception:
-            # Preserve independent fault domains: one broken state source
-            # must not hide the other recovery controls. The fallback retains
-            # the original per-source errors and bounded last-known booleans.
-            pass
-    async with get_db_session() as db:
-        return bool(await db.scalar(select(_video_state_queries(user_id, session_id)[name].exists())))
+    bound = _VIDEO_STATE_READ.get()
+    if bound is None or bound[:2] != (user_id, session_id):
+        return False
+    return await bound[2](name)
 
 
 async def _has_active_video_production(user_id: str, session_id: str) -> bool:
@@ -285,24 +224,14 @@ async def _has_video_recovery_state(user_id: str, session_id: str) -> bool:
 
 
 async def _deliverable_asset_ids(user_id: str, session_id: str) -> tuple[str, ...]:
-    """Return bounded agent outputs with an exact user/session ownership link."""
+    from agent.extensions import extensions
 
-    async with get_db_session() as db:
-        rows = await db.execute(
-            select(FileAsset.id)
-            .where(
-                FileAsset.user_id == user_id,
-                FileAsset.session_id == session_id,
-                FileAsset.source == "agent",
-                FileAsset.status == "ready",
-                FileAsset.transient.is_(False),
-                FileAsset.is_deleted.is_(False),
-            )
-            .order_by(FileAsset.created_at.desc(), FileAsset.id)
-            .limit(_MAX_DELIVERABLE_ASSETS)
-        )
-        # IDs, not database row order, are the stable planner input.
-        return tuple(sorted(str(asset_id) for (asset_id,) in rows))
+    for pack in extensions().tool_packs:
+        if pack.name == "platform.delivery":
+            read = getattr(pack, "deliverable_asset_ids", None)
+            if read is not None:
+                return await read(user_id, session_id)
+    return ()
 
 
 def _browser_workflow_active() -> bool:
@@ -354,18 +283,14 @@ async def collect_exposure_signals(
             _deliverable_asset_ids(user_id, session_id),
         ),
     )
-    video_read = _VideoStateRead(user_id, session_id)
-    token = _VIDEO_STATE_READ.set(video_read)
-    try:
-        values = await asyncio.gather(
-            *(probe for _error_code, probe in probes),
-            return_exceptions=True,
-        )
-    finally:
-        _VIDEO_STATE_READ.reset(token)
-        if video_read.task is not None and not video_read.task.done():
-            video_read.task.cancel()
-            await asyncio.gather(video_read.task, return_exceptions=True)
+    activity_reader = getattr(tool_catalog("video"), "activity_reader", None)
+    factory = activity_reader(user_id, session_id) if activity_reader else nullcontext(None)
+    async with factory as reader:
+        token = _VIDEO_STATE_READ.set((user_id, session_id, reader) if reader is not None else None)
+        try:
+            values = await asyncio.gather(*(probe for _, probe in probes), return_exceptions=True)
+        finally:
+            _VIDEO_STATE_READ.reset(token)
 
     now = _PRODUCT_STATE_LKG_CLOCK()
     scope = (str(user_id), str(session_id))

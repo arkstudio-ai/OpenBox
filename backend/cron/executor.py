@@ -354,10 +354,10 @@ async def _get_session_summary(job: dict) -> str:
 
 async def _generate_summary(messages, job: dict) -> str:
     """Generate a summary of conversation history using LLM."""
-    from agent.loop import _to_llm_messages
+    from agent.context.history import to_llm_messages
     from agent.llm import stream_llm
 
-    llm_messages = _to_llm_messages(messages)
+    llm_messages = to_llm_messages(messages)
 
     # Truncate to last ~20 messages to keep summary request small
     if len(llm_messages) > 20:

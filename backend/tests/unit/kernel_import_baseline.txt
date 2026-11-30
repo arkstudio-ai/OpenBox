@@ -7,6 +7,7 @@
 agent/attachment_delivery.py  assistant.results  2  products  lazy=2
 agent/attachment_delivery.py  sandbox.assets  1  exec+ext  lazy=1
 agent/compaction.py  assistant.budget  1  products  lazy=1
+agent/context/history.py  tool.read  1  exec+ext  lazy=1
 agent/deferred_tools.py  tool.skill_tool  1  exec+ext  lazy=1
 agent/effect_ledger.py  assistant.resource_control  2  products  lazy=2
 agent/hooks.py  assistant.resource_observations  1  products  lazy=1
@@ -45,7 +46,6 @@ agent/loop.py  sandbox.plan_preparation  2  exec+ext  lazy=2
 agent/loop.py  sandbox.privacy  1  exec+ext  lazy=1
 agent/loop.py  sandbox.sandbox_manager  1  exec+ext  lazy=1
 agent/loop.py  sandbox.wuying_desktop_service  1  exec+ext  lazy=1
-agent/loop.py  tool.read  1  exec+ext  lazy=1
 agent/recovery_service.py  assistant.continuation  1  products  lazy=1
 agent/recovery_service.py  assistant.control  1  products  lazy=1
 agent/recovery_service.py  assistant.delivery  1  products  lazy=1

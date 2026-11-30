@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
+from agent.context.history import to_llm_messages
 from core.log import create_logger
 from core.token import token_estimate
 
@@ -108,9 +109,7 @@ def estimate(messages: list) -> int:
     if not messages:
         return 0
     try:
-        # Imported here: loop imports compaction, which imports this module.
-        from agent.loop import _to_llm_messages
-        return token_estimate(json.dumps(_to_llm_messages(messages), default=str))
+        return token_estimate(json.dumps(to_llm_messages(messages), default=str))
     except Exception as e:
         log.debug(f"Falling back to field-sum estimate: {e}")
         return _estimate_parts(messages)

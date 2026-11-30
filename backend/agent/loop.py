@@ -20,7 +20,7 @@ import asyncio
 import copy
 import functools
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from enum import Enum
 
@@ -101,7 +101,7 @@ from agent.exposure_signals import collect_exposure_signals
 from agent.tool_exposure import RevealBudgetExceeded, continuation_ids, preferred_editor_id, step_requested_ids
 from agent.prompt_visibility import build_tool_visibility_fragment
 from agent.retry import ContextOverflowError, is_context_overflow, is_retryable, retry_delay
-from agent.message_projection import project_messages
+from agent.context.history import to_llm_messages as _to_llm_messages
 from agent.plan_part import _upsert_plan_part
 from agent.provider_request import (  # noqa: F401 - re-exported for callers and tests
     MAX_PROVIDER_PREFIX_REBUILDS,
@@ -3269,42 +3269,6 @@ async def _build_system_prompt(
     # preserves the prompt cache when they change.
     parts.extend(await render_prompt_sections(prompt_request, start=PROMPT_ORDER_PROJECT_BRIEF))
     return parts
-
-
-def _to_llm_messages(
-    msgs: list[MessageWithParts],
-    user_id: str = "default",
-    *,
-    tool_replay_names: Mapping[str, str] | None = None,
-    provider_replay_by_message: Mapping[str, list[dict]] | None = None,
-    memory_projection_verified: bool = False,
-    projected_kind: str | None = None,
-    user_prefixes: Mapping[str, str] | None = None,
-) -> list[dict]:
-    """Convert internal messages to LLM API format (``agent.message_projection``).
-
-    Every message's parts first pass the guards of the layers above the
-    kernel: transient memory bodies and a session kind's reads (the
-    assistant's) are shown only when revalidated for this request
-    (``projected_kind``: the kind whose step view projected these messages),
-    and text reads are projected for replay.
-    """
-    def guard_parts(parsed: list[dict]) -> list[dict]:
-        from agent.extensions import guard_history_part, guard_transient_part
-        parsed = [guard_transient_part(part, verified=memory_projection_verified) for part in parsed]
-        parsed = [guard_history_part(part, projected_kind=projected_kind) for part in parsed]
-        from tool.read import project_text_read_part
-        parsed = [project_text_read_part(part) for part in parsed]
-        return parsed
-
-    return project_messages(
-        msgs,
-        user_id,
-        guard_parts=guard_parts,
-        tool_replay_names=tool_replay_names,
-        provider_replay_by_message=provider_replay_by_message,
-        user_prefixes=user_prefixes,
-    )
 
 
 def _queued_request(message: dict) -> bool:

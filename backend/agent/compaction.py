@@ -7,6 +7,8 @@ from bus.events import SESSION_COMPACTION_START, SESSION_COMPACTION_COMPLETE
 from models.message import TokenUsage
 from core.log import create_logger
 from core.token import token_estimate
+from agent.context.history import to_llm_messages
+from agent.model.stream import iter_until_abort
 from agent.context_budget import RequestPrefix, count_payload, measure_request, summary_output_tokens
 
 log = create_logger("compaction")
@@ -232,10 +234,9 @@ async def create_compaction(session_id: str, auto: bool = True, user_id: str = "
                     configured = int(get_model_context_limit(model_id) * cfg.compaction.retain_ratio)
                 if tail_turns is None:
                     tail_turns = getattr(getattr(cfg, "compaction", None), "tail_turns", None)
-                from agent.loop import _to_llm_messages
                 from agent.context_budget import request_payload
                 sel = select(messages, usable, configured, tail_turns, measure=lambda source: count_payload(
-                    request_payload(model_id, _to_llm_messages(source), RequestPrefix()),
+                    request_payload(model_id, to_llm_messages(source), RequestPrefix()),
                 ))
                 tail_start_id = sel.tail_start_id
                 log.info(f"Compaction tail starts at {tail_start_id or '(none)'} "
@@ -313,7 +314,6 @@ async def _summary_stream(*, abort: asyncio.Event | None = None, provenance=None
     """Use chat's interruptible provider stream for every summary request."""
     from contextlib import aclosing
     from agent.llm import stream_llm
-    from agent.processor import _iter_until_abort
 
     from assistant.budget import current
     budget = current.get()
@@ -332,7 +332,7 @@ async def _summary_stream(*, abort: asyncio.Event | None = None, provenance=None
     consumed = False
     stream = stream_llm(**kwargs)
     async with aclosing(stream):
-        events = _iter_until_abort(stream, abort) if abort is not None else stream
+        events = iter_until_abort(stream, abort) if abort is not None else stream
         async with aclosing(events):
             async for event in events:
                 if abort is not None and abort.is_set():
@@ -563,7 +563,7 @@ async def process_compaction(
 ) -> str:
     """Execute compaction: summarize conversation with LLM.
 
-    Uses _to_llm_messages (from loop.py) to build proper messages that include
+    Uses the guarded history projection to build proper messages that include
     tool calls and results — not just text — so the summary is comprehensive.
 
     Returns "continue" or "stop".
@@ -700,10 +700,9 @@ async def process_compaction(
     )
 
     # Build messages using the full LLM message builder (includes tool calls/results)
-    from agent.loop import _to_llm_messages
     if provenance is None:
         compaction_messages = (await build_messages(messages) if build_messages
-                               else _to_llm_messages(messages, user_id=user_id, memory_projection_verified=True))
+                               else to_llm_messages(messages, user_id=user_id, memory_projection_verified=True))
 
     mark("messages_built")
     # Estimate total tokens
@@ -1004,7 +1003,7 @@ async def process_compaction(
     current = await load_canonical_model_surface(session_id, user_id=user_id, run_fence=run_fence)
     current_view = await project_compaction_memory_view(list(current.messages), session_id=session_id, user_id=user_id)
     current_messages = (await build_messages(current_view) if build_messages
-                        else _to_llm_messages(current_view, user_id=user_id, memory_projection_verified=True))
+                        else to_llm_messages(current_view, user_id=user_id, memory_projection_verified=True))
     remaining = await asyncio.to_thread(measure_request, model_id, current_messages, prefix)
     compaction_tokens = (session.token_usage if session else None) or TokenUsage()
     compaction_tokens.limit = remaining.context_limit

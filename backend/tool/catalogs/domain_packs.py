@@ -1,18 +1,9 @@
-"""The platform's general tool packs and when their tools are preloaded (B3).
+"""Intent packs for general platform tools.
 
-Each tool pack below covers the built-in tools of one area and declares the
-intent packs that preload their definitions on the first step
-(agent/intent_packs.py). The tools are still registered by tool/framework/registry.py:
-these packs add none, withhold none and check no call. The video workflow
-declares its own pack in video/tool_pack.py. main.py registers both
-(``_build_kernel_extensions``); the planner reads them while
-``agent_tuning.domain_intent_packs`` is on.
-
-The triggers and members are those of the kernel's legacy table
-(agent/tool_exposure.py ``INTENT_PACKS``), which goes with the switch;
-tests/unit/test_domain_intent_packs.py keeps the two in step until then.
-``order`` reproduces the legacy table order (a tool in several preloaded packs
-is attributed to the later pack), ``precedence`` its budget precedence.
+kernel_plugins.py installs these declarations alongside the video workflow's
+pack in video/tool_pack.py. Each pack names existing tools and selects them
+by request or activity. The later matching pack owns a shared tool, and
+precedence ranks members that compete for the same budget.
 """
 from __future__ import annotations
 

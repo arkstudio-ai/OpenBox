@@ -445,12 +445,12 @@ async def test_login_expired_and_package_default_and_foreign_asset(world, monkey
 
 async def test_registration_and_skill():
     from agent.agent import AGENTS, BUILD_ONLY_WORKFLOW_TOOLS
-    from agent.tool_exposure import INTENT_PACKS
+    from agent.tools.intent_packs import registered_intent_packs
     from skill import skill as sk
     from tool.desktop_publish import desktop_publish_tool
 
     assert "desktop_publish" in BUILD_ONLY_WORKFLOW_TOOLS and "desktop_publish" in AGENTS["build"].tools
-    assert "desktop_publish" in INTENT_PACKS["video"]
+    assert "desktop_publish" in registered_intent_packs().members("video")
     assert desktop_publish_tool.sandbox_required is False and desktop_publish_tool.parallel_safe is False
     names = {s.name: s for s in await sk.list_skills()}
     assert "douyin-desktop-publish" in names

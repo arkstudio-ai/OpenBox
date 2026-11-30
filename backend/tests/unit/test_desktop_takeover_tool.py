@@ -49,7 +49,7 @@ def _ctx(sandbox=object()) -> ToolContext:
 
 def test_tool_is_registered_for_the_build_agent_and_the_browser_pack():
     from agent.agent import AGENTS
-    from agent.tool_exposure import INTENT_PACKS
+    from agent.tools.intent_packs import registered_intent_packs
     from tool.registry import get_tool, register_builtin_tools
 
     register_builtin_tools()
@@ -61,7 +61,7 @@ def test_tool_is_registered_for_the_build_agent_and_the_browser_pack():
         rule["permission"] == "desktop_takeover" and rule["action"] == "allow"
         for rule in AGENTS["build"].permission
     )
-    assert "desktop_takeover" in INTENT_PACKS["browser"]
+    assert "desktop_takeover" in registered_intent_packs().members("browser")
 
 
 async def test_local_browser_card_points_at_the_cloud_desktop(asked, monkeypatch):

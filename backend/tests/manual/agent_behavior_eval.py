@@ -909,10 +909,9 @@ def eval_extensions():
     Also the product-form persona section (light/persona.py), which renders
     nothing while unified_base_prompt is off
     (4bb0d546:docs/kernel-refactor/prompt-structure.md), and the domain tool packs
-    main.py registers: they declare intent packs and resident candidates, add
-    no tools and are read only while domain_intent_packs or
-    resident_tool_promotion is on, so runs with those off are unchanged
-    (4bb0d546:docs/kernel-refactor/tool-exposure-round2.md).
+    main.py registers. Their declarations drive intent routing for every
+    workspace. Resident candidates are promoted when resident_tool_promotion
+    is on (4bb0d546:docs/kernel-refactor/tool-exposure-round2.md).
 
     And billing, which admits and meters every model call: the eval meters in
     shadow mode (run_suite), as it did when the kernel called billing itself;

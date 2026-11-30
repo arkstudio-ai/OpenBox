@@ -82,10 +82,10 @@ SHARED_DIR = RECORDINGS_DIR / "_shared"
 UPDATE = os.environ.get("OPENBOX_REPLAY_UPDATE") == "1"
 TUNING_FROM_ENV = bool(os.environ.get("OPENBOX_REPLAY_TUNING"))
 
-# gw2 internal workspace profile, release 19702f65, DSH comparison sections 27.5/29.4.
+# Remaining switches from the gw2 internal workspace profile in release 19702f65.
 INTERNAL_TUNING = (
     "accepted_time_outside_system_prompt", "batch_tool_fetch", "consistent_prompt_rules",
-    "domain_intent_packs", "prune_stale_skill_copies", "relaxed_prompt", "resident_skill_catalogue",
+    "prune_stale_skill_copies", "relaxed_prompt", "resident_skill_catalogue",
     "resident_tool_promotion", "skill_mention_rule", "skill_reload_dedupe", "stable_prompt_prefix",
     "tool_name_listing", "unified_base_prompt", "unified_skill_registry",
 )

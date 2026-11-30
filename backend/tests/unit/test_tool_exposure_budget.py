@@ -628,7 +628,7 @@ GW2_SWITCHES = (
     "relaxed_prompt", "consistent_prompt_rules", "tool_name_listing", "resident_skill_catalogue",
     "skill_reload_dedupe", "prune_stale_skill_copies", "skill_mention_rule",
     "accepted_time_outside_system_prompt", "unified_base_prompt", "stable_prompt_prefix",
-    "domain_intent_packs", "batch_tool_fetch", "resident_tool_promotion", "unified_skill_registry",
+    "batch_tool_fetch", "resident_tool_promotion", "unified_skill_registry",
 )
 GW2_MEMORY = dict(v2_write=True, auto_extract=True, index_sync=True, retrieval_v2=True, route_jev=True,
                   rerank=True, wiki=True, backfill=True, semantic_recall=False, lazy_read_planning=False)

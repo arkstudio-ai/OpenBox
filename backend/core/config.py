@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from core.log import create_logger
 
@@ -193,10 +193,6 @@ class AgentTuningConfig(BaseModel):
     #: instead of the system prompt (agent/prompts/layout.py), so the system
     #: prompt and the history before them stay byte-stable across steps.
     stable_prompt_prefix: bool = False
-    #: B3: preload intent packs from the declarations of the platform's
-    #: domain tool packs (agent/intent_packs.py) instead of the kernel's
-    #: built-in table. Members must be platform-plane built-ins.
-    domain_intent_packs: bool = False
     #: B4: capability_search fetches several deferred tools by exact name in
     #: one call and answers each name in one line.
     batch_tool_fetch: bool = False
@@ -220,6 +216,14 @@ class AgentTuningConfig(BaseModel):
     workspaces: list[str] = []
     #: Per-switch scope in place of ``workspaces`` (see the class docstring).
     rollout: dict[str, list[str] | Literal["all"]] = {}
+
+    @field_validator("rollout", mode="before")
+    @classmethod
+    def _drop_retired_intent_scope(cls, value):
+        """Ignore this retired scope when loading a pre-migration file or environment override."""
+        if isinstance(value, dict) and "domain_intent_packs" in value:
+            return {name: scope for name, scope in value.items() if name != "domain_intent_packs"}
+        return value
 
     @model_validator(mode="after")
     def _check_rollout(self) -> "AgentTuningConfig":

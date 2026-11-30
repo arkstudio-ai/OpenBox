@@ -302,9 +302,9 @@ async def test_no_direct_executor_fallback_without_durable_runtime():
 
 def test_default_agents_and_browser_pack_expose_both_composite_and_image_child():
     from agent.agent import AGENTS
-    from agent.tool_exposure import INTENT_PACKS
+    from agent.tools.intent_packs import registered_intent_packs
     from agent.prompt_visibility import build_tool_visibility_fragment
-    assert INTENT_PACKS["browser"][:2] == ("browser_action", "view_image")
+    assert registered_intent_packs().members("browser")[:2] == ("browser_action", "view_image")
     for name in ("build", "general"):
         assert {"browser_action", "bash", "view_image"} <= set(AGENTS[name].tools)
     visible = build_tool_visibility_fragment(["browser_action", "bash", "view_image"], strategy="portable")

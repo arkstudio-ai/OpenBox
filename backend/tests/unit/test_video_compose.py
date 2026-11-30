@@ -440,11 +440,11 @@ async def test_recovery_sweep_settles_stale_in_flight_compositions(env):
 def test_tool_is_registered_exposed_and_build_only():
     from agent.agent import AGENTS, BUILD_ONLY_WORKFLOW_TOOLS
     from agent.doom_loop import is_repeatable_poll
-    from agent.tool_exposure import INTENT_PACKS
+    from agent.tools.intent_packs import registered_intent_packs
 
     assert "video_compose" in BUILD_ONLY_WORKFLOW_TOOLS
     assert "video_compose" in AGENTS["build"].tools
-    assert "video_compose" in INTENT_PACKS["video"]
+    assert "video_compose" in registered_intent_packs().members("video")
     assert is_repeatable_poll("video_compose", {"action": "wait", "job_id": "x"})
     assert not is_repeatable_poll("video_compose", {"action": "submit"})
 

@@ -101,12 +101,16 @@ def test_a_resident_set_already_over_budget_promotes_nothing(tuning):
 
 
 def test_promotion_never_displaces_another_selection(tuning):
+    from tool.catalogs.domain_packs import AUTOMATION
+
     tuning(resident_tool_promotion=True)
     catalog = _catalog(web_search=0, cron=300)
     resident = sum(catalog.entries[name].schema_chars for name in ("bash", "capability_search"))
     cron = catalog.entries["cron"].schema_chars
     budgets = ExposureBudgets(visible_soft_chars=resident + cron, visible_hard_chars=resident + cron)
-    with use(_registry(ResidentCandidate("web_search", 1))):
+    registry = _registry(ResidentCandidate("web_search", 1))
+    registry.add_tool_pack(IntentToolPack("platform.automation", AUTOMATION))
+    with use(registry):
         plan = portable_plan(catalog, agent_name="build",
                              signals=ExposureSignals(user_task_text="每天提醒我"))
         result = apply_exposure_budget(catalog, plan, budgets=budgets)

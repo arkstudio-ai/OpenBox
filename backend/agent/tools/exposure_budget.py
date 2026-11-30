@@ -306,11 +306,10 @@ def apply_exposure_budget(
         )
     _validate_inputs(catalog, plan)
 
-    from agent.tools.exposure import BROWSER_ACTION_CHILD_IDS, LEGACY_INTENT_TABLE
+    from agent.tools.exposure import BROWSER_ACTION_CHILD_IDS
 
     # Rank pack members by the table the plan was routed with (B3).
-    pack_table = plan.pack_table or LEGACY_INTENT_TABLE
-    pack_rank, pack_precedence = pack_table.rank, pack_table.precedence
+    pack_rank, pack_precedence = plan.pack_table.rank, plan.pack_table.precedence
 
     original_reasons = dict(plan.reasons)
     classified = {

@@ -16,16 +16,12 @@ from types import MappingProxyType
 from typing import Iterable, Literal, Mapping
 
 from agent.tools.intent_packs import (
-    IntentPack,
     IntentPackTable,
     IntentRequest,
     registered_intent_packs,
     registered_resident_candidates,
 )
-from core.log import create_logger
 from tool.framework.tool import ToolInfo
-
-log = create_logger("agent.tool_exposure")
 
 
 ToolSource = Literal["builtin", "custom", "mcp", "synthetic"]
@@ -67,53 +63,6 @@ AGENT_RESIDENT_IDS: Mapping[str, frozenset[str]] = MappingProxyType({
     "explore": frozenset({"bash", "read", "glob", "grep"}),
     "general": frozenset({"bash", "read", "glob", "grep", "skill", "skill_search", "memory_prepare", "memory_search", "memory_read_sources", "memory_read_more", "current_task_state"}),
 })
-
-# The kernel's built-in intent-pack table, used while
-# agent_tuning.domain_intent_packs is off. With the switch on the planner reads
-# the same packs from the domain packages' tool packs instead
-# (agent/intent_packs.py; tool/domain_packs.py, video/tool_pack.py); this copy
-# and its triggers below go with the switch.
-#
-# Pack members are listed most important first: when a budget cannot hold a
-# whole pack, the budgeter keeps them in this order and defers the rest to
-# discovery (agent/tool_exposure_budget.py).
-INTENT_PACKS: Mapping[str, tuple[str, ...]] = MappingProxyType({
-    "planning": ("todo_write", "todo_read", "plan_enter"),
-    "efficiency": ("batch", "multiedit"),
-    "research": ("web_search", "web_fetch"),
-    # The composite needs the normal image child materialized in this exact
-    # request. Bash is resident; missing children remain fail-closed under a
-    # constrained wire budget instead of silently widening execution rights.
-    "browser": ("browser_action", "view_image", "browser_mode", "computer", "desktop_takeover"),
-    "vision": ("view_image",),
-    "delivery": ("share_file", "image_to_pdf"),
-    "automation": ("cron",),
-    "image": ("image_gen", "view_image", "image_to_pdf", "example_pick"),
-    "video": (
-        # Generate, recover and deliver first: an in-progress production needs
-        # these to fetch completed clips without resubmitting (and paying) again.
-        "video_generate",
-        "share_file",
-        "video_compose",
-        "music_search",
-        "video_transcribe",
-        "video_analyze",
-        "footage_analyze",
-        "creator_context",
-        "image_gen",
-        "hot_trends",
-        "desktop_publish",
-        "autopilot_run",
-        "example_pick",
-    ),
-    "skill_admin": ("skill_manage", "share_file"),
-})
-
-# When several packs compete for the same budget, their equally ranked members
-# are taken in this order: paid video outputs first, then delivery, browser
-# workflows and todo bookkeeping, then every other pack.
-PACK_PRECEDENCE = ("video", "delivery", "browser", "planning")
-
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _SPACE = re.compile(r"\s+")
@@ -184,8 +133,8 @@ class ExposurePlan:
     strategy: str
     schema_chars: int
     # The intent packs this plan was routed with, so the budgeter ranks pack
-    # members by the same table. None: the kernel's legacy table.
-    pack_table: IntentPackTable | None = None
+    # members by that snapshot even if the registry is later replaced.
+    pack_table: IntentPackTable = field(default_factory=registered_intent_packs)
 
     def __post_init__(self) -> None:
         direct = set(self.direct_ids)
@@ -206,7 +155,7 @@ class ExposureSignals:
     browser_workflow_active: bool = False
     deliverable_asset_ids: tuple[str, ...] = ()
     signal_errors: tuple[str, ...] = ()
-    # Selects agent_tuning switches (domain_intent_packs); never a routing input.
+    # Selects the workspace rollout of resident_tool_promotion.
     workspace_id: str = ""
 
 
@@ -391,110 +340,38 @@ def intent_request(signals: ExposureSignals) -> IntentRequest:
     )
 
 
-_IMAGE_ATTACHMENTS = frozenset({"image", "photo", "screenshot", "png", "jpg", "jpeg", "webp"})
-_VIDEO_ATTACHMENTS = frozenset({"video", "mp4", "mov", "m4v", "quicktime"})
-
-# Triggers of the legacy table (see INTENT_PACKS). The domain declarations in
-# tool/domain_packs.py and video/tool_pack.py carry the same expressions.
-_LEGACY_REQUESTED = {
-    "research": lambda request: bool(request.urls or re.search(
-        r"\b(search|research|verify|latest|docs?)\b|搜索|查证|最新|文档|查找|检索|溯源|原片|出处", request.text)),
-    "browser": lambda request: bool(re.search(r"browser|网页|浏览器|桌面|点击", request.text)),
-    "planning": lambda request: bool(re.search(r"\bplan\b|计划|多步骤|分阶段", request.text)),
-    "automation": lambda request: bool(re.search(r"每天|每周|每月|定时|周期|提醒|监控|cron|schedule", request.text)),
-    "image": lambda request: bool(request.attachment_kinds & _IMAGE_ATTACHMENTS or re.search(
-        r"生成.{0,8}(图片|图像)|画一|改图|image", request.text)),
-    # 你拍我剪 speaks of cutting footage, not of video: 「素材传好了，帮我剪」「就这么剪」.
-    "video": lambda request: bool(request.attachment_kinds & _VIDEO_ATTACHMENTS or re.search(
-        r"视频|短片|口播|成片|video|字幕|逐字稿|剪辑|剪成|帮我剪|这么剪|素材", request.text)),
-    "delivery": lambda request: bool(re.search(r"下载|导出|交付|share file", request.text)),
-    "skill_admin": lambda request: bool(re.search(
-        r"(?:创建|导入|导出|制作).{0,12}(?:skill|技能)", request.text, re.IGNORECASE)),
-}
-_LEGACY_ACTIVE = {
-    "browser": lambda signals: signals.browser_workflow_active,
-    "planning": lambda signals: signals.has_open_todos,
-    "video": lambda signals: signals.has_active_video_production or signals.has_active_video_job,
-    "delivery": lambda signals: bool(signals.deliverable_asset_ids),
-}
-
-#: The legacy table as an IntentPackTable: table order is INTENT_PACKS order;
-#: members are checked for the platform plane only, as before.
-LEGACY_INTENT_TABLE = IntentPackTable(
-    packs=tuple(
-        IntentPack(name, members, when_requested=_LEGACY_REQUESTED.get(name),
-                   when_active=_LEGACY_ACTIVE.get(name))
-        for name, members in INTENT_PACKS.items()
-    ),
-    precedence_order=PACK_PRECEDENCE + tuple(name for name in INTENT_PACKS if name not in PACK_PRECEDENCE),
-    builtin_only=False,
-)
-
-
 def _promotion_enabled(signals: ExposureSignals) -> bool:
     from core.config import agent_tuning_enabled
 
     return agent_tuning_enabled("resident_tool_promotion", signals.workspace_id or None)
 
 
-_empty_table_logged = False
-
-
-def intent_table_for(signals: ExposureSignals) -> IntentPackTable:
-    """The domain packages' table while ``domain_intent_packs`` is on, else the legacy one."""
-    global _empty_table_logged
-    from core.config import agent_tuning_enabled
-
-    if agent_tuning_enabled("domain_intent_packs", signals.workspace_id or None):
-        table = registered_intent_packs()
-        if not table.packs and not _empty_table_logged:
-            # An entry point that registers no domain tool packs preloads
-            # nothing; discovery still finds every tool. Say so once.
-            _empty_table_logged = True
-            log.warning("domain_intent_packs is on but no tool pack declares intent packs; "
-                        "nothing is preloaded (register them as main.py does)")
-        return table
-    return LEGACY_INTENT_TABLE
-
-
 def route_product_state_packs(
     signals: ExposureSignals, table: IntentPackTable | None = None,
 ) -> tuple[str, ...]:
     """Return packs required to resume durable product state safely."""
-    return (table or LEGACY_INTENT_TABLE).active(signals)
+    return (table or registered_intent_packs()).active(signals)
 
 
 def route_explicit_intent_packs(
     signals: ExposureSignals, table: IntentPackTable | None = None,
 ) -> tuple[str, ...]:
     """Return packs requested by the current user text or attachments."""
-    return (table or LEGACY_INTENT_TABLE).requested(intent_request(signals))
+    return (table or registered_intent_packs()).requested(intent_request(signals))
 
 
 def route_intent_packs(
     signals: ExposureSignals, table: IntentPackTable | None = None,
 ) -> tuple[str, ...]:
     """Compatibility union of explicit intent and durable product state."""
-    active_table = table or LEGACY_INTENT_TABLE
+    active_table = table or registered_intent_packs()
     packs = set(route_explicit_intent_packs(signals, active_table))
     packs.update(route_product_state_packs(signals, active_table))
     return tuple(name for name in active_table.names if name in packs)
 
 
-def pack_rank(tool_id: str, pack: str | None) -> int:
-    """Position of a tool in its legacy pack (most important first); unknown last."""
-    return LEGACY_INTENT_TABLE.rank(tool_id, pack)
-
-
-def pack_precedence(pack: str | None) -> int:
-    return LEGACY_INTENT_TABLE.precedence(pack)
-
-
-def _pack_member_allowed(entry: CatalogEntry | None, table: IntentPackTable) -> bool:
-    """Only platform-plane tools are preloaded; the domain table also requires built-ins."""
-    if entry is None or entry.plane != "platform":
-        return False
-    return not table.builtin_only or entry.source == "builtin"
+def _pack_member_allowed(entry: CatalogEntry | None) -> bool:
+    return entry is not None and entry.plane == "platform" and entry.source == "builtin"
 
 
 def preferred_editor_id(model_id: str, eligible_ids: Iterable[str]) -> str | None:
@@ -571,12 +448,11 @@ def portable_plan(
             direct.add(tool_id)
             reasons[tool_id] = "revealed"
 
-    # Sandbox and MCP tools never enter a pack, whichever table names them.
-    table = intent_table_for(signals)
+    table = registered_intent_packs()
     for pack_name in route_explicit_intent_packs(signals, table):
         for tool_id in table.members(pack_name):
             entry = catalog.entries.get(tool_id)
-            if not _pack_member_allowed(entry, table):
+            if not _pack_member_allowed(entry):
                 continue
             direct.add(tool_id)
             if reasons.get(tool_id) not in {"resident", "model_editor"}:
@@ -588,7 +464,7 @@ def portable_plan(
     for pack_name in route_product_state_packs(signals, table):
         for tool_id in table.members(pack_name):
             entry = catalog.entries.get(tool_id)
-            if not _pack_member_allowed(entry, table):
+            if not _pack_member_allowed(entry):
                 continue
             direct.add(tool_id)
             if reasons.get(tool_id) not in {"resident", "model_editor"}:
@@ -648,7 +524,7 @@ def portable_plan(
         reasons={tool_id: reasons[tool_id] for tool_id in direct_ids},
         strategy="portable",
         schema_chars=sum(catalog.entries[tool_id].schema_chars for tool_id in direct_ids),
-        pack_table=None if table is LEGACY_INTENT_TABLE else table,
+        pack_table=table,
     )
 
 

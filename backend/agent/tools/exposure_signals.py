@@ -255,9 +255,7 @@ async def collect_exposure_signals(
     A failed product-state probe may reuse only that probe's most recent,
     unexpired boolean for the same user and session.  A successful result,
     including an explicit ``False``, always replaces the fallback.
-    ``workspace_id`` is carried through only to select agent_tuning switches
-    (``domain_intent_packs``, ``resident_tool_promotion``); it is read
-    nowhere else and queries nothing.
+    ``workspace_id`` scopes the separate resident_tool_promotion setting.
     """
 
     from agent.tools.exposure import ExposureSignals

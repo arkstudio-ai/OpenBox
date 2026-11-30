@@ -14,15 +14,11 @@ The kernel owns the mechanism only:
 - the order packs are attributed and compete for budget (``IntentPackTable``);
 - the rule that only platform-plane built-ins are preloaded. A sandbox or MCP
   tool never enters a pack, whatever a declaration names
-  (agent/tool_exposure.py checks every member against the eligible catalogue).
+  (agent/tools/exposure.py checks every member against the eligible catalogue).
 
-Which tools form a pack and when it applies is declared by the domain package
-that owns those tools, through the optional ``intent_packs()`` method of its
-ToolPack (agent/extensions.py). The kernel never imports a domain package; the
-entry point registers them (main.py ``_build_kernel_extensions``). The
-declarations are read while ``agent_tuning.domain_intent_packs`` is on; with
-it off the planner keeps the kernel's built-in table, which goes with the
-switch.
+Each domain declares its packs through ToolPack.intent_packs(). Production
+registers those tool packs in kernel_plugins.py. Every workspace uses the
+declarations from its installed registry.
 """
 from __future__ import annotations
 
@@ -102,18 +98,13 @@ def _holds(predicate, value, pack: str) -> bool:
 
 @dataclass(frozen=True)
 class IntentPackTable:
-    """The packs one plan routes with, in table order.
-
-    ``builtin_only`` admits only members whose catalogue entry is a
-    platform-plane built-in; the kernel's legacy table checked the plane only.
-    """
+    """The installed declarations, ordered for routing and budget allocation."""
 
     packs: tuple[IntentPack, ...] = ()
     precedence_order: tuple[str, ...] = ()
-    builtin_only: bool = True
 
     @classmethod
-    def of(cls, packs: Iterable[IntentPack], *, builtin_only: bool = True) -> "IntentPackTable":
+    def of(cls, packs: Iterable[IntentPack]) -> "IntentPackTable":
         indexed = list(enumerate(packs))
         seen: set[str] = set()
         unique = []
@@ -128,7 +119,7 @@ class IntentPackTable:
                         if pack.precedence is not None)
         precedence = tuple(name for _precedence, _position, name in ranked)
         precedence += tuple(pack.name for pack in ordered if pack.name not in precedence)
-        return cls(ordered, precedence, builtin_only)
+        return cls(ordered, precedence)
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -238,7 +229,7 @@ def registered_intent_packs() -> IntentPackTable:
                       getattr(tool_pack, "name", type(tool_pack).__name__), type(exc).__name__)
             continue
         declared.extend(packs)
-    table = IntentPackTable.of(declared, builtin_only=True)
+    table = IntentPackTable.of(declared)
     _registered = (registry, table)
     return table
 

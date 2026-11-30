@@ -278,8 +278,8 @@ def test_args_validation_and_registration():
         HotTrendsArgs(source="douhot", board="nope")
     assert get_source("douhot").board("search_rising").code == 3002
     from agent.agent import AGENTS, BUILD_ONLY_WORKFLOW_TOOLS
-    from agent.tool_exposure import INTENT_PACKS
+    from agent.tools.intent_packs import registered_intent_packs
     from tool.hot_trends import hot_trends_tool
     assert "hot_trends" in BUILD_ONLY_WORKFLOW_TOOLS and "hot_trends" in AGENTS["build"].tools
-    assert "hot_trends" in INTENT_PACKS["video"]
+    assert "hot_trends" in registered_intent_packs().members("video")
     assert hot_trends_tool.sandbox_required is False and hot_trends_tool.parallel_safe is False

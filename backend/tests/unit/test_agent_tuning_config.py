@@ -99,8 +99,7 @@ def test_environment_override_rejects_non_boolean(monkeypatch):
 
 
 # Round 2 (docs/KERNEL_DSH_COMPARISON_20261128.md section 21, table B: B3-B5).
-ROUND_TWO_SWITCHES = ("domain_intent_packs", "batch_tool_fetch", "resident_tool_promotion",
-                      "unified_skill_registry")
+ROUND_TWO_SWITCHES = ("batch_tool_fetch", "resident_tool_promotion", "unified_skill_registry")
 
 
 def test_round_two_tool_exposure_and_skill_switches_exist_and_default_off(tuning):
@@ -150,11 +149,11 @@ def test_cleanup_switches_have_environment_overrides(monkeypatch, name):
 
 # Per-switch rollout lists: one switch at a time, in place of the shared ``workspaces``.
 
-#: What gw2 runs since 2026-11-29 11:18 (4bb0d546:docs/DEPLOY.md): 14 switches and 4 internal workspaces, no rollout.
+#: The remaining switches from gw2's internal profile in release 19702f65.
 PRODUCTION_SWITCHES = (
     "relaxed_prompt", "consistent_prompt_rules", "tool_name_listing", "resident_skill_catalogue",
     "skill_reload_dedupe", "prune_stale_skill_copies", "skill_mention_rule", "accepted_time_outside_system_prompt",
-    "unified_base_prompt", "stable_prompt_prefix", "domain_intent_packs", "batch_tool_fetch",
+    "unified_base_prompt", "stable_prompt_prefix", "batch_tool_fetch",
     "resident_tool_promotion", "unified_skill_registry",
 )
 INTERNAL = ["ws_internal_1", "ws_internal_2", "ws_internal_3", "ws_internal_4"]
@@ -169,6 +168,27 @@ def test_production_config_without_rollout_keeps_the_shared_workspace_list(confi
         assert [agent_tuning_enabled(name, workspace) for workspace in INTERNAL] == [on] * 4
         assert agent_tuning_enabled(name, "ws_customer") is False
         assert agent_tuning_enabled(name, None) is False
+
+
+@pytest.mark.parametrize("legacy_value", [False, True])
+def test_config_load_discards_retired_intent_settings(config_files, monkeypatch, legacy_value):
+    config_files.project_file.write_text(json.dumps({"agent_tuning": {
+        "domain_intent_packs": legacy_value, "relaxed_prompt": True, "batch_tool_fetch": True,
+        "workspaces": ["shared"], "rollout": {"domain_intent_packs": ["old"], "batch_tool_fetch": ["pilot"]},
+    }}))
+    if legacy_value:
+        monkeypatch.setenv("AGENT_TUNING_DOMAIN_INTENT_PACKS", "false")
+        monkeypatch.setenv("AGENT_TUNING_ROLLOUT_DOMAIN_INTENT_PACKS", "all")
+
+    tuning = config_mod.get_config().agent_tuning
+    assert "domain_intent_packs" not in tuning.model_dump()
+    assert tuning.rollout == {"batch_tool_fetch": ["pilot"]}
+    assert agent_tuning_enabled("relaxed_prompt", "shared")
+    assert not agent_tuning_enabled("relaxed_prompt", "pilot")
+    assert agent_tuning_enabled("batch_tool_fetch", "pilot")
+    assert not agent_tuning_enabled("batch_tool_fetch", "shared")
+    with pytest.raises(KeyError, match="domain_intent_packs"):
+        agent_tuning_enabled("domain_intent_packs", "old")
 
 
 def test_rollout_list_gives_one_switch_its_own_workspaces(tuning):
@@ -206,7 +226,8 @@ def test_a_rollout_entry_does_not_turn_its_switch_on(tuning):
 
 @pytest.mark.parametrize("rollout", [{"relaxed_promt": "all"}, {"workspaces": "all"}, {"rollout": ["ws_a"]}])
 def test_rollout_of_an_unknown_switch_fails_at_load(config_files, rollout):
-    config_files.project_file.write_text(json.dumps({"agent_tuning": {"relaxed_prompt": True, "rollout": rollout}}))
+    config_files.project_file.write_text(json.dumps({"agent_tuning": {
+        "relaxed_prompt": True, "rollout": {"domain_intent_packs": "all", **rollout}}}))
     with pytest.raises(ValidationError, match="unknown switches: " + next(iter(rollout))):
         config_mod.get_config()
 

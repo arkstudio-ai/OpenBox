@@ -258,10 +258,10 @@ async def test_no_audio_skips_transcription_and_unparseable_model_output_fails_c
 
 def test_tool_is_registered_exposed_and_build_only():
     from agent.agent import AGENTS, BUILD_ONLY_WORKFLOW_TOOLS
-    from agent.tool_exposure import INTENT_PACKS
+    from agent.tools.intent_packs import registered_intent_packs
 
     assert "video_analyze" in BUILD_ONLY_WORKFLOW_TOOLS and "video_analyze" in AGENTS["build"].tools
-    assert "video_analyze" in INTENT_PACKS["video"]
+    assert "video_analyze" in registered_intent_packs().members("video")
     from agent.processor import _needs_runtime_preparation
     tool = va.video_analyze_tool
     for args, expected in [

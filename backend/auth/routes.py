@@ -588,7 +588,7 @@ async def update_preferences(body: PreferencesUpdate, current_user: dict = Depen
     # upload endpoint, never supplied through arbitrary preference JSON.
     if isinstance(fields.get("extra"), dict):
         fields["extra"].pop("assistant_companion", None)
-    from session.image_pref import KEY, options
+    from image.preferences import KEY, options
     from core.config import get_config
     chosen = fields.pop(KEY, None)
     if chosen is None and KEY in (fields.get("extra") or {}):

@@ -275,8 +275,8 @@ class _Run:
         "agent_name", "agent_def", "original_model", "retry_model",
         # first set in _assemble_step_tools
         "config_rules", "platform_guard_rules", "requested_exposure_mode", "exposure_mode",
-        "session_workdir", "resolved_step_tools", "restrict_guided_tools", "turn_instruction",
-        "guided_action", "assistant_view", "reserved_tools", "restrictions",
+        "session_workdir", "resolved_step_tools", "workflow",
+        "assistant_view", "reserved_tools", "restrictions",
         "withheld_tools", "isolated", "prompt_tools", "tool_listing",
         "resident_prompts",  # (provider name, text) of the static tools' resident prompt text (A4)
         "sandbox_catalogue_availability", "effective_authority", "structured", "output_schema",
@@ -287,7 +287,7 @@ class _Run:
         # first set in _gather_step_context
         "contributions", "read_scope_logged",
         # first set in _build_step_system
-        "system", "light_fragment", "step_context",
+        "system", "step_context",
         # first set in _bind_provider_tools
         "payload_dialect", "replay_provider_to_canonical", "provider_binding_digest",
         "native_plan", "capability_key", "current_wire_by_canonical", "prev_assistant_agent",
@@ -1037,11 +1037,9 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
         r.inherited_authority,
     )
     static_tools = eligible_tools
-    from light.production_form import restrict_guided_tools, turn_action, turn_instruction
-    r.restrict_guided_tools = restrict_guided_tools
-    r.turn_instruction = turn_instruction
-    r.guided_action = turn_action(r.session, r.last_user)
-    eligible_tools = restrict_guided_tools(eligible_tools, r.session, r.guided_action)
+    from agent.catalogue_sources import step_workflow
+    r.workflow = step_workflow(r.session, r.last_user)
+    eligible_tools = r.workflow.tools(eligible_tools)
     # The kind's view of this step (the assistant's turn mode) narrows the tools to
     # its scope; tools reserved to other kinds are never offered here.
     r.assistant_view = await r.kind_policy.step_view(KindStep(
@@ -1058,7 +1056,7 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
     # Prompt text (A2, A3) names tools from the session's static
     # whitelist, never from this step's guided, repair or recovery
     # narrowing above, so the system prompt stays stable across steps.
-    r.prompt_tools = restrict_guided_tools(static_tools, r.session, None)
+    r.prompt_tools = r.workflow.tools(static_tools, for_prompt=True)
     if r.reserved_tools:
         r.prompt_tools = {name: tool for name, tool in r.prompt_tools.items()
                         if tool.id not in r.reserved_tools}
@@ -1195,7 +1193,6 @@ async def _bind_step_context(r: _Run) -> "_StepFlow | None":
     if r.last_user.id not in r.device_locales:
         r.device_locales[r.last_user.id] = await device_locale_for_turn(r.user_id, r.last_user)
     r.device_locale = r.device_locales[r.last_user.id]
-    from light.video_language import render_output_language
 
     r.ctx = ToolContext(
         session_id=r.session_id,
@@ -1203,8 +1200,6 @@ async def _bind_step_context(r: _Run) -> "_StepFlow | None":
         run_generation=r.lease.generation,
         user_id=r.user_id,
         timezone=r.device_locale.timezone,
-        guided_video_render=r.guided_action == "render" and r.session.light_entry == "video",
-        production_output_language=render_output_language(r.session),
         workspace_id=r.session.workspace_id,
         project_id=r.session.project_id or "",
         agent_id=r.agent_name,
@@ -1230,6 +1225,7 @@ async def _bind_step_context(r: _Run) -> "_StepFlow | None":
         ),
         _subagent_authority_snapshot=r.effective_authority.to_json(),
     )
+    r.workflow.bind_context(r.ctx)
     recording.attach(r.ctx, r.step_traces[r.step].derive(request_id=r.last_step_requests.get(r.step))
                      if r.step in r.step_traces else None)
 
@@ -1280,7 +1276,7 @@ async def _activate_tool_catalog(r: _Run, resolved, call_ctx):
     # Same static authority as initial resolution. Never add a
     # newly found tool to this response's execution lookup.
     permitted = restrict_tools(resolved.tools, r.inherited_authority)
-    permitted = r.restrict_guided_tools(permitted, r.session, r.guided_action)
+    permitted = r.workflow.tools(permitted)
     allowed = r.kind_policy.view_tools(r.assistant_view) if r.assistant_view is not None else None
     permitted = _step_tool_scope(r, permitted, allowed)
     discovered = assemble_tool_runtime(permitted, mode=r.exposure_mode,
@@ -1399,26 +1395,12 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
     # in one trailing platform-context message (agent/prompts/layout.py).
     from agent.prompts.layout import place_step_fragments, stable_prefix_enabled
     stable = stable_prefix_enabled(r.session.workspace_id)
-    step_fragments: list[str] = []
-    try:
-        from light.prompt import light_mode_fragment
-        r.light_fragment = await light_mode_fragment(
-            r.user_id, r.session, lang=r.device_locale.language,
-            look_context=r.ctx if r.step == 1 and r.guided_action == "render" else None,
-            step_parts=step_fragments if stable else None,
-        )
-    except Exception as exc:  # the guided chrome is optional; the chat must still run
-        r.light_fragment = ""
-        step_fragments.clear()
-        log.warning(f"light prompt fragment skipped: {type(exc).__name__}")
-    if r.light_fragment:
-        r.system.append(r.light_fragment)
-    elif r.device_locale.language and agent_session_kind(r.agent_def.name) is None:
-        # A bound agent's prompt (agent.extensions.SessionKindPolicy.system_prompt) carries its own.
-        from light.prompt import output_language_line
-        r.system.append(output_language_line(r.device_locale.language))
-    if r.guided_action:
-        step_fragments.append(r.turn_instruction(r.session, r.guided_action))
+    workflow_fragment, step_fragments = await r.workflow.prompt(
+        user_id=r.user_id, language=r.device_locale.language, ctx=r.ctx, first_step=r.step == 1,
+        stable=stable, include_language=agent_session_kind(r.agent_def.name) is None,
+    )
+    if workflow_fragment:
+        r.system.append(workflow_fragment)
     for restriction, state in r.restrictions:
         step_fragments.append(restriction.instruction(state))
     if r.continuation is not None:
@@ -1757,7 +1739,7 @@ async def _build_projected_llm_messages(
     result = await resolve_images(result, r.model_id,
         media_sources=media_sources, media_inputs=inline_media,
         resource_images=r.ctx._resource_image_inputs, image_inputs=r.ctx._image_input_uris,
-        compact_generated=(r.guided_action == "render" and getattr(r.session, "light_entry", None) == "video"))
+        compact_generated=r.workflow.compact_generated)
     if r.assistant_view is not None and not for_compaction:
         r.kind_policy.request_built(r.assistant_view, r.ctx, result)
     return result
@@ -1847,7 +1829,7 @@ async def _size_step_request(r: _Run) -> "_StepFlow | None":
 
     r.pressure.begin_step(r.model_id, stage_summary_allowed=(
         r.session.kind == "normal" and r.agent_name == "build"
-        and not getattr(r.session, "api_key_id", None) and not r.guided_action
+        and not getattr(r.session, "api_key_id", None) and not r.workflow.active
     ))
 
     r.user_variant = None
@@ -2386,18 +2368,12 @@ async def _settle_step_result(r: _Run) -> "_StepFlow | None":
     # it arrived through a synthetic tool call. It must pass through
     # the same StepFinish gateway as ordinary stop/tool-call results.
     r.finish_reason = "stop" if r.structured_complete else r.result.finish_reason
-    from light.production_form import finished_guided_action
-    guided_receipt = finished_guided_action(r.guided_action, r.result.completed_tool_parts)
-    r.guided_complete = guided_receipt is not None and not r.abort.is_set()
-    if r.guided_complete:
-        if guided_receipt.status == "error":
-            r.finish_reason, r.failed = "error", True
-            r.assistant_info.error = {
-                "code": "GUIDED_PRODUCTION_PAUSED",
-                "message": guided_receipt.error or guided_receipt.output or "制作已暂停",
-            }
-        else:
-            r.finish_reason = "stop"
+    settlement = None if r.abort.is_set() else r.workflow.settlement(r.result.completed_tool_parts)
+    r.guided_complete = settlement is not None
+    if settlement is not None:
+        r.finish_reason, error = settlement
+        if error is not None:
+            r.failed, r.assistant_info.error = True, error
     r.coordinated = False
     if (r.assistant_view is not None and r.finish_reason in {"tool_calls", "tool-calls"}
             and not r.abort.is_set()):

@@ -92,9 +92,13 @@ class ProductPersona:
 
 
 class LightPromptPlugin:
-    """Registers the product-form persona section."""
+    """Registers the Light persona, example picker and guided production tools."""
 
     name = "light.prompt"
 
     def register(self, registry) -> None:
+        from light.tool_catalog import LightToolCatalog
+        from tool.example_pick import CARD
+        registry.add_card_kind(CARD)
+        registry.add_tool_catalog(LightToolCatalog())
         registry.add_prompt_section(ProductPersona())

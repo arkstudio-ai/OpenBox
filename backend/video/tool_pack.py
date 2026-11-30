@@ -1,13 +1,4 @@
-"""When the video workflow's tools are preloaded (B3, agent/intent_packs.py).
-
-The video pack is preloaded when the user asks for video work (or attaches a
-video), and pinned while a production or a provider job of the session is
-unfinished, so recovery controls never depend on discovery. The tools are
-still registered by tool/registry.py. main.py registers ``VideoToolPacks``;
-the planner reads the declaration while ``agent_tuning.domain_intent_packs``
-is on. Members and trigger match the kernel's legacy table until it goes with
-the switch (tests/unit/test_domain_intent_packs.py).
-"""
+"""Video tool definitions, model switching card and intent-based preloading."""
 from __future__ import annotations
 
 import re
@@ -55,4 +46,21 @@ class VideoToolPacks:
     name = "video"
 
     def register(self, registry) -> None:
+        from tool.video_model_card import CARD
+        registry.add_card_kind(CARD)
+        registry.add_tool_catalog(VideoToolCatalog())
         registry.add_tool_pack(IntentToolPack("video", VIDEO))
+
+
+class VideoToolCatalog:
+    name = "video"
+    insert_before = "hot_trends"
+
+    def tools(self):
+        from tool.video_production import video_generate_tool, video_transcribe_tool
+        from tool.video_compose import video_compose_tool
+        from tool.music_search import music_search_tool
+        from tool.video_analyze import video_analyze_tool
+        from tool.footage_analyze import footage_analyze_tool
+
+        return [video_generate_tool, video_transcribe_tool, video_compose_tool, music_search_tool, video_analyze_tool, footage_analyze_tool]

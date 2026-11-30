@@ -827,3 +827,76 @@ def test_menu_and_poster_use_the_artwork_language_and_keep_confirmed_text():
     assert "Artwork and newly written copy language: Vietnamese" in prompt
     assert "Món mới, vị quen" in prompt and "Gỏi cuốn tôm tươi" in prompt
     assert "currency symbols and separators" in prompt
+
+
+@pytest.mark.parametrize("entry,template,action,expected", [
+    ("poster", "", "prepare", "light_production_form"),
+    ("poster", "", "render", "image_gen"),
+    ("video", "gallery_wishes", "render", "light_gallery"),
+])
+def test_guided_receipt_requires_the_tool_and_action_bound_to_this_button(entry, template, action, expected):
+    from types import SimpleNamespace
+    from light.workflow import ProductionTurn
+    from models.message import TextPart
+    from tool.video_template import GALLERY_WISHES
+
+    session = SimpleNamespace(light_entry=entry, light_production={"template": GALLERY_WISHES if template else ""})
+    user = SimpleNamespace(parts=[TextPart(text="button", origin="human",
+        origin_ref={"entrypoint": "light_production", "action": action})])
+    workflow = ProductionTurn(session, user)
+    def part(tool, marker, status):
+        return SimpleNamespace(canonical_tool_id=tool, metadata={"guided_action_finished": marker},
+                               status=status, error="original pause reason", output="")
+
+    assert workflow.settlement([part(expected, action, "completed")]) == ("stop", None)
+    assert workflow.settlement([part(expected, action, "error")]) == (
+        "error", {"code": "GUIDED_PRODUCTION_PAUSED", "message": "original pause reason"})
+    assert workflow.settlement([part("light_wan_story", action, "completed")]) is None
+    assert workflow.settlement([part(expected, "other", "completed")]) is None
+    assert workflow.settlement([part(expected, action, "waiting_input")]) is None
+
+
+
+def test_saved_image_channel_preferences_share_the_legacy_module_identity():
+    from image import preferences
+    from session import image_pref
+    from session.image_pref import selected
+
+    assert image_pref is preferences
+    assert selected is preferences.selected
+
+
+
+@pytest.mark.parametrize("light_first", [True, False])
+async def test_specific_workflow_precedes_plain_chat_defaults_in_any_plugin_order(light_first):
+    from agent import extensions as ext
+    from agent.catalogue_sources import step_workflow
+    from light.prompt import output_language_line
+    from light.tool_catalog import LightToolCatalog
+
+    owned = object()
+    class OtherCatalog:
+        name = "other"
+
+        def tools(self):
+            return []
+
+        def turn_workflow(self, session, _user):
+            return owned if session.other else None
+
+    registry = ext.KernelExtensions()
+    light, other = LightToolCatalog(), OtherCatalog()
+    for catalog in ((light, other) if light_first else (other, light)):
+        registry.add_tool_catalog(catalog)
+    session = SimpleNamespace(kind="normal", light_entry=None, light_production=None, other=True)
+    with ext.use(registry):
+        assert step_workflow(session, None) is owned
+        session.light_entry = "poster"
+        with pytest.raises(ValueError, match="Conflicting turn_workflow owners"):
+            step_workflow(session, None)
+        session.light_entry, session.other = None, False
+        ordinary = step_workflow(session, None)
+        tools = {key: SimpleNamespace(id=key) for key in ("read", "light_gallery", "light_production_form")}
+        assert list(ordinary.tools(tools)) == ["read"]
+        assert await ordinary.prompt(user_id=None, language="vi", ctx=None, first_step=True,
+                                     stable=True, include_language=True) == (output_language_line("vi"), [])

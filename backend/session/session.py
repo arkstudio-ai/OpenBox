@@ -101,13 +101,13 @@ def _stored_token_usage(value) -> TokenUsage | None:
 
 def _orm_to_session(row: SessionORM) -> Session:
     """Convert a SessionORM row to a Pydantic Session model."""
-    from light.production_title import production_title
+    from agent.catalogue_sources import session_display_title
 
     return Session(
         id=row.id,
         user_id=row.user_id,
         workspace_id=row.workspace_id,
-        title=production_title(row),
+        title=session_display_title(row),
         agent=row.agent or "build",
         model=row.model or "",
         variant=getattr(row, "variant", None),

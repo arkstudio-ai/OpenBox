@@ -368,6 +368,8 @@ class AssistantPlugin:
         # (assistant/session_kind.py, docs/kernel-refactor/assistant-session-kind.md).
         # The three blocks register into different slots (the two run participants
         # define different methods), so their order changes no call point.
+        from assistant.tool_catalog import AssistantToolCatalog
+        registry.add_tool_catalog(AssistantToolCatalog())
         _register_session_kind(registry)
 
 

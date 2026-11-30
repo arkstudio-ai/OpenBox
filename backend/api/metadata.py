@@ -58,7 +58,7 @@ async def get_config():
     from agent.vision import supports_vision
     from voice.config import enabled as voice_enabled
     from assistant.voice_messages import enabled as voice_input_enabled
-    from session.image_pref import options as image_options
+    from image.preferences import options as image_options
 
     models = _chat_models(
         config,

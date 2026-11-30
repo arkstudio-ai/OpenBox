@@ -1475,7 +1475,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
     set_call_state(ctx, "image_capture", None)
 
     try:
-        from session.image_pref import selected
+        from image.preferences import selected
         channel = channel or await selected(ctx.user_id)
         target, settings = _configured_target() if channel == "default" else _configured_target(channel)
     except Exception as exc:

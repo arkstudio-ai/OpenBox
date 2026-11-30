@@ -25,12 +25,25 @@ REFERENCE_COPY_LIMIT = 2400
 GALLERY_REFERENCE_COPY_LIMIT = 2520
 
 
-def finished_guided_action(action, parts):
+def finished_guided_action(action, parts, *, session=None):
     """Only the bound native tool may settle a guided button action."""
     if action not in {"prepare", "render"}:
         return None
+    allowed = {"light_wan_story", "light_gallery"}
+    if session is not None:
+        form = getattr(session, "light_production", None) or {}
+        entry = getattr(session, "light_entry", None)
+        if entry == "video" and form.get("template") == GALLERY_WISHES and not form.get("agent_recipe"):
+            allowed = {"light_gallery"} if action == "render" else set()
+        elif (entry == "video" and form.get("template") in wan_story.TEMPLATES
+              and not (form.get("builtin_h3") or form.get("agent_recipe"))):
+            allowed = {"light_wan_story"}
+        elif entry == "poster":
+            allowed = {"image_gen" if action == "render" else "light_production_form"}
+        else:
+            return None
     return next((part for part in parts
-                 if getattr(part, "canonical_tool_id", None) in {"light_wan_story", "light_gallery"}
+                 if getattr(part, "canonical_tool_id", None) in allowed
                  and (getattr(part, "metadata", None) or {}).get("guided_action_finished") == action
                  and getattr(part, "status", None) in {"completed", "error"}), None)
 

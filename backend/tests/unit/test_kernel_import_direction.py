@@ -41,7 +41,7 @@ LAYERS = {
     "exec+ext": "sandbox lsp mcp skill",
     "memory": "memory wiki_compiler",
     "platform-services": "auth billing trajectory cron notifications project assets",
-    "products": "assistant voice light video platforms publish trends autopilot store",
+    "products": "assistant voice light image video platforms publish trends autopilot store",
     "interface": "api main kernel_plugins",
 }
 # Lowest first. The kernel may import only the layers in KERNEL_MAY_IMPORT.

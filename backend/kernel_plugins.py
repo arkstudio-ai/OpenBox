@@ -41,7 +41,7 @@ def production_extensions() -> KernelExtensions:
     # even when the MemoryPlugin feature is left out (memory/plugin.py).
     # SandboxPlugin and AssistantPlugin carry define_tool's resource fence, Task
     # hold and turn budget; AssistantPlugin, MemoryPlugin, MemoryCleanup and
-    # ProductToolsPlugin the question continuations and card kinds
+    # ProductToolsPlugin the desktop takeover continuation
     # (docs/kernel-refactor/tool-pipeline.md).
     # LightPromptPlugin adds the product-form persona (unified_base_prompt).
     # The domain tool packs declare when their tools are preloaded (B3).
@@ -130,9 +130,12 @@ REQUIRED = (
     ("the account identity next-step suggestions keep to", "assistant", _has("auxiliary_contexts", "assistant.identity")),
     ("the reasons a reply may be marked unhelpful", "assistant", lambda r: bool(r.reaction_reasons)),
     ("the desktop takeover card's answer", "tool.products", _has("answer_interpreters", "desktop_takeover")),
-    ("the server-filed cards (video model switch, example pick)", "tool.products",
-     lambda r: {"video_model_switch", "light_example_pick"} <= set(r.card_kinds)),
+    ("the video model switch card", "video", lambda r: "video_model_switch" in r.card_kinds),
+    ("the example pick card", "light.prompt", lambda r: "light_example_pick" in r.card_kinds),
     ("the step's Skill listing and MCP directory", "tool.builtin", _has("tool_catalogs", "skill", "mcp")),
+    ("the guided production tools and workflow", "light.prompt", _has("tool_catalogs", "light")),
+    ("the assistant tool catalogue", "assistant", _has("tool_catalogs", "assistant")),
+    ("the video tool catalogue", "video", _has("tool_catalogs", "video")),
     ("the product-form persona", "light.prompt", _has("prompt_sections", "light.persona")),
     ("the owner's project brief", "project", _has("prompt_sections", "project.brief")),
     ("the general tool packs' preload declarations", "platform.tool_packs", _has("tool_packs", *_GENERAL_PACKS)),

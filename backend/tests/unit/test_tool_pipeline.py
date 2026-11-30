@@ -340,10 +340,12 @@ def test_builtin_tools_come_from_the_catalog_then_the_packs(monkeypatch):
     from tool import registry as tool_registry
 
     production = main._build_kernel_extensions(None)
-    assert [catalog.name for catalog in production.tool_catalogs] == ["builtin", "skill", "mcp"]
+    assert {catalog.name for catalog in production.tool_catalogs} == {"builtin", "skill", "mcp", "light", "video", "assistant"}
     with ext.use(production):
         listed = ext.catalog_tools()
-    assert [t.id for t in listed].index("skill") < [t.id for t in listed].index("web_fetch")
+    ids = [tool.id for tool in listed]
+    assert ids.index("skill") < ids.index("web_fetch")
+    assert ids.index("light_gallery") < ids.index("video_generate") < ids.index("hot_trends")
     assert [tool.id for tool in listed[:5]] == ["bash", "read", "write", "edit", "apply_patch"]
     assert listed[-1].id == "desktop_takeover" and len({tool.id for tool in listed}) == len(listed)
 

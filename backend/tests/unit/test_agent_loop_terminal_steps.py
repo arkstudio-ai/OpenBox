@@ -80,7 +80,7 @@ async def test_runtime_and_snapshots_are_lazy_and_step_start_is_durable(
     assert starts[0].snapshot == ("snapshot-terminal" if uses_tools else None)
 
 
-async def _seed_session(*, model: str, output_format: dict | None):
+async def _seed_session(*, model: str, output_format: dict | None, entry=None, form=None, action=None):
     suffix = uuid.uuid4().hex[:12]
     user_id = f"terminal-user-{suffix}"
     project_id = f"terminal-project-{suffix}"
@@ -111,6 +111,8 @@ async def _seed_session(*, model: str, output_format: dict | None):
             status="idle",
             token_usage={},
             tool_exposure_state={},
+            light_entry=entry,
+            light_production=form,
             created_at=now,
             updated_at=now,
         ))
@@ -123,6 +125,8 @@ async def _seed_session(*, model: str, output_format: dict | None):
         user_id=user_id,
         run_fence=(session_id, lease.run_id, lease.generation),
         bind_trigger=True,
+        origin="human" if action else "unknown",
+        origin_ref={"actor_user_id": user_id, "entrypoint": "light_production", "action": action} if action else None,
     )
     return user_id, project_id, session_id, user, lease
 
@@ -511,3 +515,78 @@ async def test_persistently_empty_responses_end_the_run_as_an_error_not_a_succes
     assert calls == 6  # the first attempt and the loop's five retries
     assert assistant.finish == "error"
     assert assistant.error == {"code": "LLM_UNAVAILABLE", "message": "The model returned an empty response"}
+
+
+
+@pytest.mark.parametrize("entry,action,tool_id,metadata,expected_steps,finish", [
+    ("poster", "prepare", "light_production_form", {"action": "update", "revision": 2}, 1, "stop"),
+    ("poster", "prepare", "light_production_form", {"action": "update", "blocked": True,
+                                                 "guided_action_finished": "prepare"}, 2, "stop"),
+    ("poster", "render", "image_gen", {"asset_id": "ready"}, 2, "stop"),
+    ("poster", "render", "image_gen", {"error": True, "outcome_unknown": True}, 1, "error"),
+    ("video", "render", "light_gallery", {"guided_action_finished": "render"}, 1, "stop"),
+    ("video", "render", "light_gallery", {"guided_action_finished": "prepare"}, 2, "stop"),
+    ("video", "render", "light_gallery", {"guided_action_finished": "render", "error": True}, 1, "error"),
+])
+async def test_guided_action_settles_once_and_keeps_the_persisted_reason(
+    ensure_test_db, monkeypatch, entry, action, tool_id, metadata, expected_steps, finish,
+):
+    from unittest.mock import AsyncMock
+    from pydantic import BaseModel
+
+    from agent.tool_resolution import ResolvedStepTools
+    from light.production_form import initial_form
+    from models.message import TextPart, ToolPartData
+    from tool.tool import ToolInfo, ToolResult
+    from tool.video_template import GALLERY_WISHES
+
+    config = _loop_config()
+    form = initial_form(entry, "Test shop", "Poster copy")
+    if entry == "video":
+        form["template"] = GALLERY_WISHES
+    user_id, _, session_id, _, lease = await _seed_session(
+        model=config.model, output_format=None, entry=entry, form=form, action=action,
+    )
+
+    async def execute(_args, _ctx):
+        return ToolResult(output="Awaiting manual review" if metadata.get("error") else "Processed",
+                          metadata=dict(metadata))
+
+    class TestArgs(BaseModel):
+        changes: dict | None = None
+
+    native = ToolInfo(id=tool_id, description="production tool", parameters=TestArgs,
+                      execute=execute, sandbox_required=False)
+    calls = 0
+
+    async def step(*, tools, ctx, assistant_info, binding, **_):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            receipt = await tools[tool_id].execute({"changes": {"script": "Poster copy"}}, ctx)
+            error = receipt.output if receipt.metadata.get("error") else None
+            part = ToolPartData(tool=tool_id, canonical_tool_id=tool_id, call_id="call1",
+                                provider_binding_digest=binding.provider_digest, provider_dialect=binding.dialect,
+                                wire_tool_name=tool_id, stream_seq=0,
+                                output=receipt.output, metadata=receipt.metadata, error=error,
+                                status="error" if error else "completed")
+        else:
+            assert calls == 2
+            part = TextPart(text="Reviewed")
+        part.session_id, part.message_id = session_id, assistant_info.id
+        await loop.save_part(part, is_new=True, user_id=user_id,
+                             run_fence=(session_id, lease.run_id, lease.generation))
+        if isinstance(part, ToolPartData):
+            return StepResult(outcome=StepOutcome.CONTINUE, finish_reason="tool_calls",
+                              completed_tool_parts=[part])
+        return StepResult(outcome=StepOutcome.CONTINUE, finish_reason="stop", text=part.text)
+
+    _patch_real_loop_runtime(monkeypatch, config=config, process_step=step)
+    monkeypatch.setattr(loop, "resolve_step_tools", AsyncMock(return_value=ResolvedStepTools({tool_id: native}, "available")))
+    monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock())
+    await loop.run_loop(session_id, user_id=user_id, lease=lease)
+    assert calls == expected_steps
+    assistants = await _assert_balanced_steps(session_id, user_id, expected_steps)
+    assert assistants[-1].finish == finish
+    if finish == "error":
+        assert assistants[-1].error == {"code": "GUIDED_PRODUCTION_PAUSED", "message": "Awaiting manual review"}

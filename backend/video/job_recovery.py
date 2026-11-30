@@ -8,11 +8,14 @@ it until the agent happens to call the tool again. This module re-drives
 finalization from process startup and from the cron timer's maintenance
 piggyback, using the video domain row as the sole source of truth.
 
-Recovery only: it re-checks provider state and re-runs the tool's idempotent
+Recovery only: it re-checks provider state and re-runs the shared idempotent
 finalization, and never submits new provider work. Ambiguous `submitting` rows
 (no provider task id) are left for operator review, matching the tool.
 """
 from __future__ import annotations
+
+from video.providers import generation
+from video import jobs as video_jobs
 
 import asyncio
 import time
@@ -225,8 +228,6 @@ async def resume_unattached_completions() -> None:
 async def _recover_job(job) -> bool:
     global _route_mismatch_overflow_warned
 
-    from video.tools import production as vp
-    from video.providers.router import provider_route_mismatch
     from video.transfer import exhausted, retry_after
 
     if retry_after(job):
@@ -242,10 +243,7 @@ async def _recover_job(job) -> bool:
     # default would poll the wrong endpoint and read the wrong response shape
     # for anything off the default model — and this sweep exists precisely to
     # rescue jobs nobody else is watching.
-    target, settings = vp._configured_target(job.model or None)
-    from video.providers.comfy_pool import owner
-    target = owner(target, job.request_data)
-    mismatch = provider_route_mismatch(job.request_data, target)
+    target, settings, mismatch = generation.route_for_job(job)
     if mismatch:
         # A not-found response from another provider/account says nothing about
         # the task that was actually paid for. Quarantine it for operator review
@@ -273,17 +271,17 @@ async def _recover_job(job) -> bool:
             return False
 
     if job.status == "transfer_failed" and exhausted(job.result_data):
-        settled = await vp._stop_exhausted_transfer(job)
+        settled = await video_jobs.stop_exhausted_transfer(job)
         return settled is not None and settled.status == "failed"
 
     from trajectory.capture import service_scope
     ctx = _recovery_context(job)
     async with service_scope(ctx, job=job):
-        data = await vp._job_provider_status(target, job)
-    state = vp._provider_state(data, target)
+        data = await generation.job_provider_status(target, job)
+    state = generation.provider_state(data, target)
 
     if state == "completed":
-        refreshed = await vp._finalize_segment(job, data, ctx, settings, target)
+        refreshed = await video_jobs.finalize_segment(job, data, ctx, settings, target)
         done = bool(refreshed is not None and refreshed.status in {"completed", "failed"})
         if done:
             log.info(f"Recovered stranded video job {job.id} to {refreshed.status}")
@@ -297,14 +295,14 @@ async def _recover_job(job) -> bool:
         return done
 
     if state in ("failed", "cancelled"):
-        values = vp._provider_failure(target, data, state, job.result_data)
+        values = generation.provider_failure(target, data, state, job.result_data)
         if state == "failed" and video_ready.managed(job):
             values["result_data"] = {**(values.get("result_data") or job.result_data or {}),
                                      "completion_delivery_pending": True}
-        if not await vp._update_job(job.id, expected_statuses={"queued", "in_progress", "transfer_failed"},
+        if not await video_jobs.update_job(job.id, expected_statuses={"queued", "in_progress", "transfer_failed"},
                                     status=state, **values):
             return False
-        await vp._mark_asset(job.output_asset_id, status="failed")
+        await video_jobs.mark_asset(job.output_asset_id, status="failed")
         log.info(f"Settled stranded video job {job.id} as {state}")
         if first_video.is_first_video_job(job):
             settled = await _load(job.id)
@@ -317,7 +315,7 @@ async def _recover_job(job) -> bool:
         return True
 
     # Provider still working: refresh status/updated_at so staleness stays honest.
-    await vp._update_job(job.id, expected_statuses={"queued", "in_progress"}, status=state, error=None)
+    await video_jobs.update_job(job.id, expected_statuses={"queued", "in_progress"}, status=state, error=None)
     return False
 
 
@@ -456,7 +454,7 @@ async def deliver_superseded(job) -> bool:
     from db.models.video_job import VideoJob
     from light import chat
     from session import session as session_mod
-    from video.tools import production as vp
+
     from tool.framework.tool import ToolContext
 
     async with get_db_session() as db:
@@ -485,14 +483,14 @@ async def deliver_superseded(job) -> bool:
             job.session_id, user_message.id, model_id=None, agent=session.agent, user_id=job.user_id)
         ctx = ToolContext(session_id=job.session_id, user_id=job.user_id, workspace_id=session.workspace_id,
                           project_id=session.project_id or "", message_id=assistant.id)
-        attached = await vp._attach_completed(job, ctx, claimed_as=DIRECT_CLAIM)
+        attached = await video_jobs.attach_completed(job, ctx, claimed_as=DIRECT_CLAIM)
         await chat.say(job.session_id, assistant.id, job.user_id,
                        SUPERSEDED_TEXT.get(lang, SUPERSEDED_TEXT["zh-CN"]) if attached else SUPERSEDED_PROMPT)
         await chat.finish(job.session_id, assistant.id, job.user_id)
         if not attached:  # the asset went away in between: the exchange stands, the job is not posted again
-            await vp._update_job(job.id, attached_message_id=assistant.id)
+            await video_jobs.update_job(job.id, attached_message_id=assistant.id)
     except Exception:
-        await vp._update_job(job.id, attached_message_id=None)  # nothing shown: swept again
+        await video_jobs.update_job(job.id, attached_message_id=None)  # nothing shown: swept again
         raise
     log.info(f"Delivered superseded video job {job.id} to {job.session_id} without an agent turn")
     return True

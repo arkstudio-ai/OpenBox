@@ -16,6 +16,8 @@ died with the process, instead of waking the agent.
 """
 from __future__ import annotations
 
+from video import jobs as video_jobs
+
 import asyncio
 from datetime import datetime, timezone
 from typing import Any
@@ -154,8 +156,8 @@ async def submit(*, user_id: str, workspace_id: str, industry: str, shop_name: s
     from tool.framework.tool import ToolContext
     reference: str | None = None
     if asset_id:
-        from video.tools import production as vp
-        row = await vp._find_owned_asset(asset_id, ToolContext(user_id=user_id, workspace_id=workspace_id))
+
+        row = await video_jobs.find_owned_asset(asset_id, ToolContext(user_id=user_id, workspace_id=workspace_id))
         if row is None or not str(row.mime or "").startswith("image/"):
             raise FirstVideoError("asset_id must be one of your ready images")
         reference = row.id
@@ -346,8 +348,8 @@ async def on_job_settled(job) -> None:
                       workspace_id=pref.get("workspace_id") or "", project_id=pref.get("project_id") or "",
                       message_id=pref["message_id"])
     if job.status == "completed":
-        from video.tools import production as vp
-        await vp._attach_completed(job, ctx)
+
+        await video_jobs.attach_completed(job, ctx)
         await _deliver(ctx, generated_asset_id=job.output_asset_id, job_id=job.id)
         await _mark_settled(job)
         return
@@ -371,8 +373,8 @@ SETTLED_FLAG = "first_video_settled"
 
 async def _mark_settled(job) -> None:
     """Remember that this job's outcome reached the person, so the sweep stops re-reading it."""
-    from video.tools import production as vp
-    await vp._update_job(job.id, result_data={**(job.result_data or {}), SETTLED_FLAG: True})
+
+    await video_jobs.update_job(job.id, result_data={**(job.result_data or {}), SETTLED_FLAG: True})
 
 
 async def sweep_unfinished() -> int:

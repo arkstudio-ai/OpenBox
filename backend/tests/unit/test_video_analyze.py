@@ -191,7 +191,7 @@ async def test_owned_asset_is_materialised_and_foreign_or_non_video_refused(env,
 
     async def materialize(asset, ctx):
         return f"/workspace/generated_videos/{asset.name}"
-    monkeypatch.setattr("tool.video_production._materialize_asset", materialize)
+    monkeypatch.setattr("video.jobs.materialize_asset", materialize)
     result = await execute(VideoAnalyzeArgs(source=aid), ctx)
     assert _kv(result)["status"] == "completed"
     assert any("/workspace/generated_videos/hot.mp4" in c for c in sb.commands)

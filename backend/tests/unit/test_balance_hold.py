@@ -125,14 +125,14 @@ async def test_fast_video_reports_credit_shortfall_before_creating_a_job(
     await _job(sid, uid, "1", status="in_progress")
     target = SimpleNamespace(model="ComfyUI-MiniMax-H3", channel="comfyui", wire_format="comfyui_h3")
     settings = SimpleNamespace(provider_input_url_ttl_seconds=60, dedupe=False)
-    monkeypatch.setattr(video, "_configured_target", lambda _: (target, settings))
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _: (target, settings))
     monkeypatch.setattr(video, "_resolve_open_submission", AsyncMock(return_value={
         "model": target.model, "prompt": "A quiet garden", "resolution": "768p", "ratio": "9:16",
         "duration": 10, "generate_audio": True, "watermark": False, "input_assets": [], "shot": 2,
     }))
     monkeypatch.setattr(video, "_prepare_provider_inputs", AsyncMock(return_value={}))
     create_job = AsyncMock()
-    monkeypatch.setattr(video, "_create_pending_job", create_job)
+    monkeypatch.setattr("video.jobs.create_pending_job", create_job)
     ctx = ToolContext(user_id=uid, workspace_id=wid, session_id=sid)
 
     result = await video.execute_generate(video.VideoGenerateArgs(

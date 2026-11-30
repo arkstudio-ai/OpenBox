@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from video import jobs as video_jobs
+
 import asyncio
 import hashlib
 import io
@@ -894,6 +896,6 @@ async def render(ctx, form, run, plan):
         await save_quality(verdict)
     if not wan_story.is_complete_cut(run, job):
         raise RemakeStopped("成片终审未通过：" + (verdict.get("final") or {}).get("report", {}).get("reason", "实际对白不完整"))
-    if not await vp._attach_completed(job, ctx):
+    if not await video_jobs.attach_completed(job, ctx):
         raise RemakeStopped("完整成片已合成，待取回同一作业并附到对话。")
     return output, expected

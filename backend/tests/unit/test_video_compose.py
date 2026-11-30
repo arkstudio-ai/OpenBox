@@ -54,8 +54,8 @@ def env(monkeypatch):
     monkeypatch.setattr(vc.ims_client, "submit_media_producing_job", ims.submit)
     monkeypatch.setattr(vc.ims_client, "get_media_producing_job", ims.get)
     # No chat attachment or sandbox delivery in unit tests.
-    monkeypatch.setattr("tool.video_production._attach_completed", _noop_false)
-    monkeypatch.setattr("tool.video_production._try_materialize", _noop_none)
+    monkeypatch.setattr("video.jobs.attach_completed", _noop_false)
+    monkeypatch.setattr("video.jobs.try_materialize", _noop_none)
     return oss, ims
 
 

@@ -1,5 +1,7 @@
 """Generate, review and compose the seven-shot shortcut remake."""
 
+from video import jobs as video_jobs
+
 import hashlib
 import json
 from difflib import SequenceMatcher
@@ -270,6 +272,6 @@ async def render(ctx, form, run, plan):
     if (not job or not wan_story.is_complete_cut(run, job) or not meta or not meta.get("has_audio")
             or abs(float(meta.get("duration_sec") or 0) - duration) > 0.2):
         raise RemakeStopped("成片尚未通过镜头、时长和音轨核对。")
-    if not await vp._attach_completed(job, ctx):
+    if not await video_jobs.attach_completed(job, ctx):
         raise RemakeStopped("合成完成后暂未能附到这条对话。")
     return asset, duration

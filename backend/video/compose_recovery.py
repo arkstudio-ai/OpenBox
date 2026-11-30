@@ -9,6 +9,8 @@ a pipeline drives itself (the first video's name overlay) are left alone.
 """
 from __future__ import annotations
 
+from video import jobs as video_jobs
+
 import asyncio
 from datetime import datetime, timedelta, timezone
 
@@ -197,7 +199,7 @@ async def deliver(job, *, prompt: str = DELIVERED_PROMPT, text: str = DELIVERED_
     from db.models.session import Session
     from light import chat
     from session import session as session_mod
-    from video.tools import production as vp
+
     from tool.framework.tool import ToolContext
 
     async with get_db_session() as db:
@@ -213,7 +215,7 @@ async def deliver(job, *, prompt: str = DELIVERED_PROMPT, text: str = DELIVERED_
                                                            agent=session.agent, user_id=job.user_id)
     ctx = ToolContext(session_id=job.session_id, user_id=job.user_id, workspace_id=session.workspace_id,
                       project_id=session.project_id or "", message_id=assistant.id)
-    attached = await vp._attach_completed(job, ctx)
+    attached = await video_jobs.attach_completed(job, ctx)
     soundtrack = (job.request_data or {}).get("soundtrack") or {}
     if attached and soundtrack.get("license_url"):
         text += (f"\n\n配乐《{soundtrack['attribution']}》。音轨已截取和混音。"

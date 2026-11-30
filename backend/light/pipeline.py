@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass
 
 from core.log import create_logger
+from video import jobs as video_jobs
 
 log = create_logger(__name__)
 
@@ -27,13 +28,6 @@ class Outcome:
     status: str  # completed | failed | cancelled | timeout | refused
     asset_id: str | None
     error: str | None
-
-
-async def _load_job(job_id: str):
-    from db.base import get_db_session
-    from db.models.video_job import VideoJob
-    async with get_db_session() as db:
-        return await db.get(VideoJob, job_id)
 
 
 async def generate(ctx, *, key: str, prompt: str, reference: str | None, duration: int, ratio: str,
@@ -65,11 +59,11 @@ async def generate(ctx, *, key: str, prompt: str, reference: str | None, duratio
             await asyncio.sleep(2)
     if status == "completed":
         if not asset_id:
-            job = await _load_job(job_id)
+            job = await video_jobs.owned_job(job_id, ctx, "segment")
             asset_id = job.output_asset_id if job else None
         return Outcome(job_id, "completed", asset_id, None)
     if status in ("failed", "cancelled"):
-        job = await _load_job(job_id)
+        job = await video_jobs.owned_job(job_id, ctx, "segment")
         return Outcome(job_id, status, None, (job.error if job else None) or status)
     return Outcome(job_id, "timeout", None, "generation did not finish within the inline budget")
 

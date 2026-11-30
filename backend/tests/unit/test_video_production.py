@@ -231,10 +231,10 @@ async def test_generation_wait_timeout_returns_a_versioned_running_snapshot(monk
     async def fake_update_output(_message):
         return None
 
-    monkeypatch.setattr(video_mod, "_configured_target", lambda _model: (target, settings))
-    monkeypatch.setattr(video_mod, "_owned_job", fake_owned)
-    monkeypatch.setattr(video_mod, "_provider_status", fake_status)
-    monkeypatch.setattr(video_mod, "_job_asset", lambda _job: asyncio.sleep(0, result=None))
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (target, settings))
+    monkeypatch.setattr("video.jobs.owned_job", fake_owned)
+    monkeypatch.setattr("video.providers.generation.provider_status", fake_status)
+    monkeypatch.setattr("video.jobs.job_asset", lambda _job: asyncio.sleep(0, result=None))
 
     result = await video_mod.execute_generate(
         VideoGenerateArgs(
@@ -297,9 +297,9 @@ async def test_generation_wait_pauses_inline_polling_without_cancelling_or_resub
     async def fake_update_output(_message):
         return None
 
-    monkeypatch.setattr(video_mod, "_configured_target", lambda _model: (target, settings))
-    monkeypatch.setattr(video_mod, "_owned_job", fake_owned)
-    monkeypatch.setattr(video_mod, "_job_asset", lambda _job: asyncio.sleep(0, result=None))
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (target, settings))
+    monkeypatch.setattr("video.jobs.owned_job", fake_owned)
+    monkeypatch.setattr("video.jobs.job_asset", lambda _job: asyncio.sleep(0, result=None))
 
     result = await video_mod.execute_generate(
         VideoGenerateArgs(
@@ -357,10 +357,10 @@ async def test_generation_wait_provider_timeout_returns_running_snapshot(monkeyp
     async def fake_update_output(_message):
         return None
 
-    monkeypatch.setattr(video_mod, "_configured_target", lambda _model: (target, settings))
-    monkeypatch.setattr(video_mod, "_owned_job", fake_owned)
-    monkeypatch.setattr(video_mod, "_provider_status", fake_status)
-    monkeypatch.setattr(video_mod, "_job_asset", lambda _job: asyncio.sleep(0, result=None))
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (target, settings))
+    monkeypatch.setattr("video.jobs.owned_job", fake_owned)
+    monkeypatch.setattr("video.providers.generation.provider_status", fake_status)
+    monkeypatch.setattr("video.jobs.job_asset", lambda _job: asyncio.sleep(0, result=None))
 
     result = await video_mod.execute_generate(
         VideoGenerateArgs(
@@ -433,12 +433,12 @@ async def test_generation_control_blocks_fingerprint_mismatch_without_provider_i
     async def forbidden_update(*_args, **_kwargs):
         raise AssertionError("mismatched route must not mutate the durable job")
 
-    monkeypatch.setattr(video_mod, "_configured_target", lambda _model: (current_route, settings))
-    monkeypatch.setattr(video_mod, "_owned_job", fake_owned)
-    monkeypatch.setattr(video_mod, "_provider_status", forbidden_provider_call)
-    monkeypatch.setattr(video_mod, "_provider_cancel", forbidden_provider_call)
-    monkeypatch.setattr(video_mod, "_update_job", forbidden_update)
-    monkeypatch.setattr(video_mod, "_job_asset", lambda _job: asyncio.sleep(0, result=None))
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (current_route, settings))
+    monkeypatch.setattr("video.jobs.owned_job", fake_owned)
+    monkeypatch.setattr("video.providers.generation.provider_status", forbidden_provider_call)
+    monkeypatch.setattr("video.providers.generation.provider_cancel", forbidden_provider_call)
+    monkeypatch.setattr("video.jobs.update_job", forbidden_update)
+    monkeypatch.setattr("video.jobs.job_asset", lambda _job: asyncio.sleep(0, result=None))
 
     result = await video_mod.execute_generate(
         VideoGenerateArgs(action=action, job_id=job.id, wait_seconds=0),
@@ -493,10 +493,10 @@ async def test_generation_control_blocks_pre_relay_legacy_job_on_relay(monkeypat
     async def must_not_poll(*_args):
         raise AssertionError("pre-relay task id must not be sent to the relay")
 
-    monkeypatch.setattr(video_mod, "_configured_target", lambda _model: (current_route, settings))
-    monkeypatch.setattr(video_mod, "_owned_job", fake_owned)
-    monkeypatch.setattr(video_mod, "_provider_status", must_not_poll)
-    monkeypatch.setattr(video_mod, "_job_asset", lambda _job: asyncio.sleep(0, result=None))
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (current_route, settings))
+    monkeypatch.setattr("video.jobs.owned_job", fake_owned)
+    monkeypatch.setattr("video.providers.generation.provider_status", must_not_poll)
+    monkeypatch.setattr("video.jobs.job_asset", lambda _job: asyncio.sleep(0, result=None))
 
     result = await video_mod.execute_generate(
         VideoGenerateArgs(action="status", job_id=job.id),
@@ -547,13 +547,13 @@ async def test_generation_control_blocks_legacy_matching_wire_without_fingerprin
     async def must_not_mutate(*_args, **_kwargs):
         raise AssertionError("legacy route quarantine must not mutate the durable job")
 
-    monkeypatch.setattr(video_mod, "_configured_target", lambda _model: (current_route, settings))
-    monkeypatch.setattr(video_mod, "_owned_job", fake_owned)
-    monkeypatch.setattr(video_mod, "_provider_status", must_not_poll)
-    monkeypatch.setattr(video_mod, "_provider_cancel", must_not_poll)
-    monkeypatch.setattr(video_mod, "_update_job", must_not_mutate)
-    monkeypatch.setattr(video_mod, "_mark_asset", must_not_mutate)
-    monkeypatch.setattr(video_mod, "_job_asset", lambda _job: asyncio.sleep(0, result=None))
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (current_route, settings))
+    monkeypatch.setattr("video.jobs.owned_job", fake_owned)
+    monkeypatch.setattr("video.providers.generation.provider_status", must_not_poll)
+    monkeypatch.setattr("video.providers.generation.provider_cancel", must_not_poll)
+    monkeypatch.setattr("video.jobs.update_job", must_not_mutate)
+    monkeypatch.setattr("video.jobs.mark_asset", must_not_mutate)
+    monkeypatch.setattr("video.jobs.job_asset", lambda _job: asyncio.sleep(0, result=None))
 
     result = await video_mod.execute_generate(
         VideoGenerateArgs(action=action, job_id=job.id, wait_seconds=0),
@@ -594,10 +594,10 @@ async def test_generation_control_blocks_when_persisted_route_is_unavailable(mon
     def unavailable(_model):
         raise RuntimeError("provider was removed")
 
-    monkeypatch.setattr(video_mod, "_configured_target", unavailable)
-    monkeypatch.setattr(video_mod, "_owned_job", fake_owned)
-    monkeypatch.setattr(video_mod, "_provider_status", must_not_poll)
-    monkeypatch.setattr(video_mod, "_job_asset", lambda _job: asyncio.sleep(0, result=None))
+    monkeypatch.setattr("video.providers.generation.configured_target", unavailable)
+    monkeypatch.setattr("video.jobs.owned_job", fake_owned)
+    monkeypatch.setattr("video.providers.generation.provider_status", must_not_poll)
+    monkeypatch.setattr("video.jobs.job_asset", lambda _job: asyncio.sleep(0, result=None))
 
     result = await video_mod.execute_generate(
         VideoGenerateArgs(action="status", job_id=job.id),
@@ -634,9 +634,9 @@ async def test_generation_terminal_status_does_not_require_provider_config(monke
     def unavailable(_model):
         raise RuntimeError("provider was removed")
 
-    monkeypatch.setattr(video_mod, "_configured_target", unavailable)
-    monkeypatch.setattr(video_mod, "_owned_job", fake_owned)
-    monkeypatch.setattr(video_mod, "_job_asset", lambda _job: asyncio.sleep(0, result=None))
+    monkeypatch.setattr("video.providers.generation.configured_target", unavailable)
+    monkeypatch.setattr("video.jobs.owned_job", fake_owned)
+    monkeypatch.setattr("video.jobs.job_asset", lambda _job: asyncio.sleep(0, result=None))
 
     result = await video_mod.execute_generate(
         VideoGenerateArgs(action="status", job_id=job.id),
@@ -684,11 +684,11 @@ async def test_generation_status_guards_stale_untracked_finalizing_before_mutati
     async def forbidden(*_args, **_kwargs):
         raise AssertionError("stale route mismatch must do zero provider I/O and DB mutation")
 
-    monkeypatch.setattr(video_mod, "_configured_target", lambda _model: (current_route, settings))
-    monkeypatch.setattr(video_mod, "_owned_job", fake_owned)
-    monkeypatch.setattr(video_mod, "_provider_status", forbidden)
-    monkeypatch.setattr(video_mod, "_update_job", forbidden)
-    monkeypatch.setattr(video_mod, "_job_asset", lambda _job: asyncio.sleep(0, result=None))
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (current_route, settings))
+    monkeypatch.setattr("video.jobs.owned_job", fake_owned)
+    monkeypatch.setattr("video.providers.generation.provider_status", forbidden)
+    monkeypatch.setattr("video.jobs.update_job", forbidden)
+    monkeypatch.setattr("video.jobs.job_asset", lambda _job: asyncio.sleep(0, result=None))
 
     result = await video_mod.execute_generate(
         VideoGenerateArgs(action="status", job_id=job.id),
@@ -749,11 +749,11 @@ async def test_generation_wait_keeps_tracked_stale_finalization_local(monkeypatc
 
     task = asyncio.create_task(finish_locally())
     video_mod._SEGMENT_FINALIZATION_TASKS[job.id] = task
-    monkeypatch.setattr(video_mod, "_configured_target", lambda _model: (current_route, settings))
-    monkeypatch.setattr(video_mod, "_owned_job", fake_owned)
-    monkeypatch.setattr(video_mod, "_provider_status", must_not_poll)
-    monkeypatch.setattr(video_mod, "_attach_completed", fake_attach)
-    monkeypatch.setattr(video_mod, "_job_asset", lambda _job: asyncio.sleep(0, result=None))
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (current_route, settings))
+    monkeypatch.setattr("video.jobs.owned_job", fake_owned)
+    monkeypatch.setattr("video.providers.generation.provider_status", must_not_poll)
+    monkeypatch.setattr("video.jobs.attach_completed", fake_attach)
+    monkeypatch.setattr("video.jobs.job_asset", lambda _job: asyncio.sleep(0, result=None))
 
     try:
         result = await video_mod.execute_generate(
@@ -818,10 +818,10 @@ async def test_tracked_finalization_failure_cannot_bypass_route_guard(monkeypatc
 
     task = asyncio.create_task(fail_local_transfer())
     video_mod._SEGMENT_FINALIZATION_TASKS[job.id] = task
-    monkeypatch.setattr(video_mod, "_configured_target", lambda _model: (current_route, settings))
-    monkeypatch.setattr(video_mod, "_owned_job", fake_owned)
-    monkeypatch.setattr(video_mod, "_provider_status", must_not_poll)
-    monkeypatch.setattr(video_mod, "_job_asset", lambda _job: asyncio.sleep(0, result=None))
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (current_route, settings))
+    monkeypatch.setattr("video.jobs.owned_job", fake_owned)
+    monkeypatch.setattr("video.providers.generation.provider_status", must_not_poll)
+    monkeypatch.setattr("video.jobs.job_asset", lambda _job: asyncio.sleep(0, result=None))
 
     try:
         result = await video_mod.execute_generate(
@@ -876,12 +876,12 @@ async def test_generation_status_freezes_non_provider_finalization_decision(monk
     async def forbidden(*_args, **_kwargs):
         raise AssertionError("an unguarded call must not upgrade to provider recovery")
 
-    monkeypatch.setattr(video_mod, "_configured_target", lambda _model: (current_route, settings))
-    monkeypatch.setattr(video_mod, "_owned_job", fake_owned)
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (current_route, settings))
+    monkeypatch.setattr("video.jobs.owned_job", fake_owned)
     monkeypatch.setattr(video_mod, "_stale_finalization_needs_provider", lambda _job: False)
-    monkeypatch.setattr(video_mod, "_provider_status", forbidden)
-    monkeypatch.setattr(video_mod, "_update_job", forbidden)
-    monkeypatch.setattr(video_mod, "_job_asset", lambda _job: asyncio.sleep(0, result=None))
+    monkeypatch.setattr("video.providers.generation.provider_status", forbidden)
+    monkeypatch.setattr("video.jobs.update_job", forbidden)
+    monkeypatch.setattr("video.jobs.job_asset", lambda _job: asyncio.sleep(0, result=None))
 
     result = await video_mod.execute_generate(
         VideoGenerateArgs(action="status", job_id=job.id),
@@ -926,9 +926,9 @@ async def test_generation_wait_finalizing_reloads_with_backoff_until_timeout(mon
     async def fake_update_output(_message):
         return None
 
-    monkeypatch.setattr(video_mod, "_configured_target", lambda _model: (target, settings))
-    monkeypatch.setattr(video_mod, "_owned_job", fake_owned)
-    monkeypatch.setattr(video_mod, "_job_asset", lambda _job: asyncio.sleep(0, result=None))
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (target, settings))
+    monkeypatch.setattr("video.jobs.owned_job", fake_owned)
+    monkeypatch.setattr("video.jobs.job_asset", lambda _job: asyncio.sleep(0, result=None))
 
     started = asyncio.get_running_loop().time()
     result = await video_mod.execute_generate(
@@ -992,11 +992,11 @@ async def test_generation_wait_timeout_does_not_cancel_oss_finalization(monkeypa
     async def fake_update_output(_message):
         return None
 
-    monkeypatch.setattr(video_mod, "_configured_target", lambda _model: (target, settings))
-    monkeypatch.setattr(video_mod, "_owned_job", fake_owned)
-    monkeypatch.setattr(video_mod, "_provider_status", fake_status)
-    monkeypatch.setattr(video_mod, "_finalize_segment", fake_finalize)
-    monkeypatch.setattr(video_mod, "_job_asset", lambda _job: asyncio.sleep(0, result=None))
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (target, settings))
+    monkeypatch.setattr("video.jobs.owned_job", fake_owned)
+    monkeypatch.setattr("video.providers.generation.provider_status", fake_status)
+    monkeypatch.setattr("video.jobs.finalize_segment", fake_finalize)
+    monkeypatch.setattr("video.jobs.job_asset", lambda _job: asyncio.sleep(0, result=None))
 
     result = await video_mod.execute_generate(
         VideoGenerateArgs(
@@ -1036,10 +1036,10 @@ async def test_generation_wait_respects_transfer_backoff(monkeypatch):
     async def no_probe(*_args):
         raise AssertionError("an inline wait must not bypass persisted transfer backoff")
 
-    monkeypatch.setattr(video_mod, "_configured_target", lambda _model: (target, SimpleNamespace(poll_interval_seconds=5)))
-    monkeypatch.setattr(video_mod, "_owned_job", lambda *_args: asyncio.sleep(0, result=job))
-    monkeypatch.setattr(video_mod, "_job_asset", lambda *_args: asyncio.sleep(0, result=None))
-    monkeypatch.setattr(video_mod, "_provider_status", no_probe)
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (target, SimpleNamespace(poll_interval_seconds=5)))
+    monkeypatch.setattr("video.jobs.owned_job", lambda *_args: asyncio.sleep(0, result=job))
+    monkeypatch.setattr("video.jobs.job_asset", lambda *_args: asyncio.sleep(0, result=None))
+    monkeypatch.setattr("video.providers.generation.provider_status", no_probe)
     result = await video_mod.execute_generate(VideoGenerateArgs(action="wait", job_id=job.id),
                                              SimpleNamespace(user_id="user_1"))
 
@@ -1092,11 +1092,11 @@ async def test_generation_wait_returns_when_snapshot_version_advances(monkeypatc
     async def fake_update_output(_message):
         return None
 
-    monkeypatch.setattr(video_mod, "_configured_target", lambda _model: (target, settings))
-    monkeypatch.setattr(video_mod, "_owned_job", fake_owned)
-    monkeypatch.setattr(video_mod, "_provider_status", fake_status)
-    monkeypatch.setattr(video_mod, "_update_job", fake_update)
-    monkeypatch.setattr(video_mod, "_job_asset", fake_asset)
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (target, settings))
+    monkeypatch.setattr("video.jobs.owned_job", fake_owned)
+    monkeypatch.setattr("video.providers.generation.provider_status", fake_status)
+    monkeypatch.setattr("video.jobs.update_job", fake_update)
+    monkeypatch.setattr("video.jobs.job_asset", fake_asset)
 
     result = await video_mod.execute_generate(
         VideoGenerateArgs(
@@ -1128,7 +1128,7 @@ async def test_character_reference_is_an_image_first_and_is_deduplicated(monkeyp
         assert refs == ["asset_portrait", "asset_scene"]
         return [portrait, scene]
 
-    monkeypatch.setattr(video_mod, "_find_owned_asset", fake_find)
+    monkeypatch.setattr("video.jobs.find_owned_asset", fake_find)
     monkeypatch.setattr(video_mod, "_resolve_inputs", fake_inputs)
 
     rows, character = await _resolve_generation_inputs(
@@ -1146,7 +1146,7 @@ async def test_character_reference_rejects_video_assets(monkeypatch):
     async def fake_find(_ref, _ctx):
         return SimpleNamespace(id="asset_clip", mime="video/mp4")
 
-    monkeypatch.setattr(video_mod, "_find_owned_asset", fake_find)
+    monkeypatch.setattr("video.jobs.find_owned_asset", fake_find)
 
     with pytest.raises(RuntimeError, match="must be an image"):
         await _resolve_generation_inputs("asset_clip", [], SimpleNamespace())

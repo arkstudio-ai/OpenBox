@@ -337,7 +337,7 @@ async def test_brand_renderer_rechecks_new_seam_and_keeps_other_takes(monkeypatc
     monkeypatch.setattr(director, "_film", filmed)
     monkeypatch.setattr(director, "_existing_job", AsyncMock(return_value=SimpleNamespace(output_asset_id="movie")))
     monkeypatch.setattr(recipe, "is_complete_cut", lambda *_: True)
-    monkeypatch.setattr(director.vp, "_attach_completed", AsyncMock(return_value=True))
+    monkeypatch.setattr("video.jobs.attach_completed", AsyncMock(return_value=True))
     ctx = ToolContext(session_id="draft", user_id="owner", workspace_id="current")
     assert await director.render(ctx, {}, row.light_production["run"], plan) == ("movie", 54)
     assert revisions[1] == revisions[2] == [0, 1]

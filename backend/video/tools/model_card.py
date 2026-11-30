@@ -150,7 +150,7 @@ async def ask_switch(ctx, config, current: VideoChoice, requested: VideoChoice, 
     try:
         async with lock:
             if await pending_switch(ctx):
-                from video.tools.production import _RequestError
+                from video.providers.router import VideoRequestError as _RequestError
                 raise _RequestError(
                     "A card asking the person whether to switch the video model is already waiting in this "
                     "conversation. Do not submit more shots until it is answered.")

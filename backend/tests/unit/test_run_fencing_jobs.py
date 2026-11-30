@@ -63,7 +63,7 @@ async def test_refused_video_submit_is_closed_instead_of_left_ambiguous(monkeypa
                          model=_target.model, operation="POST " + path, profile="video_generation")
         return {"id": "task-1", "status": "queued"}
     monkeypatch.setattr("core.config.get_config", lambda: config)
-    monkeypatch.setattr(vp, "_configured_target", lambda _model: (target, config.video_generation))
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (target, config.video_generation))
     monkeypatch.setattr(vp, "_session_video_model_id", no_selection)
     monkeypatch.setattr(vp, "_session_video_resolution", no_selection)
     monkeypatch.setattr(providers, "submit", submit)
@@ -92,8 +92,8 @@ async def test_refused_composition_submit_does_not_stay_dispatching(monkeypatch)
         return "ims-1"
     monkeypatch.setattr("core.oss.get_oss", lambda: FakeOss())
     monkeypatch.setattr(vc.ims_client, "submit_media_producing_job", submit)
-    monkeypatch.setattr("tool.video_production._attach_completed", _noop_false)
-    monkeypatch.setattr("tool.video_production._try_materialize", _noop_none)
+    monkeypatch.setattr("video.jobs.attach_completed", _noop_false)
+    monkeypatch.setattr("video.jobs.try_materialize", _noop_none)
     ctx, asset_id = await _user_with_asset()
 
     with acting_as(revoked_run(ctx)), pytest.raises(runtime.RunRevoked):
@@ -122,9 +122,9 @@ async def test_refused_transcription_submit_does_not_stay_transcribing(monkeypat
                          purpose="audio_transcription", provider="dashscope", model=_target.model,
                          operation="POST /api/v1/services/audio/asr/transcription", profile="audio_transcription")
         return {"text": "never transcribed"}
-    monkeypatch.setattr(vp, "_configured_transcription_target", lambda: target)
+    monkeypatch.setattr("video.transcription.configured_transcription_target", lambda: target)
     monkeypatch.setattr("core.oss.get_oss", lambda: Oss())
-    monkeypatch.setattr(vp, "_provider_transcribe", transcribe)
+    monkeypatch.setattr("video.transcription.provider_transcribe", transcribe)
     ctx, asset_id = await _user_with_asset(mime="audio/mpeg")
 
     with acting_as(revoked_run(ctx)), pytest.raises(runtime.RunRevoked):

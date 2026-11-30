@@ -112,5 +112,5 @@ def body_timeout(args: dict, ctx: ToolContext) -> float:
 async def acknowledge_failure(job: VideoJob) -> None:
     data = getattr(job, "result_data", None) or {}
     if job.status == "failed" and data.get("completion_delivery_pending"):
-        from video.tools.production import _update_job
+        from video.jobs import update_job as _update_job
         await _update_job(job.id, expected_statuses={"failed"}, result_data={**data, "completion_delivery_pending": False})

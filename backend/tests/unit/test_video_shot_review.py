@@ -141,7 +141,7 @@ async def test_worker_reads_while_agent_is_busy_and_one_wait_receives_all_eviden
     monkeypatch.setattr("core.oss.get_oss", object)
     monkeypatch.setattr(footage, "_one", read)
     monkeypatch.setattr("agent.inbox.wake_inbox_session", should_not_wake)
-    monkeypatch.setattr(video, "_attach_completed", attached)
+    monkeypatch.setattr("video.jobs.attach_completed", attached)
     monkeypatch.setattr(review, "WINDOW", timedelta(milliseconds=40))
     monkeypatch.setattr(ready, "POLL_SECONDS", .015)
     monkeypatch.setattr(ready, "watch", lambda _: None)

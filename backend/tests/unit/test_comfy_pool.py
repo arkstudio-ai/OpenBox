@@ -137,7 +137,7 @@ async def test_pool_status_allows_publication_time_then_flags_missing_task(monke
     async def missing(*args):
         return {"status": "in_progress", "comfy_unseen": True}
 
-    monkeypatch.setattr(video_production, "_provider_status", missing)
+    monkeypatch.setattr("video.providers.generation.provider_status", missing)
     job = SimpleNamespace(provider_task_id="task", started_at=datetime.now(timezone.utc))
     assert (await video_production._job_provider_status(None, job))["status"] == "in_progress"
     job.started_at -= timedelta(minutes=3)

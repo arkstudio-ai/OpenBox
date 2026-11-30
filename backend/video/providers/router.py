@@ -4,8 +4,7 @@ Wire channels behind one route object:
 
 - ``ark``  — the existing Volcano-Ark shape (``/api/v3/contents/generations/tasks``),
   used by the ``bossip`` relay credential (historically named ``doubao``,
-  before the gateway moved off the doubao endpoint). Submission for this
-  channel stays in ``video/tools/production.py``; this module only routes.
+  before the gateway moved off the doubao endpoint). Its wire operations live in ``video/providers/ark.py``.
 - ``sd2``  — new-api Sora adaptor: ``POST /v1/videos`` / ``GET /v1/videos/{id}``,
   lowercase statuses, references as top-level public URLs.
 - ``task`` — new-api task channel: ``POST /v1/video/generations`` with an
@@ -1029,7 +1028,7 @@ def build_payload(
     place is accepted and ignored (or, on MiniMax, rejected outright).
 
     ``refs`` items: {"kind": "image"|"video", "url": public_url, "role": role}.
-    The ark channel keeps its historical builder in video_production.py.
+    The ark channel builds its contents payload in video/providers/ark.py.
     """
     channel = getattr(route, "channel", "ark")
     if channel == "comfyui":
@@ -1191,6 +1190,8 @@ async def submit(route: Any, path: str, body: dict[str, Any], *,
                 raise RuntimeError("RunningHub returned an invalid submission response; do not resubmit")
             if has_error(data) and not task_id(data):
                 raise SubmissionRejected(data)
+        if channel == "task" and isinstance(data.get("data"), dict):
+            return {**data, **data["data"]}
         return data
 
 

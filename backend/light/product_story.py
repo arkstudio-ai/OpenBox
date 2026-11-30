@@ -1,5 +1,7 @@
 """Prepare, film and checkpoint the approved brand story."""
 
+from video import jobs as video_jobs
+
 import asyncio
 from datetime import datetime, timezone
 import hashlib
@@ -411,6 +413,6 @@ async def render(ctx, form, run, plan):
                 job = await _publish(task, key, output, plan, request, verified)
     except OssError as exc:
         raise RemakeStopped("制作素材暂时无法读写，重试会接着使用已核对的镜头。") from exc
-    if not recipe.is_complete_cut(run, job) or not await vp._attach_completed(job, ctx):
+    if not recipe.is_complete_cut(run, job) or not await video_jobs.attach_completed(job, ctx):
         raise RemakeStopped("成片尚未通过完整交付核对，已保留剪辑。")
     return job.output_asset_id, recipe.DURATION

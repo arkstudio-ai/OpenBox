@@ -206,8 +206,8 @@ async def _clip(output: dict, marks: list[float] | tuple[float, ...] = ()) -> di
         if not meta.get("has_audio"):
             return ""
         try:
-            from video.tools.production import _configured_transcription_target, _provider_transcribe
-            heard = await _provider_transcribe(_configured_transcription_target(), oss.presign_get(key, 1800))
+            from video import transcription
+            heard = await transcription.provider_transcribe(transcription.configured_transcription_target(), oss.presign_get(key, 1800))
             return _heard(heard)
         except Exception as exc:  # music only, or no transcription service: the frames still count
             log.info("light example card: clip not transcribed error=%s", type(exc).__name__)

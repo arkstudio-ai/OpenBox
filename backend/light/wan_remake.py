@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from video import jobs as video_jobs
+
 import asyncio
 import hashlib
 import json
@@ -25,7 +27,8 @@ from trajectory.capture import sub_request_context
 
 async def _await_reference_picture(ctx, result, filename, *, edit):
     """Poll one immutable accepted RunningHub receipt and consume its original owned reservation."""
-    from agent.effect_ledger import EffectRunFence, poll_owned_runninghub_image
+    from agent.effect_ledger import EffectRunFence
+    from image.recovery import poll_owned_runninghub_image
 
     metadata = result.metadata
     task = metadata.get("provider_task_id")
@@ -381,7 +384,7 @@ async def render(ctx, form, run, plan):
     if (
         not job
         or not wan_story.is_complete_cut(run, job)
-        or not await video_production._attach_completed(job, ctx)
+        or not await video_jobs.attach_completed(job, ctx)
     ):
         raise RemakeStopped("成片与已确认剪点未核对完毕，请重试取回同一合成任务。")
     return aid, sum(c["duration_sec"] for c in cuts)

@@ -175,7 +175,7 @@ async def test_gallery_streams_child_job_progress_and_keeps_it_in_the_result(mon
     async def execute(request, ctx):
         await ctx.update_output("raw provider update")
         if request.action == "validate":
-            return ToolResult(output="valid=true")
+            return ToolResult(output="参数已通过校验", metadata={"valid": True})
         if request.action == "submit":
             return ToolResult(metadata={"job_id": request.idempotency_key})
         assert request.action == "wait"

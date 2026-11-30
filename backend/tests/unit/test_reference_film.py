@@ -137,16 +137,16 @@ async def test_remake_retrieves_the_raw_failure_when_resuming_an_old_1007_job(mo
     check_status = AsyncMock(return_value={"status": "FAILED", "errorCode": "1007",
                                           "errorMessage": "Failed to download input media"})
     submit = AsyncMock(side_effect=[
-        ToolResult(title="preview", output="valid=true"),
+        ToolResult(title="preview", output="参数已通过校验", metadata={"valid": True}),
         ToolResult(title="accepted", output="", metadata={"job_id": "replacement"}),
         ToolResult(title="status", output="", metadata={"status": "completed", "asset_id": "recovered-shot"}),
     ])
     monkeypatch.setattr(remake, "_existing_job", AsyncMock(return_value=prior))
     monkeypatch.setattr(remake, "_check", AsyncMock())
     monkeypatch.setattr(remake.asyncio, "sleep", AsyncMock())
-    monkeypatch.setattr(remake.video_production, "_configured_target", lambda _model: (route, None))
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (route, None))
     monkeypatch.setattr(video_providers, "provider_route_mismatch", lambda _data, _route: None)
-    monkeypatch.setattr(remake.video_production, "_provider_status", check_status)
+    monkeypatch.setattr("video.providers.generation.provider_status", check_status)
     monkeypatch.setattr(remake.video_production, "execute_generate", submit)
 
     request = VideoGenerateArgs(action="submit", idempotency_key=prior.idempotency_key, shot=3, prompt="拍摄夜间吧台")

@@ -236,7 +236,7 @@ async def publish(caller: Caller, spec: PublishSpec, *, ctx) -> dict:
     """Returns the published/dry-run record; raises PublishRefusal otherwise."""
     from core.config import get_config
     from platforms.desktop import service as desktop_service
-    from video.tools.production import _find_owned_asset
+    from video.jobs import find_owned_asset
     from sandbox.privacy import PrivateRuntimeUnavailable, require_shared_asset_sources, require_shared_runtime
 
     try:
@@ -277,7 +277,7 @@ async def publish(caller: Caller, spec: PublishSpec, *, ctx) -> dict:
     record = await desktop_service.workspace_desktop(caller.workspace_id)
     if not record:
         raise PublishRefusal("当前工作空间没有云电脑，无法通过创作者中心发布；改用 douyin_publish 投稿码。", degrade=True)
-    asset = await _find_owned_asset(spec.asset_id, ctx)
+    asset = await find_owned_asset(spec.asset_id, ctx)
     if asset is None:
         raise PublishRefusal(f"{spec.asset_id!r} 不是你可用的成片 asset_id（要 status=ready 的本人资产）。")
     if not (asset.mime or "").startswith("video/"):

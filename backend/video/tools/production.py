@@ -13,25 +13,65 @@ change which tools exist.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import re
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 from sqlalchemy import select, update
-from sqlalchemy.exc import IntegrityError
 
 from agent.driver import LeaseLostError
 from question.question import QuestionSuspended
 from question.runtime import RunRevoked
 from core.log import create_logger
 from tool.framework.tool import ToolContext, ToolResult, define_tool
-from video import ready as video_ready, transfer
+from video import jobs as video_jobs, ready as video_ready, transcription, transfer
+from video.providers import ark, generation
+from video.tools.receipts import job_lines as _job_lines, reuse_origin_lines as _reuse_origin_lines
+
+# Older hosts import these operation helpers from the tool module.
+from video.jobs import (
+    attach_completed as _attach_completed,
+    close_refused_submit as _close_refused_submit,
+    copy_provider_video_to_oss as _copy_provider_video_to_oss,
+    create_pending_job as _create_pending_job,
+    existing_job_for_key as _existing_job_for_key,
+    finalize_segment as _finalize_segment,
+    find_owned_asset as _find_owned_asset,
+    job_asset as _job_asset,
+    job_snapshot_version as _job_snapshot_version,
+    mark_asset as _mark_asset,
+    materialize_asset as _materialize_asset,
+    owned_job as _owned_job,
+    owned_job_any_kind as _owned_job_any_kind,
+    _safe_audio_filename,
+    _safe_filename,
+    stop_exhausted_transfer as _stop_exhausted_transfer,
+    try_materialize as _try_materialize,
+    update_job as _update_job,
+    content_hash,
+    idempotency_conflict_error,
+)
+from video.providers.ark import auth_header as _auth_header, bossip_video_payload as _bossip_video_payload
+from video.providers.generation import (
+    configured_target as _configured_target,
+    is_transport_failure as _is_transport_failure,
+    job_provider_status as _job_provider_status,
+    provider_cancel as _provider_cancel,
+    provider_failure as _provider_failure,
+    provider_state as _provider_state,
+    provider_status as _provider_status,
+    provider_video_url as _provider_video_url,
+    public_error as _public_error,
+)
+from video.transcription import (
+    VideoTranscriptionTarget,
+    configured_transcription_target as _configured_transcription_target,
+    provider_transcribe as _provider_transcribe,
+)
 
 log = create_logger("tool.video_production")
 
@@ -46,23 +86,21 @@ _IN_FLIGHT_STATUSES = {
     "finalizing",
     "transfer_failed",
 }
-_RENDER_TERMINAL = {"completed", "failed", "cancelled"}
 _VIDEO_MIMES = {"video/mp4", "video/quicktime", "video/webm", "video/x-m4v"}
 _IMAGE_PREFIX = "image/"
 _RATIOS = {"16:9", "9:16", "3:4", "1:1", "4:3", "21:9", "adaptive"}
 _RESOLUTIONS = {"480p", "720p", "1080p"}
-_BOSSIP_RELAY_HOST = "openapi.bossipai.com.cn"
-_BOSSIP_RELAY_MODELS = {
-    "480p": "seedance-2.0-480-fastⅠ",
-    "720p": "video-sd-720p-proⅠ",
-    "1080p": "video-sd-1080p-pro",
-}
 _SEGMENT_FINALIZATION_TASKS: dict[str, asyncio.Task[Any]] = {}
 _SEGMENT_FINALIZATION_STALE_SECONDS = 300
 #: Roles the backend can infer from a mime type. Anything else must be said
 #: explicitly, because guessing "this image is the last frame" would silently
 #: change what the caller paid for.
 _DEFAULT_ROLE_BY_KIND = {"image": "reference_image", "video": "reference_video"}
+
+
+async def _provider_submit(target, payload):
+    """Compatibility entry point for the legacy Ark submit operation."""
+    return await ark.submit(target, ark.submit_path(target), payload)
 
 
 def _asset_kind(mime: str) -> str:
@@ -254,260 +292,10 @@ class VideoTranscribeArgs(BaseModel):
 from video.providers.router import VideoRoute as VideoProviderTarget  # noqa: E402
 
 
-@dataclass(frozen=True)
-class VideoTranscriptionTarget:
-    engine: str
-    model: str
-    api_key: str
-    base_url: str
-    timeout_seconds: int
-    poll_interval_seconds: float
-    similarity_threshold: float
-
-
-def _configured_target(model_override: str | None = None) -> tuple[VideoProviderTarget, object]:
-    """Resolve the submission route (channel + credentials) for a model.
-
-    Routing lives in video/providers/router.py; the ark relay
-    configuration resolves exactly as before.
-    """
-    from core.config import get_config
-    from video.providers.router import resolve_route
-
-    config = get_config()
-    return resolve_route(model_override, config), config.video_generation
-
-
-def _configured_transcription_target() -> VideoTranscriptionTarget:
-    from core.config import get_config
-
-    settings = get_config().video_transcription
-    engine = settings.engine.strip().lower()
-    if engine not in {"dashscope", "openai_url"}:
-        raise RuntimeError("video_transcription.engine must be dashscope or openai_url")
-    base_url = settings.base_url.rstrip("/")
-    if not base_url.startswith("http://") and not base_url.startswith("https://"):
-        raise RuntimeError("video_transcription.base_url is not configured")
-    if not settings.api_key:
-        raise RuntimeError("video_transcription.api_key is not configured")
-    if not settings.model:
-        raise RuntimeError("video_transcription.model is not configured")
-    return VideoTranscriptionTarget(
-        engine=engine,
-        model=settings.model,
-        api_key=settings.api_key,
-        base_url=base_url,
-        timeout_seconds=settings.timeout_seconds,
-        poll_interval_seconds=settings.poll_interval_seconds,
-        similarity_threshold=settings.similarity_threshold,
-    )
-
-
-def _auth_header(key: str) -> str:
-    return key if key.lower().startswith("bearer ") else f"Bearer {key}"
-
-
-def _content_url(value: object) -> str:
-    if isinstance(value, str):
-        return value.strip()
-    if isinstance(value, dict):
-        return str(value.get("url") or "").strip()
-    return ""
-
-
-def _relay_metadata_payload(
-    target: VideoProviderTarget, payload: dict[str, Any]
-) -> dict[str, Any]:
-    """The metadata-carried shape, built from a TokenSpace contents payload.
-
-    The gateway's task adaptors read resolution, ratio, duration, seed,
-    generate_audio and content[] out of `metadata` and nowhere else. Images
-    additionally ride top-level as `images`, which the adaptor appends to
-    content[] before merging metadata — the one field that works flat.
-    """
-    content = list(payload.get("content") or [])
-    prompt = " ".join(
-        str(item.get("text") or "") for item in content if item.get("type") == "text"
-    ).strip()
-    if not prompt:
-        raise RuntimeError("relay video request requires a prompt")
-
-    media = [item for item in content if item.get("type") != "text"]
-    metadata: dict[str, Any] = {"resolution": str(payload.get("resolution") or "").lower()}
-    ratio = str(payload.get("ratio") or "").strip()
-    if ratio and ratio != "adaptive":
-        metadata["ratio"] = ratio
-    duration = payload.get("duration")
-    if isinstance(duration, int) and duration != -1:
-        metadata["duration"] = duration
-    for option in ("generate_audio", "watermark", "seed"):
-        if option in payload:
-            metadata[option] = payload[option]
-    if media:
-        metadata["content"] = media
-
-    body: dict[str, Any] = {
-        "model": target.model.strip(),
-        "prompt": prompt,
-        "metadata": metadata,
-    }
-    images = [
-        _content_url(item.get("image_url"))
-        for item in media
-        if item.get("type") == "image_url"
-    ]
-    images = [url for url in images if url]
-    if images:
-        body["images"] = images
-    return body
-
-
-def _bossip_video_payload(target: VideoProviderTarget, payload: dict[str, Any]) -> dict[str, Any]:
-    """Translate TokenSpace contents format to BossIP's public `/v1/videos` shape.
-
-    The relay deliberately owns material-library upload under its own upstream
-    account. OpenBox therefore gives it short-lived OSS URLs instead of
-    account-scoped TokenSpace ``asset://`` identifiers.
-    """
-    resolution = str(payload.get("resolution") or "").lower()
-
-    # A model the relay routes under its own id keeps that id and takes the
-    # metadata shape, which is what its channel adaptor actually reads.
-    # Rewriting it to one of the three name-encoded sd2 tiers below was a
-    # workaround from before those models were declared, and it cost the
-    # caller its resolution: measured 2026-09-01, 480p/9:16 flattened to the
-    # top level came back 1280x720, while the same values under `metadata`
-    # came back 496x864.
-    from core.config import get_config as _cfg
-    from video.providers import router as _vp
-
-    declared = _vp.declared_model(target.model, _cfg())
-    if declared is not None and getattr(declared, "wire_shape", "flat") == "metadata":
-        return _relay_metadata_payload(target, payload)
-
-    if resolution not in _BOSSIP_RELAY_MODELS:
-        raise RuntimeError(f"BossIP relay does not support resolution: {resolution}")
-
-    configured_model = target.model.strip()
-    model = (
-        configured_model
-        if configured_model in _BOSSIP_RELAY_MODELS.values()
-        else _BOSSIP_RELAY_MODELS[resolution]
-    )
-    native_resolution = next(
-        key for key, candidate in _BOSSIP_RELAY_MODELS.items() if candidate == model
-    )
-    if native_resolution != resolution:
-        raise RuntimeError(
-            f"BossIP relay model {model} requires {native_resolution}, not {resolution}"
-        )
-    if resolution == "480p" and payload.get("generate_audio") is True:
-        raise RuntimeError(
-            "BossIP relay 480p compatibility model does not support generated audio; use 720p or 1080p"
-        )
-
-    prompt = ""
-    images: list[str] = []
-    videos: list[str] = []
-    for item in payload.get("content") or []:
-        if not isinstance(item, dict):
-            continue
-        kind = str(item.get("type") or "")
-        if kind == "text" and not prompt:
-            prompt = str(item.get("text") or "").strip()
-        elif kind == "image_url":
-            url = _content_url(item.get("image_url"))
-            if url:
-                images.append(url)
-        elif kind == "video_url":
-            url = _content_url(item.get("video_url"))
-            if url:
-                videos.append(url)
-    if not prompt:
-        raise RuntimeError("BossIP relay video request requires a prompt")
-
-    body: dict[str, Any] = {
-        "model": model,
-        "prompt": prompt,
-        "resolution": resolution,
-    }
-    duration = payload.get("duration")
-    if isinstance(duration, int) and 4 <= duration <= 15:
-        body["duration"] = duration
-    ratio = str(payload.get("ratio") or "").strip()
-    if ratio and ratio != "adaptive":
-        body["ratio"] = ratio
-    for option in ("generate_audio", "watermark", "return_last_frame", "seed"):
-        if option in payload:
-            body[option] = payload[option]
-    if images:
-        body["image_url"] = images[0]
-        if len(images) > 1:
-            body["extra_images"] = images[1:]
-    if videos:
-        body["extra_videos"] = videos
-    return body
-
-
-def _safe_filename(requested: str | None, job_id: str, *, rendered: bool = False) -> str:
-    fallback = f"{'final' if rendered else 'segment'}-{job_id}.mp4"
-    raw = PurePosixPath(requested or fallback).name
-    stem = re.sub(r"\.(mp4|mov|webm|m4v)$", "", raw, flags=re.IGNORECASE)
-    stem = re.sub(r"[^\w.\-\u4e00-\u9fff]", "_", stem).strip("._") or fallback[:-4]
-    return f"{stem[:180]}.mp4"
-
-
-def _safe_audio_filename(requested: str | None, job_id: str) -> str:
-    raw = PurePosixPath(requested or f"speech-{job_id}.mp3").name
-    stem = re.sub(r"\.(mp3|wav|m4a|aac|ogg)$", "", raw, flags=re.IGNORECASE)
-    stem = re.sub(r"[^\w.\-\u4e00-\u9fff]", "_", stem).strip("._") or f"speech-{job_id}"
-    return f"{stem[:180]}.mp3"
-
-
-async def _find_owned_asset(ref: str, ctx: ToolContext, *, ready: bool = True):
-    from db.base import get_db_session
-    from db.models.file_asset import FileAsset
-
-    value = ref.strip()
-    if value.startswith("asset:"):
-        value = value[6:]
-    conditions = [FileAsset.user_id == ctx.user_id, FileAsset.is_deleted.is_(False)]
-    if ready:
-        conditions.append(FileAsset.status == "ready")
-    async with get_db_session() as db:
-        row = (
-            await db.execute(select(FileAsset).where(FileAsset.id == value, *conditions))
-        ).scalar_one_or_none()
-        if row:
-            return row
-        name = PurePosixPath(value).name
-        if not name:
-            return None
-        if ctx.session_id:
-            row = (
-                await db.execute(
-                    select(FileAsset)
-                    .where(FileAsset.name == name, FileAsset.session_id == ctx.session_id, *conditions)
-                    .order_by(FileAsset.created_at.desc())
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
-            if row:
-                return row
-        return (
-            await db.execute(
-                select(FileAsset)
-                .where(FileAsset.name == name, *conditions)
-                .order_by(FileAsset.created_at.desc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-
-
 async def _resolve_inputs(refs: list[str], ctx: ToolContext) -> list[Any]:
     rows = []
     for ref in refs:
-        row = await _find_owned_asset(ref, ctx)
+        row = await video_jobs.find_owned_asset(ref, ctx)
         if not row:
             raise RuntimeError(f"asset '{ref}' is not a ready OSS resource owned by this user")
         if not (row.mime.startswith(_IMAGE_PREFIX) or row.mime in _VIDEO_MIMES):
@@ -526,7 +314,7 @@ async def _resolve_generation_inputs(
     if not character_reference:
         return rows, None
 
-    character = await _find_owned_asset(character_reference, ctx)
+    character = await video_jobs.find_owned_asset(character_reference, ctx)
     if not character:
         raise RuntimeError(
             f"character reference '{character_reference}' is not a ready OSS resource owned by this user"
@@ -580,17 +368,6 @@ def _presigned_provider_refs(
     return refs
 
 
-def _ark_reference_content(refs: list[dict[str, str]]) -> list[dict[str, Any]]:
-    return [
-        {
-            "type": f"{ref['kind']}_url",
-            f"{ref['kind']}_url": {"url": ref["url"]},
-            "role": ref["role"],
-        }
-        for ref in refs
-    ]
-
-
 def _validate_generation(
     model: str, resolution: str, duration: int, generate_audio: bool,
     *, declared: Any | None = None,
@@ -612,1033 +389,11 @@ def _validate_generation(
         raise RuntimeError("Seedance Fast does not support generated audio; use the standard model for spoken video")
 
 
-async def _create_pending_job(
-    *,
-    ctx: ToolContext,
-    kind: str,
-    idempotency_key: str,
-    model: str | None,
-    prompt: str | None,
-    request_data: dict[str, Any],
-    filename: str | None,
-    request_hash: str,
-    production_id: str | None = None,
-    segment_id: str | None = None,
-    output_mime: str = "video/mp4",
-    transient: bool = False,
-    prompt_hash: str | None = None,
-    reserve_output: bool = True,
-) -> tuple[Any, Any, bool]:
-    """Reserve job+asset before a paid/remote call; return existing on a race."""
-    from core.identifier import ascending
-    from db.base import get_db_session
-    from db.models.file_asset import FileAsset
-    from db.models.video_job import VideoJob
-    from sandbox.assets import _session_project
-
-    async with get_db_session() as db:
-        existing = (
-            await db.execute(
-                select(VideoJob).where(
-                    VideoJob.user_id == ctx.user_id,
-                    VideoJob.kind == kind,
-                    VideoJob.idempotency_key == idempotency_key,
-                )
-            )
-        ).scalar_one_or_none()
-        if existing:
-            if existing.request_hash and existing.request_hash != request_hash:
-                raise idempotency_conflict_error(idempotency_key, existing)
-            asset = await db.get(FileAsset, existing.output_asset_id) if existing.output_asset_id else None
-            return existing, asset, False
-
-    job_id = ascending("video")
-    if not reserve_output:
-        # Nothing is produced: transcription of an existing audio asset writes
-        # its result into the job row, and reserving an empty asset would leave
-        # a permanently pending file in the resource centre.
-        now = datetime.now(timezone.utc)
-        async with get_db_session() as db:
-            project_id = ctx.project_id or await _session_project(db, ctx.session_id, ctx.user_id)
-            job = VideoJob(
-                id=job_id,
-                user_id=ctx.user_id,
-                session_id=ctx.session_id or None,
-                project_id=project_id or None,
-                kind=kind,
-                production_id=production_id,
-                segment_id=segment_id,
-                idempotency_key=idempotency_key,
-                request_hash=request_hash,
-                prompt_hash=prompt_hash,
-                status="dispatching",
-                model=model,
-                prompt=prompt,
-                request_data=request_data,
-                result_data={},
-                output_asset_id=None,
-                attempt=0,
-                created_at=now,
-                updated_at=now,
-            )
-            db.add(job)
-            try:
-                from trajectory.jobs import record_job_in_tx
-                await record_job_in_tx(db, job, submitted=True)
-                await db.commit()
-                return job, None, True
-            except IntegrityError:
-                await db.rollback()
-        async with get_db_session() as db:
-            existing = (
-                await db.execute(
-                    select(VideoJob).where(
-                        VideoJob.user_id == ctx.user_id,
-                        VideoJob.kind == kind,
-                        VideoJob.idempotency_key == idempotency_key,
-                    )
-                )
-            ).scalar_one()
-            return existing, None, False
-
-    asset_id = ascending("asset")
-    name = (
-        _safe_audio_filename(filename, job_id)
-        if output_mime == "audio/mpeg"
-        else _safe_filename(filename, job_id, rendered=kind == "render")
-    )
-    key = f"assets/{ctx.user_id}/{asset_id}/{name}"
-    now = datetime.now(timezone.utc)
-    async with get_db_session() as db:
-        project_id = ctx.project_id or await _session_project(db, ctx.session_id, ctx.user_id)
-        if kind == "segment":
-            from video import shot_review
-            review = await shot_review.policy(db, ctx, idempotency_key)
-            if review:
-                request_data = {**request_data, "background_review": review}
-        asset = FileAsset(
-            id=asset_id,
-            user_id=ctx.user_id,
-            workspace_id=ctx.workspace_id,
-            session_id=ctx.session_id,
-            project_id=project_id or None,
-            name=name,
-            oss_key=key,
-            mime=output_mime,
-            size=0,
-            status="pending",
-            source="agent",
-            transient=transient,
-            created_at=now,
-        )
-        job = VideoJob(
-            id=job_id,
-            user_id=ctx.user_id,
-            session_id=ctx.session_id or None,
-            project_id=project_id or None,
-            kind=kind,
-            production_id=production_id,
-            segment_id=segment_id,
-            idempotency_key=idempotency_key,
-            request_hash=request_hash,
-            prompt_hash=prompt_hash,
-            status="submitting" if kind == "segment" else "dispatching",
-            model=model,
-            prompt=prompt,
-            request_data=request_data,
-            result_data={},
-            output_asset_id=asset_id,
-            attempt=0,
-            created_at=now,
-            updated_at=now,
-        )
-        db.add(asset)
-        db.add(job)
-        try:
-            from trajectory.jobs import record_job_in_tx
-            await record_job_in_tx(db, job, submitted=True)
-            await db.commit()
-            return job, asset, True
-        except IntegrityError:
-            await db.rollback()
-
-    async with get_db_session() as db:
-        existing = (
-            await db.execute(
-                select(VideoJob).where(
-                    VideoJob.user_id == ctx.user_id,
-                    VideoJob.kind == kind,
-                    VideoJob.idempotency_key == idempotency_key,
-                )
-            )
-        ).scalar_one()
-        if existing.request_hash and existing.request_hash != request_hash:
-            raise idempotency_conflict_error(idempotency_key, existing)
-        asset = await db.get(FileAsset, existing.output_asset_id) if existing.output_asset_id else None
-        return existing, asset, False
-
-
-def idempotency_conflict_error(idempotency_key: str, existing: Any) -> Exception:
-    """The caller reused a key that already names a *different* request.
-
-    Keys are scoped per user and kind, not per conversation, so a key pattern
-    like ``light_video:<session>:1`` collides with the same person's clip from
-    an earlier day. Scrubbing this to "operation failed" (2026-11-09 light-test)
-    left the model retrying the same key five times; the message names only the
-    caller's own key and the stored job's age, so it is safe to surface.
-    """
-    from video.providers.router import VideoRequestError
-
-    created = getattr(existing, "created_at", None)
-    when = created.strftime("%Y-%m-%d %H:%M UTC") if created is not None else "earlier"
-    return VideoRequestError(
-        f"idempotency key conflict: '{idempotency_key}' already belongs to a different request submitted "
-        f"{when} (job {getattr(existing, 'id', '?')}). A key only retries the identical request; "
-        "this is a new take, so submit again with a new key that is unique to this conversation "
-        "(for example this session id plus the shot number and the current time). "
-        "Do not resubmit the same key."
-    )
-
-
-async def _existing_job_for_key(ctx: ToolContext, kind: str, idempotency_key: str):
-    """The caller's job already reserved under this idempotency key, if any."""
-    from db.base import get_db_session
-    from db.models.video_job import VideoJob
-
-    async with get_db_session() as db:
-        return (
-            await db.execute(
-                select(VideoJob).where(
-                    VideoJob.user_id == ctx.user_id,
-                    VideoJob.kind == kind,
-                    VideoJob.idempotency_key == idempotency_key,
-                )
-            )
-        ).scalar_one_or_none()
-
-
-async def _owned_job(job_id: str, ctx: ToolContext, kind: str):
-    from db.base import get_db_session
-    from db.models.video_job import VideoJob
-
-    async with get_db_session() as db:
-        return (
-            await db.execute(
-                select(VideoJob).where(
-                    VideoJob.id == job_id,
-                    VideoJob.user_id == ctx.user_id,
-                    VideoJob.kind == kind,
-                )
-            )
-        ).scalar_one_or_none()
-
-
-async def _update_job(job_id: str, *, expected_statuses=None, **values) -> bool:
-    from db.base import get_db_session
-    from db.models.video_job import VideoJob
-
-    values["updated_at"] = datetime.now(timezone.utc)
-    async with get_db_session() as db:
-        job = await db.scalar(select(VideoJob).where(VideoJob.id == job_id).with_for_update())
-        if job is None or (expected_statuses is not None and job.status not in expected_statuses):
-            return False
-        from trajectory.jobs import CONTEXT_KEY, record_job_in_tx
-        if "request_data" in values and (job.request_data or {}).get(CONTEXT_KEY):
-            values["request_data"] = {**values["request_data"],
-                                      CONTEXT_KEY: job.request_data[CONTEXT_KEY]}
-        review = (job.request_data or {}).get("background_review") if (
-            job.kind == "segment" and job.status != "completed" and values.get("status") == "completed") else None
-        for key, value in values.items():
-            setattr(job, key, value)
-        if review:
-            from video import shot_review
-            shot_review.enqueue(db, job, review)
-        await record_job_in_tx(db, job)
-    if review:
-        shot_review.notify()
-    return True
-
-
-def _provider_failure(target, data: dict, state: str, result_data: dict | None) -> dict:
-    from video.providers.router import failure_detail
-    from video.providers.runninghub import INPUT_DOWNLOAD_FAILED, terminal_input_download_failure
-
-    detail = data.get("error")
-    message = failure_detail(target, data) or str(detail or state)
-    values = {"error": message[:1000], "completed_at": datetime.now(timezone.utc)}
-    if (getattr(target, "channel", "ark") == "runninghub" and state == "failed"
-            and terminal_input_download_failure(data)):
-        values["result_data"] = {**(result_data or {}), "failure_code": INPUT_DOWNLOAD_FAILED}
-    return values
-
-
-#: Job states reserved for a paid call that has not reached the provider yet.
-_PRE_SUBMIT_STATUSES = {"submitting", "dispatching", "transcribing"}
-
-
-async def _close_refused_submit(job_id: str, exc: BaseException, *, status: str = "cancelled") -> None:
-    """Close a job whose paid call the run fence refused before any provider I/O.
-
-    capture_service_dispatch refuses a revoked run ahead of the request, so no
-    task exists: a pre-submit row left behind would read as an ambiguous paid
-    submit (or an in-flight duplicate) forever.
-    """
-    if not isinstance(exc, RunRevoked) or exc.boundary != "service":
-        return
-    from db.base import get_db_session
-    from db.models.video_job import VideoJob
-
-    try:
-        async with get_db_session() as db:
-            job = await db.get(VideoJob, job_id)
-        if job is None or job.provider_task_id or job.status not in _PRE_SUBMIT_STATUSES:
-            return
-        await _update_job(
-            job_id,
-            status=status,
-            error="not submitted: the run was stopped or replaced before the provider was called",
-            completed_at=datetime.now(timezone.utc),
-        )
-        await _mark_asset(job.output_asset_id, status="failed")
-    except Exception:
-        log.warning("could not close the refused submit of %s", job_id, exc_info=True)
-
-
-async def _mark_asset(asset_id: str | None, *, status: str, size: int | None = None) -> None:
-    if not asset_id:
-        return
-    from db.base import get_db_session
-    from db.models.file_asset import FileAsset
-
-    values: dict[str, Any] = {"status": status}
-    if size is not None:
-        values["size"] = size
-    from trajectory import enabled
-    if status != "ready" or not enabled():
-        async with get_db_session() as db:
-            await db.execute(update(FileAsset).where(FileAsset.id == asset_id).values(**values))
-        return
-    from trajectory.artifacts import capture_asset_in_tx
-    async with get_db_session() as db:
-        asset = await db.scalar(select(FileAsset).where(FileAsset.id == asset_id).with_for_update())
-        if asset is None or asset.is_deleted:
-            return
-        for key, value in values.items():
-            setattr(asset, key, value)
-        # The immutable job->output_asset relation supplies the original
-        # callback identity; never attach a completion to the newest chat.
-        from db.models.video_job import VideoJob
-        from trajectory.jobs import record_job_in_tx
-        job = await db.scalar(select(VideoJob).where(VideoJob.output_asset_id == asset_id))
-        if job is not None:
-            trace = await record_job_in_tx(db, job)
-            await capture_asset_in_tx(db, trace, asset)
-
-
-async def _attach_completed(job, ctx: ToolContext, *, claimed_as: str | None = None) -> bool:
-    """``claimed_as``: the placeholder a direct delivery put in ``attached_message_id`` before it wrote its
-    messages (video/job_recovery.py), so two sweeps never post the same video twice."""
-    from light import remake_case, wan_story
-    if remake_case.owns_job(job) and job.kind == "segment":
-        return False
-    if remake_case.owns_job(job) and any(f":{version}:" in job.idempotency_key for version in wan_story.VERSIONS) and ctx.message_id:
-        from db.base import get_db_session
-        from db.models.session import Session
-        async with get_db_session() as db:
-            session = await db.get(Session, job.session_id)
-            run = ((session.light_production or {}).get("run") or {}) if session else {}
-        if not wan_story.is_complete_cut(run, job):
-            return False
-    if not job.output_asset_id or not ctx.message_id or job.attached_message_id:
-        return bool(job.attached_message_id)
-    from db.base import get_db_session
-    from db.models.file_asset import FileAsset
-    from db.models.video_production import VideoProduction, VideoSegment
-    from db.models.video_job import VideoJob
-    from models.message import FilePart, FileRelation
-    from session.session import save_part
-
-    claimed = False
-    async with get_db_session() as db:
-        result = await db.execute(
-            update(VideoJob)
-            .where(VideoJob.id == job.id, VideoJob.attached_message_id.is_(None) if claimed_as is None
-                   else VideoJob.attached_message_id == claimed_as)
-            .values(attached_message_id=ctx.message_id, updated_at=datetime.now(timezone.utc))
-        )
-        claimed = result.rowcount == 1
-        asset = await db.get(FileAsset, job.output_asset_id)
-        production = (
-            await db.get(VideoProduction, job.production_id)
-            if job.production_id
-            else None
-        )
-        segment = (
-            await db.get(VideoSegment, job.segment_id)
-            if job.segment_id
-            else None
-        )
-    if not claimed:
-        return True
-    if not asset:
-        await _update_job(job.id, attached_message_id=None)
-        return False
-    try:
-        await save_part(
-            FilePart(
-                path=f"/workspace/generated_videos/{asset.name}",
-                mime_type=asset.mime,
-                asset_id=asset.id,
-                oss_key=asset.oss_key,
-                size=asset.size,
-                transient=False,
-                relation=FileRelation(
-                    source_part_id=ctx.part_id or None,
-                    group_id=(
-                        f"video:{job.production_id}:segment:{job.segment_id}"
-                        if job.kind == "segment" and job.segment_id
-                        else f"video:{job.production_id or job.id}:final"
-                    ),
-                    role="intermediate" if job.kind == "segment" else "final",
-                    kind="video_segment" if job.kind == "segment" else "video_final",
-                    label=(production.title if production else asset.name),
-                    caption=(
-                        segment.script_text
-                        if segment
-                        else ((production.brief or production.title) if production else None)
-                    ),
-                    ordinal=(
-                        segment.ordinal
-                        if segment
-                        else (job.request_data or {}).get("shot")
-                    ),
-                    revision=segment.revision if segment else None,
-                    metadata={
-                        "production_id": job.production_id,
-                        "segment_id": job.segment_id,
-                        "job_id": job.id,
-                        "transcript": segment.transcript_text if segment else None,
-                        "stt_verdict": segment.stt_verdict if segment else None,
-                        "stt_similarity": segment.stt_similarity if segment else None,
-                        "subtitles": (
-                            bool((job.request_data or {}).get("subtitles"))
-                            if job.kind == "render"
-                            else None
-                        ),
-                        "render_engine": (
-                            (job.request_data or {}).get("render_engine")
-                            if job.kind == "render"
-                            else None
-                        ),
-                    },
-                ),
-                session_id=ctx.session_id,
-                message_id=ctx.message_id,
-            ),
-            is_new=True,
-            user_id=ctx.user_id,
-            run_fence=ctx.run_fence,
-        )
-        return True
-    except (RunRevoked, LeaseLostError):
-        # No part was saved. Release the claim so the run that owns the
-        # conversation can still attach this finished video to its reply.
-        try:
-            await _update_job(job.id, attached_message_id=None)
-        except Exception:
-            log.warning("could not release the chat attachment claim of %s", job.id, exc_info=True)
-        raise
-    except Exception:
-        await _update_job(job.id, attached_message_id=None)
-        log.warning("video asset saved but chat attachment failed", exc_info=True)
-        return False
 
 
 #: Refusals this backend decides for itself. Their text names only the
 #: caller's own request, so it is safe to show and useless to withhold.
 from video.providers.router import VideoRequestError as _RequestError
-
-
-def content_hash(value: Any) -> str:
-    """Stable hash of a request, for idempotency-key conflict detection."""
-    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
-def _is_transport_failure(exc: Exception) -> bool:
-    """True when the request never got a reply — DNS, connect, or timeout.
-
-    These carry the host we dialled at most, which is our own configuration,
-    so their text is safe to show. Anything that did get a response is not
-    one of these and stays scrubbed.
-    """
-    import httpx
-
-    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout,
-                            httpx.ReadTimeout, httpx.WriteTimeout,
-                            httpx.PoolTimeout, httpx.NetworkError))
-
-
-def _public_error(exc: Exception) -> str:
-    """Return a stable user-visible diagnostic without provider bodies/URLs.
-
-    HTTP response bodies can echo prompts, signed object URLs or credentials;
-    request exception strings commonly include the full URL. Detailed failures
-    stay in provider-side correlation logs, while persisted job state carries
-    only the class/status needed for recovery and support.
-    """
-    if getattr(exc, "public_message", False):
-        return str(exc)[:500]
-    response = getattr(exc, "response", None)
-    if response is not None:
-        reason = str(getattr(response, "reason_phrase", "") or "request failed")
-        return f"HTTP {response.status_code}: {reason}"[:200]
-    if _is_transport_failure(exc):
-        # This helper is shared by submit and poll. A lost submit response does
-        # not establish a remote task identity or promise automatic recovery.
-        return (
-            "could not reach the video provider (network or proxy). Check the "
-            "recorded submission outcome and provider task identity; do not resubmit "
-            "while the outcome is unknown."
-        )
-    return f"{exc.__class__.__name__}: operation failed"
-
-
-async def _provider_submit(target: VideoProviderTarget, payload: dict[str, Any]) -> dict[str, Any]:
-    import httpx
-    from trajectory.capture import capture_service_dispatch, capture_http_response
-
-    relay = target.wire_format == "bossip_videos"
-    path = "/v1/videos" if relay else "/api/v3/contents/generations/tasks"
-    request_payload = _bossip_video_payload(target, payload) if relay else payload
-    async with capture_service_dispatch(purpose="video_generation", provider=target.provider,
-            model=str(request_payload.get("model") or target.model), operation="POST " + path,
-            body=request_payload, profile="video_generation") as capture:
-        async with httpx.AsyncClient(timeout=target.submit_timeout_seconds, follow_redirects=True) as client:
-            response = await client.post(
-                f"{target.base_url}{path}",
-                headers={"Authorization": _auth_header(target.api_key), "Content-Type": "application/json"},
-                json=request_payload,
-            )
-        try:
-            data = await capture_http_response(capture, response)
-        except ValueError:
-            # A refusal page (HTML, plain text) still classifies by its status.
-            if response.status_code not in (200, 201, 202):
-                response.raise_for_status()
-            raise
-        if response.status_code not in (200, 201, 202):
-            response.raise_for_status()
-        if not data.get("id"):
-            raise RuntimeError("video provider response did not include a task id")
-        return data
-
-
-async def _job_provider_status(target, job):
-    data = await _provider_status(target, job.provider_task_id)
-    if data.get("comfy_unseen"):
-        at = job.started_at or job.created_at
-        if at and (datetime.now(timezone.utc) - at.replace(tzinfo=at.tzinfo or timezone.utc)).total_seconds() > 120:
-            return {**data, "status": "failed", "error": "执行机队列及历史均没有此编号。请核对服务器记录后决定是否重新提交。"}
-    return data
-
-
-async def _provider_status(target: VideoProviderTarget, task_id: str) -> dict[str, Any]:
-    import httpx
-
-    if getattr(target, "channel", "ark") != "ark":
-        from video.providers import router as video_providers
-
-        return await video_providers.status(target, task_id)
-    encoded_task_id = quote(task_id, safe="")
-    path = (
-        f"/v1/videos/{encoded_task_id}"
-        if target.wire_format == "bossip_videos"
-        else f"/api/v3/contents/generations/tasks/{encoded_task_id}"
-    )
-    async with httpx.AsyncClient(timeout=target.status_timeout_seconds, follow_redirects=True) as client:
-        response = await client.get(
-            f"{target.base_url}{path}",
-            headers={"Authorization": _auth_header(target.api_key)},
-        )
-    response.raise_for_status()
-    data = response.json()
-    from trajectory.capture import observe_service_response
-    await observe_service_response(data, operation="video_status")
-    return data
-
-
-async def _provider_cancel(target: VideoProviderTarget, task_id: str) -> None:
-    import httpx
-
-    if getattr(target, "channel", "ark") != "ark":
-        # The gateway channels expose no upstream cancel API; the caller marks
-        # the local job cancelled and the provider task may still complete.
-        return
-    if target.wire_format == "bossip_videos":
-        raise RuntimeError(
-            "BossIP public relay does not expose remote task cancellation; the provider task may continue"
-        )
-    async with httpx.AsyncClient(timeout=target.status_timeout_seconds) as client:
-        response = await client.delete(
-            f"{target.base_url}/api/v3/contents/generations/tasks/{task_id}",
-            headers={"Authorization": _auth_header(target.api_key)},
-        )
-    from trajectory.capture import observe_service_response
-    await observe_service_response({"http_status": response.status_code, "provider_task_id": task_id},
-                                   operation="video_cancel")
-    if response.status_code not in (200, 204, 404):
-        response.raise_for_status()
-
-
-async def _dashscope_transcribe(
-    target: VideoTranscriptionTarget, audio_url: str, language: str = "zh"
-) -> dict[str, Any]:
-    import httpx
-    from trajectory.capture import capture_service_dispatch, capture_http_response, observe_service_response
-
-    async with httpx.AsyncClient(timeout=target.timeout_seconds, follow_redirects=True) as client:
-        payload = {"model": target.model, "input": {"file_urls": [audio_url]},
-                   "parameters": {"channel_id": [0],
-                                  **({"language_hints": [language]} if language != "auto" else {})}}
-        async with capture_service_dispatch(purpose="audio_transcription", provider="dashscope",
-                model=target.model, operation="POST /api/v1/services/audio/asr/transcription",
-                body=payload, profile="audio_transcription") as capture:
-            submitted = await client.post(
-                f"{target.base_url}/api/v1/services/audio/asr/transcription",
-                headers={"Authorization": _auth_header(target.api_key), "Content-Type": "application/json",
-                         "X-DashScope-Async": "enable"}, json=payload)
-            submitted_data = await capture_http_response(capture, submitted)
-            submitted.raise_for_status()
-            task_id = str((submitted_data.get("output") or {}).get("task_id") or "")
-            if not task_id:
-                raise RuntimeError("DashScope transcription response did not include a task_id")
-
-        deadline = asyncio.get_running_loop().time() + target.timeout_seconds
-        finished: dict[str, Any] | None = None
-        while asyncio.get_running_loop().time() < deadline:
-            response = await client.get(
-                f"{target.base_url}/api/v1/tasks/{task_id}",
-                headers={"Authorization": _auth_header(target.api_key)},
-            )
-            response.raise_for_status()
-            data = response.json()
-            await observe_service_response(data, operation="transcription_status")
-            state = str((data.get("output") or {}).get("task_status") or "").upper()
-            if state in {"SUCCEEDED", "FAILED", "CANCELED", "UNKNOWN"}:
-                finished = data
-                break
-            await asyncio.sleep(target.poll_interval_seconds)
-        if finished is None:
-            raise RuntimeError("DashScope transcription timed out")
-
-        output = finished.get("output") or {}
-        results = output.get("results") or []
-        result = results[0] if results and isinstance(results[0], dict) else {}
-        state = str(output.get("task_status") or "").upper()
-        subtask_state = str(result.get("subtask_status") or "").upper()
-        code = str(result.get("code") or output.get("code") or "")
-        if state != "SUCCEEDED" or subtask_state not in {"", "SUCCEEDED"}:
-            if "HAVE_NO_WORDS" in code.upper():
-                return {
-                    "text": "",
-                    "duration_ms": None,
-                    "model": target.model,
-                    "provider": "dashscope",
-                }
-            detail = str(result.get("message") or output.get("message") or code or state)
-            raise RuntimeError(f"DashScope transcription failed: {detail[:300]}")
-        result_url = str(result.get("transcription_url") or "")
-        if not result_url.startswith("https://"):
-            raise RuntimeError("DashScope transcription completed without a result URL")
-        downloaded = await client.get(result_url)
-        downloaded.raise_for_status()
-        transcript_data = downloaded.json()
-        await observe_service_response(transcript_data, operation="transcription_result")
-
-    transcripts = transcript_data.get("transcripts") or []
-    text = "\n".join(
-        str(item.get("text") or "").strip()
-        for item in transcripts
-        if isinstance(item, dict) and str(item.get("text") or "").strip()
-    ).strip()
-    duration_ms = (transcript_data.get("properties") or {}).get(
-        "original_duration_in_milliseconds"
-    )
-    sentences = [
-        {"from_sec": round(float(item.get("begin_time") or 0) / 1000, 2),
-         "to_sec": round(float(item.get("end_time") or 0) / 1000, 2),
-         "text": str(item.get("text") or "").strip()}
-        for transcript in transcripts if isinstance(transcript, dict)
-        for item in (transcript.get("sentences") or []) if isinstance(item, dict) and item.get("text")
-    ]
-    result = {
-        "text": text,
-        "duration_ms": duration_ms,
-        "model": target.model,
-        "provider": "dashscope",
-    }
-    words = [{"text": str(w["text"]), "from_sec": w["begin_time"] / 1000, "to_sec": w["end_time"] / 1000}
-             for t in transcripts if isinstance(t, dict) for sentence in (t.get("sentences") or [])
-             if isinstance(sentence, dict) for w in (sentence.get("words") or []) if isinstance(w, dict)
-             and w.get("text") and isinstance(w.get("begin_time"), (int, float))
-             and isinstance(w.get("end_time"), (int, float)) and w["end_time"] > w["begin_time"] >= 0]
-    if words:
-        result["words"] = words
-    if sentences:
-        # Sentence timings (footage_analyze cuts on them); absent when the
-        # engine reports none, so the plain result keeps its shape.
-        result["sentences"] = sentences
-    return result
-
-
-async def _provider_transcribe(target: VideoTranscriptionTarget, audio_url: str,
-                              language: str = "zh") -> dict[str, Any]:
-    if target.engine == "dashscope":
-        return await _dashscope_transcribe(target, audio_url, language)
-
-    import httpx
-    from trajectory.capture import capture_service_dispatch, capture_http_response
-
-    payload = {"model": target.model, "audio_url": audio_url, "response_format": "json"}
-    async with capture_service_dispatch(purpose="audio_transcription", provider="openai_url",
-            model=target.model, operation="POST /v1/audio/transcriptions", body=payload,
-            profile="audio_transcription", accepted=False) as capture:
-        async with httpx.AsyncClient(timeout=target.timeout_seconds, follow_redirects=True) as client:
-            response = await client.post(f"{target.base_url}/v1/audio/transcriptions",
-                headers={"Authorization": _auth_header(target.api_key), "Content-Type": "application/json"},
-                json=payload)
-        data = await capture_http_response(capture, response)
-        response.raise_for_status()
-        text = str(data.get("text") or "").strip()
-        if not text:
-            raise RuntimeError("transcription returned no spoken text")
-        return {"text": text, "duration_ms": data.get("duration_ms") or data.get("durationMs"),
-                "model": target.model, "provider": "openai_url"}
-
-
-def _provider_state(data: dict[str, Any], route: Any = None) -> str:
-    if route is not None and getattr(route, "channel", "ark") != "ark":
-        from video.providers import router as video_providers
-
-        return video_providers.normalize_state(route, data)
-    value = str(data.get("status") or "").lower()
-    return {
-        "queued": "queued",
-        "pending": "queued",
-        "running": "in_progress",
-        "processing": "in_progress",
-        "in_progress": "in_progress",
-        "succeeded": "completed",
-        "success": "completed",
-        "completed": "completed",
-        "failed": "failed",
-        "failure": "failed",
-        "error": "failed",
-        "cancelled": "cancelled",
-        "canceled": "cancelled",
-    }.get(value, "in_progress")
-
-
-def _provider_video_url(data: dict[str, Any], route: Any = None) -> str:
-    if route is not None and getattr(route, "channel", "ark") != "ark":
-        from video.providers import router as video_providers
-
-        return video_providers.result_video_url(route, data)
-    containers = [data]
-    # `metadata`: observed 2026-09-11 on the self-hosted new-api gateway when a
-    # declared ark model (Seedance 2.0 on the metadata wire shape) is served by
-    # the direct volcengine channel — a completed `GET /v1/videos/{id}` carries
-    # the TOS link only under `metadata.url`. The sd2 parser learned the same
-    # lesson on 2026-08-29; without it the paid task finalizes to "completed
-    # without a video URL" and the job sticks in in_progress forever.
-    for key in ("result", "data", "content", "metadata"):
-        value = data.get(key)
-        if isinstance(value, dict):
-            containers.append(value)
-    for container in containers:
-        for key in ("video_url", "url", "download_url", "result_url"):
-            value = str(container.get(key) or "").strip()
-            if value:
-                return value
-    return ""
-
-
-async def _copy_provider_video_to_oss(url: str, oss, key: str, max_bytes: int, *, route=None) -> int:
-    import httpx
-
-    put_url = oss.presign_put(key, "video/mp4", expires_sec=3600)
-    total = 0
-    timeout = httpx.Timeout(120.0, read=1800.0)
-    if route is not None:
-        from video.providers.comfyui import client
-
-        source_client = client(route, timeout)
-    else:
-        source_client = httpx.AsyncClient(timeout=timeout, follow_redirects=True)
-    async with source_client as source:
-        async with source.stream("GET", url) as response:
-            if response.is_error:
-                raise transfer.TransferError("download", response.status_code,
-                    expired=response.status_code in {401, 403} and transfer.signed_url_expired(str(response.url)))
-            response.raise_for_status()
-            declared = int(response.headers.get("content-length") or 0)
-            if declared > max_bytes:
-                raise RuntimeError("provider video exceeds configured output size limit")
-
-            async def chunks():
-                nonlocal total
-                async for chunk in response.aiter_bytes(1024 * 1024):
-                    total += len(chunk)
-                    if total > max_bytes:
-                        raise RuntimeError("provider video exceeds configured output size limit")
-                    yield chunk
-
-            headers = {"Content-Type": "video/mp4"}
-            if declared:
-                headers["Content-Length"] = str(declared)
-            async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, write=1800.0)) as sink:
-                uploaded = await sink.put(put_url, content=chunks(), headers=headers)
-            if uploaded.status_code not in (200, 201, 204):
-                raise transfer.TransferError("upload", uploaded.status_code)
-    if total <= 0:
-        raise RuntimeError("provider returned an empty video")
-    head = await oss.head(key)
-    if not head:
-        raise RuntimeError("video is missing from OSS after upload")
-    return head["size"] or total
-
-
-async def _stop_transfer_in_tx(db, job, now: datetime) -> None:
-    """End an exhausted transfer while its job row is locked."""
-    from db.models.file_asset import FileAsset
-    from trajectory.jobs import record_job_in_tx
-
-    result_data = dict(job.result_data or {})
-    job.status, job.error, job.completed_at, job.updated_at = "failed", transfer.LIMIT_MESSAGE, now, now
-    job.result_data = {**result_data, "transfer": {
-        **transfer.state(result_data), "stopped": True, "reason": "retry_limit", "next_retry_at": None}}
-    if video_ready.managed(job):
-        job.result_data = {**job.result_data, "completion_delivery_pending": True}
-    asset = await db.get(FileAsset, job.output_asset_id) if job.output_asset_id else None
-    if asset:
-        asset.status = "failed"
-    await record_job_in_tx(db, job)
-
-
-async def _stop_exhausted_transfer(job):
-    """The budget also ends recovery when provider status lookup is unavailable."""
-    from db.base import get_db_session
-    from db.models.video_job import VideoJob
-
-    async with get_db_session() as db:
-        stored = await db.scalar(select(VideoJob).where(
-            VideoJob.id == job.id, VideoJob.user_id == job.user_id,
-        ).with_for_update())
-        now = datetime.now(timezone.utc)
-        if stored and stored.status == "transfer_failed" and transfer.exhausted(stored.result_data, now):
-            await _stop_transfer_in_tx(db, stored, now)
-        return stored
-
-
-async def _finalize_segment(
-    job,
-    data: dict[str, Any],
-    ctx: ToolContext,
-    settings,
-    # Positional: the routing callers pass `target` as the 5th argument.
-    route: Any = None,
-    *,
-    persist_guard=None,
-) -> Any:
-    source_url = _provider_video_url(data, route)
-    private_comfyui = getattr(route, "channel", "") == "comfyui"
-    if private_comfyui:
-        from video.providers.comfyui import owns_output_url
-
-        if not owns_output_url(route, source_url):
-            raise RuntimeError("ComfyUI returned an invalid private output URL")
-    elif not source_url.startswith("https://"):
-        raise RuntimeError("provider marked the task completed without a video URL")
-    from core.oss import get_oss
-    from db.base import get_db_session
-    from db.models.file_asset import FileAsset
-    from db.models.video_job import VideoJob
-
-    if persist_guard is not None:
-        await persist_guard()
-    now = datetime.now(timezone.utc)
-    async with get_db_session() as db:
-        stored = await db.scalar(select(VideoJob).where(
-            VideoJob.id == job.id, VideoJob.user_id == job.user_id,
-        ).with_for_update())
-        if stored is None or stored.status not in {"queued", "in_progress", "transfer_failed"}:
-            return stored
-        asset = await db.get(FileAsset, stored.output_asset_id)
-        result_data = dict(stored.result_data or {})
-        if transfer.exhausted(result_data, now):
-            await _stop_transfer_in_tx(db, stored, now)
-            return stored
-        if transfer.retry_after(stored, now):
-            return stored
-        attempt = transfer.begin(result_data, now)
-        result_data = {**result_data, "provider_status": data.get("status"), "transfer": attempt}
-        stored.status, stored.result_data, stored.updated_at = "finalizing", result_data, now
-        # The claim and attempt counter commit before any network I/O. A restart
-        # cannot reset the budget, and a concurrent poll cannot bypass backoff.
-    try:
-        if not asset:
-            raise RuntimeError("reserved output asset is missing")
-        size = await _copy_provider_video_to_oss(
-            source_url, get_oss(), asset.oss_key, settings.max_provider_output_bytes,
-            **({"route": route} if private_comfyui else {}),
-        )
-    except Exception as exc:
-        if persist_guard is not None:
-            await persist_guard()
-        failed_at = datetime.now(timezone.utc)
-        recovery = transfer.failed(attempt, exc, failed_at)
-        stopped = recovery["stopped"]
-        await _update_job(
-            job.id,
-            status="failed" if stopped else "transfer_failed",
-            error=transfer.LIMIT_MESSAGE if recovery["reason"] == "retry_limit" else _public_error(exc),
-            result_data={**result_data, "transfer": recovery,
-                         **({"completion_delivery_pending": True} if stopped and video_ready.managed(job) else {})},
-            completed_at=failed_at if stopped else None,
-        )
-        await _mark_asset(job.output_asset_id, status="failed" if stopped else "pending")
-        return await _owned_job(job.id, ctx, "segment")
-    if persist_guard is not None:
-        await persist_guard()
-    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-    await _mark_asset(job.output_asset_id, status="ready", size=size)
-    credits = None
-    try:
-        from billing.media import settle_generation
-
-        request = job.request_data if isinstance(job.request_data, dict) else {}
-        requested = request.get("duration")
-        credits = await settle_generation(
-            job, asset, model_id=job.model or "", resolution=request.get("resolution"),
-            duration_sec=float(requested) if isinstance(requested, (int, float)) and requested > 0 else None,
-        )
-    except Exception as exc:  # billing must never strand a finished, paid video
-        log.warning(f"video job {job.id}: settlement failed: {type(exc).__name__}: {exc}")
-    from light.remake_case import owns_job as is_grouped_remake
-    from light.shot_editor import KEY_PREFIX as SHOT_EDIT_PREFIX
-    await _update_job(
-        job.id,
-        status="completed",
-        result_data={**result_data, "transfer": {**attempt, "stopped": False, "next_retry_at": None},
-                     "completion_delivery_pending": not (is_grouped_remake(job) or
-                                                          job.idempotency_key.startswith(SHOT_EDIT_PREFIX)),
-                     "usage": usage, "provider_status": data.get("status"), "bytes": size,
-                     "credits": format(credits.normalize(), "f") if credits is not None else None},
-        error=None,
-        completed_at=datetime.now(timezone.utc),
-    )
-    return await _owned_job(job.id, ctx, "segment")
-
-
-def _reuse_origin_lines(job) -> list[str]:
-    """Keep legacy content-cache receipts honest without exposing their source owner."""
-    result = getattr(job, "result_data", None)
-    if not isinstance(result, dict) or result.get("reuse") is not True:
-        return []
-    return [
-        "generation_origin=reused_existing",
-        "new_generation=false",
-        "generation_instruction=This job copied an existing video; no new provider generation "
-        "was performed. Do not describe it as regenerated. A requested fresh take needs a new submit key.",
-    ]
-
-
-def _job_lines(
-    job,
-    asset=None,
-    *,
-    queue_position: int | None = None,
-    retry_after: int | None = 5,
-) -> list[str]:
-    lines = [f"job_id={job.id}", f"status={job.status}", *_reuse_origin_lines(job)]
-    if (getattr(job, "request_data", None) or {}).get("background_review"):
-        lines.append("background_review=true; use await_ready with all outstanding IDs for picture, speech and timings.")
-    production_id = getattr(job, "production_id", None)
-    segment_id = getattr(job, "segment_id", None)
-    if production_id:
-        lines.append(f"production_id={production_id}")
-    if segment_id:
-        lines.append(f"segment_id={segment_id}")
-    character_reference = (job.request_data or {}).get("character_reference_asset_id")
-    if character_reference:
-        lines.append(f"character_reference_asset_id={character_reference}")
-    if (job.request_data or {}).get("comfy_worker"):
-        lines.append(f"comfy_worker={job.request_data['comfy_worker']}")
-    if job.provider_task_id:
-        lines.append(f"provider_task_id={job.provider_task_id}")
-    if job.sandbox_job_id:
-        lines.append(f"sandbox_job_id={job.sandbox_job_id}")
-    if queue_position is not None:
-        lines.append(f"queue_position={queue_position}")
-    if retry_after is not None and job.status not in _SEGMENT_TERMINAL | _RENDER_TERMINAL:
-        lines.append(f"retry_after_seconds={retry_after}")
-    if asset and asset.status == "ready":
-        lines.extend(
-            [
-                f"asset_id={asset.id}",
-                f"name={asset.name}",
-                f"bytes={asset.size}",
-                (
-                    "delivery_instruction=this video is attached to the reply as a playable "
-                    "card with its own download button; to hand it to the user again in a "
-                    "later reply call video_generate action=attach with this asset_id. "
-                    "Never write a markdown link or URL for it: asset links are not "
-                    "clickable in the app and expire."
-                ),
-                (
-                    "workspace_instruction=for bash/share_file use only workspace_path; "
-                    "if absent, call video_generate action=fetch with this asset_id "
-                    "to obtain the actual workspace path"
-                ),
-            ]
-        )
-        if getattr(job, "kind", None) == "render":
-            lines.append(
-                "handoff_instruction=use the attached final-video card or "
-                "action=attach; never construct a markdown URL from path or asset_id"
-            )
-    credits = (job.result_data or {}).get("credits") if isinstance(getattr(job, "result_data", None), dict) else None
-    if credits is not None and job.status == "completed":
-        from billing.media import billing_status_lines
-
-        lines.append(f"credits={credits}")
-        lines += billing_status_lines()
-    if job.error:
-        lines.append(f"error={job.error}")
-    if getattr(job, "kind", None) == "segment" and job.status == "completed" and production_id and segment_id:
-        lines.extend(
-            [
-                f"transcription_idempotency_key={production_id}:{segment_id}:stt",
-                "next_action=video_transcribe.submit",
-                (
-                    "instruction=generation is terminal; do not call video_generate again; "
-                    "submit video_transcribe for this segment, then wait on the returned "
-                    "transcription job_id"
-                ),
-            ]
-        )
-    return lines
-
-
-def _job_snapshot_version(job) -> int:
-    """Return an opaque monotonic-enough version for a persisted job snapshot."""
-    updated_at = getattr(job, "updated_at", None)
-    if not updated_at:
-        return 0
-    if updated_at.tzinfo is None:
-        updated_at = updated_at.replace(tzinfo=timezone.utc)
-    return max(0, int(updated_at.timestamp() * 1_000_000))
 
 
 def _stale_finalization_needs_provider(job) -> bool:
@@ -1661,8 +416,8 @@ async def _provider_route_blocked_result(
     reason: str = "provider_route_changed_since_submission",
 ) -> ToolResult:
     """Return a non-pollable snapshot when a task's owning route is unavailable."""
-    asset = await _job_asset(job)
-    version = _job_snapshot_version(job)
+    asset = await video_jobs.job_asset(job)
+    version = video_jobs.job_snapshot_version(job)
     lines = _job_lines(job, asset, retry_after=None)
     lines.extend(
         [
@@ -1732,7 +487,7 @@ def _start_segment_finalization(job, data, ctx, settings, target) -> asyncio.Tas
     if existing is not None and not existing.done():
         return existing
     task = asyncio.create_task(
-        _finalize_segment(job, data, ctx, settings, target),
+        video_jobs.finalize_segment(job, data, ctx, settings, target),
         name=f"video-finalize:{job.id}",
     )
     _SEGMENT_FINALIZATION_TASKS[job.id] = task
@@ -1740,23 +495,6 @@ def _start_segment_finalization(job, data, ctx, settings, target) -> asyncio.Tas
         lambda done, job_id=job.id: _forget_segment_finalization(job_id, done)
     )
     return task
-
-
-async def _job_asset(job):
-    if not job or not job.output_asset_id:
-        return None
-    from db.base import get_db_session
-    from db.models.file_asset import FileAsset
-
-    async with get_db_session() as db:
-        return (
-            await db.execute(
-                select(FileAsset).where(
-                    FileAsset.id == job.output_asset_id,
-                    FileAsset.user_id == job.user_id,
-                )
-            )
-        ).scalar_one_or_none()
 
 
 async def _input_content_digests(inputs: list[Any], oss) -> list[dict[str, Any]] | None:
@@ -1815,7 +553,7 @@ async def _resolve_open_inputs(
     roles: list[str] = []
     seen: set[tuple[str, str]] = set()
     for ref in refs:
-        row = await _find_owned_asset(ref.asset_id, ctx)
+        row = await video_jobs.find_owned_asset(ref.asset_id, ctx)
         if not row:
             raise _RequestError(
                 f"asset '{ref.asset_id}' is not a ready OSS resource owned by this user"
@@ -2076,7 +814,7 @@ async def _resolve_open_submission(
         if match[2]:
             attempt = int(match[2])
             previous = run["job_prefix"] + ":shot" + match[1] + (f":retry:{attempt-1}" if attempt > 1 else "")
-            prior = await _existing_job_for_key(ctx, "segment", previous)
+            prior = await video_jobs.existing_job_for_key(ctx, "segment", previous)
             if not prior or prior.status not in {"failed", "cancelled"}:
                 raise _RequestError("A technical retry requires the preceding shot attempt to have failed. Reuse the existing shot.")
     h3_profile = None
@@ -2454,13 +1192,13 @@ async def _execute_validate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRe
 
     try:
         approved = await _resolve_open_submission(args, ctx, may_ask=False)
-        target, _settings = _configured_target(approved["model"])
+        target, _settings = generation.configured_target(approved["model"])
         inputs, roles = await _resolve_open_inputs(approved["input_assets"], ctx)
         await _prepare_provider_inputs(target, approved, inputs, roles, ctx)
     except Exception as exc:
         return ToolResult(
             title="This request would be rejected",
-            output=_public_error(exc),
+            output=generation.public_error(exc),
             metadata={"valid": False, **({"frame_validation": True} if isinstance(exc, FrameValidationError) else {})},
         )
 
@@ -2531,19 +1269,19 @@ async def _execute_fetch(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResul
         )
     asset = None
     if args.asset_id:
-        asset = await _find_owned_asset(args.asset_id, ctx)
+        asset = await video_jobs.find_owned_asset(args.asset_id, ctx)
     elif args.job_id:
-        job = await _owned_job(args.job_id, ctx, "segment")
-        asset = await _job_asset(job) if job else None
+        job = await video_jobs.owned_job(args.job_id, ctx, "segment")
+        asset = await video_jobs.job_asset(job) if job else None
     if not asset or asset.status != "ready":
         return ToolResult(
             title="Asset not available",
             output="No ready asset owned by this user matches that id.",
         )
     try:
-        path = await _materialize_asset(asset, ctx)
+        path = await video_jobs.materialize_asset(asset, ctx)
     except Exception as exc:
-        return ToolResult(title="Could not deliver the asset", output=_public_error(exc))
+        return ToolResult(title="Could not deliver the asset", output=generation.public_error(exc))
     return ToolResult(
         title=asset.name,
         output=f"workspace_path={path}\nasset_id={asset.id}\nmime={asset.mime}\nsize={asset.size}",
@@ -2564,8 +1302,8 @@ async def _execute_attach(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResu
     if args.asset_id:
         asset = await find_owned_ready_asset(args.asset_id, ctx)
     if asset is None and args.job_id:
-        job = await _owned_job_any_kind(args.job_id, ctx)
-        asset = await _job_asset(job) if job else None
+        job = await video_jobs.owned_job_any_kind(args.job_id, ctx)
+        asset = await video_jobs.job_asset(job) if job else None
     if not asset or asset.status != "ready":
         return ToolResult(
             title="Asset not available",
@@ -2593,56 +1331,6 @@ async def _execute_attach(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResu
                 VideoJob.attached_message_id.is_(None),
             ).values(attached_message_id=ctx.message_id, updated_at=datetime.now(timezone.utc)))
     return result
-
-
-async def _owned_job_any_kind(job_id: str, ctx: ToolContext):
-    from db.base import get_db_session
-    from db.models.video_job import VideoJob
-
-    async with get_db_session() as db:
-        return (
-            await db.execute(
-                select(VideoJob).where(VideoJob.id == job_id, VideoJob.user_id == ctx.user_id)
-            )
-        ).scalar_one_or_none()
-
-
-async def _try_materialize(job, ctx: ToolContext) -> str | None:
-    """Best-effort delivery of a finished video into the workspace.
-
-    Editing happens in the sandbox with ffmpeg, so a finished take is only
-    useful once it has landed there. This must never fail the call that
-    produced it: with no sandbox, or a flaky pull, the download URL still
-    stands and action="fetch" can retry later.
-    """
-    if job.status != "completed" or not getattr(ctx, "sandbox", None):
-        return None
-    try:
-        asset = await _job_asset(job)
-        if not asset or asset.status != "ready":
-            return None
-        return await _materialize_asset(asset, ctx)
-    except Exception as exc:
-        log.info(f"workspace delivery skipped for {job.id}: {type(exc).__name__}: {exc}")
-        return None
-
-
-async def _materialize_asset(asset, ctx: ToolContext) -> str:
-    """Copy one OSS asset into the sandbox workspace, returning its path."""
-    from core.oss import get_oss
-    from sandbox.assets import deliver
-
-    paths = await deliver(
-        ctx.sandbox,
-        getattr(ctx.sandbox, "base_url", "") or ctx.session_id,
-        get_oss(),
-        [asset],
-        user_id=ctx.user_id,
-        workspace_id=getattr(ctx, "workspace_id", None),
-    )
-    if not paths:
-        raise RuntimeError("the sandbox reported no delivered path")
-    return paths[0]
 
 
 async def _run_rejected_submission(ctx: ToolContext, target: Any):
@@ -2823,7 +1511,7 @@ async def _execute_list(ctx: ToolContext) -> ToolResult:
     lines, rows = [f"jobs={len(jobs)}"], []
     for job in jobs:
         request = job.request_data if isinstance(job.request_data, dict) else {}
-        asset = await _job_asset(job) if job.status == "completed" else None
+        asset = await video_jobs.job_asset(job) if job.status == "completed" else None
         ready = bool(asset and asset.status == "ready")
         fields = [f"job_id={job.id}", f"kind={job.kind}", f"status={job.status}"]
         fields += [f"{key}={request[key]}" for key in ("shot", "duration", "resolution", "ratio")
@@ -2867,7 +1555,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                                   metadata={"template_id": args.template_id})
             plan = await prepare(args.template_id, ctx)
         except Exception as exc:
-            return ToolResult(title="广告模板暂不可用", output=_public_error(exc))
+            return ToolResult(title="广告模板暂不可用", output=generation.public_error(exc))
         return ToolResult(title=plan["name"], output=json.dumps(plan, ensure_ascii=False),
                           metadata={"template_id": args.template_id, "shots": len(plan["shots"])})
     if args.action == "status" and not args.job_id:
@@ -2884,7 +1572,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         for job in jobs:
             receipt = {"job_id": job.id, "shot": (job.request_data or {}).get("shot"), "status": job.status}
             if job.status == "completed":
-                await _attach_completed(job, ctx)
+                await video_jobs.attach_completed(job, ctx)
                 receipt["asset_id"] = job.output_asset_id
                 if job.id in reviews:
                     review = reviews[job.id]
@@ -2914,11 +1602,11 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         accepted_task_id = ""
         rate_limit_retried = False
         try:
-            target, settings = _configured_target(None)
+            target, settings = generation.configured_target(None)
         except Exception as exc:
             return ToolResult(
                 title="Video generation is not configured",
-                output=_public_error(exc),
+                output=generation.public_error(exc),
             )
         try:
             approved = await _resolve_open_submission(args, ctx)
@@ -2931,7 +1619,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             watermark = approved["watermark"]
             if approved.get("model"):
                 # Per-segment model override routes to its own channel.
-                target, settings = _configured_target(approved["model"])
+                target, settings = generation.configured_target(approved["model"])
             # A marketing-autopilot run fixes model/resolution and owns the budget:
             # enforce both here so a paid submit can never drift from the template.
             from autopilot import ledger as _autopilot
@@ -2955,7 +1643,6 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             from core.oss import get_oss
             from video.providers import router as video_providers
 
-            from core.config import get_config as _get_config
 
             provider_image_keys = await _prepare_provider_inputs(
                 target, approved, inputs, roles, ctx, save_copies=True,
@@ -2972,7 +1659,6 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             if channel == "comfyui":
                 for ref, row in zip(refs, inputs, strict=True):
                     ref.update(object_key=row.oss_key, mime=row.mime)
-            provider_content = _ark_reference_content(refs) if channel == "ark" else []
             h3_options = {key: approved[key] for key in ("h3_profile", "poster_motion_region")
                           if approved.get(key) is not None}
             request_data = {
@@ -3019,7 +1705,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 for key, value in request_data.items()
                 if key not in {"provider_route_fingerprint", "submit_run_id", "billing_quote", "balance_hold"}
             }
-            request_hash = content_hash(
+            request_hash = video_jobs.content_hash(
                 {
                     "kind": "segment",
                     "model": target.model,
@@ -3052,7 +1738,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     )
             # Same-key reconciliation takes precedence over a different take
             # still running with identical content (possibly in another chat).
-            admitted = await _existing_job_for_key(ctx, "segment", args.idempotency_key or "")
+            admitted = await video_jobs.existing_job_for_key(ctx, "segment", args.idempotency_key or "")
             if (
                 prompt_hash
                 and admitted is None
@@ -3093,7 +1779,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     _credit_cap.reserve(ctx.session_id, step="generation", credits=_quote.credits,
                                         note=f"{target.model} {resolution} {duration}s",
                                         already_admitted=admitted is not None):
-                job, asset, created = await _create_pending_job(
+                job, asset, created = await video_jobs.create_pending_job(
                     ctx=ctx,
                     kind="segment",
                     idempotency_key=args.idempotency_key or "",
@@ -3107,7 +1793,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 )
             if not created:
                 if job.status == "completed":
-                    await _attach_completed(job, ctx)
+                    await video_jobs.attach_completed(job, ctx)
                 lines = _job_lines(job, asset)
                 ambiguous_submit = job.status == "submitting" and not job.provider_task_id
                 if ambiguous_submit:
@@ -3136,7 +1822,6 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             # same-key retries return existing work above. Content similarity
             # must never silently replace a paid generation with an old clip.
 
-            from core.config import get_config as _get_config
 
             pool_prompt = None
             if getattr(target, "comfy_workers", ()):
@@ -3144,59 +1829,29 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 try:
                     target, pool_prompt = await reserve(target, job.id)
                 except NoAvailableWorker as exc:
-                    await _update_job(job.id, status="failed", error=str(exc), completed_at=datetime.now(timezone.utc))
-                    await _mark_asset(job.output_asset_id, status="failed")
+                    await video_jobs.update_job(job.id, status="failed", error=str(exc), completed_at=datetime.now(timezone.utc))
+                    await video_jobs.mark_asset(job.output_asset_id, status="failed")
                     return ToolResult(title="视频执行机暂不可用", output=str(exc),
                                       metadata={"job_id": job.id, "status": "failed", "submission_outcome": "not_sent"})
 
-            if channel == "ark":
-                content: list[dict[str, Any]] = [
-                    {"type": "text", "text": prompt},
-                    *provider_content,
-                ]
-                payload: dict[str, Any] = {
-                    "model": target.model,
-                    "content": content,
-                    "resolution": resolution,
-                    "ratio": ratio,
-                    "duration": duration,
-                    "generate_audio": generate_audio,
-                    "watermark": watermark,
-                }
-                if seed is not None:
-                    payload["seed"] = seed
-                submit_path = None
-            else:
-                submit_path, payload = video_providers.build_payload(
-                    target,
-                    prompt=prompt,
-                    refs=refs,
-                    resolution=resolution,
-                    ratio=ratio,
-                    duration=duration,
-                    generate_audio=generate_audio,
-                    watermark=watermark,
-                    seed=seed,
-                    declared=video_providers.declared_model(target.model, _get_config()),
-                    **h3_options,
-                )
+            submit_path, payload = generation.build_request(
+                target, prompt=prompt, refs=refs, resolution=resolution, ratio=ratio, duration=duration,
+                generate_audio=generate_audio, watermark=watermark, seed=seed, **h3_options,
+            )
 
             if pool_prompt:
                 payload["comfy_prompt_id"] = pool_prompt
 
             async def record_pool_dispatch(task_id):
-                persisted = await _update_job(job.id, expected_statuses={"submitting", "queued"},
+                persisted = await video_jobs.update_job(job.id, expected_statuses={"submitting", "queued"},
                                               provider_task_id=task_id, status="queued", attempt=1,
                                               started_at=datetime.now(timezone.utc))
                 if not persisted:
                     raise RuntimeError("ComfyUI 作业已变更，停止本次提交。")
 
             async def send_once():
-                if submit_path is None:
-                    return await _provider_submit(target, payload)
-                if pool_prompt:
-                    return await video_providers.submit(target, submit_path, payload, before_post=record_pool_dispatch)
-                return await video_providers.submit(target, submit_path, payload)
+                return await generation.dispatch(target, submit_path, payload,
+                                                 before_post=record_pool_dispatch if pool_prompt else None)
 
             async def submit_and_persist_provider_identity():
                 nonlocal accepted_task_id, rate_limit_retried
@@ -3225,22 +1880,17 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                                  job.id, target.model, delay)
                         await asyncio.sleep(delay)
                         submitted = await send_once()
-                    if submit_path is not None and getattr(target, "channel", "ark") == "task":
-                        submitted = {
-                            **submitted,
-                            **(submitted.get("data") if isinstance(submitted.get("data"), dict) else {}),
-                        }
                 # Retain the accepted identity even if its first DB write fails.
-                accepted_task_id = video_providers.extract_task_id(target, submitted)
-                submitted_state = _provider_state(submitted, target)
+                accepted_task_id = generation.adapter_for(target).extract_task_id(target, submitted)
+                submitted_state = generation.provider_state(submitted, target)
                 # A provider may return a terminal state from the initial POST. In
                 # our state machine, "completed" means the output is already safe
                 # in OSS, so retain an in-progress state until finalization wins
                 # the database claim and completes that transfer.
                 stored_state = "in_progress" if submitted_state == "completed" else submitted_state
-                terminal = (_provider_failure(target, submitted, stored_state, getattr(job, "result_data", None))
+                terminal = (generation.provider_failure(target, submitted, stored_state, getattr(job, "result_data", None))
                             if stored_state in {"failed", "cancelled"} else {"error": None})
-                await _update_job(
+                await video_jobs.update_job(
                     job.id,
                     provider_task_id=accepted_task_id,
                     status=stored_state,
@@ -3262,15 +1912,15 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             except asyncio.CancelledError:
                 log.info("video generation turn interrupted; waiting to persist provider task identity")
                 response, state = await critical_submit
-            job = await _owned_job(job.id, ctx, "segment")
+            job = await video_jobs.owned_job(job.id, ctx, "segment")
             if state == "completed":
                 await ctx.update_output("Provider completed; copying the video to OSS…")
-                job = await _finalize_segment(job, response, ctx, settings, target)
-                asset = await _job_asset(job)
-                await _attach_completed(job, ctx)
+                job = await video_jobs.finalize_segment(job, response, ctx, settings, target)
+                asset = await video_jobs.job_asset(job)
+                await video_jobs.attach_completed(job, ctx)
             elif state in {"failed", "cancelled"}:
-                await _mark_asset(job.output_asset_id, status="failed")
-                job = await _owned_job(job.id, ctx, "segment")
+                await video_jobs.mark_asset(job.output_asset_id, status="failed")
+                job = await video_jobs.owned_job(job.id, ctx, "segment")
             lines = _job_lines(job, asset)
             if video_ready.managed(job) and job.status not in _SEGMENT_TERMINAL:
                 video_ready.watch(job)
@@ -3281,7 +1931,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 # deserves to know it was not honoured, even though the shot
                 # itself is exactly what they asked for.
                 lines.append(f"dropped={'; '.join(approved['dropped'])}")
-            workspace_path = await _try_materialize(job, ctx)
+            workspace_path = await video_jobs.try_materialize(job, ctx)
             if workspace_path:
                 lines.append(f"workspace_path={workspace_path}")
             return ToolResult(
@@ -3320,7 +1970,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         except RunRevoked as exc:
             if "job" in locals() and created:
                 # A refused dispatch never reached the provider: close the job.
-                await _close_refused_submit(job.id, exc)
+                await video_jobs.close_refused_submit(job.id, exc)
             raise
         except Exception as exc:
             if "job" in locals() and created:
@@ -3331,18 +1981,18 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     # The POST definitely returned a provider identity.  Keep
                     # the paid task reconcilable instead of converting a local
                     # persistence/transfer failure into an unrecoverable bill.
-                    current = await _owned_job(job.id, ctx, "segment")
+                    current = await video_jobs.owned_job(job.id, ctx, "segment")
                     if current and current.status != "completed":
-                        await _update_job(
+                        await video_jobs.update_job(
                             job.id,
                             provider_task_id=provider_task_id,
                             status="in_progress",
                             attempt=max(1, current.attempt or 0),
-                            error=("Provider task accepted; local reconciliation pending. " + _public_error(exc)),
+                            error=("Provider task accepted; local reconciliation pending. " + generation.public_error(exc)),
                         )
-                        current = await _owned_job(job.id, ctx, "segment")
+                        current = await video_jobs.owned_job(job.id, ctx, "segment")
                     if current:
-                        current_asset = await _job_asset(current)
+                        current_asset = await video_jobs.job_asset(current)
                         return ToolResult(
                             title=(
                                 "Video segment ready"
@@ -3376,28 +2026,28 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     )
                     # The stored submit_error is what blocks a same-model retry
                     # in this run and marks the model in action="models".
-                    await _update_job(
+                    await video_jobs.update_job(
                         job.id, status="failed", error=rejection["message"],
                         result_data={"submit_error": rejection}, completed_at=datetime.now(timezone.utc),
                     )
-                    await _mark_asset(job.output_asset_id, status="failed")
+                    await video_jobs.mark_asset(job.output_asset_id, status="failed")
                     return _rejected_submission_result(job.id, rejection)
-                await _update_job(
+                await video_jobs.update_job(
                     job.id,
                     status="failed",
                     error=(
                         "Submission outcome may be ambiguous; do not automatically submit a second paid task. "
-                        + _public_error(exc)
+                        + generation.public_error(exc)
                     ),
                     completed_at=datetime.now(timezone.utc),
                 )
-                await _mark_asset(job.output_asset_id, status="failed")
+                await video_jobs.mark_asset(job.output_asset_id, status="failed")
                 if "critical_submit" in locals():
                     return ToolResult(
                         title="Video generation submit failed",
                         output=(
                             f"job_id={job.id}\nstatus=failed\nsubmission_outcome=ambiguous\n"
-                            f"{_public_error(exc)}\n"
+                            f"{generation.public_error(exc)}\n"
                             "instruction=The provider may have accepted this paid task. Do not "
                             "resubmit or switch to another model without asking the person."
                         ),
@@ -3405,13 +2055,13 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                                   "failure_code": "video_submit_outcome_unknown",
                                   "submission_outcome": "ambiguous", "do_not_resubmit": True},
                     )
-            return ToolResult(title="Video generation submit failed", output=_public_error(exc))
+            return ToolResult(title="Video generation submit failed", output=generation.public_error(exc))
 
-    job = await _owned_job(args.job_id or "", ctx, "segment")
+    job = await video_jobs.owned_job(args.job_id or "", ctx, "segment")
     if not job:
         return ToolResult(title="Video job not found", output="No owned segment job has that job_id.")
     if args.action == "cancel" and job.status in _SEGMENT_TERMINAL:
-        asset = await _job_asset(job)
+        asset = await video_jobs.job_asset(job)
         return ToolResult(
             title="Video generation already finished",
             output="\n".join(_job_lines(job, asset)),
@@ -3436,25 +2086,9 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
     try:
         # Controls always resolve from the persisted model. The deployment's
         # current default is not evidence of the route that owns this task.
-        target, settings = _configured_target(job.model or None)
-        from video.providers.comfy_pool import owner
-        target = owner(target, job.request_data)
+        target, settings, route_block_reason = generation.route_for_job(job)
     except Exception:
         route_block_reason = "provider_route_unavailable"
-    if job.provider_task_id and target is not None:
-        from video.providers.router import provider_route_mismatch
-
-        if provider_route_mismatch(job.request_data, target):
-            route_snapshot = (
-                job.request_data if isinstance(job.request_data, dict) else {}
-            )
-            stored_fingerprint = route_snapshot.get("provider_route_fingerprint")
-            if "provider_route_fingerprint" not in route_snapshot:
-                route_block_reason = "legacy_provider_route_unverifiable"
-            elif not isinstance(stored_fingerprint, str) or not stored_fingerprint.strip():
-                route_block_reason = "provider_route_identity_invalid"
-            else:
-                route_block_reason = "provider_route_changed_since_submission"
     if job.provider_task_id and provider_route_required and route_block_reason:
         # The current endpoint/account has no authority to answer for this paid
         # task. Leave the durable job untouched for its original route.
@@ -3465,28 +2099,28 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             try:
                 from trajectory.capture import service_scope
                 async with service_scope(ctx, job=job):
-                    await _provider_cancel(target, job.provider_task_id)
+                    await generation.provider_cancel(target, job.provider_task_id)
             except Exception as exc:
-                return ToolResult(title="Video cancellation failed", output=_public_error(exc))
+                return ToolResult(title="Video cancellation failed", output=generation.public_error(exc))
         cancel_note = (
             "cancelled locally; the gateway channel has no upstream cancel and the provider task may still complete"
             if getattr(target, "channel", "ark") != "ark"
             else "cancelled"
         )
-        await _update_job(
+        await video_jobs.update_job(
             job.id, status="cancelled", completed_at=datetime.now(timezone.utc), error=cancel_note
         )
-        await _mark_asset(job.output_asset_id, status="failed")
-        job = await _owned_job(job.id, ctx, "segment")
+        await video_jobs.mark_asset(job.output_asset_id, status="failed")
+        job = await video_jobs.owned_job(job.id, ctx, "segment")
         return ToolResult(title="Video generation cancelled", output="\n".join(_job_lines(job)))
 
     is_wait = args.action == "wait"
     deadline = asyncio.get_running_loop().time() + (args.wait_seconds if is_wait else 0)
-    version = _job_snapshot_version(job)
+    version = video_jobs.job_snapshot_version(job)
     timed_out = False
     while job.status not in _SEGMENT_TERMINAL:
         if job.status == "transfer_failed" and transfer.exhausted(getattr(job, "result_data", None)):
-            job = await _stop_exhausted_transfer(job)
+            job = await video_jobs.stop_exhausted_transfer(job)
             if job.status in _SEGMENT_TERMINAL:
                 break
         if is_wait and args.after_version and version > args.after_version:
@@ -3498,13 +2132,13 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             # in the same call: the clock may cross the threshold, or a task's
             # done callback may remove it, after the guard has already passed.
             if recover_stale_finalization:
-                await _update_job(
+                await video_jobs.update_job(
                     job.id,
                     status="transfer_failed",
                     error="recovering a stale OSS finalization",
                 )
-                job = await _owned_job(job.id, ctx, "segment")
-                version = _job_snapshot_version(job)
+                job = await video_jobs.owned_job(job.id, ctx, "segment")
+                version = video_jobs.job_snapshot_version(job)
                 continue
             if not is_wait:
                 break
@@ -3520,16 +2154,16 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     )
                 else:
                     await asyncio.sleep(min(poll_interval_seconds, remaining))
-                    job = await _owned_job(job.id, ctx, "segment")
+                    job = await video_jobs.owned_job(job.id, ctx, "segment")
             except Exception as exc:
                 if _is_timeout_error(exc):
                     timed_out = True
-                    job = await _owned_job(job.id, ctx, "segment")
+                    job = await video_jobs.owned_job(job.id, ctx, "segment")
                     break
                 return ToolResult(
-                    title="Video status check failed", output=_public_error(exc)
+                    title="Video status check failed", output=generation.public_error(exc)
                 )
-            version = _job_snapshot_version(job)
+            version = video_jobs.job_snapshot_version(job)
             continue
         if not job.provider_task_id:
             break
@@ -3552,10 +2186,10 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     if remaining <= 0:
                         timed_out = True
                         break
-                    data = await asyncio.wait_for(_job_provider_status(target, job), timeout=remaining)
+                    data = await asyncio.wait_for(generation.job_provider_status(target, job), timeout=remaining)
                 else:
-                    data = await _job_provider_status(target, job)
-            state = _provider_state(data, target)
+                    data = await generation.job_provider_status(target, job)
+            state = generation.provider_state(data, target)
             if state == "completed":
                 await ctx.update_output("Provider completed; copying the video to OSS…")
                 finalization = _start_segment_finalization(
@@ -3565,7 +2199,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     remaining = deadline - asyncio.get_running_loop().time()
                     if remaining <= 0:
                         timed_out = True
-                        job = await _owned_job(job.id, ctx, "segment")
+                        job = await video_jobs.owned_job(job.id, ctx, "segment")
                         break
                     job = await asyncio.wait_for(
                         asyncio.shield(finalization), timeout=remaining
@@ -3573,24 +2207,24 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 else:
                     job = await asyncio.shield(finalization)
             elif state in {"failed", "cancelled"}:
-                await _update_job(
+                await video_jobs.update_job(
                     job.id,
                     status=state,
-                    **_provider_failure(target, data, state, getattr(job, "result_data", None)),
+                    **generation.provider_failure(target, data, state, getattr(job, "result_data", None)),
                 )
-                await _mark_asset(job.output_asset_id, status="failed")
-                job = await _owned_job(job.id, ctx, "segment")
+                await video_jobs.mark_asset(job.output_asset_id, status="failed")
+                job = await video_jobs.owned_job(job.id, ctx, "segment")
             else:
                 if state != job.status or getattr(job, "error", None):
-                    await _update_job(job.id, status=state, error=None)
-                    job = await _owned_job(job.id, ctx, "segment")
-            version = _job_snapshot_version(job)
+                    await video_jobs.update_job(job.id, status=state, error=None)
+                    job = await video_jobs.owned_job(job.id, ctx, "segment")
+            version = video_jobs.job_snapshot_version(job)
         except Exception as exc:
             if is_wait and _is_timeout_error(exc):
                 timed_out = True
-                job = await _owned_job(job.id, ctx, "segment")
+                job = await video_jobs.owned_job(job.id, ctx, "segment")
                 break
-            return ToolResult(title="Video status check failed", output=_public_error(exc))
+            return ToolResult(title="Video status check failed", output=generation.public_error(exc))
         if not is_wait or job.status in _SEGMENT_TERMINAL:
             break
         if args.after_version and version > args.after_version:
@@ -3602,14 +2236,14 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         await ctx.update_output(f"Video is {job.status}; waiting for the provider…")
         await asyncio.sleep(min(poll_interval_seconds, remaining))
 
-    asset = await _job_asset(job)
+    asset = await video_jobs.job_asset(job)
     workspace_path = None
     if job.status == "failed":
         await video_ready.acknowledge_failure(job)
     if job.status == "completed":
-        attached = await _attach_completed(job, ctx)
-        job = await _owned_job(job.id, ctx, "segment")
-        workspace_path = await _try_materialize(job, ctx)
+        attached = await video_jobs.attach_completed(job, ctx)
+        job = await video_jobs.owned_job(job.id, ctx, "segment")
+        workspace_path = await video_jobs.try_materialize(job, ctx)
         title = "Video ready"
     else:
         attached = False
@@ -3623,7 +2257,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
     lines = _job_lines(job, asset, retry_after=retry_delay)
     if workspace_path:
         lines.append(f"workspace_path={workspace_path}")
-    version = _job_snapshot_version(job)
+    version = video_jobs.job_snapshot_version(job)
     still_running = job.status not in _SEGMENT_TERMINAL
     lines.append(f"version={version}")
     polling_paused = bool(
@@ -3738,19 +2372,19 @@ async def _speech_language(explicit: str | None, user_id: str | None) -> str:
 async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> ToolResult:
     """Transcribe an owned audio/video asset directly, without sandbox extraction."""
     try:
-        target = _configured_transcription_target()
+        target = transcription.configured_transcription_target()
         from core.config import get_config
         from core.oss import get_oss
 
         video_settings = get_config().video_generation
         oss = get_oss()
     except Exception as exc:
-        return ToolResult(title="Transcription is not configured", output=_public_error(exc))
+        return ToolResult(title="Transcription is not configured", output=generation.public_error(exc))
 
     if args.action == "submit":
         created = False
         try:
-            source = await _find_owned_asset(args.asset_id or "", ctx)
+            source = await video_jobs.find_owned_asset(args.asset_id or "", ctx)
             if not source:
                 raise _RequestError(
                     f"asset '{args.asset_id}' is not a ready OSS resource owned by this user"
@@ -3778,7 +2412,7 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
                 # Chinese stays unrecorded so a replayed key from before this field still matches.
                 **({"language": language} if language != "zh" else {}),
             }
-            job, _unused, created = await _create_pending_job(
+            job, _unused, created = await video_jobs.create_pending_job(
                 ctx=ctx,
                 kind="stt",
                 idempotency_key=args.idempotency_key or "",
@@ -3786,7 +2420,7 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
                 prompt=None,
                 request_data=request_data,
                 filename=None,
-                request_hash=content_hash({"kind": "stt", "request_data": request_data}),
+                request_hash=video_jobs.content_hash({"kind": "stt", "request_data": request_data}),
                 reserve_output=False,
             )
             if not created:
@@ -3796,13 +2430,13 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
                     metadata={"job_id": job.id, "status": job.status, "idempotent_reuse": True},
                 )
             await ctx.update_output("Transcribing the audio…")
-            await _update_job(job.id, status="transcribing", started_at=datetime.now(timezone.utc))
+            await video_jobs.update_job(job.id, status="transcribing", started_at=datetime.now(timezone.utc))
             audio_url = oss.presign_get(
                 source.oss_key, expires_sec=video_settings.provider_input_url_ttl_seconds
             )
             from trajectory.capture import service_scope
             async with service_scope(ctx, job=job, asset_urls={audio_url: source.id}):
-                transcript = await _provider_transcribe(target, audio_url, language)
+                transcript = await transcription.provider_transcribe(target, audio_url, language)
             credits = None
             try:
                 from billing.media import settle_transcription
@@ -3815,7 +2449,7 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
                 )
             except Exception as exc:  # billing must never lose a finished transcript
                 log.warning(f"transcription {job.id}: settlement failed: {type(exc).__name__}: {exc}")
-            await _update_job(
+            await video_jobs.update_job(
                 job.id,
                 status="completed",
                 result_data={"transcript": transcript,
@@ -3823,7 +2457,7 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
                 error=None,
                 completed_at=datetime.now(timezone.utc),
             )
-            job = await _owned_job(job.id, ctx, "stt")
+            job = await video_jobs.owned_job(job.id, ctx, "stt")
             return ToolResult(
                 title="Transcription ready",
                 output="\n".join(_transcription_lines(job)),
@@ -3835,19 +2469,19 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
             )
         except RunRevoked as exc:
             if created:
-                await _close_refused_submit(job.id, exc)
+                await video_jobs.close_refused_submit(job.id, exc)
             raise
         except Exception as exc:
             if created:
-                await _update_job(
+                await video_jobs.update_job(
                     job.id,
                     status="failed",
-                    error=_public_error(exc),
+                    error=generation.public_error(exc),
                     completed_at=datetime.now(timezone.utc),
                 )
-            return ToolResult(title="Transcription failed", output=_public_error(exc))
+            return ToolResult(title="Transcription failed", output=generation.public_error(exc))
 
-    job = await _owned_job(args.job_id or "", ctx, "stt")
+    job = await video_jobs.owned_job(args.job_id or "", ctx, "stt")
     if not job:
         return ToolResult(
             title="Transcription job not found", output="No owned STT job has that job_id."
@@ -3858,13 +2492,13 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
             return ToolResult(
                 title="Nothing to cancel", output="\n".join(_transcription_lines(job))
             )
-        await _update_job(
+        await video_jobs.update_job(
             job.id,
             status="cancelled",
             error="cancelled",
             completed_at=datetime.now(timezone.utc),
         )
-        job = await _owned_job(job.id, ctx, "stt")
+        job = await video_jobs.owned_job(job.id, ctx, "stt")
         return ToolResult(title="Transcription cancelled", output="\n".join(_transcription_lines(job)))
 
     if args.action == "retry":
@@ -3873,20 +2507,20 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
                 title="Retry not available", output="Only a failed transcription can be retried."
             )
         try:
-            source = await _find_owned_asset(
+            source = await video_jobs.find_owned_asset(
                 (job.request_data or {}).get("source_asset_id") or "", ctx
             )
             if not source:
                 raise RuntimeError("the source audio asset is no longer available")
-            await _update_job(job.id, status="transcribing", error=None, completed_at=None)
+            await video_jobs.update_job(job.id, status="transcribing", error=None, completed_at=None)
             audio_url = oss.presign_get(
                 source.oss_key, expires_sec=video_settings.provider_input_url_ttl_seconds
             )
             from trajectory.capture import service_scope
             async with service_scope(ctx, job=job, asset_urls={audio_url: source.id}):
-                transcript = await _provider_transcribe(
+                transcript = await transcription.provider_transcribe(
                     target, audio_url, (job.request_data or {}).get("language") or "zh")
-            await _update_job(
+            await video_jobs.update_job(
                 job.id,
                 status="completed",
                 result_data={"transcript": transcript},
@@ -3895,17 +2529,17 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
             )
         except RunRevoked as exc:
             # The retry never reached the provider: the job stays failed.
-            await _close_refused_submit(job.id, exc, status="failed")
+            await video_jobs.close_refused_submit(job.id, exc, status="failed")
             raise
         except Exception as exc:
-            await _update_job(
+            await video_jobs.update_job(
                 job.id,
                 status="failed",
-                error=_public_error(exc),
+                error=generation.public_error(exc),
                 completed_at=datetime.now(timezone.utc),
             )
-            return ToolResult(title="Transcription retry failed", output=_public_error(exc))
-        job = await _owned_job(job.id, ctx, "stt")
+            return ToolResult(title="Transcription retry failed", output=generation.public_error(exc))
+        job = await video_jobs.owned_job(job.id, ctx, "stt")
 
     # status / wait: the call itself is synchronous, so there is nothing to
     # poll — an in-flight row means another turn is mid-call.

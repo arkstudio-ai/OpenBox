@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from video import jobs as video_jobs
+
 import asyncio
 import hashlib
 import io
@@ -281,6 +283,6 @@ async def render(ctx, form, run, plan):
     if (not job or not wan_story.is_complete_cut(run, job) or not meta or
             abs(float(meta.get("duration_sec") or 0) - expected) > 0.20):
         raise RemakeStopped("完整成片尚未通过镜头清单和实际时长核对。")
-    if not await vp._attach_completed(job, ctx):
+    if not await video_jobs.attach_completed(job, ctx):
         raise RemakeStopped("合成完成后暂未能附到这条对话。")
     return output, expected

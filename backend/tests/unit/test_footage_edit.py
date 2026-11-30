@@ -104,7 +104,6 @@ async def _owner_with_clips(durations: list[float], *, audio: list[bool]):
 
 async def test_one_batch_is_one_charge_by_total_minutes(monkeypatch):
     from tool import footage_analyze as fa
-    from tool import video_production as vp
     from tool.tool import ToolContext
 
     user, session, ids = await _owner_with_clips([15, 15, 15, 15, 15], audio=[True, True, False, False, False])
@@ -134,8 +133,8 @@ async def test_one_batch_is_one_charge_by_total_minutes(monkeypatch):
             return f"https://{self.host}/{key}?x-oss-process={subresource['x-oss-process']}"
 
     monkeypatch.setattr("core.oss.get_oss", lambda: FakeOss())
-    monkeypatch.setattr(vp, "_configured_transcription_target", lambda: object())
-    monkeypatch.setattr(vp, "_provider_transcribe", fake_asr)
+    monkeypatch.setattr("video.transcription.configured_transcription_target", lambda: object())
+    monkeypatch.setattr("video.transcription.provider_transcribe", fake_asr)
     monkeypatch.setattr(fa, "_vision", fake_vision)
     monkeypatch.setattr("billing.service.billing_mode", lambda: "enforce")
     monkeypatch.setattr("billing.media.billing_mode", lambda: "enforce")
@@ -237,7 +236,6 @@ def test_frame_times_spread_over_the_clip(duration, expected):
 async def test_a_clip_read_on_upload_is_not_read_again(monkeypatch):
     """Clips on a 你拍我剪 page are read as they land; the tool then only collects."""
     from tool import footage_analyze as fa
-    from tool import video_production as vp
     from tool.tool import ToolContext
 
     user, session, ids = await _owner_with_clips([15, 15], audio=[True, False])
@@ -266,8 +264,8 @@ async def test_a_clip_read_on_upload_is_not_read_again(monkeypatch):
             return f"https://{self.host}/{key}?x-oss-process={subresource['x-oss-process']}"
 
     monkeypatch.setattr("core.oss.get_oss", lambda: FakeOss())
-    monkeypatch.setattr(vp, "_configured_transcription_target", lambda: object())
-    monkeypatch.setattr(vp, "_provider_transcribe", fake_asr)
+    monkeypatch.setattr("video.transcription.configured_transcription_target", lambda: object())
+    monkeypatch.setattr("video.transcription.provider_transcribe", fake_asr)
     monkeypatch.setattr(fa, "_vision", fake_vision)
 
     for asset_id in ids:
@@ -570,7 +568,6 @@ def test_the_footage_skill_puts_music_on_the_card_and_lets_it_go():
     skill = (Path(__file__).resolve().parents[2] / ".openbox/skills/footage-edit/SKILL.md").read_text(encoding="utf-8")
     assert "配乐「<track name>」" in skill and "`不要配乐`" in skill
     assert '"library_id"' in skill and '"duck_under_captions": true' in skill
-
 
 
 def test_a_track_that_would_restart_for_a_second_ends_with_a_fade_instead():

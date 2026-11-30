@@ -1,6 +1,8 @@
 """Run the approved remake inside the existing Agent turn using native OpenBox tools."""
 from __future__ import annotations
 
+from video.providers import generation
+
 import asyncio
 import hashlib
 import json
@@ -331,13 +333,12 @@ async def _legacy_input_download_failed(job: VideoJob) -> bool:
             or "1007" not in (job.error or "")
             or (job.result_data or {}).get("failure_code")):
         return False
-    from video.providers.router import provider_route_mismatch
 
     try:
-        route, _ = video_production._configured_target(job.model)
-        if route.channel != "runninghub" or provider_route_mismatch(job.request_data, route):
+        route, _, mismatch = generation.route_for_job(job)
+        if route.channel != "runninghub" or mismatch:
             return False
-        response = await asyncio.wait_for(video_production._provider_status(route, job.provider_task_id), timeout=8)
+        response = await asyncio.wait_for(generation.provider_status(route, job.provider_task_id), timeout=8)
         return terminal_input_download_failure(response)
     except Exception:
         log.info("could not recover the original download failure for video job %s", job.id)

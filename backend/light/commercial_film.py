@@ -1,5 +1,7 @@
 """Film the reference commercial as 28 independently editable, fully moving shots."""
 
+from video import jobs as video_jobs
+
 import asyncio
 from io import BytesIO
 import hashlib
@@ -3017,7 +3019,7 @@ async def render(ctx, form, run, plan):
             await _parallel(ordered, materialize, concurrency=5)
             output, measured = await commercial_post.assemble(folder, plan, ordered, ctx=task)
             job = await product_story._publish(task, key, output, plan, request, measured)
-    if not recipe.is_complete_cut(run, job) or not await vp._attach_completed(job, ctx):
+    if not recipe.is_complete_cut(run, job) or not await video_jobs.attach_completed(job, ctx):
         raise RemakeStopped("成片未通过最后的帧数、声音及交付核验。",
                             vi="Video chưa vượt qua bước kiểm tra cuối về số khung hình, âm thanh và tệp xuất.",
                             en="The final video did not pass the frame count, audio and file delivery checks.")

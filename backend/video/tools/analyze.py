@@ -14,6 +14,9 @@ fallback.
 """
 from __future__ import annotations
 
+from video.providers import generation
+from video import jobs as video_jobs
+
 import hashlib
 import json
 import math
@@ -94,7 +97,6 @@ def _needs_sandbox(args: dict) -> bool:
 
 async def _resolve_source(source: str, ctx: ToolContext, *, cloud_asset=False) -> tuple[str, str, str]:
     """Return (kind, ffmpeg_input, digest_seed). kind: url | asset | path."""
-    from video.tools.production import _find_owned_asset, _materialize_asset
 
     if source.startswith("oss://") or source.startswith("https://") or source.startswith("http://"):
         owned = _owned_bucket_key(source, ctx)
@@ -116,7 +118,7 @@ async def _resolve_source(source: str, ctx: ToolContext, *, cloud_asset=False) -
         return "url", source, source.split("?")[0]
     if source.startswith("/"):
         return "path", source, f"path:{ctx.user_id}:{source}"
-    row = await _find_owned_asset(source, ctx)
+    row = await video_jobs.find_owned_asset(source, ctx)
     if not row:
         raise AnalyzeRefusal(f"{source!r} is not a ready asset owned by you, a workspace path, or a media URL")
     if not row.mime.startswith("video/"):
@@ -125,7 +127,7 @@ async def _resolve_source(source: str, ctx: ToolContext, *, cloud_asset=False) -
         if ctx.workspace_id and row.workspace_id != ctx.workspace_id:
             raise AnalyzeRefusal("Choose a ready video in this workspace.")
         return "asset", row.oss_key, f"asset:{row.id}"
-    path = await _materialize_asset(row, ctx)
+    path = await video_jobs.materialize_asset(row, ctx)
     return "asset", path, f"asset:{row.id}"
 
 
@@ -281,9 +283,9 @@ def _vision_output(response: Any, name: str) -> str:
         raise AnalysisParseError(str(exc)) from exc
 
 async def _transcribe(audio_url: str) -> dict[str, Any]:
-    from video.tools.production import _configured_transcription_target, _provider_transcribe
+    from video import transcription
 
-    return await _provider_transcribe(_configured_transcription_target(), audio_url)
+    return await transcription.provider_transcribe(transcription.configured_transcription_target(), audio_url)
 
 
 async def _complete(ctx: ToolContext, *, model: str, frames: list[str], duration: float, transcript: str,
@@ -422,12 +424,12 @@ def _fmt(value) -> str | None:
 
 async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
     from core.config import get_config
-    from video.tools import production as vp
+
     from question.runtime import RunRevoked
 
     cfg = get_config().video_analysis
     if args.action == "status":
-        job = await vp._owned_job(args.job_id or "", ctx, KIND) or await vp._owned_job(args.job_id or "", ctx, SCREEN_TEXT_KIND)
+        job = await video_jobs.owned_job(args.job_id or "", ctx, KIND) or await video_jobs.owned_job(args.job_id or "", ctx, SCREEN_TEXT_KIND)
         if not job:
             return ToolResult(title="Analysis job not found", output="No owned analysis job has that job_id.")
         if job.kind == SCREEN_TEXT_KIND:
@@ -464,10 +466,10 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
     if args.force:
         key = f"{key}:{int(datetime.now(timezone.utc).timestamp())}"
 
-    job, _asset, created = await vp._create_pending_job(
+    job, _asset, created = await video_jobs.create_pending_job(
         ctx=ctx, kind=KIND, idempotency_key=key, model=cfg.model, prompt=None,
         request_data={"source_kind": kind, "source": seed, "frames": frames_n, "transcribe": want_audio},
-        filename=None, request_hash=vp.content_hash({"seed": seed, "frames": frames_n, "t": want_audio, "m": cfg.model}),
+        filename=None, request_hash=video_jobs.content_hash({"seed": seed, "frames": frames_n, "t": want_audio, "m": cfg.model}),
         reserve_output=False,
     )
     if not created and job.status == "completed":
@@ -482,7 +484,7 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
         # autopilot run's cap before spending anything.
         _autopilot.guard_paid_step(ctx.session_id, kind="analysis", credits="0.15", note=f"analyze {seed[:60]}")
     except _autopilot.BudgetStop as exc:
-        await vp._update_job(job.id, status="failed", error=f"budget stop: {exc}", completed_at=datetime.now(timezone.utc))
+        await video_jobs.update_job(job.id, status="failed", error=f"budget stop: {exc}", completed_at=datetime.now(timezone.utc))
         return ToolResult(title="Analysis refused", output=str(exc), metadata={"job_id": job.id, "status": "failed", "budget_stop": True})
     try:
         if cloud_asset:
@@ -526,7 +528,7 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
                 raise
             except Exception as exc:  # a failed transcript is reported, not fatal: the frames still tell the story
                 log.info(f"analysis {job.id}: transcription failed: {type(exc).__name__}")
-                transcript = {"error": vp._public_error(exc)}
+                transcript = {"error": generation.public_error(exc)}
 
         await ctx.update_output("Reading the frames…")
         text, usage, llm_credits = await _complete(media_ctx, model=cfg.model, frames=staged["frames"], duration=duration,
@@ -541,15 +543,15 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
         }
         # A retried key reuses the failed row: clear its old error so the
         # completed output never carries a stale "error=" line.
-        await vp._update_job(job.id, status="completed", error=None, result_data=result,
+        await video_jobs.update_job(job.id, status="completed", error=None, result_data=result,
                              completed_at=datetime.now(timezone.utc), attempt=1)
     except RunRevoked:
         raise
     except AnalysisParseError as exc:
-        await vp._update_job(job.id, status="failed", error=f"analysis unparseable: {exc}", completed_at=datetime.now(timezone.utc))
+        await video_jobs.update_job(job.id, status="failed", error=f"analysis unparseable: {exc}", completed_at=datetime.now(timezone.utc))
         return ToolResult(title="Analysis failed", output=str(exc), metadata={"job_id": job.id, "status": "failed"})
     except Exception as exc:
-        await vp._update_job(job.id, status="failed", error=_public(exc), completed_at=datetime.now(timezone.utc))
+        await video_jobs.update_job(job.id, status="failed", error=_public(exc), completed_at=datetime.now(timezone.utc))
         return ToolResult(title="Analysis failed", output=_public(exc), metadata={"job_id": job.id, "status": "failed"})
     finally:
         if workdir:
@@ -558,7 +560,7 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
             except Exception:
                 pass
 
-    job = await vp._owned_job(job.id, ctx, KIND)
+    job = await video_jobs.owned_job(job.id, ctx, KIND)
     return ToolResult(title=f"Video analysis · {analysis.get('form') or '—'}", output="\n".join(_lines(job, analysis, cached=False)),
                       metadata={"job_id": job.id, "status": job.status, "analysis": analysis, "credits": result["credits"]})
 
@@ -600,7 +602,7 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg) ->
     path, and a cached verdict for the previous take would be exactly the kind
     of unobserved pass this action exists to prevent.
     """
-    from video.tools import production as vp
+
     from question.runtime import RunRevoked
 
     try:
@@ -629,10 +631,10 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg) ->
     else:
         key = f"{key}:{int(datetime.now(timezone.utc).timestamp())}"
 
-    job, _asset, created = await vp._create_pending_job(
+    job, _asset, created = await video_jobs.create_pending_job(
         ctx=ctx, kind=SCREEN_TEXT_KIND, idempotency_key=key, model=cfg.model, prompt=None,
         request_data={"source_kind": kind, "source": seed, "frames": frames_hint or "~1fps", "transcribe": False},
-        filename=None, request_hash=vp.content_hash({"seed": seed, "frames": frames_hint, "m": cfg.model, "mode": "screen_text"}),
+        filename=None, request_hash=video_jobs.content_hash({"seed": seed, "frames": frames_hint, "m": cfg.model, "mode": "screen_text"}),
         reserve_output=False,
     )
     if not created and job.status == "completed":
@@ -645,7 +647,7 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg) ->
         # One vision call, no STT: reserve less than a full analysis.
         _autopilot.guard_paid_step(ctx.session_id, kind="analysis", credits="0.10", note=f"screen_text {seed[:60]}")
     except _autopilot.BudgetStop as exc:
-        await vp._update_job(job.id, status="failed", error=f"budget stop: {exc}", completed_at=datetime.now(timezone.utc))
+        await video_jobs.update_job(job.id, status="failed", error=f"budget stop: {exc}", completed_at=datetime.now(timezone.utc))
         return ToolResult(title="Screen text check refused", output=str(exc), metadata={"job_id": job.id, "status": "failed", "budget_stop": True})
     try:
         floor = min(cfg.min_frames, SCREEN_TEXT_MIN_FRAMES)
@@ -683,15 +685,15 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg) ->
             "interval_sec": interval, "usage": usage, "credits": _fmt(credits) if credits else None,
             "oss_prefix": prefix,
         }
-        await vp._update_job(job.id, status="completed", error=None, result_data=result,
+        await video_jobs.update_job(job.id, status="completed", error=None, result_data=result,
                              completed_at=datetime.now(timezone.utc), attempt=1)
     except RunRevoked:
         raise
     except AnalysisParseError as exc:
-        await vp._update_job(job.id, status="failed", error=f"screen text unparseable: {exc}", completed_at=datetime.now(timezone.utc))
+        await video_jobs.update_job(job.id, status="failed", error=f"screen text unparseable: {exc}", completed_at=datetime.now(timezone.utc))
         return ToolResult(title="Screen text check failed", output=str(exc), metadata={"job_id": job.id, "status": "failed"})
     except Exception as exc:
-        await vp._update_job(job.id, status="failed", error=_public(exc), completed_at=datetime.now(timezone.utc))
+        await video_jobs.update_job(job.id, status="failed", error=_public(exc), completed_at=datetime.now(timezone.utc))
         return ToolResult(title="Screen text check failed", output=_public(exc), metadata={"job_id": job.id, "status": "failed"})
     finally:
         try:
@@ -700,13 +702,13 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg) ->
         except Exception:
             pass
 
-    job = await vp._owned_job(job.id, ctx, SCREEN_TEXT_KIND)
+    job = await video_jobs.owned_job(job.id, ctx, SCREEN_TEXT_KIND)
     return _screen_text_result(job, cached=False)
 
 
 def _public(exc: Exception) -> str:
     from billing.service import BillingError
-    from video.tools.production import _public_error
+    from video.providers.generation import public_error as _public_error
 
     if isinstance(exc, BillingError):
         return f"{exc.code}: {exc}"

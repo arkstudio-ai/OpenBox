@@ -1,6 +1,8 @@
 """The Silk Road reference shoot: adapt the product, capture once, compose in IMS."""
 from __future__ import annotations
 
+from video import jobs as video_jobs
+
 import asyncio
 import hashlib
 import json
@@ -492,6 +494,6 @@ async def render(ctx, form, run, plan):
         float((meta or {}).get("duration_sec") or 0), DURATION, abs_tol=0.25,
     ):
         raise RemakeStopped("云端成片尚未通过镜头清单与时长校验。")
-    if not await video_production._attach_completed(job, ctx):
+    if not await video_jobs.attach_completed(job, ctx):
         raise RemakeStopped("云端已合成，暂未附到这条对话。")
     return asset, DURATION

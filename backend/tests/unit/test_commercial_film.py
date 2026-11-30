@@ -218,7 +218,7 @@ async def test_restart_between_seam_approval_and_last_cut_write_restores_exact_e
     monkeypatch.setattr(film.recipe, "final_request", lambda _cuts, _plan: {"cut": "final"})
     monkeypatch.setattr(film.recipe, "is_complete_cut", lambda _run, _job: _run["wan_cuts"] == cuts)
     monkeypatch.setattr(film, "_existing_job", job)
-    monkeypatch.setattr(film.vp, "_attach_completed", noop)
+    monkeypatch.setattr("video.jobs.attach_completed", noop)
     assert await film.render(Context(), {}, run, plan()) == ("published", 1277 / 24)
 
 
@@ -1382,7 +1382,7 @@ async def test_render_uses_the_calibrated_script_for_filming_review_and_publicat
     monkeypatch.setattr(commercial_post, "assemble", deliver)
     monkeypatch.setattr(film.product_story, "_publish", publish)
     monkeypatch.setattr(film.recipe, "is_complete_cut", lambda live, _job: live["remake_adaptation"] == after.model_dump())
-    monkeypatch.setattr(film.vp, "_attach_completed", AsyncMock(return_value=True))
+    monkeypatch.setattr("video.jobs.attach_completed", AsyncMock(return_value=True))
     assert await film.render(ToolContext(), {}, run, before) == ("result", 1277 / 24)
     assert seen == set(range(1, 29))
     assert [call.args[-1] for call in stages.await_args_list] == ["remake_frames", "wan_shots", "wan_edit", "compose"]

@@ -43,10 +43,10 @@ def generation(monkeypatch):
         base_url="https://video.invalid", channel="sd2",
         submit_timeout_seconds=5, status_timeout_seconds=5)
     monkeypatch.setattr("core.config.get_config", lambda: config)
-    monkeypatch.setattr(vp, "_configured_target", lambda _model: (target, config.video_generation))
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (target, config.video_generation))
     monkeypatch.setattr(vp, "_session_video_model_id", AsyncMock(return_value=None))
     monkeypatch.setattr(vp, "_session_video_resolution", AsyncMock(return_value=None))
-    monkeypatch.setattr(vp, "_attach_completed", AsyncMock(return_value=True))
+    monkeypatch.setattr("video.jobs.attach_completed", AsyncMock(return_value=True))
     # Before the fix, a completed row hits the cache and copies this object
     # instead of reaching the HTTP provider below.
     copies = AsyncMock(return_value={"size": 1234, "etag": "old-video"})
@@ -72,6 +72,61 @@ async def _complete(result, ctx, *, legacy_reuse=False):
                          provider_task_id=None if legacy_reuse else job.provider_task_id, result_data=data)
     await vp._mark_asset(job.output_asset_id, status="ready", size=1234)
     return await vp._owned_job(job.id, ctx, "segment")
+
+
+async def test_original_job_recovers_after_switching_new_submissions_to_another_platform(generation, monkeypatch):
+    from unittest.mock import Mock, call
+
+    from core.config import get_config
+    from video import job_recovery, jobs
+    from video.providers import ark, generation as service
+
+    ctx = await _context()
+    old, settings = service.configured_target(None)
+    first = await vp.execute_generate(generation.args, ctx)
+    assert first.metadata["status"] == "queued", first.output
+    job = await jobs.owned_job(first.metadata["job_id"], ctx, "segment")
+    assert job.provider_task_id == "provider-take-1"
+
+    # Both submissions use the same public tool and arguments exposed to an existing Skill.
+    new = replace(old, channel="ark", model="doubao-seedance-2-0-260128", base_url="https://new-video.invalid")
+    settings.model = new.model
+    settings.models.append(VideoModelConfig(id=new.model, channel="ark", resolutions=["720p"]))
+    assert get_config().video_generation.model == new.model
+    configured = Mock(side_effect=lambda model=None: (old if model == old.model else new, settings))
+    monkeypatch.setattr(service, "configured_target", configured)
+    new_adapter = Mock(wraps=ark)
+    new_adapter.submit = AsyncMock(return_value={"id": "new-platform-task", "status": "queued"})
+    new_adapter.status = AsyncMock(side_effect=AssertionError("the new platform does not own the original job"))
+    monkeypatch.setitem(service._ADAPTERS, "ark", new_adapter)
+    ctx = replace(ctx, sandbox=object())
+    another = await vp.execute_generate(generation.args.model_copy(update={
+        "idempotency_key": "new-platform", "model": None, "prompt": "A new shot on the second platform.",
+    }), ctx)
+    assert another.metadata["status"] == "queued", another.output
+    assert (await jobs.owned_job(another.metadata["job_id"], ctx, "segment")).provider_task_id == "new-platform-task"
+    configured.reset_mock()
+
+    poll = AsyncMock(side_effect=[
+        {"status": "in_progress"}, {"status": "completed", "url": "https://cdn.example/v.mp4"},
+    ])
+    monkeypatch.setattr(providers, "status", poll)
+    monkeypatch.setattr(jobs, "copy_provider_video_to_oss", AsyncMock(return_value=4321))
+    deliver = AsyncMock(return_value="/workspace/videos/v.mp4")
+    monkeypatch.setattr(jobs, "materialize_asset", deliver)
+    status = await vp.execute_generate(vp.VideoGenerateArgs(action="status", job_id=job.id), ctx)
+    assert status.metadata["status"] == "in_progress", status.output
+    assert await job_recovery._recover_job(await jobs.owned_job(job.id, ctx, "segment")) is True
+    fetched = await vp.execute_generate(vp.VideoGenerateArgs(action="fetch", job_id=job.id), ctx)
+    assert fetched.metadata["asset_id"] == job.output_asset_id
+    assert fetched.metadata["path"] == "/workspace/videos/v.mp4"
+    assert configured.call_args_list == [call(old.model), call(old.model)]
+    assert poll.await_args_list == [call(old, job.provider_task_id)] * 2
+    assert len(generation.calls) == 1
+    new_adapter.submit.assert_awaited_once()
+    new_adapter.status.assert_not_awaited()
+    deliver.assert_awaited_once()
+    assert (await jobs.owned_job(job.id, ctx, "segment")).attempt == 1
 
 
 @pytest.mark.parametrize("scope", ["same_conversation", "new_conversation", "another_user"])

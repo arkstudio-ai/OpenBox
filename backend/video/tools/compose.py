@@ -14,6 +14,9 @@ with bounded in-turn waits and ``polling_paused`` when a job outlives the turn,
 """
 from __future__ import annotations
 
+from video import jobs as video_jobs
+from video.tools.receipts import job_lines
+
 import asyncio
 import json
 from datetime import datetime, timezone
@@ -116,13 +119,12 @@ def _owned_oss_url(ref: str, ctx: ToolContext, oss) -> str | None:
 
 
 async def _resolve_shot_assets(timeline: Timeline, ctx: ToolContext, oss) -> Timeline:
-    from video.tools.production import _find_owned_asset
 
     async def visual(clip, field):
         fields = {}
         url = _owned_oss_url(clip.asset, ctx, oss)
         if url is None:
-            row = await _find_owned_asset(clip.asset, ctx)
+            row = await video_jobs.find_owned_asset(clip.asset, ctx)
             if not row:
                 raise ComposeRefusal(f"{field}.asset {clip.asset!r} is not a ready asset owned by you")
             if row.mime not in _VIDEO_MIMES and not row.mime.startswith("image/"):
@@ -151,7 +153,7 @@ async def _resolve_shot_assets(timeline: Timeline, ctx: ToolContext, oss) -> Tim
             continue
         url = _owned_oss_url(item.asset, ctx, oss)
         if url is None:
-            row = await _find_owned_asset(item.asset, ctx)
+            row = await video_jobs.find_owned_asset(item.asset, ctx)
             if not row:
                 raise ComposeRefusal(f"audio[{index}].asset {item.asset!r} is not a ready asset owned by you")
             if not row.mime.startswith(("audio/", "video/")):
@@ -337,7 +339,6 @@ async def _prepare_timeline(args: VideoComposeArgs, ctx: ToolContext, oss, *, in
         raise ComposeRefusal("Leave one audio track free and pass background music only in music.track_id")
     snapped = []
     if track and selection.cut_after:
-        from video.tools.production import _find_owned_asset
 
         lengths = {}
         requested = sorted(set(selection.cut_after))
@@ -346,7 +347,7 @@ async def _prepare_timeline(args: VideoComposeArgs, ctx: ToolContext, oss, *, in
                 raise ComposeRefusal("cut_after uses one-based shot numbers before a cut")
             asset = timeline.shots[index - 1].asset
             if asset not in lengths and "://" not in asset:
-                row = await _find_owned_asset(asset, ctx)
+                row = await video_jobs.find_owned_asset(asset, ctx)
                 lengths[asset] = float((row.meta or {}).get("duration_sec") or 0) if row else 0
         timeline, snapped = music_catalog.snap_cuts(timeline, track, selection, lengths)
 
@@ -396,7 +397,6 @@ async def _execute_validate(args: VideoComposeArgs, ctx: ToolContext) -> ToolRes
 
 
 async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited_music=None) -> ToolResult:
-    from video.tools import production as vp
 
     try:
         oss = _oss_or_refuse()
@@ -415,12 +415,12 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
     # cannot replace the recording already submitted.
     resolved = timeline.model_dump(mode="json")
     style = music_data.get("music_style")
-    request_hash = vp.content_hash(
+    request_hash = video_jobs.content_hash(
         {"timeline": args.timeline, "music_style": style, "track_id": args.music.track_id if args.music else None}
         if style else resolved
     )
     try:
-        job, asset, created = await vp._create_pending_job(
+        job, asset, created = await video_jobs.create_pending_job(
             ctx=ctx, kind=KIND, idempotency_key=args.idempotency_key or "", model="ims",
             prompt=None, request_data={"timeline": resolved, **music_data}, filename=args.filename or None,
             request_hash=request_hash,
@@ -434,8 +434,8 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
     try:
         compiled = _compile(timeline, output_url=f"https://{oss.host}/{asset.oss_key}")
     except Exception as exc:
-        await vp._update_job(job.id, status="failed", error=_public(exc), completed_at=_now())
-        await vp._mark_asset(asset.id, status="failed")
+        await video_jobs.update_job(job.id, status="failed", error=_public(exc), completed_at=_now())
+        await video_jobs.mark_asset(asset.id, status="failed")
         return ToolResult(title="Composition refused", output=_public(exc))
 
     try:
@@ -457,7 +457,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
                                     exclude_job_id=job.id), \
                 _credit_cap.reserve(ctx.session_id, step="compose", credits=_price.credits,
                                     note=f"{compiled.duration_sec}s {_price.tier}", exclude_job_id=job.id):
-            await vp._update_job(job.id, request_data={
+            await video_jobs.update_job(job.id, request_data={
                 "timeline": resolved,
                 "submit_run_id": getattr(ctx, "run_id", ""),
                 **music_data,
@@ -473,8 +473,8 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
                 },
             })
     except Exception as exc:
-        await vp._update_job(job.id, status="failed", error=_public(exc), completed_at=_now())
-        await vp._mark_asset(asset.id, status="failed")
+        await video_jobs.update_job(job.id, status="failed", error=_public(exc), completed_at=_now())
+        await video_jobs.mark_asset(asset.id, status="failed")
         return ToolResult(title="Composition refused", output=_public(exc), metadata={"job_id": job.id, "budget_stop": True})
     try:
         from trajectory.capture import service_scope, register_owned_media_inputs
@@ -488,14 +488,14 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
             )
     except RunRevoked as exc:
         # A refused dispatch never reached IMS: close the job, keep the refusal.
-        await vp._close_refused_submit(job.id, exc)
+        await video_jobs.close_refused_submit(job.id, exc)
         raise
     except Exception as exc:
-        await vp._update_job(job.id, status="failed", error=_public(exc), completed_at=_now())
-        await vp._mark_asset(asset.id, status="failed")
+        await video_jobs.update_job(job.id, status="failed", error=_public(exc), completed_at=_now())
+        await video_jobs.mark_asset(asset.id, status="failed")
         return ToolResult(title="Composition submit failed", output=_public(exc), metadata={"job_id": job.id})
-    await vp._update_job(job.id, status="in_progress", provider_task_id=provider_job_id, started_at=_now(), attempt=1)
-    job = await vp._owned_job(job.id, ctx, KIND)
+    await video_jobs.update_job(job.id, status="in_progress", provider_task_id=provider_job_id, started_at=_now(), attempt=1)
+    job = await video_jobs.owned_job(job.id, ctx, KIND)
     extra = [f"warning={w}" for w in compiled.warnings]
     from billing.footage import is_footage_session
     if await is_footage_session(job.session_id):
@@ -512,31 +512,30 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
 
 
 async def _execute_job_action(args: VideoComposeArgs, ctx: ToolContext) -> ToolResult:
-    from video.tools import production as vp
 
-    job = await vp._owned_job(args.job_id or "", ctx, KIND)
+    job = await video_jobs.owned_job(args.job_id or "", ctx, KIND)
     if not job:
         return ToolResult(title="Composition job not found", output="No owned composition job has that job_id.")
-    asset = await vp._job_asset(job)
+    asset = await video_jobs.job_asset(job)
 
     if args.action == "cancel":
         if job.status in _TERMINAL:
-            return ToolResult(title="Composition already finished", output="\n".join(vp._job_lines(job, asset)),
+            return ToolResult(title="Composition already finished", output="\n".join(job_lines(job, asset)),
                               metadata={"job_id": job.id, "status": job.status})
         # IMS has no cancel for producing jobs; the render may still complete
         # and land in OSS, but the job is closed and the asset stays hidden.
-        await vp._update_job(job.id, status="cancelled", completed_at=_now(),
+        await video_jobs.update_job(job.id, status="cancelled", completed_at=_now(),
                              error="cancelled locally; IMS cannot cancel a running composition")
-        await vp._mark_asset(job.output_asset_id, status="failed")
-        job = await vp._owned_job(job.id, ctx, KIND)
-        return ToolResult(title="Composition cancelled", output="\n".join(vp._job_lines(job)))
+        await video_jobs.mark_asset(job.output_asset_id, status="failed")
+        job = await video_jobs.owned_job(job.id, ctx, KIND)
+        return ToolResult(title="Composition cancelled", output="\n".join(job_lines(job)))
 
     is_wait = args.action == "wait"
     from core.config import get_config
 
     interval = float(get_config().video_compose.poll_interval_seconds)
     deadline = asyncio.get_running_loop().time() + (args.wait_seconds if is_wait else 0)
-    version = vp._job_snapshot_version(job)
+    version = video_jobs.job_snapshot_version(job)
     while job.status not in _TERMINAL:
         if is_wait and args.after_version and version > args.after_version:
             break
@@ -545,7 +544,7 @@ async def _execute_job_action(args: VideoComposeArgs, ctx: ToolContext) -> ToolR
         except Exception as exc:
             return ToolResult(title="Composition status unavailable", output=_public(exc),
                               metadata={"job_id": job.id, "status": job.status})
-        version = vp._job_snapshot_version(job)
+        version = video_jobs.job_snapshot_version(job)
         if job.status in _TERMINAL or not is_wait:
             break
         remaining = deadline - asyncio.get_running_loop().time()
@@ -553,14 +552,13 @@ async def _execute_job_action(args: VideoComposeArgs, ctx: ToolContext) -> ToolR
             break
         await ctx.update_output(f"Composition is {job.status}; waiting for IMS…")
         await asyncio.sleep(min(interval, remaining))
-    asset = await vp._job_asset(job)
+    asset = await video_jobs.job_asset(job)
     return await _status_result(job, asset, ctx, is_wait=is_wait, args=args)
 
 
 async def poll_compose_job(job):
     """Ask IMS once and persist what changed. Shared with job recovery."""
     from core.oss import get_oss
-    from video.tools import production as vp
 
     if not job.provider_task_id:
         return job
@@ -569,7 +567,7 @@ async def poll_compose_job(job):
     async with service_scope(_recovery_context(job), job=job):
         state = await ims_client.get_media_producing_job(job.provider_task_id)
     if state.status == "completed":
-        asset = await vp._job_asset(job)
+        asset = await video_jobs.job_asset(job)
         size = None
         if asset:
             try:
@@ -577,7 +575,7 @@ async def poll_compose_job(job):
                 size = int(head.get("size") or head.get("content_length") or 0) if head else None
             except Exception as exc:  # the object is there per IMS; size is a nicety
                 log.info(f"compose {job.id}: head after IMS success failed: {type(exc).__name__}")
-            await vp._mark_asset(asset.id, status="ready", size=size)
+            await video_jobs.mark_asset(asset.id, status="ready", size=size)
         planned = (job.request_data or {}).get("duration_sec")
         duration = state.duration_sec if state.duration_sec is not None else planned
         credits = None
@@ -588,19 +586,19 @@ async def poll_compose_job(job):
                                            height=int(canvas.get("height") or 1280), duration_sec=duration)
         except Exception as exc:  # billing must never strand a finished video
             log.warning(f"compose {job.id}: settlement failed: {type(exc).__name__}: {exc}")
-        await vp._update_job(job.id, expected_statuses={"in_progress"}, status="completed", completed_at=_now(),
+        await video_jobs.update_job(job.id, expected_statuses={"in_progress"}, status="completed", completed_at=_now(),
                              result_data={"media_url": state.media_url, "duration_sec": state.duration_sec,
                                           "ims_status": state.raw_status,
                                           "completion_delivery_pending": video_ready.managed(job),
                                           "credits": _credits(credits) if credits is not None else None})
     elif state.status == "failed":
-        changed = await vp._update_job(job.id, expected_statuses={"in_progress"}, status="failed", completed_at=_now(),
+        changed = await video_jobs.update_job(job.id, expected_statuses={"in_progress"}, status="failed", completed_at=_now(),
                              error=f"IMS {state.code or 'Failed'}: {(state.message or '')[:300]}",
                              result_data={"ims_status": state.raw_status, "completion_delivery_pending": video_ready.managed(job)})
         if changed:
-            await vp._mark_asset(job.output_asset_id, status="failed")
+            await video_jobs.mark_asset(job.output_asset_id, status="failed")
     else:
-        await vp._update_job(job.id, expected_statuses={"in_progress"}, status="in_progress", result_data={"ims_status": state.raw_status})
+        await video_jobs.update_job(job.id, expected_statuses={"in_progress"}, status="in_progress", result_data={"ims_status": state.raw_status})
     if state.status in ("completed", "failed"):
         await _notify_footage(job, state.status)
     from db.base import get_db_session
@@ -633,23 +631,22 @@ async def _notify_footage(job, status: str) -> None:
 
 async def _status_result(job, asset, ctx: ToolContext, *, is_wait: bool, args: VideoComposeArgs,
                          title: str | None = None, extra: list[str] | None = None) -> ToolResult:
-    from video.tools import production as vp
 
     workspace_path = None
     attached = False
     if job.status == "failed":
         await video_ready.acknowledge_failure(job)
     if job.status == "completed":
-        attached = await vp._attach_completed(job, ctx)
-        job = await vp._owned_job(job.id, ctx, KIND) or job
-        workspace_path = await vp._try_materialize(job, ctx)
+        attached = await video_jobs.attach_completed(job, ctx)
+        job = await video_jobs.owned_job(job.id, ctx, KIND) or job
+        workspace_path = await video_jobs.try_materialize(job, ctx)
         title = title or "Composition ready"
     else:
         title = title or "Composition status"
     from core.config import get_config
 
     interval = round(float(get_config().video_compose.poll_interval_seconds))
-    lines = vp._job_lines(job, asset, retry_after=interval)
+    lines = job_lines(job, asset, retry_after=interval)
     duration = (job.request_data or {}).get("duration_sec")
     if duration is not None:
         lines.append(f"duration_sec={duration}")
@@ -667,7 +664,7 @@ async def _status_result(job, asset, ctx: ToolContext, *, is_wait: bool, args: V
             lines += billing_status_lines()
         lines.append("handoff_instruction=deliver with the attached final-video card; to show it again later call video_generate action=attach with asset_id; never write a link")
     lines.extend(extra or [])
-    version = vp._job_snapshot_version(job)
+    version = video_jobs.job_snapshot_version(job)
     still_running = job.status not in _TERMINAL
     lines.append(f"version={version}")
     polling_paused = bool(is_wait and still_running and args.wait_iteration >= _MAX_INLINE_WAITS)
@@ -727,7 +724,7 @@ def _credits(value) -> str:
 
 def _public(exc: Exception) -> str:
     from billing.service import BillingError
-    from video.tools.production import _public_error
+    from video.providers.generation import public_error as _public_error
 
     if isinstance(exc, BillingError):
         return f"{exc.code}: {exc}"
@@ -750,8 +747,7 @@ async def execute_compose(args: VideoComposeArgs, ctx: ToolContext, *, inherited
         if isinstance(jobs, ToolResult):
             return jobs
         job = jobs[0]
-        from video.tools import production as vp
-        return await _status_result(job, await vp._job_asset(job), ctx, is_wait=False, args=args)
+        return await _status_result(job, await video_jobs.job_asset(job), ctx, is_wait=False, args=args)
     return await _execute_job_action(args, ctx)
 
 

@@ -188,7 +188,7 @@ def parse_picture(text: str) -> dict:
 
 async def read_clip(row, meta: dict, oss, *, transcribe: bool, model: str) -> dict:
     """Speech and picture of one clip, read at the same time; cached on its meta."""
-    from video.tools.production import _configured_transcription_target, _provider_transcribe
+    from video import transcription
 
     duration = float(meta["duration_sec"])
     orientation = {"portrait": "竖拍", "landscape": "横拍（成片会居中裁成竖屏）", "square": "方形"}.get(
@@ -198,7 +198,7 @@ async def read_clip(row, meta: dict, oss, *, transcribe: bool, model: str) -> di
         if not (transcribe and meta.get("has_audio")):
             return {}
         try:
-            return await _provider_transcribe(_configured_transcription_target(),
+            return await transcription.provider_transcribe(transcription.configured_transcription_target(),
                                               oss.presign_get(row.oss_key, expires_sec=SNAPSHOT_LINK_SECONDS), "auto")
         except Exception as exc:  # silence or noise is not a failure: the picture still counts
             log.info("footage %s: no transcript (%s)", row.id, type(exc).__name__)

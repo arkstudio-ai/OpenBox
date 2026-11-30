@@ -83,7 +83,7 @@ async def test_video_generate_attach_reattaches_by_asset_id(monkeypatch):
 @pytest.mark.asyncio
 async def test_video_generate_attach_unknown_asset(monkeypatch):
     monkeypatch.setattr(delivery, "find_owned_ready_asset", AsyncMock(return_value=None))
-    monkeypatch.setattr(vp, "_owned_job_any_kind", AsyncMock(return_value=None))
+    monkeypatch.setattr("video.jobs.owned_job_any_kind", AsyncMock(return_value=None))
     result = await vp.execute_generate(VideoGenerateArgs(action="attach", job_id="video_x"), _ctx())
     assert result.metadata["error"] is True
 

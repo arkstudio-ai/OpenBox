@@ -146,11 +146,11 @@ async def test_wide_and_tall_frames_are_prepared_without_restricting_user_images
     async def owned(asset_id, _ctx):
         return SimpleNamespace(id=asset_id, mime='image/png', oss_key=asset_id, size=len(data[asset_id]))
 
-    monkeypatch.setattr(vp, '_find_owned_asset', owned)
+    monkeypatch.setattr('video.jobs.find_owned_asset', owned)
     monkeypatch.setattr(vp, '_session_video_model_id', AsyncMock(return_value=None))
     monkeypatch.setattr(vp, '_session_video_resolution', AsyncMock(return_value=None))
     monkeypatch.setattr(vp, '_daily_submit_count', AsyncMock(return_value=0))
-    monkeypatch.setattr(vp, '_configured_target', lambda _model: (route, config.video_generation))
+    monkeypatch.setattr('video.providers.generation.configured_target', lambda _model: (route, config.video_generation))
     monkeypatch.setattr(vp, '_check_submit_budget', AsyncMock())
     monkeypatch.setattr(vp, '_run_rejected_submission', AsyncMock(return_value=None))
     monkeypatch.setattr('billing.media.precheck_compose', AsyncMock())
@@ -323,11 +323,11 @@ async def test_validate_checks_explicit_intent_and_reports_asset_bindings(config
         return rows[asset_id]
     oss = SimpleNamespace(get_object=AsyncMock(return_value=image_bytes('PNG')), put_object=AsyncMock())
     monkeypatch.setattr('core.oss.get_oss', lambda: oss)
-    monkeypatch.setattr(vp, '_find_owned_asset', owned)
+    monkeypatch.setattr('video.jobs.find_owned_asset', owned)
     monkeypatch.setattr(vp, '_session_video_model_id', AsyncMock(return_value=None))
     monkeypatch.setattr(vp, '_session_video_resolution', AsyncMock(return_value=None))
     monkeypatch.setattr(vp, '_daily_submit_count', AsyncMock(return_value=0))
-    monkeypatch.setattr(vp, '_configured_target', lambda _model: (route, config.video_generation))
+    monkeypatch.setattr('video.providers.generation.configured_target', lambda _model: (route, config.video_generation))
     submit = AsyncMock(side_effect=AssertionError('an estimate must never pay'))
     monkeypatch.setattr(providers, 'submit', submit)
     args = vp.VideoGenerateArgs(action='validate', prompt='按指定素材生成', input_assets=[
@@ -352,7 +352,7 @@ async def test_validate_checks_explicit_intent_and_reports_asset_bindings(config
 
 async def test_reusing_an_asset_as_both_endpoints_does_not_silently_drop_its_last_frame(monkeypatch):
     row = SimpleNamespace(id='loop-frame', mime='image/png')
-    monkeypatch.setattr(vp, '_find_owned_asset', AsyncMock(return_value=row))
+    monkeypatch.setattr('video.jobs.find_owned_asset', AsyncMock(return_value=row))
     refs = [vp.VideoInputRef(asset_id=row.id, role=role) for role in ['first_frame', 'last_frame', 'first_frame']]
     rows, roles = await vp._resolve_open_inputs(refs, object())
     assert [r.id for r in rows] == [row.id, row.id]

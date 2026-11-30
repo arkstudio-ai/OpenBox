@@ -58,7 +58,6 @@ async def test_completed_delivery_scan_only_retries_pending_unattached_owned_job
 
 
 async def test_expired_output_stops_recovery_without_resubmitting(monkeypatch):
-    from tool import video_production as vp
     from video.transfer import TransferError
 
     calls = []
@@ -70,8 +69,8 @@ async def test_expired_output_stops_recovery_without_resubmitting(monkeypatch):
     async def no_resubmit(*_args):
         raise AssertionError("recovery must never purchase another generation")
 
-    monkeypatch.setattr(vp, "_copy_provider_video_to_oss", expired)
-    monkeypatch.setattr(vp, "_provider_submit", no_resubmit)
+    monkeypatch.setattr("video.jobs.copy_provider_video_to_oss", expired)
+    monkeypatch.setattr("video.providers.ark.submit", no_resubmit)
     job_id = await _insert_job(age_seconds=5 * 86400, status="transfer_failed", error="HTTP 403: Forbidden")
 
     assert await job_recovery._recover_job(await _fetch(job_id)) is True
@@ -103,7 +102,7 @@ async def test_transient_transfer_backoff_survives_reload_and_then_recovers(monk
             raise TransferError("download", 503)
         return 4321
 
-    monkeypatch.setattr(vp, "_copy_provider_video_to_oss", flaky_copy)
+    monkeypatch.setattr("video.jobs.copy_provider_video_to_oss", flaky_copy)
     job_id = await _insert_job(age_seconds=600)
     original = await _fetch(job_id)
     try:
@@ -138,7 +137,6 @@ async def test_transient_transfer_backoff_survives_reload_and_then_recovers(monk
 
 @pytest.mark.parametrize("prior_attempts,age_hours,expected_copies", [(7, 1, 1), (1, 25, 0), (8, 1, 0)])
 async def test_recovery_has_persistent_attempt_and_elapsed_time_limits(monkeypatch, prior_attempts, age_hours, expected_copies):
-    from tool import video_production as vp
     from video.transfer import TransferError
 
     copies, calls = [], []
@@ -148,7 +146,7 @@ async def test_recovery_has_persistent_attempt_and_elapsed_time_limits(monkeypat
         copies.append(True)
         raise TransferError("download", 403)  # No evidence of expiry: allow a bounded retry.
 
-    monkeypatch.setattr(vp, "_copy_provider_video_to_oss", forbidden_download)
+    monkeypatch.setattr("video.jobs.copy_provider_video_to_oss", forbidden_download)
     job_id = await _insert_job(age_seconds=600, status="transfer_failed", result_data={"transfer": {
         "attempts": prior_attempts, "first_attempt_at": (NOW() - timedelta(hours=age_hours)).isoformat(),
         "next_retry_at": None,
@@ -251,21 +249,20 @@ async def _retire_test_job(job_id: str) -> None:
 
 
 def _patch_provider(monkeypatch, payload, calls=None):
-    from tool import video_production as vp
 
-    monkeypatch.setattr(vp, "_configured_target", lambda model_override=None: (DUMMY_TARGET, DUMMY_SETTINGS))
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda model_override=None: (DUMMY_TARGET, DUMMY_SETTINGS))
 
     async def fake_status(target, task_id):
         if calls is not None:
             calls.append(task_id)
         return payload
 
-    monkeypatch.setattr(vp, "_provider_status", fake_status)
+    monkeypatch.setattr("video.providers.generation.provider_status", fake_status)
 
     async def fake_copy(url, oss, key, max_bytes):
         return 4321
 
-    monkeypatch.setattr(vp, "_copy_provider_video_to_oss", fake_copy)
+    monkeypatch.setattr("video.jobs.copy_provider_video_to_oss", fake_copy)
 
     import core.oss
     monkeypatch.setattr(core.oss, "get_oss", lambda: None)
@@ -307,12 +304,9 @@ async def test_legacy_runtime_link_does_not_block_domain_recovery(monkeypatch):
 
 async def test_legacy_direct_job_is_not_polled_through_a_new_relay(monkeypatch):
     """Missing wire metadata predates relay support and means TokenSpace."""
-    from tool import video_production as vp
 
     calls: list[str] = []
-    monkeypatch.setattr(
-        vp,
-        "_configured_target",
+    monkeypatch.setattr("video.providers.generation.configured_target",
         lambda model_override=None: (RELAY_TARGET, DUMMY_SETTINGS),
     )
 
@@ -320,7 +314,7 @@ async def test_legacy_direct_job_is_not_polled_through_a_new_relay(monkeypatch):
         calls.append(task_id)
         raise AssertionError("a legacy TokenSpace task was sent to the relay")
 
-    monkeypatch.setattr(vp, "_provider_status", must_not_poll)
+    monkeypatch.setattr("video.providers.generation.provider_status", must_not_poll)
     job_id = await _insert_job(age_seconds=600, request_data={})
     job_recovery._route_mismatch_once.discard(job_id)
     warnings: list[str] = []
@@ -338,13 +332,10 @@ async def test_legacy_direct_job_is_not_polled_through_a_new_relay(monkeypatch):
 
 
 async def test_fingerprint_mismatch_is_not_polled_or_mutated(monkeypatch):
-    from tool import video_production as vp
     from tool.video_providers import provider_route_fingerprint
 
     calls: list[str] = []
-    monkeypatch.setattr(
-        vp,
-        "_configured_target",
+    monkeypatch.setattr("video.providers.generation.configured_target",
         lambda model_override=None: (RELAY_TARGET, DUMMY_SETTINGS),
     )
 
@@ -352,7 +343,7 @@ async def test_fingerprint_mismatch_is_not_polled_or_mutated(monkeypatch):
         calls.append(task_id)
         raise AssertionError("a task fingerprinted for another route was polled")
 
-    monkeypatch.setattr(vp, "_provider_status", must_not_poll)
+    monkeypatch.setattr("video.providers.generation.provider_status", must_not_poll)
     job_id = await _insert_job(
         age_seconds=600,
         request_data={
@@ -373,12 +364,9 @@ async def test_fingerprint_mismatch_is_not_polled_or_mutated(monkeypatch):
 
 
 async def test_legacy_matching_relay_wire_without_fingerprint_is_quarantined(monkeypatch):
-    from tool import video_production as vp
 
     calls: list[str] = []
-    monkeypatch.setattr(
-        vp,
-        "_configured_target",
+    monkeypatch.setattr("video.providers.generation.configured_target",
         lambda model_override=None: (RELAY_TARGET, DUMMY_SETTINGS),
     )
 
@@ -386,7 +374,7 @@ async def test_legacy_matching_relay_wire_without_fingerprint_is_quarantined(mon
         calls.append(task_id)
         raise AssertionError("a legacy task without full route identity was polled")
 
-    monkeypatch.setattr(vp, "_provider_status", must_not_poll)
+    monkeypatch.setattr("video.providers.generation.provider_status", must_not_poll)
     job_id = await _insert_job(
         age_seconds=600,
         request_data={"provider_wire_format": "bossip_videos"},
@@ -402,16 +390,13 @@ async def test_legacy_matching_relay_wire_without_fingerprint_is_quarantined(mon
 
 
 async def test_matching_route_fingerprint_still_recovers(monkeypatch):
-    from tool import video_production as vp
     from tool.video_providers import provider_route_fingerprint
 
     _patch_provider(
         monkeypatch,
         {"status": "succeeded", "video_url": "https://cdn.example/v.mp4"},
     )
-    monkeypatch.setattr(
-        vp,
-        "_configured_target",
+    monkeypatch.setattr("video.providers.generation.configured_target",
         lambda model_override=None: (RELAY_TARGET, DUMMY_SETTINGS),
     )
     job_id = await _insert_job(
@@ -427,7 +412,6 @@ async def test_matching_route_fingerprint_still_recovers(monkeypatch):
 
 
 async def test_mismatch_batch_does_not_starve_a_newer_matching_job(monkeypatch):
-    from tool import video_production as vp
     from tool.video_providers import provider_route_fingerprint
 
     calls: list[str] = []
@@ -436,9 +420,7 @@ async def test_mismatch_batch_does_not_starve_a_newer_matching_job(monkeypatch):
         {"status": "succeeded", "video_url": "https://cdn.example/v.mp4"},
         calls,
     )
-    monkeypatch.setattr(
-        vp,
-        "_configured_target",
+    monkeypatch.setattr("video.providers.generation.configured_target",
         lambda model_override=None: (RELAY_TARGET, DUMMY_SETTINGS),
     )
     mismatch_ids = [
@@ -483,12 +465,9 @@ async def test_stale_finalizing_reclaimed_and_completed(monkeypatch):
 
 
 async def test_route_mismatch_does_not_reclaim_stale_finalizing(monkeypatch):
-    from tool import video_production as vp
 
     calls: list[str] = []
-    monkeypatch.setattr(
-        vp,
-        "_configured_target",
+    monkeypatch.setattr("video.providers.generation.configured_target",
         lambda model_override=None: (RELAY_TARGET, DUMMY_SETTINGS),
     )
 
@@ -496,7 +475,7 @@ async def test_route_mismatch_does_not_reclaim_stale_finalizing(monkeypatch):
         calls.append(task_id)
         raise AssertionError("mismatched stale finalization was polled")
 
-    monkeypatch.setattr(vp, "_provider_status", must_not_poll)
+    monkeypatch.setattr("video.providers.generation.provider_status", must_not_poll)
     job_id = await _insert_job(
         age_seconds=600,
         status="finalizing",
@@ -556,13 +535,10 @@ async def test_provider_failed_settles_job(monkeypatch):
 async def test_other_provider_http_error_remains_retryable(monkeypatch):
     import httpx
 
-    from tool import video_production as vp
     from tool.video_providers import provider_route_fingerprint
 
     calls: list[str] = []
-    monkeypatch.setattr(
-        vp,
-        "_configured_target",
+    monkeypatch.setattr("video.providers.generation.configured_target",
         lambda model_override=None: (DUMMY_TARGET, DUMMY_SETTINGS),
     )
 
@@ -576,7 +552,7 @@ async def test_other_provider_http_error_remains_retryable(monkeypatch):
             response=response,
         )
 
-    monkeypatch.setattr(vp, "_provider_status", unavailable)
+    monkeypatch.setattr("video.providers.generation.provider_status", unavailable)
     job_id = await _insert_job(
         age_seconds=600,
         request_data={

@@ -128,7 +128,7 @@ async def test_rejection_blocks_new_keys_in_same_run_but_not_the_next_run(monkey
     ctx = await new_context()
     calls = []
     monkeypatch.setattr("core.config.get_config", lambda: config)
-    monkeypatch.setattr(vp, "_configured_target", lambda _model: (target, config.video_generation))
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (target, config.video_generation))
 
     async def no_selection(_ctx):
         return None
@@ -204,7 +204,7 @@ async def test_real_http_client_submits_size_and_reuses_accepted_task(monkeypatc
     ctx = await new_context()
     target = route()
     monkeypatch.setattr("core.config.get_config", lambda: config)
-    monkeypatch.setattr(vp, "_configured_target", lambda _model: (target, config.video_generation))
+    monkeypatch.setattr("video.providers.generation.configured_target", lambda _model: (target, config.video_generation))
 
     async def no_selection(_ctx):
         return None
@@ -242,7 +242,7 @@ async def test_runninghub_durable_submit_is_single_and_saves_quote(monkeypatch, 
     ctx = await new_context()
     target = replace(route(), model=MODEL, channel='runninghub', wire_format='runninghub_v2')
     monkeypatch.setattr('core.config.get_config', lambda: config)
-    monkeypatch.setattr(vp, '_configured_target', lambda _model: (target, config.video_generation))
+    monkeypatch.setattr('video.providers.generation.configured_target', lambda _model: (target, config.video_generation))
     if outcome == 'persist_failure':
         original_update = vp._update_job
         writes = 0
@@ -253,7 +253,7 @@ async def test_runninghub_durable_submit_is_single_and_saves_quote(monkeypatch, 
                 if writes == 1:
                     raise RuntimeError('temporary DB failure after paid acceptance')
             return await original_update(job_id, **kwargs)
-        monkeypatch.setattr(vp, '_update_job', fail_first_identity_write)
+        monkeypatch.setattr('video.jobs.update_job', fail_first_identity_write)
     async def no_selection(_ctx):
         return None
     monkeypatch.setattr(vp, '_session_video_model_id', no_selection)

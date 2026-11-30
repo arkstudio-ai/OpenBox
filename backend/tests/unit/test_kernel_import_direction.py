@@ -58,10 +58,22 @@ TOOL_PACKAGE_LAYERS = {
     "catalogs": "products",
 }
 TOOL_ROOT_MODULES = {"__init__", "legacy_modules"}
-# This data-only table is readable without importing or starting the application.
-_tool_table = ast.parse((BACKEND / "tool/legacy_modules.py").read_text())
-TOOL_ALIASES = ast.literal_eval(next(n.value for n in _tool_table.body if isinstance(n, ast.Assign)))
-TOOL_OWNERS = {target.rpartition(".")[0] for target in TOOL_ALIASES.values()}
+
+def _legacy_modules(path: str) -> dict[str, str]:
+    """Read a package's alias declaration without importing application code."""
+    tree = ast.parse((BACKEND / path).read_text())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "LEGACY_MODULES"
+                                                for t in node.targets):
+            return ast.literal_eval(node.value)
+    raise ValueError(f"Missing LEGACY_MODULES in {path}")
+
+
+MODULE_ALIASES = {f"{package}.{old}": target
+                  for package, path in (("agent", "agent/__init__.py"), ("session", "session/__init__.py"),
+                                        ("tool", "tool/legacy_modules.py"))
+                  for old, target in _legacy_modules(path).items()}
+MOVED_MODULE_PACKAGES = {target.rpartition(".")[0] for target in MODULE_ALIASES.values()}
 
 PACKAGE_LAYER = {name: layer for layer, names in LAYERS.items() for name in names.split()}
 SKIP_DIRS = {"__pycache__", ".venv", "node_modules"}
@@ -176,7 +188,7 @@ class _Visitor(ast.NodeVisitor):
         if not module:  # `from .. import x` at the top of backend/: each name is a top-level module
             for name in names:
                 self.found.append((name, node.lineno, self._kind()))
-        elif (("." not in module and module in _PACKAGES) or module in TOOL_OWNERS) and names != ["*"]:
+        elif (("." not in module and module in _PACKAGES) or module in MOVED_MODULE_PACKAGES) and names != ["*"]:
             # `from light import production, prompt`: one import per name.
             for name in names:
                 self.found.append((f"{module}.{name}", node.lineno, self._kind()))
@@ -193,11 +205,15 @@ class _Visitor(ast.NodeVisitor):
 
 
 def canonical_module(module: str) -> str:
-    """Compare both spellings of a relocated tool against the same layer and baseline."""
-    parts = module.split(".")
-    if parts[0] == "tool" and len(parts) > 1 and parts[1] in TOOL_ALIASES:
-        return ".".join([TOOL_ALIASES[parts[1]], *parts[2:]])
-    return module
+    """Map legacy module references, including imported attributes, to their current owner."""
+    head, dot, tail = module.partition(".")
+    child, subdot, rest = tail.partition(".")
+    return MODULE_ALIASES.get(head + dot + child, head + dot + child) + subdot + rest
+
+
+def test_legacy_module_aliases_cannot_bypass_their_owners_layer():
+    assert canonical_module("session.image_pref.get") == "image.preferences.get"
+    assert layer_of("session.image_pref") == layer_of("image.preferences") == "products"
 
 
 def _resolve(module: str) -> str:

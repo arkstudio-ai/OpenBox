@@ -123,6 +123,40 @@ def test_an_extra_voice_verifier_refuses_production_startup():
         kernel_plugins.verify(registry)
 
 
+@pytest.mark.parametrize("name,method", [
+    ("builtin", "tools"), ("builtin", "patch_targets"),
+    ("skill", "tools"), ("skill", "scope"), ("skill", "listing"), ("skill", "from_snapshot"), ("skill", "deferred_description"),
+    ("mcp", "tools"), ("mcp", "discover"), ("mcp", "resource_tool"), ("mcp", "resource_subject"),
+    ("light", "tools"), ("light", "turn_workflow"), ("light", "fallback_workflow"), ("light", "session_title"),
+])
+def test_production_catalogues_require_the_methods_the_kernel_calls(monkeypatch, name, method):
+    registry = kernel_plugins.production_extensions()
+    catalog = next(item for item in registry.tool_catalogs if item.name == name)
+    monkeypatch.delattr(type(catalog), method)
+    with pytest.raises(RuntimeError, match=rf"{name}\.{method}"):
+        kernel_plugins.verify(registry)
+
+
+def test_production_catalogue_methods_must_be_callable(monkeypatch):
+    registry = kernel_plugins.production_extensions()
+    builtin = next(item for item in registry.tool_catalogs if item.name == "builtin")
+    monkeypatch.setattr(builtin, "patch_targets", "unsupported")
+    with pytest.raises(RuntimeError, match=r"builtin\.patch_targets"):
+        kernel_plugins.verify(registry)
+
+
+def test_third_party_catalogues_only_providing_tools_still_start():
+    class ThirdParty:
+        name = "third_party"
+
+        def tools(self):
+            return []
+
+    registry = kernel_plugins.production_extensions()
+    registry.add_tool_catalog(ThirdParty())
+    assert kernel_plugins.verify(registry) is registry
+
+
 def test_production_requires_the_task_participant_to_read_its_continuations(monkeypatch):
     registry = kernel_plugins.production_extensions()
     participant = next(item for item in registry.run_participants if item.name == "assistant.control")

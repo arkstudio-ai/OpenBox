@@ -1,7 +1,7 @@
 """Ratchets for the registered plugin surface, phase state, and agent import direction."""
 import ast
 
-from tests.unit.test_kernel_import_direction import BACKEND, _Visitor
+from tests.unit.test_kernel_import_direction import BACKEND, _Visitor, canonical_module
 
 
 def test_registered_interfaces_and_phase_state_stay_bounded():
@@ -46,13 +46,9 @@ _RANK = {
 
 
 def _agent_module(name):
-    from agent import LEGACY_MODULES
-
-    parts = name.split(".")
+    parts = canonical_module(name).split(".")
     if parts[0] != "agent" or len(parts) < 2:
         return None
-    if parts[1] in LEGACY_MODULES:
-        return LEGACY_MODULES[parts[1]].removeprefix("agent.")
     return ".".join(parts[1:3])
 
 

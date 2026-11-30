@@ -67,6 +67,17 @@ def _has(slot: str, *names: str):
     return lambda r: set(names) <= _names(getattr(r, slot))
 
 
+def _catalog_roles(name, plugin, role, *methods):
+    """Name each callable the deployment uses so startup reports the missing operation."""
+    def has_method(registry, method):
+        catalog = next((item for item in registry.tool_catalogs if item.name == name), None)
+        return callable(getattr(catalog, method, None))
+
+    return [(f"{role}: {name}.{method}", plugin,
+             lambda registry, method=method: has_method(registry, method))
+            for method in ("tools", *methods)]
+
+
 #: The general tool packs' names (tool/catalogs/domain_packs.py): they state when their tools are preloaded.
 _GENERAL_PACKS = ("platform.planning", "platform.editing", "platform.web", "platform.browser", "platform.vision",
                   "platform.delivery", "platform.automation", "platform.image", "platform.skill_admin")
@@ -122,7 +133,7 @@ REQUIRED = (
     ("the call wrapper that records model calls and tool bodies", "trajectory",
      lambda r: r.call_wrapper is not NULL_CALL_WRAPPER),
     ("the run timing port", "trajectory", lambda r: r.timing is not None),
-    ("the built-in tool catalogue", "tool.builtin", _has("tool_catalogs", "builtin")),
+    *_catalog_roles("builtin", "tool.builtin", "the built-in tool catalogue", "patch_targets"),
     # Without these an answered assistant card resumes by a direct run and its turn
     # closes with ASSISTANT_INPUT_REQUIRED, a Task resume is never claimed, a stop
     # leaves the report run open, and people get no notice of waiting cards,
@@ -154,8 +165,12 @@ REQUIRED = (
     ("the desktop takeover card's answer", "tool.products", _has("answer_interpreters", "desktop_takeover")),
     ("the video model switch card", "video", lambda r: "video_model_switch" in r.card_kinds),
     ("the example pick card", "light.prompt", lambda r: "light_example_pick" in r.card_kinds),
-    ("the step's Skill listing and MCP directory", "tool.builtin", _has("tool_catalogs", "skill", "mcp")),
-    ("the guided production tools and workflow", "light.prompt", _has("tool_catalogs", "light")),
+    *_catalog_roles("skill", "tool.builtin", "the step's Skill directory",
+                    "scope", "listing", "from_snapshot", "deferred_description"),
+    *_catalog_roles("mcp", "tool.builtin", "the step's MCP directory",
+                    "discover", "resource_tool", "resource_subject"),
+    *_catalog_roles("light", "light.prompt", "the guided production tools and workflow",
+                    "turn_workflow", "fallback_workflow", "session_title"),
     ("the assistant tool catalogue", "assistant", _has("tool_catalogs", "assistant")),
     ("the video tool catalogue", "video", _has("tool_catalogs", "video")),
     ("the product-form persona", "light.prompt", _has("prompt_sections", "light.persona")),

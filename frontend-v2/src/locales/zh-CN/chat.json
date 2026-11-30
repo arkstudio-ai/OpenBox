@@ -222,6 +222,15 @@
       "medium": "中",
       "low": "低",
       "fast": "快速",
+      "product": {
+        "low": "省钱档",
+        "fast": "快速档",
+        "high": "质量档"
+      },
+      "quality": {
+        "standard": "标准",
+        "hd": "高清"
+      },
       "perSecond": "{{price}} 积分/秒"
     },
     "more": "更多模型…",

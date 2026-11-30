@@ -222,6 +222,15 @@
       "medium": "Vừa",
       "low": "Thấp",
       "fast": "Nhanh",
+      "product": {
+        "low": "Tiết kiệm",
+        "fast": "Nhanh",
+        "high": "Chất lượng"
+      },
+      "quality": {
+        "standard": "Tiêu chuẩn",
+        "hd": "HD"
+      },
       "perSecond": "{{price}} điểm/giây"
     },
     "more": "Thêm mô hình…",

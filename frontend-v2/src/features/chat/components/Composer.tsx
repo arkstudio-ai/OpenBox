@@ -428,7 +428,8 @@ export function Composer({
             {!assistant && (
               <ModePicker agents={agents} activeId={sessionAgent} onPick={onPickAgent} disabled={busy} />
             )}
-            {(!assistant || choices.tiers.productChat) && <ModelControls choices={choices} chatOnly={assistant} />}
+            {(!assistant || choices.tiers.productChat || choices.tiers.productVideo) &&
+              <ModelControls choices={choices} chatOnly={assistant} />}
             {!assistant && <>
               {/* Beside the picker on purpose: the window it measures belongs to
                   the model named next to it, and both change together. */}

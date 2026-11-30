@@ -248,7 +248,7 @@ async def _generate(ctx, *, key: str, prompt: str, reference: str | None) -> Out
 
     return await pipeline.generate(ctx, key=key, prompt=prompt, reference=reference,
                                    duration=templates.duration_seconds, ratio=templates.ratio,
-                                   on_submitted=submitted)
+                                   on_submitted=submitted, no_speech=True)
 
 
 async def _complete(ctx, outcome: Outcome) -> None:

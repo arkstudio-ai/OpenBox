@@ -134,7 +134,7 @@ def test_expired_and_future_rules_do_not_apply():
     expired = _rule("video-gen:wan3.0-video:720p", sale={"per_second": "9"}, valid_until=at - timedelta(seconds=1))
     live = _rule("video-gen:wan3.0-video:720p", sale={"per_second": "9"}, valid_until=at + timedelta(days=1))
     assert rules.overlay(base_catalogue(), [expired], at=at) is base_catalogue() or \
-        media.quote_generation("wan3.0-video", "720p", 1, rates=rules.overlay(base_catalogue(), [expired], at=at)).credits == Decimal("1.40")
+        media.quote_generation("wan3.0-video", "720p", 1, rates=rules.overlay(base_catalogue(), [expired], at=at)).credits == Decimal("1.20")
     assert media.quote_generation("wan3.0-video", "720p", 1, rates=rules.overlay(base_catalogue(), [live], at=at)).credits == Decimal("9")
 
 
@@ -165,7 +165,7 @@ def test_fragment_validation_rejects_floats_negatives_and_wrong_shapes():
 
 def test_item_sale_and_cost_read_the_effective_fragment():
     base = base_catalogue()
-    assert rules.item_sale(base, ItemKey.parse("video-gen:wan3.0-video:720p")) == {"per_second": "1.40"}
+    assert rules.item_sale(base, ItemKey.parse("video-gen:wan3.0-video:720p")) == {"per_second": "1.20"}
     assert rules.item_cost(base, ItemKey.parse("video-gen:MiniMax-H3:2k"))["per_second"] == "0.15"
     assert rules.item_sale(base, ItemKey.parse("video-gen:wan3.0-video:2k")) is None
     assert rules.item_sale(base, ItemKey.parse("llm:gemini-3.8-flash"))["input"] == "10.2"

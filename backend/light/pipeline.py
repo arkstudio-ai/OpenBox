@@ -31,13 +31,13 @@ class Outcome:
 
 
 async def generate(ctx, *, key: str, prompt: str, reference: str | None, duration: int, ratio: str,
-                   on_submitted=None) -> Outcome:
+                   on_submitted=None, no_speech: bool = False) -> Outcome:
     """Submit one clip and wait for it; ``on_submitted(job_id)`` runs once the provider has it."""
     from video.tools import production as vp
     from video.tools.production import VideoGenerateArgs, VideoInputRef
     args = VideoGenerateArgs(
         action="submit", prompt=prompt, idempotency_key=key, duration=duration, ratio=ratio,
-        allow_duplicate=True,
+        allow_duplicate=True, no_speech=no_speech,
         input_assets=[VideoInputRef(asset_id=reference, role="reference_image")] if reference else [],
     )
     result = await vp.execute_generate(args, ctx)

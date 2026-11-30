@@ -414,9 +414,11 @@ def _available_version(job, assets, oss):
     if not _finished(job) or video is None:
         return None
     duration = _duration(job, video)
+    request = job.request_data or {}
     return {"id": job.id, "prompt": job.prompt or "", "created_at": _stamp(job).isoformat(),
             "duration_sec": duration, "media": _asset_view(video, oss),
-            **_frame_pair(job.request_data or {}, assets, oss, video=video, duration=duration)}
+            "reference_roles": list(_references(request)),
+            **_frame_pair(request, assets, oss, video=video, duration=duration)}
 
 
 async def project(db, row, jobs, output_ids, oss, *, advanced_turns=None):
@@ -508,8 +510,14 @@ async def project(db, row, jobs, output_ids, oss, *, advanced_turns=None):
             card["title_hidden"] = title_changes.get(index, title_layers[index] not in timeline.get("overlays", ()))
             card["title_pending"] = index in title_changes
         if not displayed:
+            refs = _references(exact)
+            frames = _frame_pair(exact if refs else initial, assets, oss)
+            if not refs:
+                for frame in frames.values():
+                    if frame["source"] == "input":
+                        frame["source"] = "planned"
             card.update(prompt=(attempt.prompt if attempt else None) or initial.get("prompt") or "",
-                        **_frame_pair({**initial, **exact}, assets, oss))
+                        reference_roles=list(refs), **frames)
         cards.append(card)
     films = []
     film_jobs = {j.output_asset_id: j for j in jobs if j.kind == "compose" and _finished(j)}

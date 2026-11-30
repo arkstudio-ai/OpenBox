@@ -6,9 +6,11 @@ from core.config import ProviderConfig, VideoModelConfig, get_config
 
 def _declare(monkeypatch, models, allowed=None):
     config = get_config()
+    monkeypatch.setattr(config.model_tiers, "product_video", False)
     monkeypatch.setattr(config.video_generation, "models",
                         [VideoModelConfig(**m) for m in models])
     monkeypatch.setattr(config.video_generation, "allowed_models", allowed or [])
+    monkeypatch.setattr(config.video_generation, "hidden_models", [])
     return config
 
 
@@ -37,6 +39,25 @@ def test_picker_never_offers_what_the_submit_path_would_refuse(monkeypatch):
         allowed=["cheap"],
     )
     assert [r["id"] for r in _video_models(config)] == ["cheap"]
+
+
+def test_hidden_models_are_omitted_from_the_picker_but_can_resolve_existing_jobs():
+    from api.metadata import _model_tiers, _video_models
+    from core.config import OpenBoxConfig
+    from tool.video_providers import resolve_route
+
+    hidden = ["doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128", "video-sd-1080p-pro"]
+    config = OpenBoxConfig(
+        provider={"relay": {"api_key": "test-only", "base_url": "https://provider.example"}},
+        video_generation={"hidden_models": hidden, "models": [
+            {"id": model, "channel": "sd2", "provider": "relay"} for model in [*hidden, "wan3.0-video"]
+        ]},
+        model_tiers={"video": [{"tier": "high", "model": hidden[0]},
+                              {"tier": "medium", "model": "wan3.0-video"}]},
+    )
+    assert [row["id"] for row in _video_models(config)] == ["wan3.0-video"]
+    assert [row["tier"] for row in _model_tiers(config)["video"]] == ["medium"]
+    assert [resolve_route(model, config).model for model in hidden] == hidden
 
 
 def test_undeclared_deployment_still_shows_its_one_real_model(monkeypatch):

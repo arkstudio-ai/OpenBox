@@ -43,7 +43,7 @@ PLAN_CONFIRM_KIND = "plan_confirm"
 INSUFFICIENT_CODE = "INSUFFICIENT_CREDITS_FOR_PLAN"
 MAX_ITEMS = 64
 #: Compose is priced by the output's short side; a resolution tier maps to it.
-_SHORT_SIDE = {"480p": 480, "512p": 512, "720p": 720, "768p": 768, "1080p": 1080, "2k": 1440, "4k": 2160}
+_SHORT_SIDE = {"480p": 480, "512p": 512, "544p": 544, "720p": 720, "768p": 768, "1080p": 1080, "2k": 1440, "4k": 2160}
 
 
 class PlanItem(BaseModel):

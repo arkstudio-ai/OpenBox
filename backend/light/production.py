@@ -30,6 +30,8 @@ _IN_FLIGHT = {"queued", "submitting", "in_progress", "generating", "finalizing",
 _COMPOSITIONS = {"compose", "render"}
 _BUSY = {"working", "blocked"}
 _ENTRY_IDS = tuple(forms.TEMPLATES)
+_DRAFT = "_mobile_draft"
+_DRAFT_SESSION_FIELDS = ("title", "light_example_id", "model", "variant", "video_model", "video_resolution")
 
 
 def _owned(user_id: str, workspace_id: str, *, include_legacy: bool = False):
@@ -106,6 +108,8 @@ async def _start_form(user_id: str, workspace_id: str, body: forms.StartForm, la
     tiers = video_tiers.available_tiers(config) if body.entry_id in {"video", "footage_edit"} else []
     if tiers:
         form["video_tier"] = tiers[0]
+        if config.model_tiers.product_video:
+            _, form["video_resolution"] = video_tiers.resolve_tier(tiers[0], config=config)
     return form, body.brief or entry.title, model, chat_tier, tiers
 
 
@@ -114,17 +118,30 @@ async def preview(user_id: str, workspace_id: str, body: forms.StartForm, lang: 
 
     form, title, _, chat_tier, tiers = await _start_form(user_id, workspace_id, body, lang, save=False)
     return {**form, "entry_id": body.entry_id, "title": title, "status": "draft", "available_video_tiers": tiers,
+            **video_tiers.option_rows(get_config(), tiers),
             **({"gallery_wishes_available": video_tiers.comfyui_fast_available(get_config())}
                if body.entry_id == "video" else {}),
             **({"chat_tier": chat_tier.tier} if chat_tier else {})}
 
 
 async def create(user_id: str, workspace_id: str, body: forms.StartForm, lang: str | None, *,
-                 trial: dict | None = None, on_created=None) -> dict:
+                 trial: dict | None = None, on_created=None, draft_token: str | None = None) -> dict:
     from agent.agent import default_agent_name
     from session.session import create_session
 
     form, title, model, chat_tier, _ = await _start_form(user_id, workspace_id, body, lang, save=True)
+    if draft_token:
+        form[_DRAFT] = {"token": draft_token, "new": True}
+        if body.entry_id == "video":
+            form["video_duration"] = 0
+    from core.config import get_config
+
+    async def initialize(db, session):
+        if form.get("video_resolution"):
+            session.video_model, session.video_resolution = video_tiers.resolve_tier(
+                form["video_tier"], form["video_resolution"], config=get_config())
+        if on_created is not None:
+            await on_created(db, session)
     if trial:
         form.update(media_template=trial, media_template_trial=True)
         title = trial["title"]
@@ -133,7 +150,8 @@ async def create(user_id: str, workspace_id: str, body: forms.StartForm, lang: s
         agent=default_agent_name(), title=title, user_id=user_id,
         workspace_id=workspace_id, light_entry=body.entry_id,
         light_production=form,
-        **({"on_created": on_created, "visibility": "private"} if trial else {}),
+        on_created=initialize if form.get("video_resolution") or (trial and on_created) else None,
+        **({"visibility": "private"} if trial else {}),
     )
     return await get(user_id, workspace_id, session.id)
 
@@ -159,8 +177,10 @@ async def _require_reference(db, entry_id: str, example_id: str):
 async def _validate_fields(db, row: Session, changes: dict) -> None:
     if row.light_production.get("media_template_trial") and {"template", "reference_example_id"} & changes.keys():
         raise LightError("MEDIA_TEMPLATE_STATE", "试做必须使用已选定的模板版本。", 409)
-    if {"perfect_film", "output_language"} & changes.keys() and row.light_entry != "video":
+    if {"perfect_film", "output_language", "video_duration"} & changes.keys() and row.light_entry != "video":
         raise LightError("LIGHT_PRODUCTION_STATE", "These settings apply to generated video.", 422)
+    if "replace_same_dishes" in changes and row.light_entry != "menu":
+        raise LightError("LIGHT_PRODUCTION_DISHES", "Same-name import settings apply to menus.", 422)
     if "chat_tier" in changes:
         from core.config import get_config
 
@@ -173,14 +193,24 @@ async def _validate_fields(db, row: Session, changes: dict) -> None:
         if (row.light_entry == "video" and template in forms.RETIRED_VIDEO_TEMPLATES
                 and template != _form(row)["template"]):
             raise LightError("LIGHT_PRODUCTION_TEMPLATE_RETIRED", "This template is no longer offered.", 409)
-    if "video_tier" in changes:
-        template = changes.get("template", _form(row)["template"])
+    if {"video_tier", "video_resolution"} & changes.keys():
+        from core.config import get_config
+
+        config = get_config()
+        form = _form(row)
+        template = changes.get("template", form["template"])
+        selected, _ = video_tiers.saved_selection(config, form, row.video_model, row.video_resolution)
+        tier = changes.get("video_tier", selected)
         if (row.light_entry != "footage_edit"
-                and (row.light_entry != "video" or template not in forms.VIDEO_TIER_TEMPLATES)):
+                and (row.light_entry != "video" or (not config.model_tiers.product_video
+                                                     and template not in forms.VIDEO_TIER_TEMPLATES))):
             raise LightError("LIGHT_VIDEO_TIER_UNAVAILABLE", "The selected video model is unavailable.", 409)
-        if template in video_tiers.COMFYUI_INCOMPATIBLE_TEMPLATES and changes["video_tier"] not in video_tiers.available_tiers(template=template):
+        if (config.model_tiers.product_video or template in video_tiers.COMFYUI_INCOMPATIBLE_TEMPLATES
+                ) and tier not in video_tiers.available_tiers(config, template=template):
             raise LightError("LIGHT_VIDEO_TIER_UNAVAILABLE", "The selected video model is unavailable for this template.", 409)
-    if "poster_title" in changes and row.light_entry != "poster":
+        if config.model_tiers.product_video:
+            video_tiers.resolve_tier(tier, changes.get("video_resolution"), config=config)
+    if {"poster_title", "poster_subtitle"} & changes.keys() and row.light_entry != "poster":
         raise LightError("LIGHT_PRODUCTION_POSTER", "Only posters have a headline field")
     if (len(changes.get("reference_copy") or "") > forms.REFERENCE_COPY_LIMIT
             and changes.get("template", _form(row)["template"]) != GALLERY_WISHES):
@@ -209,8 +239,20 @@ async def _validate_fields(db, row: Session, changes: dict) -> None:
 
 def _apply(row: Session, changes: dict, *, from_agent: bool = False) -> None:
     form = dict(_form(row))
+    video_selection = None
+    if {"video_tier", "video_resolution"} & changes.keys():
+        from core.config import get_config
+
+        config = get_config()
+        if config.model_tiers.product_video:
+            selected, _ = video_tiers.saved_selection(config, form, row.video_model, row.video_resolution)
+            tier = changes.get("video_tier", selected)
+            video_selection = video_tiers.resolve_tier(tier, changes.get("video_resolution"), config=config)
+            changes = {**changes, "video_tier": tier, "video_resolution": video_selection[1]}
     actual = {key: value for key, value in changes.items()
               if key != "reference_example_id" and form.get(key) != value}
+    if video_selection and video_selection != (row.video_model, row.video_resolution):
+        actual.update(video_tier=changes["video_tier"], video_resolution=changes["video_resolution"])
     reference_id = row.light_example_id
     if "reference_example_id" in changes:
         reference_id = changes["reference_example_id"] or None
@@ -236,16 +278,18 @@ def _apply(row: Session, changes: dict, *, from_agent: bool = False) -> None:
         return
     row.light_example_id = reference_id
     form.update(actual)
-    if "output_language" in actual:
+    if {"output_language", "video_duration"} & actual.keys():
         form["remake_prepared_for"] = None
         form.pop("remake_adaptation", None)
+    if row.light_entry == "poster" and form["page"] == "materials" and {"poster_title", "script"} & actual.keys():
+        form.pop("poster_brief", None)
     if {"asset_ids", "shop", "template", "keep_original", "promotion_brief"}.intersection(actual):
         form.pop("narration_draft", None)
         form.pop("narration_preview", None)
     elif {"voice_id", "redo_narration"}.intersection(actual):
         form.pop("narration_preview", None)
-    if "video_tier" in actual:
-        row.video_model, row.video_resolution = video_tiers.resolve_tier(form["video_tier"])
+    if {"video_tier", "video_resolution"} & actual.keys():
+        row.video_model, row.video_resolution = video_selection or video_tiers.resolve_tier(form["video_tier"])
         if (form["template"] == silk_road.TEMPLATE
                 and not (form.get("remake_adaptation") or {}).get("world")):
             form["remake_prepared_for"] = None
@@ -414,6 +458,7 @@ def _output_candidates(row: Session, jobs: list, files: list, *, advanced_messag
     guided_music = row.light_entry == "video" and run.get("music_style") not in {None, "off"}
     needs_render = run.get("action") == "render" and (
         row.light_entry == "footage_edit" or (row.light_entry == "video" and form["template"]) or guided_music
+        or run.get("target_duration")
     )
     results = [
         (_utc(part.created_at), part.data["asset_id"]) for part in files
@@ -423,6 +468,7 @@ def _output_candidates(row: Session, jobs: list, files: list, *, advanced_messag
     ]
     results.extend((_utc(job.completed_at or job.updated_at), job.output_asset_id) for job in jobs
                    if row.light_entry not in forms.IMAGE_ENTRIES and job.kind in _COMPOSITIONS and job.status == "completed" and job.output_asset_id
+                   and (not run.get("target_duration") or job.idempotency_key == run["job_prefix"] + ":final")
                    and (wan_story.is_complete_cut(run, job) if run.get("remake_version") in wan_story.VERSIONS else
                         (not run.get("remake_version") or job.idempotency_key.startswith(run["job_prefix"] + ":final"))))
     if row.light_entry == "video" and any(shot_editor.is_edit_job(job) for job in jobs):
@@ -487,8 +533,15 @@ async def _views(db, rows: list[Session], *, include_shots: bool = False, guided
     result = []
     for row in rows:
         form = _form(row)
-        constrained = include_shots and form["template"] in video_tiers.COMFYUI_INCOMPATIBLE_TEMPLATES
+        constrained = include_shots and (form["template"] in video_tiers.COMFYUI_INCOMPATIBLE_TEMPLATES
+                                         or (config.model_tiers.product_video and form["template"] == GALLERY_WISHES))
         offered = video_tiers.available_tiers(config, template=form["template"]) if constrained else tiers
+        product_settings = {}
+        if config.model_tiers.product_video and include_shots and row.light_entry in {"video", "footage_edit"}:
+            selected, resolution = video_tiers.saved_selection(config, form, row.video_model, row.video_resolution)
+            product_settings = {**video_tiers.option_rows(config, offered),
+                                "video_tier": selected if selected in offered else None,
+                                "video_resolution": resolution if selected in offered else None}
         output = next((media[key] for key in output_ids[row.id] if key in media), None)
         if delivered_only and output and not any(
             part.data.get("asset_id") == output["id"]
@@ -524,14 +577,17 @@ async def _views(db, rows: list[Session], *, include_shots: bool = False, guided
             **{key: value for key, value in form.items() if key not in {
                 "run", "edited_at", "template_recipe", "remake_adaptation", "remake_prepared_for", "shot_edit_request",
                 "shot_frame_drafts", "shot_frame_inputs", "shot_title_edits", "chat_tier",
-                "narration_preview", "narration_draft", "media_template",
+                "narration_preview", "narration_draft", "media_template", _DRAFT, "poster_brief",
             }},
             **_work_view(row, receipts.get((form.get("run") or {}).get("id")), guide_jobs, output,
                          row.id in questions),
+            **({"template_duration": forms.template_duration(form, has_reference=bool(row.light_example_id))}
+               if include_shots and row.light_entry == "video" else {}),
             **({"shot_editor": editor} if editor else {}),
             **({"available_video_tiers": offered} if include_shots and row.light_entry in {"video", "footage_edit"} else {}),
             **({"video_tier": offered[0] if offered else None}
                if constrained and form.get("video_tier") and form["video_tier"] not in offered else {}),
+            **product_settings,
             **({"gallery_wishes_available": video_tiers.comfyui_fast_available(config)}
                if include_shots and row.light_entry == "video" else {}),
             **({"chat_tier": chat_tier.tier} if include_shots and chat_tier else {}),
@@ -560,13 +616,14 @@ async def get(user_id: str, workspace_id: str, session_id: str) -> dict:
 
 
 async def history(user_id: str, workspace_id: str, limit: int, offset: int, *, entry_id: str | None = None) -> dict:
-    query = _owned(user_id, workspace_id, include_legacy=True)
+    form = type_coerce(Session.light_production, JSON)
+    query = _owned(user_id, workspace_id, include_legacy=True).where(
+        func.coalesce(form[_DRAFT]["new"].as_boolean(), False).is_(False))
     if entry_id is not None:
         query = query.where(Session.light_entry == entry_id)
     if entry_id in {None, "video"}:
         # Older clients create a session as soon as they open the video form.
         # Default values alone do not make a production record.
-        form = type_coerce(Session.light_production, JSON)
         query = query.where(or_(
             Session.light_entry != "video", Session.light_production.is_(None), Session.status != "idle",
             func.coalesce(form["revision"].as_integer(), 0) != 1,
@@ -580,7 +637,8 @@ async def history(user_id: str, workspace_id: str, limit: int, offset: int, *, e
         return {"items": await _views(db, rows[:limit]), "has_more": len(rows) > limit}
 
 
-async def edit(user_id: str, workspace_id: str, session_id: str, body: forms.EditForm) -> dict:
+async def edit(user_id: str, workspace_id: str, session_id: str, body: forms.EditForm, *,
+               draft_token: str | None = None) -> dict:
     async with get_db_session() as db:
         row = await _lock(db, session_id, user_id, workspace_id)
         previous_title = production_title(row)
@@ -622,8 +680,11 @@ async def edit(user_id: str, workspace_id: str, session_id: str, body: forms.Edi
             from core.config import get_config
 
             selected = changes.get("template", form["template"])
-            tier = changes.get("video_tier", form.get("video_tier") or "fast")
-            if selected in h3_recipes.TEMPLATES and tier == "fast" and video_tiers.workbench_fast_available(get_config()):
+            config = get_config()
+            saved_tier, _ = video_tiers.saved_selection(config, form, row.video_model, row.video_resolution)
+            tier = changes.get("video_tier", saved_tier or ("low" if config.model_tiers.product_video else "fast"))
+            local_tier = "low" if config.model_tiers.product_video else "fast"
+            if selected in h3_recipes.TEMPLATES and tier == local_tier and video_tiers.workbench_fast_available(config):
                 changes.update(builtin_h3=True, template_recipe=h3_recipes.recipe(selected))
             elif form.get("builtin_h3"):
                 changes["builtin_h3"] = False
@@ -638,6 +699,7 @@ async def edit(user_id: str, workspace_id: str, session_id: str, body: forms.Edi
             changes.setdefault("script", "")
             changes["remake_prepared_for"] = None
         await _validate_fields(db, row, changes)
+        row.light_production = _draft_checkpoint(row, row.light_production, draft_token)
         _apply(row, changes)
         title = production_title(row)
         if reference_id and reference_id != previous_reference:
@@ -646,6 +708,91 @@ async def edit(user_id: str, workspace_id: str, session_id: str, body: forms.Edi
     if title != previous_title:
         bus.publish(SESSION_TITLE, {"userId": user_id, "sessionId": session_id, "title": title})
     return await get(user_id, workspace_id, session_id)
+
+
+def _draft_checkpoint(row: Session, form: dict, token: str | None) -> dict:
+    marker = form.get(_DRAFT) or {}
+    if token and marker.get("token") == token:
+        return form
+    baseline = {k: v for k, v in form.items() if k != _DRAFT}
+    if token:
+        return {**baseline, _DRAFT: {
+            "token": token, "new": marker.get("new", False), "baseline": baseline,
+            "session": {name: getattr(row, name) for name in _DRAFT_SESSION_FIELDS},
+        }}
+    return baseline
+
+
+async def _stop_draft_preparation(session_id: str, user_id: str, item_id: str) -> None:
+    from agent.inbox import cancel_inbox_items
+    from session.abort import abort_session_turn
+
+    canceled = await cancel_inbox_items(session_id=session_id, user_id=user_id, item_ids=[item_id])
+    if canceled:
+        return
+    async with get_db_session() as db:
+        item = await db.get(AgentInboxItem, item_id)
+        if (not item or item.state != "claimed" or item.user_id != user_id
+                or item.session_id != session_id or not item.run_id or not item.generation):
+            return
+        run_id, generation = item.run_id, item.generation
+    await abort_session_turn(session_id, user_id, expected_run_id=run_id, expected_generation=generation)
+
+
+async def decide_draft(user_id: str, workspace_id: str, session_id: str, body: forms.DraftDecision,
+                       token: str) -> None:
+    from notifications.events import cancel_event
+
+    deleted = False
+    restored_title = None
+    stopped = None
+    while True:
+        async with get_db_session() as db:
+            row = await _lock(db, session_id, user_id, workspace_id)
+            form = dict(row.light_production)
+            checkpoint = form.pop(_DRAFT, None)
+            if not checkpoint:
+                return
+            if checkpoint["token"] != token:
+                raise LightError("LIGHT_PRODUCTION_CHANGED", "Another editor changed this draft.", 409)
+            run = form.get("run") or {}
+            prepare_id = run.get("id") if run.get("action") == "prepare" else None
+            prepared_by_this_edit = (prepare_id and checkpoint.get("prepare_id") == prepare_id
+                                     and run.get("revision") == body.revision
+                                     and form.get("agent_revision") == form["revision"])
+            if not prepared_by_this_edit:
+                _check_revision(form, body.revision)
+            if body.save:
+                row.light_production = form
+                row.updated_at = _now()
+                break
+
+            view = (await _views(db, [row]))[0]
+            if view["status"] != "draft":
+                if (stopped or not prepare_id or checkpoint.get("prepare_id") != prepare_id
+                        or view.get("phase") not in {"copy", "recognize"}):
+                    raise LightError("LIGHT_PRODUCTION_STATE", "The current task is no longer a draft.", 409)
+                stopped = prepare_id
+            elif checkpoint["new"]:
+                row.is_deleted, row.deleted_at = True, _now()
+                row.light_production = form
+                deleted = True
+            else:
+                # Restore the server's original revision, while fencing late writes from this edit.
+                row.light_production = {**checkpoint["baseline"], "revision": form["revision"] + 1}
+                for name in _DRAFT_SESSION_FIELDS:
+                    setattr(row, name, checkpoint["session"][name])
+                restored_title = row.title
+            if view["status"] == "draft":
+                if prepare_id and checkpoint.get("prepare_id") == prepare_id:
+                    await cancel_event(db, user_id, f"production:{row.id}:review:{prepare_id}")
+                row.updated_at = _now()
+                break
+        await _stop_draft_preparation(session_id, user_id, stopped)
+    if deleted:
+        bus.publish("session.deleted", {"userId": user_id, "workspaceId": workspace_id, "sessionId": session_id})
+    elif restored_title is not None:
+        bus.publish(SESSION_TITLE, {"userId": user_id, "sessionId": session_id, "title": restored_title})
 
 
 async def update_from_agent(ctx, *, revision: int, changes: dict, proposal: str | None) -> int:
@@ -659,10 +806,11 @@ async def update_from_agent(ctx, *, revision: int, changes: dict, proposal: str 
         if run.get("action") == "prepare":
             receipt = await db.get(AgentInboxItem, run["id"])
             if receipt and receipt.state == "claimed" and receipt.run_id == ctx.run_id:
-                field = "dishes" if row.light_entry == "menu" else "script"
-                if proposal is not None or field not in changes:
-                    raise LightError("LIGHT_PRODUCTION_PREPARE", f"Save only the prepared {field} with action=update")
-                changes = {field: changes[field]}
+                required = {"menu": ("dishes",), "poster": ("poster_title", "script")}.get(row.light_entry, ("script",))
+                if proposal is not None or not all(field in changes for field in required):
+                    raise LightError("LIGHT_PRODUCTION_PREPARE", f"Save the prepared {', '.join(required)} with action=update")
+                fields = (*required, "poster_subtitle") if row.light_entry == "poster" else required
+                changes = {field: changes.get(field, "") for field in fields}
         await _validate_fields(db, row, changes)
         if proposal is None:
             _apply(row, changes, from_agent=True)
@@ -1036,10 +1184,19 @@ def _validate_action(row: Session, view: dict, action: str) -> None:
 def _select_remake_model(row: Session, form: dict) -> None:
     from core.config import get_config
 
+    config = get_config()
     if row.light_entry == "video" and (form["template"] == GALLERY_WISHES or form.get("builtin_h3")):
-        if not video_tiers.comfyui_fast_available(get_config()):
-            raise LightError("LIGHT_REMAKE_MODEL", "该模板需要启用快速档的 ComfyUI MiniMax H3。", 409)
-        row.video_model, row.video_resolution = video_tiers.resolve_tier("fast")
+        choice = video_tiers.comfyui_choice(config)
+        if not choice:
+            raise LightError("LIGHT_REMAKE_MODEL", "该模板需要启用本地视频档位。", 409)
+        row.video_model, row.video_resolution = choice
+        return
+    if row.light_entry == "video" and config.model_tiers.product_video:
+        tier, resolution = video_tiers.saved_selection(config, form, row.video_model, row.video_resolution)
+        offered = video_tiers.available_tiers(config, template=form["template"])
+        if tier not in offered:
+            raise LightError("LIGHT_VIDEO_TIER_UNAVAILABLE", "请为这次制作选择可用的视频档位和画质。", 409)
+        row.video_model, row.video_resolution = video_tiers.resolve_tier(tier, resolution, config=config)
         return
     if row.light_entry == "video" and form["template"] in forms.VIDEO_TIER_TEMPLATES and form.get("video_tier"):
         tier = form["video_tier"]
@@ -1056,7 +1213,6 @@ def _select_remake_model(row: Session, form: dict) -> None:
         return
     from video.tools.model_card import default_resolution
 
-    config = get_config()
     soda_uses_wan = form["template"] == wan_story.SODA_TEMPLATE and row.video_model == wan_story.MODEL
     if exact_remake and (form["template"] in {wan_story.TEMPLATE, silk_road.TEMPLATE} or soda_uses_wan):
         resolution = (row.video_resolution or "720p") if soda_uses_wan else wan_story.RESOLUTION
@@ -1082,7 +1238,8 @@ def _select_remake_model(row: Session, form: dict) -> None:
 
 
 
-async def action(user_id: str, workspace_id: str, session_id: str, body: forms.FormAction, lang: str | None) -> dict:
+async def action(user_id: str, workspace_id: str, session_id: str, body: forms.FormAction, lang: str | None, *,
+                 draft_token: str | None = None) -> dict:
     from agent.inbox import InboxAttachmentError
     from notifications.events import cancel_event
 
@@ -1098,6 +1255,13 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
             _check_revision(form, body.revision)
             view = (await _views(db, [row], include_shots=body.action == "edit"))[0]
             _validate_action(row, view, body.action)
+            if body.action != "prepare":
+                form = _draft_checkpoint(row, form, None)
+                row.light_production = form
+            else:
+                form = _draft_checkpoint(row, form, draft_token)
+                if row.light_entry == "poster" and "poster_brief" not in form:
+                    form = {**form, "poster_brief": {"subject": form.get("poster_title", ""), "facts": form["script"]}}
             current_run = form.get("run") or {}
             if body.action in {"render", "edit", "apply", "dismiss"} and current_run.get("action") == "prepare":
                 await cancel_event(db, user_id, f"production:{row.id}:review:{current_run['id']}")
@@ -1132,21 +1296,30 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
                     row.model, row.variant = tier.model, tier.variant
                 creative_motion = False
                 if body.action == "render":
-                    _select_remake_model(row, form)
-                    video_tier = form.get("video_tier") or "fast"
-                    creative_motion = (
-                        row.light_entry == "footage_edit" and form.get("creative_effects") is True
-                        and video_tier in video_tiers.available_tiers(config)
-                    )
-                    if creative_motion:
-                        row.video_model, row.video_resolution = video_tiers.resolve_tier(video_tier)
+                    resuming_render = (previous.get("revision") == form["revision"] and previous.get("action") == "render"
+                                       and previous.get("video_model"))
+                    if config.model_tiers.product_video and resuming_render:
+                        row.video_model, row.video_resolution = previous["video_model"], previous.get("video_resolution")
+                        creative_motion = previous.get("creative_motion") is True
+                    else:
+                        _select_remake_model(row, form)
+                        if row.light_entry == "footage_edit" and form.get("creative_effects") is True:
+                            video_tier, resolution = video_tiers.saved_selection(config, form, row.video_model, row.video_resolution)
+                            if not config.model_tiers.product_video:
+                                video_tier = video_tier or "fast"
+                            creative_motion = video_tier in video_tiers.available_tiers(config)
+                            if creative_motion:
+                                row.video_model, row.video_resolution = video_tiers.resolve_tier(video_tier, resolution, config=config)
+                            elif config.model_tiers.product_video:
+                                raise LightError("LIGHT_VIDEO_TIER_UNAVAILABLE", "请选择可用的视频档位和画质。", 409)
                 prefix = f"light:{row.id}:{form['revision']}"
                 # A new App render uses the saved mode for all video templates, including older directors.
                 # Keep the model chosen above and use the same authored template as creative input.
+                target_duration = forms.target_duration(form, has_reference=bool(row.light_example_id)) if row.light_entry == "video" else None
                 if (row.light_entry == "video" and not form.get("builtin_h3") and not form.get("template_ref")
                         and not (previous.get("action") == "render" and previous.get("revision") == form["revision"])
                         and (remake_case.applies("video", form) or form["template"] == GALLERY_WISHES)
-                        and ("perfect_film" in form or "output_language" in form)):
+                        and (target_duration or config.model_tiers.product_video or "perfect_film" in form or "output_language" in form)):
                     selected = form["template"]
                     recipe = (forms.gallery_recipe() if selected == GALLERY_WISHES else
                               h3_recipes.recipe(selected) if selected in h3_recipes.TEMPLATES else
@@ -1217,6 +1390,8 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
                     )
                 except InboxAttachmentError as exc:
                     raise LightError("LIGHT_PRODUCTION_ASSET", "A selected material is no longer available") from exc
+                if body.action == "prepare" and draft_token:
+                    form = {**form, _DRAFT: {**form[_DRAFT], "prepare_id": receipt.id}}
                 row.light_production = {**form, "run": {"id": receipt.id, "action": body.action,
                                         "client_id": body.request_id, "revision": form["revision"], "job_prefix": prefix,
                                         "existing": existing,
@@ -1226,7 +1401,7 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
                                                and prior.get("job_prefix") == prefix and prior.get("gallery_plan"))
                                            else {}),
                                         **({"perfect_film": form.get("perfect_film") is True,
-                                            "output_language": output_language}
+                                            "output_language": output_language, "target_duration": target_duration}
                                            if row.light_entry == "video" else {}),
                                         **({"video_language": video_language.for_form(form, lang)}
                                            if row.light_entry in {"video", "footage_edit"} else {}),
@@ -1236,7 +1411,8 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
                                                                      "preview": form["narration_preview"]}}
                                            if (body.action == "render" and row.light_entry == "footage_edit"
                                                and form.get("redo_narration")) else {}),
-                                        **({"creative_motion": True} if creative_motion else {}),
+                                        **({"creative_motion": True, "video_model": row.video_model,
+                                            "video_resolution": row.video_resolution} if creative_motion else {}),
                                         **({"video_model": row.video_model, "video_resolution": row.video_resolution,
                                             "music_style": production_music.preference(form),
                                             "music_template": form["template"]}

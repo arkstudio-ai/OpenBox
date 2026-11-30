@@ -1,5 +1,5 @@
 {
-  "version": "2026-11-21.1",
+  "version": "2026-11-30.1",
   "verified_at": "2026-09-05",
   "credits_per_cny": "1",
   "usd_cny": "6.7787",
@@ -451,10 +451,10 @@
         "currency": "CNY",
         "per_second": {
           "480p": "0.70",
-          "720p": "1.40",
-          "1080p": "2.70"
+          "720p": "1.20",
+          "1080p": "2.50"
         },
-        "source": "bossip 合作与定价方案（公开版 2026-10-10）标准阶梯 T1：标准档 720p 1.40 / 1080p 2.70 为表列值；480p 按 720p 倍率 ×2.333 推导；成本见 cost",
+        "source": "BossIP 2026-11-30 质量档价格；480p 沿用历史价格",
         "cost": {
           "basis": "bailian-list",
           "channel": "自有 new-api ch123 wan3-video-adapter → 百炼（自有 workspace key 直付）",
@@ -607,6 +607,26 @@
           "source": "秘塔定价页：480P ¥0.06、768P ¥0.09、2K ¥0.15 每秒，16–30 秒单价翻倍，优先通道再翻倍；参考视频按输入秒数另计；MiniMax 官方价为 768P ¥0.50 / 2K ¥0.80",
           "verified_at": "2026-10-10"
         }
+      },
+      "ComfyUI-MiniMax-H3": {
+        "vendor": "comfyui",
+        "currency": "CNY",
+        "per_second": {
+          "480p": "0.50",
+          "720p": "0.45",
+          "768p": "0.77"
+        },
+        "source": "BossIP 2026-11-30 省钱档价格；480p 和 768p 沿用历史价格"
+      },
+      "JusuanHub-MiniMax-H3": {
+        "vendor": "jusuanhub",
+        "currency": "CNY",
+        "per_second": {
+          "544p": "0.125",
+          "768p": "0.80",
+          "1080p": "1.20"
+        },
+        "source": "BossIP 2026-11-30 快速档价格；544p 沿用历史价格"
       },
       "MiniMax-H3-Max-Turbo": {
         "vendor": "runninghub",

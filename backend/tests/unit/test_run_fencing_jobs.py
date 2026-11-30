@@ -58,7 +58,7 @@ async def test_refused_video_submit_is_closed_instead_of_left_ambiguous(monkeypa
     async def no_selection(_ctx):
         return None
 
-    async def submit(_target, path, body):
+    async def submit(_target, path, body, *, before_post=None, idempotency_key=None):
         await dispatched(submits, body, purpose="video_generation", provider=_target.provider,
                          model=_target.model, operation="POST " + path, profile="video_generation")
         return {"id": "task-1", "status": "queued"}

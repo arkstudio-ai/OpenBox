@@ -10,6 +10,7 @@ from auth.middleware import get_current_user, require_admin
 from auth.workspace import get_workspace
 from pydantic import BaseModel
 
+from video.catalog import model_options as _video_models, tier_options
 from core.log import create_logger
 
 log = create_logger("api.metadata")
@@ -153,7 +154,6 @@ def _model_tiers(config) -> dict:
     prompt route would then refuse.
     """
     from agent.model.llm import validate_reasoning_variant
-    from billing.media import quote_generation
     from billing.pricing import catalogue, quote
 
     rates = catalogue()
@@ -172,76 +172,8 @@ def _model_tiers(config) -> dict:
             item["prices"] = quote(row.model, {"input": 0, "output": 0}, rates=rates).snapshot.get(
                 "credits_per_million", {})
         chat.append(item)
-    from video.providers.runninghub import MODEL as runninghub_h3
-    from video.providers.comfyui import MODEL as comfyui_h3
-
-    offered = {m["id"]: m for m in _video_models(config)}
-    video = []
-    for row in config.model_tiers.video:
-        entry = offered.get(row.model)
-        if entry is None:
-            # Declared but filtered out by allowed_models after validation.
-            continue
-        resolutions = list(row.resolutions or entry.get("resolutions") or [])
-        default = row.resolution or config.video_generation.default_resolution
-        if resolutions and default not in resolutions:
-            default = resolutions[0]
-        # The per-second price beside each resolution comes from the table
-        # the estimate bills against, so the picker never promises a number
-        # the card then contradicts. Unpriced resolutions are simply blank.
-        prices: dict[str, str] = {}
-        currency = ""
-        for res in resolutions:
-            quote = quote_generation(row.model, res, 1.0, rates=rates)
-            if quote.credits is not None:
-                prices[res] = quote.snapshot["per_second"]
-                currency = quote.snapshot.get("currency", currency)
-        video.append({
-            "tier": row.tier,
-            "model": row.model,
-            "label": row.label,
-            "description": row.description,
-            "resolutions": resolutions,
-            "resolution": default,
-            "prices": prices,
-            "currency": currency,
-            **({"replaces_models": [runninghub_h3]} if row.tier == "fast" and row.model == comfyui_h3
-               and runninghub_h3 not in offered else {}),
-        })
-
-    return {"chat": chat, "video": video, **({"product_chat": True} if config.model_tiers.product_chat else {})}
-
-
-def _video_models(config) -> list[dict]:
-    """Selectable video models for the composer picker.
-
-    Declared entries are authoritative. When a deployment declares none, the
-    single configured default is still returned so the picker always has
-    something real to show rather than an empty menu.
-    """
-    from video.providers.router import selectable_video_models
-
-    settings = config.video_generation
-    if not settings.models:
-        return [{
-            "id": settings.model,
-            "name": settings.model,
-            "channel": "ark",
-            "tier": "",
-            "resolutions": [],
-            "max_duration_seconds": None,
-        }]
-    return [
-        {
-            "id": m.id,
-            "name": m.name or m.id,
-            "channel": m.channel,
-            "tier": m.tier,
-            "resolutions": list(m.resolutions or []),
-            "max_duration_seconds": m.max_duration_seconds,
-        }
-        for m in selectable_video_models(settings)
-    ]
+    return {"chat": chat, "video": tier_options(config, rates=rates), **({"product_chat": True} if config.model_tiers.product_chat else {}),
+            **({"product_video": True} if config.model_tiers.product_video else {})}
 
 
 @router.get("/agent")

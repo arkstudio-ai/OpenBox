@@ -13,6 +13,7 @@ Wire channels behind one route object:
 - ``dashscope`` — native Alibaba Wan: asynchronous video-synthesis with
   input.media, parameters, and an output.task_id/task_status envelope.
 - ``runninghub`` — RunningHub's v2 generation and query protocol.
+- ``jusuanhub`` — 星海智算's MiniMax H3 v2 generation and query protocol.
 
 Which model speaks which protocol is *declarable* — a ``video_generation.models``
 entry binds a model to a channel and a credential, so adding a model that
@@ -373,14 +374,14 @@ class VideoRoute:
     base_url: str
     submit_timeout_seconds: int
     status_timeout_seconds: int
-    channel: Literal["ark", "sd2", "task", "runninghub", "dashscope", "comfyui"] = "ark"
+    channel: Literal["ark", "sd2", "task", "runninghub", "dashscope", "comfyui", "jusuanhub"] = "ark"
     model_type: str = "seedance"
     # "raw" = the new-api quirk: Authorization carries the sk-token verbatim,
     # WITHOUT a "Bearer " prefix.
     auth_scheme: Literal["bearer", "raw"] = "bearer"
     # Only meaningful on the ark channel: TokenSpace contents API vs the
     # BossIP public relay (`/v1/videos` with relay-managed material groups).
-    wire_format: Literal["tokenspace_contents", "bossip_videos", "runninghub_v2", "dashscope_video", "comfyui_h3"] = "tokenspace_contents"
+    wire_format: Literal["tokenspace_contents", "bossip_videos", "runninghub_v2", "dashscope_video", "comfyui_h3", "jusuanhub_v2"] = "tokenspace_contents"
     allow_submit: bool = True
     tls_ca_file: str | None = None
     comfy_workers: tuple[str, ...] = ()
@@ -506,9 +507,10 @@ def declared_model(model: str, config) -> Any | None:
 def selectable_video_models(settings) -> list[Any]:
     declared = settings.models or []
     allowed = set(settings.allowed_models or [])
+    hidden = set(getattr(settings, "hidden_models", ()))
     return [
         model for model in declared
-        if (not allowed or model.id in allowed)
+        if model.id not in hidden and (not allowed or model.id in allowed)
         and (model.channel != "runninghub" or getattr(settings, "runninghub_enabled", True))
     ]
 
@@ -529,7 +531,10 @@ def _declared_route(entry: Any, config) -> VideoRoute:
     channel = entry.channel
     if channel == "ark":
         return _ark_route(entry.id, config, provider_name=entry.provider or settings.provider)
-    model_type = "runninghub_video" if channel == "runninghub" else (WAN3_MODEL_TYPE if channel in ("task", "dashscope") else SD2_MODEL_TYPE)
+    model_type = {
+        "runninghub": "runninghub_video", "task": WAN3_MODEL_TYPE,
+        "dashscope": WAN3_MODEL_TYPE, "jusuanhub": "minimax_h3",
+    }.get(channel, SD2_MODEL_TYPE)
     provider_name = entry.provider or (settings.channel_providers or {}).get(channel, "")
     if not provider_name:
         raise RuntimeError(
@@ -564,8 +569,9 @@ def _declared_route(entry: Any, config) -> VideoRoute:
         status_timeout_seconds=settings.status_timeout_seconds,
         channel=channel,
         model_type=model_type,
-        auth_scheme="bearer" if channel in ("runninghub", "dashscope") else (provider.options or {}).get("auth_scheme", "bearer"),
-        wire_format={"runninghub": "runninghub_v2", "dashscope": "dashscope_video"}.get(channel, "tokenspace_contents"),
+        auth_scheme="bearer" if channel in ("runninghub", "dashscope", "jusuanhub") else (provider.options or {}).get("auth_scheme", "bearer"),
+        wire_format={"runninghub": "runninghub_v2", "dashscope": "dashscope_video",
+                     "jusuanhub": "jusuanhub_v2"}.get(channel, "tokenspace_contents"),
         allow_submit=channel != "runninghub" or getattr(settings, "runninghub_enabled", True),
     )
 
@@ -781,7 +787,7 @@ def validate_request(
                  input_mimes=input_mimes, roles=roles, generate_audio=generate_audio,
                  prompt=prompt, watermark=watermark)
     has_video_ref = any(not mime.startswith("image/") for mime in input_mimes)
-    if channel == "comfyui":
+    if channel in ("comfyui", "jusuanhub"):
         has_video_ref = "reference_video" in roles
     if declared is not None and generate_audio and not getattr(
         declared, "supports_generated_audio", True
@@ -822,6 +828,12 @@ def validate_request(
         from video.providers.dashscope import validate
         validate(resolution=resolution, ratio=ratio, duration=duration,
                  input_mimes=input_mimes, roles=roles, prompt=prompt)
+        return
+    if channel == "jusuanhub":
+        from video.providers.jusuanhub import validate
+
+        validate(resolution=resolution, ratio=ratio, duration=duration, generate_audio=generate_audio,
+                 watermark=watermark, input_mimes=input_mimes, roles=roles, prompt=prompt)
         return
     if channel == "sd2" and sd2_native_resolution(route.model) is not None:
         # Only the name-encoded tiers are stuck with the flat body. Everything
@@ -1043,6 +1055,11 @@ def build_payload(
         return build_dashscope_payload(route, prompt=prompt, refs=refs, resolution=resolution,
                                        ratio=ratio, duration=duration, generate_audio=generate_audio,
                                        watermark=watermark, seed=seed)
+    if channel == "jusuanhub":
+        from video.providers.jusuanhub import build_payload as build_jusuanhub_payload
+
+        return build_jusuanhub_payload(prompt=prompt, refs=refs, resolution=resolution, ratio=ratio,
+                                       duration=duration, generate_audio=generate_audio, watermark=watermark)
     if channel == "runninghub":
         from video.providers.runninghub import build_payload as build_runninghub_payload
         return build_runninghub_payload(route, prompt=prompt, refs=refs, resolution=resolution,
@@ -1154,7 +1171,8 @@ def build_payload(
 # ── HTTP + status normalization ─────────────────────────────────────────────
 
 async def submit(route: Any, path: str, body: dict[str, Any], *,
-                 purpose: str = "video_generation", before_post=None) -> dict[str, Any]:
+                 purpose: str = "video_generation", before_post=None,
+                 idempotency_key: str | None = None) -> dict[str, Any]:
     _require_submission_enabled(route)
     import httpx
     from trajectory.capture import capture_service_dispatch, capture_http_response
@@ -1169,10 +1187,15 @@ async def submit(route: Any, path: str, body: dict[str, Any], *,
     headers = {"Authorization": auth_header(route), "Content-Type": "application/json"}
     if channel == "dashscope":
         headers["X-DashScope-Async"] = "enable"
+    if channel == "jusuanhub":
+        if not idempotency_key:
+            raise VideoRequestError("星海云视频提交需要稳定的幂等键。")
+        headers["Idempotency-Key"] = idempotency_key
     async with capture_service_dispatch(purpose=purpose, provider=route.provider,
             model=str(body.get("model") or route.model), operation="POST " + path,
             body=body, profile=purpose) as capture:
-        async with httpx.AsyncClient(timeout=route.submit_timeout_seconds, follow_redirects=channel not in ("runninghub", "dashscope")) as client:
+        async with httpx.AsyncClient(timeout=route.submit_timeout_seconds,
+                follow_redirects=channel not in ("runninghub", "dashscope", "jusuanhub")) as client:
             response = await client.post(f"{route.base_url}{path}",
                 headers=headers, json=body)
         try:
@@ -1202,13 +1225,15 @@ def extract_task_id(route: Any, raw: dict[str, Any]) -> str:
     elif getattr(route, "channel", "ark") == "runninghub":
         from video.providers.runninghub import task_id as runninghub_task_id
         task_id = runninghub_task_id(raw)
+    elif getattr(route, "channel", "ark") == "jusuanhub":
+        task_id = raw.get("task_id") if isinstance(raw, dict) else None
     elif getattr(route, "channel", "ark") == "sd2":
         # ONLY the `id` field (task_ prefix). `task_id` is overwritten by
         # upstream on later responses; polling it returns task_not_exist.
         task_id = str(raw.get("id") or "")
     else:
         task_id = str(raw.get("id") or raw.get("task_id") or "")
-    if not task_id:
+    if not isinstance(task_id, str) or not task_id.strip():
         raise RuntimeError("video provider response did not include a task id")
     return task_id
 
@@ -1230,8 +1255,12 @@ async def status(route: Any, task_id: str, *, operation: str = "video_status") -
     if channel == "dashscope":
         from urllib.parse import quote
         path = f"/api/v1/tasks/{quote(task_id, safe='')}"
+    elif channel == "jusuanhub":
+        from video.providers.jusuanhub import query_path
+
+        path = query_path(task_id)
     async with httpx.AsyncClient(
-        timeout=route.status_timeout_seconds, follow_redirects=channel not in ("runninghub", "dashscope")
+        timeout=route.status_timeout_seconds, follow_redirects=channel not in ("runninghub", "dashscope", "jusuanhub")
     ) as client:
         if channel == "runninghub":
             response = await client.post(f"{route.base_url}/openapi/v2/query",
@@ -1250,6 +1279,10 @@ async def status(route: Any, task_id: str, *, operation: str = "video_status") -
             raise RuntimeError("RunningHub returned an invalid query response")
         if has_error(raw) and str(raw.get("status", "")).upper() not in {"FAILED", "FAILURE", "ERROR"}:
             raise VideoRequestError(error_message(raw, "图片" if operation == "image_status" else "视频"))
+    if channel == "jusuanhub":
+        from video.providers.jusuanhub import query_task
+
+        return query_task(raw, task_id)
     return _unwrap_task_envelope(raw) if channel == "task" else raw
 
 
@@ -1262,7 +1295,7 @@ def normalize_state(route: Any, data: dict[str, Any]) -> str:
         from video.providers.runninghub import state
         return state(data)
     value = str(data.get("status") or "")
-    if channel == "sd2":
+    if channel in ("sd2", "jusuanhub"):
         state = {
             "queued": "queued",
             "pending": "queued",
@@ -1305,6 +1338,10 @@ def normalize_state(route: Any, data: dict[str, Any]) -> str:
 
 def result_video_url(route: Any, data: dict[str, Any]) -> str:
     channel = getattr(route, "channel", "ark")
+    if channel == "jusuanhub":
+        from video.providers.jusuanhub import result_url
+
+        return result_url(data, route.base_url)
     if channel == "comfyui":
         return str(data.get("video_url") or "")
     if channel == "dashscope":
@@ -1340,6 +1377,10 @@ def result_video_url(route: Any, data: dict[str, Any]) -> str:
 
 
 def failure_detail(route: Any, data: dict[str, Any]) -> str:
+    if getattr(route, "channel", "ark") == "jusuanhub":
+        from video.providers.jusuanhub import failure_detail as jusuanhub_failure
+
+        return jusuanhub_failure(data)
     if getattr(route, "channel", "ark") == "dashscope":
         from video.providers.dashscope import failure_detail as dashscope_failure
         return dashscope_failure(data)

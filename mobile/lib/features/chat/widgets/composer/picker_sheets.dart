@@ -6,6 +6,7 @@ import '../../../../shared/appearance/tokens.dart';
 import '../../../../shared/appearance/type_scale.dart';
 import '../../../../shared/i18n/i18n.dart';
 import '../../../../shared/models/app_config.dart';
+import '../../../../shared/widgets/app_dialog.dart';
 import '../../state/chat_session_controller.dart';
 import '../../state/config_providers.dart';
 import '../../utils/reasoning.dart';
@@ -478,7 +479,26 @@ String tierLabel(I18nState i18n, String kind, String? tier) =>
     i18n.t('chat:tier.$kind.$tier');
 
 String videoTierLabel(I18nState i18n, VideoTierRow row) =>
-    row.label.isNotEmpty ? row.label : tierLabel(i18n, 'video', row.tier);
+    row.qualities.isNotEmpty
+    ? i18n.t('chat:tier.video.product.${row.tier}')
+    : row.label.isNotEmpty
+    ? row.label
+    : tierLabel(i18n, 'video', row.tier);
+
+String videoQualityLabel(I18nState i18n, VideoTierRow row, String resolution) {
+  if (row.qualities.isEmpty) return resolution;
+  final quality = row.qualities[resolution];
+  return quality == null ? '' : i18n.t('chat:tier.video.quality.$quality');
+}
+
+String defaultVideoResolution(AppConfig? config, String model) {
+  final tiers = config?.modelTiers;
+  if (tiers?.productVideo == true) {
+    final row = tiers!.video.where((item) => item.model == model).firstOrNull;
+    if (row != null) return row.resolution;
+  }
+  return config?.defaultVideoResolution ?? '';
+}
 
 /// "720p · 0.60 积分/秒", or just the resolution when it is unpriced.
 String resolutionWithPrice(
@@ -487,8 +507,53 @@ String resolutionWithPrice(
   String resolution,
 ) {
   final price = row.prices[resolution];
-  if (price == null) return resolution;
-  return '$resolution · ${i18n.t('chat:tier.video.perSecond', vars: {'price': price})}';
+  final quality = videoQualityLabel(i18n, row, resolution);
+  if (price == null) return quality;
+  return '$quality · ${i18n.t('chat:tier.video.perSecond', vars: {'price': price})}';
+}
+
+Future<void> showProductVideoTierPicker(
+  BuildContext context,
+  I18nState i18n,
+  List<VideoTierRow> rows, {
+  required String? selectedTier,
+  required String? selectedResolution,
+  required void Function(VideoTierRow, String) onPick,
+}) async {
+  final choice = await showAppSheet<(VideoTierRow, String)>(
+    context,
+    (sheet) => AppDialogFrame(
+      sheet: true,
+      title: i18n.t('chat:tier.video.pick'),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final row in rows) ...[
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.only(top: 12, bottom: 5),
+              child: Text(videoTierLabel(i18n, row)),
+            ),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final resolution in row.resolutions)
+                  ChoiceChip(
+                    label: Text(resolutionWithPrice(i18n, row, resolution)),
+                    selected:
+                        selectedTier == row.tier &&
+                        selectedResolution == resolution,
+                    onSelected: (_) => Navigator.pop(sheet, (row, resolution)),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    ),
+  );
+  if (context.mounted && choice != null) onPick(choice.$1, choice.$2);
 }
 
 Widget _tierHeading(BossipTokens t, String text) => Padding(
@@ -540,17 +605,14 @@ Future<ChatTierRow?> chooseProductChatTier(
   String? selected,
 ) {
   final tokens = context.tokens;
-  return showModalBottomSheet<ChatTierRow>(
-    context: context,
-    useSafeArea: true,
-    showDragHandle: true,
-    builder: (sheet) => SafeArea(
-      top: false,
-      child: ListView(
-        shrinkWrap: true,
-        padding: const EdgeInsets.only(bottom: 8),
+  return showAppSheet<ChatTierRow>(
+    context,
+    (sheet) => AppDialogFrame(
+      sheet: true,
+      title: i18n.t('chat:tier.chat.pick'),
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          _tierHeading(tokens, i18n.t('chat:tier.chat.pick')),
           for (final row in rows)
             _tierRow(
               tokens,
@@ -713,13 +775,24 @@ Future<void> showVideoTierPicker(
       picked?.resolution ??
       (currentResolution?.isNotEmpty == true
           ? currentResolution!
-          : config.defaultVideoResolution);
+          : defaultVideoResolution(config, activeId));
   final active = activeVideoTier(config, activeId, activeResolution);
 
   void choose(String modelId, String resolution) {
     ref.read(pickedVideoProvider(sessionKey).notifier).state = VideoPick(
       modelId,
       resolution,
+    );
+  }
+
+  if (config.modelTiers.productVideo) {
+    return showProductVideoTierPicker(
+      context,
+      i18n,
+      config.modelTiers.video,
+      selectedTier: active,
+      selectedResolution: activeResolution,
+      onPick: (row, resolution) => choose(row.model, resolution),
     );
   }
 

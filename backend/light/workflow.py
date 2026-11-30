@@ -1,6 +1,7 @@
 """Light's tool scope, prompt and terminal receipt for one button action."""
 from dataclasses import replace
 
+from agent.extensions import set_plugin_state
 from core.log import create_logger
 from light import production_form
 from light.video_language import render_output_language
@@ -64,6 +65,8 @@ class ProductionTurn:
     def bind_context(self, ctx):
         ctx.guided_video_render = self.compact_generated
         ctx.production_output_language = render_output_language(self.session)
+        run = (self.session.light_production or {}).get("run") if self.compact_generated else None
+        set_plugin_state(ctx, "video.target_duration", (run or {}).get("target_duration"))
 
     async def prompt(self, *, user_id, language, ctx, first_step, stable, include_language):
         from light.prompt import light_mode_fragment, output_language_line

@@ -5,6 +5,7 @@ import 'package:bossip_mobile/app/light_routes.dart';
 import 'package:bossip_mobile/features/chat/api/assets_api.dart';
 import 'package:bossip_mobile/features/chat/state/config_providers.dart';
 import 'package:bossip_mobile/features/light/api/light_api.dart';
+import 'package:bossip_mobile/features/light/production/dish_import_sheet.dart';
 import 'package:bossip_mobile/features/light/production/production_api.dart';
 import 'package:bossip_mobile/features/light/production/production_history.dart';
 import 'package:bossip_mobile/features/light/production/production_media.dart';
@@ -13,6 +14,8 @@ import 'package:bossip_mobile/features/light/production/production_shots.dart';
 import 'package:bossip_mobile/features/light/production/production_stages.dart';
 import 'package:bossip_mobile/features/light/production/production_widgets.dart';
 import 'package:bossip_mobile/features/light/state/light_providers.dart';
+import 'package:bossip_mobile/features/workspace/api/workspace_api.dart';
+import 'package:bossip_mobile/shared/api/providers.dart';
 import 'package:bossip_mobile/shared/appearance/tokens.dart';
 import 'package:bossip_mobile/shared/i18n/i18n.dart';
 import 'package:bossip_mobile/shared/models/app_config.dart';
@@ -175,6 +178,7 @@ void main() {
         'media_template_trial': true,
         'reference_example_id': 'mt_private',
         'reference_example_title': '夜色活动海报',
+        'poster_subtitle': '本周五晚市',
       };
       final dio = Dio(BaseOptions(baseUrl: 'https://test.invalid'))
         ..interceptors.add(
@@ -196,6 +200,9 @@ void main() {
               LightProductionApi(dio),
             ),
             lightApiProvider.overrideWithValue(LightApi(dio)),
+            appConfigProvider.overrideWith(
+              (ref) async => AppConfig.fromJson({}),
+            ),
           ],
         ),
       );
@@ -204,6 +211,11 @@ void main() {
       expect(find.text('夜色活动海报'), findsOneWidget);
       final summary = find.byKey(const Key('production-change-example'));
       expect(tester.widget<ListTile>(summary).onTap, isNull);
+      expect(find.text('本周五晚市'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('production-settings')));
+      await tester.pumpAndSettle();
+      expect(find.text('AI 文案'), findsOneWidget);
+      expect(find.byKey(const Key('production-settings-done')), findsOneWidget);
     },
   );
 
@@ -467,97 +479,144 @@ void main() {
     expect(find.text('让下一镜保留桌面上的同一个商品。'), findsOneWidget);
   });
 
-  testWidgets('opening video creation is read-only until the first edit', (
-    tester,
-  ) async {
-    const path = '/api/light/productions';
-    const start = '/light/topic/video';
-    const preview = {'entry_id': 'video', 'shop': '默认门店'};
-    final requests = <String>[];
-    final dio = Dio()
-      ..interceptors.add(
-        InterceptorsWrapper(
-          onRequest: (request, handler) {
-            requests.add('${request.method} ${request.path}');
-            final data = switch ((request.method, request.path)) {
-              ('GET', '$path/preview') => preview,
-              ('POST', path) => {...preview, 'session_id': 'video-draft'},
-              ('PATCH', '$path/video-draft') => {
-                ...preview,
-                'session_id': 'video-draft',
-                'revision': 2,
-                ...request.data as Map,
-              },
-              _ => throw StateError('Unexpected request ${request.path}'),
-            };
-            handler.resolve(
-              Response(
-                requestOptions: request,
-                data: Map<String, dynamic>.from(data),
+  testWidgets(
+    'opening video creation is read-only until the first edit',
+    (tester) async {
+      const path = '/api/light/productions';
+      const start = '/light/topic/video';
+      const preview = {'entry_id': 'video', 'shop': '默认门店'};
+      final requests = <String>[];
+      String? editToken;
+      RequestOptions? decision;
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) {
+              requests.add('${request.method} ${request.path}');
+              if (request.method == 'POST' && request.path == path) {
+                editToken = request.headers['X-Bossip-Draft'] as String;
+              }
+              if (request.path.endsWith('/draft-decision')) {
+                decision = request;
+                handler.resolve(
+                  Response<void>(requestOptions: request, statusCode: 204),
+                );
+                return;
+              }
+              final data = switch ((request.method, request.path)) {
+                ('GET', '$path/preview') => preview,
+                ('POST', path) => {...preview, 'session_id': 'video-draft'},
+                ('PATCH', '$path/video-draft') => {
+                  ...preview,
+                  'session_id': 'video-draft',
+                  ...request.data as Map,
+                  'revision': 2,
+                },
+                _ => throw StateError('Unexpected request ${request.path}'),
+              };
+              handler.resolve(
+                Response(
+                  requestOptions: request,
+                  data: Map<String, dynamic>.from(data),
+                ),
+              );
+            },
+          ),
+        );
+      final router = GoRouter(
+        initialLocation: '/',
+        routes: [
+          GoRoute(
+            path: '/',
+            builder: (context, _) => Scaffold(
+              body: TextButton(
+                onPressed: () => context.push(start),
+                child: const Text('开始制作'),
               ),
-            );
-          },
-        ),
+            ),
+          ),
+          GoRoute(
+            path: start,
+            builder: (_, _) =>
+                const ProductionStartPage(kind: ProductionKind.video),
+          ),
+        ],
       );
-    final router = GoRouter(
-      initialLocation: '/',
-      routes: [
-        GoRoute(
-          path: '/',
-          builder: (context, _) => Scaffold(
-            body: TextButton(
-              onPressed: () => context.push(start),
-              child: const Text('开始制作'),
+      addTearDown(router.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            i18nProvider.overrideWith(() => I18nController(bundle, prefs)),
+            lightProductionApiProvider.overrideWithValue(
+              LightProductionApi(dio),
+            ),
+            appConfigProvider.overrideWith(
+              (ref) async => AppConfig.fromJson({}),
+            ),
+          ],
+          child: MaterialApp.router(
+            routerConfig: router,
+            theme: ThemeData(
+              extensions: [
+                BossipTokens.resolve(
+                  BossipThemeName.default_,
+                  Brightness.light,
+                ),
+              ],
             ),
           ),
         ),
-        GoRoute(
-          path: start,
-          builder: (_, _) =>
-              const ProductionStartPage(kind: ProductionKind.video),
-        ),
-      ],
-    );
-    addTearDown(router.dispose);
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          i18nProvider.overrideWith(() => I18nController(bundle, prefs)),
-          lightProductionApiProvider.overrideWithValue(LightProductionApi(dio)),
-          appConfigProvider.overrideWith((ref) async => AppConfig.fromJson({})),
-        ],
-        child: MaterialApp.router(
-          routerConfig: router,
-          theme: ThemeData(
-            extensions: [
-              BossipTokens.resolve(BossipThemeName.default_, Brightness.light),
-            ],
-          ),
-        ),
-      ),
-    );
-    final startButton = find.text('开始制作');
-    final shop = find.byKey(const Key('production-shop'));
-    await tester.tap(startButton);
-    await tester.pumpAndSettle();
-    expect(tester.widget<TextField>(shop).controller!.text, '默认门店');
-    await tester.tap(find.byKey(const Key('production-back')));
-    await tester.pumpAndSettle();
-    expect(requests, ['GET $path/preview']);
-    await tester.tap(startButton);
-    await tester.pumpAndSettle();
-    await tester.enterText(shop, '已填写的门店');
-    await tester.pump(const Duration(milliseconds: 500));
-    await tester.pumpAndSettle();
-    expect(requests, [
-      'GET $path/preview',
-      'GET $path/preview',
-      'POST $path',
-      'PATCH $path/video-draft',
-    ]);
-    expect(tester.widget<TextField>(shop).controller!.text, '已填写的门店');
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+      );
+      final startButton = find.text('开始制作');
+      final shop = find.byKey(const Key('production-shop'));
+      await tester.tap(startButton);
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(shop).controller!.text, '默认门店');
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        await tester.dragFrom(const Offset(4, 155), const Offset(110, 0));
+        await tester.pumpAndSettle();
+        expect(find.text('保存草稿？'), findsOneWidget);
+        await tester.tap(find.text('继续编辑'));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.byKey(const Key('production-return-home')));
+      await tester.pumpAndSettle();
+      expect(find.text('保存草稿？'), findsOneWidget);
+      await tester.tap(find.text('继续编辑'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('production-back')));
+      await tester.pumpAndSettle();
+      final save = find.byKey(const Key('production-save-draft'));
+      final discard = find.byKey(const Key('production-discard-draft'));
+      expect(tester.widget<FilledButton>(save).onPressed, isNull);
+      await tester.tap(discard);
+      await tester.pumpAndSettle();
+      expect(requests, ['GET $path/preview']);
+      await tester.tap(startButton);
+      await tester.pumpAndSettle();
+      await tester.enterText(shop, '已填写的门店');
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(requests, [
+        'GET $path/preview',
+        'GET $path/preview',
+        'POST $path',
+        'PATCH $path/video-draft',
+      ]);
+      expect(tester.widget<TextField>(shop).controller!.text, '已填写的门店');
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+      await tester.tap(discard);
+      await tester.pumpAndSettle();
+      expect(requests.last, 'POST $path/video-draft/draft-decision');
+      expect(decision?.headers['X-Bossip-Draft'], editToken);
+      expect(decision?.data, {'revision': 2, 'save': false});
+      expect(startButton, findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant.mobile(),
+  );
 
   testWidgets('AI video has an independent music picker and saves the choice', (
     tester,
@@ -601,6 +660,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('production-settings')));
+    await tester.pumpAndSettle();
     final row = find.byKey(const Key('production-music-settings'));
     await tester.ensureVisible(row);
     expect(find.text('自动选曲'), findsOneWidget);
@@ -614,6 +675,339 @@ void main() {
     expect(find.descendant(of: row, matching: find.text('舒缓')), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  test('pasted menu lists omit separators and standalone prices', () {
+    final dishes = parseDishList(
+      '1、酸汤鱼：68\n——\n• 脆皮豆腐 22 元\n￥35\nBún bò,90000',
+    );
+    expect(dishes.map((dish) => dish.name), ['酸汤鱼', '脆皮豆腐', 'Bún bò']);
+    expect(dishes.map((dish) => dish.price), ['68', '22 元', '90000']);
+  });
+
+  testWidgets(
+    'menu import keeps edited rows while opening production settings',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 660);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final saved = <String, dynamic>{
+        'session_id': 'menu-test',
+        'entry_id': 'menu',
+        'revision': 1,
+        'page': 'materials',
+        'status': 'draft',
+        'dishes': [
+          {'name': '红烧肉', 'price': '32'},
+        ],
+      };
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) {
+              if (request.method == 'PATCH') {
+                saved.addAll(request.data as Map<String, dynamic>);
+                saved['revision'] = (saved['revision'] as int) + 1;
+              }
+              handler.resolve(
+                Response(requestOptions: request, data: Map.of(saved)),
+              );
+            },
+          ),
+        );
+      await tester.pumpWidget(
+        host(
+          const ProductionPage(sessionId: 'menu-test'),
+          overrides: [
+            lightProductionApiProvider.overrideWithValue(
+              LightProductionApi(dio),
+            ),
+            appConfigProvider.overrideWith(
+              (ref) async => AppConfig.fromJson({}),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('production-dish-import')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('dish-import-text')),
+        '红烧肉：38',
+      );
+      await tester.pump();
+      await tester.tap(find.text('识别并核对'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.byKey(const Key('production-settings')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('production-replace-dishes')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('production-settings-done')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认导入'));
+      await tester.pumpAndSettle();
+      expect(saved['replace_same_dishes'], isTrue);
+      expect(saved['dishes'], [
+        {'name': '红烧肉', 'price': '38'},
+      ]);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('a template duration override requires confirmation', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 660);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final saved = <String, dynamic>{
+      'session_id': 'duration-test',
+      'entry_id': 'video',
+      'revision': 1,
+      'page': 'materials',
+      'status': 'draft',
+      'template': galleryWishes,
+      'template_duration': 10,
+    };
+    final changes = <Object?>[];
+    final dio = Dio()
+      ..interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            if (request.method == 'PATCH') {
+              changes.add(request.data);
+              saved.addAll(request.data as Map<String, dynamic>);
+              saved['revision'] = 2;
+            }
+            handler.resolve(
+              Response(requestOptions: request, data: Map.of(saved)),
+            );
+          },
+        ),
+      );
+    await tester.pumpWidget(
+      host(
+        const ProductionPage(sessionId: 'duration-test'),
+        overrides: [
+          lightProductionApiProvider.overrideWithValue(LightProductionApi(dio)),
+          appConfigProvider.overrideWith((ref) async => AppConfig.fromJson({})),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('production-settings')));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<ChoiceChip>(find.byKey(const Key('production-duration-0')))
+          .selected,
+      isTrue,
+    );
+    final thirty = find.byKey(const Key('production-duration-30'));
+    await tester.tap(thirty);
+    await tester.pumpAndSettle();
+    expect(find.text('更改模板时长？'), findsOneWidget);
+    await tester.tap(find.text('保留当前时长'));
+    await tester.pumpAndSettle();
+    expect(changes, isEmpty);
+    await tester.tap(thirty);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('继续更改'));
+    await tester.pumpAndSettle(const Duration(milliseconds: 500));
+    expect(changes, [
+      {'revision': 1, 'video_duration': 30},
+    ]);
+    expect(tester.widget<ChoiceChip>(thirty).selected, isTrue);
+
+    final custom = find.byKey(const Key('production-duration-custom'));
+    await tester.tap(custom);
+    await tester.pumpAndSettle();
+    final input = find.byKey(const Key('production-custom-duration-input'));
+    final confirm = find.byKey(const Key('production-custom-duration-confirm'));
+    await tester.enterText(input, '181');
+    await tester.pump();
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+    await tester.enterText(input, '7');
+    await tester.pump();
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(find.text('更改模板时长？'), findsOneWidget);
+    await tester.tap(find.text('继续更改'));
+    await tester.pumpAndSettle(const Duration(milliseconds: 500));
+    expect(changes.last, {'revision': 2, 'video_duration': 7});
+    expect(tester.widget<ChoiceChip>(custom).selected, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('history bulk deletion stays within the current category', (
+    tester,
+  ) async {
+    final deleted = <String>{};
+    final batches = <List<String>>[];
+    final records = [
+      {'session_id': 'video-1', 'entry_id': 'video', 'brief': '上新视频'},
+      {'session_id': 'menu-1', 'entry_id': 'menu', 'brief': '午市菜单'},
+      {'session_id': 'menu-2', 'entry_id': 'menu', 'brief': '晚市菜单'},
+    ];
+    final dio = Dio()
+      ..interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            if (request.path == '/api/agent/session/batch-delete') {
+              final body = request.data as Map<String, dynamic>;
+              final ids = (body['session_ids'] as List).cast<String>();
+              batches.add(List.of(ids));
+              deleted.add(ids.first);
+              handler.resolve(
+                Response(
+                  requestOptions: request,
+                  data: {
+                    'deleted': [ids.first],
+                    'failed': ids.skip(1).toList(),
+                  },
+                ),
+              );
+              return;
+            }
+            expect(request.path, '/api/light/productions');
+            final entry = request.queryParameters['entry_id'];
+            handler.resolve(
+              Response(
+                requestOptions: request,
+                data: {
+                  'items': [
+                    for (final row in records)
+                      if ((entry == null || row['entry_id'] == entry) &&
+                          !deleted.contains(row['session_id']))
+                        row,
+                  ],
+                  'has_more': false,
+                },
+              ),
+            );
+          },
+        ),
+      );
+    await tester.pumpWidget(
+      host(
+        const ProductionHistoryPage(),
+        overrides: [
+          prefsProvider.overrideWithValue(prefs),
+          lightProductionApiProvider.overrideWithValue(LightProductionApi(dio)),
+          workspaceApiProvider.overrideWithValue(WorkspaceApi(dio)),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> tap(String key) async {
+      final finder = find.byKey(Key(key));
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('production-history-manage');
+    await tap('production-history-select-all');
+    expect(find.text('已选 3 条'), findsOneWidget);
+    await tap('production-filter-menu');
+    expect(find.text('已选 0 条'), findsOneWidget);
+    await tap('production-history-select-all');
+    await tap('production-history-delete-selected');
+    expect(find.text('删除 2 条制作记录？'), findsOneWidget);
+    expect(batches, isEmpty);
+    await tap('production-history-confirm-delete');
+    expect(batches, [
+      ['menu-1', 'menu-2'],
+    ]);
+    expect(find.text('午市菜单'), findsNothing);
+    expect(find.text('晚市菜单'), findsOneWidget);
+    expect(find.text('已选 1 条'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final entry in ['video', 'footage_edit']) {
+    testWidgets('$entry saves the selected tier and quality together', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(430, 850);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final saved = <String, dynamic>{
+        'session_id': 'tier-test',
+        'entry_id': entry,
+        'revision': 1,
+        'page': 'materials',
+        'status': 'draft',
+        if (entry == 'footage_edit') 'creative_effects': true,
+        'video_tier': 'fast',
+        'video_resolution': '768p',
+        'available_video_tiers': ['fast'],
+        'video_tier_options': [
+          {
+            'tier': 'fast',
+            'model': 'JusuanHub-MiniMax-H3',
+            'label': '快速档',
+            'resolution': '768p',
+            'resolutions': ['768p', '1080p'],
+            'qualities': {'768p': 'standard', '1080p': 'hd'},
+            'prices': {'768p': '0.80', '1080p': '1.20'},
+          },
+        ],
+      };
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) {
+              if (request.method == 'PATCH') {
+                expect(request.data, {
+                  'revision': 1,
+                  'video_tier': 'fast',
+                  'video_resolution': '1080p',
+                });
+                saved.addAll({'video_resolution': '1080p', 'revision': 2});
+              }
+              handler.resolve(
+                Response(requestOptions: request, data: Map.of(saved)),
+              );
+            },
+          ),
+        );
+      await tester.pumpWidget(
+        host(
+          const ProductionPage(sessionId: 'tier-test'),
+          overrides: [
+            lightProductionApiProvider.overrideWithValue(
+              LightProductionApi(dio),
+            ),
+            appConfigProvider.overrideWith(
+              (ref) async => AppConfig.fromJson({}),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('production-settings')));
+      await tester.pumpAndSettle();
+      final row = find.byKey(const Key('production-tier-picker'));
+      await tester.ensureVisible(row);
+      expect(find.text('快速档 · 标准'), findsOneWidget);
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(find.textContaining(RegExp(r'768p|1080p|MiniMax')), findsNothing);
+      await tester.tap(find.text('高清 · 1.20 积分/秒'));
+      await tester.pumpAndSettle(const Duration(milliseconds: 500));
+      expect(saved['video_resolution'], '1080p');
+      expect(find.text('快速档 · 高清'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets(
     'switching video drafts reloads the selected session before retrying',

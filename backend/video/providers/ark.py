@@ -184,7 +184,8 @@ def submit_path(route) -> str:
     return "/v1/videos" if route.wire_format == "bossip_videos" else "/api/v3/contents/generations/tasks"
 
 
-async def submit(target: VideoProviderTarget, path: str, payload: dict[str, Any], *, before_post=None) -> dict[str, Any]:
+async def submit(target: VideoProviderTarget, path: str, payload: dict[str, Any], *,
+                 before_post=None, idempotency_key=None) -> dict[str, Any]:
     import httpx
     from trajectory.capture import capture_service_dispatch, capture_http_response
 

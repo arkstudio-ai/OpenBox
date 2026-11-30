@@ -5,8 +5,13 @@ import { useComposerModels } from "../../hooks/useComposerModels"
 import { ModelControls } from "./ModelControls"
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string, values?: { input: string; output: string }) =>
-    values ? `${values.input} / ${values.output}` : key }),
+  useTranslation: () => ({ t: (key: string, values?: { input?: string; output?: string; price?: string; defaultValue?: string }) => {
+    if (values?.input) return `${values.input} / ${values.output}`
+    if (values?.price) return `${values.price} 积分/秒`
+    if (key === "tier.video.quality.standard") return "标准"
+    if (key === "tier.video.quality.hd") return "高清"
+    return values?.defaultValue ?? key
+  } }),
 }))
 
 vi.mock("@/shared/api/auth-store", () => ({
@@ -38,4 +43,42 @@ it("shows only public names and credit prices in the personal assistant picker",
   expect(screen.queryByText(/GPT-6\.2|gemini-4|tier.more/)).toBeNull()
   fireEvent.click(screen.getByRole("menuitemradio", { name: "tier.chat.creative" }))
   expect(screen.getByTitle("tier.chat.pick").textContent).toContain("tier.chat.creative")
+})
+
+it("selects a public video quality in the personal assistant and sends its exact pair", () => {
+  const config: AppConfig = {
+    models: [],
+    default_video_model: "ComfyUI-MiniMax-H3",
+    default_video_resolution: "720p",
+    video_models: [
+      { id: "ComfyUI-MiniMax-H3", name: "ComfyUI H3", channel: "comfyui", resolutions: ["720p"] },
+      { id: "JusuanHub-MiniMax-H3", name: "星海云 H3", channel: "jusuanhub", resolutions: ["768p", "1080p"] },
+    ],
+    model_tiers: {
+      product_video: true,
+      chat: [],
+      video: [
+        { tier: "low", model: "ComfyUI-MiniMax-H3", label: "省钱档", description: "", resolution: "720p",
+          resolutions: ["720p"], qualities: { "720p": "standard" }, prices: { "720p": "0.45" }, currency: "CNY" },
+        { tier: "fast", model: "JusuanHub-MiniMax-H3", label: "快速档", description: "", resolution: "768p",
+          resolutions: ["768p", "1080p"], qualities: { "768p": "standard", "1080p": "hd" },
+          prices: { "1080p": "1.20" }, currency: "CNY" },
+      ],
+    },
+  }
+  const send = vi.fn()
+  function AssistantVideoPicker() {
+    const choices = useComposerModels({ config, sessionKey: "assistant-video" })
+    return <><ModelControls choices={choices} chatOnly />
+      <button onClick={() => send(choices.video.pending, choices.video.pendingResolution)}>Send</button></>
+  }
+
+  render(<AssistantVideoPicker />)
+  fireEvent.click(screen.getByTitle("tier.video.pick"))
+  expect(screen.getByText("标准 0.45 积分/秒")).toBeTruthy()
+  expect(screen.queryByText(/ComfyUI|星海云|720p|768p|1080p|tier.more/)).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: /高清\s*1\.20 积分\/秒/ }))
+  expect(screen.getByTitle("tier.video.pick").textContent).toContain("快速档")
+  fireEvent.click(screen.getByText("Send"))
+  expect(send).toHaveBeenCalledWith("JusuanHub-MiniMax-H3", "1080p")
 })

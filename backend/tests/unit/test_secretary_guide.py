@@ -99,7 +99,7 @@ def test_business_tiers_keep_capabilities_without_price_comparisons(monkeypatch)
     from assistant.model_choices import business_video_tiers, resolve_video_tier
     rows = [{"tier": "fast", "model": "m", "resolution": "480p", "resolutions": ["480p"],
              "prices": {"480p": "0.51"}, "description": "支持图片"}]
-    monkeypatch.setattr("api.metadata._model_tiers", lambda _: {"video": rows})
+    monkeypatch.setattr("video.catalog.tier_options", lambda _: rows)
     tiers = business_video_tiers(object(), [{"id": "m", "supports_reference_video": False}])
     assert len(tiers) == 1 and "credits_per_second" not in tiers[0]
     assert tiers[0]["capabilities"]["supports_reference_video"] is False
@@ -144,7 +144,7 @@ def test_every_configured_video_tier_is_distinct_and_legacy_cards_keep_exact_mod
              'description': ''} for key, label, model in (
         ('fast', '快速', 'turbo'), ('low', '灵活', 'h3'), ('medium', '标准', 'wan'),
         ('high', '质量', 'seedance'), ('ultra', '极致', 'seedance-2.5'))]
-    monkeypatch.setattr('api.metadata._model_tiers', lambda _: {'video': rows})
+    monkeypatch.setattr('video.catalog.tier_options', lambda _: rows)
     tiers = business_video_tiers(object(), [{'id': row['model']} for row in rows])
     assert [r['name'] for r in tiers] == ['快速档', '灵活档', '标准档', '质量档', '极致档']
     for key, model in [('low', 'h3'), ('medium', 'wan'), ('standard', 'h3'), ('premium', 'seedance')]:

@@ -13,7 +13,7 @@ class GenerationAdapter(Protocol):
 
     def build_payload(self, route, *, prompt, refs, resolution, ratio, duration,
                       generate_audio, watermark, seed=None, declared=None, **options) -> tuple[str, dict]: ...
-    async def submit(self, route, path: str, body: dict, *, before_post=None) -> dict: ...
+    async def submit(self, route, path: str, body: dict, *, before_post=None, idempotency_key=None) -> dict: ...
     def extract_task_id(self, route, raw: dict) -> str: ...
     async def status(self, route, task_id: str) -> dict: ...
     def normalize_state(self, route, data: dict) -> str: ...
@@ -23,6 +23,7 @@ class GenerationAdapter(Protocol):
 # Gateway channels share the transport, with wire-specific payloads and parsers in router.
 _ADAPTERS: dict[str, GenerationAdapter] = {
     "ark": ark, "sd2": router, "task": router, "runninghub": router, "dashscope": router, "comfyui": router,
+    "jusuanhub": router,
 }
 
 
@@ -72,11 +73,8 @@ def build_request(target, **options):
                                              **options)
 
 
-async def dispatch(target, path, payload, *, before_post=None):
-    adapter = adapter_for(target)
-    if before_post is not None:
-        return await adapter.submit(target, path, payload, before_post=before_post)
-    return await adapter.submit(target, path, payload)
+async def dispatch(target, path, payload, *, job_id: str, before_post=None):
+    return await adapter_for(target).submit(target, path, payload, before_post=before_post, idempotency_key=job_id)
 
 
 async def provider_status(target, task_id):

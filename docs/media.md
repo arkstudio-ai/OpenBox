@@ -12,6 +12,8 @@ Agent 与 Skill 继续调用 `image_gen`、`video_generate` 等稳定工具。�
 
 图片适配器可以直接返回成品，也可以返回任务号、回执和收取成品的方法。恢复 worker 启动时显式注册图片恢复器。图片域核验回执、资产和计费，通用账本在锁内检查所有者、幂等键和运行代次。结果未知时进入人工核对。[图片装配](../backend/image/plugin.py) · [图片恢复](../backend/image/recovery.py) · [副作用账本](../backend/agent/effect_ledger.py)
 
+启用 `model_tiers.product_video` 后，Web、移动端、Light 和助理共用[视频档位目录](../backend/video/catalog.py)。省钱档使用 ComfyUI H3，快速档使用星海云 H3，质量档使用 Wan 3.0。可选模型、分辨率和价格来自当前配置及资费表。星海云通过现有的 `video_generate` 提交，以本地作业 ID 作为付费请求的幂等键。Light 的引导渲染与续跑通过步骤上下文把目标成片时长交给合成工具，验证和提交都会检查时间线。[星海云协议](../backend/video/providers/jusuanhub.py) · [Light 工作流](../backend/light/workflow.py)
+
 视频前台查询和后台恢复共用任务持久化与路由核验。切换默认平台后，新任务使用新默认值，已提交任务沿用原来的供应商和任务号。取回已入库的资产时检查归属。Light 与视频工具共用每日提交额度查询，镜头编辑与生成校验共用口播文本比较规则。[视频作业](../backend/video/jobs.py) · [路由与供应商](../backend/video/providers/generation.py) · [后台恢复](../backend/video/job_recovery.py)
 
 ## 视频转存恢复

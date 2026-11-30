@@ -145,6 +145,7 @@ class VideoTierRow {
     this.resolutions = const [],
     this.resolution = '',
     this.prices = const {},
+    this.qualities = const {},
     this.currency = '',
   });
 
@@ -158,6 +159,10 @@ class VideoTierRow {
     prices: {
       for (final entry in asMap(json['prices']).entries)
         if (asString(entry.value) case final String price) entry.key: price,
+    },
+    qualities: {
+      for (final entry in asMap(json['qualities']).entries)
+        if (asString(entry.value) case final String quality) entry.key: quality,
     },
     currency: asString(json['currency']) ?? '',
   );
@@ -177,6 +182,7 @@ class VideoTierRow {
 
   /// Credits per second by resolution; a missing key means unpriced.
   final Map<String, String> prices;
+  final Map<String, String> qualities;
   final String currency;
 }
 
@@ -187,10 +193,12 @@ class ModelTiers {
     this.chat = const [],
     this.video = const [],
     this.productChat = false,
+    this.productVideo = false,
   });
 
   factory ModelTiers.fromJson(Map<String, dynamic> json) => ModelTiers(
     productChat: json['product_chat'] == true,
+    productVideo: json['product_video'] == true,
     chat: asList(json['chat'])
         .whereType<Map<String, dynamic>>()
         .map(ChatTierRow.fromJson)
@@ -206,6 +214,7 @@ class ModelTiers {
   final List<ChatTierRow> chat;
   final List<VideoTierRow> video;
   final bool productChat;
+  final bool productVideo;
 }
 
 class ImageProviderOption {

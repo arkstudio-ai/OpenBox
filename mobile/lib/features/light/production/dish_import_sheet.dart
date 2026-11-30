@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/i18n/i18n.dart';
 import '../../../shared/utils/error_text.dart';
+import '../../../shared/widgets/app_dialog.dart';
 import 'production_api.dart';
 
 enum DishImageSource { materials, album, library }
@@ -20,11 +21,18 @@ final _spacedPrice = RegExp(
 final _markedPrice = RegExp(
   r'^(.+?)(\d[\d.,]*\s*(?:元|块|₫|đ)(?:[/／]\s*[^\s]+)?)$',
 );
+final _leadingBullet = RegExp(r'^(?:[•·●▪*]|[-–—]+|\d+[、.)）])\s*');
+final _dishNameLetter = RegExp(r'\p{L}', unicode: true);
+final _standalonePrice = RegExp(
+  r'^(?:[¥￥$₫€]|VND|USD|CNY)?\s*\d[\d.,]*\s*(?:元|块|₫|đ|VND|USD|CNY)?(?:\s*[/／]\s*[^\s]+)?$',
+  caseSensitive: false,
+);
 
 List<ProductionDish> parseDishList(String input) => [
-  for (final entry
-      in input.split(RegExp(r'[\r\n;；]+')).map((text) => text.trim()))
-    if (entry.isNotEmpty) _parseDish(entry),
+  for (final line in input.split(RegExp(r'[\r\n;；]+')))
+    if (line.trim().replaceFirst(_leadingBullet, '') case final value)
+      if (_dishNameLetter.hasMatch(value) && !_standalonePrice.hasMatch(value))
+        _parseDish(value),
 ];
 
 ProductionDish _parseDish(String line) {
@@ -50,6 +58,8 @@ class DishImportSheet extends ConsumerStatefulWidget {
     required this.existing,
     required this.recognize,
     required this.hasMaterials,
+    this.replaceSame,
+    this.settings,
     this.showImages = false,
   });
 
@@ -57,6 +67,8 @@ class DishImportSheet extends ConsumerStatefulWidget {
   final Future<List<ProductionDish>?> Function(DishImageSource) recognize;
   final bool hasMaterials;
   final bool showImages;
+  final bool Function()? replaceSame;
+  final Widget Function(VoidCallback refresh)? settings;
 
   @override
   ConsumerState<DishImportSheet> createState() => _DishImportSheetState();
@@ -68,8 +80,11 @@ class _DishImportSheetState extends ConsumerState<DishImportSheet> {
   List<_DishRow>? _rows;
   bool _busy = false;
   bool _allowBlank = false;
-  bool _replace = false;
+  final _selected = <_DishRow>{};
+  int _priceRevision = 0;
   Object? _error;
+
+  bool get _replaceSame => widget.replaceSame?.call() ?? false;
 
   @override
   void dispose() {
@@ -88,7 +103,7 @@ class _DishImportSheetState extends ConsumerState<DishImportSheet> {
       );
       if (duplicate < 0) {
         dishes.add(dish);
-      } else if (_replace) {
+      } else if (_replaceSame) {
         dishes[duplicate] = dish;
       }
     }
@@ -99,7 +114,7 @@ class _DishImportSheetState extends ConsumerState<DishImportSheet> {
     setState(() {
       _rows = dishes.map(_DishRow.new).toList();
       _allowBlank = false;
-      _replace = false;
+      _selected.clear();
       _error = null;
     });
   }
@@ -117,6 +132,64 @@ class _DishImportSheetState extends ConsumerState<DishImportSheet> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _batchPrice() async {
+    final i18n = ref.read(i18nProvider);
+    var price = '';
+    final value = await showAppDialog<String>(
+      context,
+      (dialog) => AppDialogFrame(
+        title: i18n.t('light:production.dishBatch.price'),
+        body: TextField(
+          maxLength: 32,
+          autofocus: true,
+          decoration: InputDecoration(
+            labelText: i18n.t('light:production.dishBatch.amount'),
+          ),
+          onChanged: (value) => price = value,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: Text(i18n.t('common:action.cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, price.trim()),
+            child: Text(i18n.t('common:action.confirm')),
+          ),
+        ],
+      ),
+    );
+    if (value == null || !mounted) return;
+    setState(() {
+      for (final row in _selected) {
+        row.price = value;
+      }
+      _priceRevision++;
+    });
+  }
+
+  Future<void> _removeSelected() async {
+    final i18n = ref.read(i18nProvider);
+    final accepted = await confirmAppAction(
+      context,
+      title: i18n.t('light:production.dishBatch.removeTitle'),
+      body: Text(
+        i18n.t(
+          'light:production.dishBatch.removeBody',
+          vars: {'count': _selected.length},
+        ),
+      ),
+      cancel: i18n.t('common:action.cancel'),
+      confirm: i18n.t('light:production.dishBatch.remove'),
+      destructive: true,
+    );
+    if (!mounted || !accepted) return;
+    setState(() {
+      _rows?.removeWhere(_selected.contains);
+      _selected.clear();
+    });
   }
 
   @override
@@ -146,219 +219,227 @@ class _DishImportSheetState extends ConsumerState<DishImportSheet> {
         merged!.length <= 30 &&
         (!blank || _allowBlank);
 
-    return SafeArea(
-      child: AnimatedPadding(
-        duration: const Duration(milliseconds: 120),
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: FractionallySizedBox(
-          heightFactor: .8,
-          child: Column(
-            children: [
+    return AppDialogFrame(
+      sheet: true,
+      title: text(rows == null ? 'title' : 'review'),
+      beforeActions: rows == null
+          ? null
+          : widget.settings?.call(() {
+              if (mounted) setState(() {});
+            }),
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (rows == null) ...[
+            SegmentedButton<bool>(
+              segments: [
+                ButtonSegment(value: false, label: Text(text('text'))),
+                ButtonSegment(value: true, label: Text(text('photos'))),
+              ],
+              selected: {_images},
+              onSelectionChanged: _busy
+                  ? null
+                  : (value) => setState(() => _images = value.first),
+            ),
+            const SizedBox(height: 12),
+            if (!_images) ...[
+              TextField(
+                key: const Key('dish-import-text'),
+                controller: _text,
+                minLines: 4,
+                maxLines: 7,
+                maxLength: 6000,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(hintText: text('hint')),
+              ),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final clipboard = await Clipboard.getData(
+                    Clipboard.kTextPlain,
+                  );
+                  final value = clipboard?.text;
+                  if (!mounted || value == null) return;
+                  _text.text = value.length > 6000
+                      ? value.substring(0, 6000)
+                      : value;
+                  setState(() {});
+                },
+                icon: const Icon(Icons.content_paste_outlined),
+                label: Text(text('paste')),
+              ),
+            ] else ...[
+              Text(text('photoHint')),
+              if (widget.hasMaterials)
+                OutlinedButton(
+                  onPressed: _busy
+                      ? null
+                      : () => _recognize(DishImageSource.materials),
+                  child: Text(text('materials')),
+                ),
+              OutlinedButton(
+                onPressed: _busy
+                    ? null
+                    : () => _recognize(DishImageSource.album),
+                child: Text(text('album')),
+              ),
+              OutlinedButton(
+                onPressed: _busy
+                    ? null
+                    : () => _recognize(DishImageSource.library),
+                child: Text(i18n.t('light:production.library')),
+              ),
+              if (_busy) const LinearProgressIndicator(),
+              if (_error != null)
+                Text(
+                  errorText(i18n, _error!),
+                  style: TextStyle(color: t.dangerInk),
+                ),
+            ],
+          ] else ...[
+            Text(
+              text(
+                rows.isEmpty ? 'empty' : 'count',
+                vars: {'count': rows.length},
+              ),
+            ),
+            if (duplicates.isNotEmpty)
+              Text(
+                i18n.t(
+                  'light:production.dishBatch.currentRule',
+                  vars: {
+                    'rule': i18n.t(
+                      _replaceSame
+                          ? 'light:production.settingControls.replaceDishes'
+                          : 'light:production.settingControls.keepDishes',
+                    ),
+                  },
+                ),
+              ),
+            if (rows.isNotEmpty)
+              Wrap(
+                spacing: 6,
+                runSpacing: 2,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    i18n.t(
+                      'light:production.dishBatch.selected',
+                      vars: {'count': _selected.length},
+                    ),
+                  ),
+                  TextButton(
+                    key: const Key('dish-select-all'),
+                    onPressed: () => setState(() {
+                      final all = _selected.length == rows.length;
+                      _selected.clear();
+                      if (!all) _selected.addAll(rows);
+                    }),
+                    child: Text(
+                      i18n.t(
+                        _selected.length == rows.length
+                            ? 'light:production.dishBatch.clearAll'
+                            : 'light:production.dishBatch.selectAll',
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    key: const Key('dish-batch-price'),
+                    onPressed: _selected.isEmpty ? null : _batchPrice,
+                    child: Text(i18n.t('light:production.dishBatch.price')),
+                  ),
+                  TextButton(
+                    onPressed: _selected.isEmpty ? null : _removeSelected,
+                    child: Text(i18n.t('light:production.dishBatch.remove')),
+                  ),
+                ],
+              ),
+            for (final row in rows)
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
+                key: ObjectKey(row),
+                padding: const EdgeInsets.only(top: 8, bottom: 4),
                 child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    Checkbox(
+                      value: _selected.contains(row),
+                      onChanged: (value) => setState(() {
+                        if (value == true) {
+                          _selected.add(row);
+                        } else {
+                          _selected.remove(row);
+                        }
+                      }),
+                    ),
                     Expanded(
-                      child: Text(
-                        text(rows == null ? 'title' : 'review'),
-                        style: Theme.of(context).textTheme.titleLarge,
+                      flex: 3,
+                      child: TextFormField(
+                        initialValue: row.name,
+                        decoration: InputDecoration(
+                          labelText: i18n.t('light:production.dishName'),
+                          errorText: duplicates.contains(row)
+                              ? text('sameName')
+                              : null,
+                        ),
+                        maxLength: 100,
+                        onChanged: (value) => setState(() => row.name = value),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      flex: 2,
+                      child: TextFormField(
+                        key: ValueKey(_priceRevision),
+                        initialValue: row.price,
+                        decoration: InputDecoration(
+                          labelText: row.price.trim().isEmpty
+                              ? text('checkPrice')
+                              : text('price'),
+                        ),
+                        maxLength: 32,
+                        onChanged: (value) => setState(() => row.price = value),
                       ),
                     ),
                     IconButton(
-                      tooltip: i18n.t('common:action.close'),
-                      onPressed: () => Navigator.pop(context),
-                      icon: const Icon(Icons.close),
+                      tooltip: i18n.t('common:action.delete'),
+                      onPressed: () => setState(() {
+                        rows.remove(row);
+                        _selected.remove(row);
+                      }),
+                      icon: const Icon(Icons.close, size: 18),
                     ),
                   ],
                 ),
               ),
-              Expanded(
-                child: ListView(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  children: [
-                    if (rows == null) ...[
-                      SegmentedButton<bool>(
-                        segments: [
-                          ButtonSegment(
-                            value: false,
-                            label: Text(text('text')),
-                          ),
-                          ButtonSegment(
-                            value: true,
-                            label: Text(text('photos')),
-                          ),
-                        ],
-                        selected: {_images},
-                        onSelectionChanged: _busy
-                            ? null
-                            : (value) => setState(() => _images = value.first),
-                      ),
-                      const SizedBox(height: 12),
-                      if (!_images) ...[
-                        TextField(
-                          key: const Key('dish-import-text'),
-                          controller: _text,
-                          minLines: 4,
-                          maxLines: 7,
-                          maxLength: 6000,
-                          onChanged: (_) => setState(() {}),
-                          decoration: InputDecoration(hintText: text('hint')),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: () async {
-                            final clipboard = await Clipboard.getData(
-                              Clipboard.kTextPlain,
-                            );
-                            final value = clipboard?.text;
-                            if (!mounted || value == null) return;
-                            _text.text = value.length > 6000
-                                ? value.substring(0, 6000)
-                                : value;
-                            setState(() {});
-                          },
-                          icon: const Icon(Icons.content_paste_outlined),
-                          label: Text(text('paste')),
-                        ),
-                      ] else ...[
-                        Text(text('photoHint')),
-                        if (widget.hasMaterials)
-                          OutlinedButton(
-                            onPressed: _busy
-                                ? null
-                                : () => _recognize(DishImageSource.materials),
-                            child: Text(text('materials')),
-                          ),
-                        OutlinedButton(
-                          onPressed: _busy
-                              ? null
-                              : () => _recognize(DishImageSource.album),
-                          child: Text(text('album')),
-                        ),
-                        OutlinedButton(
-                          onPressed: _busy
-                              ? null
-                              : () => _recognize(DishImageSource.library),
-                          child: Text(i18n.t('light:production.library')),
-                        ),
-                        if (_busy) const LinearProgressIndicator(),
-                        if (_error != null)
-                          Text(
-                            errorText(i18n, _error!),
-                            style: TextStyle(color: t.dangerInk),
-                          ),
-                      ],
-                    ] else ...[
-                      Text(
-                        text(
-                          rows.isEmpty ? 'empty' : 'count',
-                          vars: {'count': rows.length},
-                        ),
-                      ),
-                      if (duplicates.isNotEmpty)
-                        SwitchListTile.adaptive(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(text('replace')),
-                          subtitle: Text(text('duplicates')),
-                          value: _replace,
-                          onChanged: (value) =>
-                              setState(() => _replace = value),
-                        ),
-                      for (final row in rows)
-                        Padding(
-                          key: ObjectKey(row),
-                          padding: const EdgeInsets.only(top: 8, bottom: 4),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(
-                                flex: 3,
-                                child: TextFormField(
-                                  initialValue: row.name,
-                                  decoration: InputDecoration(
-                                    labelText: i18n.t(
-                                      'light:production.dishName',
-                                    ),
-                                    errorText: duplicates.contains(row)
-                                        ? text('sameName')
-                                        : null,
-                                  ),
-                                  maxLength: 100,
-                                  onChanged: (value) =>
-                                      setState(() => row.name = value),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                flex: 2,
-                                child: TextFormField(
-                                  initialValue: row.price,
-                                  decoration: InputDecoration(
-                                    labelText: row.price.trim().isEmpty
-                                        ? text('checkPrice')
-                                        : text('price'),
-                                  ),
-                                  maxLength: 32,
-                                  onChanged: (value) =>
-                                      setState(() => row.price = value),
-                                ),
-                              ),
-                              IconButton(
-                                tooltip: i18n.t('common:action.delete'),
-                                onPressed: () =>
-                                    setState(() => rows.remove(row)),
-                                icon: const Icon(Icons.close, size: 18),
-                              ),
-                            ],
-                          ),
-                        ),
-                      if (blank)
-                        CheckboxListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(text('allowBlank')),
-                          value: _allowBlank,
-                          onChanged: (value) =>
-                              setState(() => _allowBlank = value ?? false),
-                        ),
-                      if (merged!.length > 30)
-                        Text(
-                          text('tooMany'),
-                          style: TextStyle(color: t.dangerInk),
-                        ),
-                    ],
-                  ],
-                ),
+            if (blank)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(text('allowBlank')),
+                value: _allowBlank,
+                onChanged: (value) =>
+                    setState(() => _allowBlank = value ?? false),
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                child: Row(
-                  children: [
-                    if (rows != null)
-                      TextButton(
-                        onPressed: () => setState(() => _rows = null),
-                        child: Text(text('back')),
-                      ),
-                    if (rows != null || !_images)
-                      Expanded(
-                        child: FilledButton(
-                          onPressed: rows == null
-                              ? (_text.text.trim().isEmpty
-                                    ? null
-                                    : () => _preview(parseDishList(_text.text)))
-                              : (valid
-                                    ? () => Navigator.pop(context, merged)
-                                    : null),
-                          child: Text(text(rows == null ? 'read' : 'apply')),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
+            if (merged!.length > 30)
+              Text(text('tooMany'), style: TextStyle(color: t.dangerInk)),
+          ],
+        ],
       ),
+      actions: [
+        if (rows != null)
+          TextButton(
+            onPressed: () => setState(() => _rows = null),
+            child: Text(text('back')),
+          ),
+        if (rows != null || !_images)
+          FilledButton(
+            onPressed: rows == null
+                ? (_text.text.trim().isEmpty
+                      ? null
+                      : () => _preview(parseDishList(_text.text)))
+                : (valid ? () => Navigator.pop(context, merged) : null),
+            child: Text(text(rows == null ? 'read' : 'apply')),
+          ),
+      ],
     );
   }
 }

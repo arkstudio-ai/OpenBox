@@ -5,6 +5,7 @@ import '../../../shared/appearance/tokens.dart';
 import '../../../shared/i18n/i18n.dart';
 import '../../../shared/models/resource.dart';
 import '../../../shared/utils/error_text.dart';
+import '../../../shared/widgets/app_dialog.dart';
 import '../../../shared/widgets/media_viewer.dart';
 import '../../../shared/widgets/resource_archive_heading.dart';
 import '../../chat/api/assets_api.dart';
@@ -308,11 +309,13 @@ class ProductionLibrary extends ConsumerStatefulWidget {
     required this.imagesOnly,
     required this.selected,
     this.limit = 10,
+    this.onConfirmMedia,
   });
 
   final bool imagesOnly;
   final List<String> selected;
   final int limit;
+  final void Function(BuildContext, List<ProductionMedia>)? onConfirmMedia;
 
   @override
   ConsumerState<ProductionLibrary> createState() => _ProductionLibraryState();
@@ -411,116 +414,128 @@ class _ProductionLibraryState extends ConsumerState<ProductionLibrary> {
     },
   );
 
+  void _confirm() {
+    final confirm = widget.onConfirmMedia;
+    if (confirm == null) {
+      Navigator.pop(context, _selected.toList());
+      return;
+    }
+    final resources = {for (final page in _pages.values) ...page.items};
+    confirm(context, [
+      for (final id in _selected)
+        if (resources[id] case final resource?)
+          ProductionMedia.fromResource(resource),
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) {
     final i18n = ref.watch(i18nProvider);
     final page = _pages[_category]!;
-    return SafeArea(
-      child: FractionallySizedBox(
-        heightFactor: .82,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                i18n.t('light:production.library'),
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 6,
-                children: [
-                  for (final category in _LibraryCategory.values)
-                    if (!widget.imagesOnly ||
-                        category == _LibraryCategory.all ||
-                        category == _LibraryCategory.generated)
-                      ChoiceChip(
-                        key: Key(
-                          'production-library-category-${category.name}',
-                        ),
-                        label: Text(
-                          i18n.t(switch (category) {
-                            _LibraryCategory.all => 'light:production.all',
-                            _LibraryCategory.image => 'light:production.photos',
-                            _LibraryCategory.video => 'light:production.videos',
-                            _LibraryCategory.generated =>
-                              'resources:archive.generated',
-                          }),
-                        ),
-                        showCheckmark: false,
-                        selected: _category == category,
-                        onSelected: (_) => _selectCategory(category),
+    return SizedBox(
+      height: MediaQuery.sizeOf(context).height * .82,
+      child: AppDialogFrame(
+        sheet: true,
+        scrollBody: false,
+        title: i18n.t('light:production.library'),
+        body: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              spacing: 6,
+              children: [
+                for (final category in _LibraryCategory.values)
+                  if (!widget.imagesOnly ||
+                      category == _LibraryCategory.all ||
+                      category == _LibraryCategory.generated)
+                    ChoiceChip(
+                      key: Key('production-library-category-${category.name}'),
+                      label: Text(
+                        i18n.t(switch (category) {
+                          _LibraryCategory.all => 'light:production.all',
+                          _LibraryCategory.image => 'light:production.photos',
+                          _LibraryCategory.video => 'light:production.videos',
+                          _LibraryCategory.generated =>
+                            'resources:archive.generated',
+                        }),
                       ),
+                      showCheckmark: false,
+                      selected: _category == category,
+                      onSelected: (_) => _selectCategory(category),
+                    ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: CustomScrollView(
+                key: PageStorageKey(_category),
+                slivers: [
+                  if (_category == _LibraryCategory.generated)
+                    for (final archive in resourceArchives(
+                      page.items.values,
+                    )) ...[
+                      SliverToBoxAdapter(
+                        child: ResourceArchiveHeading(title: archive.title),
+                      ),
+                      _grid(archive.items),
+                    ]
+                  else
+                    _grid(page.items.values.toList()),
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: page.error != null
+                          ? Column(
+                              children: [
+                                Text(errorText(i18n, page.error!)),
+                                TextButton(
+                                  onPressed: _load,
+                                  child: Text(i18n.t('common:action.retry')),
+                                ),
+                              ],
+                            )
+                          : page.loading
+                          ? const LinearProgressIndicator()
+                          : page.items.isEmpty && !page.hasMore
+                          ? Text(
+                              i18n.t('light:production.emptyLibrary'),
+                              textAlign: TextAlign.center,
+                            )
+                          : page.hasMore
+                          ? TextButton(
+                              onPressed: _load,
+                              child: Text(i18n.t('light:production.more')),
+                            )
+                          : null,
+                    ),
+                  ),
                 ],
               ),
-              const SizedBox(height: 8),
-              Expanded(
-                child: CustomScrollView(
-                  key: PageStorageKey(_category),
-                  slivers: [
-                    if (_category == _LibraryCategory.generated)
-                      for (final archive in resourceArchives(
-                        page.items.values,
-                      )) ...[
-                        SliverToBoxAdapter(
-                          child: ResourceArchiveHeading(title: archive.title),
-                        ),
-                        _grid(archive.items),
-                      ]
-                    else
-                      _grid(page.items.values.toList()),
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        child: page.error != null
-                            ? Column(
-                                children: [
-                                  Text(errorText(i18n, page.error!)),
-                                  TextButton(
-                                    onPressed: _load,
-                                    child: Text(i18n.t('common:action.retry')),
-                                  ),
-                                ],
-                              )
-                            : page.loading
-                            ? const LinearProgressIndicator()
-                            : page.items.isEmpty && !page.hasMore
-                            ? Text(
-                                i18n.t('light:production.emptyLibrary'),
-                                textAlign: TextAlign.center,
-                              )
-                            : page.hasMore
-                            ? TextButton(
-                                onPressed: _load,
-                                child: Text(i18n.t('light:production.more')),
-                              )
-                            : null,
-                      ),
-                    ),
-                  ],
+            ),
+            if (_selected.length >= widget.limit)
+              Text(
+                i18n.t(
+                  'light:production.materialLimit',
+                  vars: {'count': widget.limit},
                 ),
+                textAlign: TextAlign.center,
               ),
-              if (_selected.length >= widget.limit)
-                Text(
-                  i18n.t(
-                    'light:production.materialLimit',
-                    vars: {'count': widget.limit},
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, _selected.toList()),
-                child: Text(
-                  i18n.t(
-                    'light:production.confirmMaterials',
-                    vars: {'count': _selected.length},
-                  ),
-                ),
-              ),
-            ],
-          ),
+          ],
         ),
+        actions: [
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: _confirm,
+              child: Text(
+                i18n.t(
+                  'light:production.confirmMaterials',
+                  vars: {'count': _selected.length},
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

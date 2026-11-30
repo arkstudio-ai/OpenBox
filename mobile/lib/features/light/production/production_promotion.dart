@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/i18n/i18n.dart';
+import '../../../shared/widgets/app_dialog.dart';
 import 'production_voice.dart' show VoiceCard;
 import 'production_widgets.dart';
 
@@ -30,13 +31,9 @@ class ProductionPromotion extends ConsumerWidget {
   final ValueChanged<Map<String, String>> onChanged;
 
   Future<void> _open(BuildContext context, I18nState i18n) async {
-    final edited = await showModalBottomSheet<Map<String, String>>(
-      context: context,
-      backgroundColor: context.tokens.bg,
-      isScrollControlled: true,
-      useSafeArea: true,
-      showDragHandle: true,
-      builder: (_) => _PromotionSheet(brief: brief, i18n: i18n),
+    final edited = await showAppSheet<Map<String, String>>(
+      context,
+      (_) => _PromotionSheet(brief: brief, i18n: i18n),
     );
     if (context.mounted && edited != null && !mapEquals(edited, brief)) {
       onChanged(edited);
@@ -160,44 +157,28 @@ class _PromotionSheetState extends State<_PromotionSheet> {
       );
     }
 
-    return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: SafeArea(
-        top: false,
-        minimum: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+    return AppDialogFrame(
+      sheet: true,
+      title: _text(i18n, 'title'),
+      closeKey: const Key('production-promotion-close'),
+      body: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
         child: Column(
-          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(child: ProductionHeading(_text(i18n, 'title'))),
-                TextButton(
-                  key: const Key('production-promotion-close'),
-                  onPressed: () => Navigator.pop(context),
-                  style: TextButton.styleFrom(foregroundColor: t.ink),
-                  child: Text(_text(i18n, 'close')),
-                ),
-              ],
-            ),
-            Flexible(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.only(top: 16, bottom: 20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 16,
-                  children: [for (final key in _briefLimits.keys) field(key)],
-                ),
-              ),
-            ),
-            ProductionPrimary(
-              key: const Key('production-promotion-done'),
-              label: _text(i18n, 'done'),
-              onPressed: _finish,
-            ),
-          ],
+          spacing: 16,
+          children: [for (final key in _briefLimits.keys) field(key)],
         ),
       ),
+      actions: [
+        SizedBox(
+          width: double.infinity,
+          child: ProductionPrimary(
+            key: const Key('production-promotion-done'),
+            label: _text(i18n, 'done'),
+            onPressed: _finish,
+          ),
+        ),
+      ],
     );
   }
 }

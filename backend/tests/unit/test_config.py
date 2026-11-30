@@ -97,25 +97,26 @@ def test_video_generation_defaults_to_wan_3_at_720p():
     assert config.video_generation.default_resolution == "720p"
 
 
-def test_example_defaults_to_runninghub_and_preserves_wan_3_protocol():
-    from tool.video_providers import declared_model, resolve_route, validate_request
+def test_example_defaults_to_native_wan_3_and_hides_runninghub():
+    from tool.video_providers import resolve_route, selectable_video_models, validate_request
 
     path = Path(__file__).parents[2] / "openbox.jsonc.example"
     config = OpenBoxConfig(**_load_json(path))
     settings = config.video_generation
     declared = {model.id: model for model in settings.models}
 
-    assert settings.model == "MiniMax-H3-Max-Turbo"
-    assert settings.default_resolution == "768p"
+    assert settings.model == "wan3.0-video"
+    assert settings.default_resolution == "1080p"
     assert settings.default_duration == 5
-    assert declared[settings.model].channel == "runninghub"
-    assert declared[settings.model].provider == "runninghub"
-    # Measured 2026-09-01: wan3 honours all three tiers once the request
-    # carries them under `metadata`, which is where its adaptor reads.
-    assert declared['wan3.0-video'].resolutions == ["480p", "720p", "1080p"]
-    assert declared['wan3.0-video'].channel == 'sd2'
-    assert declared['wan3.0-video'].provider == 'newapi'
-    assert settings.default_resolution in declared[settings.model].resolutions
+    wan = declared[settings.model]
+    assert wan.channel == "dashscope"
+    assert wan.provider == "aliyun-video"
+    assert wan.resolutions == ["720p", "1080p"]
+    assert [(tier.tier, tier.model, tier.resolutions) for tier in config.model_tiers.video] == [
+        ("high", wan.id, ["720p", "1080p"]),
+    ]
+    assert [entry.id for entry in selectable_video_models(settings)] == [wan.id]
+    assert resolve_route("MiniMax-H3-Max-Turbo", config).channel == "runninghub"
 
     route = resolve_route(None, config)
     validate_request(
@@ -125,7 +126,7 @@ def test_example_defaults_to_runninghub_and_preserves_wan_3_protocol():
         duration=settings.default_duration,
         generate_audio=settings.default_generate_audio,
         input_mimes=[],
-        declared=declared_model(settings.model, config),
+        declared=wan,
     )
 
 

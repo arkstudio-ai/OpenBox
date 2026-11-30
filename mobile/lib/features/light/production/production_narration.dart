@@ -5,6 +5,7 @@ import '../../../shared/api/api_error.dart';
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/i18n/i18n.dart';
 import '../../../shared/models/json.dart';
+import '../../../shared/widgets/app_dialog.dart';
 import '../../../shared/widgets/media_viewer.dart';
 import 'production_api.dart';
 import 'production_voice.dart';
@@ -245,11 +246,11 @@ class _NarrationReviewPageState extends ConsumerState<NarrationReviewPage> {
 
   Future<void> _editLine(int index) async {
     var text = _lines[index];
-    final line = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(_shots[index]['label'] as String),
-        content: TextFormField(
+    final line = await showAppDialog<String>(
+      context,
+      (context) => AppDialogFrame(
+        title: _shots[index]['label'] as String,
+        body: TextFormField(
           key: const Key('production-narration-line-input'),
           initialValue: text,
           onChanged: (value) => text = value,

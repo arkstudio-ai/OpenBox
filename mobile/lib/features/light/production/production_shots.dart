@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/i18n/i18n.dart';
+import '../../../shared/widgets/app_dialog.dart';
 import '../api/light_api.dart';
 import '../widgets/light_input_bar.dart';
 import 'production_api.dart';
@@ -293,6 +294,9 @@ class _ShotCard extends ConsumerWidget {
             ],
           ),
           const SizedBox(height: 10),
+          _ReferenceSummary(
+            roles: version?.referenceRoles ?? shot.referenceRoles,
+          ),
           _FramePair(
             first: version?.first ?? shot.first,
             last: version?.last ?? shot.last,
@@ -323,6 +327,35 @@ class _ShotCard extends ConsumerWidget {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _ReferenceSummary extends ConsumerWidget {
+  const _ReferenceSummary({required this.roles});
+
+  final List<String> roles;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final i18n = ref.watch(i18nProvider);
+    final labels = [
+      for (final (role, label) in const [
+        ('first_frame', 'inputFirst'),
+        ('last_frame', 'inputLast'),
+        ('reference_image', 'imageReference'),
+        ('reference_video', 'videoReference'),
+        ('reference_audio', 'audioReference'),
+      ])
+        if (roles.contains(role)) _s(i18n, label),
+    ];
+    if (labels.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Text(
+        '${_s(i18n, 'actualReference')} · ${labels.join(' · ')}',
+        style: TextStyle(fontSize: 12, color: context.tokens.n800),
       ),
     );
   }
@@ -418,12 +451,12 @@ class _FramePair extends ConsumerWidget {
     Widget tile(bool tail, ShotFrame? frame) {
       final pending = picked[tail];
       final state = drafts[shotFrameRole(tail)]?.status;
-      final label = _s(
-        i18n,
-        frame?.source == 'reference' && pending == null
-            ? (tail ? 'referenceLast' : 'referenceFirst')
-            : (tail ? 'last' : 'first'),
-      );
+      final label = _s(i18n, switch (pending == null ? frame?.source : null) {
+        'reference' => tail ? 'referenceLast' : 'referenceFirst',
+        'video' => tail ? 'outputLast' : 'outputFirst',
+        'input' => tail ? 'inputLast' : 'inputFirst',
+        _ => tail ? 'last' : 'first',
+      });
       final placeholder = ColoredBox(
         color: t.hairSoft,
         child: Center(
@@ -701,9 +734,9 @@ class _ProductionShotPageState extends ConsumerState<ProductionShotPage> {
     final i18n = ref.read(i18nProvider);
     final draft = _shot.draft(tail);
     final role = shotFrameRole(tail);
-    final choice = await showDialog<({String prompt, bool useCurrent})>(
-      context: context,
-      builder: (_) => _FramePromptDialog(
+    final choice = await showAppDialog<({String prompt, bool useCurrent})>(
+      context,
+      (_) => _FramePromptDialog(
         title: _s(i18n, tail ? 'lastPrompt' : 'firstPrompt'),
         prompt: draft?.prompt ?? widget.version.framePrompts[role] ?? '',
         useCurrent: draft?.useCurrent ?? true,
@@ -725,10 +758,12 @@ class _ProductionShotPageState extends ConsumerState<ProductionShotPage> {
 
   Future<void> _choose(bool tail) async {
     final i18n = ref.read(i18nProvider);
-    final source = await showModalBottomSheet<_FrameSource>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Column(
+    final source = await showAppSheet<_FrameSource>(
+      context,
+      (context) => AppDialogFrame(
+        sheet: true,
+        title: _s(i18n, tail ? 'last' : 'first'),
+        body: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
@@ -759,13 +794,17 @@ class _ProductionShotPageState extends ConsumerState<ProductionShotPage> {
     try {
       _PickedFrame? picked;
       if (source == _FrameSource.library) {
-        final choices = await showModalBottomSheet<List<ProductionMedia>>(
-          context: context,
-          isScrollControlled: true,
-          builder: (_) =>
-              const ProductionLibrary(imagesOnly: true, selected: []),
+        final asset = await showAppSheet<ProductionMedia>(
+          context,
+          (_) => ProductionLibrary(
+            imagesOnly: true,
+            selected: const [],
+            limit: 1,
+            onConfirmMedia: (context, assets) =>
+                Navigator.pop(context, assets.firstOrNull),
+          ),
         );
-        if (choices?.firstOrNull case final asset?) {
+        if (asset != null) {
           picked = _PickedFrame(media: asset);
         }
       } else {
@@ -918,6 +957,7 @@ class _ProductionShotPageState extends ConsumerState<ProductionShotPage> {
                     const SizedBox(height: 19),
                     _label(context, _s(i18n, 'frames')),
                     const SizedBox(height: 9),
+                    _ReferenceSummary(roles: widget.version.referenceRoles),
                     _FramePair(
                       first: widget.version.first,
                       last: widget.version.last,
@@ -1091,10 +1131,9 @@ class _FramePromptDialogState extends State<_FramePromptDialog> {
   @override
   Widget build(BuildContext context) {
     final i18n = widget.i18n;
-    return AlertDialog(
-      title: Text(widget.title),
-      scrollable: true,
-      content: Column(
+    return AppDialogFrame(
+      title: widget.title,
+      body: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           TextField(
@@ -1144,78 +1183,77 @@ Future<bool?> confirmProductionAssembly(
   BuildContext context,
   I18nState i18n,
   ProductionShotWorkspace workspace,
-) => showModalBottomSheet<bool>(
-  context: context,
-  isScrollControlled: true,
-  useSafeArea: true,
-  showDragHandle: true,
-  builder: (context) => SafeArea(
-    top: false,
-    child: SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _label(context, _s(i18n, 'confirmTitle'), size: 24),
-          const SizedBox(height: 12),
-          for (final shot in workspace.pending)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: _Card(
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 94,
-                      height: 44,
-                      child: ProductionThumbnail(media: shot.version!.media),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(child: Text(shotTitle(i18n, shot))),
-                    Text(
-                      'v${shot.versions.where((v) => v.id == workspace.current?.segments[shot.index]).firstOrNull?.number ?? 1} → v${shot.version!.number}',
-                    ),
-                  ],
-                ),
+) => showAppSheet<bool>(
+  context,
+  (context) => AppDialogFrame(
+    sheet: true,
+    title: _s(i18n, 'confirmTitle'),
+    body: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final shot in workspace.pending)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: _Card(
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 94,
+                    height: 44,
+                    child: ProductionThumbnail(media: shot.version!.media),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(child: Text(shotTitle(i18n, shot))),
+                  Text(
+                    'v${shot.versions.where((v) => v.id == workspace.current?.segments[shot.index]).firstOrNull?.number ?? 1} → v${shot.version!.number}',
+                  ),
+                ],
               ),
             ),
-          for (final shot in workspace.titleEdits)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: _Card(
-                child: Row(
-                  children: [
-                    Expanded(child: Text(shotTitle(i18n, shot))),
-                    Text(
-                      _s(
-                        i18n,
-                        shot.titleHidden == true ? 'hideTitle' : 'restoreTitle',
-                      ),
+          ),
+        for (final shot in workspace.titleEdits)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: _Card(
+              child: Row(
+                children: [
+                  Expanded(child: Text(shotTitle(i18n, shot))),
+                  Text(
+                    _s(
+                      i18n,
+                      shot.titleHidden == true ? 'hideTitle' : 'restoreTitle',
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
-          const SizedBox(height: 4),
-          Text(
-            _s(i18n, 'confirmCopy'),
-            style: TextStyle(color: context.tokens.n800),
           ),
-          const SizedBox(height: 17),
-          ProductionPrimary(
-            key: const Key('production-confirm-compose'),
-            label: _s(i18n, 'recompose'),
-            onPressed: () => Navigator.pop(context, true),
-          ),
-          const SizedBox(height: 8),
-          OutlinedButton(
-            key: const Key('production-defer-compose'),
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(_s(i18n, 'later')),
-          ),
-        ],
-      ),
+        const SizedBox(height: 4),
+        Text(
+          _s(i18n, 'confirmCopy'),
+          style: TextStyle(color: context.tokens.n800),
+        ),
+      ],
     ),
+    actions: [
+      SizedBox(
+        width: double.infinity,
+        child: ProductionPrimary(
+          key: const Key('production-confirm-compose'),
+          label: _s(i18n, 'recompose'),
+          onPressed: () => Navigator.pop(context, true),
+        ),
+      ),
+      SizedBox(
+        width: double.infinity,
+        child: OutlinedButton(
+          key: const Key('production-defer-compose'),
+          onPressed: () => Navigator.pop(context, false),
+          child: Text(_s(i18n, 'later')),
+        ),
+      ),
+    ],
   ),
 );
 

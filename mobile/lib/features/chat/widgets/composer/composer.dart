@@ -527,7 +527,7 @@ class _ComposerState extends ConsumerState<Composer> {
         videoPick?.resolution ??
         (widget.session?.videoResolution?.isNotEmpty == true
             ? widget.session!.videoResolution!
-            : config?.defaultVideoResolution ?? '');
+            : defaultVideoResolution(config, videoModelId));
     // A tier belongs to the model it was picked with; switching model can
     // strand it, and showing one the new model does not offer would promise
     // something the backend then refuses.
@@ -564,19 +564,27 @@ class _ComposerState extends ConsumerState<Composer> {
                   : reasoningLevelLabel(i18n, reasoning.activeId!),
           ].join(' · ');
     final videoTiers = config?.modelTiers.video ?? const <VideoTierRow>[];
+    final productVideo = config?.modelTiers.productVideo == true;
     final videoTier = config == null
         ? null
-        : activeVideoTier(config, videoModelId, videoResolution);
+        : activeVideoTier(
+            config,
+            videoModelId,
+            productVideo ? chosenTier : videoResolution,
+          );
+    final tierRow = videoTiers
+        .where((row) => row.tier == videoTier)
+        .firstOrNull;
     // The tier's wording plus the resolution on it: the pair is what gets
     // generated, and the resolution is the choice left inside the tier.
-    final videoPillLabel = videoTiers.isNotEmpty && videoTier != null
+    final videoPillLabel = tierRow != null
         ? [
-            videoTierLabel(
-              i18n,
-              videoTiers.firstWhere((row) => row.tier == videoTier),
-            ),
-            if (videoResolution.isNotEmpty) videoResolution,
+            videoTierLabel(i18n, tierRow),
+            if (videoResolution.isNotEmpty)
+              videoQualityLabel(i18n, tierRow, videoResolution),
           ].join(' · ')
+        : productVideo
+        ? i18n.t('chat:tier.video.pick')
         : videoLabel;
 
     final containerId = widget.assistant
@@ -755,7 +763,10 @@ class _ComposerState extends ConsumerState<Composer> {
                           // two are picked independently and someone setting up
                           // a video turn expects both in one place. Hidden when
                           // the deployment publishes no video models.
-                          if (videoModels.isNotEmpty && !widget.assistant) ...[
+                          if ((productVideo && videoTiers.isNotEmpty) ||
+                              (!productVideo &&
+                                  videoModels.isNotEmpty &&
+                                  !widget.assistant)) ...[
                             const SizedBox(width: 6),
                             _pill(
                               t,

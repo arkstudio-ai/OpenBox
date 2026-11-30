@@ -133,7 +133,7 @@ async def test_rejection_blocks_new_keys_in_same_run_but_not_the_next_run(monkey
     async def no_selection(_ctx):
         return None
 
-    async def submit(_target, path, body):
+    async def submit(_target, path, body, *, before_post=None, idempotency_key=None):
         calls.append(body)
         raise error()
 

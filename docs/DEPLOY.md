@@ -10,7 +10,7 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 再发布依赖新回执的 Web 后端。手册不是生产已发布记录。
 
 
-当前 gw2 的拓扑、预检、发布、备份与回滚命令见 [gw2 运行手册](../deploy/gw2/RUNBOOK.md)。按日期查镜像、开关、发布验证及回滚标签，见[历次部署流水（含 2026-11-29 内核发布）](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/DEPLOY.md)。无影平台及单桌面 dev-browser 修复命令也可在该记录的 2026-09-07 小节回查。
+当前 gw2 的拓扑、预检、发布、备份与回滚命令见 [gw2 运行手册](../deploy/gw2/RUNBOOK.md)。按日期查镜像、开关、发布验证及回滚标签，见[历次部署流水（含 2026-11-29 内核发布）](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/DEPLOY.md)。11 月 29 日 01:46 的 gw2 后端紧急发布及其回滚步骤见[该次发布记录](https://github.com/arkstudio-ai/OpenBox/blob/321a120fde2523fa76911615a9f32c1c1b9d239f/docs/DEPLOY.md)。无影平台及单桌面 dev-browser 修复命令也可在历次部署流水的 2026-09-07 小节回查。
 
 ## 一、两套环境
 

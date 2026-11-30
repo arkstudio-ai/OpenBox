@@ -222,6 +222,15 @@
       "medium": "Medium",
       "low": "Low",
       "fast": "Fast",
+      "product": {
+        "low": "Economy",
+        "fast": "Fast",
+        "high": "Quality"
+      },
+      "quality": {
+        "standard": "Standard",
+        "hd": "HD"
+      },
       "perSecond": "{{price}} credits/s"
     },
     "more": "More models…",

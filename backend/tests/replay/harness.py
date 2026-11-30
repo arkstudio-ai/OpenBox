@@ -82,6 +82,14 @@ SHARED_DIR = RECORDINGS_DIR / "_shared"
 UPDATE = os.environ.get("OPENBOX_REPLAY_UPDATE") == "1"
 TUNING_FROM_ENV = bool(os.environ.get("OPENBOX_REPLAY_TUNING"))
 
+# gw2 internal workspace profile, release 19702f65, DSH comparison sections 27.5/29.4.
+INTERNAL_TUNING = (
+    "accepted_time_outside_system_prompt", "batch_tool_fetch", "consistent_prompt_rules",
+    "domain_intent_packs", "prune_stale_skill_copies", "relaxed_prompt", "resident_skill_catalogue",
+    "resident_tool_promotion", "skill_mention_rule", "skill_reload_dedupe", "stable_prompt_prefix",
+    "tool_name_listing", "unified_base_prompt", "unified_skill_registry",
+)
+
 MODEL = "openai/qwen3.8-flash"
 SESSION, USER = "s1", "u1"  # seeded by the durable-question fixture
 FROZEN_NOW = datetime(2026, 1, 15, 9, 30, tzinfo=timezone.utc)
@@ -622,8 +630,8 @@ def _dump_rows(rows: list) -> str:
     return "[\n" + ",\n".join(_canonical(row) for row in rows) + "\n]\n"
 
 
-def write_recording(name: str, observed: dict) -> None:
-    directory = RECORDINGS_DIR / name
+def write_recording(name: str, observed: dict, *, profile: str = "") -> None:
+    directory = RECORDINGS_DIR / profile / name
     directory.mkdir(parents=True, exist_ok=True)
     SHARED_DIR.mkdir(parents=True, exist_ok=True)
     shared: dict = {}
@@ -646,15 +654,15 @@ def prune_shared() -> None:
     if not SHARED_DIR.exists():
         return
     used = set()
-    for path in RECORDINGS_DIR.glob("*/requests.json"):
+    for path in RECORDINGS_DIR.rglob("requests.json"):
         used.update(re.findall(r'"\$shared": "([0-9a-f]{12})"', path.read_text(encoding="utf-8")))
     for path in SHARED_DIR.glob("*.json"):
         if path.stem not in used:
             path.unlink()
 
 
-def read_recording(name: str) -> dict | None:
-    directory = RECORDINGS_DIR / name
+def read_recording(name: str, *, profile: str = "") -> dict | None:
+    directory = RECORDINGS_DIR / profile / name
     if not (directory / "requests.json").exists():
         return None
     load = lambda file: json.loads((directory / file).read_text(encoding="utf-8"))  # noqa: E731

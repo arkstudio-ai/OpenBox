@@ -393,7 +393,7 @@ async def _requests(state, *, eligible):
     for history, fragments in ((HISTORY, first), (HISTORY + STEP, second)):
         layout = L.place_step_fragments([*stable, *light_parts], fragments, tail)
         requests.append((layout, build_litellm_messages(
-            layout.system, L.with_step_context(list(history), layout.step_context), MODEL)))
+            layout.system, L.StepContext(layout.step_context).project(list(history), input_id="m1", replacement=0, previous=None), MODEL)))
     return requests
 
 
@@ -426,10 +426,10 @@ def test_layout_keeps_the_visibility_fragment_in_the_system_tail():
 
 def test_step_context_message_needs_a_fragment_and_a_user_message():
     assert L.render_step_context(["", "  "]) == ""
-    assert L.with_step_context(HISTORY, "") == HISTORY
+    assert L.StepContext("").project(HISTORY, input_id="m1", replacement=0, previous=None) == HISTORY
     assistant_only = [{"role": "assistant", "content": "hi"}]
-    assert L.with_step_context(assistant_only, "<platform_context>x</platform_context>") == assistant_only
-    extended = L.with_step_context(HISTORY, "ctx")
+    assert L.StepContext("x").project(assistant_only, input_id="m1", replacement=0, previous=None) == assistant_only
+    extended = L.StepContext("ctx").project(HISTORY, input_id="m1", replacement=0, previous=None)
     assert extended[:-1] == HISTORY and extended[-1] == {"role": "user", "content": "ctx"}
 
 

@@ -281,7 +281,7 @@ async def _prepare(single, provider_step, *, project=None, pressure=None):
     from agent.context.budget import RequestPrefix
     request = loop._StepRequest()
     request.contributions, request.system = (), []
-    request.single_candidate, request.user_variant = single, None
+    request.single_candidate = single
     provider_step.binding = loop.StepToolBinding({}, frozenset(), {}, "0" * 64, "litellm")
     scope = loop.KindStep(session=None, session_id="session", user_id="user", run_id="run", generation=1)
     ctx = loop.ToolContext(session_id="session")

@@ -538,6 +538,18 @@ async def test_local_sandbox_confines_writes_on_macos(tmp_path):
 
 # -- one end-to-end run with the fake model -------------------------------------------
 
+async def test_large_skill_directory_search_load_read_and_negative_control():
+    data = await ev.run_suite(tasks.SKILL_DISCOVERY_TASKS, ev.EvalOptions(fake_model=True, repeats=1))
+    for record in data["runs"]:
+        assert record["completed"] is True, record
+        if record["task"] == "skill_discovery_control":
+            assert not record["tools"] and record["metrics"]["steps"] == 1
+        else:
+            assert record["tools"] == ["skill_search", "skill", "read"]
+            assert record["metrics"]["steps"] == 4
+            assert "requests_before_first_action=2" in record["judge_detail"]
+
+
 async def test_fake_model_drives_the_real_loop_end_to_end(tmp_path, monkeypatch):
     import core.config
     from agent import llm

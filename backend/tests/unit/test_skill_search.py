@@ -263,9 +263,11 @@ async def test_skill_search_is_not_callable_through_batch(
 
 
 @pytest.mark.asyncio
-async def test_permission_filter_precedes_overflow_decision_and_search_index(no_host_skills):
+@pytest.mark.parametrize("size", [100, 500])
+async def test_permission_filter_precedes_overflow_decision_and_search_index(no_host_skills, size):
     secret_name = "secret-tail"
-    secret_hint = "DENIED_DESCRIPTION_SENTINEL_7d92"
+    query = "请帮我盘点门店库存"
+    secret_hint = f"{query} DENIED_DESCRIPTION_SENTINEL_7d92"
     rules = [
         Rule(permission="skill", pattern="*", action="allow"),
         Rule(permission="skill", pattern="secret-*", action="deny"),
@@ -285,7 +287,7 @@ async def test_permission_filter_precedes_overflow_decision_and_search_index(no_
 
     # With a genuinely large permitted directory, an exact denied lookup is
     # still absent because the row was removed before index construction.
-    entries = _catalogue(1_000) + [{
+    entries = _catalogue(size - 2) + [{"name": "stock", "description": "门店库存盘点"}, {
         "name": secret_name,
         "description": secret_hint,
         "content": "DENIED_BODY_SENTINEL_1b64",
@@ -304,6 +306,9 @@ async def test_permission_filter_precedes_overflow_decision_and_search_index(no_
     assert denied.metadata["count"] == 0
     assert secret_name not in denied.output
     assert secret_hint not in denied.output
+    permitted = await large["skill_search"].execute({"query": query}, ToolContext())
+    assert permitted.metadata["count"] == 1 and "<name>stock</name>" in permitted.output
+    assert secret_name not in permitted.output and secret_hint not in permitted.output
 
 
 @pytest.mark.asyncio
@@ -421,3 +426,12 @@ def test_agent_definition_keeps_search_as_a_skill_companion():
     assert with_skill.tools == ["read", "skill", "skill_search"]
     assert without_skill.tools == ["read"]
     assert empty.tools == []
+
+
+def test_chinese_partial_phrases_rank_specific_workflows_and_ignore_generic_questions():
+    from skill.skill_tool import SkillSearchArgs, _rank_skill_search
+
+    index = (("marketing", "门店营销和推广"), ("stock", "库存盘点，按门店汇总库存"))
+    assert _rank_skill_search(index, SkillSearchArgs(query="请帮我盘点门店库存")) == [index[1]]
+    assert _rank_skill_search(index, SkillSearchArgs(query="正方形的宽高比是多少")) == []
+    assert _rank_skill_search(index, SkillSearchArgs(query="盘点")) == [index[1]]

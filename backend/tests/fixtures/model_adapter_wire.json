@@ -5984,7 +5984,8 @@
      "cache_write": 0,
      "cache_write_1h": 0,
      "cache_read_explicit": 0
-    }
+    },
+    "portable_fallback": true
    }
   ]
  },

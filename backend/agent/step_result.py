@@ -49,3 +49,6 @@ class StepResult:
     #: (``finish_reason`` stays ``stop``): shown as the answer, but partial.
     truncated: bool = False
     input_anchor: InputTokenAnchor | None = None
+    # Select the history that actually reached a Responses provider.
+    portable_fallback: bool = False
+    interrupted: bool = False  # The transport failed after safely retractable output.

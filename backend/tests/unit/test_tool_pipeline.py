@@ -566,3 +566,85 @@ async def test_a_nested_durable_call_runs_each_stage_once(state, counted):
     children = list(counted["admission"])
     assert len(children) == 2 and "part-parent" not in children and _once_per_call(counted, children)
     assert counted["guard"]["run"] == 2 * DISPATCHED["guard"]
+
+
+@pytest.mark.parametrize("stop", [False, True])
+async def test_nested_batch_shares_rolling_limit_ordered_commits_and_abort(state, stop):
+    from agent.tools.nested_runtime import NestedToolRuntime
+    from agent.tools.scheduler import DEFAULT_MAX_PARALLEL_TOOL_CALLS
+    from db.base import get_db_session
+    from db.models.message import Message
+    from question import runtime
+
+    async with get_db_session() as db:
+        db.add(Message(id="batch-step", session_id="s1", user_id="u1", role="assistant", created_at=runtime.now()))
+    ctx = ToolContext(session_id="s1", user_id="u1", message_id="batch-step", part_id="parent")
+    first_wave = asyncio.Event()
+    release_first = asyncio.Event()
+    release_rest = asyncio.Event()
+    prefix_committed = asyncio.Event()
+    started = []
+    commits = []
+
+    async def body(args, _ctx):
+        started.append(args.text)
+        if len(started) == DEFAULT_MAX_PARALLEL_TOOL_CALLS:
+            first_wave.set()
+        await (release_first if args.text == "0" else release_rest).wait()
+        return ToolResult(title=args.text, output=args.text)
+
+    async def progress(text):
+        commits.append(text)
+        prefix_committed.set()
+
+    tool = define_tool("lookup", description="test", parameters=Args, execute=body,
+                       sandbox_required=False, parallel_safe=True)
+    ctx._tool_execution_lookup = {tool.id: tool}
+    ctx._on_output = progress
+    dispatcher = NestedToolRuntime(_hooks(), ctx)
+    calls = [("lookup", {"text": str(i)}) for i in range(25)]
+    run = asyncio.create_task(dispatcher.execute_batch(calls))
+    try:
+        await asyncio.wait_for(first_wave.wait(), 5)
+        if stop:
+            ctx.abort.set()
+        release_first.set()
+        # The first result commits while nine already-dispatched siblings are blocked.
+        await asyncio.wait_for(prefix_committed.wait(), 5)
+        assert commits[0].startswith("Batch: 1 completed, 0 failed, 24 remaining")
+        assert int(started[-1]) <= DEFAULT_MAX_PARALLEL_TOOL_CALLS
+    finally:
+        release_first.set()
+        release_rest.set()
+        results = await asyncio.wait_for(run, 10)
+    limit = DEFAULT_MAX_PARALLEL_TOOL_CALLS if stop else len(calls)
+    assert set(started) == {str(i) for i in range(limit)}
+    assert [result.output for result in results[:limit]] == [str(i) for i in range(limit)]
+    assert all(result.metadata["failure_code"] == "aborted_before_dispatch" for result in results[limit:])
+    # Redelivery reuses both completed and undispatched durable slots.
+    ctx.abort.clear()
+    await dispatcher.execute_batch(calls)
+    assert len(started) == limit
+
+
+async def test_aborting_a_recovered_batch_keeps_earlier_running_child_for_reconciliation(state):
+    from agent.tools.nested_runtime import NestedToolRuntime
+    from db.base import get_db_session
+    from db.models.message import Message
+    from db.models.part import Part
+    from models.message import ToolStatus
+    from question import runtime
+
+    async with get_db_session() as db:
+        db.add(Message(id="batch-recover", session_id="s1", user_id="u1", role="assistant", created_at=runtime.now()))
+    ctx = ToolContext(session_id="s1", user_id="u1", message_id="batch-recover", part_id="parent")
+    nested = NestedToolRuntime(_hooks(), ctx)
+    child = nested._new_call(0, "echo", {"text": "first"})
+    child.part.status = ToolStatus.RUNNING
+    await nested._save(child, is_new=True)
+    ctx.abort.set()
+    results = await nested.execute_batch([("echo", child.args), ("echo", {"text": "second"})])
+    assert results[0].metadata["outcome_unknown"]
+    assert results[1].metadata["failure_code"] == "aborted_before_dispatch"
+    async with get_db_session() as db:
+        assert (await db.get(Part, child.part.id)).data["status"] == "running"

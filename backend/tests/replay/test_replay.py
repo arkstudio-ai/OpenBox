@@ -89,12 +89,10 @@ async def test_stable_prompt_prefix_moves_run_state_out_of_the_system_prompt(sta
     assert all(system == systems[0] for system in systems)
     assert not any(STEP_CONTEXT_OPEN in str(message.get("content")) for message in requests[0])
     for before, after in zip(requests, requests[1:]):
-        platform = after[-1]
-        assert platform["role"] == "user" and platform["content"].startswith(STEP_CONTEXT_OPEN)
-        assert REPAIR_TEXT in platform["content"]
-        repeated = before[:-1] if STEP_CONTEXT_OPEN in str(before[-1].get("content")) else before
-        assert after[:len(repeated)] == repeated
-        assert sum(STEP_CONTEXT_OPEN in str(message.get("content")) for message in after) == 1
+        blocks = [message for message in after if STEP_CONTEXT_OPEN in str(message.get("content"))]
+        assert len(blocks) == 1 and blocks[0]["role"] == "user"
+        assert REPAIR_TEXT in blocks[0]["content"]
+        assert after[:len(before)] == before
 
 
 async def test_the_loop_scopes_resident_tool_promotion_to_the_sessions_workspace(state, monkeypatch, tmp_path):

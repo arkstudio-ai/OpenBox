@@ -614,7 +614,7 @@ async def test_native_rebuild_refreshes_both_system_prompts_from_their_original_
     prefix = RequestPrefix(system=["native"])
     memory = MemoryContribution(None)
     additional = SimpleNamespace(system=lambda parts: [*parts, "additional guidance"], refresh=AsyncMock())
-    material = SimpleNamespace(contributions=(memory, additional), single_candidate=False, user_variant=None)
+    material = SimpleNamespace(contributions=(memory, additional), single_candidate=False)
     project = AsyncMock(return_value=[{"role": "user", "content": "Hello"}])
 
     async def freeze(settings):
@@ -1129,6 +1129,7 @@ async def test_real_responses_adapter_pre_stream_fallback_is_one_portable_reques
     assert any(tool.get("name") == "capability_search" for tool in portable_payload["tools"])
     assert all(item.get("type") != "tool_search_call" for item in portable_payload["input"])
     assert [event["type"] for event in events] == ["finish"]
+    assert events[0]["portable_fallback"] is True
 
 
 @pytest.mark.asyncio

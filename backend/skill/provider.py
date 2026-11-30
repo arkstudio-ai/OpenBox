@@ -16,11 +16,12 @@ import math
 import os
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -1021,31 +1022,74 @@ def _normalize_tools(value: Any) -> tuple[str, ...]:
     return tuple(result)
 
 
-def host_file_digest(path: Path, stat: os.stat_result) -> str:
-    """Reuse the digest of these exact host bytes within this request's read memo."""
-    def read():
-        with path.open("rb") as content:
-            return hashlib.file_digest(content, "sha256").hexdigest()
-
-    return read_resource(("skill.host_digest", path, stat.st_dev, stat.st_ino, stat.st_ctime_ns,
-                          stat.st_mtime_ns, stat.st_size), read)
+def _file_version(stat: os.stat_result) -> tuple[int, ...]:
+    return stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size
 
 
-def _host_fingerprint(roots: Sequence[Path]) -> tuple[str, tuple[SkillDiagnostic, ...], bool]:
-    # Each stat is still fresh. Reopening every unchanged SKILL.md during every
-    # revision check would multiply directory I/O by the number of freeze passes.
+def _read_file_digest(path: Path, version: tuple[int, ...]) -> str:
+    with path.open("rb") as content:
+        if _file_version(os.fstat(content.fileno())) == version:
+            digest = hashlib.file_digest(content, "sha256").hexdigest()
+            if _file_version(os.fstat(content.fileno())) == version:
+                return digest
+    raise OSError(f"Skill file changed while hashing {path}")
+
+
+# Shared across ephemeral host registries. Only a path, stat identity and SHA
+# are retained. Selection, permissions, directory membership and bodies stay scoped.
+_fixed_root_digest = lru_cache(maxsize=_MAX_HOST_SKILL_FILES)(_read_file_digest)
+
+
+def host_file_digest(path: Path, stat: os.stat_result, *, fixed_root: bool = False) -> str:
+    version = _file_version(stat)
+    # Only advertise a cross-step hit once the file has aged past a filesystem
+    # clock tick. A rapid in-place rewrite can otherwise inherit the same ctime.
+    settled = 0 < stat.st_ctime_ns < time.time_ns() - 1_000_000_000
+    has_file_identity = os.name == "posix" and stat.st_dev != 0 and stat.st_ino != 0
+    precise_ctime = stat.st_ctime_ns % 1_000_000 != 0
+    share = fixed_root and path.is_absolute() and has_file_identity and settled and precise_ctime
+    reader = _fixed_root_digest if share else _read_file_digest
+    return read_resource(("skill.host_digest", path, version), lambda: reader(path, version))
+
+
+def _host_skill_paths(root: Path) -> Iterator[Path]:
+    # Scan siblings before descending, preserving the revision order of rglob
+    # on Python 3.12. Propagate directory I/O failures to the snapshot owner.
+    pending = [[root]]
+    while pending:
+        descendants = []
+        for directory in pending.pop():
+            children = []
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if entry.name == "SKILL.md" or (os.name == "nt" and entry.name.lower() == "skill.md"):
+                        yield directory / entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        children.append(directory / entry.name)
+            if children:
+                descendants.append(children)
+        pending.extend(reversed(descendants))
+
+
+def _host_fingerprint(
+    roots: Sequence[Path], *, fixed_root: bool, files_by_root: list[list[Path]] | None = None,
+) -> tuple[str, tuple[SkillDiagnostic, ...], bool]:
     entries: list[tuple[str, int, int, str]] = []
     diagnostics: list[SkillDiagnostic] = []
     complete = True
     file_count = 0
     for root in roots:
         try:
-            if not root.exists():
+            try:
+                stat = root.stat()
+            except FileNotFoundError:
                 entries.append((str(root), 0, 0, ""))
                 continue
-            stat = root.stat()
             entries.append((str(root), stat.st_mtime_ns, stat.st_size, ""))
-            for md in root.rglob("SKILL.md"):
+            files = []
+            if files_by_root is not None:
+                files_by_root.append(files)
+            for md in _host_skill_paths(root):
                 file_count += 1
                 if file_count > _MAX_HOST_SKILL_FILES:
                     complete = False
@@ -1059,9 +1103,12 @@ def _host_fingerprint(roots: Sequence[Path]) -> tuple[str, tuple[SkillDiagnostic
                     )
                     break
                 md_stat = md.stat()
+                if files_by_root is not None:
+                    files.append(md)
                 # A same-size edit or sync can preserve mtime. Bind advertised
                 # definitions and subsequent loads to the actual file bytes.
-                entries.append((str(md), md_stat.st_mtime_ns, md_stat.st_size, host_file_digest(md, md_stat)))
+                digest = host_file_digest(md, md_stat, fixed_root=fixed_root)
+                entries.append((str(md), md_stat.st_mtime_ns, md_stat.st_size, digest))
         except OSError as exc:
             complete = False
             diagnostics.append(
@@ -1072,7 +1119,10 @@ def _host_fingerprint(roots: Sequence[Path]) -> tuple[str, tuple[SkillDiagnostic
                     message=f"Could not inspect Skill root {root}: {type(exc).__name__}",
                 )
             )
-    return _digest(entries), tuple(diagnostics), complete
+    fingerprint = _digest(entries)
+    if not complete:
+        fingerprint = f"incomplete:{fingerprint}"
+    return fingerprint, tuple(diagnostics), complete
 
 
 class HostFilesystemSkillProvider:
@@ -1119,7 +1169,7 @@ class HostFilesystemSkillProvider:
             raise RuntimeError(f"Skill provider {self.id!r} is disposed")
         _candidate_scope, roots = self._scope_and_roots(scope)
         fingerprint, _diagnostics, _complete = await asyncio.to_thread(
-            _host_fingerprint, roots
+            _host_fingerprint, roots, fixed_root=bool(self._roots)
         )
         return f"{fingerprint}:{self._epoch}:{self._invalidations.get(scope, 0)}"
 
@@ -1127,38 +1177,15 @@ class HostFilesystemSkillProvider:
         candidate_scope, roots = self._scope_and_roots(scope)
         if self._disposed:
             raise RuntimeError(f"Skill provider {self.id!r} is disposed")
+        files_by_root: list[list[Path]] = []
         fingerprint, diagnostics, complete = await asyncio.to_thread(
-            _host_fingerprint, roots
+            _host_fingerprint, roots, fixed_root=bool(self._roots), files_by_root=files_by_root,
         )
         revision = f"{fingerprint}:{self._epoch}:{self._invalidations.get(scope, 0)}"
         candidates: dict[str, SkillCandidate] = {}
         scan_diagnostics = list(diagnostics)
-        observed_files = 0
-        for root in roots:
-            if not root.exists():
-                continue
-            try:
-                files: list[Path] = []
-                for skill_md in root.rglob("SKILL.md"):
-                    observed_files += 1
-                    if observed_files > _MAX_HOST_SKILL_FILES:
-                        complete = False
-                        scan_diagnostics.append(
-                            SkillDiagnostic(
-                                code="host_catalogue_too_large",
-                                provider_id=self.id,
-                                severity="error",
-                                message="Host Skill catalogue exceeds the scan limit",
-                            )
-                        )
-                        break
-                    files.append(skill_md)
-                files.sort(key=lambda path: path.as_posix())
-            except OSError as exc:
-                complete = False
-                scan_diagnostics.append(_provider_error(self.id, "scan", exc))
-                continue
-            for skill_md in files:
+        for files in files_by_root:
+            for skill_md in sorted(files, key=lambda path: path.as_posix()):
                 try:
                     raw = skill_md.read_text(encoding="utf-8")
                     metadata, _body = parse_frontmatter(raw)
@@ -1223,7 +1250,7 @@ class HostFilesystemSkillProvider:
         *,
         revision: str,
     ) -> SkillDefinition | None:
-        if await self.revision(scope) != revision:
+        if revision.startswith("incomplete:") or await self.revision(scope) != revision:
             raise SkillSnapshotStale(f"Skill provider {self.id!r} changed")
         skill_md = Path(str(candidate.locator))
         candidate_scope, roots = self._scope_and_roots(scope)
@@ -1251,6 +1278,8 @@ class HostFilesystemSkillProvider:
         )
 
     def invalidate(self, scope: ScopeKey | None = None) -> None:
+        if self._roots:
+            _fixed_root_digest.cache_clear()
         self._epoch += 1
         if scope is None:
             self._invalidations.clear()
@@ -1385,7 +1414,7 @@ class SandboxCatalogueSkillProvider:
             generation = str(
                 payload.get("skills_generation")
                 or payload.get("generation")
-                or _digest(safe_rows)
+                or f"legacy:{_digest(safe_rows)}"
             )
             provider_revision = f"{generation}:{self._epoch}"
             previous = self._states.get(scope.user_scope())

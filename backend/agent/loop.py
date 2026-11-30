@@ -48,7 +48,7 @@ from agent.context.pressure import (
     _find_pending_compaction,
     roll_assistant_history,
 )
-from agent.context.stall import CONTEXT_STALLED_MESSAGE, ContextStallDetector, recent_step_input_tokens
+from agent.context.stall import CONTEXT_STALLED_MESSAGE, ContextStallDetector
 from agent.extensions import KindStep, agent_session_kind, context_isolated, session_kind
 from agent.hooks import ToolHooks
 from agent.tools.permission import _get_permission_rules, _get_platform_guard_rules
@@ -76,7 +76,7 @@ from agent.timing import (
     measured_run, measured_span as latency_measured_span, phase as latency_phase,
     bind_run as bind_latency_run, span as latency_span,
 )
-from agent.processor import StepOutcome, StepResult, process_step
+from agent.processor import StepOutcome, StepResult, StreamAttemptParts, process_step
 from agent.structured_output import (
     SYSTEM_PROMPT as STRUCTURED_OUTPUT_SYSTEM_PROMPT,
     TOOL_NAME as STRUCTURED_OUTPUT_TOOL,
@@ -274,7 +274,7 @@ class _StepRequest:
         "model_surface", "msgs", "scan", "compaction_pending", "last_assistant",
         "contributions", "read_scope_logged", "system", "step_context",
         "transient_context_present", "plan_review_context_present", "single_candidate",
-        "todo_notice_snapshot", "llm_messages", "user_variant",
+        "todo_notice_snapshot", "llm_messages",
     )
 
     @property
@@ -711,8 +711,7 @@ async def _start_run(r: _Run) -> bool:
     # The run's starting facts are plain reads; one transaction reads them all.
     async with get_db_session() as db:
         r.retry_choice = await regeneration_model(r.session_id, r.user_id, r.lease.run_id, db=db)
-        for seen in await recent_step_input_tokens(r.session_id, r.context_stall.window, db=db):
-            r.context_stall.observe(seen)
+        await r.context_stall.restore(db, r.session_id, r.user_id)
         # A logical turn consumes at most one next-turn item. The wake path may
         # already have materialized it; direct regenerate/command triggers also
         # own their turn and therefore must not absorb a queued followup.
@@ -1152,6 +1151,10 @@ async def _bind_step_context(r: _Run, catalogue: StepCatalogue, authority) -> No
         r.device_locales[r.last_user.id] = await device_locale_for_turn(r.user_id, r.last_user)
     r.device_locale = r.device_locales[r.last_user.id]
 
+    variant = None
+    if not r.retry_model or r.retry_model == r.original_model:
+        variant = getattr(r.last_user, "variant", None) or getattr(r.session, "variant", None)
+
     r.ctx = ToolContext(
         session_id=r.session_id,
         run_id=r.run_id,
@@ -1162,6 +1165,7 @@ async def _bind_step_context(r: _Run, catalogue: StepCatalogue, authority) -> No
         project_id=r.session.project_id or "",
         agent_id=r.agent_name,
         model_id=r.model_id,
+        model_variant=variant,
         sandbox=r.sandbox,
         sandbox_error=r.sandbox_error,
         bus=bus,
@@ -1277,7 +1281,7 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
         device_locale=r.device_locale,
         prompt_tool_ids=frozenset(catalogue.prompt.tools),
     )
-    from agent.prompts.layout import place_step_fragments
+    from agent.prompts.layout import StepContext, place_step_fragments
     workflow_fragment, step_fragments = await catalogue.scope.workflow.prompt(
         user_id=r.user_id, language=r.device_locale.language, ctx=r.ctx, first_step=r.step == 1,
         stable=True, include_language=agent_session_kind(r.agent_def.name) is None,
@@ -1315,7 +1319,8 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
     if provider_step.structured is not None:
         system_tail.append(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
     prompt_layout = place_step_fragments(request_material.system, step_fragments, system_tail)
-    request_material.system, request_material.step_context = prompt_layout.system, prompt_layout.step_context
+    request_material.system = prompt_layout.system
+    request_material.step_context = StepContext(prompt_layout.step_context)
 
 
 async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
@@ -1494,12 +1499,14 @@ async def _build_projected_llm_messages(
     *,
     todo_notices: Sequence[str] = (),
     for_compaction: bool = False,
+    pending_message_id: str | None = None,
 ) -> list[dict]:
     """Build the provider payload from the exact frozen prefix."""
     request_material = r.step_request
     provider_step = r.provider_step
     from agent import recording
-    projected_messages = list(frozen_surface.messages)
+    # Partial text and tool cards belong to the output being replaced on a retry.
+    projected_messages = [msg for msg in frozen_surface.messages if msg.id != pending_message_id]
     # The read scope is a hard gate: a restricted turn sends nothing before its newest user message.
     if not for_compaction and not _step_read_scope(r).history:
         start = next((i for i, message in enumerate(projected_messages) if message.id == r.last_user.id), None)
@@ -1553,6 +1560,8 @@ async def _build_projected_llm_messages(
         user_prefixes=accepted_times,
     )
     result = project(projected_messages)
+    if not for_compaction:
+        r.context_stall.capture_projection(result)
     # Before any reminder, so the recall block keeps one position
     # while this turn's steps add messages after it. Compaction
     # never sees it: a summary must not outlive a later forget.
@@ -1586,9 +1595,13 @@ async def _build_projected_llm_messages(
         )
     result = _insert_todo_notice_snapshot(result, todo_notices)
     if not for_compaction:
-        from agent.prompts.layout import quote_platform_tags, with_step_context
+        from agent.prompts.layout import quote_platform_tags
         result = await _insert_todo_pacing(result, r.session_id)
-        result = with_step_context(result, request_material.step_context)
+        previous_usage = getattr(r.last_finished, "tokens", None)
+        result = request_material.step_context.project(
+            result, input_id=r.last_user.id, replacement=frozen_surface.replacement_generation,
+            previous=previous_usage.context_position if previous_usage is not None else None,
+        )
         if r.follow_through_nudge is not None and r.step == r.follow_through_nudge[0] + 1:
             # A follow-up can quote free text from previously confirmed tool arguments.
             result.append({"role": "user", "content": quote_platform_tags(r.follow_through_nudge[1])})
@@ -1701,12 +1714,9 @@ async def _size_step_request(r: _Run) -> "_StepFlow | None":
         and not getattr(r.session, "api_key_id", None) and not r.provider_step.catalogue.scope.workflow.active
     ))
 
-    request_material.user_variant = None
-    if not r.retry_model or r.retry_model == r.original_model:
-        request_material.user_variant = getattr(r.last_user, "variant", None) or getattr(r.session, "variant", None)
     r.request_prefix = RequestPrefix(
         system=copy.deepcopy(request_material.system), tools=_freeze_provider_tools(r.provider_step.tools) or {},
-        variant=request_material.user_variant, cache_key=cache_key, native_plan=copy.deepcopy(r.provider_step.native_plan),
+        variant=r.ctx.model_variant, cache_key=cache_key, native_plan=copy.deepcopy(r.provider_step.native_plan),
         binding_digest=r.provider_step.binding.provider_digest, tool_choice="required" if r.provider_step.structured is not None else None,
     )
 
@@ -1728,7 +1738,7 @@ async def _size_step_request(r: _Run) -> "_StepFlow | None":
             reload_messages=functools.partial(_reload_surface, r),
             load_messages=functools.partial(_load_surface_messages, r),
             after_compaction=functools.partial(_trace_compaction_step, r),
-            resume_agent=r.agent_name, resume_variant=request_material.user_variant,
+            resume_agent=r.agent_name, resume_variant=r.ctx.model_variant,
         )
         if outcome == COMPACTION_EXHAUSTED:
             r.failed = True
@@ -1858,22 +1868,27 @@ async def _run_provider_step(r: _Run) -> "_StepFlow | None":
         message_id=r.assistant_info.id, turn_id=r.last_user.id, step=r.step, prefix=r.request_prefix,
         portable_base=tuple(r.ctx._native_portable_system) if provider_step.native_plan is not None else None,
         budget=r.main_budget, pressure=r.pressure, view=r.assistant_view, admit=admit,
-        project=functools.partial(_build_projected_llm_messages, r, todo_notices=material.todo_notice_snapshot),
+        project=functools.partial(_build_projected_llm_messages, r, todo_notices=material.todo_notice_snapshot,
+                                  pending_message_id=r.assistant_info.id),
         request_context=(functools.partial(r.kind_policy.request_context, r.assistant_view, r.ctx)
                          if r.assistant_view is not None else None),
     )
     provider_step.started_at = time.monotonic()
-    provider_step.result, provider_step.retries = await _run_provider_attempts(
-        functools.partial(_attempt_provider_step, r, prepare),
-        functools.partial(_checkpoint_provider_retry, r),
-        max_retries=MAX_LLM_RETRIES,
-        abort=r.abort,
-        before_attempt=functools.partial(
-            _before_provider_attempt, provider_step, prepare=prepare,
-            admit=admit if r.assistant_view is not None else None,
-            single_candidate=material.single_candidate, step_reads=r.step_reads,
-        ),
-    )
+    attempt_parts = StreamAttemptParts()
+    try:
+        provider_step.result, provider_step.retries = await _run_provider_attempts(
+            functools.partial(_attempt_provider_step, r, prepare, attempt_parts),
+            functools.partial(_checkpoint_provider_retry, r),
+            max_retries=MAX_LLM_RETRIES,
+            abort=r.abort,
+            before_attempt=functools.partial(
+                _before_provider_attempt, provider_step, prepare=prepare,
+                admit=admit if r.assistant_view is not None else None,
+                single_candidate=material.single_candidate, step_reads=r.step_reads,
+            ),
+        )
+    finally:
+        await attempt_parts.close_pending(user_id=r.user_id, run_fence=r.run_fence)
     if r.main_budget is not None and r.main_budget.error:
         await r.main_budget.reconcile_error()
         provider_step.result = StepResult(outcome=StepOutcome.ERROR, error=r.main_budget.error["message"])
@@ -2009,7 +2024,7 @@ async def _prepare_provider_attempt(
             provider_binding_digest=provider_step.binding.provider_digest,
             payload_dialect=provider_step.binding.dialect,
             tool_choice=prefix.tool_choice,
-            user_variant=request_material.user_variant,
+            user_variant=prefix.variant,
             prompt_cache_key=prefix.cache_key,
             native_plan=provider_step.native_plan,
             native_portable_tools=ctx._native_portable_tools,
@@ -2055,7 +2070,7 @@ async def _before_provider_attempt(provider_step: _ProviderStep, *, prepare, adm
         await prepare(refresh_memory=False)
 
 
-async def _attempt_provider_step(r: _Run, prepare):
+async def _attempt_provider_step(r: _Run, prepare, attempt_parts: StreamAttemptParts):
     """One provider attempt: final checks, then process_step on the frozen request."""
     request_material = r.step_request
     provider_step = r.provider_step
@@ -2112,6 +2127,7 @@ async def _attempt_provider_step(r: _Run, prepare):
         user_variant=frozen.user_variant,
         prompt_tokens=final_budget.input_tokens,
         binding=provider_step.binding,
+        attempt_parts=attempt_parts,
         prompt_cache_key=frozen.prompt_cache_key,
         # "required" makes the model pick some tool; the system
         # prompt names which one. Left unset otherwise so ordinary
@@ -2393,6 +2409,12 @@ async def _record_step_reply(r: _Run) -> "_StepFlow | None":
             reply.finish_reason, r.failed = "error", True
     r.assistant_info.finish = reply.finish_reason
     last_finished_tokens = step_token_usage(r.provider_step.result.usage, input_anchor=r.provider_step.result.input_anchor)
+    if r.provider_step.frozen is not None and r.provider_step.result.outcome is StepOutcome.CONTINUE:
+        last_finished_tokens.context_position = r.step_request.step_context.position
+    last_finished_tokens.context_progress = r.context_stall.dispatched_progress(
+        continuing=reply.finish_reason in {"tool_calls", "tool-calls", "waiting_input"},
+        portable=r.provider_step.result.portable_fallback,
+    )
     r.assistant_info.tokens = last_finished_tokens
     # The step's finish and its addition to the session-level token_usage (for
     # ContextPanel) commit in one fenced transaction: they were adjacent writes
@@ -2406,12 +2428,11 @@ async def _record_step_reply(r: _Run) -> "_StepFlow | None":
 
     # Only a step that would carry on is stopped for stalling: a stop, a
     # question or a compaction ends this iteration on its own.
-    if (r.context_stall.observe(last_finished_tokens.input)
+    if (r.context_stall.observe(last_finished_tokens.input, last_finished_tokens.context_progress)
             and reply.finish_reason not in {"stop", "aborted", "waiting_input", "compact"}):
         log.error(
-            f"Session {r.session_id}: {r.context_stall.repeats} consecutive steps re-sent a prompt "
-            f"size this session had just sent ({last_finished_tokens.input} input tokens); "
-            "the model cannot see its own progress, stopping the run"
+            "Session %s: repeated model-visible inputs and tool receipts for %s steps (%s input tokens)",
+            r.session_id, r.context_stall.repeats, last_finished_tokens.input,
         )
         r.failed = True
         bus.publish(SESSION_ERROR, {

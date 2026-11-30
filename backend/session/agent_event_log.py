@@ -349,6 +349,9 @@ def _iso(value: datetime) -> str:
 
 def public_message_state(row: Message) -> dict[str, Any]:
     """The complete public relational Message state, excluding provider wire data."""
+    tokens = deepcopy(row.tokens)
+    if isinstance(tokens, dict):
+        tokens.pop("context_progress", None)
     return _json_copy({
         "id": row.id,
         "session_id": row.session_id,
@@ -365,7 +368,7 @@ def public_message_state(row: Message) -> dict[str, Any]:
         "parent_id": row.parent_id,
         "finish": row.finish,
         "summary": row.summary,
-        "tokens": deepcopy(row.tokens),
+        "tokens": tokens,
         "error": sanitize_message_error(row.error),
         "reaction": row.reaction,
         "reaction_reason": row.reaction_reason,

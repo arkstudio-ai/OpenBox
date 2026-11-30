@@ -76,7 +76,7 @@ def _current_fingerprint() -> tuple:
                 continue
             entries.append((str(base), base.stat().st_mtime_ns))
             for md in base.rglob("SKILL.md"):
-                entries.append((str(md), host_file_digest(md, md.stat())))
+                entries.append((str(md), host_file_digest(md, md.stat(), fixed_root=True)))
                 entries.append((str(md.parent), md.parent.stat().st_mtime_ns))
         except OSError:
             # A directory that vanished mid-scan just contributes nothing.

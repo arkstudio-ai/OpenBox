@@ -1,11 +1,12 @@
 """Project a human's selected workflows into this turn's model requests."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from html import escape
 
-from agent.extensions import plugin_state, set_plugin_state
+from agent.extensions import TurnInputRefused, plugin_state, set_plugin_state
 from core.log import create_logger
 from models.message import TextPart
 from skill.provider import ScopeKey, skill_registry_for
@@ -165,8 +166,11 @@ async def _instructions(ctx, part, loaded, messages):
                 approvals.append(name)
 
     bodies = await _load_pinned(ctx, part, allowed) if allowed else {}
-    fragments = [result.output for name, result in bodies.items() if name not in loaded]
-    loaded.update({name: result.metadata["skill_sha256"] for name, result in bodies.items()})
+    fragments = []
+    for name, result in bodies.items():
+        if name not in loaded:
+            loaded[name] = result
+            fragments.append(result.output)
     if fragments:
         fragments.insert(0, "The user selected the following workflows. Follow the supplied instructions "
                             "without loading these skills again.")
@@ -178,6 +182,44 @@ async def _instructions(ctx, part, loaded, messages):
         fragments.append("Selected workflows unavailable under the current access or version: "
                          + ", ".join(escape(name) for name in missing) + ". Ask the user to reselect them.")
     return "\n\n".join(fragments)
+
+
+async def _check_body_budget(ctx, bodies):
+    """An over-budget selection will be injected again after every history summary."""
+    if not ctx.model_id:
+        return
+    from agent.model.capabilities import get_model_context_limit
+    from agent.model.llm import request_output_tokens
+    from agent.model.tool_payload import proxy_token_count
+    from core.config import get_config
+
+    config = get_config().compaction
+    window = get_model_context_limit(ctx.model_id)
+    output = request_output_tokens(ctx.model_id, ctx.model_variant)
+    limit = config.input_threshold(window, output) if config.auto else max(1, window - output)
+    # Six bytes per character bounds UTF-8 and JSON escapes in the serialized text.
+    # Most selections fit even this loose bound and never need another tokenization.
+    if 6 * sum(len(body.output) + 2 for body in bodies.values()) < limit:
+        return
+
+    # The callback can project the same authorized bytes more than once while
+    # freezing a request. Only reuse the count for those exact rendered strings.
+    from agent.prompts.layout import quote_platform_tags
+    texts = tuple(body.output for body in bodies.values())
+    previous = plugin_state(ctx, "skill.selection_measurement")
+    if previous is not None and previous[0] == texts:
+        tokens = previous[1]
+    else:
+        def count():
+            content = quote_platform_tags("\n\n".join(texts))
+            return proxy_token_count(json.dumps(content, ensure_ascii=False)[1:-1])
+
+        tokens = await asyncio.to_thread(count)
+        set_plugin_state(ctx, "skill.selection_measurement", (texts, tokens))
+    if tokens >= limit:
+        raise TurnInputRefused("SELECTED_SKILLS_TOO_LARGE",
+            f"所选 Skill 正文合计约 {tokens} tokens，已达到当前模型的输入预算 {limit} tokens。"
+            f"请拆分或缩短以下 Skill 后重新发送：{', '.join(bodies)}。")
 
 
 class SelectedSkillProjection:
@@ -208,7 +250,8 @@ class SelectedSkillProjection:
             if text:
                 additions.setdefault(user.id, []).append(TextPart(text=text))
         if loaded:
-            set_plugin_state(ctx, "skill.selected", loaded)
+            await _check_body_budget(ctx, loaded)
+            set_plugin_state(ctx, "skill.selected", {name: body.metadata["skill_sha256"] for name, body in loaded.items()})
         if not additions:
             return messages
         # Detached parts keep the instructions out of persisted history and summaries.

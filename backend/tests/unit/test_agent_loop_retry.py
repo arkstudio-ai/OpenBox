@@ -20,6 +20,7 @@ from session.agent_event_log import (
     model_prompt_shape_digest,
     model_tool_definition_digest,
 )
+from tests.unit.test_durable_questions import state  # noqa: F401
 
 
 @pytest.mark.parametrize("cancellable", [False, True])
@@ -491,3 +492,39 @@ async def test_dispatch_matches_its_durable_checkpoint_after_prefix_drift_and_tr
     assert first_record.message_id == retried_record.message_id
     assert stale_sequence < first_record.payload["event_sequence"] < retried_record.payload["event_sequence"]
     assert [(r.payload["tool_schema_digest"], r.payload["prompt_shape_digest"]) for r in rows] == dispatched_digests
+
+
+async def test_interrupted_stream_refreezes_a_selected_skill_after_it_changes(state, monkeypatch, tmp_path):
+    from agent import loop
+    from tests.replay import harness
+
+    monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
+    monkeypatch.setitem(loop._run_provider_attempts.__kwdefaults__, "delay_for", lambda *_: 0)
+    workdir = tmp_path / "workdir"
+    content = "---\nname: guide\ndescription: Demo guide\n---\nOLD_SELECTED_BODY"
+    model = harness.ScriptedModel.__call__
+
+    async def send(self, **request):
+        stream = await model(self, **request)
+        if len(self.requests) != 1:
+            return stream
+
+        async def interrupted():
+            yield await anext(stream)
+            (workdir / ".openbox/skills/guide/SKILL.md").write_text(content.replace(
+                "OLD_SELECTED_BODY", "CHANGED_SELECTED_BODY"), encoding="utf-8")
+            raise RuntimeError("Internal server error")
+
+        return interrupted()
+
+    monkeypatch.setattr(harness.ScriptedModel, "__call__", send)
+    observed = await harness.run_case({
+        "skills": {"guide": content},
+        "turns": [{"user": "Use the guide", "selected_skills": ["guide"],
+                   "replies": [{"text": "unfinished draft"}, {"text": "Please reselect the guide."}]}],
+    }, monkeypatch, workdir)
+    first, retry = [str(req["body"]["messages"]) for req in observed["requests"]]
+    assert "OLD_SELECTED_BODY" in first
+    assert "OLD_SELECTED_BODY" not in retry and "CHANGED_SELECTED_BODY" not in retry
+    assert "unfinished draft" not in retry
+    assert "reselect" in retry

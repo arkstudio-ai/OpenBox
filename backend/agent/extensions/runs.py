@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from core.log import create_logger
-from .contracts import HoldPoint, Outcome, REFUSALS, RecoveryPhase, Refusal, StepRefused, StoppedReply, UnhandledClaim
+from .contracts import HoldPoint, Outcome, REFUSALS, RecoveryPhase, Refusal, StepRefused, StoppedReply, TurnInputRefused, UnhandledClaim
 from .registry import extensions
 
 log = create_logger("agent.extensions")
@@ -43,6 +43,8 @@ def refusal_of(error: BaseException) -> Refusal | None:
     A classifier that raises has no opinion: it is logged and the next one is
     asked, so its failure never replaces ``error`` in the handler that asked.
     """
+    if isinstance(error, TurnInputRefused):
+        return Refusal(Outcome.FAIL_TURN, error.code, error.message, plugin="kernel")
     if isinstance(error, StepRefused):
         return Refusal(Outcome.FAIL_STEP, error.code, str(error), plugin="kernel")
     for classifier in extensions().outcome_classifiers:

@@ -22,6 +22,7 @@ from skill.provider import (
     SkillRegistry,
     SkillScopeMismatch,
     SkillSnapshotStale,
+    catalogue_observation,
 )
 from tool.skill_tool import build_skill_tools_with_listing, skill_tool
 from tool.tool import ToolContext
@@ -474,6 +475,29 @@ async def test_legacy_unscoped_sandbox_object_binds_to_its_first_user():
         await provider.observe(ScopeKey(user_id="bob"))
 
 
+async def test_unversioned_catalogue_keeps_the_same_selection_until_its_rows_change():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    rows = [{"name": "inventory", "description": "Count stock"}]
+    sandbox = SimpleNamespace(
+        list_skills=AsyncMock(return_value=rows),
+        get_skill=AsyncMock(return_value={"name": "inventory", "content": "Read the ledger"}),
+    )
+    provider = SandboxCatalogueSkillProvider(sandbox)
+    scope = ScopeKey(user_id="alice")
+    with catalogue_observation(sandbox, "stale", {"skills": rows}):
+        selected = await provider.observe(scope)
+    candidate, = selected.candidates
+    loaded = await provider.load(scope, candidate, revision=selected.revision)
+    assert loaded.content == "Read the ledger"
+
+    rows[0]["package_digest"] = "replacement"
+    with pytest.raises(SkillSnapshotStale):
+        await provider.load(scope, candidate, revision=selected.revision)
+    sandbox.get_skill.assert_awaited_once_with("inventory")
+
+
 @pytest.mark.asyncio
 async def test_personal_library_is_a_ranked_user_provider_not_an_ad_hoc_merge():
     sandbox = ScopedSandbox("alice")
@@ -573,11 +597,16 @@ async def test_host_observe_rechecks_revision_after_reading_candidates(
 
 
 @pytest.mark.asyncio
-async def test_host_revision_detects_same_size_edit_with_preserved_mtime(tmp_path):
+@pytest.mark.parametrize("fixed", [True, False])
+async def test_host_revision_detects_same_size_edit_with_preserved_mtime(tmp_path, fixed, monkeypatch):
+    import skill.provider as module
+    now = module.time.time_ns()
+    monkeypatch.setattr(module.time, "time_ns", lambda: now + 10_000_000_000)
     _write_skill(tmp_path, "first")
     skill_md = tmp_path / ".openbox" / "skills" / "demo" / "SKILL.md"
     registry = SkillRegistry()
-    registry.register(HostFilesystemSkillProvider("project", 10, project=True))
+    roots = [tmp_path / ".openbox" / "skills"] if fixed else []
+    registry.register(HostFilesystemSkillProvider("project", 10, project=True, roots=roots))
     scope = ScopeKey(user_id="u", project_id="p", workdir=str(tmp_path))
     try:
         first = await registry.snapshot(scope)
@@ -593,3 +622,114 @@ async def test_host_revision_detects_same_size_edit_with_preserved_mtime(tmp_pat
         assert (await registry.load(current, "demo", scope=scope)).content == "other"
     finally:
         await registry.dispose()
+
+@pytest.mark.asyncio
+async def test_fixed_directory_membership_replacement_and_failed_scan(tmp_path, monkeypatch):
+    import skill.provider as module
+
+    root = tmp_path / ".openbox" / "skills"
+    _write_skill(tmp_path, "first")
+    md = root / "demo" / "SKILL.md"
+    other = root / "nested" / "new" / "SKILL.md"
+    other.parent.mkdir(parents=True)
+    provider = HostFilesystemSkillProvider("fixed", 10, roots=[root])
+    scope = ScopeKey(user_id="owner")
+    registry = SkillRegistry()
+    registry.register(provider)
+    now = module.time.time_ns()
+    monkeypatch.setattr(module.time, "time_ns", lambda: now + 10_000_000_000)
+    original = await registry.snapshot(scope)
+    assert (await registry.load(original, "demo")).content == "first"
+
+    # An existing subdirectory changes without mutating the configured root.
+    other.write_text("---\nname: another\n---\nNew.")
+    added = await registry.snapshot(scope)
+    assert added.selection("another") is not None and added.revision != original.revision
+    other.unlink()
+    assert (await registry.snapshot(scope)).selection("another") is None
+
+    # Atomic replacement at the same path, with the same length and mtime.
+    old = md.stat()
+    replacement = md.with_suffix(".replacement")
+    replacement.write_text(md.read_text().replace("first", "other"))
+    os.utime(replacement, ns=(old.st_atime_ns, old.st_mtime_ns))
+    replacement.replace(md)
+    with pytest.raises(SkillSnapshotStale):
+        await registry.load(original, "demo")
+    current = await registry.snapshot(scope)
+    assert (await registry.load(current, "demo")).content == "other"
+
+    # Even loss of access to an empty subtree invalidates a warm observation.
+    scandir = os.scandir
+    def fail_subdirectory(path):
+        if path == other.parent:
+            raise PermissionError("directory unavailable")
+        return scandir(path)
+    with monkeypatch.context() as blocked:
+        blocked.setattr(os, "scandir", fail_subdirectory)
+        stale = await registry.snapshot(scope)
+        assert stale.stale and not stale.complete
+        assert any(d.code == "host_scan_failed" for d in stale.diagnostics)
+        with pytest.raises(SkillSnapshotStale):
+            await registry.load(current, "demo")
+    recovered = await registry.snapshot(scope)
+    assert recovered.complete and (await registry.load(recovered, "demo")).content == "other"
+    await registry.dispose()
+
+
+@pytest.mark.parametrize(("fixed", "age", "ino", "ctime", "reads"), [
+    (True, 5, 42, 1_000_000_001, 1),   # Stable fixed installation.
+    (False, 5, 42, 1_000_000_001, 2),  # Per-workspace candidates stay request-local.
+    (True, 0, 42, 1_000_000_001, 2),   # A recent write within one clock tick.
+    (True, 5, 42, 1_000_000_000, 2),   # A coarse clock.
+    (True, 5, 0, 1_000_000_001, 2),    # No usable file identity.
+])
+def test_host_digest_reuse_and_invalidation(tmp_path, monkeypatch, fixed, age, ino, ctime, reads):
+    from types import SimpleNamespace
+    import skill.provider as module
+    from db.read_memo import ReadMemo, reading
+
+    md = tmp_path / "SKILL.md"
+    md.write_bytes(b"guide")
+    stat = SimpleNamespace(st_dev=1, st_ino=ino, st_ctime_ns=ctime, st_mtime_ns=1, st_size=5)
+    monkeypatch.setattr(module.time, "time_ns", lambda: ctime + age * 1_000_000_000)
+    original = module.hashlib.file_digest
+    calls = []
+    def count(file, algorithm):
+        calls.append(file.name)
+        return original(file, algorithm)
+    monkeypatch.setattr(module.hashlib, "file_digest", count)
+    with monkeypatch.context() as clock:
+        clock.setattr(os, "fstat", lambda fd: stat)
+        for _ in range(2):
+            memo = ReadMemo()
+            with reading(memo):
+                for _ in range(2):
+                    assert module.host_file_digest(md, stat, fixed_root=fixed) == module.hashlib.sha256(b"guide").hexdigest()
+            memo.close()
+        expected = reads if os.name == "posix" else 2
+        assert len(calls) == expected
+        HostFilesystemSkillProvider("fixed", 1, roots=[tmp_path]).invalidate()
+        module.host_file_digest(md, stat, fixed_root=fixed)
+        assert len(calls) == expected + 1
+
+
+def test_file_changed_during_digest_cannot_seed_the_cache(tmp_path, monkeypatch):
+    import skill.provider as module
+
+    md = tmp_path / "SKILL.md"
+    md.write_bytes(b"original")
+    before = md.stat()
+    monkeypatch.setattr(module.time, "time_ns", lambda: before.st_ctime_ns + 10_000_000_000)
+    read = module.hashlib.file_digest
+    def rewrite(file, algorithm):
+        digest = read(file, algorithm)
+        md.write_bytes(b"replacement")
+        return digest
+    with monkeypatch.context() as racing:
+        racing.setattr(module.hashlib, "file_digest", rewrite)
+        with pytest.raises(OSError, match="changed while hashing"):
+            module.host_file_digest(md, before, fixed_root=True)
+    with pytest.raises(OSError, match="changed while hashing"):
+        module.host_file_digest(md, before, fixed_root=True)
+    assert module.host_file_digest(md, md.stat(), fixed_root=True) == module.hashlib.sha256(b"replacement").hexdigest()

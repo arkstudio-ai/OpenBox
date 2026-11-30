@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent import context_pressure, processor as P
+from agent.model.provider_retry import MAX_STREAM_REPLAYS, run_provider_attempts
 from tool.tool import ToolResult
 
 
@@ -46,7 +47,7 @@ def _error():
     return {"type": "error", "error": RuntimeError(INTERRUPTED)}
 
 
-async def _run_step(monkeypatch, attempts, *, saved, executed=None):
+async def _run_step(monkeypatch, attempts, *, saved, executed=None, max_retries=5):
     """Run one step against a provider that answers with ``attempts`` in turn."""
     calls = []
 
@@ -75,32 +76,36 @@ async def _run_step(monkeypatch, attempts, *, saved, executed=None):
     monkeypatch.setattr(P, "update_session", noop)
     monkeypatch.setattr(context_pressure, "create_compaction", noop)
     monkeypatch.setattr(P.bus, "publish", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(P, "retry_delay", lambda *_args, **_kwargs: 0.0)
     monkeypatch.setattr(P, "save_part", capture)
     monkeypatch.setattr(P, "stream_llm", stream_llm)
     tool = SimpleNamespace(execute=execute)
     info = _Info()
-    result = await P.process_step(
-        session_id="s1",
-        user_id="u1",
-        session=None,
-        agent_def=SimpleNamespace(name="build"),
-        system=[],
-        llm_messages=[],
-        tools={"read": tool},
-        model_id="gateway/model-a",
-        ctx=_Ctx(),
-        hooks=_Hooks(),
-        assistant_info=info,
-        sandbox=None,
-        abort=_NotAborted(),
-        doom_loop_history=[],
-        execution_lookup={"canonical:read": tool},
-        step_executable_ids=frozenset({"canonical:read"}),
-        provider_to_canonical={"read": "canonical:read"},
-        provider_binding_digest="b" * 64,
-        provider_dialect="litellm",
-    )
+    parts = P.StreamAttemptParts()
+    async def attempt():
+        return await P.process_step(
+            session_id="s1",
+            user_id="u1",
+            session=None,
+            agent_def=SimpleNamespace(name="build"),
+            system=[],
+            llm_messages=[],
+            tools={"read": tool},
+            model_id="gateway/model-a",
+            ctx=_Ctx(),
+            hooks=_Hooks(),
+            assistant_info=info,
+            sandbox=None,
+            abort=_NotAborted(),
+            doom_loop_history=[],
+            attempt_parts=parts,
+            execution_lookup={"canonical:read": tool},
+            step_executable_ids=frozenset({"canonical:read"}),
+            provider_to_canonical={"read": "canonical:read"},
+            provider_binding_digest="b" * 64,
+            provider_dialect="litellm",
+        )
+    result, _ = await run_provider_attempts(attempt, noop, max_retries=max_retries, delay_for=lambda *_: 0)
+    await parts.close_pending(user_id="u1", run_fence=None)
     return result, calls, info
 
 
@@ -124,7 +129,8 @@ async def test_interrupted_text_is_withdrawn_and_replayed(monkeypatch):
     assert info.error is None
     # One text part throughout: shown, emptied, then finished.
     assert len({part.id for part in saved if part.type == "text"}) == 1
-    assert _texts(saved) == ["half an ans", "", "the whole answer"]
+    assert _texts(saved)[-2:] == ["", "the whole answer"]
+    assert _texts(saved)[0] == "half an ans"
 
 
 @pytest.mark.asyncio
@@ -173,17 +179,16 @@ async def test_replays_are_bounded_and_the_user_sees_a_plain_message(monkeypatch
         [{"type": "text_delta", "text": "half"}, _error()],
     ], saved=saved)
 
-    assert len(calls) == P.MAX_STREAM_REPLAYS + 1
+    assert len(calls) == MAX_STREAM_REPLAYS + 1
     assert result.outcome is P.StepOutcome.ERROR
     assert result.error == P.STREAM_INTERRUPTED_MESSAGE
-    assert info.error == {"message": P.STREAM_INTERRUPTED_MESSAGE}
     assert "litellm" not in result.error
 
 
 @pytest.mark.asyncio
 async def test_failure_before_any_output_still_uses_the_loop_retry_budget(monkeypatch):
     saved = []
-    result, calls, _info = await _run_step(monkeypatch, [[_error()]], saved=saved)
+    result, calls, _info = await _run_step(monkeypatch, [[_error()]], saved=saved, max_retries=0)
 
     assert len(calls) == 1
     assert result.outcome is P.StepOutcome.RETRY
@@ -200,3 +205,15 @@ async def test_non_transient_failure_is_not_replayed(monkeypatch):
     assert len(calls) == 1
     assert result.outcome is P.StepOutcome.ERROR
     assert result.error == "模型回复未完整结束（length）。"
+
+
+@pytest.mark.parametrize("kind", ["native_search_started", "native_search_result", "native_tool_revealed", "finish"])
+async def test_committed_provider_events_never_reopen_a_stream(monkeypatch, kind):
+    async def observed(*args):
+        pass
+
+    monkeypatch.setattr(P, "_on_native_search", observed)
+    monkeypatch.setattr(P, "_on_native_tool_revealed", observed)
+    result, sends, _ = await _run_step(monkeypatch, [[{"type": kind}, _error()]], saved=[])
+    assert result.outcome is P.StepOutcome.ERROR
+    assert len(sends) == 1

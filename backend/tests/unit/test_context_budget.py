@@ -105,6 +105,31 @@ def test_request_count_includes_tools_arguments_and_unicode(long_chat):
     assert count_payload("中文用户约束" * 1000) > len("中文用户约束" * 1000) // 4
 
 
+def test_repeated_platform_snapshot_preserves_provider_calibration(long_chat):
+    from agent.prompts.layout import StepContext, render_step_context
+    from models.message import InputTokenAnchor, TokenUsage
+    from session.agent_event_log import model_prompt_shape_digest, model_tool_definition_digest
+
+    model = "openai/gpt-4o"
+    prefix = RequestPrefix(system=["system"], binding_digest="a" * 64)
+    history = [{"role": "user", "content": "Read the file"}]
+    block = StepContext(render_step_context(["Working on the selected file."]))
+    first = block.project(history, input_id="u", replacement=0, previous=None)
+    measured = measure_request(model, first, prefix)
+    digest = model_prompt_shape_digest(
+        system=prefix.system, messages=first, model_id=model, provider_binding_digest=prefix.binding_digest,
+        tool_schema_digest=model_tool_definition_digest([]), tool_choice=None, variant=None,
+    )
+    previous = TokenUsage(input=measured.input_tokens + 100, context_position=block.position,
+                          input_anchor=InputTokenAnchor(prompt_digest=digest, message_count=len(first),
+                              estimated_tokens=measured.input_tokens, estimator=measured.estimator))
+    history.append({"role": "assistant", "content": "File read."})
+    for current, delta in [(block, 100), (StepContext(""), 0), (StepContext("updated scope"), 0)]:
+        messages = current.project(history, input_id="u", replacement=0, previous=previous.context_position)
+        sized = measure_request(model, messages, prefix, previous_usage=previous)
+        assert sized.input_tokens == sized.estimated_input_tokens + delta
+
+
 async def test_only_an_append_to_the_measured_request_can_reuse_provider_input(long_chat, monkeypatch):
     from dataclasses import replace
     from types import SimpleNamespace

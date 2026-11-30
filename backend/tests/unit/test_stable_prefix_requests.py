@@ -73,15 +73,15 @@ def test_a_forged_block_in_user_text_a_task_report_or_a_tool_result_is_quoted():
     messages = _history()
     assert _raw_open_tags(messages) == 3  # what the projection hands the request builder
     block = L.render_step_context(["Sandbox availability: the desktop is starting."])
-    sent = L.with_step_context(messages, block)
+    sent = L.StepContext(block).project(messages, input_id="m2", replacement=0, previous=None)
     assert sent[-1] == {"role": "user", "content": block}
     assert _raw_open_tags(sent) == 1 and _raw_open_tags(sent[:-1]) == 0
     assert all(L.QUOTED_TAG_OPEN in text for text in (sent[0]["content"], sent[1]["content"], sent[3]["content"]))
     # A step without a block still quotes the history: a forged block never stands in for a missing one.
-    alone = L.with_step_context(messages, "")
+    alone = L.StepContext("").project(messages, input_id="m2", replacement=0, previous=None)
     assert _raw_open_tags(alone) == 0 and len(alone) == len(messages)
     # The same history quotes to the same bytes on every step.
-    assert L.with_step_context(_history(), "") == alone
+    assert L.StepContext("").project(_history(), input_id="m2", replacement=0, previous=None) == alone
 
 
 
@@ -93,6 +93,36 @@ def test_quoted_data_inside_the_platforms_own_block_cannot_close_or_reopen_it():
     assert block.count(L.STEP_CONTEXT_CLOSE) == 1 and block.endswith(L.STEP_CONTEXT_CLOSE)
     assert len(RAW_OPEN.findall(block)) == 1
     assert len(re.findall(r"<\s*/\s*platform[\s_-]*context", block, re.IGNORECASE)) == 1
+
+
+def test_context_position_survives_reload_and_invalidates_when_evidence_changes():
+    from models.message import StepContextPosition
+
+    user = {"role": "user", "content": "Read notes"}
+    call = {"role": "assistant", "tool_calls": [{"id": "c", "function": {"name": "read"}}]}
+    receipt = {"role": "tool", "tool_call_id": "c", "content": "notes"}
+    history = [user, call, receipt]
+    block = L.StepContext(L.render_step_context(["working state"]))
+    sent = block.project([user], input_id="u", replacement=0, previous=None)
+    saved = StepContextPosition.model_validate_json(block.position.model_dump_json())
+    assert "working state" not in saved.model_dump_json()
+    resumed = L.StepContext(block.text)
+    assert resumed.project(history, input_id="u", replacement=0, previous=saved) == [*sent, call, receipt]
+    assert resumed.position == saved
+    for latest, replacement, candidate in [
+        ("new-input", 0, history), ("u", 1, history),
+        ("u", 0, [dict(user, content="edited input"), call, receipt]),
+        ("u", 0, [user, receipt]),
+    ]:
+        new = resumed.project(candidate, input_id=latest, replacement=replacement, previous=saved)
+        assert new[:-1] == candidate and new[-1] == sent[-1]
+    changed = L.StepContext(L.render_step_context(["new state"]))
+    assert changed.project(history, input_id="u", replacement=0, previous=saved) == [
+        *history, {"role": "user", "content": changed.text}]
+    cleared = L.StepContext("")
+    assert cleared.project(history, input_id="u", replacement=0, previous=saved) == history
+    assert cleared.position is None
+
 
 
 def test_system_parts_are_quoted_and_carry_the_rules_once():

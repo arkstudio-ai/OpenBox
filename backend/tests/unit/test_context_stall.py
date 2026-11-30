@@ -7,7 +7,16 @@ a healthy video-production turn: the prompt grows with every tool result. At
 200, and for 140 calls the count alternated between two values while the model
 re-asked a question the user had already answered, again and again.
 """
-from agent.context_stall import ContextStallDetector
+import pytest
+
+from tests.unit.test_durable_questions import state  # noqa: F401
+from agent.context.stall import ContextStallDetector
+
+
+def projected_progress(messages, *, portable=False):
+    detector = ContextStallDetector()
+    detector.capture_projection(messages)
+    return detector.dispatched_progress(continuing=True, portable=portable)
 
 # UTC time and input tokens of each model call, in order.
 _INCIDENT = """
@@ -53,10 +62,17 @@ FROZEN_FROM = "01:30:34"
 RUN_STARTS = ["01:30:20", "01:31:14", "01:34:46", "01:42:46", "01:59:00", "02:07:23"]
 
 
+def _progress_at(time):
+    # The trace recorded counts, not bodies. Reconstruct the known page boundary
+    # with a changing receipt before the freeze and the last visible receipt after.
+    receipt = min(time, FROZEN_FROM)
+    return projected_progress([{"role": "tool", "tool_call_id": receipt, "content": "ok"}])
+
+
 def _replay(calls, detector=None):
     detector = detector or ContextStallDetector()
     for time, tokens in calls:
-        if detector.observe(tokens):
+        if detector.observe(tokens, _progress_at(time)):
             return time
     return None
 
@@ -81,8 +97,8 @@ def test_a_resumed_run_picks_the_streak_up_from_seeded_steps():
     for index, start in enumerate(RUN_STARTS):
         end = RUN_STARTS[index + 1] if index + 1 < len(RUN_STARTS) else "99:99:99"
         detector = ContextStallDetector()
-        for _, tokens in [call for call in CALLS if call[0] < start][-detector.window:]:
-            detector.observe(tokens)
+        for time, tokens in [call for call in CALLS if call[0] < start][-detector.window:]:
+            detector.observe(tokens, _progress_at(time))
         stopped_at = _replay([call for call in CALLS if start <= call[0] < end], detector)
         if stopped_at:
             break
@@ -106,18 +122,46 @@ def test_isolated_repeats_do_not_add_up():
 
 def test_steps_without_usage_neither_count_nor_reset():
     detector = ContextStallDetector(threshold=3)
-    assert not detector.observe(5_000)
-    assert not detector.observe(5_000)
-    assert not detector.observe(0)
-    assert not detector.observe(None)
-    assert not detector.observe(5_000)
-    assert detector.observe(5_000)
+    assert not detector.observe(5_000, "same input")
+    assert not detector.observe(5_000, "same input")
+    assert not detector.observe(0, "same input")
+    assert not detector.observe(None, "same input")
+    assert not detector.observe(5_000, "same input")
+    assert detector.observe(5_000, "same input")
 
 
-async def test_the_loop_stops_a_run_that_keeps_resending_one_prompt(monkeypatch):
-    # Wiring, not arithmetic: steps that end in tool_calls with the same input
-    # size every time must end the run after STALL_STEPS repeats, with an error
-    # the chat can show, instead of calling the model until max_steps.
+def test_equal_size_requests_with_new_user_or_tool_progress_do_not_stall():
+    detector = ContextStallDetector()
+    inputs = [{"role": "user", "content": "same text"}]
+    for step in range(20):
+        assert not detector.observe(1000, projected_progress(inputs))
+        inputs.append({"role": "user", "content": "same text"})
+    for step in range(20):
+        receipt = {"role": "tool", "tool_call_id": "same-id", "content": f"result {step:02d}"}
+        assert not detector.observe(1000, projected_progress([*inputs, receipt]))
+
+
+def test_changed_middle_receipt_remains_evidence_when_the_last_result_is_unchanged():
+    fixed = {"role": "tool", "tool_call_id": "second", "content": "kept"}
+    first = {"role": "tool", "tool_call_id": "first", "content": "before"}
+    assert projected_progress([first, fixed]) != projected_progress([{**first, "content": "after!"}, fixed])
+
+
+def test_native_and_fallback_have_separate_proofs_and_legacy_rows_break_the_streak():
+    detector = ContextStallDetector(threshold=2)
+    inputs = [{"role": "user", "content": "same"}]
+    proof = projected_progress(inputs)
+    assert not detector.observe(1000, proof)
+    assert not detector.observe(1000, proof)
+    native_inputs = [*inputs, {"_responses_input_items": [{"type": "function_call_output"}]}]
+    assert projected_progress(native_inputs) != projected_progress(native_inputs, portable=True) == proof
+    assert not detector.observe(1000, None)
+    assert not detector.observe(1000, proof)
+
+
+@pytest.mark.parametrize("advances", [False, True])
+async def test_the_loop_only_stops_equal_size_steps_when_the_model_sees_no_progress(monkeypatch, advances):
+    # A flat usage count is normal while equivalent-size new results arrive.
     import asyncio
     from unittest.mock import AsyncMock
     from uuid import uuid4
@@ -152,18 +196,48 @@ async def test_the_loop_stops_a_run_that_keeps_resending_one_prompt(monkeypatch)
     events = []
     monkeypatch.setattr("bus.bus.publish", lambda event, data: events.append((event, data)))
     calls = 0
+    if not advances:
+        # Recreate a page stuck on the original user input while new tool
+        # receipts continue to commit to the real session and Event Log.
+        project = loop._to_llm_messages
+        monkeypatch.setattr(loop, "_to_llm_messages", lambda *args, **kw: project(*args, **kw)[:1])
 
     async def stream(**kwargs):
         nonlocal calls
         calls += 1
         yield {"type": "text_delta", "text": "再分析一下音频。"}
-        yield {"type": "finish", "reason": "tool_calls", "usage": {"input": 206_987, "output": 200}}
+        if not advances or calls <= STALL_STEPS + 1:
+            # Unknown tools still produce honest, model-visible error receipts.
+            yield {"type": "tool_call", "tool": "unknown_lookup", "args": {}, "call_id": f"call_{calls}"}
+        finish = "stop" if advances and calls == STALL_STEPS + 2 else "tool_calls"
+        yield {"type": "finish", "reason": finish, "usage": {"input": 206_987, "output": 200}}
 
     monkeypatch.setattr(processor, "stream_llm", stream)
     await loop.run_loop(session.id, user_id=user["id"])
     if loop._background_tasks:
         await asyncio.gather(*list(loop._background_tasks))
 
-    assert calls == STALL_STEPS + 1
+    assert calls == STALL_STEPS + (2 if advances else 1)
     errors = [data["error"] for event, data in events if event == SESSION_ERROR]
-    assert [error["code"] for error in errors] == ["CONTEXT_STALLED"]
+    assert [error["code"] for error in errors] == ([] if advances else ["CONTEXT_STALLED"])
+
+
+async def test_restore_reads_only_persisted_proof_in_the_owned_session(state):
+    from datetime import timedelta
+    from db.base import get_db_session
+    from db.models.message import Message
+    from question import runtime
+
+    proof = projected_progress([{"role": "user", "content": "continue"}])
+    start = runtime.now()
+    async with get_db_session() as db:
+        for i in range(4):
+            db.add(Message(id=f"proof-{i}", session_id="s1", user_id="u1", role="assistant",
+                           finish="waiting_input" if i == 3 else "tool_calls",
+                           tokens={"input": 100, **({"context_progress": proof} if i > 0 else {})},
+                           created_at=start + timedelta(seconds=i)))
+    detector = ContextStallDetector(threshold=3)
+    async with get_db_session() as db:
+        await detector.restore(db, "s1", "u1")
+    assert detector.repeats == 2
+    assert detector.observe(100, proof)

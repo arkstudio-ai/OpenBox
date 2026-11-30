@@ -1090,7 +1090,7 @@ current_turn_budget: ContextVar[TurnBudget | None] = ContextVar("turn_budget", d
 
 
 class TurnInputRefused(Exception):
-    """A session kind refuses the turn's input before anything runs (``open_turn_budget``).
+    """The turn input cannot be dispatched, including after a request is rebuilt.
 
     The loop closes the turn once, with ``code`` and ``message`` as the error of
     a step that dispatches nothing; recovery does not retry it.

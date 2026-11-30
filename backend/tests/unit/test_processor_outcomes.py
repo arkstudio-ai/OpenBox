@@ -63,8 +63,6 @@ def stub_side_effects(monkeypatch):
     monkeypatch.setattr(context_pressure, "create_compaction", anoop)
     monkeypatch.setattr(P, "_history_for_compaction", anoop)
     monkeypatch.setattr(P.bus, "publish", lambda *a, **k: None)
-    # A stream that breaks off part-way is replayed; do not wait between tries.
-    monkeypatch.setattr(P, "retry_delay", lambda *a, **k: 0.0)
 
 
 def fake_stream(events=None, raises=None, raises_after=None):
@@ -348,12 +346,11 @@ async def test_empty_timeout_retries_only_before_response_progress(monkeypatch, 
         if partial else {"raises": error}))
     assert result.outcome is (StepOutcome.ERROR if partial else StepOutcome.RETRY)
     assert result.retry_reason == (None if partial else "Timeout")
-    # After output began the step replays the response itself; once that is
-    # exhausted the user reads a plain message, not the SDK exception name.
+    # Direct callers cannot schedule another admitted attempt.
     assert result.error == (P.STREAM_INTERRUPTED_MESSAGE if partial else "ReadTimeout")
 
 
-async def test_text_delta_then_read_error_is_terminal_after_bounded_replays(monkeypatch):
+async def test_direct_processor_never_resends_after_partial_text(monkeypatch):
     calls = []
     stream = fake_stream(
         events=[{"type": "text_delta", "text": "already visible"}],
@@ -372,10 +369,7 @@ async def test_text_delta_then_read_error_is_terminal_after_bounded_replays(monk
         abort=NotAborted(), doom_loop_history=[],
     )
 
-    # The step replays the interrupted response itself, a bounded number of
-    # times, and never hands a partially consumed response to the loop's
-    # retry budget.
-    assert len(calls) == P.MAX_STREAM_REPLAYS + 1
+    assert len(calls) == 1
     assert result.outcome is StepOutcome.ERROR
     assert result.retry_reason is None
     assert result.error == P.STREAM_INTERRUPTED_MESSAGE

@@ -498,3 +498,37 @@ async def test_recovered_legacy_main_trigger_closes_without_an_infinite_retry(mo
         assert (await verify_agent_event_parity(main.id, user_id=owner)).ok
     finally:
         await lease.release(session_status="idle")
+
+
+@pytest.mark.parametrize("request_limit", [1, 2])
+async def test_partial_stream_replay_uses_a_fresh_budget_and_checkpoint(monkeypatch, request_limit):
+    _, owner, _, main, first = await runtime(monkeypatch, model_requests=request_limit)
+    monkeypatch.setitem(loop._run_provider_attempts.__kwdefaults__, "delay_for", lambda *_: 0)
+    sent = []
+
+    async def stream(**request):
+        sent.append(request["messages"])
+        if len(sent) == 1:
+            yield {"type": "text_delta", "text": "provisional-marker"}
+            yield {"type": "tool_call_start", "index": 0, "tool": "read", "call_id": "unstarted"}
+            yield {"type": "error", "error": RuntimeError("Internal server error")}
+        else:
+            yield {"type": "text_delta", "text": "Ready"}
+            yield {"type": "finish", "reason": "stop", "usage": {"output": 1}}
+
+    monkeypatch.setattr(processor, "stream_llm", stream)
+    await run(main, owner)
+    assert len(sent) == request_limit
+    async with get_db_session() as db:
+        for kind in ("assistant.budget.request", "model.requested"):
+            assert await db.scalar(select(func.count()).select_from(AgentEvent).where(
+                AgentEvent.session_id == main.id, AgentEvent.kind == kind)) == request_limit
+        card = (await db.scalars(select(Part).where(Part.session_id == main.id, Part.type == "tool"))).one()
+        assert card.data["status"] == "error"
+        assert card.data["metadata"]["recovery_code"] == "tool_not_started"
+    if request_limit == 1:
+        await assert_failed(main, owner, first["inbox_id"])
+    else:
+        assert "provisional-marker" not in repr(sent[1])
+        assert "unstarted" not in repr(sent[1])
+        assert (await verify_agent_event_parity(main.id, user_id=owner)).ok

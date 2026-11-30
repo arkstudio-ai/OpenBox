@@ -596,6 +596,8 @@ class ResponsesAdapter:
                                 await run.capture.route_changed("native_feature_unsupported")
                                 outcome = "native_fallback"
                                 async for event in native.portable():
+                                    if event["type"] == "finish":
+                                        event = {**event, "portable_fallback": True}
                                     yield event
                                 return
                         log.error(

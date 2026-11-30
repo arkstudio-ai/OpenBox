@@ -1,24 +1,11 @@
-"""Retry loops of one provider step: the step's retry budget and mid-stream replay.
-
-``agent/retry.py`` classifies errors (``is_retryable``, ``is_context_overflow``)
-and computes backoff (``retry_delay``). This module owns the two loops that
-apply them, which used to be written inline in ``run_loop`` and
-``process_step``:
-
-- ``run_provider_attempts`` retries a whole persisted step while the provider
-  produced nothing (``StepOutcome.RETRY``), within an attempt and time budget;
-- ``replay_interrupted_stream`` replays a response that broke off part-way,
-  before any of its tool calls ran.
-
-Neither knows about products. Callers pass in what is specific to them: the
-exceptions that end the attempts without a retry, the logging, withdrawing a
-partial response and the wait before a replay.
-"""
+"""Attempt and time budgets for all transport retries of one persisted step."""
 from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import aclosing
+from dataclasses import replace
 
 from agent.model.retry import is_context_overflow, is_retryable, retry_delay
 from agent.step_result import StepOutcome, StepResult
@@ -59,7 +46,7 @@ async def run_provider_attempts(
     when it returns None (or is not given) the exception propagates.
     Returns ``(result, retries)``.
     """
-    retries = 0
+    retries = interrupted_retries = 0
     started = time.monotonic()
     while True:
         if abort is not None and abort.is_set():
@@ -76,6 +63,8 @@ async def run_provider_attempts(
             if stopped is None:
                 raise
             return stopped, retries
+        if result.interrupted and interrupted_retries >= MAX_STREAM_REPLAYS:
+            return replace(result, outcome=StepOutcome.ERROR), retries
         if result.outcome is not StepOutcome.RETRY or retries >= max_retries:
             return result, retries
         delay = delay_for(retries + 1, getattr(result, "retry_error", None))
@@ -84,6 +73,8 @@ async def run_provider_attempts(
         if time.monotonic() - started + delay >= retry_window_seconds:
             return result, retries
         retries += 1
+        if result.interrupted:
+            interrupted_retries += 1
         await on_retry(retries, max_retries, delay, result)
         # Backoff is application-controlled waiting, not model/network IO.
         # Keep it in internal_ms, but expose it separately from active work.
@@ -115,58 +106,39 @@ async def run_provider_attempts(
                 await asyncio.gather(sleep_task, abort_task, return_exceptions=True)
 
 
-async def replay_interrupted_stream(
-    open_stream: Callable[[], AsyncIterator[dict]],
-    *,
-    stop_requested: Callable[[], bool],
-    on_interrupted: Callable[[int, Exception], Awaitable[None]],
-    max_replays: int = MAX_STREAM_REPLAYS,
-) -> AsyncIterator[dict]:
-    """Stream one response, replaying it when it breaks off part-way.
+class InterruptedStream(Exception):
+    """A transient transport failure after provisional output, before any irreversible event."""
 
-    Only a transient failure of a response that was already under way
-    is handled here. A request that produced nothing keeps using the
-    loop's retry budget, and every other error is passed through.
-    ``open_stream`` opens a fresh provider stream; ``on_interrupted(replays,
-    error)`` runs before each replay (withdraw the partial output, wait).
-    """
-    replays = 0
-    while True:
-        progressed = False
-        replay_safe = True
-        interrupted: Exception | None = None
-        llm_stream = open_stream()
+    def __init__(self, error: Exception):
+        super().__init__(str(error))
+        self.error = error
 
-        def replayable(error: Exception) -> bool:
-            return bool(
-                progressed
-                and replay_safe
-                and replays < max_replays
-                and not stop_requested()
-                and not is_context_overflow(str(error))
-                and is_retryable(error)
-            )
 
-        try:
-            async for event in llm_stream:
-                kind = event["type"]
-                if kind == "error":
-                    if replayable(event["error"]):
-                        interrupted = event["error"]
-                        break
-                elif kind in _REPLAY_UNSAFE_EVENTS:
-                    replay_safe = False
-                progressed = progressed or kind != "error"
-                yield event
-        except Exception as error:
-            # The same break-off can surface as a raised transport
-            # error (a read timeout or reset) instead of an envelope.
-            if not replayable(error):
+async def provider_events(stream: AsyncIterator[dict]) -> AsyncIterator[dict]:
+    """Read one stream. Only transport failures can request a replay of provisional parts."""
+    progressed = False
+    safe = True
+
+    def interrupted(error: Exception) -> bool:
+        return progressed and safe and not is_context_overflow(str(error)) and bool(is_retryable(error))
+
+    async with aclosing(stream):
+        while True:
+            try:
+                event = await anext(stream)
+            except StopAsyncIteration:
+                return
+            except Exception as error:
+                if interrupted(error):
+                    raise InterruptedStream(error) from error
                 raise
-            interrupted = error
-        finally:
-            await llm_stream.aclose()
-        if interrupted is None:
-            return
-        replays += 1
-        await on_interrupted(replays, interrupted)
+            kind = event["type"]
+            if kind == "error":
+                error = event["error"]
+                if interrupted(error):
+                    raise InterruptedStream(error) from error
+            else:
+                progressed = True
+                if kind in _REPLAY_UNSAFE_EVENTS:
+                    safe = False
+            yield event

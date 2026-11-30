@@ -197,33 +197,75 @@ async def test_compaction_resumes_only_its_original_selected_workflow(state, mon
 
 
 @pytest.mark.parametrize("size", [100, 500])
-async def test_request_preparation_reads_each_skill_digest_once(size, state, monkeypatch, tmp_path):
+async def test_multistep_preparation_reuses_unchanged_host_digests(size, state, monkeypatch, tmp_path, record_property):
+    import asyncio
     import hashlib
-    from collections import Counter
+    import os
+    import time
     from pathlib import Path
 
-    original = hashlib.file_digest
-    reads = Counter()
+    from agent import loop
+
+    hashed = 0
+    start = 0
+    samples = []
+    original_digest = hashlib.file_digest
+    phase = loop.latency_phase
+    send = harness.ScriptedModel.__call__
+
     def count(file, *args, **kwargs):
+        nonlocal hashed
         if Path(file.name).is_relative_to(tmp_path):
-            reads[file.name] += 1
-        return original(file, *args, **kwargs)
+            hashed += 1
+        return original_digest(file, *args, **kwargs)
+
+    def time_phase(name):
+        nonlocal start
+        if name == "history":
+            start = time.perf_counter()
+        return phase(name)
+
+    async def on_request(self, **kwargs):
+        nonlocal hashed
+        if kwargs.get("stream"):
+            samples.append((hashed, round((time.perf_counter() - start) * 1000, 1)))
+            hashed = 0
+        return await send(self, **kwargs)
+
     monkeypatch.setattr(hashlib, "file_digest", count)
+    monkeypatch.setattr(loop, "latency_phase", time_phase)
+    monkeypatch.setattr(harness.ScriptedModel, "__call__", on_request)
     monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
-    case = {"skills": {f"guide-{i}": f"---\nname: guide-{i}\ndescription: Short\n---\nUNIQUE_INSTRUCTIONS_{i}."
-                       for i in range(size)},
-            "turns": [{"user": "Do the work", "selected_skills": ["guide-0"], "replies": [{"text": "OK"}]}]}
-    observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
-    assert len(observed["requests"]) == 1
-    assert "UNIQUE_INSTRUCTIONS_0." in str(observed["requests"][0]["body"]["messages"])
-    assert len(reads) == size
-    assert sum(reads.values()) == size
+    turn = {"user": "Check the three inventory files.", "selected_skills": ["guide-0"], "replies": [], "tools": []}
+    for index in range(3):
+        args = {"file_path": f"/workspace/stock-{index}.csv"}
+        turn["replies"].append({"tool_calls": [{"id": f"read-{index}", "name": "read", "arguments": args}]})
+        turn["tools"].append({"tool": "read", "args": args, "result": {"output": f"Stock {index}"}})
+    turn["replies"].append({"text": "Done."})
+    workdir = tmp_path / "workdir"
+    fallback_files = 0
+    for i in range(size):
+        skill = workdir / ".openbox" / "skills" / f"guide-{i}" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(f"---\nname: guide-{i}\ndescription: Short\n---\nUNIQUE_INSTRUCTIONS_{i}."
+                         + " Inspection procedure." * 200)
+        stat = skill.stat()
+        if os.name != "posix" or not stat.st_dev or not stat.st_ino or not stat.st_ctime_ns % 1_000_000:
+            fallback_files += 1
+    # Measure a pre-installed catalog. Fresh writes are deliberately rehashed
+    # through the filesystem's clock tick; fixture setup is outside the timer.
+    await asyncio.sleep(1.05)
+    observed = await harness.run_case({"turns": [turn]}, monkeypatch, workdir)
+    record_property("hash_reads_and_prepare_ms", str(samples))
+    assert len(observed["requests"]) == 4
+    assert all("UNIQUE_INSTRUCTIONS_0." in str(r["body"]["messages"]) for r in observed["requests"])
+    assert [reads for reads, _ in samples] == [size, fallback_files, fallback_files, fallback_files]
 
 
 async def test_pin_detects_changed_inline_reference_and_new_same_name_winner(monkeypatch, tmp_path):
-    from skill import selection, skill_tool
+    from skill import provider, selection, skill_tool
     from skill.provider import HostFilesystemSkillProvider, SkillRegistry
-    from tool.framework.tool import ToolContext
+    from tool.framework.tool import ToolContext, ToolResult
 
     root = tmp_path / ".openbox" / "skills"
     directory = root / "guide"
@@ -234,14 +276,18 @@ async def test_pin_detects_changed_inline_reference_and_new_same_name_winner(mon
     (directory / "SKILL.md").write_text(markdown)
     # Treat this fixture as a built-in so the real renderer reads its references.
     monkeypatch.setattr(skill_tool, "__file__", str(tmp_path / "skill" / "skill_tool.py"))
+    installed = (directory / "SKILL.md").stat().st_ctime_ns
+    monkeypatch.setattr(provider.time, "time_ns", lambda: installed + 10_000_000_000)
     registry = SkillRegistry()
     registry.register(HostFilesystemSkillProvider("builtin", 20, roots=[root]))
     monkeypatch.setattr(selection, "skill_registry_for", lambda _: registry)
     async def save(ctx, part, pins):
         part.origin_ref["selected_skill_versions"] = pins
     monkeypatch.setattr(selection, "_pin", save)
+    allowed = True
     async def allow(*args, **kwargs):
-        return None
+        if not allowed:
+            return ToolResult(title="Denied", output="Denied", metadata={"blocked": True})
     ctx = ToolContext(session_id="session", user_id="owner", available_tools=frozenset({"skill"}), _authorize_tool=allow)
     user = MessageWithParts(id="input", session_id="session", role="user", parts=[TextPart(
         text="Go", origin="human", origin_ref={"actor_user_id": "owner", "selected_skills": ["guide"]})])
@@ -250,9 +296,44 @@ async def test_pin_detects_changed_inline_reference_and_new_same_name_winner(mon
         return (await projection.project([user], ctx=ctx))[0].parts[-1].text
 
     assert "Original reference" in await project()
+    allowed = False
+    denied = await project()
+    assert "Original reference" not in denied and "An honest guide" not in denied
+    allowed = True
+    assert "Original reference" in await project()
     reference.write_text("Changed reference")
     assert "unavailable" in await project()
     reference.write_text("Original reference")
     assert "Original reference" in await project()
     registry.register(HostFilesystemSkillProvider("new-winner", 10, roots=[root]))
     assert "unavailable" in await project()
+
+
+@pytest.mark.parametrize("agent", ["build", "plan"])
+async def test_oversize_selected_bodies_end_turn_before_any_model_or_summary(agent, state, monkeypatch, tmp_path):
+    from core.config import ModelConfig
+    from session.session import update_session
+
+    monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
+    original_config = harness.build_config
+
+    def limited_config(case):
+        config = original_config(case)
+        config.models = [ModelConfig(id=harness.MODEL, context_limit=40_000, max_tokens=2_000)]
+        return config
+    monkeypatch.setattr(harness, "build_config", limited_config)
+    if agent == "plan":
+        await update_session(harness.SESSION, user_id=harness.USER, agent=agent)
+    names = ["counts", "locations", "suppliers"]
+    skills = {name: f"---\nname: {name}\ndescription: Inventory\n---\n" + "盘点" * 5_500 for name in names}
+    observed = await harness.run_case({"skills": skills, "turns": [
+        {"user": "Apply these workflows", "selected_skills": names},
+        {"user": "Use just one", "selected_skills": [names[0]], "replies": [{"text": "Done."}]},
+    ]}, monkeypatch, tmp_path / "workdir")
+    assert [request["turn"] for request in observed["requests"]] == [2]
+    assert "盘点" in str(observed["requests"][0]["body"]["messages"])
+    assert not any(part.get("type") == "compaction" for message in observed["messages"] for part in message["parts"])
+    error = next(message["error"] for message in observed["messages"] if message.get("error"))
+    assert error["code"] == "SELECTED_SKILLS_TOO_LARGE"
+    assert all(name in error["message"] for name in names)
+    assert "盘点" not in error["message"]

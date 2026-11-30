@@ -167,48 +167,34 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
                     raise
                 return f"[{inv.tool}] Error: {e}"
 
-    # Old tool definitions did not declare parallel safety. Keep them usable
-    # in Batch, while overlapping only tools that explicitly opt in.
-    async def run_parallel(group):
-        tasks = [asyncio.create_task(run_one(inv)) for inv in group]
-        try:
-            return await asyncio.gather(*tasks)
-        except BaseException:
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
+    # Unfenced, direct callers share the same rolling pool and serial barriers.
+    from functools import partial
+    from agent.tools.scheduler import ScheduledToolCall, ToolCallPreparation, run_ordered_tool_calls
+    from tool.framework.tool import tool_body_timeout
 
     results = []
-    pending = []
-    for inv in args.invocations:
-        tool = get_tool(inv.tool)
-        if tool is not None and tool.parallel_safe is True:
-            pending.append(inv)
-            continue
-        if pending:
-            results.extend(await run_parallel(pending))
-            pending.clear()
-        results.append(await run_one(inv))
-    if pending:
-        results.extend(await run_parallel(pending))
 
-    from question.runtime import RunRevoked
-    for result in results:
-        if isinstance(result, RunRevoked):
-            raise result
-    output_parts = []
-    for i, result in enumerate(results):
-        if isinstance(result, Exception):
-            output_parts.append(f"[{args.invocations[i].tool}] Error: {result}")
-        else:
-            output_parts.append(str(result))
+    async def commit(result):
+        results.append(result)
 
-    return ToolResult(
-        title=f"Batch: {len(args.invocations)} tools executed",
-        output="\n\n---\n\n".join(output_parts),
-    )
+    def scheduled(inv):
+        async def prepare():
+            return ToolCallPreparation.dispatch(partial(run_one, inv))
+
+        async def aborted():
+            return f"[{inv.tool}] Error: Tool call aborted before dispatch."
+
+        async def timed_out(seconds):
+            return f"[{inv.tool}] Error: Tool execution exceeded {seconds:g} seconds."
+
+        return ScheduledToolCall(
+            prepare, commit, aborted, timed_out,
+            parallel_safe=lambda: getattr(get_tool(inv.tool), "parallel_safe", False) is True,
+            body_timeout=lambda: tool_body_timeout(get_tool(inv.tool), inv.parameters, ctx),
+        )
+
+    await run_ordered_tool_calls([scheduled(inv) for inv in args.invocations], ctx.abort)
+    return ToolResult(title=f"Batch: {len(args.invocations)} tools executed", output="\n\n---\n\n".join(results))
 
 
 BATCH_DESCRIPTION = """\

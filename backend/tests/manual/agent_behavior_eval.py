@@ -119,6 +119,7 @@ class LocalSandbox:
         for folder in (self.home, self.tmp):
             folder.mkdir(parents=True, exist_ok=True)
         self.calls: list[str] = []
+        self.installed_skills: dict[str, dict] = {}
         # On macOS, sandbox-exec keeps the model's shell from writing outside
         # this run's directory. Reads are not restricted, and other platforms
         # get no confinement at all.
@@ -308,9 +309,10 @@ class LocalSandbox:
             rows.append(ResolvedPath(canonical_path=virtual, workspace_relative=relative))
         return rows
 
-    # -- catalogue: no sandbox-installed Skills or MCP servers -------------------
+    # -- synthetic user-installed Skills; no MCP servers -------------------
     async def list_skills(self) -> list[dict]:
-        return []
+        return [{"name": name, "description": skill["description"]}
+                for name, skill in self.installed_skills.items()]
 
     async def list_mcp_tools(self) -> list[dict]:
         return []
@@ -319,7 +321,9 @@ class LocalSandbox:
         return []
 
     async def get_skill(self, name: str) -> dict:
-        raise self._missing(f"/skills/{name}")
+        if name not in self.installed_skills:
+            raise self._missing(f"/skills/{name}")
+        return {"name": name, "base_dir": f"/data/skills/{name}", **self.installed_skills[name]}
 
     async def alive(self) -> bool:
         return True
@@ -1306,7 +1310,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="tool_exposure.mode for the run")
     parser.add_argument("--tuning", action="append", default=[], metavar="SWITCH",
                         help="Turn one agent_tuning switch on (repeatable), e.g. relaxed_prompt")
-    parser.add_argument("--tasks", nargs="*", help="Task ids or categories (default: all)")
+    parser.add_argument("--tasks", nargs="*", help="Task ids or categories (default: the baseline set)")
     parser.add_argument("--repeats", type=int, default=DEFAULT_REPEATS)
     parser.add_argument("--max-steps", type=int, default=MAX_STEPS)
     parser.add_argument("--max-tokens", type=int, default=MAX_TOKENS)
@@ -1330,8 +1334,9 @@ def main(argv: list[str] | None = None) -> int:
         print(format_rules(rules))
         return 0 if all(rule["passed"] is not False for rule in rules) else 1
 
-    from tests.manual.agent_behavior_tasks import TASKS
-    tasks = select_tasks(TASKS, args.tasks)
+    from tests.manual.agent_behavior_tasks import SKILL_DISCOVERY_TASKS, TASKS
+    available = TASKS + SKILL_DISCOVERY_TASKS if args.tasks or args.list else TASKS
+    tasks = select_tasks(available, args.tasks)
     if args.list:
         for task in tasks:
             print(f"{task.id:34} {task.category:14} {'human' if task.judge == 'human' else 'auto':5} "

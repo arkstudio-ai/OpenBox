@@ -17,7 +17,7 @@ state object: ``_open_step``, ``_stream_response`` (one ``_on_*`` handler per
 provider event type), ``_close_stream``, ``_validate_tool_calls``,
 ``_run_tool_calls`` (each call a scheduler slot: ``_prepare_tool_call``,
 ``_commit_tool_call`` ...), the exception handlers and ``_finish_response``.
-Mid-stream replay is ``agent/provider_retry.py``; overflow compaction goes
+Transport retry policy lives in ``agent/model/provider_retry.py``; overflow compaction goes
 through ``agent/context_pressure.py``.
 """
 from __future__ import annotations
@@ -29,7 +29,7 @@ import hashlib
 import json
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Mapping
 
 from agent.agent import get_agent
@@ -41,12 +41,8 @@ from agent.hooks import ToolHooks
 from agent.model.llm import provider_tool_binding, stream_llm
 from agent.tools.runtime import StepToolBinding
 from agent.model.stream import iter_until_abort as _iter_until_abort
-from agent.model.provider_retry import (  # noqa: F401 - the replay limits are re-exported for tests
-    MAX_STREAM_REPLAYS,
-    _REPLAY_UNSAFE_EVENTS,
-    replay_interrupted_stream,
-)
-from agent.model.retry import ContextOverflowError, is_context_overflow, is_retryable, retry_delay
+from agent.model.provider_retry import InterruptedStream, provider_events
+from agent.model.retry import ContextOverflowError, is_context_overflow, is_retryable
 from agent.tools.result_metadata import PERSISTED_TOOL_METADATA_KEYS, persisted_tool_metadata
 from agent.step_result import StepOutcome, StepResult  # noqa: F401 - re-exported for the loop and tests
 from agent.tools.scheduler import (
@@ -89,9 +85,7 @@ _CALL_ID_ILLEGAL = re.compile(r"[^A-Za-z0-9_-]")
 # every half-second while a provider is streaming.
 STREAM_CHECKPOINT_INTERVAL = 1.0
 
-# A response that breaks off part-way is replayed at most MAX_STREAM_REPLAYS
-# times (agent/provider_retry.py) before the failure is allowed to end the run.
-STREAM_INTERRUPTED_MESSAGE = "模型服务中途断开，自动重试后仍未成功。已完成的内容会保留，请稍后重试。"
+STREAM_INTERRUPTED_MESSAGE = "模型服务中途断开。已完成的内容会保留，请稍后重试。"
 
 
 def _needs_runtime_preparation(tool_info, args, lookup, provider_to_canonical=None) -> bool:
@@ -352,6 +346,29 @@ async def _history_for_compaction(
     return list(surface.messages)
 
 
+@dataclass(slots=True)
+class StreamAttemptParts:
+    """Provisional presentation owned by one assistant message across admitted attempts."""
+
+    text_id: str | None = None
+    reasoning_id: str | None = None
+    cards: dict[int, ToolPartData] = field(default_factory=dict)
+
+    async def close_pending(self, *, user_id: str, run_fence) -> None:
+        for card in self.cards.values():
+            await save_part(_not_started(card), user_id=user_id, run_fence=run_fence)
+        self.cards.clear()
+
+
+def _not_started(card: ToolPartData) -> ToolPartData:
+    from agent.recovery import TOOL_NOT_STARTED
+    return card.model_copy(update={
+        "status": ToolStatus.ERROR,
+        "error": "Tool was not started before recovery. It was not executed.",
+        "metadata": {**(card.metadata or {}), "recovery_code": TOOL_NOT_STARTED},
+    })
+
+
 class _Step:
     """The state of one ``process_step`` call, shared by its phases.
 
@@ -370,7 +387,7 @@ class _Step:
         # first set in _open_step
         "run_ticket", "collected_text", "collected_reasoning", "text_part_id",
         "reasoning_part_id", "text_checkpoint_at", "reasoning_checkpoint_at",
-        "pending_tool_calls", "streaming_tool_parts", "total_usage", "finish_reason", "truncated",
+        "pending_tool_calls", "streaming_tool_parts", "finish_event", "finish_reason",
         "completed_tool_parts", "agent_switch", "step_start_time", "provider_event_received",
         "stale_tool_indexes", "streaming_tool_cards", "stream_finished",
         "response_executable", "run_fence", "visible_wire_names",
@@ -411,6 +428,7 @@ async def process_step(
     tool_body_timeout_seconds: float | None = None,
     before_tools=None,
     binding: StepToolBinding | None = None,
+    attempt_parts: StreamAttemptParts | None = None,
 ) -> StepResult:
     """Run one LLM turn: stream it, persist its parts, execute its tool calls.
 
@@ -452,7 +470,7 @@ async def process_step(
         tool_body_timeout_seconds=tool_body_timeout_seconds,
         before_tools=before_tools,
     )
-    await _open_step(s)
+    await _open_step(s, attempt_parts)
     try:
         await _stream_response(s)
         result = await _close_stream(s)
@@ -460,6 +478,11 @@ async def process_step(
             return result
         await _validate_tool_calls(s)
         await _run_tool_calls(s)
+    except InterruptedStream as interrupted:
+        if attempt_parts is not None:
+            attempt_parts.text_id, attempt_parts.reasoning_id = s.text_part_id, s.reasoning_part_id
+        return await _on_step_error(s, interrupted.error,
+                                    interrupted=attempt_parts is not None and not _stop_requested(s))
     except ContextOverflowError:
         await _on_context_overflow(s)
     except LeaseLostError:
@@ -473,31 +496,30 @@ async def process_step(
     return await _finish_response(s)
 
 
-async def _open_step(s: _Step) -> None:
+async def _open_step(s: _Step, attempt_parts: StreamAttemptParts | None) -> None:
     """Bind the step's execution frontier and provider identity to the ToolContext."""
     from question.runtime import current_run
     s.run_ticket = current_run.get()
 
     s.collected_text = ""
     s.collected_reasoning = ""
-    s.text_part_id = None
-    s.reasoning_part_id = None
+    s.text_part_id = attempt_parts.text_id if attempt_parts else None
+    s.reasoning_part_id = attempt_parts.reasoning_id if attempt_parts else None
     s.text_checkpoint_at = 0.0
     s.reasoning_checkpoint_at = 0.0
     s.pending_tool_calls = []      # collected during the stream, executed after
-    s.streaming_tool_parts = {}   # tool-call index -> part id
-    s.total_usage = {"input": 0, "output": 0, "total": 0}
+    s.finish_event = {"usage": {"input": 0, "output": 0, "total": 0}}
     s.finish_reason = "unknown"
     # The finish event said the reply was cut at the output limit and kept.
-    s.truncated = False
     s.completed_tool_parts = []
     s.agent_switch = None
     s.step_start_time = time.time()
     s.provider_event_received = False
     # Tool cards left over from a withdrawn response, by stream index. A
     # replayed response reuses them; whatever it does not reuse is closed.
-    s.stale_tool_indexes = set()
-    s.streaming_tool_cards = {}
+    s.streaming_tool_cards = attempt_parts.cards if attempt_parts else {}
+    s.streaming_tool_parts = {index: card.id for index, card in s.streaming_tool_cards.items()}
+    s.stale_tool_indexes = set(s.streaming_tool_parts)
     # True once the provider stream has ended; failures after that point come
     # from tool execution, not from the model response.
     s.stream_finished = False
@@ -514,6 +536,8 @@ async def _open_step(s: _Step) -> None:
     # calls; the complete eligible catalogue is never placed here.
     s.ctx.available_tools = frozenset(s.response_executable)
     s.ctx._tool_execution_lookup = s.binding.execution_lookup
+    if s.text_part_id or s.reasoning_part_id:
+        await _withdraw_partial_response(s)
 
 
 def _stop_requested(s: _Step) -> bool:
@@ -561,22 +585,11 @@ async def _stream_response(s: _Step) -> None:
     s.ctx.message_id = s.assistant_info.id
     s.questions_waiting = False
 
-    # One response, replayed when it breaks off part-way (agent/provider_retry.py).
-    provider_events = replay_interrupted_stream(
-        functools.partial(_open_provider_stream, s),
-        stop_requested=functools.partial(_stop_requested, s),
-        on_interrupted=functools.partial(_replay_after_interruption, s),
-        max_replays=MAX_STREAM_REPLAYS,
-    )
-    async for event in _iter_until_abort(provider_events, s.abort):
+    async for event in _iter_until_abort(provider_events(_open_provider_stream(s)), s.abort):
         if event.get("trajectory_context") is not None:
             recording.attach(s.ctx, event["trajectory_context"])
-        # Once any provider event has crossed the stream boundary, this
-        # response may already have visible text, persisted native state,
-        # or a pending tool card. Replaying the whole request after a
-        # transport error could duplicate narration or side effects.  An
-        # adapter-level ``error`` envelope is not response progress: when
-        # it is the first event, the request is still safe to retry.
+        # Only the transport classifier may request withdrawal after progress.
+        # Failures while persisting a card or dispatching tools are never replayed.
         event_type = event["type"]
         if event_type != "error":
             s.provider_event_received = True
@@ -627,19 +640,13 @@ async def _withdraw_partial_response(s: _Step) -> None:
     delta buffer) and their ids are reused by the replayed response.
     """
     await _assert_current(s)
-    s.collected_text = ""
-    s.collected_reasoning = ""
-    s.pending_tool_calls = []
-    s.finish_reason = "unknown"
-    s.truncated = False
-    s.total_usage = {"input": 0, "output": 0, "total": 0}
     if s.reasoning_part_id:
         await _persist_part(s, ReasoningPart(id=s.reasoning_part_id, text="",
             session_id=s.session_id, message_id=s.assistant_info.id), user_id=s.user_id)
     if s.text_part_id:
         await _persist_part(s, TextPart(id=s.text_part_id, text="",
             session_id=s.session_id, message_id=s.assistant_info.id), user_id=s.user_id)
-    s.stale_tool_indexes.update(s.streaming_tool_parts)
+    s.text_checkpoint_at = s.reasoning_checkpoint_at = time.monotonic()
 
 
 def _open_provider_stream(s: _Step):
@@ -657,16 +664,6 @@ def _open_provider_stream(s: _Step):
         cache_key=s.prompt_cache_key,
         prompt_tokens=s.prompt_tokens,
     )
-
-
-async def _replay_after_interruption(s: _Step, replays: int, interrupted: Exception) -> None:
-    """Before replaying a response that broke off: log, withdraw it, wait."""
-    log.warning(
-        "Provider stream interrupted in session %s (replay %s/%s): %s",
-        s.session_id, replays, MAX_STREAM_REPLAYS, interrupted,
-    )
-    await _withdraw_partial_response(s)
-    await asyncio.sleep(retry_delay(replays, interrupted))
 
 
 async def _on_reasoning_delta(s: _Step, event) -> None:
@@ -932,8 +929,7 @@ async def _on_tool_call(s: _Step, event) -> None:
 async def _on_finish(s: _Step, event) -> None:
     """The response finished: keep its reason, usage and whether it was cut at the output limit."""
     s.finish_reason = event.get("reason", "stop")
-    s.total_usage = event.get("usage", {})
-    s.truncated = bool(event.get("truncated"))
+    s.finish_event = event
 
 
 async def _on_error_event(s: _Step, event) -> None:
@@ -964,20 +960,14 @@ async def _close_stream(s: _Step) -> StepResult | None:
         stale_card = s.streaming_tool_cards.pop(stale_index, None)
         if stale_card is None:
             continue
-        from agent.recovery import TOOL_NOT_STARTED
-        await _persist_part(s,
-            stale_card.model_copy(update={
-                "status": ToolStatus.ERROR,
-                "error": "Tool was not started before recovery. It was not executed.",
-                "metadata": {**(stale_card.metadata or {}), "recovery_code": TOOL_NOT_STARTED},
-            }),
-            user_id=s.user_id,
-        )
+        await _persist_part(s, _not_started(stale_card), user_id=s.user_id)
     s.stale_tool_indexes.clear()
+    # Completed streams transfer the pending cards to ordered tool dispatch.
+    s.streaming_tool_cards.clear()
     s.stream_finished = True
 
     if (s.finish_reason in ("stop", "unknown") and not s.pending_tool_calls and not s.collected_text.strip()
-            and not s.collected_reasoning.strip() and not int((s.total_usage or {}).get("output") or 0)):
+            and not s.collected_reasoning.strip() and not int((s.finish_event.get("usage") or {}).get("output") or 0)):
         # Nothing at all came back (measured 2026-10-27: headers after 30 s,
         # then a bare stop with 0 output tokens, mid-workflow). That is not
         # an answer: recorded as a stop, it ended the run with "no final
@@ -1584,7 +1574,7 @@ async def _on_scheduling_held(s: _Step) -> None:
     s.finish_reason = "aborted"
 
 
-async def _on_step_error(s: _Step, e: Exception) -> StepResult | None:
+async def _on_step_error(s: _Step, e: Exception, *, interrupted: bool = False) -> StepResult | None:
     """Checkpoint partial output and classify the failure as RETRY or ERROR."""
     from question.runtime import RunRevoked
     if s.reasoning_part_id and s.collected_reasoning:
@@ -1623,16 +1613,13 @@ async def _on_step_error(s: _Step, e: Exception) -> StepResult | None:
     public_message = public_message if isinstance(public_message, str) and public_message.strip() else error_message
     error_code = getattr(e, "code", None)
     error_code = error_code if isinstance(error_code, str) and error_code else None
-    if retry_msg and not s.provider_event_received:
-        # Classify only. Whether to retry at all, and how long to wait, is
-        # retry *policy* — it belongs to the caller that owns the attempt
-        # counter, not to a single step. A partially consumed response is
-        # never replay-safe, even when its transport error is transient.
+    if retry_msg and (not s.provider_event_received or interrupted):
         return StepResult(
             outcome=StepOutcome.RETRY,
             retry_reason=retry_msg,
             retry_error=e,
-            error=error_message,
+            interrupted=interrupted,
+            error=STREAM_INTERRUPTED_MESSAGE if interrupted else error_message,
             duration=time.time() - s.step_start_time,
         )
     log.error("LLM error in session %s: %s", s.session_id, error_message)
@@ -1674,7 +1661,7 @@ async def _finish_response(s: _Step) -> StepResult:
             channel="final" if s.finish_reason == "stop" else "commentary",
             # A reply cut at the output limit stays the visible answer; the
             # stored mark is what tells a Task parent it is partial.
-            truncated=s.truncated,
+            truncated=bool(s.finish_event.get("truncated")),
             session_id=s.session_id,
             message_id=s.assistant_info.id,
         )
@@ -1686,9 +1673,10 @@ async def _finish_response(s: _Step) -> StepResult:
         finish_reason=s.finish_reason,
         text=s.collected_text,
         reasoning=s.collected_reasoning,
-        usage=s.total_usage,
+        usage=s.finish_event.get("usage") or {},
+        portable_fallback=bool(s.finish_event.get("portable_fallback")),
         completed_tool_parts=s.completed_tool_parts,
         agent_switch=s.agent_switch,
         duration=time.time() - s.step_start_time,
-        truncated=s.truncated,
+        truncated=bool(s.finish_event.get("truncated")),
     )

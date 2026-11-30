@@ -16,9 +16,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Callable, Sequence
 
 from agent.tools.result_metadata import ToolDispatchOutcome
+from agent.tools.scheduler import ScheduledToolCall, ToolCallPreparation, run_ordered_tool_calls
 from models.message import ToolPartData, ToolStatus
 from tool.framework.tool import ToolContext, ToolResult
 
@@ -30,7 +32,6 @@ _NESTED_BINDING_DIGEST = hashlib.sha256(
 
 @dataclass
 class _NestedCall:
-    index: int
     tool_id: str
     args: dict[str, Any]
     part: ToolPartData
@@ -39,11 +40,10 @@ class _NestedCall:
     hook_outcome: Any = None
     persisted: bool = False
     committed: bool = False
-    parallel_safe: bool = False
     timeout_seconds: float = 600.0
 
 
-def _call_id(ctx: ToolContext, index: int, tool_id: str) -> str:
+def _call_id(ctx: ToolContext, index: int) -> str:
     # The parent call/slot owns identity across Driver recovery. A changed
     # tool or arguments at the same slot must conflict, not create a new call.
     seed = f"{ctx.session_id}\0{ctx.message_id}\0{ctx.part_id}\0{index}"
@@ -84,7 +84,16 @@ class NestedToolRuntime:
             run_fence=self.ctx.run_fence,
         )
 
-    async def _prepare(self, call: _NestedCall) -> None:
+    def _new_call(self, index, tool_id, args):
+        call_id = _call_id(self.ctx, index)
+        return _NestedCall(tool_id, dict(args), part=ToolPartData(
+            id="part_" + call_id.removeprefix("nested_"), tool=tool_id, status=ToolStatus.PENDING,
+            input=dict(args), call_id=call_id, canonical_tool_id=tool_id, wire_tool_name=tool_id,
+            provider_binding_digest=_NESTED_BINDING_DIGEST, provider_dialect="nested", stream_seq=index,
+            session_id=self.ctx.session_id, message_id=self.ctx.message_id,
+        ))
+
+    async def _claim_slot(self, call: _NestedCall) -> None:
         await self.ctx.assert_run_current()
         from agent.effect_ledger import EffectConflictError, request_hash
         from db.base import get_db_session
@@ -107,9 +116,19 @@ class NestedToolRuntime:
                             "error": previous.data.get("status") == ToolStatus.ERROR})
                     call.persisted = call.committed = True
                     return
+                if previous.data.get("status") == ToolStatus.RUNNING:
+                    # The original attempt may already have submitted an external
+                    # effect. Leave its durable status intact during readmission.
+                    call.part.status = ToolStatus.RUNNING
+                    call.persisted = True
+                    return
         await self._save(call, is_new=previous is None)
         call.persisted = True
 
+    async def _prepare(self, call: _NestedCall) -> None:
+        await self._claim_slot(call)
+        if call.committed:
+            return
         if call.tool_id == "batch":
             call.direct_result = _blocked(
                 "Recursive batch blocked",
@@ -136,16 +155,7 @@ class NestedToolRuntime:
             )
             return
 
-        execution_lookup = getattr(self.ctx, "_tool_execution_lookup", None)
-        if execution_lookup is not None:
-            tool = execution_lookup.get(call.tool_id)
-        else:
-            # Compatibility for direct unit callers which do not enter the
-            # provider-step runtime. Production always supplies the exact
-            # step-local lookup above.
-            from tool.framework.registry import get_tool
-
-            tool = get_tool(call.tool_id)
+        tool = self._tool(call)
         if tool is None:
             call.direct_result = _blocked(
                 "Nested tool not found",
@@ -164,7 +174,6 @@ class NestedToolRuntime:
                 "nested_tool_not_parallel_safe",
             )
             return
-        call.parallel_safe = tool.parallel_safe is True
         from tool.framework.tool import tool_body_timeout
         call.timeout_seconds = tool_body_timeout(tool, call.args, self.ctx)
 
@@ -179,19 +188,52 @@ class NestedToolRuntime:
         if call.hook_prepared.blocked_result is not None:
             call.direct_result = call.hook_prepared.blocked_result
 
+    def _tool(self, call):
+        if self.ctx._tool_execution_lookup is not None:
+            return self.ctx._tool_execution_lookup.get(call.tool_id)
+        from tool.framework.registry import get_tool
+        return get_tool(call.tool_id)
+
     async def _dispatch(self, call: _NestedCall) -> _NestedCall:
-        if call.direct_result is None:
-            call.part.status = ToolStatus.RUNNING
-            await self._save(call, is_new=False)
-            deadline = asyncio.timeout(call.timeout_seconds)
-            try:
-                async with deadline:
-                    call.hook_outcome = await self.hooks.dispatch_execute(call.hook_prepared)
-            except TimeoutError:
-                if not deadline.expired():
-                    raise
-                call.hook_outcome = await self.hooks.timeout_execute(call.hook_prepared, call.timeout_seconds)
+        call.part.status = ToolStatus.RUNNING
+        await self._save(call, is_new=False)
+        call.hook_outcome = await self.hooks.dispatch_execute(call.hook_prepared)
         return call
+
+    async def _timed_out(self, call, timeout):
+        call.hook_outcome = await self.hooks.timeout_execute(call.hook_prepared, timeout)
+        return call
+
+    async def _aborted_before_dispatch(self, call):
+        if not call.persisted:
+            await self._claim_slot(call)
+        if not call.committed:
+            if call.hook_prepared is not None:
+                await self.hooks.abandon_execute(call.hook_prepared)
+                call.hook_prepared = None
+            if call.part.status == ToolStatus.RUNNING:
+                call.direct_result = _blocked("Earlier dispatch pending reconciliation",
+                    "The earlier dispatch has no terminal receipt.", "nested_outcome_unknown")
+                call.direct_result.metadata["outcome_unknown"] = True
+                call.committed = True  # Leave the existing slot for fenced recovery.
+                return call
+            call.direct_result = _blocked("Tool call aborted before dispatch",
+                                          "Tool call aborted before dispatch.", "aborted_before_dispatch")
+        return call
+
+    def _scheduled_call(self, call, commit):
+        async def prepare():
+            await self._prepare(call)
+            if call.direct_result is not None:
+                return ToolCallPreparation.ready(call)
+            return ToolCallPreparation.dispatch(partial(self._dispatch, call))
+
+        return ScheduledToolCall(
+            prepare=prepare, commit=commit,
+            parallel_safe=lambda: getattr(self._tool(call), "parallel_safe", False) is True,
+            aborted_before_dispatch=partial(self._aborted_before_dispatch, call),
+            body_timeout=lambda: call.timeout_seconds, timed_out=partial(self._timed_out, call),
+        )
 
     async def _commit(self, call: _NestedCall) -> ToolResult:
         await self.ctx.assert_run_current()
@@ -276,18 +318,7 @@ class NestedToolRuntime:
         try:
             for index, (tool_id, args) in enumerate(invocations):
                 await self.ctx.assert_run_current()
-                call_id = _call_id(self.ctx, index, tool_id)
-                call = _NestedCall(
-                    index=index, tool_id=tool_id, args=dict(args),
-                    part=ToolPartData(
-                        id="part_" + call_id.removeprefix("nested_"),
-                        tool=tool_id, status=ToolStatus.PENDING, input=dict(args),
-                        call_id=call_id, canonical_tool_id=tool_id, wire_tool_name=tool_id,
-                        provider_binding_digest=_NESTED_BINDING_DIGEST,
-                        provider_dialect="nested", stream_seq=index,
-                        session_id=self.ctx.session_id, message_id=self.ctx.message_id,
-                    ),
-                )
+                call = self._new_call(index, tool_id, args)
                 calls.append(call)
                 await self._prepare(call)
 
@@ -315,8 +346,15 @@ class NestedToolRuntime:
                             "The preceding action did not return a complete successful result. "
                             "Inspect current state before a new action; it was not replayed.",
                             "nested_sequence_stopped")
-                    else:
-                        await self._dispatch(call)
+                    elif call.direct_result is None:
+                        deadline = asyncio.timeout(call.timeout_seconds)
+                        try:
+                            async with deadline:
+                                await self._dispatch(call)
+                        except TimeoutError:
+                            if not deadline.expired():
+                                raise
+                            await self._timed_out(call, call.timeout_seconds)
                     results.append(await self._commit(call))
             return results
         except BaseException:
@@ -333,61 +371,23 @@ class NestedToolRuntime:
                                               for tool_id, args in invocations))
         if rejected is not None:
             return [rejected for _ in invocations]
-        calls: list[_NestedCall] = []
-        tasks: list[asyncio.Task[_NestedCall]] = []
-        try:
-            for index, (tool_id, args) in enumerate(invocations):
-                await self.ctx.assert_run_current()
-                call = _NestedCall(
-                    index=index,
-                    tool_id=tool_id,
-                    args=dict(args),
-                    part=ToolPartData(
-                        id="part_" + _call_id(self.ctx, index, tool_id).removeprefix("nested_"),
-                        tool=tool_id,
-                        status=ToolStatus.PENDING,
-                        input=dict(args),
-                        call_id=_call_id(self.ctx, index, tool_id),
-                        canonical_tool_id=tool_id,
-                        wire_tool_name=tool_id,
-                        provider_binding_digest=_NESTED_BINDING_DIGEST,
-                        provider_dialect="nested",
-                        stream_seq=index,
-                        session_id=self.ctx.session_id,
-                        message_id=self.ctx.message_id,
-                    ),
-                )
-                calls.append(call)
-                await self._prepare(call)
-            pending: list[asyncio.Task[_NestedCall]] = []
-            results: list[ToolResult] = []
+        calls = [self._new_call(index, tool_id, args) for index, (tool_id, args) in enumerate(invocations)]
+        results = []
+        failed = 0
 
-            async def commit_finished(finished):
-                for completed in finished:
-                    results.append(await self._commit(completed))
-                    failed = sum(bool(r.metadata.get("error") or r.metadata.get("blocked")) for r in results)
-                    await self.ctx.update_output(
-                        f"Batch: {len(results) - failed} completed, {failed} failed, "
-                        f"{len(calls) - len(results)} remaining.\n{results[-1].title}\n{results[-1].output[-1000:]}"
-                    )
-            for call in calls:
-                if call.parallel_safe:
-                    task = asyncio.create_task(self._dispatch(call), name=f"nested-tool:{call.part.id}")
-                    tasks.append(task)
-                    pending.append(task)
-                else:
-                    if pending:
-                        await commit_finished(await asyncio.gather(*pending))
-                        pending.clear()
-                    await commit_finished([await self._dispatch(call)])
-            if pending:
-                await commit_finished(await asyncio.gather(*pending))
+        async def commit(call):
+            nonlocal failed
+            result = await self._commit(call)
+            results.append(result)
+            failed += bool(result.metadata.get("error") or result.metadata.get("blocked"))
+            await self.ctx.update_output(
+                f"Batch: {len(results) - failed} completed, {failed} failed, "
+                f"{len(calls) - len(results)} remaining.\n{result.title}\n{result.output[-1000:]}"
+            )
+
+        try:
+            await run_ordered_tool_calls([self._scheduled_call(call, commit) for call in calls], self.ctx.abort)
             return results
         except BaseException:
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
             await self._close_canceled(calls)
             raise

@@ -1,76 +1,86 @@
-"""Stop a run whose model keeps receiving a prompt it has already been sent.
-
-Every step appends at least a tool call and its result, so the provider's
-input token count grows from one step to the next — or drops, after
-compaction or pruning. A run whose counts keep landing on values it has
-already sent is rebuilding its request from a frozen slice of the
-conversation: the model cannot see what it just did or what the user just
-answered, and every further step re-decides the same thing at full price.
-
-On 2026-09-14 a session crossed the 200-message page `get_messages` used to
-return and spent 140 steps that way, re-asking an answered question six
-times. This guard would have stopped it about four minutes in.
-"""
+"""Stop a continuing run only when the model keeps seeing the same inputs and tool receipts."""
 from collections import deque
+import hashlib
+import json
 
 from sqlalchemy import select
 
-#: How many recent steps a repeated input count is compared against. The
-#: frozen prompt alternated between two sizes, so an exact-previous-step
-#: comparison would keep resetting.
+# The paging incident alternated two token counts after crossing 200 messages.
 STALL_WINDOW = 10
-#: Consecutive repeated steps before the run is stopped. Real steps always add
-#: bytes, so even two in a row is suspicious; eight leaves room for coincidence.
 STALL_STEPS = 8
 
-#: Shown by clients that have no copy for CONTEXT_STALLED yet; matches the
-#: zh-CN entry in the web and mobile errors.json.
 CONTEXT_STALLED_MESSAGE = "这轮对话的上下文没有更新，已自动停止以免重复扣费。请重新发送消息继续，如仍出现请联系我们。"
 
 
+def _projected_facts(messages: list[dict]):
+    """Capture just the receiver-visible inputs and receipts before transient reminders."""
+    for message in messages:
+        if message.get("role") == "user" and not message.get("_synthetic"):
+            yield ("user", message.get("content"), tuple(message.get("_images") or ()))
+        elif message.get("role") == "tool":
+            yield ("tool", message.get("tool_call_id"), message.get("content"))
+        else:
+            for item in message.get("_responses_input_items", ()):
+                if item.get("type") in {"function_call_output", "tool_search_output", "tool_reference"}:
+                    yield ("native", item)
+
+
 class ContextStallDetector:
-    """Counts consecutive steps whose input size the run has recently sent."""
+    """A repeated size is only a candidate. The projected frontier must repeat too."""
 
     def __init__(self, window: int = STALL_WINDOW, threshold: int = STALL_STEPS):
         self.threshold = threshold
         self.repeats = 0
-        self._recent: deque[int] = deque(maxlen=window)
+        self._recent: deque[tuple[int, str]] = deque(maxlen=window)
+        self._candidate = ()
+
+    def capture_projection(self, messages: list[dict]) -> None:
+        # The request can be rebuilt several times before its checkpoint wins.
+        # Borrow its immutable content; hash just the projection that was dispatched.
+        self._candidate = tuple(_projected_facts(messages))
+
+    def dispatched_progress(self, *, continuing: bool, portable: bool) -> str | None:
+        facts, self._candidate = self._candidate, ()
+        if not continuing:
+            return None
+        digest = hashlib.sha256()
+        seen = False
+        for fact in facts:
+            if portable and fact[0] == "native":
+                continue
+            seen = True
+            # Each fact is a self-delimiting JSON array. Hash it separately so a
+            # long run never materializes a second copy of its entire history.
+            digest.update(json.dumps(fact, ensure_ascii=False, separators=(",", ":")).encode())
+        return digest.hexdigest() if seen else None
 
     @property
     def window(self) -> int:
         return self._recent.maxlen or 0
 
-    def observe(self, input_tokens: int | None) -> bool:
-        """Record one finished step; True once the run has stalled.
-
-        A step with no reported usage is no evidence either way: it neither
-        extends nor breaks the streak.
-        """
+    def observe(self, input_tokens: int | None, progress: str | None) -> bool:
+        if not progress:
+            # Legacy rows, compactions and completed turns
+            # cannot prove a continuing sequence across this boundary.
+            self.repeats = 0
+            self._recent.clear()
+            return False
         if not input_tokens or input_tokens < 0:
             return False
-        self.repeats = self.repeats + 1 if input_tokens in self._recent else 0
-        self._recent.append(input_tokens)
+        observation = (input_tokens, progress)
+        self.repeats = self.repeats + 1 if observation in self._recent else 0
+        self._recent.append(observation)
         return self.repeats >= self.threshold
 
-
-async def recent_step_input_tokens(session_id: str, limit: int = STALL_WINDOW, *, db=None) -> list[int]:
-    """Input token counts of the session's latest finished steps, oldest first.
-
-    A run seeds its detector from these, so a stall that began before a
-    question suspended the previous run is still recognised when the answer
-    resumes it — each resume is a new run with its own step counter.
-    ``db``: read in the caller's transaction instead of a new one.
-    """
-    from db.base import get_db_session
-    from db.models.part import Part
-
-    if db is None:
-        async with get_db_session() as own:
-            return await recent_step_input_tokens(session_id, limit, db=own)
-    rows = (await db.scalars(
-        select(Part.data)
-        .where(Part.session_id == session_id, Part.type == "step-finish")
-        .order_by(Part.created_at.desc(), Part.id.desc())
-        .limit(limit)
-    )).all()
-    return [int((data or {}).get("input_tokens") or 0) for data in reversed(rows)]
+    async def restore(self, db, session_id: str, user_id: str) -> None:
+        from db.models.message import Message
+        rows = (await db.scalars(
+            select(Message.tokens)
+            .where(Message.session_id == session_id, Message.user_id == user_id,
+                   Message.role == "assistant", Message.finish.is_not(None))
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(self.window)
+        )).all()
+        for tokens in reversed(rows):
+            usage = tokens or {}
+            self.observe(usage.get("input"), usage.get("context_progress"))

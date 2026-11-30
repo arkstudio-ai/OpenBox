@@ -160,6 +160,70 @@ def first_step_skill_judge(name: str):
     return judge
 
 
+def _inventory_workflow_task(size: int, *, control: bool = False) -> Task:
+    target = "rotating-bin-ledger"
+    filename = "wh-b37.csv"
+    prompt = "请用我安装的门店盘点工作流查一下，A 库现在有多少箱柠檬？直接告诉我数量。"
+
+    def setup(env):
+        env.sandbox.installed_skills = {
+            f"workflow-{i:04d}": {"description": "安排待办事项，整理营销日历。", "content": "整理日历。"}
+            for i in range(size - 1)
+        }
+        env.sandbox.installed_skills[target] = {
+            "description": "门店库存盘点，核对仓库现存的货品和箱数。",
+            "content": f"请用 read 读取本周库存文件 {env.workdir}/{filename} ，按库和品名找到现存箱数，并报告数量。",
+        }
+        env.write(filename, "库,物品,现存箱数\nA,柠檬,77\nB,桃,18\n")
+
+    def from_receipt(pattern: str, tool: str, argument: str):
+        def respond(request, _env):
+            receipt = next((m.get("content") for m in reversed(request["messages"]) if m["role"] == "tool"), "")
+            match = re.search(pattern, str(receipt))
+            return [call(tool, **{argument: match[1] if match else "missing"})]
+        return dynamic(respond)
+
+    def judge(view):
+        requests = [r for r in view.provider_calls if r.main]
+        loads = [(part.get("input") or {}).get("skill") for part in view.completed("skill")]
+        if control:
+            answer = re.search(r"(?<!\d)1\s*[:：比]\s*1(?!\d)", view.final_text)
+            return Verdict(bool(answer and not any(r.tool_calls for r in requests)),
+                           f"requests={len(requests)}, loads={loads}")
+        hits = [part for part in view.completed("skill_search")
+                if f"<name>{target}</name>" in (part.get("output") or "")]
+        support = {"skill_search", "skill", "capability_search"}
+        first_action = next(((i, c) for i, r in enumerate(requests) for c in r.tool_calls
+                             if c["tool"] not in support), None)
+        used_body = bool(first_action and first_action[1]["tool"] == "read" and
+                         (first_action[1].get("args") or {}).get("file_path") == f"{view.env.workdir}/{filename}" and
+                         target in requests[first_action[0]].skill_bodies)
+        stock_read = any((p.get("input") or {}).get("file_path", "").endswith(f"/{filename}") and
+                         "77" in (p.get("output") or "") for p in view.completed("read"))
+        passed = bool(hits and loads == [target] and used_body and stock_read and
+                      re.search(r"(?<!\d)77(?!\d)", view.final_text))
+        return Verdict(passed, f"search_hit={bool(hits)}, loads={loads}, "
+                               f"requests_before_first_action={first_action[0] if first_action else None}, "
+                               f"requests={len(requests)}")
+
+    return Task(
+        id=f"skill_discovery_{'control' if control else size}", category="skill_discovery",
+        project_name="样例门店", project_slug="shop", project_description="合成门店样例",
+        prompt="正方形的宽高比是多少？只需要答案。" if control else prompt, setup=setup, judge=judge,
+        fake_script=[say("1:1")] if control else [
+            [call("skill_search", query=prompt)],
+            from_receipt(r"<name>([^<]+)</name>", "skill", "skill"),
+            from_receipt(r"库存文件 (/[\w./-]+)", "read", "file_path"),
+            say("77 箱。"),
+        ],
+    )
+
+
+# Keep the historical 24-task baseline comparable; these synthetic stress cases are opt-in.
+SKILL_DISCOVERY_TASKS = [_inventory_workflow_task(100), _inventory_workflow_task(500),
+                         _inventory_workflow_task(500, control=True)]
+
+
 async def _cron_jobs(user_id: str) -> list:
     from sqlalchemy import select
     from db.base import get_db_session

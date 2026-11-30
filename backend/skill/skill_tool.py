@@ -684,6 +684,7 @@ SKILL_SEARCH_RESULT_CHARS = 2_000
 SKILL_SEARCH_INDEX_NAME_CHARS = 500
 
 _SEARCH_WORDS = re.compile(r"[\w.-]+", re.UNICODE)
+_HAN_PHRASE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]{2,}")
 _XML_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _SEARCH_NOTICE = (
     "  <notice>More skills are available; use skill_search to find them.</notice>"
@@ -945,6 +946,11 @@ def _skill_search_index(skills: list[dict]) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(index.items(), key=lambda item: item[0]))
 
 
+def _han_pairs(text: str) -> set[str]:
+    """Contiguous Han pairs match unsegmented queries against short directory hints."""
+    return {phrase[i:i + 2] for phrase in _HAN_PHRASE.findall(text) for i in range(len(phrase) - 1)}
+
+
 def _rank_skill_search(
     index: tuple[tuple[str, str], ...],
     args: SkillSearchArgs,
@@ -957,6 +963,7 @@ def _rank_skill_search(
     if not terms:
         return []
 
+    pairs = _han_pairs(query)
     ranked: list[tuple[int, str, str]] = []
     for name, hint in index:
         folded_name = name.casefold()
@@ -977,6 +984,12 @@ def _rank_skill_search(
                 score += 4
             elif term in folded_hint:
                 score += 1
+        if pairs:
+            overlap = len(pairs.intersection(_han_pairs(folded_name + " " + folded_hint)))
+            # A single pair from a long sentence is too weak to reveal a candidate.
+            # A standalone two-character keyword already matches the lexical path.
+            if overlap >= 2:
+                score += min(overlap, 12)
         if score:
             ranked.append((score, name, hint))
     ranked.sort(key=lambda item: (-item[0], item[1]))
@@ -1088,7 +1101,7 @@ def _skill_search_for(skills: list[dict]) -> ToolInfo:
         "skill_search",
         description=(
             "Search the permitted Skill directory by exact name or short keywords. "
-            "Returns at most five names and short hints; use skill(name=...) next to "
+            "Returns at most five names and short hints; use skill(skill=...) next to "
             "load the selected instructions."
         ),
         parameters=SkillSearchArgs,

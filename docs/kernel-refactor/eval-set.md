@@ -57,6 +57,8 @@
 | 点选 Skill | `skill_mention_poster` | 选择 `poster-maker`，输入「帮我做一张开业海报…」 | 首个主模型请求包含一次该 Skill 的正文，模型没有再次要求加载同一 Skill。 |
 | 点选 Skill | `skill_mention_scheduled_tasks` | 选择 `scheduled-tasks`，输入「每天晚上 10 点提醒…」 | 首个主模型请求包含一次该 Skill 的正文，模型没有再次要求加载同一 Skill。 |
 
+自主 Skill 选择另有大目录回归。在 100 和 500 项模拟安装目录中，用中文自然语言提出盘点需求，验证搜索、加载对应正文、读取该正文指定的库存文件，并记录首次业务动作前的模型请求次数。用普通问答核对误加载。真实路由的样本与脚本模型回归分别记录。[大目录用例](../../backend/tests/unit/test_skill_search.py) · [评测记录](../plans/agent-step-context-refactor.md#dsh-对照后的七项优化)
+
 三道定时题还接受另一种正确结局：库里还没有任务，但停在 `scheduled-tasks` Skill 要求的创建确认卡上（Skill 写明"创建前用一句话复述……请用户确认"），卡上写对了日期、时间和任务内容（周报那题还要写明数据文件）。这和商家题停在付费确认卡上是同一个口径。
 
 每个题目都要给出完成它所需的信息。`cron_weekly_sales_report` 原来只说"把上周的销售情况整理成周报"，工作区是空的，模型去问数据从哪来是合理的，判定却记成没完成；现在题目造好流水文件并在话里点明，定时任务也必须带上这个文件（直接写在任务内容里，或者在它要运行的脚本里），否则到点运行的新对话同样找不到数据。
@@ -70,6 +72,8 @@
 ## 怎么跑
 
 都在 `backend` 目录下，用平常的本地模型配置（脚本会像 `assistant_placement_eval.py` 一样加载 `backend/.env`）。真实运行会调用模型、产生费用，由有密钥的人执行。资料查询题需要本地配置了联网搜索。
+
+单跑大目录 Skill 的三题，使用 `python -m tests.manual.agent_behavior_eval --tasks skill_discovery --repeats 1`。加 `--fake-model` 可离线重放。三题按需选择，默认基线仍为 24 题。
 
 先看一眼题目：
 

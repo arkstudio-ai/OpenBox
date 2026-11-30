@@ -30,7 +30,7 @@ def _agent_run(*, kind="normal", agent="build"):
     r.retry_choice = {}
     r.config = _loop_config()
     r.session_model_id = r.config.model
-    r.compaction_pending = None
+    r.step_request.compaction_pending = None
     r.step = 0
     r.step_trace_scope = None
     r.run_trace = None
@@ -73,10 +73,10 @@ CHECKS = ("unfinished_revision", "unfinished_batch", "unverified_publication", "
 
 def _reply_run(*, mode):
     r = loop._Run("session", "user", SimpleNamespace(), None)
-    r.finish_reason = "stop"
-    r.structured_complete = r.guided_complete = False
+    r.step_reply.finish_reason = "stop"
+    r.step_reply.structured_complete = r.step_reply.guided_complete = False
     r.follow_through_nudge = None
-    r.collected_text = "I will retry it later."
+    r.step_reply.collected_text = "I will retry it later."
     r.step = 1
     r.agent_def = SimpleNamespace(max_steps=10)
     r.main_budget = None
@@ -87,7 +87,7 @@ def _reply_run(*, mode):
     r.session = SimpleNamespace(kind="assistant" if mode else "normal")
     r.session_id, r.user_id = "session", "user"
     r.assistant_info = SimpleNamespace(finish=None, tokens=None)
-    r.total_usage = {"input": 1, "output": 1, "total": 2}
+    r.step_reply.total_usage = {"input": 1, "output": 1, "total": 2}
     r.run_fence = None
     from agent.context_stall import ContextStallDetector
     r.context_stall = ContextStallDetector()
@@ -120,17 +120,17 @@ async def test_a_reply_gets_one_corrective_step_from_the_first_check_that_asks_f
     assert [name for name, _, _ in asked] == order[:stop]
     for name, args, kwargs in asked:
         if name in {"handover_failed", "needs_another_step"}:
-            assert args == () and kwargs == {"session_kind": r.session.kind, "text": r.collected_text,
+            assert args == () and kwargs == {"session_kind": r.session.kind, "text": r.step_reply.collected_text,
                                              "session_id": "session", "user_id": "user",
                                              "message_ids": {"assistant-1"}}
         else:
             assert args == (r.ctx, {"assistant-1"}) and kwargs == {}
     if answer not in order:
-        assert r.follow_through_nudge is None and r.continue_reply is False
+        assert r.follow_through_nudge is None and r.step_reply.continue_reply is False
         return
     reminder = {"handover_failed": follow_through.HANDOVER_REMINDER,
                 "needs_another_step": follow_through.REMINDER}.get(answer, f"reminder from {answer}")
-    assert r.follow_through_nudge == (1, reminder) and r.continue_reply is True
+    assert r.follow_through_nudge == (1, reminder) and r.step_reply.continue_reply is True
 
 
 @pytest.mark.parametrize("blocked", ["nudged", "aborted", "no_text", "last_step", "request_limit", "not_stop"])
@@ -153,7 +153,7 @@ async def test_no_corrective_step_is_considered_when_the_loop_would_not_take_one
     elif blocked == "aborted":
         r.abort = SimpleNamespace(is_set=lambda: True)
     elif blocked == "no_text":
-        r.collected_text = "  "
+        r.step_reply.collected_text = "  "
     elif blocked == "last_step":
         r.step = 10
     elif blocked == "request_limit":
@@ -168,6 +168,6 @@ async def test_no_corrective_step_is_considered_when_the_loop_would_not_take_one
                 return None
         r.main_budget = _Budget()
     else:
-        r.finish_reason = "tool_calls"
+        r.step_reply.finish_reason = "tool_calls"
     await loop._record_step_reply(r)
-    assert asked == [] and r.continue_reply is False
+    assert asked == [] and r.step_reply.continue_reply is False

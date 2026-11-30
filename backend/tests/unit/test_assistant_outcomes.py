@@ -254,7 +254,7 @@ CANDIDATE_CAUGHT = {"hold", "plan", "refusal"}
 def _candidate_run(*, single: bool):
     r = loop._Run("session", "user", SimpleNamespace(), None)
     r.assistant_view = {"mode": "ordinary"}
-    r.single_candidate = single
+    r.step_request.single_candidate = single
     r.provider_step.budget_attempts = 1
     r.step_reads = None
     return r
@@ -293,18 +293,18 @@ class _Lease:
 def _prepared_run(*, single: bool):
     r = loop._Run("session", "user", _Lease(), None)
     r.main_budget = None
-    r.contributions = ()
-    r.system = []
+    r.step_request.contributions = ()
+    r.step_request.system = []
     r.provider_step.attempts = 0
     r.assistant_info = SimpleNamespace(id="assistant")
-    r.single_candidate = single
+    r.step_request.single_candidate = single
     r.assistant_view = None
-    r.todo_notice_snapshot = None
+    r.step_request.todo_notice_snapshot = None
     r.provider_step.tools = {}
     r.model_id = "test/model"
     r.provider_step.binding = loop.StepToolBinding({}, frozenset(), {}, "0" * 64, "litellm")
     r.provider_step.tool_choice = None
-    r.user_variant = None
+    r.step_request.user_variant = None
     r.prompt_cache_key = ""
     r.provider_step.native_plan = None
     r.ctx = SimpleNamespace(_native_portable_tools=None, _native_portable_system=None)
@@ -410,14 +410,14 @@ async def test_a_budget_spent_while_the_reply_is_recorded_does_not_raise(kind, m
     monkeypatch.setattr(loop, "update_message_info", update)
     r = loop._Run("session", "user", SimpleNamespace(), None)
     r.run_fence = None
-    r.finish_reason = "stop"
-    r.structured_complete = r.guided_complete = False
+    r.step_reply.finish_reason = "stop"
+    r.step_reply.structured_complete = r.step_reply.guided_complete = False
     r.follow_through_nudge = (0, "already nudged")
-    r.collected_text = "done"
+    r.step_reply.collected_text = "done"
     r.abort = asyncio.Event()
     r.main_budget = _Budget()
     r.assistant_info = SimpleNamespace(finish=None, tokens=None, error=None)
-    r.total_usage = {"input": 1, "output": 1, "total": 2}
+    r.step_reply.total_usage = {"input": 1, "output": 1, "total": 2}
     r.context_stall = ContextStallDetector()
     if kind == "budget":
         assert await loop._record_step_reply(r) is None

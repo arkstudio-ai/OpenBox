@@ -6,7 +6,7 @@ from tests.unit.test_kernel_import_direction import BACKEND, _Visitor, canonical
 
 def test_registered_interfaces_and_phase_state_stay_bounded():
     from agent.extensions import contracts, validation
-    from agent.loop import _Run, _ProviderStep
+    from agent.loop import _Run, _ProviderStep, _StepRequest, _StepReply
     from agent.processor import _Step
 
     interfaces = validation._INTERFACES
@@ -19,7 +19,9 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
         declared = {name for cls in protocol.__mro__ if cls.__module__ == contracts.__name__
                     for name, member in vars(cls).items() if not name.startswith("_") and callable(member)}
         assert not declared.difference(interface.methods, interface.optional), interface.protocol
-    assert len(_Run.__slots__) <= 128
+    assert len(_Run.__slots__) <= 105
+    assert len(_StepRequest.__slots__) <= 16
+    assert len(_StepReply.__slots__) <= 8
     assert len(_ProviderStep.__slots__) <= 17
     assert len(_Step.__slots__) <= 44
 

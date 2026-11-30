@@ -148,13 +148,22 @@ def _host_bundle_note(name: str, path: str) -> list[str]:
     builtin = Path(__file__).resolve().parents[1] / ".openbox" / "skills"
     candidate = Path(path).resolve()
     if candidate.parent == builtin and candidate.name == name:
-        if name == "comfyui-h3":
-            # This adapter and its acceleration graph execute on the backend,
-            # including for existing desktops that predate the H3 bundle.
-            references = candidate / "references"
-            return ["OpenBox runs this workflow on the backend. Use the guide and matching tool parameters below.",
-                    (references / "prompt-writing.md").read_text(encoding="utf-8"),
-                    (references / "api.md").read_text(encoding="utf-8")]
+        from core.markdown import parse_frontmatter
+
+        metadata, _ = parse_frontmatter((candidate / "SKILL.md").read_text(encoding="utf-8"))
+        names = metadata.get("inline-references", [])
+        if names:
+            if not isinstance(names, list):
+                raise ValueError("inline-references must list Markdown files under references/")
+            notes = ["Use the following bundled reference guides when following this skill."]
+            for filename in names:
+                if not isinstance(filename, str) or Path(filename).name != filename or not filename.endswith(".md"):
+                    raise ValueError("Invalid built-in Skill reference filename")
+                reference = (candidate / "references" / filename).resolve()
+                if not reference.is_relative_to(candidate):
+                    raise ValueError("Built-in Skill reference outside its bundle")
+                notes.append(reference.read_text(encoding="utf-8"))
+            return notes
         return [f"The instructions above are the application's current built-in {name} skill.",
                 f"Its bundled runtime files are deployed at /opt/openbox/skills/{name}/ in the sandbox.",
                 "Use the exact documented script/reference paths there. If one is missing, report the missing dependency; do not search other directories."]

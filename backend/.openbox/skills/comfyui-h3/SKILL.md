@@ -1,5 +1,8 @@
 ---
 name: comfyui-h3
+inline-references:
+  - prompt-writing.md
+  - api.md
 description: 在 OpenBox 用 ComfyUI MiniMax H3 写分镜和原生对白。按需选择首帧、首尾帧和 R2V 图像、视频或声线参考，涵盖提示词、素材角色和任务恢复。
 ---
 

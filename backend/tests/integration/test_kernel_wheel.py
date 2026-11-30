@@ -1,4 +1,6 @@
 """Exercise the public kernel assembly and legacy imports from an installed wheel."""
+import json
+import shutil
 import subprocess
 import sys
 import sysconfig
@@ -46,11 +48,29 @@ def _verify_install(installed):
                 assert module._wheel_probe is marker
             alias_count += 1
 
+    # These names form the video tool's previous import surface for installed plugins.
+    legacy = import_module("tool.video_production")
+    video = import_module("video.tools.production")
+    for name in (
+        "VideoRefRole", "VideoInputRef", "VideoGenerateArgs", "VideoTranscribeArgs",
+        "VideoProviderTarget", "VideoTranscriptionTarget", "idempotency_conflict_error", "content_hash",
+        "normalize_spoken_text", "resolve_spoken_line", "remaining_daily_submits",
+        "execute_generate", "execute_transcribe", "video_generate_tool", "video_transcribe_tool",
+        "VIDEO_GENERATE_DESCRIPTION", "VIDEO_TRANSCRIBE_DESCRIPTION",
+    ):
+        assert getattr(legacy, name) is getattr(video, name)
+
     bundle = installed / ".openbox" / "skills" / "comfyui-h3"
     notes = _host_bundle_note("comfyui-h3", str(bundle))
     assert (bundle / "SKILL.md").read_text(encoding="utf-8").strip()
     for reference in ("prompt-writing.md", "api.md"):
         assert (bundle / "references" / reference).read_text(encoding="utf-8") in notes
+    from video.providers import comfyui
+
+    shutil.rmtree(bundle)  # Remove only the temporary, isolated wheel installation's guide.
+    for graph in (comfyui.WORKFLOW, comfyui.TURBO_WORKFLOW):
+        assert graph.is_relative_to(installed / "video/providers")
+        assert json.loads(graph.read_text(encoding="utf-8"))
     print(f"Verified {len(registry.plugins)} plugins and {alias_count} module aliases from the wheel")
 
 

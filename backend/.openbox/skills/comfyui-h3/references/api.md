@@ -23,11 +23,11 @@
 | 绑定画廊素材包的模板，普通镜头及其重生成 | 后端固定 Hybrid B25-49 INT8、DMAD 0.8 和 SelfLift 10 步（6+4）。输入只有首尾帧时使用图生视频条件，带参考图、视频或音频时使用时间线条件并叠加所需首尾帧。回执中的 `hybrid` 由后端选定 |
 | `h3_profile="poster"` | 单镜头采用 Hybrid + DMAD 0.8、SelfLift 12 步（6+6）、低分辨率倍率 0.6，电影感 LoRA 0.5、写实人物 LoRA 0.8。使用原生 VAE 解码，直连服务未安装旧工作台的专有人脸后处理 |
 
-两个标准 Turbo 模式都按加速图使用 Euler、simple、CFG 1 及视频/音频偏移 12/3。SOL 稀疏注意力按图中阈值生效，服务器负责双卡分工；调用方传同一条作业即可。[Turbo 加速图](../assets/h3-turbo.json)
+两个标准 Turbo 模式都按加速图使用 Euler、simple、CFG 1 及视频/音频偏移 12/3。SOL 稀疏注意力按图中阈值生效，服务器负责双卡分工；调用方传同一条作业即可。执行图随 OpenBox 的 ComfyUI 适配器部署。
 
 参考视频转为 24 fps 静音画面。素材按上传顺序在各自媒体类型内编号。时间线从参考片开头取与生成窗口重合的动作；要参考原片较晚的动作，请先截出相应片段。独立音频转为 32 kHz 立体声，提供声线参考。输出保留模型生成的原生音轨。首尾帧通过图像引导传入，混合模式中的 `<Picture N>` 只指独立参考图。
 
-已有的 HTTPS Jupyter `/proxy/<端口>` 安装继续使用 `Authorization: token <token>` 和原 Short Drama Workbench。该路由常规 10 步，支持「首帧加可选尾帧」或「全参考」。当前路由可通过 `video_generate(action="models")` 核对。[旧版工作流](../assets/h3-workflow.json)
+已有的 HTTPS Jupyter `/proxy/<端口>` 安装继续使用 `Authorization: token <token>` 和原 Short Drama Workbench。该路由常规 10 步，支持「首帧加可选尾帧」或「全参考」。当前路由可通过 `video_generate(action="models")` 核对。工作台执行图随适配器部署。
 
 ## Agent 调用参数
 

@@ -40,7 +40,7 @@ _DIALOGUE = re.compile(r"<d>\s*\[[A-Za-z][A-Za-z -]*\]\s*((?:[^<>]|<scenetrans>|
 _SPEECH_BOUNDARY = re.compile(r"<(?:scenetrans|cutoff)>")
 _ID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 _VIDEO = re.compile(r"clip_[A-Za-z0-9_-]+\.mp4\Z")
-WORKFLOW = Path(__file__).resolve().parents[2] / ".openbox/skills/comfyui-h3/assets/h3-workflow.json"
+WORKFLOW = Path(__file__).with_name("workflows") / "h3-workflow.json"
 TURBO_WORKFLOW = WORKFLOW.with_name("h3-turbo.json")
 
 

@@ -47,6 +47,9 @@
     "kindSkill": "Skill",
     "kindMcp": "MCP",
     "official": "官方",
+    "shadowed": "已被内置替代",
+    "shadowedCount": "{{count}} 个已被内置替代",
+    "shadowedHint": "有同名的内置 skill，agent 使用内置的那份，这份安装的副本不会生效。可以卸载它。",
     "listing": {
       "pending": "待审核",
       "listed": "已上架",

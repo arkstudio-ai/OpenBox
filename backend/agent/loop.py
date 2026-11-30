@@ -359,7 +359,7 @@ class _Run:
         "lease_context", "ticket", "run_trace", "trace_scope", "step_trace_scope",
         "step_traces", "step_times", "last_step_requests", "step_attempts", "finished_steps",
         "run_context", "abort", "lease_task", "failed", "completed", "interrupted",
-        "run_message_ids", "suggestion_target", "assistant_budget", "main_budget", "ctx",
+        "run_message_ids", "suggestion_target", "main_budget", "ctx",
         "budget_context", "context_runs", "run_finished",
         # first set in _start_run
         "session", "kind_policy", "inherited_authority", "run_fence", "sandbox_manager",
@@ -383,6 +383,7 @@ class _Run:
         "session_workdir", "resolved_step_tools", "restrict_guided_tools", "turn_instruction",
         "guided_action", "assistant_view", "reserved_tools", "restrictions",
         "withheld_tools", "isolated", "prompt_tools", "tool_listing",
+        "resident_prompts",  # (provider name, text) of the static tools' resident prompt text (A4)
         "sandbox_catalogue_availability", "effective_authority", "structured", "output_schema",
         "synthetic_tools", "exposure_signals", "tool_scope", "editor_id", "preliminary_runtime",
         "revealed_ids", "runtime", "tools",
@@ -451,6 +452,14 @@ async def run_loop(
     if not await _open_run(r):
         return None
     try:
+        # Per-turn context (memory recall) starts as soon as the turn's user
+        # message is known, so its routing call overlaps the tool, budget and
+        # prompt preparation instead of preceding the provider request. It is
+        # opened here, inside the guarded section: a provider that cannot open
+        # fails the run, and _close_run releases the lease, the heartbeat and
+        # the Session as for any other failure.
+        from agent.extensions import open_context_runs
+        r.context_runs = open_context_runs(r.session_id)
         if not await _start_run(r):
             return None
         await _run_steps(r)
@@ -594,16 +603,14 @@ async def _open_run(r: _Run) -> bool:
     r.run_finished = False
     r.run_message_ids = set()
     r.suggestion_target = None
-    from assistant import budget as assistant_budget
-    r.assistant_budget = assistant_budget
+    from agent.extensions import current_turn_budget
     r.main_budget = None
     r.ctx = None
-    r.budget_context = assistant_budget.current.set(None)
-    # Per-turn context (memory recall) starts as soon as the turn's user
-    # message is known, so its routing call overlaps the tool, budget and
-    # prompt preparation instead of preceding the provider request.
-    from agent.extensions import open_context_runs
-    r.context_runs = open_context_runs(r.session_id)
+    # This run sees no turn budget until its session kind opens one (_resolve_step_agent),
+    # whatever its caller's context holds.
+    r.budget_context = current_turn_budget.set(None)
+    # The context providers' runs are opened by run_loop, inside its guarded section.
+    r.context_runs = ()
     return True
 
 
@@ -802,6 +809,7 @@ async def _roll_assistant_history(r: _Run) -> None:
     ``agent.context_pressure.roll_assistant_history``.
     """
     from agent.driver import LeaseLostError
+    from agent.extensions import current_turn_budget
     from question import runtime as question_runtime
     try:
         await roll_assistant_history(
@@ -809,7 +817,7 @@ async def _roll_assistant_history(r: _Run) -> None:
             generation=r.lease.generation, model_id=r.model_id, prefix=r.request_prefix,
             build_messages=functools.partial(_compaction_messages, r),
             load_messages=functools.partial(_load_rolling_messages, r),
-            abort=r.abort, budget=r.assistant_budget.current, instructions=r.kind_policy.summary_instructions,
+            abort=r.abort, budget=current_turn_budget, instructions=r.kind_policy.summary_instructions,
         )
     except (question_runtime.RunRevoked, LeaseLostError, asyncio.CancelledError):
         raise
@@ -945,38 +953,38 @@ async def _claim_step_inputs(r: _Run) -> "_StepFlow | None":
 
 
 async def _resolve_step_agent(r: _Run) -> "_StepFlow | None":
-    """Start the assistant budget, resolve this step's agent and model, open its trace."""
+    """Open the session kind's turn budget, resolve this step's agent and model, open its trace."""
+    from agent.extensions import TurnInputRefused, current_turn_budget
     from agent.model_resolve import resolve as resolve_model
     from agent.model_resolve import resolve_step_model
     from agent.recording import bind as bind_trace
     from agent.recording import record as record_trace
     from question import runtime as question_runtime
     if r.kind_policy.turn_budget and r.main_budget is None:
-        from assistant.policy import AssistantError
         try:
-            r.main_budget = await r.assistant_budget.start(r.lease)
-        except AssistantError as exc:
-            if exc.code != "ASSISTANT_BUDGET_INPUT":
-                raise
-            # A legacy raw trigger may survive a deployment/recovery.
-            # Close it once without model/tool dispatch; preserving the
-            # marker as a transient failure would retry it indefinitely.
+            r.main_budget = await r.kind_policy.open_turn_budget(r.lease)
+        except TurnInputRefused as refusal:
+            # The kind refuses this input (the assistant: a legacy raw trigger
+            # surviving a deployment or recovery). Close it once without
+            # model/tool dispatch; preserving the marker as a transient
+            # failure would retry it indefinitely.
             r.failed = True
             r.step += 1
             r.last_step_info = await create_assistant_message(r.session_id, r.last_user.id,
-                agent="assistant", model_id=r.session_model_id, user_id=r.user_id, run_fence=r.run_fence)
+                agent=r.kind_policy.bound_agent or r.session.agent, model_id=r.session_model_id,
+                user_id=r.user_id, run_fence=r.run_fence)
             r.run_message_ids.add(r.last_step_info.id)
             await save_part(StepStartPart(id=ascending("part"), step=r.step,
                 session_id=r.session_id, message_id=r.last_step_info.id),
                 is_new=True, user_id=r.user_id, run_fence=r.run_fence)
             public_error = await _close_failed_provider_step(r.last_step_info, session_id=r.session_id,
                 user_id=r.user_id, run_fence=r.run_fence, step=r.step, start_snapshot=None, duration=0,
-                code="ASSISTANT_INPUT_REQUIRED", message="请通过助理入口发送新消息，或在任务的执行会话中继续。")
+                code=refusal.code, message=refusal.message)
             bus.publish(SESSION_ERROR, {"userId": r.user_id, "sessionId": r.session_id,
                 "generation": r.lease.generation, "error": public_error})
             r.last_assistant_msg = r.last_step_info
             return _StepFlow.BREAK
-        r.assistant_budget.current.set(r.main_budget)
+        current_turn_budget.set(r.main_budget)
 
     # Get agent definition (copy to avoid mutating global).
     # A child session is exactly where a subagent belongs, so the
@@ -1180,12 +1188,24 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
                         if name not in r.withheld_tools and tool.id not in r.withheld_tools}
     # A3 is fitted to the resident budget from prompt_tools, and its
     # rendered size is measured with the resident definitions in the
-    # modes whose visibility fragment shows it (portable strategy).
-    from agent.prompt_visibility import rendered_listing_chars, tool_name_listing
+    # modes whose visibility fragment shows it (portable strategy). So is
+    # the tools' resident prompt text (A4's built-in Skill catalogue), which
+    # portable mode shows beside the listing instead of in a definition.
+    from agent.prompt_visibility import (
+        rendered_listing_chars,
+        rendered_prompt_chars,
+        resident_prompt_texts,
+        tool_name_listing,
+    )
+    from agent.tool_resolution import agent_ruleset
+    r.resident_prompts = (await resident_prompt_texts(
+        r.prompt_tools, ruleset=[*r.config_rules, *agent_ruleset(r.agent_def)],
+        workspace_id=r.session.workspace_id) if r.exposure_mode == "portable" else ())
+    prompt_chars = rendered_prompt_chars(r.resident_prompts)
     r.tool_listing = tool_name_listing(r.prompt_tools, agent_name=r.agent_name, model_id=r.model_id,
                                      workspace_id=r.session.workspace_id,
-                                     exposure_config=r.config.tool_exposure)
-    listing_chars = (rendered_listing_chars(r.tool_listing)
+                                     exposure_config=r.config.tool_exposure, prompt_chars=prompt_chars)
+    listing_chars = (rendered_listing_chars(r.tool_listing) + prompt_chars
                      if r.exposure_mode in {"portable", "native_auto"} else 0)
     r.sandbox_catalogue_availability = (
         r.resolved_step_tools.catalogue_availability
@@ -1493,13 +1513,14 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
     # Run-state fragments: in the system prompt, or with stable_prompt_prefix
     # in one trailing platform-context message (agent/prompts/layout.py).
     from agent.prompts.layout import place_step_fragments, stable_prefix_enabled
+    stable = stable_prefix_enabled(r.session.workspace_id)
     step_fragments: list[str] = []
     try:
         from light.prompt import light_mode_fragment
         r.light_fragment = await light_mode_fragment(
             r.user_id, r.session, lang=r.device_locale.language,
             look_context=r.ctx if r.step == 1 and r.guided_action == "render" else None,
-            step_parts=step_fragments if stable_prefix_enabled(r.session.workspace_id) else None,
+            step_parts=step_fragments if stable else None,
         )
     except Exception as exc:  # the guided chrome is optional; the chat must still run
         r.light_fragment = ""
@@ -1530,16 +1551,38 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
             + " Answer ordinary conversation normally. Do not claim to have executed sandbox tools."
             + " Cloud tools that need no desktop (video_generate, video_compose, image_gen, question)"
             " still work: use them when the task only needs them.")
-    system_tail = [build_tool_visibility_fragment(
-        r.tools.keys(),
-        strategy=r.runtime.provider_plan.strategy,
-        deferred_count=len(r.runtime.provider_plan.deferred_ids),
-        listing=r.tool_listing,
-    )]
+    # A3 names only what this step can fetch: guided, repair and recovery
+    # steps narrow the discovery frontier (agent/prompt_visibility.py).
+    from agent.prompt_visibility import fetchable_names, step_tool_listing
+    fetchable = fetchable_names(r.runtime.eligible_catalog, r.runtime.provider_plan.discovery_ids)
+    if stable:
+        # The fragment from the session's static tools, so a narrowed step
+        # (repair, recovery, report_only) leaves the system prompt as it was;
+        # what the step narrows goes in the platform context.
+        from agent.prompt_visibility import stable_tool_visibility
+        visibility, visibility_note = stable_tool_visibility(
+            r.prompt_tools, r.tools.keys(),
+            strategy=r.runtime.provider_plan.strategy,
+            deferred_count=len(r.runtime.provider_plan.deferred_ids),
+            agent_name=r.agent_name, model_id=r.model_id,
+            synthetic_names=r.synthetic_tools.keys(), listing=r.tool_listing,
+            resident_prompts=r.resident_prompts, fetchable=fetchable,
+        )
+        if visibility_note:
+            step_fragments.append(visibility_note)
+    else:
+        visibility = build_tool_visibility_fragment(
+            r.tools.keys(),
+            strategy=r.runtime.provider_plan.strategy,
+            deferred_count=len(r.runtime.provider_plan.deferred_ids),
+            listing=step_tool_listing(r.tool_listing, step_tool_names=r.tools.keys(), fetchable=fetchable),
+            # A tool's text only while the step offers the tool, as when it was in its definition.
+            resident_prompts=[(name, text) for name, text in r.resident_prompts if name in r.tools],
+        )
+    system_tail = [visibility]
     if r.output_schema:
         system_tail.append(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
-    prompt_layout = place_step_fragments(r.system, step_fragments, system_tail,
-                                         workspace_id=r.session.workspace_id)
+    prompt_layout = place_step_fragments(r.system, step_fragments, system_tail, enabled=stable)
     r.system, r.step_context = prompt_layout.system, prompt_layout.step_context
 
 
@@ -1766,8 +1809,8 @@ async def _build_projected_llm_messages(
         accepted_times = await _accepted_time_prefixes(
             projected_messages, user_id=r.user_id,
             timezone_name=r.device_locale.timezone, accepted_at=r.inbox_accepted_at)
-    result = _to_llm_messages(
-        projected_messages,
+    project = functools.partial(
+        _to_llm_messages,
         user_id=r.user_id,
         tool_replay_names=history_tool_names,
         provider_replay_by_message=provider_replay_by_message,
@@ -1775,6 +1818,7 @@ async def _build_projected_llm_messages(
         projected_kind=r.kind_policy.kind if r.assistant_view is not None else None,
         user_prefixes=accepted_times,
     )
+    result = project(projected_messages)
     # Before any reminder, so the recall block keeps one position
     # while this turn's steps add messages after it. Compaction
     # never sees it: a summary must not outlive a later forget.
@@ -1805,13 +1849,15 @@ async def _build_projected_llm_messages(
             user_id=r.user_id,
             run_fence=r.run_fence,
             preparation_step=r.step,
+            own_request_index=(await _own_request_index(r, projected_messages, result, project)
+                               if r.step > 1 else None),
         )
     result = _insert_todo_notice_snapshot(result, todo_notices)
     if not for_compaction:
         result = await _insert_todo_pacing(result, r.session_id)
-    if not for_compaction and r.step_context:
-        # After the history, so the system prompt and every earlier message
-        # stay byte-identical from step to step (stable_prompt_prefix).
+    if not for_compaction and r.step_context is not None:
+        # stable_prompt_prefix: quoted platform tags are made inert, then the block goes after the
+        # history, so the system prompt and every earlier message stay byte-identical across steps.
         from agent.prompts.layout import with_step_context
         result = with_step_context(result, r.step_context)
     if (not for_compaction and r.follow_through_nudge is not None
@@ -1853,8 +1899,8 @@ async def _measure_tool_payload(r: _Run) -> "_StepFlow | None":
                 and r.prev_assistant_agent != "plan")
         )
     )
-    from session.todo import pending_notices
-    r.todo_notice_snapshot = tuple(await pending_notices(r.session_id))
+    from session.todo import notice_snapshot
+    r.todo_notice_snapshot = tuple(await notice_snapshot(r.session_id))
     r.llm_messages = []
     if not r.single_candidate:
         r.llm_messages = await _build_projected_llm_messages(r,
@@ -2773,7 +2819,7 @@ async def _finalize_run(r: _Run):
         # the canonical terminal and exact frozen user-source boundary.
         turn_completed=(
             r.inbox_outcome == "succeeded" and not r.failed and not r.abort.is_set()
-            and last_finish == "stop" and inbox_result_id is not None
+            and last_finish == "stop" and inbox_result_id is not None and not getattr(r.result, "truncated", False)
         ),
     )
     run_aborted = r.abort.is_set() and not (r.main_budget is not None and r.main_budget.error)
@@ -2965,7 +3011,8 @@ async def _close_run(r: _Run):
         r.ctx._assistant_context = None
     if r.main_budget is not None:
         await r.main_budget.close()
-    r.assistant_budget.current.reset(r.budget_context)
+    from agent.extensions import current_turn_budget
+    current_turn_budget.reset(r.budget_context)
     suggest = r.suggestion_target is not None and not r.failed and not r.interrupted and not r.abort.is_set()
     try:
         r.lease_task.cancel()
@@ -3269,6 +3316,68 @@ def _to_llm_messages(
     )
 
 
+def _queued_request(message: dict) -> bool:
+    """A user message the queued-message reminder would wrap (``_insert_reminders``)."""
+    if message.get("role") != "user" or message.get("_synthetic") or message.get("_ignored"):
+        return False
+    text = message.get("content", "").strip()
+    return bool(text) and not text.startswith("<system-reminder>")
+
+
+async def _run_trigger_id(r: _Run) -> str | None:
+    """The message that started this run, as its Driver generation records it.
+
+    Read once per step while its request is prepared (``db.read_memo``).
+    """
+    from db.read_memo import memoized
+
+    async def read():
+        from agent.driver import get_driver_state
+        state = await get_driver_state(r.session_id)
+        if state is None or state.run_id != r.lease.run_id or state.generation != r.lease.generation:
+            return None
+        return state.trigger_message_id
+    return await memoized(("run_trigger", r.session_id, r.lease.run_id, r.lease.generation), read)
+
+
+async def _own_request_index(r: _Run, projected_messages, messages: list[dict], project) -> int | None:
+    """Where the run's own triggering message is in ``messages`` when it follows the last assistant one.
+
+    The queued-message reminder wraps the user messages after the last
+    assistant message. A compaction that keeps the newest request after its
+    summary puts the run's own request there, and it is not a queued message.
+    ``project`` is the projection that built ``messages``. The trigger is
+    read only when such a message is there to be wrapped.
+    """
+    last_assistant = max((i for i, message in enumerate(messages) if message.get("role") == "assistant"),
+                         default=-1)
+    if last_assistant < 0 or not any(_queued_request(message) for message in messages[last_assistant + 1:]):
+        return None
+    trigger = await _run_trigger_id(r)
+    position = next((i for i, message in enumerate(projected_messages) if message.id == trigger), None)
+    if position is None:
+        return None
+    later = projected_messages[position + 1:]
+
+    def tool_step(message) -> bool:
+        role = message.role if isinstance(message.role, str) else message.role.value
+        return role == "assistant" and getattr(message, "error", None) is None and any(
+            (part.get("type") if isinstance(part, dict) else getattr(part, "type", None)) == "tool"
+            for part in message.parts or ())
+    # A tool step of this run follows its request: the request is not after the
+    # last assistant message (and its tail is not worth projecting again).
+    if any(tool_step(message) for message in later):
+        return None
+    tail = project(projected_messages[position:])
+    if len(tail) != len(project(later)) + 1:
+        return None  # the request projects to no message of its own
+    index = len(messages) - len(tail)
+    own = str(tail[0].get("content") or "")
+    if index <= last_assistant or not str(messages[index].get("content") or "").endswith(own):
+        return None
+    return index
+
+
 async def _insert_reminders(
     messages: list[dict],
     agent_def: AgentDef,
@@ -3280,12 +3389,15 @@ async def _insert_reminders(
     user_id: str = "default",
     run_fence: tuple[str, str, int] | None = None,
     preparation_step: int = 0,
+    own_request_index: int | None = None,
 ) -> list[dict]:
     """Insert system-reminder tags into user messages.
 
     Matching opencode's pattern:
     - On step > 1, wrap queued user messages (sent after lastFinished)
       with <system-reminder> tags that say "The user sent the following message..."
+      The run's own request is never one (``own_request_index``, from
+      ``_own_request_index``), even where a compaction leaves it after its summary.
     - Add structured plan mode prompts (5-phase workflow or ongoing reminder)
     - Add plan→build transition prompt when switching agents
     """
@@ -3309,7 +3421,7 @@ async def _insert_reminders(
                 msg = result[i]
                 if msg.get("role") == "user":
                     # Skip synthetic/ignored messages (plan_enter/plan_exit transitions)
-                    if msg.get("_synthetic") or msg.get("_ignored"):
+                    if msg.get("_synthetic") or msg.get("_ignored") or i == own_request_index:
                         continue
                     text = msg.get("content", "").strip()
                     if text and not text.startswith("<system-reminder>"):

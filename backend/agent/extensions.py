@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import (Any, AsyncIterator, Awaitable, Callable, ContextManager, Iterator, Mapping, Protocol, Sequence,
@@ -167,7 +168,7 @@ class ModelMeter(Protocol):
 
 @runtime_checkable
 class RecoveryHook(Protocol):
-    """Runs after the kernel's fixed recovery order, in registration order."""
+    """Runs in registration order after the kernel's Driver, Inbox and Task recovery, before its effect scan."""
 
     name: str
 
@@ -228,7 +229,13 @@ class ToolCatalog(Protocol):
 
 
 class ToolPack(Protocol):
-    """A group of tools: registered with the built-ins, narrowed per step, checked before each call."""
+    """A group of tools: registered with the built-ins, narrowed per step, checked before each call.
+
+    A pack whose ``tools()`` fails stops startup (``pack_tools``). Optional
+    ``withholds``: tool ids beyond its own that ``admit`` may withhold (another
+    product's tools of the same capability); when ``admit`` fails the kernel
+    withholds them with the pack's own tools.
+    """
 
     name: str
     capability: str | None
@@ -245,6 +252,16 @@ class ToolPack(Protocol):
 # Tool pipeline (docs/kernel-refactor/tool-pipeline.md). One tool body runs as:
 # guards -> admissions -> (body clock starts) -> wrappers around the body -> finishers.
 # Every stage runs in its own transaction or none, never in the caller's.
+#
+# Each runs once per call, wherever the call comes from. ``define_tool`` runs
+# all four for a call nobody dispatched (a direct call). ``ToolHooks``, which
+# dispatches every model, Batch and nested call, runs them itself
+# (``staged_tool_call``): the guards when it prepares the call (an early
+# refusal, before permission is asked) and again right before the admissions
+# (a hold committed while permission was asked still refuses the body), the
+# admissions once, the wrappers around the body once, and the finishers on a
+# body that has none of its own; a ``define_tool`` body it calls runs only its
+# finishers, on its own result before truncation.
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,6 +342,12 @@ class ContinuationHandler(Protocol):
 
     Returns ``(tool result, bus events to publish after commit)``. Raising
     ``ValueError`` fails the continuation (the caller reports it to the user).
+    ``question.ask`` accepts only the kernel's kinds and registered ones.
+
+    Optional: ``tools``, the tools whose own call may ask a question of this
+    kind (``question.ask`` checks the call's part against them; no other
+    handler may name the same tool); ``asked(session)``, keys saved with the
+    continuation when such a question is asked.
     """
 
     kind: str
@@ -669,12 +692,15 @@ class TransientOutput(Protocol):
 
     Applies to records saved before the rule too, so it is registered with the
     obligations that stay when the feature that writes such results is left out.
+    ``tool_ids`` are the tools whose parts it may declare transient: it is asked
+    only about those, and when it fails it fails closed only for them.
     """
 
     name: str
+    tool_ids: frozenset[str]
 
     def operation(self, tool: Any, part: Mapping[str, Any]) -> str | None:
-        """The transient read a tool part (or a batch of calls) performed, or None."""
+        """The transient read a tool part (or a batch of calls) performed, or None; asked only for ``tool_ids``."""
 
     def guard(self, part: dict, *, verified: bool) -> dict:
         """A request's copy of ``part``: unchanged only when ``verified`` by a history projection."""
@@ -783,7 +809,8 @@ class StepRefused(Exception):
 class OutcomeClassifier(Protocol):
     """Reads a plugin's exception; None means "not mine". Registration order, first answer wins.
 
-    Never raises and does no I/O: it runs in exception handlers.
+    Never raises and does no I/O: it runs in exception handlers. One that raises
+    anyway is logged and counts as "not mine" (``refusal_of``).
     """
 
     name: str
@@ -828,12 +855,19 @@ class Claim:
 
     ``reserve_run(claims=...)`` hands it to the hold checks and the run
     participants of that reservation (for example, the Task resume command that
-    is exempt from its own Task's "resuming" hold).
+    is exempt from its own Task's "resuming" hold). The hold check or run
+    participant that carries a claim out declares its ``(plugin, kind)`` in
+    ``claim_kinds``; ``reserve_run`` refuses a claim none of them declares
+    (``UnhandledClaim``), since nothing would act on it.
     """
 
     plugin: str
     kind: str
     id: str = ""
+
+
+class UnhandledClaim(ValueError):
+    """A reservation carries a claim no registered hold check or run participant carries out."""
 
 
 class HoldCheck(Protocol):
@@ -844,6 +878,8 @@ class HoldCheck(Protocol):
     ``db``, and never commit. The others open their own transaction. ``held*``
     return the hold (any object; None when not held); ``require*`` raise the
     plugin's exception for it, ``require`` setting ``abort`` first when given.
+    All four are required. Optional ``claim_kinds``: the ``(plugin, kind)`` of
+    each ``Claim`` this check carries out (one it only reads is not one).
     """
 
     name: str
@@ -897,6 +933,9 @@ class RunParticipant(Protocol):
 
     - ``finished_locked``: a run ended in error or completed idle
       (``finish_run``), or a lost lease ended it in error.
+
+    Optional ``claim_kinds``: the ``(plugin, kind)`` of each ``Claim`` this
+    participant carries out (``reserved_locked`` consumes it).
     """
 
     name: str
@@ -963,6 +1002,47 @@ class SessionDefaults:
     memory_policy: str
 
 
+class TurnBudget(Protocol):
+    """What the agent loop uses of a run's turn budget (``SessionKindPolicy.open_turn_budget``).
+
+    ``check`` raises once the turn's limit is spent (an exception the kind's
+    plugin classifies as ``Outcome.END_TURN``); ``admit`` counts one model
+    request (``kind`` ``"request"``) by its identity; ``needs_reply`` asks
+    for the final answer instead of another round; ``error`` (a step error's
+    ``code``/``message``) is set once spent, and ``reconcile_error`` may
+    rewrite it; ``close`` stops its clock and may be called more than once.
+    """
+
+    turn_id: str
+    mode: str
+    error: dict | None
+    limits: Mapping[str, Any]
+    slowest_step_seconds: float
+
+    def check(self) -> None: ...
+    async def admit(self, kind: str, identity: str) -> None: ...
+    def needs_reply(self, step: int) -> bool: ...
+    async def reconcile_error(self) -> None: ...
+    async def close(self) -> None: ...
+
+
+#: The current run's turn budget, bound by the agent loop for the run's task: None
+#: outside a run and for a kind without one. Plugins' tool stages and compaction read it.
+current_turn_budget: ContextVar[Any] = ContextVar("turn_budget", default=None)
+
+
+class TurnInputRefused(Exception):
+    """A session kind refuses the turn's input before anything runs (``open_turn_budget``).
+
+    The loop closes the turn once, with ``code`` and ``message`` as the error of
+    a step that dispatches nothing; recovery does not retry it.
+    """
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
 @dataclass(frozen=True, slots=True)
 class KindStep:
     """One step of a run, as ``SessionKindPolicy.step_view`` sees it."""
@@ -996,7 +1076,10 @@ class SessionKindPolicy(Protocol):
     - ``uses_sandbox``: a run prepares the session's sandbox; when False it never
       does and attachments stay asset references.
     - ``auto_title``: the first step generates a title.
-    - ``turn_budget``: a run opens a turn budget before its first step.
+    - ``turn_budget``: a run opens a turn budget before its first step:
+      ``open_turn_budget(lease)`` returns it (``TurnBudget``), or raises
+      ``TurnInputRefused`` to close the turn without dispatch. A kind that
+      sets ``turn_budget`` implements it; ``PlainSessionKind`` opens none.
     - ``rolling_summary``: an answered ordinary turn folds old history afterwards
       with ``summary_instructions``, which compaction also uses.
     - ``protects_current_input``: compaction keeps this run's human input verbatim.
@@ -1036,6 +1119,7 @@ class SessionKindPolicy(Protocol):
 
     def refusal(self, code: str) -> str: ...
     def agent_definition(self) -> Any: ...
+    async def open_turn_budget(self, lease) -> TurnBudget | None: ...
     async def system_prompt(self, request: PromptRequest) -> list[str] | None: ...
     def interruption_marker(self, *, reason: str, run_id: str | None, generation: int | None) -> dict: ...
     async def step_view(self, step: KindStep) -> Any: ...
@@ -1077,6 +1161,9 @@ class PlainSessionKind:
         return f"A {self.kind} session refuses this ({code})"
 
     def agent_definition(self) -> Any:
+        return None
+
+    async def open_turn_budget(self, lease) -> TurnBudget | None:
         return None
 
     async def system_prompt(self, request: PromptRequest) -> list[str] | None:
@@ -1181,7 +1268,13 @@ class Plugin(Protocol):
     is ready; ``start_background(app)`` runs after the kernel's own background
     services started; ``stop_background(app)`` returns named stop operations
     that the entry point runs together with its own; ``shutdown(app)`` runs
-    last, after agent loops drained.
+    last, after agent loops drained. A plugin's ``startup``,
+    ``start_background``, ``stop_background`` or ``shutdown`` that raises is
+    logged and the other plugins' go on.
+
+    A plugin with ``stop_background`` declares ``background_services``: every
+    name it may return. Names are unique across plugins, and the entry point
+    refuses at startup a name it uses for one of its own services.
     """
 
     name: str
@@ -1363,13 +1456,189 @@ NULL_CALL_WRAPPER = _NullCallWrapper()
 
 
 # ---------------------------------------------------------------------------
+# What each registration must provide (checked when it is registered)
+# ---------------------------------------------------------------------------
+
+
+class IncompleteRegistration(TypeError):
+    """A registered object lacks what its interface requires, or defines a hook without its partner."""
+
+
+#: The functions this module's Protocols define: an object that only inherits one does not implement it.
+_PROTOCOL_STUBS = frozenset(
+    value for protocol in list(globals().values())
+    if isinstance(protocol, type) and getattr(protocol, "_is_protocol", False) and protocol.__module__ == __name__
+    for value in vars(protocol).values() if callable(value))
+_ABSENT = object()
+
+
+def _member(item, name: str) -> Any:
+    """``item``'s own or inherited attribute ``name``, read without running a property; ``_ABSENT`` when absent."""
+    own = getattr(item, "__dict__", None)
+    if isinstance(own, dict) and name in own:
+        return own[name]
+    for klass in type(item).__mro__:
+        if name in vars(klass):
+            return vars(klass)[name]
+    return _ABSENT
+
+
+def _implements(item, name: str) -> bool:
+    """Whether ``item`` implements the method ``name`` (a Protocol's own stub does not count)."""
+    value = _member(item, name)
+    if isinstance(value, (staticmethod, classmethod)):
+        value = value.__func__
+    return value is not _ABSENT and value is not None and value not in _PROTOCOL_STUBS
+
+
+@dataclass(frozen=True, slots=True)
+class _Interface:
+    """The required and optional members of one kind of registration."""
+
+    protocol: str
+    #: Members that must exist: a value, a property or a method.
+    attributes: tuple[str, ...] = ()
+    #: Methods that must be implemented.
+    methods: tuple[str, ...] = ()
+    #: Members the kernel looks up only when they are there.
+    optional: tuple[str, ...] = ()
+    #: ``(optional method, what it needs, why)``: halves of a pair the kernel calls without checking for the other.
+    pairs: tuple[tuple[str, tuple[str, ...], str], ...] = ()
+
+
+_STAGE_OPTIONAL = ("propagates",)
+
+#: Every registration's interface, by the name its ``add_*``/``set_*`` method uses in messages.
+_INTERFACES: dict[str, _Interface] = {
+    "plugin": _Interface("Plugin", ("name",), ("register",), optional=(
+        "mount", "startup", "start_background", "stop_background", "background_services", "shutdown"), pairs=(
+        ("stop_background", ("background_services",), "the names it may return are checked at startup"),)),
+    "turn observer": _Interface("Recorder", methods=(
+        "record", "record_stream", "emit", "emit_control", "enabled", "current", "bind", "new_identity",
+        "parse_identity", "saved_identity", "markers", "session_identity", "activity_identity",
+        "mark_recording_in_tx", "paused_in_tx", "baseline_candidate_in_tx", "capture_asset_ids_in_tx",
+        "context_of", "attach", "context_for_tool", "public_value", "tool_schema", "requested_tool_schema",
+        "timestamp")),
+    "call wrapper": _Interface("CallWrapper", methods=(
+        "begin_model_call", "chunk_blocks", "capture_billing", "bind_model_billing", "active_request",
+        "note_model_attempt", "media_capture", "note_tool_request", "pending_tool_request", "begin_tool_body",
+        "tool_body", "running_tool_body", "retain_full_output", "retained_output")),
+    "timing port": _Interface("TimingPort", methods=("start_run", "finish_run", "start_dependency")),
+    "recovery hook": _Interface("RecoveryHook", ("name",), ("recover",)),
+    "prompt section": _Interface("PromptSection", ("name", "order"), ("render",), optional=("required",)),
+    "tool catalog": _Interface("ToolCatalog", ("name",), ("tools",)),
+    "tool pack": _Interface("ToolPack", ("name", "capability"), ("tools", "admit", "before_call"),
+                            optional=("withholds", "intent_packs", "resident_candidates")),
+    "tool guard": _Interface("ToolGuard", ("name",), ("check",), optional=_STAGE_OPTIONAL),
+    "tool admission": _Interface("ToolAdmission", ("name",), ("admit",), optional=_STAGE_OPTIONAL),
+    "tool wrapper": _Interface("ToolWrapper", ("name", "order"), ("wrap",), optional=_STAGE_OPTIONAL),
+    "tool finisher": _Interface("ToolFinisher", ("name",), ("finish",), optional=_STAGE_OPTIONAL),
+    "question continuation": _Interface("ContinuationHandler", ("kind",), ("apply_locked",),
+                                        optional=("tools", "asked")),
+    "answer interpreter": _Interface("AnswerInterpreter", ("name", "order"), ("interpret_locked",)),
+    "card kind": _Interface("question.cards.CardKind", ("kind", "voice_label", "apply")),
+    "execution space": _Interface("agent.execution_space.ExecutionSpace", ("name",), ("files", "processes")),
+    "context provider": _Interface("ContextProvider", ("name", "failure", "time_limit"), ("open_run",),
+                                   optional=("claimed",)),
+    "context isolation": _Interface("ContextIsolation", ("name", "withheld"), ("isolated",)),
+    "transient output": _Interface("TransientOutput", ("name", "tool_ids"), ("operation", "guard")),
+    "history projection": _Interface("HistoryProjection", ("name",), ("project", "needs_refresh")),
+    "settlement participant": _Interface("SettlementParticipant", ("name",), ("settled_locked",)),
+    "model meter": _Interface("ModelMeter", ("name",), ("start", "long_context_cutoff")),
+    "answer gate": _Interface("AnswerGate", ("name",), ("check", "accepted_locked")),
+    "outcome classifier": _Interface("OutcomeClassifier", ("name",), ("classify",)),
+    "hold check": _Interface("HoldCheck", ("name",), ("held_locked", "require_locked", "held", "require"),
+                             optional=("claim_kinds",)),
+    "run participant": _Interface("RunParticipant", ("name",), optional=(
+        "reserved_locked", "recovered_locked", "released_locked", "cancel_requested_locked", "finished_locked",
+        "claim_kinds")),
+    "agent choice": _Interface("AgentChoice", ("name",), ("agent_for_turn",)),
+    "follow-through": _Interface("FollowThrough", ("name",), ("reminder",)),
+    "question interaction": _Interface("QuestionInteraction", ("name",), optional=(
+        "bind_locked", "waiting_locked", "deadline_changed", "changed_locked", "check_read", "visible", "take_reply",
+        "owns_reply_locked", "resolved_locked", "detachable", "finish_detached_locked", "superseded_locked",
+        "invalidated_locked", "verify_locked", "apply_failed_locked", "applied_locked", "resumes_through_inbox",
+        "queue_resume_locked"), pairs=(
+        ("verify_locked", ("applied_locked", "apply_failed_locked"),
+         "a decision it verified is settled through them once the row applies or fails to"),
+        ("detachable", ("finish_detached_locked",), "the kernel applies a detached row it keeps through it"),
+        ("resumes_through_inbox", ("queue_resume_locked",), "the kernel queues the answered turn's resume through it"),
+    )),
+    "answer extra": _Interface("AnswerExtra", ("name",), ("check", "prepare", "same", "continuation")),
+    "approval interaction": _Interface("ApprovalInteraction", ("name",), optional=(
+        "register", "waiting", "resolved", "take_reply", "refuse_reply", "consume", "application_failed", "close"),
+        pairs=(("register", ("consume",), "a request it binds waits on consume for its decision"),)),
+    "session kind": _Interface("SessionKindPolicy", (
+        "kind", "bound_agent", "owner_only", "defaults", "deletable", "forkable", "fixed_project", "uses_sandbox",
+        "auto_title", "turn_budget", "rolling_summary", "protects_current_input", "interruption_note_opens_turn",
+        "reserved_tools", "summary_instructions"), (
+        "refusal", "agent_definition", "open_turn_budget", "system_prompt", "interruption_marker", "step_view",
+        "view_tools",
+        "view_fragments", "project_history", "guard_history_part", "request_built", "request_context",
+        "model_request_context", "single_candidate", "ends_turn", "select_turn_locked", "claimed_locked",
+        "message_finished_locked")),
+    "session creation": _Interface("SessionCreation", ("name",), ("created_locked",)),
+    "tool restriction": _Interface("ToolRestriction", ("name",), ("state", "admits", "admits_call", "instruction",
+                                                                  "refusal")),
+    "auxiliary context": _Interface("AuxiliaryContext", ("name",), ("suggestions",)),
+}
+
+
+def _label(item) -> str:
+    for attribute in ("name", "kind"):
+        value = _member(item, attribute)
+        if isinstance(value, str):
+            return value
+    return type(item).__name__
+
+
+def _checked(item, what: str):
+    """``item``, or IncompleteRegistration naming what its interface (``_INTERFACES[what]``) lacks."""
+    interface = _INTERFACES[what]
+    missing = [name for name in interface.attributes if _member(item, name) is _ABSENT]
+    missing += [name for name in interface.methods if not _implements(item, name)]
+    if missing:
+        raise IncompleteRegistration(
+            f"{what} {_label(item)!r} lacks {', '.join(missing)}: {interface.protocol} requires "
+            f"{', '.join((*interface.attributes, *interface.methods))} (agent/extensions.py)")
+    for method, partners, why in interface.pairs:
+        absent = [name for name in partners if not _implements(item, name)]
+        if _implements(item, method) and absent:
+            raise IncompleteRegistration(
+                f"{what} {_label(item)!r} defines {method} without {', '.join(absent)}: {why}")
+    if "propagates" in interface.optional:
+        kinds = getattr(item, "propagates", ())
+        if not isinstance(kinds, (tuple, list, frozenset, set)) or not all(
+                isinstance(kind, type) and issubclass(kind, BaseException) for kind in kinds):
+            raise IncompleteRegistration(f"{what} {_label(item)!r}: propagates must list exception types")
+    if "background_services" in interface.optional and _implements(item, "stop_background"):
+        names = getattr(item, "background_services", ())
+        if not isinstance(names, (tuple, list, frozenset, set)) or not all(isinstance(name, str) for name in names):
+            raise IncompleteRegistration(f"{what} {_label(item)!r}: background_services must list names")
+    if "claim_kinds" in interface.optional:
+        kinds = getattr(item, "claim_kinds", frozenset())
+        if not isinstance(kinds, (tuple, list, frozenset, set)) or not all(
+                isinstance(kind, tuple) and len(kind) == 2 and all(isinstance(part, str) for part in kind)
+                for kind in kinds):
+            raise IncompleteRegistration(f"{what} {_label(item)!r}: claim_kinds must list (plugin, kind) pairs")
+    return item
+
+
+# ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
 
 
 @dataclass
 class KernelExtensions:
-    """Everything registered for one process; built at startup, sealed once installed."""
+    """Everything registered for one process; built at startup, sealed once installed.
+
+    Every ``add_*`` and ``set_*`` checks the object against its interface
+    (``_INTERFACES``): the members it requires, and both halves of each pair of
+    hooks the kernel calls without checking for the other. A gap raises
+    IncompleteRegistration, naming the plugin, so startup fails instead of the
+    first call that needs the missing member.
+    """
 
     recorder: Recorder = field(default=NULL_RECORDER)
     call_wrapper: CallWrapper = field(default=NULL_CALL_WRAPPER)
@@ -1423,9 +1692,17 @@ class KernelExtensions:
 
     def add(self, plugin: Plugin) -> "KernelExtensions":
         self._open()
+        _checked(plugin, "plugin")
         if any(existing.name == plugin.name for existing in self.plugins):
             raise ValueError(f"plugin {plugin.name!r} is already registered")
-        plugin.register(self)
+        taken = self.background_services() & _background_services(plugin)
+        if taken:
+            raise ValueError(f"plugin {plugin.name!r} declares background services another plugin declares: "
+                             + ", ".join(sorted(taken)))
+        try:
+            plugin.register(self)
+        except IncompleteRegistration as error:
+            raise IncompleteRegistration(f"plugin {plugin.name!r}: {error}") from None
         self.plugins = (*self.plugins, plugin)
         return self
 
@@ -1433,27 +1710,27 @@ class KernelExtensions:
         self._open()
         if self.recorder is not NULL_RECORDER:
             raise ValueError("one turn observer is supported this round")
-        self.recorder = recorder
+        self.recorder = _checked(recorder, "turn observer")
 
     def set_call_wrapper(self, wrapper: CallWrapper) -> None:
         self._open()
         if self.call_wrapper is not NULL_CALL_WRAPPER:
             raise ValueError("one call wrapper is supported this round")
-        self.call_wrapper = wrapper
+        self.call_wrapper = _checked(wrapper, "call wrapper")
 
     def set_timing(self, timing: TimingPort) -> None:
         self._open()
         if self.timing is not None:
             raise ValueError("one timing port is supported")
-        self.timing = timing
+        self.timing = _checked(timing, "timing port")
 
     def add_recovery_hook(self, hook: RecoveryHook) -> None:
         self._open()
-        self.recovery_hooks = (*self.recovery_hooks, hook)
+        self.recovery_hooks = (*self.recovery_hooks, _checked(hook, "recovery hook"))
 
     def add_prompt_section(self, section: PromptSection) -> None:
         self._open()
-        self.prompt_sections = (*self.prompt_sections, section)
+        self.prompt_sections = (*self.prompt_sections, _checked(section, "prompt section"))
 
     def add_tool_catalog(self, catalog: ToolCatalog) -> None:
         self._open()
@@ -1461,6 +1738,7 @@ class KernelExtensions:
 
     def add_tool_pack(self, pack: ToolPack) -> None:
         self._open()
+        _checked(pack, "tool pack")
         if any(existing.name == pack.name for existing in self.tool_packs):
             raise ValueError(f"tool pack {pack.name!r} is already registered")
         self.tool_packs = (*self.tool_packs, pack)
@@ -1484,8 +1762,15 @@ class KernelExtensions:
 
     def add_question_continuation(self, handler: ContinuationHandler) -> None:
         self._open()
+        _checked(handler, "question continuation")
         if handler.kind in self.question_continuations or handler.kind in KERNEL_CONTINUATIONS:
             raise ValueError(f"question continuation {handler.kind!r} is already registered")
+        tools = getattr(handler, "tools", frozenset())
+        if not isinstance(tools, (tuple, list, frozenset, set)) or not all(isinstance(tool, str) for tool in tools):
+            raise IncompleteRegistration(f"question continuation {handler.kind!r}: tools must list tool ids")
+        for other in self.question_continuations.values():
+            if set(tools) & set(getattr(other, "tools", ())):
+                raise ValueError(f"question continuation {handler.kind!r} names a tool {other.kind!r} names")
         self.question_continuations = {**self.question_continuations, handler.kind: handler}
 
     def add_answer_interpreter(self, interpreter: AnswerInterpreter) -> None:
@@ -1495,6 +1780,7 @@ class KernelExtensions:
 
     def add_card_kind(self, card: Any) -> None:
         self._open()
+        _checked(card, "card kind")
         if card.kind in self.card_kinds:
             raise ValueError(f"card kind {card.kind!r} is already registered")
         self.card_kinds = {**self.card_kinds, card.kind: card}
@@ -1503,10 +1789,11 @@ class KernelExtensions:
         self._open()
         if self.execution_space is not None:
             raise ValueError("one execution space is supported")
-        self.execution_space = space
+        self.execution_space = _checked(space, "execution space")
 
     def add_context_provider(self, provider: ContextProvider) -> None:
         self._open()
+        _checked(provider, "context provider")
         if provider.failure not in CONTEXT_FAILURES:
             raise ValueError(f"context provider {provider.name!r} declares an unknown failure policy")
         self.context_providers = (*self.context_providers,
@@ -1536,7 +1823,7 @@ class KernelExtensions:
         self._open()
         if self.model_meter is not None:
             raise ValueError("one model meter is supported")
-        self.model_meter = meter
+        self.model_meter = _checked(meter, "model meter")
 
     def add_answer_gate(self, gate: AnswerGate) -> None:
         self._open()
@@ -1580,6 +1867,10 @@ class KernelExtensions:
 
     def add_session_kind(self, policy: SessionKindPolicy) -> None:
         self._open()
+        _checked(policy, "session kind")
+        if policy.turn_budget and _member(policy, "open_turn_budget") is vars(PlainSessionKind)["open_turn_budget"]:
+            raise IncompleteRegistration(f"session kind {policy.kind!r} sets turn_budget without its own "
+                                         "open_turn_budget: its runs would open no budget")
         if policy.kind in self.session_kinds:
             raise ValueError(f"session kind {policy.kind!r} is already registered")
         bound = policy.bound_agent
@@ -1609,6 +1900,10 @@ class KernelExtensions:
     def seal(self) -> None:
         self._sealed = True
 
+    def background_services(self) -> frozenset[str]:
+        """Every name a plugin declared for a background stop operation (``Plugin.background_services``)."""
+        return frozenset(name for plugin in self.plugins for name in _background_services(plugin))
+
     def mount(self, app) -> None:
         """Let plugins add their routes, at the position the entry point calls this."""
         for plugin in self.plugins:
@@ -1617,43 +1912,72 @@ class KernelExtensions:
                 mount(app)
 
     async def startup(self, app) -> None:
+        """Each plugin's ``startup``, in registration order; one that fails is logged and the rest go on."""
         for plugin in self.plugins:
-            start = getattr(plugin, "startup", None)
-            if start is not None:
-                await start(app)
+            await _lifecycle(plugin, "startup", app)
 
     async def start_background(self, app) -> None:
-        """Plugins' background workers, after the kernel's own background services started."""
-        for plugin in self.plugins:
-            start = getattr(plugin, "start_background", None)
-            if start is not None:
-                await start(app)
+        """Plugins' background workers, after the kernel's own background services started.
 
-    def stop_background(self, app) -> dict[str, Any]:
-        """Plugins' named stop operations, for the entry point to run alongside its own."""
+        One that fails to start is logged and the rest go on.
+        """
+        for plugin in self.plugins:
+            await _lifecycle(plugin, "start_background", app)
+
+    def stop_background(self, app, *, reserved: frozenset[str] = frozenset()) -> dict[str, Any]:
+        """Plugins' named stop operations, for the entry point to run alongside its own.
+
+        ``reserved`` are the entry point's own names. A plugin whose
+        ``stop_background`` fails is logged and the others still stop. A name
+        the plugin did not declare, or one already taken, is logged and kept
+        as ``<plugin>.<name>``, so every operation still runs and none replaces
+        another.
+        """
         stops: dict[str, Any] = {}
         for plugin in self.plugins:
             stop = getattr(plugin, "stop_background", None)
             if stop is None:
                 continue
-            for name, operation in stop(app).items():
-                if name in stops:
-                    raise ValueError(f"background service {name!r} is registered twice")
+            try:
+                operations = dict(stop(app))
+            except Exception:
+                log.exception("Plugin background stop not collected plugin=%s", plugin.name)
+                continue
+            declared = _background_services(plugin)
+            for name, operation in operations.items():
+                if name not in declared or name in stops or name in reserved:
+                    log.error("Plugin background stop renamed plugin=%s name=%s", plugin.name, name)
+                    name = f"{plugin.name}.{name}"
                 stops[name] = operation
         return stops
 
     async def shutdown(self, app) -> None:
+        """Each plugin's ``shutdown``, in reverse registration order; one that fails is logged and the rest go on."""
         for plugin in reversed(self.plugins):
-            stop = getattr(plugin, "shutdown", None)
-            if stop is not None:
-                await stop(app)
+            await _lifecycle(plugin, "shutdown", app)
 
 
 #: Continuation kinds the kernel applies itself (question/continuation.py).
 KERNEL_CONTINUATIONS = frozenset({"question", "plan_enter"})
 
 
+def _background_services(plugin) -> frozenset[str]:
+    return frozenset(getattr(plugin, "background_services", ()) or ())
+
+
+async def _lifecycle(plugin, hook: str, app) -> None:
+    """Run one plugin's lifecycle hook; its failure is logged and never stops another plugin's."""
+    call = getattr(plugin, hook, None)
+    if call is None:
+        return
+    try:
+        await call(app)
+    except Exception:
+        log.exception("Plugin %s failed plugin=%s", hook, plugin.name)
+
+
 def _unique(registered, item, what: str):
+    _checked(item, what)
     if any(existing.name == item.name for existing in registered):
         raise ValueError(f"{what} {item.name!r} is already registered")
     return item
@@ -1714,7 +2038,7 @@ def use(registry: KernelExtensions | None) -> Iterator[KernelExtensions]:
 
 
 async def run_recovery_hooks() -> int:
-    """Plugins' recovery, after the kernel's own fixed order; one failure never stops the rest."""
+    """Plugins' recovery, before the kernel's external-effect scan; one failure never stops the rest."""
     changed = 0
     for hook in extensions().recovery_hooks:
         try:
@@ -1757,31 +2081,39 @@ def catalog_tools() -> list:
 
 
 def pack_tools() -> list:
-    """The installed packs' tools, in registration order; a pack that cannot list them registers none."""
+    """The installed packs' tools, in registration order; a pack's exception reaches the caller.
+
+    ``register_builtin_tools`` calls this at startup, so a pack that cannot list
+    its tools stops startup, as an import error of one of its tools did when
+    the registry imported them itself.
+    """
     found = []
     for pack in extensions().tool_packs:
-        try:
-            found.extend(pack.tools().values())
-        except Exception:
-            log.exception("Tool pack not registered pack=%s", pack.name)
+        found.extend(pack.tools().values())
     return found
 
 
 def admit_pack_tools(tools: dict, *, user_id: str | None) -> dict:
     """A step's resolved tools after every pack withheld what it does not offer now.
 
-    A pack that fails withholds its own tools (fail closed).
+    A pack whose ``admit`` fails withholds its own tools and every id it
+    declares in ``withholds`` (fail closed).
     """
     for pack in extensions().tool_packs:
         try:
             tools = pack.admit(tools, user_id=user_id)
         except Exception:
             log.exception("Tool pack withheld after a failure pack=%s", pack.name)
+            withheld: set = set()
             try:
-                own = set(pack.tools())
+                withheld |= set(pack.tools())
             except Exception:
-                own = set()
-            tools = {tool_id: tool for tool_id, tool in tools.items() if tool_id not in own}
+                log.exception("Tool pack lists no tools after a failure pack=%s", pack.name)
+            try:
+                withheld |= set(getattr(pack, "withholds", ()))
+            except Exception:
+                log.exception("Tool pack declares no withheld tools after a failure pack=%s", pack.name)
+            tools = {tool_id: tool for tool_id, tool in tools.items() if tool_id not in withheld}
     return tools
 
 
@@ -1835,6 +2167,49 @@ async def finish_tool_call(call: ToolCall, result: Any) -> Any:
     return result
 
 
+@dataclass(slots=True, eq=False)
+class _StagedCall:
+    ctx: Any
+    part_id: str
+    open: bool = True
+    claimed: bool = False
+
+
+_staged_call: ContextVar[_StagedCall | None] = ContextVar("staged_tool_call", default=None)
+
+
+@contextmanager
+def staged_tool_call(ctx, part_id: str) -> Iterator[_StagedCall]:
+    """A dispatcher runs this call's stages itself around the body it calls in this block.
+
+    The body claims the call (``claim_staged_call``) when it runs a pipeline of
+    its own (``define_tool``): it then runs only its finishers. After the body,
+    ``claimed`` tells the dispatcher whether to run the finishers itself.
+    """
+    state = _StagedCall(ctx, part_id)
+    token = _staged_call.set(state)
+    try:
+        yield state
+    finally:
+        state.open = False
+        _staged_call.reset(token)
+
+
+def claim_staged_call(ctx) -> bool:
+    """``define_tool``: whether a dispatcher staged exactly this call, and nothing claimed it yet.
+
+    True claims it, so its body runs only the finishers. False means nobody
+    staged this call (a direct call, or a body's own nested call): the body runs
+    every stage itself.
+    """
+    state = _staged_call.get()
+    if (state is None or not state.open or state.claimed or state.ctx is not ctx
+            or state.part_id != getattr(ctx, "part_id", None)):
+        return False
+    state.claimed = True
+    return True
+
+
 def tool_control_exceptions() -> tuple[type[BaseException], ...]:
     """Exception types a registered stage raises to stop a run; a generic tool error handler re-raises them."""
     registry = extensions()
@@ -1847,6 +2222,21 @@ def tool_control_exceptions() -> tuple[type[BaseException], ...]:
     return tuple(found)
 
 
+#: The outcomes that stop a tool call where it is (a held Task, a spent turn
+#: budget), wherever the exception is raised: in a stage or in the body itself.
+STOPS_TOOL_CALL = frozenset({Outcome.ABORT, Outcome.END_TURN})
+
+
+def stops_tool_call(error: BaseException) -> bool:
+    """Whether a generic tool error handler re-raises ``error`` instead of reporting it as the tool's error.
+
+    True for a type a registered stage declares (``propagates``) and for any
+    exception whose outcome stops the call (``STOPS_TOOL_CALL``), so a plugin's
+    hold or spent budget reaches the loop however it was raised.
+    """
+    return isinstance(error, tool_control_exceptions()) or outcome_of(error) in STOPS_TOOL_CALL
+
+
 # ---------------------------------------------------------------------------
 # Question continuations: lookups (question/continuation.py, question/cards.py)
 # ---------------------------------------------------------------------------
@@ -1854,6 +2244,14 @@ def tool_control_exceptions() -> tuple[type[BaseException], ...]:
 
 def question_continuation(kind: str | None) -> ContinuationHandler | None:
     return extensions().question_continuations.get(kind or "")
+
+
+def continuation_asked_from(tool: str | None) -> str | None:
+    """The registered kind whose ``tools`` name this tool (its own call asks it), or None."""
+    for kind, handler in extensions().question_continuations.items():
+        if tool in getattr(handler, "tools", ()):
+            return kind
+    return None
 
 
 def answer_interpreters() -> tuple[AnswerInterpreter, ...]:
@@ -1870,16 +2268,38 @@ def card_kinds() -> Mapping[str, Any]:
 
 
 def claim_context(lease, batch) -> None:
-    """A woken run claimed its input: providers may start the turn's work before the run starts."""
+    """A woken run claimed its input: providers may start the turn's work before the run starts.
+
+    Only a head start: a provider whose ``claimed`` fails is logged and skipped,
+    the others still run, and its run does that work itself once it starts. The
+    claimed input and its lease always reach the run (``agent.inbox``).
+    """
     for provider in extensions().context_providers:
         claimed = getattr(provider, "claimed", None)
-        if claimed is not None:
+        if claimed is None:
+            continue
+        try:
             claimed(lease, batch)
+        except Exception:
+            log.exception("Context provider head start skipped provider=%s",
+                          getattr(provider, "name", type(provider).__name__))
 
 
 def open_context_runs(session_id: str) -> tuple:
-    """``(provider, run)`` for every provider, in registration order."""
-    return tuple((provider, provider.open_run(session_id)) for provider in extensions().context_providers)
+    """``(provider, run)`` for every provider, in registration order.
+
+    When a provider's ``open_run`` raises, the runs opened before it are closed
+    and the exception reaches the caller: ``run_loop`` opens them inside its
+    guarded section, so the run fails and releases what it holds.
+    """
+    runs = []
+    try:
+        for provider in extensions().context_providers:
+            runs.append((provider, provider.open_run(session_id)))
+    except BaseException:
+        close_context_runs(runs)
+        raise
+    return tuple(runs)
 
 
 def prefetch_context(runs: Sequence, turn: ContextTurn) -> None:
@@ -1953,12 +2373,21 @@ def withheld_tools(session) -> frozenset[str]:
 
 
 def transient_operation(tool: Any, part: Mapping[str, Any]) -> str | None:
-    """The transient read a tool part performed, or None; a declaration that fails counts as one (fail closed)."""
+    """The transient read a tool part performed, or None.
+
+    Only the declarations whose ``tool_ids`` hold ``tool`` are asked. One that
+    fails counts as a transient read of that part (fail closed); the parts of
+    tools it does not cover are never touched by its failure.
+    """
+    if not isinstance(tool, str):
+        return None
     for declaration in extensions().transient_outputs:
+        if tool not in declaration.tool_ids:
+            continue
         try:
             operation = declaration.operation(tool, part)
         except Exception:
-            log.exception("Transient output check failed declaration=%s", declaration.name)
+            log.exception("Transient output check failed declaration=%s tool=%s", declaration.name, tool)
             return "unknown"
         if operation:
             return operation
@@ -2030,11 +2459,20 @@ def accept_answer_locked(session, questions: list, answers: list) -> None:
 
 
 def refusal_of(error: BaseException) -> Refusal | None:
-    """How the kernel reads ``error``: the kernel's own refusal, else the first classifier's answer."""
+    """How the kernel reads ``error``: the kernel's own refusal, else the first classifier's answer.
+
+    A classifier that raises has no opinion: it is logged and the next one is
+    asked, so its failure never replaces ``error`` in the handler that asked.
+    """
     if isinstance(error, StepRefused):
         return Refusal(Outcome.FAIL_STEP, error.code, str(error), plugin="kernel")
     for classifier in extensions().outcome_classifiers:
-        refusal = classifier.classify(error)
+        try:
+            refusal = classifier.classify(error)
+        except Exception:
+            log.exception("Outcome classifier failed classifier=%s error_type=%s",
+                          getattr(classifier, "name", type(classifier).__name__), type(error).__name__)
+            continue
         if refusal is not None:
             return refusal
     return None
@@ -2049,6 +2487,23 @@ def refused(error: BaseException) -> Refusal | None:
     """``error`` as a refusal a site closes its own operation on (``REFUSALS``), else None."""
     refusal = refusal_of(error)
     return refusal if refusal is not None and refusal.outcome in REFUSALS else None
+
+
+def handled_claim_kinds() -> frozenset[tuple[str, str]]:
+    """The ``(plugin, kind)`` of every claim a registered hold check or run participant carries out."""
+    registry = extensions()
+    return frozenset(kind for item in (*registry.hold_checks, *registry.run_participants)
+                     for kind in getattr(item, "claim_kinds", ()))
+
+
+def require_handled_claims(claims) -> None:
+    """UnhandledClaim when a claim's ``(plugin, kind)`` is carried out by no registered check or participant."""
+    handled = handled_claim_kinds()
+    unhandled = [claim for claim in claims if (claim.plugin, claim.kind) not in handled]
+    if unhandled:
+        raise UnhandledClaim("No registered hold check or run participant carries out the claim "
+                             + ", ".join(f"{claim.plugin}/{claim.kind}" for claim in unhandled)
+                             + "; nothing would act on it (agent.extensions.Claim)")
 
 
 async def hold_locked(db, session, point: HoldPoint, *, lock: bool = False, claims=()) -> Any:
@@ -2107,17 +2562,12 @@ async def follow_through_reminder(reply: StoppedReply) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-_INTERACTION_STUBS = frozenset(
-    stub for protocol in (QuestionInteraction, RunParticipant, ApprovalInteraction)
-    for stub in vars(protocol).values() if callable(stub))
-
-
 def _defining(items, method: str) -> list[tuple[Any, Callable]]:
     """``(item, bound method)`` for the items that implement ``method`` (a Protocol's own stub does not count)."""
     found = []
     for item in items:
         hook = getattr(item, method, None)
-        if hook is not None and getattr(hook, "__func__", None) not in _INTERACTION_STUBS:
+        if hook is not None and getattr(hook, "__func__", None) not in _PROTOCOL_STUBS:
             found.append((item, hook))
     return found
 

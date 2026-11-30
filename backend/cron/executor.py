@@ -379,12 +379,16 @@ async def _generate_summary(messages, job: dict) -> str:
 
     summary = ""
     try:
+        from session.session import get_session
         from tool.tool import ToolContext
 
         # Same shape as compaction's summarizer call: a bare context is enough
-        # for a tool-less LLM turn. (This call used to omit ctx entirely, so
-        # summary generation had never actually succeeded.)
-        ctx = ToolContext(session_id=job["session_id"], user_id=job["user_id"])
+        # for a tool-less LLM turn, in the session's workspace for the switches
+        # the call reads. (This call used to omit ctx entirely, so summary
+        # generation had never actually succeeded.)
+        session = await get_session(job["session_id"], user_id=job["user_id"])
+        ctx = ToolContext(session_id=job["session_id"], user_id=job["user_id"],
+                          workspace_id=getattr(session, "workspace_id", None) or "")
         async for event in stream_llm(
             agent_def=None,
             system=[],

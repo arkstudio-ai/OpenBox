@@ -98,6 +98,8 @@ def test_every_script_of_the_spec_is_shipped():
         "create-trace-db.sh", "prune-images.sh", "pg-backup.sh", "push-metrics.sh", "install-timers.sh",
         "apply-oss-lifecycle.sh", "setup-alarms.sh", "drill-worker-stop.sh", "drill-blob-outage.sh",
         "drill-spool-full.sh", "rebuild-trace-db.sh", "drill-delete-session.sh", "restore-check.sh",
+        # Not from the SPEC: the backend release check of RUNBOOK.md (Desktop code in the backend image).
+        "check-desktop-container.sh",
     }
 
 
@@ -150,6 +152,9 @@ def test_help_touches_neither_docker_nor_the_cloud(sandbox, script):
         ("restore-check.sh", ["--key", "assets/user/file.dump"]),
         ("restore-check.sh", ["--key", "backups/../assets/x.dump"]),
         ("restore-check.sh", ["--file", "/missing.dump"]),
+        ("check-desktop-container.sh", []),
+        ("check-desktop-container.sh", ["--execute"]),
+        ("check-desktop-container.sh", ["openbox-backend:new", "openbox-backend:old", "openbox-backend:other"]),
     ],
 )
 def test_invalid_arguments_stop_before_any_action(sandbox, script, args):
@@ -355,6 +360,73 @@ def test_prune_images_removes_nothing_when_the_compose_files_cannot_be_read(sand
     assert dry.returncode == 0, dry.stderr
     assert "not protected in this listing" in dry.stderr
     assert re.findall(r"would remove (\S+)", dry.stderr) == ["openbox-backend:t1", "openbox-backend:t0"]
+
+
+# docker run of an image prints the sha256sum listing of its /container from container.json.
+CONTAINER_RESPONDER = """
+import json, os, sys
+from pathlib import Path
+
+DATA = json.loads((Path(os.environ["STUB_DIR"]) / "container.json").read_text())
+READ_ONLY_RUN = ["run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "/bin/sh"]
+
+
+def respond(name, args):
+    if args == ["compose", "ps", "-q", "backend"]:
+        print(DATA["backend_container"])
+        return 0
+    if args == ["inspect", "-f", "{{.Image}}", DATA["backend_container"]]:
+        print(DATA["running_image"])
+        return 0
+    if args[:8] == READ_ONLY_RUN and args[9:11] == ["-c", "cd / && find container -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum"]:
+        files = DATA["images"].get(args[8])
+        if files is None:
+            print(f"Unable to find image '{args[8]}' locally", file=sys.stderr)
+            return 125
+        for path in sorted(files):
+            print(f"{files[path]}  {path}")
+        return 0
+    print("unexpected docker call: " + " ".join(args), file=sys.stderr)
+    return 99
+"""
+DESKTOP_RELEASE = {"container/action_server.py": "a" * 64, "container/cache_api.py": "b" * 64,
+                   "container/dev-browser/SKILL.md": "c" * 64}
+
+
+@needs_bash
+def test_desktop_container_check_compares_with_the_running_backend(sandbox):
+    sandbox.stub(CONTAINER_RESPONDER, "docker")
+    (sandbox.bin / "container.json").write_text(json.dumps({
+        "backend_container": "c-backend", "running_image": image("1"),
+        "images": {image("1"): DESKTOP_RELEASE, "openbox-backend:new": DESKTOP_RELEASE},
+    }))
+    result = sandbox.run(SCRIPTS_DIR / "check-desktop-container.sh", "openbox-backend:new")
+    assert result.returncode == 0, result.stderr
+    assert "carries the same 3 files under /container as " + image("1") in result.stderr
+    runs = [call[1:] for call in sandbox.calls() if call[1] == "run"]
+    assert [run[8] for run in runs] == ["openbox-backend:new", image("1")]  # only throwaway, offline, no pull
+
+
+@needs_bash
+def test_desktop_container_check_lists_what_a_switch_would_change(sandbox):
+    sandbox.stub(CONTAINER_RESPONDER, "docker")
+    new = {**DESKTOP_RELEASE, "container/action_server.py": "d" * 64, "container/dev-browser/src/new.ts": "e" * 64}
+    del new["container/cache_api.py"]
+    (sandbox.bin / "container.json").write_text(json.dumps({
+        "backend_container": "c-backend", "running_image": image("1"),
+        "images": {"openbox-backend:desktops": DESKTOP_RELEASE, "openbox-backend:new": new},
+    }))
+    script = SCRIPTS_DIR / "check-desktop-container.sh"
+    result = sandbox.run(script, "openbox-backend:new", "openbox-backend:desktops")
+    assert result.returncode == 1
+    assert result.stdout.splitlines() == ["changed  container/action_server.py", "removed  container/cache_api.py",
+                                          "added    container/dev-browser/src/new.ts"]
+    assert "ERROR" in result.stderr and "different desktop code" in result.stderr
+    assert not [call for call in sandbox.calls() if call[1] != "run"]  # a named reference needs no compose
+
+    sandbox.forget()
+    missing = sandbox.run(script, "openbox-backend:not-loaded", "openbox-backend:desktops")
+    assert missing.returncode == 1 and "cannot list /container in openbox-backend:not-loaded" in missing.stderr
 
 
 # Fake gw2 host: docker compose (postgres, worker), docker inspect/info/stats, sha256sum, journalctl and curl.

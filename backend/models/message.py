@@ -54,6 +54,11 @@ class TextPart(BaseModel):
     #: commentary; only the terminal answer is final.  Older rows omit this
     #: field and the frontend falls back to the parent message's finish reason.
     channel: Literal["commentary", "final"] | None = None
+    #: The provider stopped this reply at its output limit. The reply is kept,
+    #: its end marked in the text (agent.model_adapter.TRUNCATED_REPLY_NOTE),
+    #: but it is not a complete answer. Written only when true, so every other
+    #: part's JSON is unchanged.
+    truncated: bool = Field(default=False, exclude_if=lambda value: not value)
     session_id: str = ""
     message_id: str = ""
     synthetic: bool = False

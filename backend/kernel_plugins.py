@@ -9,11 +9,17 @@ the kernel refuses to do either with nothing installed
 ``verify`` names what the product cannot run without. A plugin dropped from the
 list, or one whose registration stopped registering, then stops the backend at
 startup instead of quietly switching off credit metering, Task holds, the
-assistant's session rules, memory redaction or recording.
+assistant's session rules, its question and approval hooks, notices, memory
+redaction or recording.
+
+``MemoryPlugin`` is optional by design (memory/plugin.py): ``MemoryCleanup``
+carries the obligations that must keep running without it, so no role that
+only ``MemoryPlugin`` registers is required. Without it ``question.ask``
+refuses its ``memory_proposal`` cards when they are asked.
 """
 from __future__ import annotations
 
-from agent.extensions import NULL_RECORDER, KernelExtensions
+from agent.extensions import NULL_CALL_WRAPPER, NULL_RECORDER, KernelExtensions
 
 
 def production_extensions() -> KernelExtensions:
@@ -52,32 +58,83 @@ def production_extensions() -> KernelExtensions:
             .add(BillingPlugin()).add(ProjectPlugin()).add(NotificationsPlugin()))
 
 
+def _names(items) -> set[str]:
+    return {item.name for item in items}
+
+
+def _has(slot: str, *names: str):
+    """A check that the registry's ``slot`` holds registrations with all of ``names``."""
+    return lambda r: set(names) <= _names(getattr(r, slot))
+
+
+#: The general tool packs' names (tool/domain_packs.py): they state when their tools are preloaded.
+_GENERAL_PACKS = ("platform.planning", "platform.editing", "platform.web", "platform.browser", "platform.vision",
+                  "platform.delivery", "platform.automation", "platform.image", "platform.skill_admin")
+
 #: What the product cannot run without: (what it is, the plugin that registers it, the check).
+#: Each is checked by name, so a plugin that stops registering one of its roles is caught even
+#: when another plugin fills the same slot.
 REQUIRED = (
     ("the model meter that admits every model call by credit and meters it", "billing",
      lambda r: r.model_meter is not None),
-    ("the answer gate for priced plan confirmations", "billing",
-     lambda r: bool(r.answer_gates)),
-    ("the Task hold check", "assistant",
-     lambda r: bool(r.hold_checks)),
+    ("the answer gate for priced plan confirmations", "billing", _has("answer_gates", "billing.plan_quote")),
+    ("the Task hold check", "assistant", _has("hold_checks", "assistant.scheduling")),
     ("the tool stages for Task holds, turn budgets and deadlines", "assistant",
-     lambda r: bool(r.tool_guards and r.tool_admissions and r.tool_wrappers)),
-    ("the desktop resource fence around tool bodies", "sandbox",
-     lambda r: any(wrapper.name == "sandbox.resource_scope" for wrapper in r.tool_wrappers)),
-    ("the outcome classifier for the assistant's refusals", "assistant",
-     lambda r: bool(r.outcome_classifiers)),
+     lambda r: (_has("tool_guards", "assistant.scheduling", "assistant.budget")(r)
+                and _has("tool_admissions", "assistant.budget")(r)
+                and _has("tool_wrappers", "assistant.budget.deadline")(r))),
+    ("the desktop resource fence around tool bodies", "sandbox", _has("tool_wrappers", "sandbox.resource_scope")),
+    ("the outcome classifier for the assistant's refusals", "assistant", _has("outcome_classifiers", "assistant")),
     ("the assistant session kind (owner only, not deletable, its own agent)", "assistant",
      lambda r: "assistant" in r.session_kinds),
     ("the transient memory output rule (memory text is never saved as history)", "memory.cleanup",
-     lambda r: bool(r.transient_outputs)),
+     _has("transient_outputs", "memory.transient_reads")),
     ("the memory isolation of sessions that must not see a person's context", "memory.cleanup",
-     lambda r: bool(r.context_isolations)),
+     _has("context_isolations", "memory.isolation")),
     ("the extraction receipt written with each Inbox settlement", "memory.cleanup",
-     lambda r: bool(r.settlement_participants)),
-    ("the turn observer that records trajectories", "trajectory",
-     lambda r: r.recorder is not NULL_RECORDER),
-    ("the built-in tool catalogue", "tool.builtin",
-     lambda r: bool(r.tool_catalogs)),
+     _has("settlement_participants", "memory.extraction_receipt")),
+    ("the forget card's continuation (memory_forget)", "memory.cleanup",
+     lambda r: "memory_forget" in r.question_continuations),
+    ("the turn observer that records trajectories", "trajectory", lambda r: r.recorder is not NULL_RECORDER),
+    ("the call wrapper that records model calls and tool bodies", "trajectory",
+     lambda r: r.call_wrapper is not NULL_CALL_WRAPPER),
+    ("the run timing port", "trajectory", lambda r: r.timing is not None),
+    ("the built-in tool catalogue", "tool.builtin", _has("tool_catalogs", "builtin")),
+    # Without these an answered assistant card resumes by a direct run and its turn
+    # closes with ASSISTANT_INPUT_REQUIRED, a Task resume is never claimed, a stop
+    # leaves the report run open, and people get no notice of waiting cards,
+    # approvals or finished runs; nothing else says so.
+    ("the Task run participant (resume claims, takeover, release)", "assistant",
+     _has("run_participants", "assistant.control")),
+    ("the report stop of the assistant's main session", "assistant",
+     _has("run_participants", "assistant.report_stop")),
+    ("the assistant's part in durable questions (bound Task questions, kept decisions, resume through the Inbox)",
+     "assistant", _has("question_interactions", "assistant.requests")),
+    ("the assistant's durable permission requests", "assistant",
+     _has("approval_interactions", "assistant.permission_requests")),
+    ("the notices of waiting cards", "notifications", _has("question_interactions", "notifications.questions")),
+    ("the notices of waiting approvals", "notifications", _has("approval_interactions", "notifications.approvals")),
+    ("the notices of finished runs", "notifications", _has("run_participants", "notifications.runs")),
+    ("the plan review continuation (plan_exit)", "assistant", lambda r: "plan_exit" in r.question_continuations),
+    ("the assistant's answer interpreters (Task setup, placement, confirmation)", "assistant",
+     _has("answer_interpreters", "assistant.task_setup", "assistant.placement", "assistant.confirmation")),
+    ("the placement answer's new project name", "assistant", _has("answer_extras", "placement_project_name")),
+    ("the agent an applied plan decision chooses", "assistant", _has("agent_choices", "assistant.plans")),
+    ("the follow-through reminders", "assistant", _has("follow_throughs", "assistant.follow_through")),
+    ("the account settings section of the user's own chats", "assistant",
+     _has("prompt_sections", "assistant.account_settings")),
+    ("the birth record of an isolated session", "assistant", _has("session_creations", "assistant.isolation_birth")),
+    ("the proposal repair and Task recovery tool restrictions", "assistant",
+     _has("tool_restrictions", "assistant.review_repair", "assistant.task_recovery")),
+    ("the account identity next-step suggestions keep to", "assistant", _has("auxiliary_contexts", "assistant.identity")),
+    ("the reasons a reply may be marked unhelpful", "assistant", lambda r: bool(r.reaction_reasons)),
+    ("the desktop takeover card's answer", "tool.products", _has("answer_interpreters", "desktop_takeover")),
+    ("the server-filed cards (video model switch, example pick)", "tool.products",
+     lambda r: {"video_model_switch", "light_example_pick"} <= set(r.card_kinds)),
+    ("the product-form persona", "light.prompt", _has("prompt_sections", "light.persona")),
+    ("the owner's project brief", "project", _has("prompt_sections", "project.brief")),
+    ("the general tool packs' preload declarations", "platform.tool_packs", _has("tool_packs", *_GENERAL_PACKS)),
+    ("the video tool pack's preload declaration", "video", _has("tool_packs", "video")),
 )
 
 

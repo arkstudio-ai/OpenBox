@@ -207,6 +207,7 @@ def test_memory_reads_are_transient_and_a_failing_declaration_fails_closed():
 
     class Broken:
         name = "broken"
+        tool_ids = frozenset({"bash"})
 
         def operation(self, tool, part):
             raise RuntimeError("declaration failed")
@@ -222,6 +223,10 @@ def test_memory_reads_are_transient_and_a_failing_declaration_fails_closed():
     with ext.use(ext.KernelExtensions().add(BrokenPlugin())):
         assert ext.transient_operation("bash", plain) == "unknown"
         assert "ls output" not in strip_memory_text(dict(plain))["output"]
+        # Fail closed only for the tools it covers: another tool's output is kept.
+        read = {"type": "tool", "tool": "read", "output": "file text", "metadata": {}}
+        assert ext.transient_operation("read", read) is None
+        assert strip_memory_text(dict(read))["output"] == "file text"
 
 
 # ---------------------------------------------------------------------------

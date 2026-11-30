@@ -1,5 +1,7 @@
 # 工具流水线、提问续跑注册表和执行空间接口（第二轮，2026-11-29）
 
+> 2026-11-29 第二次审查之后的改动：工具阶段现在每次调用只跑一次，通用捕获处还会原样抛出结局为 ABORT 或 END_TURN 的异常。细节见 `docs/KERNEL_DSH_COMPARISON_20261128.md` 第 29 节，本文其余部分是当时的记录。
+
 依据：`docs/KERNEL_DSH_COMPARISON_20261128.md` 第 6、8 节，第 10 节"其余几个内核接口"里的三项（工具流水线的三个阶段和守卫；文件和进程两个执行接口；提问续跑的注册表），第 16 节。接口都在 `agent/extensions.py`（执行空间在 `agent/execution_space.py`），注册都在入口 `main._build_kernel_extensions`，测试用的同一套在 `tests/conftest.py`。
 
 这一轮不改行为：顺序、事务和 SQL 都和改动前一样，`make check-kernel` 的 SQL 条数和回放逐字节不变。

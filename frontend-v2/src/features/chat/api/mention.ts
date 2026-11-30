@@ -14,6 +14,15 @@ export interface FileSearchResult {
 export interface MentionSkill {
   name?: string
   description?: string
+  /** Set on an installed package a built-in of the same name replaces
+   *  (backend switch `unified_skill_registry`); it is listed for removal only. */
+  shadowed_by?: string | null
+}
+
+/** The skills a mention can name: a replaced package is not one the agent loads,
+ *  and listing it would show the same name twice. */
+export function mentionableSkills(skills: MentionSkill[]): MentionSkill[] {
+  return skills.filter((skill) => !skill.shadowed_by)
 }
 
 export interface MentionCommand {
@@ -49,6 +58,7 @@ export function useSkills(assistant = false) {
     queryKey: ["mention-skills", userId, workspaceId, assistant] as const,
     queryFn: ({ signal }) => http.get<MentionSkill[]>(assistant ? "/api/agent/skill?surface=assistant" : "/api/agent/skill",
       { signal, headers: workspaceId ? { "X-Workspace-Id": workspaceId } : undefined }),
+    select: mentionableSkills,
     staleTime: 60_000,
   })
 }

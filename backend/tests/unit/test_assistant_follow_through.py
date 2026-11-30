@@ -19,7 +19,7 @@ from db.base import get_db_session
 from db.models.agent_inbox import AgentInboxItem
 from db.models.part import Part
 from tests.unit.test_assistant_budget import run, runtime
-from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
+from tests.unit.test_assistant_foundation import assistant_database, stranger  # noqa: F401
 from tool import argument_repair
 
 PROMISE = "定时任务没建起来，参数格式没通过。你先别急，我这就重试，好了第一时间告诉你。"
@@ -210,6 +210,7 @@ async def test_revision_guard_does_not_revive_changed_or_unavailable_work(monkey
     from types import SimpleNamespace
     from question.runtime import now
     owner, main, first, target, binding = await revision_input(monkeypatch)
+    other = await stranger() if condition == "foreign" else None
     lease = await reserve_run(main.id, owner)
     try:
         await claim_inbox_boundary(lease, step=1, include_next_turn=True)
@@ -221,7 +222,7 @@ async def test_revision_guard_does_not_revive_changed_or_unavailable_work(monkey
             row = await db.get(QuestionCheckpoint, binding["request_id"])
             if condition == "changed": row.status = "answered"
             if condition == "expired": row.expires_at = now() - timedelta(seconds=1)
-            if condition == "foreign": row.user_id = "different-owner"
+            if condition == "foreign": row.user_id = other.user_id
             if condition == "different_run": ctx.run_id = "not-current"
             if condition == "failed_attempt":
                 from session.session import create_assistant_message, save_part

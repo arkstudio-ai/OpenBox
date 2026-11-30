@@ -20,7 +20,7 @@ from db.models.voice import VoiceCall, VoiceTurn
 from memory import service, settings
 from memory.extraction import MemoryExtractionWorker
 from tests.support.voice_fakes import FakeClock, ScriptedProvider, done, event, started, tool_call
-from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
+from tests.unit.test_assistant_foundation import assistant_database, stranger  # noqa: F401
 from tests.unit.test_automatic_knowledge import Verifier
 from tests.unit.test_voice_memory_capture import SAID, extractor, link_for, seed
 from voice import memory_capture as capture, prompt
@@ -217,6 +217,7 @@ async def test_native_setting_requires_a_current_source_bound_write_receipt(monk
                                     "call_owner", "call_workspace", "call_session", "call_closed", "source_body"])
 async def test_code_owned_binding_and_current_actor_call_source_are_required(monkeypatch, change):
     scope, _, link, identity = await captured(monkeypatch)
+    other = await stranger() if change in {"call_owner", "call_workspace", "call_session"} else None
     arguments = {}
     if change == "missing_binding":
         link._native_sources.clear()
@@ -234,8 +235,10 @@ async def test_code_owned_binding_and_current_actor_call_source_are_required(mon
             elif change == "call_closed":
                 call.status = "ended"
             else:
-                setattr(call, {"call_owner": "user_id", "call_workspace": "workspace_id",
-                               "call_session": "main_session_id"}[change], "wrong")
+                column, value = {"call_owner": ("user_id", other.user_id),
+                                 "call_workspace": ("workspace_id", other.workspace_id),
+                                 "call_session": ("main_session_id", other.session_id)}[change]
+                setattr(call, column, value)
     result = await status(link, **arguments)
     assert result == capture.unavailable_status()
     await no_agent_input()

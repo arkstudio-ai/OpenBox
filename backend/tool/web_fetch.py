@@ -8,8 +8,26 @@ import re
 from pydantic import BaseModel, Field
 
 from tool.tool import ToolResult, ToolContext, define_tool
+from tool.truncation import MAX_BYTES, MAX_LINES, head_within
 
 MAX_RESPONSE_SIZE = 5 * 1024 * 1024  # 5MB
+#: Ends a page that was cut. web_fetch shows the page's beginning, in one
+#: piece, and stays within the generic tool-output limits with this marker,
+#: so the generic head-and-tail cut never runs over a page (it kept a "tail"
+#: from the middle of a long Chinese page, whose 50,000 characters were
+#: about 141 KB).
+CUT_MARKER = "\n\n... (content truncated: the first {kept} of {total} bytes are shown)"
+
+
+def _bounded(content: str) -> tuple[str, bool]:
+    """``content`` within MAX_LINES and MAX_BYTES, its marker included; whether it was cut."""
+    total = len(content.encode("utf-8"))
+    if total <= MAX_BYTES and content.count("\n") + 1 <= MAX_LINES:
+        return content, False
+    # The kept size never exceeds the total, so this is the most the marker takes.
+    marker_bytes = len(CUT_MARKER.format(kept=total, total=total).encode("utf-8"))
+    head = head_within(content, MAX_LINES - 2, MAX_BYTES - marker_bytes)
+    return head + CUT_MARKER.format(kept=len(head.encode("utf-8")), total=total), True
 
 
 class WebFetchArgs(BaseModel):
@@ -95,12 +113,12 @@ async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
         # Truncate to reasonable size
         from agent.recording import retain_full_output
         retain_full_output(ctx, content)
-        if len(content) > 50000:
-            content = content[:50000] + "\n\n... (content truncated at 50KB)"
+        content, cut = _bounded(content)
 
         return ToolResult(
             title=f"Fetched {url}",
             output=content,
+            metadata={"truncated": True} if cut else {},
         )
     except httpx.HTTPStatusError as e:
         return ToolResult(

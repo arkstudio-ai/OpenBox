@@ -7,7 +7,6 @@ import hashlib
 import json
 import re
 import time
-from dataclasses import replace
 
 from sqlalchemy import select
 from assets.service import owned_ready_query
@@ -20,6 +19,7 @@ from light.remake import RemakeStopped, _check, _digest, _job, _material_refs, _
 from light.remake_lettering import end_card
 from light.video_language import speech_hint
 from tool import image_gen, video_compose, video_production
+from trajectory.capture import sub_request_context
 
 
 async def _await_reference_picture(ctx, result, filename, *, edit):
@@ -65,7 +65,7 @@ async def _still(ctx, prefix, name, prompt, references, *, size="1008x1792", qua
     if prior:
         return prior.id
     await _check(ctx)
-    frame_ctx = replace(
+    frame_ctx = sub_request_context(
         ctx, part_id=f"wan-story-{_digest(prefix + name)}", message_id="", sandbox=None, _on_output=None,
         transient_output=True,
     )
@@ -82,7 +82,7 @@ async def _still(ctx, prefix, name, prompt, references, *, size="1008x1792", qua
         await _check(ctx)
         # A confirmed pre-dispatch refusal has its own settled, uncharged receipt.
         suffix = "-retry" if attempt == 1 else f"-retry-{attempt}"
-        result_ctx = replace(frame_ctx, part_id=frame_ctx.part_id + suffix)
+        result_ctx = sub_request_context(frame_ctx, part_id=frame_ctx.part_id + suffix)
         result = await image_gen.execute(args, result_ctx, channel="default")
     asset = result.metadata.get("asset_id")
     if not asset and result.metadata.get("failure_code") == "image_task_pending":
@@ -285,7 +285,7 @@ async def render(ctx, form, run, plan):
     from light.shot_editor import publish_request
 
     prefix = run["job_prefix"]
-    segment_ctx = replace(ctx, message_id="", sandbox=None, _on_output=None)
+    segment_ctx = sub_request_context(ctx, message_id="", sandbox=None, _on_output=None)
     reference = remake_case.reference_copy(form)
     cuts = list(run.get("wan_cuts") or [])
     if not cuts:

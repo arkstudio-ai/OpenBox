@@ -47,6 +47,9 @@
     "kindSkill": "Kỹ năng",
     "kindMcp": "MCP",
     "official": "Chính thức",
+    "shadowed": "Đã được thay bằng bản có sẵn",
+    "shadowedCount": "{{count}} đã được thay bằng bản có sẵn",
+    "shadowedHint": "Có một kỹ năng có sẵn cùng tên nên agent dùng bản có sẵn; bản đã cài này không có hiệu lực. Bạn có thể gỡ nó.",
     "listing": {
       "pending": "Đang xét duyệt",
       "listed": "Đang hiển thị",

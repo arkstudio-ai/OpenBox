@@ -88,7 +88,9 @@ class _SkillGroupSectionState extends ConsumerState<SkillGroupSection> {
       for (final member in group.members)
         for (final dep in widget.unmetFor(member)) dep.name,
     }.toList();
-    final expanded = _open.contains(group.id);
+    // Keyed by [SkillGroup.key]: [SkillGroup.id] repeats when a built-in keeps
+    // the name of an installed package, and one toggle must not open both.
+    final expanded = _open.contains(group.key);
     final actions = widget.actions;
     final chip = group.isPersonal
         ? listingChipFor(group.publicationStatus, group.listing)
@@ -96,7 +98,7 @@ class _SkillGroupSectionState extends ConsumerState<SkillGroupSection> {
     final reason = chip != null && explainsItself(chip)
         ? group.listingNote
         : null;
-    final reasonOpen = _reasons.contains(group.id);
+    final reasonOpen = _reasons.contains(group.key);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
@@ -149,6 +151,22 @@ class _SkillGroupSectionState extends ConsumerState<SkillGroupSection> {
                 SkillBadge(text: i18n.t('skills:badge.storeInstalled'))
               else if (group.origin != 'container')
                 SkillBadge(text: i18n.t('skills:badge.${group.origin}')),
+              // A built-in keeps this name, so the row beside it with the
+              // same name is the one the agent loads; this copy stays listed
+              // so it can be removed.
+              if (group.shadowedBy != null || group.shadowedMembers.isNotEmpty)
+                Tooltip(
+                  message: i18n.t('skills:badge.shadowedHint'),
+                  child: SkillBadge(
+                    text: group.shadowedBy != null
+                        ? i18n.t('skills:badge.shadowed')
+                        : i18n.t(
+                            'skills:badge.shadowedCount',
+                            count: group.shadowedMembers.length,
+                          ),
+                    tone: BadgeTone.warn,
+                  ),
+                ),
             ],
             actions: [
               if (group.isPersonal) ...[
@@ -187,7 +205,7 @@ class _SkillGroupSectionState extends ConsumerState<SkillGroupSection> {
                         : 'skills:action.expand',
                   ),
                   onTap: () => setState(() {
-                    expanded ? _open.remove(group.id) : _open.add(group.id);
+                    expanded ? _open.remove(group.key) : _open.add(group.key);
                   }),
                 ),
               if (group.removable)
@@ -212,8 +230,8 @@ class _SkillGroupSectionState extends ConsumerState<SkillGroupSection> {
                   behavior: HitTestBehavior.opaque,
                   onTap: () => setState(() {
                     reasonOpen
-                        ? _reasons.remove(group.id)
-                        : _reasons.add(group.id);
+                        ? _reasons.remove(group.key)
+                        : _reasons.add(group.key);
                   }),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(vertical: 3),
@@ -282,6 +300,16 @@ class _SkillGroupSectionState extends ConsumerState<SkillGroupSection> {
                                 color: t.ink,
                               ),
                             ),
+                            if (member.shadowedBy?.isNotEmpty ?? false) ...[
+                              const SizedBox(width: 6),
+                              Text(
+                                i18n.t('skills:badge.shadowed'),
+                                style: TextStyle(
+                                  fontSize: FontSizes.xs,
+                                  color: t.n600,
+                                ),
+                              ),
+                            ],
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(

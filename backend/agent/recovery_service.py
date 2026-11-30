@@ -180,6 +180,13 @@ async def recover_agent_work_once() -> AgentRecoveryResult:
         log.exception("Assistant event projection deferred")
     resumed_inbox = await resume_claimable_inbox_sessions()
 
+    # Registered plugins recover next, in registration order, before the
+    # external-effect scan (docs/kernel-refactor/plugin-interfaces.md). The
+    # memory plugin's replay of extraction receipts is one: a slow effect
+    # provider must not delay it, as before it became a hook.
+    from agent.extensions import run_recovery_hooks
+    plugin_recovered = await run_recovery_hooks()
+
     # External effects run last: their scanner is independently bounded and
     # query-only. It must not delay the higher-priority Driver/Inbox tail
     # repair order above, and it never replays a dispatch body.
@@ -195,12 +202,6 @@ async def recover_agent_work_once() -> AgentRecoveryResult:
         from agent.effect_ledger import EffectRecoveryResult
 
         effect_recovery = EffectRecoveryResult()
-
-    # Registered plugins recover last, in registration order, after the
-    # kernel's fixed order above (docs/kernel-refactor/plugin-interfaces.md);
-    # the memory plugin's replay of extraction receipts is one.
-    from agent.extensions import run_recovery_hooks
-    plugin_recovered = await run_recovery_hooks()
 
     return AgentRecoveryResult(
         expired_markers=len(records),

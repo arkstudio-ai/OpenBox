@@ -451,7 +451,7 @@ class _Step:
         # first set in _open_step
         "run_ticket", "collected_text", "collected_reasoning", "text_part_id",
         "reasoning_part_id", "text_checkpoint_at", "reasoning_checkpoint_at",
-        "pending_tool_calls", "streaming_tool_parts", "total_usage", "finish_reason",
+        "pending_tool_calls", "streaming_tool_parts", "total_usage", "finish_reason", "truncated",
         "completed_tool_parts", "agent_switch", "step_start_time", "provider_event_received",
         "stale_tool_indexes", "streaming_tool_cards", "stream_finished", "execution_tools",
         "response_executable", "run_fence", "wire_to_canonical", "visible_wire_names",
@@ -561,6 +561,8 @@ async def _open_step(s: _Step) -> None:
     s.streaming_tool_parts = {}   # tool-call index -> part id
     s.total_usage = {"input": 0, "output": 0, "total": 0}
     s.finish_reason = "unknown"
+    # The finish event said the reply was cut at the output limit and kept.
+    s.truncated = False
     s.completed_tool_parts = []
     s.agent_switch = None
     s.step_start_time = time.time()
@@ -722,6 +724,7 @@ async def _withdraw_partial_response(s: _Step) -> None:
     s.collected_reasoning = ""
     s.pending_tool_calls = []
     s.finish_reason = "unknown"
+    s.truncated = False
     s.total_usage = {"input": 0, "output": 0, "total": 0}
     if s.reasoning_part_id:
         await _persist_part(s, ReasoningPart(id=s.reasoning_part_id, text="",
@@ -1020,9 +1023,10 @@ async def _on_tool_call(s: _Step, event) -> None:
 
 
 async def _on_finish(s: _Step, event) -> None:
-    """The response finished: keep its reason and usage."""
+    """The response finished: keep its reason, usage and whether it was cut at the output limit."""
     s.finish_reason = event.get("reason", "stop")
     s.total_usage = event.get("usage", {})
+    s.truncated = bool(event.get("truncated"))
 
 
 async def _on_error_event(s: _Step, event) -> None:
@@ -1759,6 +1763,9 @@ async def _finish_response(s: _Step) -> StepResult:
             # Persisting that distinction prevents a stopped/interrupted run
             # from presenting "I will continue..." as its final response.
             channel="final" if s.finish_reason == "stop" else "commentary",
+            # A reply cut at the output limit stays the visible answer; the
+            # stored mark is what tells a Task parent it is partial.
+            truncated=s.truncated,
             session_id=s.session_id,
             message_id=s.assistant_info.id,
         )
@@ -1774,4 +1781,5 @@ async def _finish_response(s: _Step) -> StepResult:
         completed_tool_parts=s.completed_tool_parts,
         agent_switch=s.agent_switch,
         duration=time.time() - s.step_start_time,
+        truncated=s.truncated,
     )

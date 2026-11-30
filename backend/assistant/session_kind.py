@@ -50,6 +50,10 @@ REPORT_ONLY = (
 )
 
 
+#: The error of a main input the assistant's budget cannot bind (a legacy raw trigger).
+INPUT_REQUIRED = "请通过助理入口发送新消息，或在任务的执行会话中继续。"
+
+
 class AssistantSessionKind(PlainSessionKind):
     """The private personal assistant: one fixed session per person and workspace."""
 
@@ -76,6 +80,22 @@ class AssistantSessionKind(PlainSessionKind):
 
     def refusal(self, code: str) -> str:
         return _REFUSALS[code]
+
+    async def open_turn_budget(self, lease):
+        """The main input's durable budget (``assistant.budget.start``).
+
+        An input it cannot bind to one claimed assistant input (a legacy raw
+        trigger after a deployment or recovery) closes its turn once.
+        """
+        from agent.extensions import TurnInputRefused
+        from assistant import budget
+        from assistant.policy import AssistantError
+        try:
+            return await budget.start(lease)
+        except AssistantError as exc:
+            if exc.code != "ASSISTANT_BUDGET_INPUT":
+                raise
+            raise TurnInputRefused("ASSISTANT_INPUT_REQUIRED", INPUT_REQUIRED) from exc
 
     def agent_definition(self):
         from agent.agent import AgentDef

@@ -17,18 +17,17 @@ from db.models.session import Session
 from question import runtime
 
 
-#: The tools whose own part may carry a durable question, mapped to the
-#: continuation kind their answer resumes. A tool that files a question through
-#: ``ask()`` MUST appear here, or the tool call's part fails the guard below and
-#: the question is never delivered. (The guard doubles as the batch check: a
-#: batch-wrapped call's part is the ``batch`` tool, which is absent here.)
+#: The tools whose own part may carry a durable question of a kernel kind,
+#: mapped to the continuation kind their answer resumes. A tool that files a
+#: question through ``ask()`` MUST appear here, or in the ``tools`` of the
+#: registered ContinuationHandler of its kind (``plan_exit``, the memory cards),
+#: or the tool call's part fails the guard below and the question is never
+#: delivered. (The guard doubles as the batch check: a batch-wrapped call's part
+#: is the ``batch`` tool, which is absent here.)
 #: `desktop_takeover` files an ordinary question, so it resumes as "question".
 QUESTION_TOOL_CONTINUATIONS: dict[str, str] = {
     "question": "question",
     "plan_enter": "plan_enter",
-    "plan_exit": "plan_exit",
-    "creator_context": "memory_proposal",
-    "memory_forget": "memory_forget",
     "desktop_takeover": "question",
     # Writing into a workspace-visible conversation, answering for the user and
     # deleting on the user's request ask a confirmation card first
@@ -51,9 +50,12 @@ QUESTION_TOOL_CONTINUATIONS: dict[str, str] = {
     # (light.example_gate); `question` above is the third tool it can stand on.
     "image_gen": "question",
     "footage_analyze": "question",
-    # A sensitive memory the assistant may keep only after confirmation.
-    "memory.remember": "memory_proposal",
 }
+
+
+def _tool_continuation(tool: str | None) -> str | None:
+    """The continuation kind a question filed from this tool's own call resumes, or None."""
+    return QUESTION_TOOL_CONTINUATIONS.get(tool) or ext.continuation_asked_from(tool)
 
 
 class QuestionOption(BaseModel):
@@ -259,7 +261,10 @@ async def ask(
     if not 1 <= len(questions) <= 4:
         raise ValueError("Ask between 1 and 4 questions at once")
     continuation = continuation or {"kind": "question"}
-    if continuation.get("kind") not in {"question", "plan_enter", "plan_exit", "memory_proposal", "memory_forget"}:
+    # A kind is the kernel's own or one a product registered a handler for, which applies its answer.
+    kind = continuation.get("kind")
+    handler = ext.question_continuation(kind) if isinstance(kind, str) else None
+    if kind not in ext.KERNEL_CONTINUATIONS and handler is None:
         raise ValueError("Unsupported question continuation")
     ticket = runtime.current_run.get()
     part_id = (tool or {}).get("callID")
@@ -286,15 +291,17 @@ async def ask(
                     raise QuestionConflict("An existing question's content cannot be replaced")
                 request = _request(existing)
         if request is None:
-            if continuation["kind"] in {"memory_proposal", "memory_forget"}:
-                continuation = {**continuation, "workspace_id": session.workspace_id}
+            # A kind's handler may save more with it (the memory cards keep their workspace).
+            asked = getattr(handler, "asked", None)
+            if asked is not None:
+                continuation = {**continuation, **(asked(session) or {})}
             part = await db.get(Part, part_id) if part_id else None
             if part_id and (part is None or part.session_id != session_id or part.user_id != user_id or part.message_id != message_id):
                 raise KeyError("Question tool call not found")
             part_tool = (part.canonical_tool_id or part.data.get("tool")) if part else None
-            if part and part_tool not in QUESTION_TOOL_CONTINUATIONS:
+            if part and _tool_continuation(part_tool) is None:
                 raise ValueError("Question tools must be called directly, not inside a batch")
-            if part and continuation["kind"] != QUESTION_TOOL_CONTINUATIONS[part_tool]:
+            if part and continuation["kind"] != _tool_continuation(part_tool):
                 raise ValueError("Saved continuation does not match the question's tool")
             row = QuestionCheckpoint(
                 id=generate_id(), session_id=session_id, user_id=user_id,

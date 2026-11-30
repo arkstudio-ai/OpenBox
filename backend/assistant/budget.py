@@ -12,6 +12,7 @@ import time
 
 from sqlalchemy import func, select
 
+from agent.extensions import current_turn_budget
 from assistant.policy import AssistantError
 from core.log import create_logger
 from db.base import get_db_session
@@ -27,7 +28,9 @@ MESSAGES = {
     "request": "个人助理本轮达到模型请求次数上限，已停止。已完成的操作仍然保留；请先查看相关任务状态，再继续沟通。",
     "tool": "个人助理本轮达到工具调用次数上限，已停止。已完成的操作仍然保留；请先查看相关任务状态，再继续沟通。",
 }
-current: ContextVar["TurnBudget | None"] = ContextVar("assistant_turn_budget", default=None)
+#: The kernel's binding of the run's turn budget (the loop sets it to this module's
+#: TurnBudget, opened by assistant.session_kind.AssistantSessionKind.open_turn_budget).
+current: ContextVar["TurnBudget | None"] = current_turn_budget
 
 
 class AssistantBudgetExceeded(Exception):

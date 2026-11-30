@@ -1,3 +1,7 @@
+<!-- The product's models get the Deletion boundary section from policies/deletion-boundary.md
+     when a deployment lists that file in `instructions`. Edit both;
+     tests/unit/test_deletion_boundary.py fails while they differ. -->
+
 # Deletion boundary / ECD 与浏览器统一删除边界
 
 Any action in an ECD cloud desktop or browser that deletes, clears, wipes, or
@@ -87,7 +91,7 @@ Reference plugins: `trajectory/plugin.py`, `memory/plugin.py`.
 | Persisted state that holds a Session's automatic work (a paused Task), including saved answers (`ANSWER_APPLY`) | Hold check (`HoldCheck` at a `HoldPoint`; the `*_locked` methods run in the caller's transaction after the kernel locked the Session) | an import in `driver.py`, `loop.py` or `llm.py` |
 | A write that must commit with a run's reservation, takeover, release, explicit stop or end; a token your caller passes through | Run participant (`RunParticipant`, every method optional: the driver's `reserved_locked` / `recovered_locked` / `released_locked`, a stop's `cancel_requested_locked` (question runtime and driver), the question runtime's `finished_locked`) and `reserve_run(claims=...)` (`Claim`) | a product parameter on `reserve_run`, an import in `driver.py` or `question/runtime.py` |
 | Choosing a turn's agent; one corrective step after a stopped reply | `AgentChoice` / `FollowThrough` | a call into your package from `loop.py` |
-| Work that must resume after a restart | Recovery hook (`RecoveryHook.recover`, runs after the kernel's fixed order) | a new branch in `agent/recovery_service.py` |
+| Work that must resume after a restart | Recovery hook (`RecoveryHook.recover`, runs after the kernel's Inbox resume and before the external-effect scan; one hook's failure never stops the others) | a new branch in `agent/recovery_service.py` |
 | Behaviour that differs by session kind (agent, audience, sandbox, title, prompt, step view, compaction rules) | The owning package's `SessionKindPolicy` (`add_session_kind`, base `PlainSessionKind`; `docs/kernel-refactor/assistant-session-kind.md`) | a `kind == "..."` branch in the kernel |
 | A mode a run's own tool results put it in, narrowing its tools | Tool restriction (`ToolRestriction`) | name checks in `run_loop` or `process_step` |
 | Workers, routes and warm-up at startup | The plugin's startup / background hooks | `main.py` lifespan code |

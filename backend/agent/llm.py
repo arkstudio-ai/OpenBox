@@ -45,6 +45,7 @@ from agent.model_capabilities import (  # noqa: F401 - the table's names stay im
     OUTPUT_TOKEN_MAX,
     THINKING_OUTPUT_RESERVE,
     ReasoningProfile,
+    _configured_max_tokens,
     _detect_provider,
     _get_max_output_tokens,
     _get_variant_kwargs,
@@ -89,8 +90,17 @@ def request_timeout(*, read_seconds: float = 60):
 
 def request_output_tokens(model_id: str, variant: str | None = None,
                           max_output_tokens: int | None = None) -> int:
-    """One output allowance shared by request sizing and both adapters."""
-    limit = max_output_tokens or _get_max_output_tokens(model_id)
+    """One output allowance shared by request sizing and both adapters.
+
+    A caller's own allowance (compaction's summary size, the example cards'
+    12,000) is capped by the catalogue's ``models[].max_tokens`` as the
+    built-in allowance is. The thinking-budget rule below still wins.
+    """
+    if max_output_tokens:
+        cap = _configured_max_tokens(model_id)
+        limit = min(max_output_tokens, cap) if cap else max_output_tokens
+    else:
+        limit = _get_max_output_tokens(model_id)
     params = _get_variant_kwargs(model_id, variant)
     budget = (params.get("thinking") or {}).get("budget_tokens", 0)
     return max(limit, budget + THINKING_OUTPUT_RESERVE) if budget else limit
@@ -943,9 +953,13 @@ async def stream_llm(
                 if meter:
                     credits = await meter.finish(usage)
                     await capture_billing(trace, meter, usage, credits, billing_kind)
-                    if event["type"] == "finish":
+                    # A call that failed after using tokens (a summary cut at its
+                    # output limit) was charged too; its error event says for what.
+                    if event["type"] == "finish" or usage:
                         event["usage"] = {**(usage or {}), "cost": float(credits or 0),
                                           "credits": str(credits) if credits is not None else None}
+                elif usage and event["type"] == "error":
+                    event["usage"] = dict(usage)
             yield event
     finally:
         try:

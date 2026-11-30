@@ -8,6 +8,11 @@
 /// makes 我的 read as 23 installs when the person performed four, and — worse
 /// — the uninstall on any one row is addressed by install_dir, so removing
 /// docx would take the other 18 with it without saying so.
+///
+/// A built-in Skill can also keep a name an installed package uses
+/// (`shadowed_by`, backend switch `unified_skill_registry`): the listing then
+/// carries the built-in and, on a row of its own, the replaced package. The
+/// two never share a group, and the package says that it is the inactive one.
 library;
 
 import '../../../shared/models/skill.dart';
@@ -15,6 +20,7 @@ import '../../../shared/models/skill.dart';
 class SkillGroup {
   const SkillGroup({
     required this.id,
+    String? key,
     required this.name,
     required this.members,
     required this.isPack,
@@ -28,12 +34,18 @@ class SkillGroup {
     this.listing,
     this.listingNote,
     this.isOfficial = false,
+    this.shadowedBy,
+    this.shadowedMembers = const [],
     this.icon,
     this.description,
-  });
+  }) : key = key ?? id;
 
   /// The directory the install produced — what uninstall actually removes.
   final String id;
+
+  /// Unique among the groups (expansion state, list keys): [id] repeats when
+  /// a built-in keeps the name of an installed package.
+  final String key;
 
   /// Shown as the row title.
   final String name;
@@ -61,6 +73,12 @@ class SkillGroup {
   final String? listing; // pending | listed | rejected | delisted
   final String? listingNote;
   final bool isOfficial;
+
+  /// What replaces this whole install (every member is shadowed): it is inactive.
+  final String? shadowedBy;
+
+  /// Members of a pack that a built-in of the same name replaces.
+  final List<String> shadowedMembers;
   final String? icon;
   final String? description;
 
@@ -76,29 +94,39 @@ String _legacyCategory(InstalledSkill skill) {
 }
 
 List<SkillGroup> groupSkills(List<InstalledSkill> skills) {
-  final byDir = <String, List<InstalledSkill>>{};
+  final byKey = <String, List<InstalledSkill>>{};
   for (final skill in skills) {
     // Host skills have no install_dir; they are their own group and are not
-    // removable anyway.
+    // removable anyway. Directories and host names are separate key spaces,
+    // so a built-in never joins an installed package that shares its name.
     final key = (skill.installDir?.isNotEmpty ?? false)
-        ? skill.installDir!
-        : skill.name;
-    byDir.putIfAbsent(key, () => []).add(skill);
+        ? 'dir:${skill.installDir!}'
+        : 'name:${skill.name}';
+    byKey.putIfAbsent(key, () => []).add(skill);
   }
 
   final groups = <SkillGroup>[];
-  for (final entry in byDir.entries) {
+  for (final entry in byKey.entries) {
     final members = entry.value;
     final isPack = members.length > 1;
     final first = members.first;
+    final id = (first.installDir?.isNotEmpty ?? false)
+        ? first.installDir!
+        : first.name;
     final category = first.category ?? _legacyCategory(first);
     final hasContainer = members.any((m) => m.source == 'container');
+    final shadowed = [
+      for (final m in members)
+        if (m.shadowedBy?.isNotEmpty ?? false) m.name,
+    ];
+    final allShadowed = shadowed.length == members.length;
     groups.add(
       SkillGroup(
-        id: entry.key,
+        id: id,
+        key: entry.key,
         // A pack is named by its directory, since no single member's name
         // describes the whole thing.
-        name: isPack ? entry.key : first.name,
+        name: isPack ? id : first.name,
         members: members,
         isPack: isPack,
         removable: hasContainer,
@@ -117,6 +145,8 @@ List<SkillGroup> groupSkills(List<InstalledSkill> skills) {
         listing: first.listing,
         listingNote: first.listingNote,
         isOfficial: first.isOfficial,
+        shadowedBy: allShadowed ? first.shadowedBy : null,
+        shadowedMembers: allShadowed ? const [] : shadowed,
         icon: isPack ? null : first.icon,
         description: isPack ? null : first.description,
       ),
@@ -124,10 +154,13 @@ List<SkillGroup> groupSkills(List<InstalledSkill> skills) {
   }
 
   // Packs first, then alphabetical: the biggest thing installed is the one
-  // someone is most likely looking for.
+  // someone is most likely looking for. Of two rows with one name, the active
+  // one comes first.
   groups.sort((a, b) {
     if (a.isPack != b.isPack) return a.isPack ? -1 : 1;
-    return a.name.compareTo(b.name);
+    final byName = a.name.compareTo(b.name);
+    if (byName != 0) return byName;
+    return (a.shadowedBy == null ? 0 : 1) - (b.shadowedBy == null ? 0 : 1);
   });
   return groups;
 }

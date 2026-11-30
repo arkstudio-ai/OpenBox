@@ -169,12 +169,12 @@ class ToolHooks(ToolPermissionPolicy):
             except BaseException as exc:
                 from question.question import QuestionSuspended
                 from question.runtime import RunRevoked
-                from agent.extensions import tool_control_exceptions
-                # A registered stage's refusal (Task hold, turn budget) stops
+                from agent.extensions import stops_tool_call
+                # A refusal that stops the call (Task hold, turn budget) stops
                 # the tool like an aborted one, as a revoked run does.
-                control = tool_control_exceptions()
+                stopped = stops_tool_call(exc)
                 status = "waiting" if isinstance(exc, QuestionSuspended) else (
-                    "cancelled" if isinstance(exc, (asyncio.CancelledError, RunRevoked, *control)) else "failed")
+                    "cancelled" if isinstance(exc, (asyncio.CancelledError, RunRevoked)) or stopped else "failed")
                 await stream.close()
                 await record("tool.finished", {
                     "tool": tool_id, "status": status,
@@ -182,7 +182,7 @@ class ToolHooks(ToolPermissionPolicy):
                     "total_duration_ms": (time.monotonic() - started) * 1000,
                     "duration_ms": (time.monotonic() - ctx._body_started) * 1000 if ctx._body_started is not None else None,
                     "result_availability": "pending" if status == "waiting" else (
-                        "not_started" if isinstance(exc, control)
+                        "not_started" if stopped
                         and ctx._body_started is None else "unknown"),
                     "timing_source": "producer_monotonic",
                 }, context=context)
@@ -444,11 +444,14 @@ class ToolHooks(ToolPermissionPolicy):
         execute_fn, args = prepared.execute_fn, prepared.args
         part_id = prepared.part_id
         ctx = prepared.run_ctx
+        # The guards again (they ran when the call was prepared): a hold committed
+        # while permission was asked still refuses the body.
         await ctx.assert_dispatch_allowed()
         await ctx.assert_run_current()
-        # The registered admissions and body wrappers, as define_tool runs them
-        # (docs/kernel-refactor/tool-pipeline.md).
-        from agent.extensions import ToolCall, admit_tool_call, run_tool_call, tool_control_exceptions
+        # This call's admissions, wrappers and finishers, once each; a define_tool
+        # body runs none of them again but its finishers (agent.extensions.staged_tool_call).
+        from agent.extensions import (ToolCall, admit_tool_call, finish_tool_call, run_tool_call,
+                                      staged_tool_call, stops_tool_call)
         call = ToolCall(tool_id, args, ctx, part_id)
         await admit_tool_call(call)
 
@@ -464,21 +467,26 @@ class ToolHooks(ToolPermissionPolicy):
                 ctx._body_started = start_time
             request_context = getattr(ctx.sandbox, "request_context", None)
 
-            async def run_body():
-                return await run_tool_call(call, lambda: prepared.execute_fn(prepared.args, ctx))
+            with staged_tool_call(ctx, part_id) as staged:
+                async def run_body():
+                    result = await run_tool_call(call, lambda: prepared.execute_fn(prepared.args, ctx))
+                    # A body with its own pipeline (define_tool) finished its result itself.
+                    return result if staged.claimed else await finish_tool_call(call, result)
 
-            if request_context is not None:
-                async with request_context(
-                    session_id=self.session_id,
-                    tool_call_id=part_id,
-                    operation=tool_id,
-                ):
+                if request_context is not None:
+                    async with request_context(
+                        session_id=self.session_id,
+                        tool_call_id=part_id,
+                        operation=tool_id,
+                    ):
+                        result = await run_body()
+                else:
                     result = await run_body()
-            else:
-                result = await run_body()
         except Exception as e:
             from agent.driver import LeaseLostError
-            if isinstance(e, (RunRevoked, LeaseLostError, *tool_control_exceptions())):
+            # A refusal that stops the call (agent.extensions.stops_tool_call) is
+            # not this tool's error: it reaches the processor, which closes the card.
+            if isinstance(e, (RunRevoked, LeaseLostError)) or stops_tool_call(e):
                 raise
             from question.question import QuestionSuspended
             if isinstance(e, QuestionSuspended):

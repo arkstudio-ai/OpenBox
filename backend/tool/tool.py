@@ -10,7 +10,7 @@ from typing import Any, Callable, Awaitable
 from pydantic import BaseModel, Field
 
 from agent.extensions import (
-    ToolCall, admit_tool_call, check_tool_guards, finish_tool_call, plugin_state, run_tool_call,
+    ToolCall, admit_tool_call, check_tool_guards, claim_staged_call, finish_tool_call, plugin_state, run_tool_call,
     set_plugin_state,
 )
 from core.log import create_logger
@@ -287,6 +287,12 @@ class ToolInfo:
     # Skill tool's resident catalogue, A4/A7). The kernel calls it instead of
     # importing the tool's package; None keeps ``description``.
     deferred_description: Callable[[list | None, str | None], Awaitable[str | None]] | None = None
+    # Optional coroutine ``(ruleset, workspace_id) -> str`` giving prompt text
+    # the tool adds beside the A3 tool-name listing in portable mode (the
+    # Skill tool's built-in catalogue, A4); "" adds none. The text counts
+    # toward the resident budget, not the definition gate. The kernel calls it
+    # instead of importing the tool's package.
+    resident_prompt: Callable[[list | None, str | None], Awaitable[str]] | None = None
     # False for tools that mutate one shared state machine and therefore must
     # never be launched by the generic parallel batch dispatcher.
     # None preserves legacy Batch availability, but runs the tool serially.
@@ -310,6 +316,11 @@ class ToolInfo:
     discovery_hint: str = ""
     pack: str | None = None
     same_response_safe: bool = False
+    # Read-only and takes a range or filter (read, grep, glob): when its
+    # result is cut, the note says to call it again narrower. Every other
+    # tool's note only says what was omitted, since a second call would
+    # repeat its side effects (another bash command, a new paid Task child).
+    narrowable_output: bool = False
 
 
 def define_tool(
@@ -322,6 +333,7 @@ def define_tool(
     never_prune: bool = False,
     supersede_key: str | None = None,
     deferred_description: Callable[[list | None, str | None], Awaitable[str | None]] | None = None,
+    resident_prompt: Callable[[list | None, str | None], Awaitable[str]] | None = None,
     parallel_safe: bool | None = None,
     batch_serial_safe: bool = False,
     body_timeout: Callable[[dict, ToolContext], float] | None = None,
@@ -333,12 +345,16 @@ def define_tool(
     discovery_hint: str = "",
     pack: str | None = None,
     same_response_safe: bool = False,
+    narrowable_output: bool = False,
 ) -> ToolInfo:
     """Factory function to create a tool with automatic validation and truncation."""
     from tool.truncation import bound_tool_output
 
     async def wrapped_execute(args: dict, ctx: ToolContext) -> ToolResult:
         ctx = ctx or ToolContext()
+        # A dispatcher (ToolHooks) that staged this very call runs its guards,
+        # admissions and wrappers itself; then only the finishers run here.
+        staged = claim_staged_call(ctx)
         if getattr(ctx, "sandbox_error", None) and needs_sandbox(sandbox_required, args):
             return ToolResult(
                 title="Sandbox unavailable",
@@ -372,13 +388,18 @@ def define_tool(
         # without them records into its own.
         stream = recording.tool_body(ctx, trace, tool=tool_id, owner=wrapped_execute)
         # Execute: guards, admissions, then the body inside the registered
-        # wrappers (docs/kernel-refactor/tool-pipeline.md).
-        await ctx.assert_dispatch_allowed()
+        # wrappers, then the finishers (docs/kernel-refactor/tool-pipeline.md),
+        # each once: a staged call ran the first three in its dispatcher.
         call = ToolCall(tool_id, args, ctx, ctx.part_id)
-        await admit_tool_call(call)
+        if not staged:
+            await ctx.assert_dispatch_allowed()
+            await admit_tool_call(call)
         ctx._body_started = time.monotonic()
         recording.retain_full_output(ctx, None)
-        result = await run_tool_call(call, lambda: execute(validated, ctx))
+        if staged:
+            result = await execute(validated, ctx)
+        else:
+            result = await run_tool_call(call, lambda: execute(validated, ctx))
         duration = time.monotonic() - ctx._body_started
         result = await finish_tool_call(call, result)
 
@@ -390,12 +411,18 @@ def define_tool(
             await stream.finish(retained, title=result.title, metadata=result.metadata,
                                 duration_ms=round(duration * 1000, 3))
 
-        # Truncate output
-        truncated = await bound_tool_output(result.output, ctx)
+        # Truncate output. A result its body already bounded to these limits
+        # (a Task result) is left as it is; the body's own ``truncated`` mark
+        # is kept either way. Only a tool that runs in the sandbox may have
+        # its full output written there.
+        truncated = await bound_tool_output(result.output, ctx, narrowable=narrowable_output,
+                                            runs_in_sandbox=needs_sandbox(sandbox_required, args))
         return ToolResult(
             title=result.title,
             output=truncated.content,
-            metadata={**result.metadata, "truncated": truncated.truncated, "duration": duration},
+            metadata={**result.metadata,
+                      "truncated": truncated.truncated or bool(result.metadata.get("truncated")),
+                      "duration": duration},
         )
 
     # The shared hooks defer the dispatch boundary until validation succeeds.
@@ -409,6 +436,7 @@ def define_tool(
         never_prune=never_prune,
         supersede_key=supersede_key,
         deferred_description=deferred_description,
+        resident_prompt=resident_prompt,
         parallel_safe=parallel_safe,
         batch_serial_safe=batch_serial_safe,
         body_timeout=body_timeout,
@@ -420,6 +448,7 @@ def define_tool(
         discovery_hint=discovery_hint,
         pack=pack,
         same_response_safe=same_response_safe,
+        narrowable_output=narrowable_output,
     )
 
 

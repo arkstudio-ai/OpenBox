@@ -9,7 +9,6 @@ from core.device_locale import DeviceLocale, for_turn, mobile_request_locale, va
 from core.ui_language import UILanguageMiddleware, set_ui_language
 from models.message import TextPart
 from session.session import create_session, create_user_message
-from tests.unit.test_agent_inbox import _seed
 from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 
@@ -29,7 +28,9 @@ async def mobile_request(handler, language, timezone):
 
 
 async def test_first_acceptance_freezes_locale_but_a_retry_stays_idempotent():
-    user_id, _, session_id, _ = await _seed()
+    user_id, _, workspace_id = await accounts()
+    session_id = (await create_session(model="test/model", agent="build", user_id=user_id,
+                                       workspace_id=workspace_id)).id
     receipts = []
 
     async def accept():

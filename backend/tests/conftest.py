@@ -45,6 +45,31 @@ def _production_kernel_extensions():
 
 
 @pytest.fixture(autouse=True)
+def restore_cached_config():
+    """Undo a test's in-place change to the process-wide cached config.
+
+    ``core.config.get_config()`` returns one cached object. A test that sets a
+    field on it directly (instead of through monkeypatch) used to leak that
+    setting into every later test in the process: after test_memory_experiences
+    set a per-desktop Wuying deployment, test_revision_review_guard's revisions
+    were refused for want of a paid subscription, but only when both ran in one
+    process. Monkeypatch has already undone its own changes when this runs.
+    """
+    import core.config
+    cached = core.config._config
+    snapshot = cached.model_copy(deep=True) if cached is not None else None
+    yield
+    if cached is None:
+        if core.config._config is not None:
+            # Loaded during the test: the next test loads its own copy.
+            core.config._config = None
+        return
+    if core.config._config is cached and cached != snapshot:
+        for name in type(cached).model_fields:
+            setattr(cached, name, getattr(snapshot, name))
+
+
+@pytest.fixture(autouse=True)
 def kernel_extensions():
     """Every test starts with the production plugin set installed and leaves it installed."""
     from agent.extensions import use

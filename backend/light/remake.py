@@ -25,6 +25,7 @@ from light.video_language import for_text, speech_hint
 from tool import image_gen, video_compose, video_production
 from tool.tool import ToolContext
 from tool.video_runninghub import INPUT_DOWNLOAD_FAILED, terminal_input_download_failure
+from trajectory.capture import sub_request_context
 from video.timeline import Cue
 
 log = create_logger(__name__)
@@ -152,7 +153,8 @@ async def _frame(ctx: ToolContext, prefix: str, shot: dict, adaptation: case.Ada
         "双手、人物视线、场景、服装、照明和留白。全图只出现原有的这一份；图上不加字。"
     )
     await _check(ctx)
-    frame_ctx = replace(ctx, part_id=f"remake-frame-{_digest(f'{prefix}:{suffix}')}", sandbox=None, _on_output=None)
+    frame_ctx = sub_request_context(ctx, part_id=f"remake-frame-{_digest(f'{prefix}:{suffix}')}", sandbox=None,
+                                    _on_output=None)
     result = await image_gen.execute(image_gen.ImageGenArgs(prompt=prompt, input_images=[reference, *refs],
                                      filename=filename, size="864x1536", quality="high", n=1), frame_ctx,
                                      channel="default")
@@ -288,7 +290,7 @@ async def _serving_voice(ctx: ToolContext, run: dict, line: str, *, language=Non
 
 async def compose_remake(ctx: ToolContext, form: dict, run: dict, adaptation: case.Adaptation,
                          shots: list[dict], assets: list[str]) -> str:
-    sound_ctx = replace(ctx, message_id="", sandbox=None, _on_output=None)
+    sound_ctx = sub_request_context(ctx, message_id="", sandbox=None, _on_output=None)
 
     async def measure(pair):
         shot, asset = pair
@@ -365,7 +367,7 @@ async def _job(
                        "The original request still needs to be verified.")
 
     if kind == "segment":
-        ctx = replace(ctx, transient_output=True)
+        ctx = sub_request_context(ctx, transient_output=True)
         execute, args_type, deadline = video_production.execute_generate, video_production.VideoGenerateArgs, MAX_VIDEO_WAIT
     else:
         execute, args_type, deadline = video_compose.execute_compose, video_compose.VideoComposeArgs, MAX_COMPOSE_WAIT
@@ -486,7 +488,7 @@ async def render(ctx: ToolContext, form: dict, run: dict, adaptation: case.Adapt
 
     frames = await _parallel(shots, frames_for, concurrency=2)
     await remake_stage(ctx, prefix, "remake_shots")
-    segment_ctx = replace(ctx, message_id="", sandbox=None, _on_output=None)
+    segment_ctx = sub_request_context(ctx, message_id="", sandbox=None, _on_output=None)
 
     async def animate(item):
         shot, (first, last) = item

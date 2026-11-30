@@ -95,16 +95,7 @@
     },
     {
      "role": "user",
-     "content": {
-      "$lines": [
-       "<system-reminder>",
-       "The user sent the following message:",
-       "项目代号是什么？",
-       "",
-       "Please address this message and continue with your tasks.",
-       "</system-reminder>"
-      ]
-     }
+     "content": "项目代号是什么？"
     },
     {
      "role": "user",

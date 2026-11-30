@@ -8,7 +8,9 @@ configured here, per form, not per model family:
 - ``creation``: merchant creation. The account is in Light mode
   (light/mode.py ``ui_mode``), the guided home for small shop owners.
 - ``pro``: the professional workspace (专业), including software work, which
-  carries the coding rules the base prompt no longer has.
+  carries the coding rules the base prompt no longer has. The rules every
+  form needs (commits, reverts, scope, security) are in the base prompt.
+  It is also the fallback when the account's interface mode cannot be read.
 - the personal assistant is the third form; its prompt is assembled by the
   assistant package (assistant/runtime.py ``ASSISTANT_PROMPT``) and never
   reaches plugin sections, so nothing is added for it here.
@@ -21,6 +23,9 @@ coming from ``light.prompt.light_mode_fragment``.
 from __future__ import annotations
 
 from core.config import agent_tuning_enabled
+from core.log import create_logger
+
+log = create_logger("light.persona")
 
 #: Agents whose prompt is the unified base prompt.
 PROMPT_AGENTS = frozenset({"build", "plan"})
@@ -37,18 +42,29 @@ PRO = (
     "spreadsheets, data, media, websites and software, and expects the thoroughness of a capable colleague.\n"
     "For software work: read the relevant code before you change it and follow the project's conventions; check "
     "that a library is already in use before you rely on it; keep changes focused and run the tests or checks that "
-    "cover them; reference code as `path:line`; never commit, amend or push unless the user asks, and never revert "
-    "changes you did not make."
+    "cover them; reference code as `path:line`."
 )
 PERSONAS = {"creation": CREATION, "pro": PRO}
 
 
 async def product_form(user_id: str | None) -> str:
-    """``creation`` for an account in Light mode, else ``pro``."""
+    """``creation`` for an account in Light mode, else ``pro``.
+
+    The interface mode is a preference row read on every prompt build. When
+    that read fails the form is ``pro``, the default for an account without
+    one: a prompt without any persona is worse than the general one, and
+    ``render_prompt_sections`` would otherwise drop the section with a warning.
+    """
     if not user_id:
         return "pro"
     from light.mode import ui_mode
-    return "creation" if await ui_mode(user_id) == "light" else "pro"
+    try:
+        mode = await ui_mode(user_id)
+    except Exception as exc:
+        log.warning("persona: interface mode unreadable, using the professional persona error_type=%s",
+                    type(exc).__name__)
+        return "pro"
+    return "creation" if mode == "light" else "pro"
 
 
 class ProductPersona:

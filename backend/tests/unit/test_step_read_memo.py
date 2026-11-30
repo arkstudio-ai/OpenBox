@@ -42,3 +42,40 @@ async def test_request_preparation_shares_reads_and_tools_do_not(state, no_netwo
     # the tool body reads twice, both from the database; the run's end settles once.
     assert reads.count("tool") == 2
     assert reads.count("prepare") == 3
+
+
+async def test_a_request_never_says_an_item_was_dropped_and_asks_to_start_it(state, no_network, monkeypatch):
+    """The user cancels a task on the card after the step first read the list (choosing its tools)."""
+    from agent import exposure_signals
+    from db.read_memo import reading
+    from models.message import TodoItem, TodoList
+    from session import todo
+    from session.session import create_user_message, update_session
+
+    harness = _harness(monkeypatch, "baseline")
+    await update_session("s1", user_id="u1", title="memo", model="openai/gpt-4o")
+    await todo.save_todo("s1", TodoList(items=[TodoItem(subject="Write the report"), TodoItem(subject="Send it")]))
+    dropped = (await todo.get_todo("s1")).items[0]
+    probe = exposure_signals._has_open_todos
+
+    async def cancelled_on_the_card_meanwhile(session_id):
+        open_todos = await probe(session_id)
+        with reading(None):  # the card's request is another task, outside the step's memo
+            await todo.remove_todo_item("s1", dropped.id, user_id="u1")
+            await todo.add_notice("s1", f"- dropped: {dropped.subject}")
+        return open_todos
+    monkeypatch.setattr(exposure_signals, "_has_open_todos", cancelled_on_the_card_meanwhile)
+    requests = []
+
+    async def provider(*args, **kwargs):
+        requests.append(kwargs["messages"])
+        yield {"type": "text_delta", "text": "好的。"}
+        yield {"type": "finish", "reason": "stop", "usage": {}}
+    monkeypatch.setattr(harness.processor, "stream_llm", provider)
+    await create_user_message("s1", "继续。", model="openai/gpt-4o", user_id="u1")
+    assert await harness.loop.run_loop("s1", user_id="u1") is not None
+
+    request = "\n".join(str(message.get("content")) for message in requests[0])
+    assert "- dropped: Write the report" in request
+    assert 'marking "Write the report" as in_progress' not in request
+    assert 'marking "Send it" as in_progress' in request

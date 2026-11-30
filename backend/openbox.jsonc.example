@@ -404,6 +404,9 @@
     "max_retries": 1
   },
 
-  // Extra instruction file paths or URLs
+  // Extra instruction file paths or URLs, injected into every model request. The
+  // image ships the deletion boundary at /app/policies/deletion-boundary.md; a
+  // deployment whose models should follow it lists that path here
+  // (docs/DELETION_BOUNDARY.md). Never list AGENTS.md: it holds developer rules.
   "instructions": []
 }

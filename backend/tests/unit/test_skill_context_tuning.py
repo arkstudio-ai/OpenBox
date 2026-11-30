@@ -102,29 +102,51 @@ async def test_switches_off_keep_the_deferred_description_byte_identical(tuning,
 async def test_catalogue_is_resident_without_any_directory_io(tuning, project, monkeypatch):
     tuning(resident_skill_catalogue=True)
     result = await _deferred(monkeypatch=monkeypatch)
-    description = result.tools["skill"].description
-    assert description.startswith(st.CATALOGUE_SKILL_DESCRIPTION)
-    assert "  - alpha: First workflow." in description
+    skill = result.tools["skill"]
+    # The definition points at the catalogue; the catalogue is the tool's prompt text.
+    assert skill.description == st.CATALOGUE_SKILL_DESCRIPTION
+    assert "<available_skills>" not in skill.description
+    catalogue = await skill.resident_prompt([], None)
+    assert catalogue.startswith(st.RESIDENT_CATALOGUE_LEAD + "\n<available_skills>")
+    assert "  - alpha: First workflow." in catalogue
     # Element text is escaped; the hint is one clipped line.
-    assert "  - beta: Second &lt;b&gt;&amp;&lt;/b&gt; workflow" in description
-    alpha_line = next(line for line in description.splitlines() if line.startswith("  - alpha"))
+    assert "  - beta: Second &lt;b&gt;&amp;&lt;/b&gt; workflow" in catalogue
+    alpha_line = next(line for line in catalogue.splitlines() if line.startswith("  - alpha"))
     assert len(alpha_line) < len("  - alpha: ") + st.RESIDENT_DESCRIPTION_CHARS + 2
-    assert "skill_search" in description
+    assert "skill_search" in catalogue
 
 
 async def test_catalogue_obeys_skill_permissions(tuning, project, monkeypatch):
     tuning(resident_skill_catalogue=True)
     deny = Rule(permission="skill", pattern="alpha", action="deny")
-    description = (await _deferred([deny], monkeypatch=monkeypatch)).tools["skill"].description
-    assert "alpha" not in description and "beta" in description
+    skill = (await _deferred([deny], monkeypatch=monkeypatch)).tools["skill"]
+    catalogue = await skill.resident_prompt([deny], None)
+    assert "alpha" not in catalogue and "beta" in catalogue
+    # Nothing permitted: no catalogue, and the definition keeps today's wording.
+    deny_all = [Rule(permission="skill", pattern=name, action="deny") for name in ("alpha", "beta")]
+    nothing = (await _deferred(deny_all, monkeypatch=monkeypatch)).tools["skill"]
+    assert await nothing.resident_prompt(deny_all, None) == ""
+    assert nothing.description == st.COMPACT_SKILL_DESCRIPTION
 
 
 async def test_workspace_list_narrows_the_catalogue(tuning, project, monkeypatch):
     tuning(resident_skill_catalogue=True, workspaces=["ws_internal"])
     other = await _deferred(workspace_id="ws_customer", monkeypatch=monkeypatch)
     assert other.tools["skill"].description == st.COMPACT_SKILL_DESCRIPTION
+    assert await other.tools["skill"].resident_prompt([], "ws_customer") == ""
     internal = await _deferred(workspace_id="ws_internal", monkeypatch=monkeypatch)
-    assert "  - alpha" in internal.tools["skill"].description
+    assert internal.tools["skill"].description == st.CATALOGUE_SKILL_DESCRIPTION
+    assert "  - alpha" in await internal.tools["skill"].resident_prompt([], "ws_internal")
+
+
+async def test_switch_off_adds_no_resident_prompt_text(tuning, project, monkeypatch):
+    from agent.prompt_visibility import resident_prompt_texts
+
+    tools = (await _deferred(monkeypatch=monkeypatch)).tools
+    assert await resident_prompt_texts(tools, ruleset=[], workspace_id=None) == ()
+    tuning(resident_skill_catalogue=True)
+    texts = await resident_prompt_texts(tools, ruleset=[], workspace_id=None)
+    assert [name for name, _text in texts] == ["skill"] and "  - alpha" in texts[0][1]
 
 
 async def test_resolved_portable_step_lists_the_same_built_ins_and_no_sandbox_rows(tuning, project, monkeypatch):
@@ -143,6 +165,8 @@ async def test_resolved_portable_step_lists_the_same_built_ins_and_no_sandbox_ro
     )
     assert loader.description == deferred
     assert "sandbox-only" not in loader.description
+    catalogue = await loader.resident_prompt([], None)
+    assert "  - alpha" in catalogue and "sandbox-only" not in catalogue
     assert search is not None  # the sandbox row stays discoverable through search
 
 

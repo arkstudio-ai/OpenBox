@@ -1,6 +1,7 @@
 """Context compaction: overflow detection, compression, and pruning."""
 import asyncio
 import re
+from decimal import Decimal
 from bus import bus
 from bus.events import SESSION_COMPACTION_START, SESSION_COMPACTION_COMPLETE
 from models.message import TokenUsage
@@ -353,6 +354,37 @@ def _reached_output_limit(event: dict) -> bool:
     return event["type"] == "error" and isinstance(event.get("error"), OutputLimitReached)
 
 
+#: The counts and price in a model call's usage (``agent.usage.normalize_usage``
+#: and the cost ``stream_llm`` adds); credits are added as exact decimals.
+_USAGE_COUNTS = ("input", "output", "total", "cache", "cache_read", "cache_write",
+                 "cache_write_1h", "cache_read_explicit", "cost")
+
+
+def _combined_usage(*calls: dict | None) -> dict:
+    """Several summary calls' usage as one record of what all of them were charged.
+
+    A summary cut at its output limit is charged like any call, and so is each
+    chunk of a chunked summary. Recording only the call that produced the
+    summary left them out of the message's tokens, the Session totals and a
+    cron run's totals.
+    """
+    spent = [call for call in calls if call]
+    if len(spent) <= 1:
+        return dict(spent[0]) if spent else {}
+    combined: dict = {}
+    for call in spent:
+        combined.update(call)
+    for key in _USAGE_COUNTS:
+        values = [call[key] for call in spent
+                  if isinstance(call.get(key), (int, float)) and not isinstance(call.get(key), bool)]
+        if values:
+            combined[key] = sum(values)
+    if any("credits" in call for call in spent):
+        credits = [Decimal(str(call["credits"])) for call in spent if call.get("credits") is not None]
+        combined["credits"] = str(sum(credits)) if credits else None
+    return combined
+
+
 def _shorter_summary_request(messages: list[dict], output_limit: int) -> list[dict]:
     """The same summary request, asking for a shorter answer after a cut one.
 
@@ -424,13 +456,18 @@ async def _chunked_summarize(
     provenance=None,
     *,
     instructions: str = "",
+    usage: list[dict] | None = None,
+    workspace_id: str = "",
 ) -> list[str]:
     """Split large message history into chunks, summarize each independently.
 
     When total context exceeds the model's limit, we can't send everything at once.
     Instead: split into N chunks that each fit, summarize them with the same
     conversation model, then return the summaries for a final combined pass.
+    ``usage`` receives every chunk call's usage, a cut one included: each is charged.
+    ``workspace_id`` is the Session's, for the switches the calls read.
     """
+    spent = usage if usage is not None else []
     # MCP filtering is an independent auxiliary task. It must not choose the
     # model that rewrites the conversation, including intermediate summaries.
     prefix = prefix or RequestPrefix()
@@ -458,7 +495,7 @@ async def _chunked_summarize(
             request_msgs = chunk_msgs
             for attempt in range(2):
                 summary_text, finished, cut = "", False, False
-                ctx = ToolContext(session_id=session_id, user_id=user_id)
+                ctx = ToolContext(session_id=session_id, user_id=user_id, workspace_id=workspace_id)
                 ctx._native_tool_plan = prefix.native_plan
                 async with aclosing(_summary_stream(
                     abort=abort,
@@ -479,6 +516,7 @@ async def _chunked_summarize(
                         if event["type"] == "text_delta":
                             summary_text += event.get("text", "")
                         elif _reached_output_limit(event):
+                            spent.append(event.get("usage") or {})
                             cut = True
                             break
                         elif event["type"] == "error":
@@ -486,6 +524,7 @@ async def _chunked_summarize(
                         elif event["type"] == "finish":
                             if event.get("reason") in {"content_filter", "error"}:
                                 raise CompactionPreparationError(f"Chunk {i + 1} summary was incomplete")
+                            spent.append(event.get("usage") or {})
                             finished = True
                 if not cut:
                     break
@@ -676,6 +715,12 @@ async def process_compaction(
     context_limit = get_model_context_limit(model_id)
     safe_limit = context_limit - output_limit
 
+    # Every summary call's usage: the chunks', a cut attempt's and the summary's
+    # own. Each was charged, so the summary message records all of them.
+    spent: list[dict] = []
+    # The summary calls read the session's agent_tuning switches, as its chat turns do.
+    workspace_id = await _session_workspace(session_id, user_id)
+
     # If messages exceed the safe limit, use CHUNKED compaction:
     # Split into chunks that each fit within the context, summarize each chunk
     # independently, then combine summaries for a final pass.
@@ -684,7 +729,8 @@ async def process_compaction(
         try:
             chunk_summaries = await _chunked_summarize(
                 compaction_messages, model_id, safe_limit, session_id, user_id, prefix, abort, provenance,
-                instructions=STAGE_SUMMARY_RULES if stage_summary else "",
+                instructions=STAGE_SUMMARY_RULES if stage_summary else "", usage=spent,
+                workspace_id=workspace_id,
             )
         except CompactionInterrupted:
             return await finish_interrupted()
@@ -729,6 +775,7 @@ async def process_compaction(
         run_id=run_fence[1] if run_fence else "",
         run_generation=run_fence[2] if run_fence else 0,
         user_id=user_id,
+        workspace_id=workspace_id,
         message_id=assistant.id,
     )
     ctx._native_tool_plan = prefix.native_plan
@@ -778,11 +825,11 @@ async def process_compaction(
                             delta_payload["generation"] = run_fence[2]
                         bus.publish(MESSAGE_TEXT_DELTA, delta_payload)
                     elif _reached_output_limit(event):
-                        stream_usage = event.get("usage") or stream_usage
+                        spent.append(event.get("usage") or {})
                         cut = True
                         break
                     elif event["type"] == "finish":
-                        stream_usage = event.get("usage", {})
+                        stream_usage = _combined_usage(*spent, event.get("usage", {}))
                         if event.get("reason") in {"content_filter", "error"}:
                             llm_error = True
                             break
@@ -1093,6 +1140,23 @@ async def _stale_skill_workspace(session_id: str, user_id: str | None) -> str | 
         log.debug("Prune switch could not read the session (%s)", type(exc).__name__)
         return None
     return getattr(session, "workspace_id", None)
+
+
+async def _session_workspace(session_id: str, user_id: str | None) -> str:
+    """The Session's workspace id for the summary calls' ToolContext; "" when it cannot be read.
+
+    A model call reads its agent_tuning switches (unified_model_channel_rules)
+    from its context's workspace. Without it, a workspace list gave a session's
+    chat turns the switch and its summaries none.
+    """
+    try:
+        from session.session import get_session
+
+        session = await get_session(session_id, user_id=user_id or "default")
+    except Exception as exc:
+        log.debug("Compaction could not read the session's workspace (%s)", type(exc).__name__)
+        return ""
+    return getattr(session, "workspace_id", None) or ""
 
 
 async def _stale_skill_switch_for_session(session_id: str, user_id: str | None) -> bool:

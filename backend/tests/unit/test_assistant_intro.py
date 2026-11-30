@@ -35,7 +35,7 @@ async def test_choosing_the_default_is_a_decision_and_a_profile_from_before_keep
     await PgPreferenceRepo().upsert(owner, extra={"assistant_profile": {"name": "Mary", "length": "balanced"}})
     before = await routes.get_profile(current_user=actor)
     assert vias(before) == {"name": "settings"} and before["intro"] == {
-        "version": 1, "status": "new", "steps": {}, "nudged": False, "call_asked": False}
+        "version": 1, "status": "new", "steps": {}, "nudged": False, "call_asked": False, "tour_seen": False}
     # Clearing the name to the default is a decision too; nothing else becomes decided.
     cleared = await routes.set_profile(routes.ProfileBody(name=""), current_user=actor)
     assert cleared["name"] == "" and vias(cleared) == {"name": "settings"}

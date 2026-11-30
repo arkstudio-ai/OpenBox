@@ -2,11 +2,12 @@
 import asyncio
 from datetime import datetime, timezone
 import os
+from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi import HTTPException
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import Column, DateTime, MetaData, Table, Text, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.engine import make_url
 
@@ -40,8 +41,51 @@ async def assistant_database(tmp_path, monkeypatch):
     engine = init_engine(url or f"sqlite+aiosqlite:///{tmp_path / 'assistant.db'}")
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
+        if engine.dialect.name == "postgresql":
+            await connection.run_sync(_create_kv_store)
+            await _delete_every_row(connection)
     yield
     await close_engine()
+
+
+def _create_kv_store(connection):
+    """``kv_store`` as PostgreSQL deployments have it, from the initial Alembic migration.
+
+    The table predates the ORM (db/migrations/versions/ea9d90d96835_initial_tables.py),
+    so ``create_all`` never makes it. On SQLite the app creates it in
+    ``db.base._ensure_single_user_legacy_tables``, which the tests that need it call.
+    """
+    Table("kv_store", MetaData(),
+          Column("key", Text(), primary_key=True),
+          Column("value", Text(), nullable=False),
+          Column("updated_at", DateTime(timezone=True), server_default=text("now()"), nullable=True),
+          ).create(connection, checkfirst=True)
+
+
+async def _delete_every_row(connection):
+    """Start a PostgreSQL test as empty as a new SQLite file.
+
+    The database outlives the test, so without this the tests of one file
+    share rows: their fixed ids collide, and counts and "latest row" reads
+    see the earlier tests' rows. Rows a previous test (or an interrupted
+    run) left behind are deleted here, before the test, rather than after.
+
+    One DELETE statement for every table: PostgreSQL checks foreign keys
+    when the statement ends, when every table is empty, so the reference
+    cycles (users and workspaces) need no ordering. A TRUNCATE of every
+    table does the same but replaces all their files; on a local
+    PostgreSQL 18 it added about 120 ms to each test's setup, this
+    statement 30 to 45 ms. ``alembic_version`` is kept, for a database
+    that was migrated rather than created by ``create_all``.
+    """
+    names = (await connection.execute(text(
+        "SELECT format('%I.%I', schemaname, tablename) FROM pg_tables "
+        "WHERE schemaname = current_schema() AND tablename <> 'alembic_version' ORDER BY tablename"))).scalars().all()
+    if names:
+        # A transaction an earlier test left open can hold row locks: fail rather than wait forever.
+        await connection.execute(text("SET LOCAL lock_timeout = '10s'"))
+        await connection.execute(text("WITH " + ", ".join(
+            f"deleted_{index} AS (DELETE FROM {name})" for index, name in enumerate(names)) + " SELECT 1"))
 
 
 async def accounts():
@@ -55,6 +99,21 @@ async def accounts():
         db.add(WorkspaceMember(workspace_id=owner["default_workspace_id"], user_id=other["id"],
                                role="member", status="active", created_at=now, updated_at=now))
     return owner["id"], other["id"], owner["default_workspace_id"]
+
+
+async def stranger():
+    """Someone else's real account: a user, their own workspace and a session in it.
+
+    For a test that points a row at another owner, workspace or session.
+    PostgreSQL enforces the foreign keys SQLite leaves unchecked, so a
+    made-up id fails there before the test reaches what it checks.
+    """
+    suffix = uuid4().hex[:12]
+    user = await PgUserRepo().create(id=f"pa-stranger-{suffix}", username=f"pa-stranger-{suffix}",
+                                     password_hash="unused")
+    session = await sessions.create_session(user_id=user["id"], workspace_id=user["default_workspace_id"],
+                                            title="Someone else's conversation")
+    return SimpleNamespace(user_id=user["id"], workspace_id=user["default_workspace_id"], session_id=session.id)
 
 
 async def test_read_does_not_create_and_two_devices_ensure_one_entry():

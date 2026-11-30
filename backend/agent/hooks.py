@@ -16,7 +16,7 @@ from agent.execution_space import BoundExecutionSpace, using_execution_space
 from agent.tools.permission import ToolPermissionPolicy
 from bus import bus
 from bus.events import TOOL_RUNNING, TOOL_COMPLETED, TOOL_ERROR
-from tool.tool import ToolResult, ToolContext
+from tool.framework.tool import ToolResult, ToolContext
 from core.log import create_logger
 
 log = create_logger("agent.hooks")
@@ -479,7 +479,7 @@ class ToolHooks(ToolPermissionPolicy):
                 return ToolDispatchOutcome(ToolResult(title="Sandbox unavailable", output=e.detail,
                     metadata={"error": True, **e.payload}), terminal_event="error", terminal_error=e.detail)
             # Handle plan mode rejection gracefully (not a real error)
-            from tool.plan import PlanRejectedError
+            from tool.builtin.plan import PlanRejectedError
             from question.question import QuestionRejectedError
             if isinstance(e, (PlanRejectedError, QuestionRejectedError)):
                 return ToolDispatchOutcome(

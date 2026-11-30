@@ -14,7 +14,7 @@ from agent.tools.exposure import (
     portable_plan,
     provider_tools_for_plan,
 )
-from tool.tool import ToolInfo
+from tool.framework.tool import ToolInfo
 
 try:  # Imported only for annotations/adapter; keeps the pure module lightweight.
     from agent.tools.exposure_budget import ExposureBudgetResult

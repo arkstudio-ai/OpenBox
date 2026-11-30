@@ -14,8 +14,8 @@ from pydantic import BaseModel, Field
 
 from core.oss import get_oss
 from light.remake import RemakeStopped, _check, _reference_asset
-from tool import video_production as vp
-from tool.footage_analyze import parse_picture, snapshot_url
+from video.tools import production as vp
+from video.tools.footage_analyze import parse_picture, snapshot_url
 from video.media_probe import ensure_meta
 from video import vision_contract
 from db.base import get_db_session

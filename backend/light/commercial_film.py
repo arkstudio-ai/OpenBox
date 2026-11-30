@@ -24,8 +24,8 @@ from light.remake import RemakeStopped, _digest, _existing_job, _job, _parallel,
 from light.remake_lettering import _has_cjk
 from light.shortcut_review import FrameCheck
 from light.wan_remake import _still
-from tool import video_production as vp
-from tool.video_runninghub import MODEL
+from video.tools import production as vp
+from video.providers.runninghub import MODEL
 from trajectory.capture import sub_request_context
 
 

@@ -12,7 +12,7 @@ import json
 from typing import Literal, Mapping
 
 from core.token import token_estimate
-from tool.tool import ToolInfo
+from tool.framework.tool import ToolInfo
 
 
 ToolDialect = Literal["responses", "litellm"]

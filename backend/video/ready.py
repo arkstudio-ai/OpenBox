@@ -10,7 +10,7 @@ from sqlalchemy import select
 from core.log import create_logger
 from db.base import get_db_session
 from db.models.video_job import VideoJob
-from tool.tool import ToolContext, ToolResult
+from tool.framework.tool import ToolContext, ToolResult
 
 log = create_logger("video.ready")
 POLL_SECONDS = 4
@@ -112,5 +112,5 @@ def body_timeout(args: dict, ctx: ToolContext) -> float:
 async def acknowledge_failure(job: VideoJob) -> None:
     data = getattr(job, "result_data", None) or {}
     if job.status == "failed" and data.get("completion_delivery_pending"):
-        from tool.video_production import _update_job
+        from video.tools.production import _update_job
         await _update_job(job.id, expected_statuses={"failed"}, result_data={**data, "completion_delivery_pending": False})

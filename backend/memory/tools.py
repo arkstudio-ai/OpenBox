@@ -19,7 +19,7 @@ from db.models.session import Session
 from memory.policy import MemoryAccessDenied, resolve_access_scope
 from memory.redaction import redact_text, redact_value
 from memory.dialogue_read import DialogueReadPlan, DESCRIPTION as PREPARE_DESCRIPTION
-from tool.tool import ToolContext, ToolResult, define_tool
+from tool.framework.tool import ToolContext, ToolResult, define_tool
 
 log = create_logger("tool.memory")
 MEMORY_TOOL_IDS = frozenset({"memory_prepare", "memory_search", "memory_read_sources", "memory_read_more", "current_task_state"})

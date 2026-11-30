@@ -68,12 +68,16 @@ test = [
 
 [tool.hatch.build.targets.wheel]
 packages = [
+    "assets", "autopilot", "image", "light", "platforms", "publish", "trends",
     "memory", "wiki_compiler",
     "agent", "api", "assistant", "blob", "bus", "command", "core", "mcp",
     "models", "permission", "project", "question", "sandbox",
     "session", "skill", "snapshot", "storage", "tool",
     "db", "cache", "auth", "video", "billing", "notifications", "trajectory",
 ]
+
+[tool.hatch.build.targets.wheel.force-include]
+".openbox/skills" = ".openbox/skills"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

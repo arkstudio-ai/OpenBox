@@ -116,7 +116,7 @@ async def author_preview(user_id, workspace_id, asset_id):
 async def analyze(user_id, workspace_id, asset_id):
     from core.markdown import parse_frontmatter
     from light import example_card
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     async with get_db_session() as db:
         asset, job = await _source(db, user_id, workspace_id, asset_id)
     output = {"asset_id": asset.id, "oss_key": asset.oss_key, "mime": asset.mime}
@@ -344,7 +344,7 @@ async def owned(user_id, workspace_id):
 
 async def references(edition_id, ctx):
     from core.oss import get_oss
-    from tool.video_template import _asset
+    from video.storyboard_template import _asset
     async with get_db_session() as db:
         session = await db.get(Session, ctx.session_id)
         form = (session.light_production or {}) if session else {}

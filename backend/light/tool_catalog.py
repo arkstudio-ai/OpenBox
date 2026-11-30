@@ -6,11 +6,11 @@ class LightToolCatalog:
     insert_before = "hot_trends"
 
     def tools(self):
-        from tool.example_pick import example_pick_tool
-        from tool.light_production_form import light_production_form_tool
-        from tool.media_template import media_template_tool
-        from tool.light_remake import light_remake_tool, light_wan_story_tool
-        from tool.light_gallery import gallery_tool
+        from light.tools.example_pick import example_pick_tool
+        from light.tools.production_form import light_production_form_tool
+        from light.tools.media_template import media_template_tool
+        from light.tools.remake import light_remake_tool, light_wan_story_tool
+        from light.tools.gallery import gallery_tool
 
         return [example_pick_tool, light_production_form_tool, media_template_tool,
                 light_remake_tool, light_wan_story_tool, gallery_tool]

@@ -151,10 +151,10 @@ async def submit(*, user_id: str, workspace_id: str, industry: str, shop_name: s
 
     shop_name = _clean(shop_name, 40)
     headline = _clean(headline, 40)
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     reference: str | None = None
     if asset_id:
-        from tool import video_production as vp
+        from video.tools import production as vp
         row = await vp._find_owned_asset(asset_id, ToolContext(user_id=user_id, workspace_id=workspace_id))
         if row is None or not str(row.mime or "").startswith("image/"):
             raise FirstVideoError("asset_id must be one of your ready images")
@@ -341,12 +341,12 @@ async def on_job_settled(job) -> None:
     pref = await _pref(job.user_id)
     if pref.get("status") in TERMINAL or pref.get("session_id") != job.session_id or not pref.get("message_id"):
         return
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     ctx = ToolContext(session_id=job.session_id, user_id=job.user_id,
                       workspace_id=pref.get("workspace_id") or "", project_id=pref.get("project_id") or "",
                       message_id=pref["message_id"])
     if job.status == "completed":
-        from tool import video_production as vp
+        from video.tools import production as vp
         await vp._attach_completed(job, ctx)
         await _deliver(ctx, generated_asset_id=job.output_asset_id, job_id=job.id)
         await _mark_settled(job)
@@ -371,7 +371,7 @@ SETTLED_FLAG = "first_video_settled"
 
 async def _mark_settled(job) -> None:
     """Remember that this job's outcome reached the person, so the sweep stops re-reading it."""
-    from tool import video_production as vp
+    from video.tools import production as vp
     await vp._update_job(job.id, result_data={**(job.result_data or {}), SETTLED_FLAG: True})
 
 

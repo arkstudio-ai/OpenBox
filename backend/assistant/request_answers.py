@@ -60,7 +60,7 @@ async def answerable(db, row: QuestionCheckpoint, session: Session, answers=None
         return "It is an approval or a confirmation, not an ordinary question.", False
     tool = await _tool(db, row, session)
     if is_takeover(row, tool):
-        from tool.desktop_takeover import ANSWER_DONE
+        from platforms.desktop.takeover_tool import ANSWER_DONE
         # Listing (no answer yet) shows it as the user's; the completion option alone is answerable,
         # and answer_question then requires the user's cited words that they finished.
         if answers != [[ANSWER_DONE]]:
@@ -151,7 +151,7 @@ async def answer_question(ctx, *, request_id: str, answers: list[list[str]],
             # The assistant interprets the cited human message in context. Only
             # provenance, the exact takeover and its completion option are server gates.
             if not sources or not completion_reported:
-                from tool.desktop_takeover import ANSWER_DONE
+                from platforms.desktop.takeover_tool import ANSWER_DONE
                 raise human_only(session.id, ("The user has not said they finished the verification. "
                     if sources else "Cite the user's own message saying they finished. ")
                     + TAKEOVER_REASON.format(done=ANSWER_DONE))

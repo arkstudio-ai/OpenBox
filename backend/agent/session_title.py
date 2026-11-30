@@ -80,7 +80,7 @@ async def _generate_title_with_llm(
         import litellm
         litellm.drop_params = True
         from agent.model.llm import _get_provider_kwargs, metered_completion
-        from tool.tool import ToolContext
+        from tool.framework.tool import ToolContext
 
         provider_kwargs = _get_provider_kwargs(model_id)
 

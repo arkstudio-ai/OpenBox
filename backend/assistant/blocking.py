@@ -37,7 +37,7 @@ def view(row: QuestionCheckpoint, session: Session) -> dict:
         # local: the page is on the cloud desktop; extension: in the user's own browser.
         value["browser"] = str(detail["browser"])
     if value["kind"] == "desktop_takeover":
-        from tool.desktop_takeover import ANSWER_DONE
+        from platforms.desktop.takeover_tool import ANSWER_DONE
         value["done_option"] = ANSWER_DONE
     return value
 

@@ -16,7 +16,7 @@ from typing import Any, Awaitable, Callable
 from agent import effect_ledger as effects
 from assistant import resource_control as controls
 from core.log import create_logger
-from tool.tool import ToolContext, ToolResult
+from tool.framework.tool import ToolContext, ToolResult
 
 log = create_logger("sandbox.resource_operation")
 
@@ -209,7 +209,7 @@ async def prepare_desktop_tool(ctx: ToolContext, args, *, part_id=None):
     # remain outside the takeover coverage inventory, never silently certified.
     if not _physical_driver(ctx):
         return None
-    from tool.computer import ComputerArgs
+    from tool.builtin.computer import ComputerArgs
     args = ComputerArgs.model_validate(args) if isinstance(args, dict) else args
     if args.action == "wait":
         return None

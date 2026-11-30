@@ -483,7 +483,7 @@ async def _chunked_summarize(
              f"model={model_id}, input budget={chunk_budget}")
 
     # Summarize each chunk independently
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     from contextlib import aclosing
 
@@ -570,7 +570,7 @@ async def process_compaction(
     """
     from session.session import create_assistant_message, update_message_info, save_part, create_user_message
     from models.message import TextPart
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     from core.identifier import ascending
     from bus.events import MESSAGE_TEXT_DELTA
 
@@ -1180,7 +1180,7 @@ def _tool_prune_policy(tool_name: str) -> tuple[str | None, str | None]:
     If the registry is not loaded in this process at all, a tool on the old
     protected list keeps today's protection instead of becoming prunable.
     """
-    from tool.registry import get_tool, list_tools
+    from tool.framework.registry import get_tool, list_tools
 
     info = get_tool(tool_name)
     if info is None:

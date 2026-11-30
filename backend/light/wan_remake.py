@@ -18,7 +18,8 @@ from light import remake_case, wan_edit, wan_story
 from light.remake import RemakeStopped, _check, _digest, _job, _material_refs, _reference_asset
 from light.remake_lettering import end_card
 from light.video_language import speech_hint
-from tool import image_gen, video_compose, video_production
+from image.tools import generate as image_gen
+from video.tools import compose as video_compose, production as video_production
 from trajectory.capture import sub_request_context
 
 

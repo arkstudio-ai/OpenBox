@@ -236,7 +236,7 @@ async def publish(caller: Caller, spec: PublishSpec, *, ctx) -> dict:
     """Returns the published/dry-run record; raises PublishRefusal otherwise."""
     from core.config import get_config
     from platforms.desktop import service as desktop_service
-    from tool.video_production import _find_owned_asset
+    from video.tools.production import _find_owned_asset
     from sandbox.privacy import PrivateRuntimeUnavailable, require_shared_asset_sources, require_shared_runtime
 
     try:

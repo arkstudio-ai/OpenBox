@@ -18,7 +18,7 @@ from db.models.question import QuestionCheckpoint
 from db.models.session import Session
 from memory.providers.common import MemoryProviderError
 from memory.wiki.provider import ConfiguredWikiModel
-from tool.tool import ToolResult
+from tool.framework.tool import ToolResult
 
 log = create_logger("assistant.review_guard")
 MAX_INPUT_CHARS = 60000

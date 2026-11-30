@@ -18,7 +18,7 @@ from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from light import wan_edit
 from light.remake import RemakeStopped, _check, _parallel, _reference_asset
-from tool.footage_analyze import parse_picture
+from video.tools.footage_analyze import parse_picture
 from video import vision_contract
 
 VERSION = "product-and-story-v2"

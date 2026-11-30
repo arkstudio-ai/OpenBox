@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from light import commercial_plan, product_story_plan, shortcut_plan, silk_road, video_language, wan_story
 from light.production_promotion import GUIDANCE as PROMOTION_GUIDANCE
-from tool.video_runninghub import MODEL
+from video.providers.runninghub import MODEL
 
 TEMPLATE = "twist"
 ASSETS = Path(__file__).with_name("remake_assets") / "this-order"
@@ -88,7 +88,7 @@ def tool_for(form: dict) -> str:
 
 
 def job_versions():
-    from tool.video_template import GALLERY_JOB_VERSIONS
+    from video.storyboard_template import GALLERY_JOB_VERSIONS
 
     return (manifest()["version"], PREVIOUS_VERSION, *GALLERY_JOB_VERSIONS, *wan_story.VERSIONS)
 

@@ -13,8 +13,8 @@ from light import product_story_plan, remake_case, shortcut_plan, silk_road, vid
 from light.production_music import MusicStyle, preference as music_preference
 from light.production_promotion import GUIDANCE as PROMOTION_GUIDANCE, PromotionBrief
 from light.video_tiers import VideoTier
-from tool.video_comfyui import MODEL as COMFYUI_H3
-from tool.video_template import GALLERY_WISHES, promote_legacy_gallery_copy, recipe as gallery_recipe
+from video.providers.comfyui import MODEL as COMFYUI_H3
+from video.storyboard_template import GALLERY_WISHES, promote_legacy_gallery_copy, recipe as gallery_recipe
 
 EntryId = Literal["video", "footage_edit", "menu", "poster"]
 IMAGE_ENTRIES = {"menu", "poster"}
@@ -232,7 +232,7 @@ def restrict_guided_tools(tools, session, action):
     if action == "render" and session.light_entry == "video" and session.light_production.get("template") == GALLERY_WISHES and not session.light_production.get("agent_recipe"):
         return {name: tool for name, tool in tools.items() if tool.id == "light_gallery"}
     if action in {"prepare", "render"} and session.light_entry == "video" and not (session.light_production.get("builtin_h3") or session.light_production.get("agent_recipe")) and session.light_production.get("template") in wan_story.TEMPLATES:
-        from tool.light_remake import wan_tool_for_action
+        from light.tools.remake import wan_tool_for_action
         return {name: wan_tool_for_action(action, session.light_production["template"])
                 for name, tool in tools.items() if tool.id == "light_wan_story"}
     elif action in {"prepare", "render"} and remake_case.applies(session.light_entry, session.light_production):
@@ -311,7 +311,7 @@ def edition_instruction(form: dict, action: str) -> str:
             "用 light_production_form(action=update) 保存 script，revision 使用当前值。"
         )
     else:
-        from tool.batch import image_batch_limit
+        from tool.framework.batch import image_batch_limit
 
         from light import h3_recipes
         pack = edition or (form.get("template") if h3_recipes.reference_files(form.get("template", "")) else None)

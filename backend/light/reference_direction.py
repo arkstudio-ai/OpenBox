@@ -9,7 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 from light.remake import RemakeStopped, _check
-from tool.footage_analyze import parse_picture
+from video.tools.footage_analyze import parse_picture
 from video import vision_contract
 
 

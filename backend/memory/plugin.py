@@ -167,7 +167,7 @@ class MemoryTools:
             try:
                 await require_context_memory(ctx)
             except MemoryAccessDenied:
-                from tool.tool import ToolResult
+                from tool.framework.tool import ToolResult
                 return ToolResult(title="Memory unavailable", output="Memory is unavailable for this Session.",
                                   metadata={"blocked": True, "error_code": "memory_scope_unavailable"})
         return None

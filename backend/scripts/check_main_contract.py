@@ -14,7 +14,13 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 SCOPES = ("backend/api", "backend/tool", "backend/core/config.py", "backend/models")
 # Files that moved out of SCOPES; their inventory is compared at the new path.
-MOVED = {"backend/tool/memory_tools.py": "backend/memory/tools.py"}
+_tool_table = ast.parse((ROOT / "backend/tool/legacy_modules.py").read_text())
+TOOL_ALIASES = ast.literal_eval(next(n.value for n in _tool_table.body if isinstance(n, ast.Assign)))
+MOVED = {
+    **{f"backend/tool/{name}.py": f"backend/{target.replace('.', '/')}.py" for name, target in TOOL_ALIASES.items()},
+    "backend/tool/memory_tools.py": "backend/memory/tools.py",
+}
+SCOPES += tuple(path for path in MOVED.values() if not path.startswith("backend/tool/"))
 
 
 def git(*args):

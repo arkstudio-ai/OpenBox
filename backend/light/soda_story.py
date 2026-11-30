@@ -22,9 +22,9 @@ from light.reference_film import lettering, speech_window, timeline_for
 from light.video_language import for_text, speech_hint
 from light.remake import RemakeStopped, _check, _digest, _job, _reference_asset
 from light.wan_remake import _on_set, _still
-from tool import video_compose, video_production as vp
-from tool.footage_analyze import snapshot_url
-from tool.video_runninghub import MODEL
+from video.tools import compose as video_compose, production as vp
+from video.tools.footage_analyze import snapshot_url
+from video.providers.runninghub import MODEL
 from trajectory.capture import sub_request_context
 from video.media_probe import ensure_meta
 
@@ -173,7 +173,7 @@ def cut_for(shot, index, asset, meta, transcript):
 
 
 async def _transcript(ctx, asset, *, language=None):
-    from tool.video_production import VideoTranscribeArgs, execute_transcribe
+    from video.tools.production import VideoTranscribeArgs, execute_transcribe
 
     result = await execute_transcribe(VideoTranscribeArgs(
         action="submit", asset_id=asset, language=language,

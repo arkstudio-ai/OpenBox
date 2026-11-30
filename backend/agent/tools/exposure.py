@@ -23,7 +23,7 @@ from agent.tools.intent_packs import (
     registered_resident_candidates,
 )
 from core.log import create_logger
-from tool.tool import ToolInfo
+from tool.framework.tool import ToolInfo
 
 log = create_logger("agent.tool_exposure")
 

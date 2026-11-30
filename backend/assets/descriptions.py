@@ -97,7 +97,7 @@ async def caption(row):
     from assistant.service import ensure_main_session
     from core.config import get_config
     from db.models.session import Session
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     model = caption_model(get_config())
     if row.mime not in MIMES or row.size > MAX_BYTES:

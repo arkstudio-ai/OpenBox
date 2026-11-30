@@ -157,7 +157,7 @@ async def read_for_console(example_id: str, user_id: str, workspace_id: str | No
     try:
         from assistant.service import ensure_main_session
         from light import examples
-        from tool.tool import ToolContext
+        from tool.framework.tool import ToolContext
         row = await examples.get_active(example_id)
         if row is None or row.look or readable(row) is None:
             return

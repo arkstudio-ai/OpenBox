@@ -22,9 +22,10 @@ from db.models.video_job import VideoJob
 from light import remake_case as case
 from light.remake_lettering import end_card
 from light.video_language import for_text, speech_hint
-from tool import image_gen, video_compose, video_production
-from tool.tool import ToolContext
-from tool.video_runninghub import INPUT_DOWNLOAD_FAILED, terminal_input_download_failure
+from image.tools import generate as image_gen
+from video.tools import compose as video_compose, production as video_production
+from tool.framework.tool import ToolContext
+from video.providers.runninghub import INPUT_DOWNLOAD_FAILED, terminal_input_download_failure
 from trajectory.capture import sub_request_context
 from video.timeline import Cue
 
@@ -91,7 +92,7 @@ async def _material_refs(ctx: ToolContext, asset_ids: list[str], *, video_sample
     refs = [asset_id for asset_id in asset_ids if asset_id in assets and assets[asset_id].mime in _IMAGE_MIMES][:2]
     if refs:
         return refs
-    from tool.footage_analyze import snapshot_url
+    from video.tools.footage_analyze import snapshot_url
     import httpx
 
     videos = [assets[asset_id] for asset_id in asset_ids if asset_id in assets and assets[asset_id].mime.startswith("video/")]
@@ -330,7 +331,7 @@ async def _legacy_input_download_failed(job: VideoJob) -> bool:
             or "1007" not in (job.error or "")
             or (job.result_data or {}).get("failure_code")):
         return False
-    from tool.video_providers import provider_route_mismatch
+    from video.providers.router import provider_route_mismatch
 
     try:
         route, _ = video_production._configured_target(job.model)

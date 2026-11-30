@@ -172,8 +172,8 @@ def _model_tiers(config) -> dict:
             item["prices"] = quote(row.model, {"input": 0, "output": 0}, rates=rates).snapshot.get(
                 "credits_per_million", {})
         chat.append(item)
-    from tool.video_runninghub import MODEL as runninghub_h3
-    from tool.video_comfyui import MODEL as comfyui_h3
+    from video.providers.runninghub import MODEL as runninghub_h3
+    from video.providers.comfyui import MODEL as comfyui_h3
 
     offered = {m["id"]: m for m in _video_models(config)}
     video = []
@@ -219,7 +219,7 @@ def _video_models(config) -> list[dict]:
     single configured default is still returned so the picker always has
     something real to show rather than an empty menu.
     """
-    from tool.video_providers import selectable_video_models
+    from video.providers.router import selectable_video_models
 
     settings = config.video_generation
     if not settings.models:

@@ -225,8 +225,8 @@ async def resume_unattached_completions() -> None:
 async def _recover_job(job) -> bool:
     global _route_mismatch_overflow_warned
 
-    from tool import video_production as vp
-    from tool.video_providers import provider_route_mismatch
+    from video.tools import production as vp
+    from video.providers.router import provider_route_mismatch
     from video.transfer import exhausted, retry_after
 
     if retry_after(job):
@@ -243,7 +243,7 @@ async def _recover_job(job) -> bool:
     # for anything off the default model — and this sweep exists precisely to
     # rescue jobs nobody else is watching.
     target, settings = vp._configured_target(job.model or None)
-    from tool.comfy_pool import owner
+    from video.providers.comfy_pool import owner
     target = owner(target, job.request_data)
     mismatch = provider_route_mismatch(job.request_data, target)
     if mismatch:
@@ -456,8 +456,8 @@ async def deliver_superseded(job) -> bool:
     from db.models.video_job import VideoJob
     from light import chat
     from session import session as session_mod
-    from tool import video_production as vp
-    from tool.tool import ToolContext
+    from video.tools import production as vp
+    from tool.framework.tool import ToolContext
 
     async with get_db_session() as db:
         session = await db.get(Session, job.session_id)
@@ -634,7 +634,7 @@ async def _load(job_id: str):
 def _recovery_context(job):
     # No message_id: finalization completes OSS and business tables, while chat
     # attachment still happens on the next tool call that sees the job.
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     from trajectory import TraceContext
     from trajectory.jobs import CONTEXT_KEY

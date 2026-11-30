@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
 from models.message import ToolPartData, ToolStatus
-from tool.tool import ToolContext, ToolResult
+from tool.framework.tool import ToolContext, ToolResult
 
 
 _NESTED_BINDING_DIGEST = hashlib.sha256(
@@ -142,7 +142,7 @@ class NestedToolRuntime:
             # Compatibility for direct unit callers which do not enter the
             # provider-step runtime. Production always supplies the exact
             # step-local lookup above.
-            from tool.registry import get_tool
+            from tool.framework.registry import get_tool
 
             tool = get_tool(call.tool_id)
         if tool is None:
@@ -164,7 +164,7 @@ class NestedToolRuntime:
             )
             return
         call.parallel_safe = tool.parallel_safe is True
-        from tool.tool import tool_body_timeout
+        from tool.framework.tool import tool_body_timeout
         call.timeout_seconds = tool_body_timeout(tool, call.args, self.ctx)
 
         call.hook_prepared = await self.hooks.prepare_execute(
@@ -328,7 +328,7 @@ class NestedToolRuntime:
         invocations: Sequence[tuple[str, dict[str, Any]]],
     ) -> list[ToolResult]:
         """Prepare in order, run safe bodies concurrently, commit in order."""
-        from tool.batch import image_batch_rejection, image_call_count
+        from tool.framework.batch import image_batch_rejection, image_call_count
         rejected = image_batch_rejection(sum(image_call_count(tool_id, args, self.ctx._tool_execution_lookup)
                                               for tool_id, args in invocations))
         if rejected is not None:

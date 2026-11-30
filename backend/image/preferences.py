@@ -8,7 +8,7 @@ KEY = "image_generation_provider"
 
 def options(config):
     provider = config.provider.get(config.image_generation.runninghub_provider)
-    from tool.image_runninghub import MODELS
+    from image.providers.runninghub import MODELS
     available = bool(provider and provider.api_key and provider.base_url
                      and config.image_generation.runninghub_model in MODELS)
     return [{"id": "default", "name": "Default", "available": True},

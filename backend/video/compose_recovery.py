@@ -39,7 +39,7 @@ async def sweep() -> int:
 
     from db.base import get_db_session
     from db.models.video_job import VideoJob
-    from tool.video_compose import KIND, poll_compose_job
+    from video.tools.compose import KIND, poll_compose_job
 
     now = datetime.now(timezone.utc)
     async with get_db_session() as db:
@@ -136,7 +136,7 @@ def watch(job_id: str) -> None:
 async def _watch(job_id: str) -> None:
     from db.base import get_db_session
     from db.models.video_job import VideoJob
-    from tool.video_compose import poll_compose_job
+    from video.tools.compose import poll_compose_job
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + WATCH_LIMIT_SECONDS
@@ -197,8 +197,8 @@ async def deliver(job, *, prompt: str = DELIVERED_PROMPT, text: str = DELIVERED_
     from db.models.session import Session
     from light import chat
     from session import session as session_mod
-    from tool import video_production as vp
-    from tool.tool import ToolContext
+    from video.tools import production as vp
+    from tool.framework.tool import ToolContext
 
     async with get_db_session() as db:
         session = await db.get(Session, job.session_id)

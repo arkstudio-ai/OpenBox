@@ -455,7 +455,7 @@ async def _make(job: dict, run_id: str, lang: str) -> tuple[str, str, str | None
     )
     assistant = await session_mod.create_assistant_message(session_id, user_message.id, model_id=None,
                                                            agent=session.agent, user_id=user_id)
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     ctx = ToolContext(session_id=session_id, user_id=user_id, workspace_id=workspace_id,
                       project_id=session.project_id or "", message_id=assistant.id)
     # One clip (plus its name overlay) or one image: the quote above already
@@ -493,7 +493,7 @@ async def _make_video(ctx, template: LightAutopilotTemplate, run_id: str, langua
 
 
 async def _make_image(ctx, template: LightAutopilotTemplate, language_instruction: str) -> bool:
-    from tool.image_gen import ImageGenArgs, execute
+    from image.tools.generate import ImageGenArgs, execute
     recipe = template.recipe
     result = await execute(ImageGenArgs(prompt=f"{recipe.prompt}\n{language_instruction}", size=recipe.size or None, n=1), ctx)
     meta = result.metadata or {}

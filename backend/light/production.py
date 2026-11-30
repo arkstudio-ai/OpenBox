@@ -24,7 +24,7 @@ from light import commercial_plan, examples, h3_recipes, product_story_plan, pro
 from light.mode import LightError
 from light.production_title import production_title
 from session.agent_event_log import prepare_agent_event_write
-from tool.video_template import GALLERY_WISHES, GALLERY_WISHES_VERSION
+from video.storyboard_template import GALLERY_WISHES, GALLERY_WISHES_VERSION
 
 _IN_FLIGHT = {"queued", "submitting", "in_progress", "generating", "finalizing", "transfer_failed"}
 _COMPOSITIONS = {"compose", "render"}
@@ -360,7 +360,7 @@ def _asset_view(asset, oss) -> dict:
         if asset.mime.startswith("image/"):
             thumbnail = oss.presign_get(asset.oss_key)
         elif asset.mime.startswith("video/"):
-            from tool.footage_analyze import snapshot_url
+            from video.tools.footage_analyze import snapshot_url
             thumbnail = snapshot_url(oss, asset.oss_key, 0.0, width=480)
     meta = getattr(asset, "meta", None) or {}
     return {"id": asset.id, "name": asset.name, "mime": asset.mime, "thumbnail": thumbnail,
@@ -774,7 +774,7 @@ async def begin_remake(ctx, adaptation: remake_case.Adaptation | wan_story.Plan 
 
 
 async def begin_gallery(ctx, proposed):
-    from tool.light_gallery import Plan, source_plan
+    from light.tools.gallery import Plan, source_plan
 
     async with get_db_session() as db:
         row = await _lock(db, ctx.session_id, ctx.user_id, ctx.workspace_id, run_fence=ctx.run_fence)
@@ -1054,7 +1054,7 @@ def _select_remake_model(row: Session, form: dict) -> None:
     exact_remake = remake_case.applies(row.light_entry, form)
     if row.light_entry != "video" or not form["template"] or (row.video_model and not exact_remake):
         return
-    from tool.video_model_card import default_resolution
+    from video.tools.model_card import default_resolution
 
     config = get_config()
     soda_uses_wan = form["template"] == wan_story.SODA_TEMPLATE and row.video_model == wan_story.MODEL
@@ -1183,8 +1183,8 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
                     ).order_by(FileAsset.created_at.desc()).limit(18))
                     artwork = [{"asset_id": image.id, "name": image.name} for image in images]
                 if (exact_remake or gallery_remake) and body.action == "render":
-                    from tool.tool import ToolContext
-                    from tool.video_production import remaining_daily_submits
+                    from tool.framework.tool import ToolContext
+                    from video.tools.production import remaining_daily_submits
 
                     existing_shots = {job["key"].removeprefix(prefix + ":").partition(":")[0] for job in existing
                                       if job["kind"] == "segment" and job["key"].startswith(prefix + ":shot")

@@ -1,20 +1,19 @@
 """Kernel guard: kernel files must not import upper layers (ratcheting baseline).
 
 The kernel is the packages agent, session, question, permission, command and
-snapshot, plus the 12 framework files of tool/ (TOOL_FRAMEWORK). It may import
+snapshot, plus tool's package root, framework and platform loader. It may import
 the foundation (core, db, ...) and itself. Every import of an upper layer
 (execution and extensions, memory, platform services, products) or of the
 interface layer (api, main) is a violation. The existing ones are listed one
 line per (kernel file, imported module) in kernel_import_baseline.txt, which
-may only go down. Definitions: docs/KERNEL_DSH_COMPARISON_20261128.md, "怎么读
-这份文档", section 10 step 0 and section 25.2 item 0-2. Part of `make check-kernel`.
+may only go down. See docs/plans/agent-kernel-refactor.md. Part of `make check-kernel`.
 
 What counts: every import statement in a kernel file, at module level or lazy
 inside a function, including those under `if TYPE_CHECKING:` (marked as such),
 relative imports (resolved), and importlib.import_module / __import__ calls with
 a literal module name. `from pkg import a, b` of a top-level package counts once
 per name, as the plan's statistics did. Imports between modules of tool/ count
-too: tool/registry.py importing a general or product tool is a kernel file
+too: tool/framework/registry.py importing a general or product tool is a kernel file
 importing an upper layer. Only source is parsed; nothing is imported or started.
 
 Regenerate the baseline (after removing upward imports) with
@@ -50,15 +49,19 @@ KERNEL_MAY_IMPORT = frozenset({"foundation", "kernel"})
 # Not runtime code. They are not layers, and the kernel must not import them either.
 NOT_LAYERED = frozenset({"tests", "scripts"})
 
-# tool/ is split by file. The 12 framework files are kernel, these general tools
-# are execution and extensions, and every other tool/ module is products.
-TOOL_FRAMEWORK = frozenset("""
-    tool registry truncation argument_repair invalid batch capability_search platform_plugins
-    plugin_lifecycle sensitive_paths filetime __init__""".split())
-TOOL_GENERAL = frozenset("""
-    bash read write edit multiedit apply_patch glob_tool grep web_fetch web_search view_image computer
-    browser_action browser_mode todo_tool plan task question_tool skill_tool skill_manage mcp_tool
-    cron_tool share_file""".split())
+# The root holds only the lazy compatibility table and its installation.
+# All implementation files in a subpackage inherit the same layer.
+TOOL_PACKAGE_LAYERS = {
+    "framework": "kernel",
+    "platform_loader": "kernel",
+    "builtin": "exec+ext",
+    "catalogs": "products",
+}
+TOOL_ROOT_MODULES = {"__init__", "legacy_modules"}
+# This data-only table is readable without importing or starting the application.
+_tool_table = ast.parse((BACKEND / "tool/legacy_modules.py").read_text())
+TOOL_ALIASES = ast.literal_eval(next(n.value for n in _tool_table.body if isinstance(n, ast.Assign)))
+TOOL_OWNERS = {target.rpartition(".")[0] for target in TOOL_ALIASES.values()}
 
 PACKAGE_LAYER = {name: layer for layer, names in LAYERS.items() for name in names.split()}
 SKIP_DIRS = {"__pycache__", ".venv", "node_modules"}
@@ -96,21 +99,29 @@ def kernel_files() -> list[Path]:
     files = []
     for package in LAYERS["kernel"].split():
         files.extend(_python_files(BACKEND / package))
-    files.extend(BACKEND / "tool" / f"{name}.py" for name in sorted(TOOL_FRAMEWORK))
+    tool = BACKEND / "tool"
+    files.extend(sorted(tool.glob("*.py")))
+    for name, layer in TOOL_PACKAGE_LAYERS.items():
+        if layer == "kernel":
+            files.extend(_python_files(tool / name))
     return files
 
 
 def layer_of(module: str) -> str | None:
     """Layer of a backend module; None for anything outside backend/ (stdlib, third party)."""
+    module = canonical_module(module)
     parts = module.split(".")
     top = parts[0]
     if top in NOT_LAYERED:
         return "not-layered"
     if top == "tool":
-        stem = parts[1] if len(parts) > 1 else "__init__"
-        if stem in TOOL_FRAMEWORK:
+        if len(parts) == 1 or parts[1] in TOOL_ROOT_MODULES:
             return "kernel"
-        return "exec+ext" if stem in TOOL_GENERAL else "products"
+        return TOOL_PACKAGE_LAYERS.get(parts[1], "unclassified")
+    if module.startswith(("assets.agent_tools.", "memory.agent_tools.")) or module in {
+        "assets.agent_tools", "memory.agent_tools"
+    }:
+        return "products"
     if top in PACKAGE_LAYER:
         return PACKAGE_LAYER[top]
     return "unclassified" if top in _PACKAGES else None
@@ -165,7 +176,7 @@ class _Visitor(ast.NodeVisitor):
         if not module:  # `from .. import x` at the top of backend/: each name is a top-level module
             for name in names:
                 self.found.append((name, node.lineno, self._kind()))
-        elif "." not in module and module in _PACKAGES and names != ["*"]:
+        elif (("." not in module and module in _PACKAGES) or module in TOOL_OWNERS) and names != ["*"]:
             # `from light import production, prompt`: one import per name.
             for name in names:
                 self.found.append((f"{module}.{name}", node.lineno, self._kind()))
@@ -181,12 +192,21 @@ class _Visitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+def canonical_module(module: str) -> str:
+    """Compare both spellings of a relocated tool against the same layer and baseline."""
+    parts = module.split(".")
+    if parts[0] == "tool" and len(parts) > 1 and parts[1] in TOOL_ALIASES:
+        return ".".join([TOOL_ALIASES[parts[1]], *parts[2:]])
+    return module
+
+
 def _resolve(module: str) -> str:
-    """`tool.ToolResult` names an attribute of tool/__init__.py, not a module of tool/."""
+    """An attribute imported from a package belongs to that package's layer."""
+    module = canonical_module(module)
     parts = module.split(".")
     if parts[0] == "tool" and len(parts) > 1:
         candidate = BACKEND / "tool" / parts[1]
-        if not (candidate.with_suffix(".py").exists() or candidate.is_dir()):
+        if not (candidate.with_suffix(".py").is_file() or candidate.is_dir()):
             return "tool"
     return module
 
@@ -198,6 +218,7 @@ def scan() -> list[Import]:
         visitor = _Visitor(path)
         visitor.visit(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)))
         for module, line, kind in visitor.found:
+            module = canonical_module(module)
             layer = layer_of(_resolve(module))
             if layer is not None and layer not in KERNEL_MAY_IMPORT:
                 violations.append(Import(visitor.relative, line, module, layer, kind))
@@ -280,10 +301,9 @@ def test_every_backend_package_is_classified():
         "knows whether the kernel may import it.")
     duplicated = sorted(name for name in PACKAGE_LAYER if sum(name in names.split() for names in LAYERS.values()) > 1)
     assert not duplicated, f"packages listed in more than one layer: {', '.join(duplicated)}"
-    missing = sorted(name for name in TOOL_FRAMEWORK | TOOL_GENERAL if not (BACKEND / "tool" / f"{name}.py").exists())
-    assert not missing, (
-        f"tool/ files named in TOOL_FRAMEWORK or TOOL_GENERAL no longer exist: {', '.join(missing)}. "
-        "Update the two lists in tests/unit/test_kernel_import_direction.py to the renamed files.")
+    tool = BACKEND / "tool"
+    assert {path.stem for path in tool.glob("*.py")} == TOOL_ROOT_MODULES
+    assert {p.name for p in tool.iterdir() if p.is_dir() and any(p.glob("*.py"))} == set(TOOL_PACKAGE_LAYERS)
 
 
 def test_kernel_adds_no_upper_layer_imports():
@@ -293,7 +313,7 @@ def test_kernel_adds_no_upper_layer_imports():
     assert not grown, (
         "Kernel files import upper layers beyond the baseline (kernel_import_baseline.txt):\n"
         + describe_growth(grown, imports) + "\n"
-        "The kernel (agent, session, question, permission, command, snapshot and the 12 framework files of "
+        "The kernel (agent, session, question, permission, command, snapshot and the framework and platform loader of "
         "tool/) may import only the foundation (core, db, cache, bus, blob, storage, models, audit) and itself. "
         "Keep the new logic in its own package and let that package call into the kernel, or pass the value "
         "in from the caller. Do not move the import into a function to hide it: lazy and TYPE_CHECKING "

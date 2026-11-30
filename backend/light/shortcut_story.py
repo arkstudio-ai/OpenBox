@@ -11,8 +11,8 @@ from light.remake_lettering import end_card
 from light.video_language import for_text, speech_hint
 from light.shortcut_plan import HANDOFF, OPENING, PRODUCT, REVEAL, REVIEWED_SHOTS, SETUP_ROLES
 from light.wan_remake import _on_set, _still
-from tool import video_compose, video_production as vp
-from tool.video_runninghub import MODEL
+from video.tools import compose as video_compose, production as vp
+from video.providers.runninghub import MODEL
 from trajectory.capture import sub_request_context
 from video.media_probe import ensure_meta
 

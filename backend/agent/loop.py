@@ -162,7 +162,7 @@ from session.session import (
     create_assistant_message, update_message_info, save_part, get_messages,
 )
 from snapshot import snapshot
-from tool.tool import ToolContext, ToolInfo, ToolResult
+from tool.framework.tool import ToolContext, ToolInfo, ToolResult
 from core.device_locale import DeviceLocale, for_turn as device_locale_for_turn
 from core.identifier import ascending
 from core.log import create_logger

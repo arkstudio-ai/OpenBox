@@ -39,8 +39,8 @@ async def _load_job(job_id: str):
 async def generate(ctx, *, key: str, prompt: str, reference: str | None, duration: int, ratio: str,
                    on_submitted=None) -> Outcome:
     """Submit one clip and wait for it; ``on_submitted(job_id)`` runs once the provider has it."""
-    from tool import video_production as vp
-    from tool.video_production import VideoGenerateArgs, VideoInputRef
+    from video.tools import production as vp
+    from video.tools.production import VideoGenerateArgs, VideoInputRef
     args = VideoGenerateArgs(
         action="submit", prompt=prompt, idempotency_key=key, duration=duration, ratio=ratio,
         allow_duplicate=True,
@@ -77,7 +77,7 @@ async def generate(ctx, *, key: str, prompt: str, reference: str | None, duratio
 async def overlay(ctx, asset_id: str, *, shop_name: str, slogan: str, key: str, duration: float,
                   filename: str) -> str | None:
     """The shop name (and a slogan) under the clip; None when IMS refuses or fails."""
-    from tool.video_compose import VideoComposeArgs, execute_compose
+    from video.tools.compose import VideoComposeArgs, execute_compose
     end = float(duration) - 0.2
     texts = [{"text": shop_name, "from_sec": 0.6, "to_sec": end, "y": 0.76,
               "style": {"size": 64, "outline": 4}}]

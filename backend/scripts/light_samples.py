@@ -153,9 +153,9 @@ async def _oss_key(asset_id: str) -> tuple[str, str]:
 
 
 async def _video(sample_id: str, user_id: str, workspace_id: str, prefix: str) -> dict:
-    from tool import video_production as vp
-    from tool.tool import ToolContext
-    from tool.video_production import VideoGenerateArgs
+    from video.tools import production as vp
+    from tool.framework.tool import ToolContext
+    from video.tools.production import VideoGenerateArgs
     session = await _session(user_id, workspace_id, f"样片 {sample_id}", "low")
     ctx = ToolContext(session_id=session.id, user_id=user_id, workspace_id=workspace_id,
                       project_id=session.project_id or "")
@@ -185,8 +185,8 @@ async def _video(sample_id: str, user_id: str, workspace_id: str, prefix: str) -
 
 
 async def _image(sample_id: str, user_id: str, workspace_id: str, prefix: str) -> dict:
-    from tool.image_gen import ImageGenArgs, execute
-    from tool.tool import ToolContext
+    from image.tools.generate import ImageGenArgs, execute
+    from tool.framework.tool import ToolContext
     session = await _session(user_id, workspace_id, f"样片 {sample_id}", None)
     ctx = ToolContext(session_id=session.id, user_id=user_id, workspace_id=workspace_id,
                       project_id=session.project_id or "")

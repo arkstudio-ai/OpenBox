@@ -98,7 +98,7 @@ class LightPromptPlugin:
 
     def register(self, registry) -> None:
         from light.tool_catalog import LightToolCatalog
-        from tool.example_pick import CARD
+        from light.tools.example_pick import CARD
         registry.add_card_kind(CARD)
         registry.add_tool_catalog(LightToolCatalog())
         registry.add_prompt_section(ProductPersona())

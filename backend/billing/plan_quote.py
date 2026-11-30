@@ -109,7 +109,7 @@ async def _session_row(session_id: str):
 
 
 def _default_resolution(model: str, config) -> str:
-    from tool.video_providers import declared_model
+    from video.providers.router import declared_model
 
     declared = declared_model(model, config)
     allowed = list(getattr(declared, "resolutions", None) or [])

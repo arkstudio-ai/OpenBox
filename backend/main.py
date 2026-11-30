@@ -22,11 +22,11 @@ log = create_logger("main")
 
 def _init_agent():
     """Initialize the agent subsystem: register tools and start background tasks."""
-    from tool.registry import register_builtin_tools
+    from tool.framework.registry import register_builtin_tools
     register_builtin_tools()
 
     try:
-        from tool.truncation import start_cleanup_task
+        from tool.framework.truncation import start_cleanup_task
         start_cleanup_task()
     except Exception as e:
         log.warning(f"Could not start truncation cleanup: {e}")
@@ -235,7 +235,7 @@ async def lifespan(app: FastAPI):
     # replaying the whole conversation.
     from assistant.fold_warmup import schedule_fold_warmup, stop_fold_warmup
     schedule_fold_warmup()
-    from tool.registry import platform_plugin_watcher
+    from tool.framework.registry import platform_plugin_watcher
     await platform_plugin_watcher.start(interval_seconds=5.0)
 
     # Plugins' background workers start after the kernel's own services.
@@ -313,7 +313,7 @@ async def lifespan(app: FastAPI):
     await close_clients()
 
     # Close Redis event bus
-    from tool.registry import shutdown_platform_plugins
+    from tool.framework.registry import shutdown_platform_plugins
     await shutdown_platform_plugins()
     try:
         from bus.bus import close_redis_bus

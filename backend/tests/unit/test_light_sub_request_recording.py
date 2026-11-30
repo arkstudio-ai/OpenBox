@@ -121,7 +121,7 @@ def _derived_with_replace(path: Path) -> list[int]:
     return lines
 
 
-@pytest.mark.parametrize("path", sorted([*(BACKEND / "light").glob("*.py"), BACKEND / "tool" / "light_gallery.py"]),
+@pytest.mark.parametrize("path", sorted([*(BACKEND / "light").glob("*.py"), BACKEND / "light" / "tools" / "gallery.py"]),
                          ids=lambda path: path.name)
 def test_light_derives_its_request_contexts_with_sub_request_context(path):
     assert _derived_with_replace(path) == [], (

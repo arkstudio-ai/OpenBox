@@ -19,7 +19,7 @@ from typing import Literal
 from agent.tools.catalogue_sources import tool_catalog
 from core.log import create_logger
 from permission.permission import Rule, disabled_tools
-from tool.registry import get_tools_for_agent
+from tool.framework.registry import get_tools_for_agent
 
 log = create_logger("agent.tool_resolution")
 
@@ -231,7 +231,7 @@ async def resolve_step_tools(
     if "capability_search" in tools:
         # B4 (agent_tuning.batch_tool_fetch): the discovery slot asks for every
         # needed tool by name in one call. Same schema and execution path.
-        from tool.capability_search import BATCH_FETCH_DESCRIPTION, batch_fetch_enabled
+        from tool.framework.capability_search import BATCH_FETCH_DESCRIPTION, batch_fetch_enabled
 
         if batch_fetch_enabled(workspace_id):
             tools["capability_search"] = replace(tools["capability_search"],

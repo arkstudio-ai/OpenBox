@@ -83,7 +83,7 @@ async def submit(user_id, workspace_id, session_id, body: FrameRequest):
     from light.production import _check_revision, _lock, _now, _views, get
     from light.remake import _digest
     from light.shot_editor import _fail
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     async with get_db_session() as db:
         row = await _lock(db, session_id, user_id, workspace_id)

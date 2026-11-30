@@ -29,8 +29,8 @@ from light.remake import (
     _reference_asset,
 )
 from light.wan_remake import _on_set, _still
-from tool import video_compose
-from tool import video_production as vp
+from video.tools import compose as video_compose
+from video.tools import production as vp
 from trajectory.capture import sub_request_context
 from video.media_probe import ensure_meta
 

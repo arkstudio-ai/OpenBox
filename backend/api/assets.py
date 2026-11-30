@@ -220,7 +220,7 @@ def _to_item(row: FileAsset, oss, *, video_thumbnails: bool = False) -> dict:
         "url": oss.presign_get(row.oss_key),
     }
     if video_thumbnails and kind == "video":
-        from tool.footage_analyze import snapshot_url
+        from video.tools.footage_analyze import snapshot_url
 
         item["thumbnail"] = snapshot_url(oss, row.oss_key, 0.0, width=480)
     return item
@@ -406,7 +406,7 @@ async def complete_asset(
             if session and session.light_entry == "footage_edit":
                 from agent.model.resolve import resolve
                 from core.config import get_config
-                from tool.footage_analyze import prepare_in_background
+                from video.tools.footage_analyze import prepare_in_background
                 model, _ = resolve(session.model, get_config(), context="footage upload")
                 prepare_in_background(row.id, row.user_id, model)
             else:

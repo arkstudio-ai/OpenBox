@@ -63,7 +63,7 @@ async def skill_loaded(session_id: str, skill: str) -> bool:
 
 async def _skill_refusal(session, entry, tool: str):
     """Turn the call back until the entry's skill is loaded; None when it is, or after enough refusals."""
-    from tool.tool import ToolResult
+    from tool.framework.tool import ToolResult
     if await skill_loaded(session.id, entry.skill):
         _refused.pop(session.id, None)
         return None
@@ -132,7 +132,7 @@ async def _card_waiting(session_id: str) -> bool:
     from sqlalchemy import select
     from db.base import get_db_session
     from db.models.question import QuestionCheckpoint
-    from tool.example_pick import KIND
+    from light.tools.example_pick import KIND
     async with get_db_session() as db:
         rows = (await db.scalars(select(QuestionCheckpoint.continuation).where(
             QuestionCheckpoint.session_id == session_id, QuestionCheckpoint.status == "pending"))).all()
@@ -145,9 +145,9 @@ async def before(ctx, *, tool: str, step_ids: list[str | None] | None = None):
     Returns None when the tool may run. Raises ``QuestionSuspended`` after filing the example card on this
     call. Returns a refusal ``ToolResult`` when an example card is already waiting (parallel calls ask once).
     """
-    from tool import example_pick
-    from tool.tool import ToolResult
-    from tool.video_model_card import unattended
+    from light.tools import example_pick
+    from tool.framework.tool import ToolResult
+    from video.tools.model_card import unattended
     try:
         session = await example_pick._session(ctx)
         guided = _guided_entry(session) if session is not None else None

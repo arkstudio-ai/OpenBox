@@ -31,7 +31,7 @@ class DishCandidates(BaseModel):
 async def _read_menu(row, assets):
     from agent.model.llm import reasoning_profile, stream_llm
     from core.config import get_config
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     model = caption_model(get_config())
     variants = reasoning_profile(model).variants

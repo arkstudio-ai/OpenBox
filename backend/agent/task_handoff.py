@@ -282,7 +282,7 @@ async def bind_task_handoff_for_recovered_child(
 
 async def _project_result(raw: dict) -> dict:
     """Create the bounded ToolPart image stored in the outbox."""
-    from tool.truncation import bound_tool_output
+    from tool.framework.truncation import bound_tool_output
 
     output = str(raw.get("output") or "")
     truncated = await bound_tool_output(output)

@@ -19,7 +19,7 @@ import json
 from agent.doom_loop import DOOM_LOOP_THRESHOLD, is_repeatable_poll
 from core.log import create_logger
 from permission import permission as perm_mod
-from tool.tool import ToolContext, ToolResult
+from tool.framework.tool import ToolContext, ToolResult
 
 # The moved code keeps the logger it had in agent/hooks.py.
 log = create_logger("agent.hooks")
@@ -314,7 +314,7 @@ class ToolPermissionPolicy:
     @staticmethod
     def _with_sensitive_casefold(patterns: list[str]) -> list[str]:
         """Retain exact subjects and add a canonical secret-policy projection."""
-        from tool.sensitive_paths import casefold_sensitive_subject
+        from tool.framework.sensitive_paths import casefold_sensitive_subject
 
         expanded: list[str] = []
         for raw in patterns:

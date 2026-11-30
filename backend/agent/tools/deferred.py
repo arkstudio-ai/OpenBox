@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 
-from tool.tool import ToolResult
+from tool.framework.tool import ToolResult
 
 
 def deferred_tools(tools, load):

@@ -3,9 +3,9 @@ from typing import Literal
 
 from core.config import OpenBoxConfig, get_config
 from light.mode import LightError
-from tool.video_comfyui import MODEL as COMFYUI_H3
-from tool.video_providers import declared_model, resolve_route
-from tool.video_runninghub import MODEL as TURBO
+from video.providers.comfyui import MODEL as COMFYUI_H3
+from video.providers.router import declared_model, resolve_route
+from video.providers.runninghub import MODEL as TURBO
 
 VideoTier = Literal["fast", "medium", "high"]
 SEEDANCE = "doubao-seedance-2-0-260128"

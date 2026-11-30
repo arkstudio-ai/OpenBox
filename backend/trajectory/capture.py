@@ -431,7 +431,7 @@ async def capture_service_dispatch(*, purpose: str, provider: str, model: str, o
     scope = _service_scope.get()
     if scope is None:
         from agent.hooks import current_tool_context
-        from tool.tool import ToolContext
+        from tool.framework.tool import ToolContext
         ctx = current_tool_context()
         trace = current()
         if ctx is None and trace is not None:

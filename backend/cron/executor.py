@@ -380,7 +380,7 @@ async def _generate_summary(messages, job: dict) -> str:
     summary = ""
     try:
         from session.session import get_session
-        from tool.tool import ToolContext
+        from tool.framework.tool import ToolContext
 
         # Same shape as compaction's summarizer call: a bare context is enough
         # for a tool-less LLM turn, in the session's workspace for the switches

@@ -27,7 +27,7 @@ def to_llm_messages(
         from agent.extensions import guard_history_part, guard_transient_part
         parsed = [guard_transient_part(part, verified=memory_projection_verified) for part in parsed]
         parsed = [guard_history_part(part, projected_kind=projected_kind) for part in parsed]
-        from tool.read import project_text_read_part
+        from tool.builtin.read import project_text_read_part
         parsed = [project_text_read_part(part) for part in parsed]
         return parsed
 

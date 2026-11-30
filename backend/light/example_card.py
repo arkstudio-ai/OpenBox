@@ -189,7 +189,7 @@ async def _clip(output: dict, marks: list[float] | tuple[float, ...] = ()) -> di
     from core.oss import get_oss
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
-    from tool.footage_analyze import snapshot_url
+    from video.tools.footage_analyze import snapshot_url
     from video.media_probe import probe_object
     key = str(output["oss_key"])
     meta = None
@@ -206,7 +206,7 @@ async def _clip(output: dict, marks: list[float] | tuple[float, ...] = ()) -> di
         if not meta.get("has_audio"):
             return ""
         try:
-            from tool.video_production import _configured_transcription_target, _provider_transcribe
+            from video.tools.production import _configured_transcription_target, _provider_transcribe
             heard = await _provider_transcribe(_configured_transcription_target(), oss.presign_get(key, 1800))
             return _heard(heard)
         except Exception as exc:  # music only, or no transcription service: the frames still count
@@ -345,7 +345,7 @@ async def read_for_console(example_id: str, user_id: str, workspace_id: str | No
         from assistant.service import ensure_main_session
         from db.base import get_db_session
         from db.models.light_example import LightExample
-        from tool.tool import ToolContext
+        from tool.framework.tool import ToolContext
         async with get_db_session() as db:
             row = await db.get(LightExample, example_id)
         session = await ensure_main_session(user_id=user_id, workspace_id=workspace_id)

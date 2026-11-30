@@ -70,7 +70,7 @@ from agent.extensions import start_model_meter
 from agent.timing import provider_wait
 from agent.model.usage import normalize_usage
 from agent.recording import active_request, begin_model_call, bind_model_billing, capture_billing, chunk_blocks
-from tool.tool import ToolContext, ToolInfo
+from tool.framework.tool import ToolContext, ToolInfo
 from core.log import create_logger
 
 log = create_logger("agent.llm")

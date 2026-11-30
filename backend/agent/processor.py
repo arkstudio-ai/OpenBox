@@ -65,7 +65,7 @@ from models.message import (
     ReasoningPart, TextPart, ToolPartData, ToolStatus,
 )
 from session.session import save_part, update_message_info, update_session
-from tool.tool import ToolContext, ToolResult
+from tool.framework.tool import ToolContext, ToolResult
 
 log = create_logger("agent.processor")
 
@@ -96,7 +96,7 @@ STREAM_INTERRUPTED_MESSAGE = "模型服务中途断开，自动重试后仍未�
 
 def _needs_runtime_preparation(tool_info, args, lookup, provider_to_canonical=None) -> bool:
     """Use the frozen tool contract, not the user's wording, to select snapshots."""
-    from tool.tool import needs_sandbox
+    from tool.framework.tool import needs_sandbox
     if needs_sandbox(getattr(tool_info, "sandbox_required", True), args):
         return True
     if getattr(tool_info, "id", None) != "batch":
@@ -1006,7 +1006,7 @@ async def _validate_tool_calls(s: _Step) -> None:
     s.pending_tool_calls, duplicate_indexes, has_call_id_conflict = (
         prepare_tool_call_batch(original_tool_calls)
     )
-    from tool.batch import image_batch_rejection, image_call_count
+    from tool.framework.batch import image_batch_rejection, image_call_count
     image_limit_failure = image_batch_rejection(sum(image_call_count(
         str(s.binding.provider_to_canonical.get(event["tool"], event["tool"])), event.get("args") or {}, s.binding.execution_lookup,
         s.binding.provider_to_canonical,
@@ -1174,7 +1174,7 @@ def _parallel_classifier(s: _Step, tc_event: dict):
 def _scheduled_call(s: _Step, tc_event: dict) -> ScheduledToolCall:
     """One call's scheduler slot: prepare, run, commit, abort, time out."""
     state: dict[str, object] = {}
-    from tool.tool import tool_body_timeout
+    from tool.framework.tool import tool_body_timeout
     return ScheduledToolCall(
         prepare=functools.partial(_prepare_tool_call, s, state, tc_event),
         commit=functools.partial(_commit_tool_call, s, state),

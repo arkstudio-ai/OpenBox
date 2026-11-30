@@ -24,8 +24,8 @@ from light.reference_film import speech_window
 from light.remake import RemakeStopped, _check, _digest, _existing_job, _job, _material_refs, _parallel, _reference_asset
 from light.soda_story import _transcript
 from light.wan_remake import _on_set, _still
-from tool import video_production as vp
-from tool.video_runninghub import MODEL
+from video.tools import production as vp
+from video.providers.runninghub import MODEL
 from trajectory.capture import sub_request_context
 from video.media_probe import ensure_meta
 

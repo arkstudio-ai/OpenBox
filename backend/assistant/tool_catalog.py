@@ -6,6 +6,6 @@ class AssistantToolCatalog:
     insert_before = "desktop_takeover"
 
     def tools(self):
-        from tool.assistant_tools import assistant_tools
+        from assistant.tools import assistant_tools
 
         return list(assistant_tools)

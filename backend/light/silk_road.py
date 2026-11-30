@@ -134,7 +134,7 @@ def display_script(plan: Plan) -> str:
 
 def shot_request(prefix, index, shot, plan, ref, product_refs, *, cast_ref=None, location_ref=None):
     from light.wan_story import MODEL
-    from tool.video_production import VideoGenerateArgs, VideoInputRef
+    from video.tools.production import VideoGenerateArgs, VideoInputRef
 
     inputs = [VideoInputRef(asset_id=ref, role="reference_video")]
     if plan.world and index != 8 and cast_ref:
@@ -170,7 +170,7 @@ def shot_request(prefix, index, shot, plan, ref, product_refs, *, cast_ref=None,
 
 def framed_shot_request(prefix, index, plan, frames, *, model=None, resolution=RESOLUTION):
     from light.wan_story import MODEL
-    from tool.video_production import VideoGenerateArgs, VideoInputRef
+    from video.tools.production import VideoGenerateArgs, VideoInputRef
 
     shot = case()["shots"][index - 1]
     span = max(section["end"] for section in case()["cuts"] if section["take"] == shot["name"])
@@ -303,7 +303,7 @@ async def render(ctx, form, run, plan):
     from light.shot_editor import FRAME_ROLES, _normalize_frame, _references, publish_inputs, publish_request
     from light.wan_remake import _still
     from light.silk_road_lettering import artwork
-    from tool import video_compose, video_production
+    from video.tools import compose as video_compose, production as video_production
     from trajectory.capture import sub_request_context
     from video.media_probe import ensure_meta
     from video.timeline import Timeline

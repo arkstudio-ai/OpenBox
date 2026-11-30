@@ -31,9 +31,9 @@ def production_extensions() -> KernelExtensions:
     from notifications.plugin import NotificationsPlugin
     from project.plugin import ProjectPlugin
     from sandbox.plugin import SandboxPlugin
-    from tool.builtin_catalog import BuiltinToolsPlugin
-    from tool.domain_packs import PlatformToolPacks
-    from tool.product_plugin import ProductToolsPlugin
+    from tool.catalogs.builtin import BuiltinToolsPlugin
+    from tool.catalogs.domain_packs import PlatformToolPacks
+    from tool.catalogs.products import ProductToolsPlugin
     from trajectory.plugin import TrajectoryPlugin
     from video.tool_pack import VideoToolPacks
     # BuiltinToolsPlugin lists the built-in tools register_builtin_tools() registers.
@@ -67,7 +67,7 @@ def _has(slot: str, *names: str):
     return lambda r: set(names) <= _names(getattr(r, slot))
 
 
-#: The general tool packs' names (tool/domain_packs.py): they state when their tools are preloaded.
+#: The general tool packs' names (tool/catalogs/domain_packs.py): they state when their tools are preloaded.
 _GENERAL_PACKS = ("platform.planning", "platform.editing", "platform.web", "platform.browser", "platform.vision",
                   "platform.delivery", "platform.automation", "platform.image", "platform.skill_admin")
 

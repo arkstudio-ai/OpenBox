@@ -667,7 +667,7 @@ async def test_the_skill_catalogue_no_longer_takes_definition_room(monkeypatch):
     monkeypatch.setattr(registry, "_tools", {})
     registry.register_builtin_tools(load_custom=False)
     # The shipped built-in Skills of this checkout.
-    monkeypatch.chdir(Path(registry.__file__).resolve().parents[1])
+    monkeypatch.chdir(Path(__file__).resolve().parents[2])
     for name, value in (("_skills", {}), ("_loaded", False), ("_fingerprint", ()), ("_last_check", 0.0)):
         monkeypatch.setattr(sk, name, value)
 

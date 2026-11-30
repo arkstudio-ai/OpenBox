@@ -16,7 +16,7 @@ from typing import Any, Callable
 from pydantic import BaseModel, ConfigDict
 
 from core.log import create_logger
-from tool.tool import ToolInfo, ToolResult, define_tool
+from tool.framework.tool import ToolInfo, ToolResult, define_tool
 
 log = create_logger("agent.structured_output")
 

@@ -46,7 +46,7 @@ class VideoToolPacks:
     name = "video"
 
     def register(self, registry) -> None:
-        from tool.video_model_card import CARD
+        from video.tools.model_card import CARD
         registry.add_card_kind(CARD)
         registry.add_tool_catalog(VideoToolCatalog())
         registry.add_tool_pack(IntentToolPack("video", VIDEO))
@@ -57,10 +57,10 @@ class VideoToolCatalog:
     insert_before = "hot_trends"
 
     def tools(self):
-        from tool.video_production import video_generate_tool, video_transcribe_tool
-        from tool.video_compose import video_compose_tool
-        from tool.music_search import music_search_tool
-        from tool.video_analyze import video_analyze_tool
-        from tool.footage_analyze import footage_analyze_tool
+        from video.tools.production import video_generate_tool, video_transcribe_tool
+        from video.tools.compose import video_compose_tool
+        from video.tools.music_search import music_search_tool
+        from video.tools.analyze import video_analyze_tool
+        from video.tools.footage_analyze import footage_analyze_tool
 
         return [video_generate_tool, video_transcribe_tool, video_compose_tool, music_search_tool, video_analyze_tool, footage_analyze_tool]

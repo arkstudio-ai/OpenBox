@@ -30,7 +30,7 @@ async def attach_skill_listing(
     if "skill" not in tools:
         return tools
     try:
-        from tool.skill_tool import (
+        from skill.skill_tool import (
             SkillListingCompanionRequired,
             build_skill_tools_with_listing,
         )
@@ -89,11 +89,11 @@ class SkillToolCatalog:
     insert_before = "web_fetch"
 
     def tools(self):
-        from tool.skill_tool import skill_tool, skill_search_tool
+        from skill.skill_tool import skill_tool, skill_search_tool
         return [skill_tool, skill_search_tool]
 
     def deferred_description(self, tool_id):
-        from tool.skill_tool import COMPACT_SKILL_DESCRIPTION
+        from skill.skill_tool import COMPACT_SKILL_DESCRIPTION
         if tool_id == "skill":
             return COMPACT_SKILL_DESCRIPTION
         return ("Discover permitted specialized workflows using a short task description "

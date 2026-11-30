@@ -132,7 +132,7 @@ def test_listing_is_exactly_the_default_deferred_platform_builtins(build_tools, 
     assert {name for name, _hint in listing} == expected - {"skill", "skill_search"}
     assert editor not in {name for name, _hint in listing}
     assert all(hint and len(hint) <= V.LISTING_HINT_CHARS and "\n" not in hint for _name, hint in listing)
-    assert tool_name_listing.__module__ == "agent.prompt_visibility"
+    assert tool_name_listing.__module__ == "agent.tools.prompt_visibility"
 
 
 def test_listing_for_the_build_agent_is_specific(build_tools):

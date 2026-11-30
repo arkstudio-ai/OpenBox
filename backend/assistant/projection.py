@@ -460,7 +460,7 @@ async def current_observation(part, ctx):
         # while its lower-level reader includes them for internal callers.
         # Comparing different selections discarded fresh evidence and caused
         # repeated reads until the turn exhausted its budget.
-        from tool.assistant_tools import assistant_tools
+        from assistant.tools import assistant_tools
         schema = next((tool.parameters for tool in assistant_tools if tool.id == operation), None)
         if schema is None:
             return False
@@ -499,7 +499,7 @@ async def current_observation(part, ctx):
             from assistant.asset_vision import observation_sources
             return value.get("source_refs") == await observation_sources(ctx,
                 asset_id=arguments.get("asset_id"), asset_ids=arguments.get("asset_ids"))
-        from tool.assistant_tools import read_operation
+        from assistant.tools import read_operation
         current = await read_operation(operation, arguments, ctx, record=False)
         from assistant.business_context import _safe
         # Stored tool observations crossed the JSON wire. SQL reads still

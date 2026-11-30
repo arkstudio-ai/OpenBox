@@ -5,11 +5,11 @@
 #   between packages 41: exec+ext 24, memory 0, platform-services 9, products 8, interface 0
 #   inside tool/ 0: 
 agent/attachment_delivery.py  sandbox.assets  1  exec+ext  lazy=1
-agent/context/history.py  tool.read  1  exec+ext  lazy=1
+agent/context/history.py  tool.builtin.read  1  exec+ext  lazy=1
 agent/effect_ledger.py  assistant.resource_control  2  products  lazy=2
 agent/hooks.py  assistant.runtime  1  products  lazy=1
 agent/hooks.py  sandbox.entitlement  1  exec+ext  lazy=1
-agent/hooks.py  tool.plan  1  exec+ext  lazy=1
+agent/hooks.py  tool.builtin.plan  1  exec+ext  lazy=1
 agent/inbox.py  assets.service  1  platform-services  lazy=1
 agent/inbox.py  project.workspace  1  platform-services  lazy=1
 agent/inbox.py  sandbox.assets  2  exec+ext  lazy=2

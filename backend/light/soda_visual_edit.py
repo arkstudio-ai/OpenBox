@@ -20,7 +20,7 @@ from db.models.file_asset import FileAsset
 from light.reference_quality import ask
 from light.remake import _reference_asset
 from question.runtime import RunRevoked
-from tool.footage_analyze import snapshot_url
+from video.tools.footage_analyze import snapshot_url
 from video.media_probe import ensure_meta
 
 BUDGET_SECONDS = 25

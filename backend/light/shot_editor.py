@@ -385,7 +385,7 @@ def _frame(asset, oss, *, tail=False, duration=0.0):
         return {"asset_id": asset.id, "url": oss.presign_get(asset.oss_key, expires_sec=expires_sec)}
     if tail and duration <= 0:
         return None
-    from tool.footage_analyze import snapshot_url
+    from video.tools.footage_analyze import snapshot_url
     fps = float((asset.meta or {}).get("fps") or 25)
     sec = max(0, duration - 1 / fps) if tail else 0
     return {"url": snapshot_url(oss, asset.oss_key, sec, exact=True, expires_sec=expires_sec)}
@@ -464,7 +464,7 @@ async def project(db, row, jobs, output_ids, oss, *, advanced_turns=None):
     title_layers = _title_layers(form, base) if master else {}
     title_changes = _title_changes(form, base, timeline, title_layers)
     cards = []
-    from tool.video_providers import declared_model
+    from video.providers.router import declared_model
     from core.config import get_config
     config = get_config()
     for index in indices:
@@ -549,7 +549,7 @@ async def _snapshot(ctx, asset_id, role, meta):
         asset = await db.scalar(owned_ready_query(ctx.user_id, ctx.workspace_id).where(FileAsset.id == asset_id))
     if asset is None:
         raise _fail("This video is no longer available.")
-    from tool.footage_analyze import snapshot_url
+    from video.tools.footage_analyze import snapshot_url
     at = max(0, float(meta["duration_sec"]) - 1 / (meta.get("fps") or 25)) if role == "last_frame" else 0
     url = snapshot_url(get_oss(), asset.oss_key, at, width=min(meta.get("width") or 720, 1280), exact=True)
     try:
@@ -565,8 +565,8 @@ async def _snapshot(ctx, asset_id, role, meta):
 
 async def _retake_args(ctx, source, body, key):
     from light.video_tiers import SEEDANCE, TURBO
-    from tool.video_production import VideoGenerateArgs, VideoInputRef
-    from tool.video_providers import declared_model
+    from video.tools.production import VideoGenerateArgs, VideoInputRef
+    from video.providers.router import declared_model
     from core.config import get_config
     from video.media_probe import ensure_meta
 
@@ -645,7 +645,7 @@ async def _replace_sections(ctx, timeline, used, replacements, *, drop_removed_d
         revised.append(shot)
     result = Timeline.model_validate({**timeline, "shots": revised})
     if drop_removed_dialogue:
-        from tool.video_production import normalize_spoken_text
+        from video.tools.production import normalize_spoken_text
 
         removed = {}
         for new in replacements:
@@ -679,8 +679,8 @@ def _align_silk_handoff(form, timeline, used):
 
 async def action(user_id, workspace_id, session_id, body: ShotAction):
     from light.production import _BUSY, _check_revision, _lock, _now, _views, get
-    from tool.tool import ToolContext
-    from tool import video_compose, video_production
+    from tool.framework.tool import ToolContext
+    from video.tools import compose as video_compose, production as video_production
 
     async with get_db_session() as db:
         row = await _lock(db, session_id, user_id, workspace_id)
@@ -810,7 +810,7 @@ _watchers = set()
 def watch_segment(job_id, ctx):
     """Use the video tool's regular bounded waits; recovery owns process restarts."""
     from core.log import create_logger
-    from tool.video_production import VideoGenerateArgs, execute_generate
+    from video.tools.production import VideoGenerateArgs, execute_generate
 
     async def follow():
         for iteration in range(13):

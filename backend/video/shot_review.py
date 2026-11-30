@@ -14,7 +14,7 @@ from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from db.models.session import Session
 from db.models.video_job import VideoJob, VideoShotReview as Review
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 log = create_logger("video.shot_review")
 WINDOW = timedelta(seconds=5)
@@ -147,7 +147,7 @@ async def _finish(row: Review, ctx: ToolContext, clip: dict | None, error: str |
 async def _read(row, ctx):
     from assistant.scheduling import require_runnable
     from core.oss import get_oss
-    from tool.footage_analyze import _one
+    from video.tools.footage_analyze import _one
 
     clip = error = None
     try:

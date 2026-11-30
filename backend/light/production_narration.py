@@ -21,7 +21,7 @@ from db.models.session import Session
 from light import production, production_usage, production_voice, video_language
 from light.mode import LightError
 from light.production_promotion import GUIDANCE as PROMOTION_GUIDANCE
-from tool.footage_analyze import MAX_CLIP_SECONDS, _prepare, matches_reading, snapshot_url
+from video.tools.footage_analyze import MAX_CLIP_SECONDS, _prepare, matches_reading, snapshot_url
 from video import ims_client
 from video.ims_compiler import compile_ims
 from video.timeline import AudioClip, Cue, Shot, Timeline

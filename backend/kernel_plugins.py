@@ -104,8 +104,8 @@ REQUIRED = (
     # closes with ASSISTANT_INPUT_REQUIRED, a Task resume is never claimed, a stop
     # leaves the report run open, and people get no notice of waiting cards,
     # approvals or finished runs; nothing else says so.
-    ("the Task run participant (resume claims, takeover, release)", "assistant",
-     _has("run_participants", "assistant.control")),
+    ("the Task run participant (resume claims, takeover, release and continuation lookup)", "assistant",
+     lambda r: any(item.name == "assistant.control" for item, _read in r.continuation_readers())),
     ("the report stop of the assistant's main session", "assistant",
      _has("run_participants", "assistant.report_stop")),
     ("the assistant's part in durable questions (bound Task questions, kept decisions, resume through the Inbox)",

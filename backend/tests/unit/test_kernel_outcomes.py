@@ -170,7 +170,39 @@ async def test_a_run_participant_defines_only_the_methods_it_needs():
         await ext.run_released_locked("db", "session", {"run_id": "r"})
         await ext.run_cancel_requested_locked("db", "session", expected_run_id="r")
         await ext.run_finished_locked("db", "session", "ticket", failed=True)
+        assert await ext.read_run_continuation("db", "s", "r", 1) is None
     assert log == [("released", {"run_id": "r"}), ("finished", True)]
+
+
+async def test_run_continuation_requires_one_unambiguous_lookup(monkeypatch):
+    registry = ext.KernelExtensions()
+    binding = ext.RunContinuation("original-command", "original-input", "continue")
+
+    class Reader:
+        def __init__(self, name, result):
+            self.name = name
+            self.result = result
+
+        async def read_continuation(self, db, session_id, run_id, generation):
+            assert (db, session_id, run_id, generation) == ("caller-db", "session", "run", 2)
+            return self.result
+
+    first = Reader("first", binding)
+    second = Reader("second", None)
+    registry.add_run_participant(first)
+    registry.add_run_participant(second)
+    with ext.use(registry):
+        assert await ext.read_run_continuation("caller-db", "session", "run", 2) == binding
+        second.result = binding
+        with pytest.raises(RuntimeError, match="Multiple run participants"):
+            await ext.read_run_continuation("caller-db", "session", "run", 2)
+
+        async def unavailable(*args):
+            raise OSError("lookup failed")
+
+        monkeypatch.setattr(second, "read_continuation", unavailable)
+        with pytest.raises(OSError, match="lookup failed"):
+            await ext.read_run_continuation("caller-db", "session", "run", 2)
 
 
 async def test_the_first_agent_choice_and_the_first_reminder_win():

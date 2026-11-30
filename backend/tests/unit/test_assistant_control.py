@@ -147,7 +147,8 @@ async def test_resume_outbox_survives_wake_loss_and_continues_original_turn(monk
     calls = []
     async def provider(**kwargs):
         calls.append(kwargs)
-        assert any('Platform control' in s for s in kwargs['system'])
+        assert any('Platform control' in s and s.endswith('Control command ID: ' + receipt['command_id'])
+                   for s in kwargs['system'])
         yield {'type': 'text_delta', 'text': 'Original task continued'}
         yield {'type': 'finish', 'reason': 'stop', 'usage': {}}
     monkeypatch.setattr(processor, 'stream_llm', provider)
@@ -183,6 +184,7 @@ async def test_resume_outbox_survives_wake_loss_and_continues_original_turn(monk
 
 
 async def test_reserved_resume_recovery_ignores_the_old_aborted_answer(monkeypatch):
+    from agent.extensions import read_run_continuation
     from agent.recovery import _trigger_state
     args, created, _, _, _, state = await paused(monkeypatch)
     await accept_control_command(**control(args, 'resume', expected_revision=state['task']['control_revision'], expected_run=None))
@@ -200,6 +202,10 @@ async def test_reserved_resume_recovery_ignores_the_old_aborted_answer(monkeypat
             event = await db.scalar(select(AgentEvent).where(AgentEvent.session_id == lease.session_id,
                 AgentEvent.run_id == recovered.run_id, AgentEvent.kind == 'assistant.control.resumed'))
             assert event is not None and event.turn_id == record.trigger_message_id
+            binding = await read_run_continuation(db, record.session_id, recovered.run_id, recovered.generation)
+            assert binding.trigger_message_id == record.trigger_message_id
+            assert binding.continuation_id == event.payload["command_id"]
+            assert await read_run_continuation(db, record.session_id, recovered.run_id, record.generation) is None
     finally:
         await recovered.release()
 

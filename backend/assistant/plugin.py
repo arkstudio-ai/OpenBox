@@ -33,7 +33,7 @@ of the kernel used to import:
 """
 from __future__ import annotations
 
-from agent.extensions import Claim, HoldPoint, Outcome, Refusal
+from agent.extensions import Claim, HoldPoint, Outcome, Refusal, RunContinuation
 from assistant.budget import AssistantBudgetExceeded
 from assistant.policy import AssistantError
 from assistant.scheduling import TaskSchedulingHeld
@@ -263,7 +263,7 @@ class TaskHoldCheck:
 
 
 class TaskRunParticipant:
-    """The Task side of a run's reservation, takeover and release, in the driver's transaction."""
+    """Owns Task resume bindings across reservation, takeover, lookup and release."""
 
     name = "assistant.control"
     #: The resume claim's command is claimed here (reserved_locked).
@@ -278,6 +278,24 @@ class TaskRunParticipant:
     async def recovered_locked(self, db, session, state, record):
         from assistant.control import rebind_resume_locked
         await rebind_resume_locked(db, session, state, record)
+
+    async def read_continuation(self, db, session_id: str, run_id: str, generation: int) -> RunContinuation | None:
+        from assistant.control import resume_binding_locked
+        event = await resume_binding_locked(db, session_id, run_id, generation)
+        if event is None:
+            return None
+        command_id = event.payload["command_id"]
+        return RunContinuation(
+            continuation_id=command_id,
+            trigger_message_id=event.payload.get("trigger_message_id"),
+            instruction=(
+                "Platform control: the user explicitly resumed this original task after a pause. "
+                "Continue from its saved messages and completed work. This is a control event, not new human input. "
+                "Re-observe current resources before acting. Preserve completed effects; never repeat an external "
+                "operation with an unknown outcome. Existing permissions and constraints still apply. "
+                "Control command ID: " + command_id
+            ),
+        )
 
     async def released_locked(self, db, session, ending_run):
         from assistant.steering import expire_task_steers_locked

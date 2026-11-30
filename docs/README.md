@@ -33,6 +33,7 @@
 | 待核实 | [聊天容量与轨迹隔离](plans/CHAT_CAPACITY_PLAN.md) | 第 8 节记录旧 trace 压测已完成，P0–P3 缺少对应验收；v2 已有[持久化 Inbox](../backend/agent/inbox.py)。 | 按现实现重核四阶段缺口，分开记录同时提交且可排队的容量、实际并行执行的容量。 |
 | 待核实 | [餐饮门店运营案例](plans/OPS_CASE_PLAN.md) | 餐饮、日报和周报的取舍已记录；[门店接口](../backend/api/stores.py)可定位，M0 商家案例到 M3 周报的证据仍需串联。 | 先找一份 M0 商家案例，核对绑定、九数云授权和首份周报的实际交付。 |
 | 待核实 | [10 月用户反馈七项修复](plans/USER_FEEDBACK_FIX_PLAN_20261010.md) | 语音保活已有 `3fa1f4e1`，后续反馈修复合入 `12a5e507`。七项建议横跨 App、后端和舰队。 | 按原编号对照发布与验收，优先确认存量卡片处置和舰队版本，再结项。 |
+| 已完成 | [原任务续跑绑定](plans/run-continuation-binding.md) | v2 三处读取已改走运行参与者。154 项定向测试和 25 项内核检查全部通过。 | 接口与事务约定见[插件契约](kernel-refactor/plugin-interfaces.md)。 |
 | 已完成 | [长期记忆静态审查与补修](plans/LONG_TERM_MEMORY_REVIEW_2026-10-03.md) | 限定于第 9 节列明的补修路径。`06614d25` 和隔离 PostgreSQL 回归记录支持结项。 | 保留第 9.4 节的边界；共享会话的记忆策略如有新决定，另立设计。 |
 | 已完成 | [11 月 BossIP 六项反馈 · HTML 设计稿](plans/bossip-feedback-2026-11-25.html) | 限定于六项本地实现；`2c2989c3` 对应原稿的交付说明，含账号查询及手机号回填工具。 | 发布时另核对迁移、历史号码回填及 App 分发记录。 |
 | 已取代 | [个人助理 V1 实施清单 · JSON 证据](plans/PERSONAL_ASSISTANT_IMPLEMENTATION.json) | 清单记录 31 个具名场景通过、性能项仍开；其下一步已转向[助理 V2 设计](PERSONAL_ASSISTANT_DESIGN_V2.md)。 | 保留旧场景和 QA 证据，后续交付按 V2 设计跟踪。 |

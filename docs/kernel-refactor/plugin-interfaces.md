@@ -251,10 +251,11 @@ class HoldCheck(Protocol):             # *_locked 在调用方事务里、内核
     async def held(self, session_id, user_id, point) -> Any: ...
     async def require(self, session_id, user_id, point, *, abort=None) -> None: ...
 
-class RunParticipant(Protocol):        # 运行归属变化的那个事务里；每个方法都可选（和提问那组一样按"定义了才调"）
+class RunParticipant(Protocol):        # 每个方法可选，内核仅调用参与者实现的方法
     name: str
     async def reserved_locked(self, db, session, state, claims) -> None: ...      # 驱动：预留
     async def recovered_locked(self, db, session, state, record) -> None: ...     # 驱动：接管
+    async def read_continuation(self, db, session_id, run_id, generation) -> RunContinuation | None: ...
     async def released_locked(self, db, session, ending_run) -> None: ...         # 驱动：释放
     async def cancel_requested_locked(self, db, session, *, expected_run_id) -> str | None: ...  # 停止：提问运行时和驱动；返回自己收掉的运行
     async def finished_locked(self, db, session, ticket, *, failed) -> None: ...  # 提问运行时：运行结束
@@ -275,6 +276,10 @@ class FollowThrough(Protocol):         # 只在循环本来会再走一步时被
 | 运行参与者 | `reserve_run` 写完并 flush 驱动状态之后；`reserve_recovered_run` 追加 `turn.recovered` 之后（只在 `reserved`）；`RunLease.release` 释放了这一代之后、写会话状态之前；`cancel_session` 带 `expected_run_id` 时记录取消之前，`driver.request_abort(reason="user_stop")` 写完停止请求之后（返回了运行 id 的，驱动在同一事务里作废提问、撤销运行、会话置空闲）；`finish_run` 出错或空闲结束、租约丢失出错时（后两个见下一节） | 异常回滚整个事务，和内核自己的失败一样；只经 `db` 写，不提交；只有恢复认领可以改驱动状态的 `trigger_message_id` | 注册顺序 |
 | 选 agent | `_resolve_step_agent` 解析出本轮 agent 之后、同步到会话之前 | 异常到运行 | 注册顺序，第一个非 None 生效 |
 | 再走一步 | `_record_step_reply`：回复以 stop 结束且有文字、没中止、还有步数和请求次数、本轮还没提醒过 | 异常到运行 | 注册顺序，第一个提醒生效 |
+
+`RunParticipant.read_continuation` 在调用方的事务里，按 `(session_id, run_id, generation)` 读取显式续跑绑定。读取可以在未持有会话写锁时执行，参与者只查询、不提交。已装配的内核无人认领时返回 `None`，多个参与者认领同一代或查询出错时向调用方报错。尚未安装注册表的进程在读取时报错，避免把续跑当成普通任务。生产装配要求 `assistant.control` 参与者实现此方法。
+
+助理参与者读取既有的 `assistant.control.resumed` 事件，返回跨代稳定的命令号、原触发消息标识和模型提示。主循环放行续跑首步并注入提示，恢复逻辑按本代查找回答。附件交付核对原触发消息，缺失或不匹配时终止，匹配时沿用同一命令的重试键。[变更设计与验收](../plans/run-continuation-binding.md)
 
 不注册任何插件时：没有异常有结局（内核的 `StepRefused` 除外），没有挂起，没有参与者，agent 由用户消息决定，不会多走一步。
 

@@ -247,6 +247,26 @@ async def resumed(runtime, attachment, resource, monkeypatch):
     await lease.release(session_status="idle")
 
 
+@pytest.mark.parametrize("trigger_override", [None, "another-input"])
+async def test_resumed_attachment_rejects_missing_or_changed_original_trigger(direct, trigger_override):
+    from agent.attachment_delivery import deliver_unclaimed_attachments
+    from session.agent_event_log import append_agent_event_locked, prepare_agent_event_write
+
+    lease, assets, original = direct
+    fence = (lease.session_id, lease.run_id, lease.generation)
+    payload = {"command_id": "fixture-resume"}
+    if trigger_override is not None:
+        payload["trigger_message_id"] = trigger_override
+    async with get_db_session() as db:
+        session = await prepare_agent_event_write(db, session_id=lease.session_id, user_id=lease.user_id, run_fence=fence)
+        await append_agent_event_locked(db, session, kind="assistant.control.resumed",
+            payload=payload, run_fence=fence, turn_id=original, message_id=original)
+
+    with pytest.raises(inbox.InboxError, match="changed its original trigger"):
+        await deliver_unclaimed_attachments(lease, assets, references_only=False)
+    assert not await failures(lease)
+
+
 @pytest.mark.parametrize("resource", ["private"], indirect=True)
 @pytest.mark.parametrize("failure", ["source", "resource", "transport"])
 async def test_actual_resume_failure_retains_original_inputs_and_atomic_result(

@@ -23,7 +23,7 @@ from agent.driver import (
     reserve_recovered_run,
     reserve_run,
 )
-from agent.extensions import Outcome, outcome_of
+from agent.extensions import Outcome, outcome_of, read_run_continuation
 from bus import bus
 from bus.events import SESSION_STATUS
 from core.log import create_logger
@@ -183,8 +183,7 @@ async def _trigger_state(
         else:
             trigger_message_ids = [record.trigger_message_id]
         answer_parent_id = trigger_message_ids[-1]
-        from assistant.control import resume_binding_locked
-        continuation = await resume_binding_locked(db, record.session_id, record.run_id, record.generation)
+        continuation = await read_run_continuation(db, record.session_id, record.run_id, record.generation)
         if continuation is not None:
             original_inputs = list((await db.scalars(select(AgentInboxItem.message_id).where(
                 AgentInboxItem.session_id == record.session_id, AgentInboxItem.user_id == record.user_id,

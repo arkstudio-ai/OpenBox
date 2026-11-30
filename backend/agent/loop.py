@@ -112,7 +112,7 @@ from agent.provider_request import (  # noqa: F401 - re-exported for callers and
 )
 from agent.extensions import (
     HoldPoint, Outcome, StepRefused, StoppedReply, choose_agent, follow_through_reminder, hold_of, outcome_of,
-    refused, require_installed,
+    read_run_continuation, refused, require_installed,
 )
 from agent.provider_retry import run_provider_attempts
 from agent.request_messages import (  # noqa: F401 - re-exported for callers and tests
@@ -370,7 +370,7 @@ class _Run:
         "doom_loop_history", "fresh_reveals", "continued_tools", "reuse_tool_scope",
         "used_tool_ids", "exposure_user", "context_stall", "run_id",
         "pressure",  # agent.context_pressure.ContextPressure: compaction counters and band
-        "last_step_info", "inbox_turn_boundary_closed", "task_continuation",
+        "last_step_info", "inbox_turn_boundary_closed", "continuation",
         # set by _run_steps for each step
         "step_reads",
         # first set in _claim_step_inputs
@@ -775,7 +775,6 @@ async def _start_run(r: _Run) -> bool:
 
     r.last_step_info = None  # Persists an explicit aborted boundary between steps.
     from agent.inbox import run_has_claimed_turn
-    from assistant.control import resume_binding_locked
     from db.base import get_db_session
     from session.surface_log import regeneration_model
 
@@ -788,7 +787,7 @@ async def _start_run(r: _Run) -> bool:
         # already have materialized it; direct regenerate/command triggers also
         # own their turn and therefore must not absorb a queued followup.
         r.inbox_turn_boundary_closed = await run_has_claimed_turn(r.lease, db=db)
-        r.task_continuation = await resume_binding_locked(db, r.session_id, r.lease.run_id, r.lease.generation)
+        r.continuation = await read_run_continuation(db, r.session_id, r.lease.run_id, r.lease.generation)
     return True
 
 
@@ -940,7 +939,7 @@ async def _claim_step_inputs(r: _Run) -> "_StepFlow | None":
 
     # A reply that promised later work nothing will do was just given one more step.
     follow_through_due = r.follow_through_nudge is not None and r.follow_through_nudge[0] == r.step
-    if (not r.compaction_pending and not (r.task_continuation and r.last_step_info is None)
+    if (not r.compaction_pending and not (r.continuation is not None and r.last_step_info is None)
             and not follow_through_due and should_terminate(r.last_assistant, r.last_user)):
         # Todo state is presentation, not a scheduler. An already
         # finished turn must not trigger another model/summary call.
@@ -1536,12 +1535,8 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
         step_fragments.append(r.turn_instruction(r.session, r.guided_action))
     for restriction, state in r.restrictions:
         step_fragments.append(restriction.instruction(state))
-    if r.task_continuation is not None:
-        step_fragments.append("Platform control: the user explicitly resumed this original task after a pause. "
-            "Continue from its saved messages and completed work. This is a control event, not new human input. "
-            "Re-observe current resources before acting. Preserve completed effects; never repeat an external "
-            "operation with an unknown outcome. Existing permissions and constraints still apply. "
-            "Control command ID: " + r.task_continuation.payload["command_id"])
+    if r.continuation is not None:
+        step_fragments.append(r.continuation.instruction)
     if r.assistant_view is not None:
         step_fragments.extend(r.kind_policy.view_fragments(r.assistant_view))
     for contribution in r.contributions:

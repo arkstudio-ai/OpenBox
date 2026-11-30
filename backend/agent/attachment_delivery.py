@@ -8,7 +8,7 @@ from sqlalchemy import JSON, select, type_coerce
 
 from agent import inbox
 from agent.effect_ledger import request_hash
-from assistant.control import resume_binding_locked
+from agent.extensions import read_run_continuation
 from db.base import get_db_session
 from db.models.agent_driver import AgentDriverState
 from db.models.agent_event import AgentEvent
@@ -24,12 +24,12 @@ async def _context_locked(db, lease):
     trigger = driver.trigger_message_id
     if not trigger:
         raise inbox.InboxError("attachment continuation has no original trigger")
-    binding = await resume_binding_locked(db, lease.session_id, lease.run_id, lease.generation)
-    if binding and binding.payload.get("trigger_message_id") != trigger:
+    binding = await read_run_continuation(db, lease.session_id, lease.run_id, lease.generation)
+    if binding and binding.trigger_message_id != trigger:
         raise inbox.InboxError("attachment continuation changed its original trigger")
     origin = {"trigger_message_id": trigger}
     if binding:
-        origin["resume_command_id"] = binding.payload["command_id"]
+        origin["resume_command_id"] = binding.continuation_id
     key = request_hash(origin)
     previous = await db.scalar(select(AgentEvent).where(
         AgentEvent.session_id == lease.session_id, AgentEvent.user_id == lease.user_id,

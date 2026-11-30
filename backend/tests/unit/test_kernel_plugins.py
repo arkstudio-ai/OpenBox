@@ -96,6 +96,14 @@ def test_the_continuations_the_products_tools_ask_for_are_required(kind):
         kernel_plugins.verify(registry)
 
 
+def test_production_requires_the_task_participant_to_read_its_continuations(monkeypatch):
+    registry = kernel_plugins.production_extensions()
+    participant = next(item for item in registry.run_participants if item.name == "assistant.control")
+    monkeypatch.setattr(participant, "read_continuation", None)
+    with pytest.raises(RuntimeError, match="Task run participant"):
+        kernel_plugins.verify(registry)
+
+
 def test_the_memory_feature_stays_optional():
     """MemoryCleanup carries what must keep running; nothing only MemoryPlugin registers is required."""
     registry = _without_plugin("memory")
@@ -113,6 +121,13 @@ def test_lookups_that_only_observe_still_answer_without_a_registry():
     with _uninstalled():
         assert recording.enabled("u1") is False
         assert ext.extensions().model_meter is None
+
+
+async def test_continuation_lookup_requires_an_explicitly_installed_registry():
+    with _uninstalled(), pytest.raises(KernelExtensionsNotInstalled, match="Run continuation lookup"):
+        await ext.read_run_continuation(None, "session", "run", 1)
+    with ext.use(None):
+        assert await ext.read_run_continuation(None, "session", "run", 1) is None
 
 
 async def test_a_model_call_is_refused_without_a_registry():

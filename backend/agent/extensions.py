@@ -895,12 +895,21 @@ class HoldCheck(Protocol):
     async def require(self, session_id: str, user_id: str, point: HoldPoint, *, abort=None) -> None: ...
 
 
+@dataclass(frozen=True, slots=True)
+class RunContinuation:
+    """The durable identity and per-step instruction of an explicitly resumed run."""
+
+    continuation_id: str  # stable across takeover generations
+    trigger_message_id: str | None  # an absent anchor cannot authorize attachment delivery
+    instruction: str
+
+
 class RunParticipant(Protocol):
     """Takes part in a run's ownership transitions, inside the transaction that made them.
 
     Every method is optional: at each call point the kernel calls, in
     registration order, every registered participant that defines it (the
-    Protocol's own stubs do not count). Each runs in the caller's transaction
+    Protocol's own stubs do not count). The lifecycle callbacks run in the caller's transaction
     after the kernel locked the Session row, writes only through ``db``, never
     commits or opens another database session, and locks only the product's own
     rows after the Session row; its exception rolls the transaction back.
@@ -936,6 +945,12 @@ class RunParticipant(Protocol):
 
     Optional ``claim_kinds``: the ``(plugin, kind)`` of each ``Claim`` this
     participant carries out (``reserved_locked`` consumes it).
+
+    The optional read side, ``read_continuation``, looks up the exact session,
+    run and generation in the caller's transaction. This plain read also runs
+    during loop startup and recovery inspection, without a Session write lock.
+    It returns None for an unowned run. At most one participant may identify
+    a continuation; lookup failures propagate to the caller.
     """
 
     name: str
@@ -943,6 +958,8 @@ class RunParticipant(Protocol):
     async def reserved_locked(self, db, session, state, claims: tuple[Claim, ...]) -> None: ...
 
     async def recovered_locked(self, db, session, state, record) -> None: ...
+
+    async def read_continuation(self, db, session_id: str, run_id: str, generation: int) -> RunContinuation | None: ...
 
     async def released_locked(self, db, session, ending_run: Mapping[str, Any]) -> None: ...
 
@@ -1551,7 +1568,7 @@ _INTERFACES: dict[str, _Interface] = {
                              optional=("claim_kinds",)),
     "run participant": _Interface("RunParticipant", ("name",), optional=(
         "reserved_locked", "recovered_locked", "released_locked", "cancel_requested_locked", "finished_locked",
-        "claim_kinds")),
+        "read_continuation", "claim_kinds")),
     "agent choice": _Interface("AgentChoice", ("name",), ("agent_for_turn",)),
     "follow-through": _Interface("FollowThrough", ("name",), ("reminder",)),
     "question interaction": _Interface("QuestionInteraction", ("name",), optional=(
@@ -1843,6 +1860,9 @@ class KernelExtensions:
         self.run_participants = (*self.run_participants,
                                  _unique(self.run_participants, participant, "run participant"))
 
+    def continuation_readers(self) -> list[tuple[RunParticipant, Callable]]:
+        return _defining(self.run_participants, "read_continuation")
+
     def add_agent_choice(self, choice: AgentChoice) -> None:
         self._open()
         self.agent_choices = (*self.agent_choices, _unique(self.agent_choices, choice, "agent choice"))
@@ -2006,7 +2026,7 @@ def require_installed(what: str) -> KernelExtensions:
 
     Called where running on no registry would silently drop what the
     deployment's plugins enforce: an agent turn, a model call (credit
-    admission and metering), registering the built-in tools. ``install(None)``
+    admission and metering), run continuation lookup, registering the built-in tools. ``install(None)``
     installs a deliberately empty kernel, which passes.
     """
     if _installed is _UNINSTALLED:
@@ -2692,6 +2712,18 @@ def inbox_resumer(session) -> QuestionInteraction | None:
 
 def answer_extras() -> tuple[AnswerExtra, ...]:
     return extensions().answer_extras
+
+
+async def read_run_continuation(db, session_id: str, run_id: str, generation: int) -> RunContinuation | None:
+    binding = None
+    for participant, read in require_installed("Run continuation lookup").continuation_readers():
+        candidate = await read(db, session_id, run_id, generation)
+        if candidate is not None:
+            if binding is not None:
+                raise RuntimeError(f"Multiple run participants own the continuation for {run_id} "
+                                   f"generation {generation} (also {participant.name})")
+            binding = candidate
+    return binding
 
 
 async def run_reserved_locked(db, session, state, claims=()) -> None:

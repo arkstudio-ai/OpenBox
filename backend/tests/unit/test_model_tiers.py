@@ -160,7 +160,7 @@ def test_config_route_serves_resolved_tiers():
     assert high["prices"] == {"1080p": "0.50"} and high["currency"] == "CNY"
     # A narrowed tier keeps the deployment default when it offers it.
     assert medium["resolutions"] == ["720p", "1080p"] and medium["resolution"] == "720p"
-    assert medium["prices"] == {"720p": "1.40", "1080p": "2.70"}
+    assert medium["prices"] == {"720p": "1.20", "1080p": "2.50"}
     # An explicit default wins over the deployment default.
     assert low["resolution"] == "768p" and low["prices"]["512p"] == "0.17"
 
@@ -211,7 +211,7 @@ def test_get_config_includes_tiers(monkeypatch):
     payload = asyncio.run(metadata.get_config())
     assert payload["model_tiers"]["chat"][0]["model"] == "openai/qwen3.8-max"
     assert payload["model_tiers"]["video"][1]["resolution"] == "720p"
-    assert payload["model_tiers"]["video"][1]["prices"]["1080p"] == "2.70"
+    assert payload["model_tiers"]["video"][1]["prices"]["1080p"] == "2.50"
 
 
 def test_fast_video_tier_has_its_own_model_default_and_authoritative_prices():

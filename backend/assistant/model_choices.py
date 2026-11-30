@@ -31,6 +31,7 @@ def business_video_tiers(config, videos):
         result.append({"id": row["tier"], "name": video_label(row["tier"], row.get("label", "")), "model": row["model"],
                        "resolution": row["resolution"], "resolutions": row["resolutions"],
                        "description": row["description"],
+                       **({"qualities": row["qualities"]} if "qualities" in row else {}),
                        "capabilities": offered[row["model"]]})
     return result
 
@@ -54,7 +55,7 @@ def catalogue():
     return {"chat": _chat_models(config, context_limit=get_model_context_limit,
                                   supports_vision=supports_vision),
             "video": videos, "video_tiers": business_video_tiers(config, videos), "default_chat": config.model,
-            "default_video": config.video_generation.model,
+            "default_video": config.video_generation.model, "product_video": config.model_tiers.product_video,
             "note": "Use the user's saved default task AI unless they request another. Video generation and paid "
                     "production still require their own decisions. Describe tiers conversationally; "
                     "model IDs are execution details. Compare specifications and material support without estimating "
@@ -217,15 +218,24 @@ async def prepare(ctx, source, arguments, *, ask: bool = True):
             question = values.get("video_kind_question") or "这条视频你想让人物对着镜头讲解，还是主要展示画面？"
             title = "视频形式"
         elif field == "video_model" and inventory.get("video_tiers"):
+            from core.model_tiers import VIDEO_QUALITY_LABELS
+
             items = inventory["video_tiers"]
-            choices = {item["name"]: {"video_tier": item["id"], "video_tier_confirmed": True,
-                       "video_model": item["model"], "video_model_confirmed": True,
-                       "video_resolution": item["resolution"]} for item in items}
+            choices = {}
             descriptions = {}
             for item in items:
-                descriptions[item["name"]] = "；".join(filter(None, [item["description"], item["resolution"]]))
+                qualities = item.get("qualities")
+                options = ((f'{item["name"]} · {VIDEO_QUALITY_LABELS[quality]}', resolution)
+                           for resolution, quality in qualities.items()) if qualities else [(item["name"], item["resolution"])]
+                for label, resolution in options:
+                    choices[label] = {"video_tier": item["id"], "video_tier_confirmed": True,
+                                      "video_model": item["model"], "video_model_confirmed": True,
+                                      "video_resolution": resolution}
+                    descriptions[label] = item["description"] if qualities else "；".join(
+                        filter(None, [item["description"], resolution]))
             title = "视频档次"
-            question = values.get("video_model_question") or "这条片子更看重日常出片还是画面细节？可以按画面规格和素材要求选择；已有选择就直接沿用。"
+            question = ("选择视频档位和画质" if inventory.get("product_video") else
+                        values.get("video_model_question") or "这条片子更看重日常出片还是画面细节？可以按画面规格和素材要求选择；已有选择就直接沿用。")
         else:
             items = inventory["chat" if field == "model" else "video"]
             if not items:

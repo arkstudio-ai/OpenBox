@@ -234,7 +234,7 @@ class VideoModelConfig(BaseModel):
     id: str
     #: Display name; defaults to the id.
     name: str | None = None
-    channel: Literal["ark", "sd2", "task", "runninghub", "dashscope", "comfyui"] = "ark"
+    channel: Literal["ark", "sd2", "task", "runninghub", "dashscope", "comfyui", "jusuanhub"] = "ark"
     #: Which ``provider`` credential entry pays for it. Empty means the
     #: channel's entry in ``channel_providers``, then ``provider`` above.
     provider: str = ""
@@ -319,10 +319,8 @@ class VideoGenerationConfig(BaseModel):
     """
 
     provider: str = "bossip"
-    # Wan 3.0 remains the legacy fallback. Deployments declare their default and
-    # credentials (the example selects RunningHub Turbo). Declare its concrete
-    # channel below because the BossIP relay serves it through ``/v1/videos``
-    # (``sd2``), while another gateway may expose the native ``task`` protocol.
+    # Keep Wan 3.0 as the fallback. Deployments declare whether it uses native
+    # DashScope or a gateway protocol such as the BossIP relay's ``/v1/videos``.
     model: str = "wan3.0-video"
     # 720p, not 1080p: it is the tier every model offers, and it is what a
     # vertical short actually needs. Defaulting to the top tier quietly made
@@ -354,6 +352,8 @@ class VideoGenerationConfig(BaseModel):
     # Optional whitelist for per-segment model overrides; empty = any model the
     # routing predicates accept.
     allowed_models: list[str] = []
+    #: Omit these models from new selections while preserving their provider routes.
+    hidden_models: list[str] = []
     # Content fingerprinting for in-flight duplicate protection. Completed
     # outputs are never substituted for a new take; same-key retries remain idempotent.
     dedupe: bool = True
@@ -616,6 +616,7 @@ class ModelTiersConfig(BaseModel):
     chat: list[ChatTierConfig] = []
     video: list[VideoTierConfig] = []
     product_chat: bool = False
+    product_video: bool = False
 
     @model_validator(mode="after")
     def _unique_tiers(self):
@@ -1021,6 +1022,25 @@ class OpenBoxConfig(BaseModel):
         video = self.video_generation
         declared = {m.id: m for m in video.models}
         allowed = set(video.allowed_models or [])
+        if self.model_tiers.product_video:
+            from core.model_tiers import PRODUCT_VIDEO_PRESETS
+
+            presets = []
+            for tier, model, label, resolutions, default in PRODUCT_VIDEO_PRESETS:
+                entry = declared.get(model)
+                if entry is None or model in video.hidden_models or (allowed and model not in allowed):
+                    continue
+                offered = [res for res in resolutions if not entry.resolutions or res in entry.resolutions]
+                if offered:
+                    presets.append(VideoTierConfig(tier=tier, model=model, label=label, resolutions=offered,
+                                                  resolution=default if default in offered else offered[0]))
+            self.model_tiers.video = presets
+            public_models = {row.model for row in presets}
+            video.hidden_models = list(dict.fromkeys([*video.hidden_models, *(model for model in declared
+                                                                              if model not in public_models)]))
+            if presets:
+                default = next((row for row in presets if row.model == video.model), presets[-1])
+                video.model, video.default_resolution = default.model, default.resolution
         for row in self.model_tiers.video:
             if declared:
                 entry = declared.get(row.model)

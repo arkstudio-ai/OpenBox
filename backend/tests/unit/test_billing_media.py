@@ -124,8 +124,10 @@ async def test_precheck_only_bites_in_enforce(monkeypatch):
 # ── video generation ─────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("model,res,seconds,credits", [
-    # Sale prices are the 2026-10-10 标准阶梯 T1 list.
-    ("wan3.0-video", "720p", 5, "7.00"), ("wan3.0-video", "480p", 5, "3.50"), ("wan3.0-video", "1080p", 4.5, "13.50"),
+    # Current three product tiers plus historical sale prices.
+    ("wan3.0-video", "720p", 5, "6.00"), ("wan3.0-video", "480p", 5, "3.50"), ("wan3.0-video", "1080p", 4.5, "12.50"),
+    ("ComfyUI-MiniMax-H3", "720p", 5, "2.25"),
+    ("JusuanHub-MiniMax-H3", "768p", 5, "4.00"), ("JusuanHub-MiniMax-H3", "1080p", 5, "6.00"),
     # Seedance 2.0 / Fast were raised to the TokenHub cost line on 2026-10-10.
     ("doubao-seedance-2-0-260128", "720p", 15, "33.45"), ("doubao-seedance-2-0-fast-260128", "720p", 5, "9.00"), ("MiniMax-H3", "768p", 10, "2.50"), ("video-sd-720p-proⅠ", "720p", 12, "6.00"),
 ])
@@ -153,7 +155,7 @@ def test_generation_quote_is_unpriced_for_unknown_model_tier_or_smart_duration()
     assert media.quote_generation("wan3.0-video", "2k", 5).credits is None
     assert media.quote_generation("wan3.0-video", "720p", None).credits is None
     assert media.quote_generation("wan3.0-video", "720p", -1).credits is None
-    assert media.quote_generation("bossip/wan3.0-video", "720p", 5).credits == Decimal("7.00")  # provider prefix stripped
+    assert media.quote_generation("bossip/wan3.0-video", "720p", 5).credits == Decimal("6.00")  # provider prefix stripped
 
 
 async def test_generation_settles_once_in_shadow_and_records_seconds(monkeypatch):
@@ -161,7 +163,7 @@ async def test_generation_settles_once_in_shadow_and_records_seconds(monkeypatch
     job, asset, wid = await _fixtures()
     first = await media.settle_generation(job, asset, model_id="wan3.0-video", resolution="720p", duration_sec=5)
     again = await media.settle_generation(job, asset, model_id="wan3.0-video", resolution="720p", duration_sec=5)
-    assert first == again == Decimal("7.00")
+    assert first == again == Decimal("6.00")
     events, ledger, balance = await _events(wid)
     assert len(events) == 1 and events[0].kind == "video_generate" and events[0].status == "shadow"
     assert events[0].tokens["seconds_billed"] == 5 and events[0].tokens["resolution"] == "720p"
@@ -173,7 +175,7 @@ async def test_generation_enforce_charges_and_unpriced_tier_is_recorded_not_char
     job, asset, wid = await _fixtures(balance=Decimal("10"))
     await media.settle_generation(job, asset, model_id="wan3.0-video", resolution="720p", duration_sec=5)
     events, ledger, balance = await _events(wid)
-    assert events[0].status == "charged" and ledger[0].amount == Decimal("-7.00") and balance == Decimal("3.00")
+    assert events[0].status == "charged" and ledger[0].amount == Decimal("-6.00") and balance == Decimal("4.00")
     job2, asset2, wid2 = await _fixtures(balance=Decimal("10"))
     assert await media.settle_generation(job2, asset2, model_id="doubao-seedance-2-0-unpriced-000000", resolution="720p", duration_sec=5) is None
     events, ledger, balance = await _events(wid2)

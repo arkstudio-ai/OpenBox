@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../shared/api/providers.dart';
 import '../../../shared/i18n/i18n.dart';
+import '../../../shared/models/app_config.dart';
 import '../../../shared/models/json.dart';
 import '../../../shared/models/light.dart';
 import '../../../shared/models/resource.dart';
@@ -44,6 +45,7 @@ enum ProductionKind {
 }
 
 enum ProductionVideoTier {
+  low,
   fast,
   medium,
   high;
@@ -172,6 +174,7 @@ class LightProduction {
       brief = asString(json['brief']) ?? '',
       script = asString(json['script']) ?? '',
       posterTitle = asString(json['poster_title']) ?? '',
+      posterSubtitle = asString(json['poster_subtitle']) ?? '',
       referenceCopy = asString(json['reference_copy']) ?? '',
       productName = asString(json['product_name']) ?? '',
       suggestedProduct = asString(json['suggested_product']) ?? '',
@@ -192,6 +195,14 @@ class LightProduction {
       ),
       chatTier = asString(json['chat_tier']),
       videoTier = ProductionVideoTier.fromId(json['video_tier']),
+      videoResolution = asString(json['video_resolution']),
+      videoDuration = asInt(json['video_duration']) ?? 0,
+      templateDuration = asDouble(json['template_duration']),
+      replaceSameDishes = json['replace_same_dishes'] == true,
+      productVideo = json.containsKey('video_tier_options'),
+      videoTierOptions = asList(
+        json['video_tier_options'],
+      ).whereType<Map<String, dynamic>>().map(VideoTierRow.fromJson).toList(),
       availableVideoTiers = {
         for (final id in asList(json['available_video_tiers']))
           ?ProductionVideoTier.fromId(id),
@@ -238,6 +249,7 @@ class LightProduction {
   final String brief;
   final String script;
   final String posterTitle;
+  final String posterSubtitle;
   final String referenceCopy;
   final String productName, suggestedProduct;
   final bool galleryWishesAvailable;
@@ -253,6 +265,12 @@ class LightProduction {
   String referenceTitleFor(String language) =>
       referenceExampleTitleTranslations[language] ?? referenceExampleTitle;
   final ProductionVideoTier? videoTier;
+  final String? videoResolution;
+  final int videoDuration;
+  final double? templateDuration;
+  final bool replaceSameDishes;
+  final bool productVideo;
+  final List<VideoTierRow> videoTierOptions;
   final String? chatTier;
   final Set<ProductionVideoTier> availableVideoTiers;
   final String notes;
@@ -273,12 +291,14 @@ class LightProduction {
     for (final item in kind.templates)
       if (item != galleryWishes || galleryWishesAvailable) item,
   ];
-  bool supportsVideoTiers(String selectedTemplate) =>
-      kind == ProductionKind.video &&
-      selectedTemplate != galleryWishes &&
-      selectedTemplate != shortcutStory &&
-      selectedTemplate != productStory &&
-      (selectedTemplate.isEmpty || kind.templates.contains(selectedTemplate));
+  bool supportsVideoTiers(String selectedTemplate) => productVideo
+      ? kind == ProductionKind.video || kind == ProductionKind.footage
+      : kind == ProductionKind.video &&
+            selectedTemplate != galleryWishes &&
+            selectedTemplate != shortcutStory &&
+            selectedTemplate != productStory &&
+            (selectedTemplate.isEmpty ||
+                kind.templates.contains(selectedTemplate));
   bool get manualPreparation => const [
     productStory,
     shortcutStory,
@@ -311,10 +331,18 @@ class LightProductionApi {
     return LightProduction.fromJson(response.data!);
   }
 
-  Future<LightProduction> create(ProductionKind kind, {String? brief}) async {
+  Options? _draftOptions(String? token) =>
+      token == null ? null : Options(headers: {'X-Bossip-Draft': token});
+
+  Future<LightProduction> create(
+    ProductionKind kind, {
+    String? brief,
+    String? draftToken,
+  }) async {
     final response = await _dio.post<Map<String, dynamic>>(
       _path,
       data: {'entry_id': kind.id, 'brief': ?brief},
+      options: _draftOptions(draftToken),
     );
     return LightProduction.fromJson(response.data!);
   }
@@ -326,13 +354,27 @@ class LightProductionApi {
 
   Future<LightProduction> edit(
     LightProduction task,
-    Map<String, Object?> fields,
-  ) async {
+    Map<String, Object?> fields, {
+    String? draftToken,
+  }) async {
     final response = await _dio.patch<Map<String, dynamic>>(
       '$_path/${task.sessionId}',
       data: {'revision': task.revision, ...fields},
+      options: _draftOptions(draftToken),
     );
     return LightProduction.fromJson(response.data!);
+  }
+
+  Future<void> decideDraft(
+    LightProduction task,
+    String token, {
+    required bool save,
+  }) async {
+    await _dio.post<void>(
+      '$_path/${task.sessionId}/draft-decision',
+      options: _draftOptions(token),
+      data: {'revision': task.revision, 'save': save},
+    );
   }
 
   Future<LightProduction> shotAction(
@@ -390,9 +432,11 @@ class LightProductionApi {
     String action,
     String requestId, {
     String? narrationPreviewId,
+    String? draftToken,
   }) async {
     final response = await _dio.post<Map<String, dynamic>>(
       '$_path/${task.sessionId}/actions',
+      options: _draftOptions(draftToken),
       data: {
         'revision': task.revision,
         'action': action,

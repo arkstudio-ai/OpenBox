@@ -42,7 +42,9 @@ def resolve_quality(quality: str, config, resolution: str | None = None) -> tupl
     offers (the contract exposes 720p on ``medium`` this way).
     """
     tiers = {row.tier: row for row in config.model_tiers.video}
-    tier = tiers.get(quality)
+    configured_quality = {"ultra": "high", "medium": "high"}.get(quality, quality) if getattr(
+        config.model_tiers, "product_video", False) else quality
+    tier = tiers.get(configured_quality)
     requested = (resolution or "").strip().lower() or None
     if tier is None:
         if requested is not None:

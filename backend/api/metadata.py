@@ -153,6 +153,7 @@ def _model_tiers(config) -> dict:
     from agent.llm import validate_reasoning_variant
     from billing.media import quote_generation
     from billing.pricing import catalogue, quote
+    from core.model_tiers import video_quality
 
     rates = catalogue()
 
@@ -174,6 +175,7 @@ def _model_tiers(config) -> dict:
     from tool.video_comfyui import MODEL as comfyui_h3
 
     offered = {m["id"]: m for m in _video_models(config)}
+    product_video = config.model_tiers.product_video
     video = []
     for row in config.model_tiers.video:
         entry = offered.get(row.model)
@@ -203,11 +205,13 @@ def _model_tiers(config) -> dict:
             "resolution": default,
             "prices": prices,
             "currency": currency,
-            **({"replaces_models": [runninghub_h3]} if row.tier == "fast" and row.model == comfyui_h3
+            **({"qualities": {res: video_quality(res) for res in resolutions}} if product_video else {}),
+            **({"replaces_models": [runninghub_h3]} if not product_video and row.tier == "fast" and row.model == comfyui_h3
                and runninghub_h3 not in offered else {}),
         })
 
-    return {"chat": chat, "video": video, **({"product_chat": True} if config.model_tiers.product_chat else {})}
+    return {"chat": chat, "video": video, **({"product_chat": True} if config.model_tiers.product_chat else {}),
+            **({"product_video": True} if product_video else {})}
 
 
 def _video_models(config) -> list[dict]:
@@ -220,7 +224,17 @@ def _video_models(config) -> list[dict]:
     from tool.video_providers import selectable_video_models
 
     settings = config.video_generation
+    if config.model_tiers.product_video:
+        models = {model.id: model for model in selectable_video_models(settings)}
+        return [
+            {"id": row.model, "name": row.label, "channel": models[row.model].channel,
+             "tier": row.label, "resolutions": list(row.resolutions),
+             "max_duration_seconds": models[row.model].max_duration_seconds}
+            for row in config.model_tiers.video if row.model in models
+        ]
     if not settings.models:
+        if settings.model in settings.hidden_models:
+            return []
         return [{
             "id": settings.model,
             "name": settings.model,

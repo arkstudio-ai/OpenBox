@@ -4,10 +4,11 @@ from typing import Literal
 from core.config import OpenBoxConfig, get_config
 from light.mode import LightError
 from tool.video_comfyui import MODEL as COMFYUI_H3
+from tool.video_jusuanhub import MODEL as JUSUANHUB_H3
 from tool.video_providers import declared_model, resolve_route
 from tool.video_runninghub import MODEL as TURBO
 
-VideoTier = Literal["fast", "medium", "high"]
+VideoTier = Literal["low", "fast", "medium", "high"]
 SEEDANCE = "doubao-seedance-2-0-260128"
 ROUTES: dict[VideoTier, tuple[str, str]] = {
     "fast": (TURBO, "768p"),
@@ -24,7 +25,7 @@ def _available(model: str, resolution: str, config: OpenBoxConfig) -> bool:
         return False
     if entry.resolutions and resolution not in entry.resolutions:
         return False
-    required_ratios = {"9:16"} if model == COMFYUI_H3 else {"adaptive", "9:16"}
+    required_ratios = {"9:16"} if model in {COMFYUI_H3, JUSUANHUB_H3} else {"adaptive", "9:16"}
     if entry.ratios and not required_ratios.issubset(entry.ratios):
         return False
     try:
@@ -35,6 +36,8 @@ def _available(model: str, resolution: str, config: OpenBoxConfig) -> bool:
         return False
     if model == COMFYUI_H3:
         return route.channel == "comfyui"
+    if model == JUSUANHUB_H3:
+        return route.channel == "jusuanhub"
     if model == TURBO:
         return route.channel == "runninghub"
     if model == SEEDANCE:
@@ -50,7 +53,7 @@ def comfyui_fast_available(config: OpenBoxConfig) -> bool:
 
 def _comfy_resolution(config: OpenBoxConfig) -> str | None:
     for row in config.model_tiers.video:
-        if row.tier == "fast" and row.model == COMFYUI_H3:
+        if row.model == COMFYUI_H3 and (config.model_tiers.product_video or row.tier == "fast"):
             resolution = row.resolution or config.video_generation.default_resolution
             if _available(COMFYUI_H3, resolution, config):
                 return resolution
@@ -62,17 +65,35 @@ def workbench_fast_available(config: OpenBoxConfig) -> bool:
     return bool(provider and provider.options.get("workers") and comfyui_fast_available(config))
 
 
-def _choice(tier: VideoTier, config: OpenBoxConfig) -> tuple[str, str]:
+def comfyui_choice(config: OpenBoxConfig) -> tuple[str, str] | None:
+    resolution = _comfy_resolution(config)
+    return (COMFYUI_H3, resolution) if resolution else None
+
+
+def _choice(tier: VideoTier, config: OpenBoxConfig, resolution: str | None = None) -> tuple[str, str] | None:
+    if config.model_tiers.product_video:
+        row = next((row for row in config.model_tiers.video if row.tier == tier), None)
+        if row and (resolution is None or resolution in row.resolutions):
+            return row.model, resolution or row.resolution
+        return None
     if tier == "fast" and (resolution := _comfy_resolution(config)):
         return COMFYUI_H3, resolution
-    return ROUTES[tier]
+    return ROUTES.get(tier)
 
 
 def available_tiers(config: OpenBoxConfig | None = None, *, template: str = "") -> list[VideoTier]:
     config = config or get_config()
     available = []
-    for tier in ROUTES:
-        model, resolution = _choice(tier, config)
+    tiers = [row.tier for row in config.model_tiers.video] if config.model_tiers.product_video else ROUTES
+    for tier in tiers:
+        choice = _choice(tier, config)
+        if not choice:
+            continue
+        model, resolution = choice
+        if model in config.video_generation.hidden_models:
+            continue
+        if config.model_tiers.product_video and template == "gallery_wishes" and model != COMFYUI_H3:
+            continue
         if model == COMFYUI_H3 and template in COMFYUI_INCOMPATIBLE_TEMPLATES and not workbench_fast_available(config):
             continue
         if _available(model, resolution, config):
@@ -80,9 +101,39 @@ def available_tiers(config: OpenBoxConfig | None = None, *, template: str = "") 
     return available
 
 
-def resolve_tier(tier: VideoTier) -> tuple[str, str]:
-    config = get_config()
-    model, resolution = _choice(tier, config)
-    if not _available(model, resolution, config):
+def resolve_tier(tier: VideoTier, resolution: str | None = None, *, config: OpenBoxConfig | None = None) -> tuple[str, str]:
+    config = config or get_config()
+    choice = _choice(tier, config, resolution)
+    if not choice or not _available(*choice, config):
         raise LightError("LIGHT_VIDEO_TIER_UNAVAILABLE", "The selected video model is unavailable.", 409)
-    return model, resolution
+    return choice
+
+
+def option_rows(config: OpenBoxConfig, offered: list[VideoTier]) -> dict:
+    if not config.model_tiers.product_video:
+        return {}
+    from api.metadata import _model_tiers
+
+    return {"video_tier_options": [row for row in _model_tiers(config)["video"] if row["tier"] in offered]}
+
+
+def saved_selection(config: OpenBoxConfig, form: dict, model: str | None, resolution: str | None) -> tuple:
+    tier = form.get("video_tier")
+    selected = form.get("video_resolution")
+    if config.model_tiers.product_video and form.get("template") == "gallery_wishes" and (choice := comfyui_choice(config)):
+        return "low", choice[1]
+    if not config.model_tiers.product_video:
+        return tier, selected
+    if model:
+        row = next((row for row in config.model_tiers.video if row.model == model), None)
+        if row and (not resolution or resolution in row.resolutions):
+            return row.tier, resolution or row.resolution
+        return None, None
+    if selected:
+        return tier, selected
+    # Old drafts stored only the guided tier. Translate the legacy local and Wan presets.
+    if tier == "fast" and (choice := comfyui_choice(config)):
+        return "low", choice[1]
+    if tier == "medium":
+        return "high", "720p"
+    return tier, selected

@@ -11,7 +11,7 @@
 from decimal import Decimal
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
 from auth.middleware import get_current_user
@@ -115,10 +115,11 @@ async def example_preview(example_id: str, current_user: dict = Depends(get_curr
 
 
 @router.post("/productions", status_code=201)
-async def create_production(body: production_form.StartForm, current_user: dict = Depends(get_current_user)):
+async def create_production(body: production_form.StartForm, current_user: dict = Depends(get_current_user),
+                            draft_token: str | None = Header(default=None, alias="X-Bossip-Draft", max_length=48)):
     user_id, workspace_id = _scope(current_user)
     try:
-        return await production.create(user_id, workspace_id, body, current_user.get("ui_language"))
+        return await production.create(user_id, workspace_id, body, current_user.get("ui_language"), draft_token=draft_token)
     except light_mode.LightError as exc:
         _raise(exc)
 
@@ -153,9 +154,20 @@ async def get_production(session_id: str, current_user: dict = Depends(get_curre
 
 @router.patch("/productions/{session_id}")
 async def edit_production(session_id: str, body: production_form.EditForm,
-                          current_user: dict = Depends(get_current_user)):
+                          current_user: dict = Depends(get_current_user),
+                          draft_token: str | None = Header(default=None, alias="X-Bossip-Draft", max_length=48)):
     try:
-        return await production.edit(*_scope(current_user), session_id, body)
+        return await production.edit(*_scope(current_user), session_id, body, draft_token=draft_token)
+    except light_mode.LightError as exc:
+        _raise(exc)
+
+
+@router.post("/productions/{session_id}/draft-decision", status_code=204)
+async def decide_production_draft(session_id: str, body: production_form.DraftDecision,
+                                  current_user: dict = Depends(get_current_user),
+                                  draft_token: str = Header(alias="X-Bossip-Draft", min_length=1, max_length=48)):
+    try:
+        await production.decide_draft(*_scope(current_user), session_id, body, draft_token)
     except light_mode.LightError as exc:
         _raise(exc)
 
@@ -171,9 +183,11 @@ async def recognize_menu_dishes(session_id: str, body: dish_import.RecognizeDish
 
 @router.post("/productions/{session_id}/actions")
 async def production_action(session_id: str, body: production_form.FormAction,
-                            current_user: dict = Depends(get_current_user)):
+                            current_user: dict = Depends(get_current_user),
+                            draft_token: str | None = Header(default=None, alias="X-Bossip-Draft", max_length=48)):
     try:
-        return await production.action(*_scope(current_user), session_id, body, current_user.get("ui_language"))
+        return await production.action(*_scope(current_user), session_id, body, current_user.get("ui_language"),
+                                       draft_token=draft_token)
     except light_mode.LightError as exc:
         _raise(exc)
 

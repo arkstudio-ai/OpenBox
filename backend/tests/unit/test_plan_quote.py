@@ -39,17 +39,17 @@ async def test_quote_plan_prices_on_the_server_and_registers_the_plan(default_co
     uid, wid = await seed_scope()
     sid = await _platform_session(uid, wid)
     items = [PlanItem.model_validate(item) for item in [
-        # The model says 5; wan3.0-video at the session's 1080p is 2.70/s → 27.
+        # The model says 5; wan3.0-video at the session's 1080p is 2.50/s → 25.
         {"kind": "generation", "shot": 1, "seconds": 10, "claimed_credits": "5"},
-        {"kind": "generation", "shot": 2, "seconds": 5, "resolution": "720p"},   # 1.40/s → 7
+        {"kind": "generation", "shot": 2, "seconds": 5, "resolution": "720p"},   # 1.20/s → 6
         {"kind": "transcribe", "seconds": 15},                                   # fun-asr 0.05/min, one minute minimum
         {"kind": "compose", "seconds": 15},                                      # 1080p 0.0015/s, billed as 60 s → 0.09
     ]]
     result = await plan_quote.register(sid, items)
-    assert result['total'] == '34.14'
+    assert result['total'] == '31.14'
     stored = await _stored_plan(sid)
-    assert stored["total"] == "34.14" and stored["confirmed_at"] is None and stored["created_at"]
-    assert [row["credits"] for row in stored["items"]] == ["27", "7", "0.05", "0.09"]
+    assert stored["total"] == "31.14" and stored["confirmed_at"] is None and stored["created_at"]
+    assert [row["credits"] for row in stored["items"]] == ["25", "6", "0.05", "0.09"]
     assert stored["items"][0]["model"] == "wan3.0-video" and stored["items"][0]["resolution"] == "1080p"
     assert stored["items"][0]["claimed_credits"] == "5" and "claimed_credits" not in stored["items"][1]
     assert stored["items"][1]["resolution"] == "720p" and stored["items"][3]["resolution"] == "1080p"
@@ -57,7 +57,7 @@ async def test_quote_plan_prices_on_the_server_and_registers_the_plan(default_co
     # An item without a verified price registers nothing; the earlier plan stays.
     with pytest.raises(plan_quote.PlanUnpriced):
         await plan_quote.register(sid, [PlanItem(kind='generation', shot=1, seconds=10, model='no-such-model')])
-    assert (await _stored_plan(sid))["total"] == "34.14"
+    assert (await _stored_plan(sid))["total"] == "31.14"
     for action in ('estimate', 'quote_plan'):
         with pytest.raises(ValueError):
             vp.VideoGenerateArgs(action=action, prompt='shot')
@@ -172,7 +172,7 @@ async def test_gate_only_bites_on_the_confirming_option_and_marks_confirmation(d
     assert await plan_quote.gate_answer(sid, questions, [["可以"], ["可以"]]) is None
     await plan_quote.register(sid, [PlanItem(kind="generation", shot=1, seconds=10)])
     assert (await plan_quote.gate_answer(sid, questions, [["可以"], ["需要修改"]])) is None
-    assert (await plan_quote.gate_answer(sid, questions, [["可以"], ["可以"]]))["total"] == "27"
+    assert (await plan_quote.gate_answer(sid, questions, [["可以"], ["可以"]]))["total"] == "25"
     async with get_db_session() as db:
         row = await db.get(SessionRow, sid)
         plan_quote.mark_confirmed(row, questions, [["可以"], ["需要修改"]])
@@ -183,7 +183,7 @@ async def test_gate_only_bites_on_the_confirming_option_and_marks_confirmation(d
         row = await db.get(SessionRow, sid)
     view = await plan_quote.view(row)
     assert set(view) == {"total", "items", "exceeds_cap", "balance_sufficient", "shortfall", "created_at", "confirmed_at"}
-    assert view["total"] == "27" and view["exceeds_cap"] is False and view["confirmed_at"].endswith("Z")
+    assert view["total"] == "25" and view["exceeds_cap"] is False and view["confirmed_at"].endswith("Z")
     assert await plan_quote.view(SimpleNamespace(id="x", plan_quote=None)) is None
 
 

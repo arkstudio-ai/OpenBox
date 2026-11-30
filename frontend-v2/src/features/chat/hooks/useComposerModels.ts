@@ -51,6 +51,7 @@ export function useComposerModels({
   const chatTiers = config?.model_tiers?.chat ?? EMPTY_CHAT_TIERS
   const videoTiers = config?.model_tiers?.video ?? EMPTY_VIDEO_TIERS
   const productChat = config?.model_tiers?.product_chat === true
+  const productVideo = config?.model_tiers?.product_video === true
   const allowedSessionModel = !productChat || chatTiers.some((row) => row.model === sessionModel)
     ? sessionModel : undefined
 
@@ -65,7 +66,9 @@ export function useComposerModels({
     sessionVideoResolution,
     sessionKey,
     fallback: config?.default_video_model ?? videoModels[0]?.id,
-    resolutionFallback: config?.default_video_resolution,
+    resolutionFallback: (productVideo && sessionVideoModel
+      ? videoTiers.find((row) => row.model === sessionVideoModel)?.resolution
+      : undefined) ?? config?.default_video_resolution,
     // Each model's own tiers, so a pick made on one model is not carried onto
     // another that does not offer it.
     resolutionsByModel: Object.fromEntries(videoModels.map((model) => [model.id, model.resolutions])),
@@ -82,10 +85,12 @@ export function useComposerModels({
   // the model must match and the resolution must be one the tier offers,
   // since a tier is a model plus the resolutions it lets you pick.
   const activeChatRow = chatTiers.find((row) => row.model === chat.activeId)
+  const selectedResolution = productVideo && !video.pending && sessionVideoModel && sessionVideoResolution
+    ? sessionVideoResolution : video.activeResolution
   const activeVideoTier = videoTiers.find(
     (row) =>
       row.model === video.activeId &&
-      (row.resolutions.length === 0 || row.resolutions.includes(video.activeResolution ?? "")),
+      (row.resolutions.length === 0 || row.resolutions.includes(selectedResolution ?? "")),
   )?.tier
 
   const pickChatTier = (tier: ChatTier) => {
@@ -116,6 +121,7 @@ export function useComposerModels({
     tiers: {
       chat: chatTiers,
       video: videoTiers,
+      productVideo,
       activeChat: activeChatRow?.tier,
       activeVideo: activeVideoTier,
       productChat,

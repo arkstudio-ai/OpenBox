@@ -40,7 +40,7 @@ ShopName = Annotated[str, StringConstraints(strip_whitespace=True, max_length=80
 
 TEMPLATES = {
     "video": {
-        "": "自由生成。根据素材和文案制作一段约 10 秒的竖屏视频。",
+        "": "自由生成。根据素材、文案与成片时长设置制作竖屏视频。",
         "wok": "烟火气特写。开场直接用最有吸引力的动作，接制作过程、成品揭晓，共三个约 5 秒的新镜头。",
         GALLERY_WISHES: "《画廊里的三个愿望》。用用户的商品照片、品牌和文案复刻约38秒的竖屏画廊反转广告。",
         silk_road.TEMPLATE: "《丝路留香》，约 62 秒超宽银幕。参考原片的镜头和转场，用当前素材适配人物、场景和剧情。",
@@ -97,6 +97,7 @@ class FormFields(BaseModel):
     asset_ids: list[AssetId] | None = Field(default=None, max_length=10)
     template: str | None = Field(default=None, max_length=32)
     poster_title: str | None = Field(default=None, max_length=120)
+    poster_subtitle: str | None = Field(default=None, max_length=240)
     script: str | None = Field(default=None, max_length=2400)
     reference_copy: str | None = Field(default=None, max_length=GALLERY_REFERENCE_COPY_LIMIT)
     product_name: str | None = Field(default=None, max_length=36)
@@ -120,6 +121,9 @@ class EditForm(FormFields):
     output_language: str | None = Field(default=None, max_length=80)
     page: Page | None = None
     video_tier: VideoTier | None = None
+    video_resolution: str | None = Field(default=None, max_length=16)
+    video_duration: int | None = Field(default=None, ge=0, le=180)
+    replace_same_dishes: bool | None = None
     chat_tier: ChatTier | None = None
     music_style: MusicStyle | None = None
     reference_example_id: str | None = Field(default=None, max_length=64)
@@ -142,6 +146,11 @@ class FormAction(BaseModel):
     request_id: str = Field(min_length=16, max_length=48, pattern=r"^[a-zA-Z0-9_-]+$")
 
 
+class DraftDecision(BaseModel):
+    revision: int = Field(ge=1)
+    save: bool
+
+
 def initial_form(entry: EntryId, shop: str, brief: str) -> dict:
     return {
         "revision": 1, "page": "materials", "shop": shop, "brief": brief,
@@ -153,6 +162,48 @@ def initial_form(entry: EntryId, shop: str, brief: str) -> dict:
     }
 
 
+def template_duration(form: dict, *, has_reference: bool = False) -> float | None:
+    recipe = form.get("template_recipe") or {}
+    timing = recipe.get("rhythm") or recipe
+    if isinstance(seconds := timing.get("seconds"), (int, float)) and seconds > 0:
+        return seconds
+    if template := form.get("template"):
+        from light import commercial_plan
+
+        if template == GALLERY_WISHES:
+            return gallery_recipe()["reference"]["duration_sec"]
+        return {
+            silk_road.TEMPLATE: silk_road.DURATION,
+            product_story_plan.TEMPLATE: sum(beat.frames for beat in commercial_plan.BEATS) / commercial_plan.FPS,
+            shortcut_plan.TEMPLATE: sum(shortcut_plan.DURATIONS),
+            wan_story.TEMPLATE: sum(wan_story.DURATIONS),
+            remake_case.TEMPLATE: 30,
+            "wok": 15,
+        }.get(template)
+    return form.get("reference_duration") if has_reference else None
+
+
+def target_duration(form: dict, *, has_reference: bool = False) -> int | None:
+    # Authored templates keep their own timeline unless the user overrides it.
+    if form.get("video_duration"):
+        return form["video_duration"]
+    if not form.get("template") and not has_reference:
+        return 15
+    return None
+
+
+def duration_direction(form: dict) -> str:
+    run = form.get("run") or {}
+    seconds = run.get("target_duration")
+    if not seconds:
+        return ""
+    if run.get("action") == "prepare":
+        return f" Plan a finished video of {seconds} seconds and allocate that time across its shots. "
+    return (f" The requested finished video is {seconds} seconds. Replan the timing to fit. "
+            "Split filming into supported shot lengths and set explicit durations in the final IMS timeline. "
+            "Always submit the final video_compose timeline, even when one shot would suffice. ")
+
+
 def prompt_data(form: dict) -> str:
     data = {key: form[key] for key in (
         "revision", "shop", "brief", "asset_ids", "template", "script", "dishes", "keep_original", "notes",
@@ -162,6 +213,10 @@ def prompt_data(form: dict) -> str:
                     reference_copy=form.get("reference_copy", ""))
     if "poster_title" in form:
         data["poster_title"] = form["poster_title"]
+    if "poster_subtitle" in form:
+        data["poster_subtitle"] = form["poster_subtitle"]
+    if "poster_brief" in form:
+        data["poster_brief"] = form["poster_brief"]
     if form.get("template_ref"):
         data["template_ref"] = form["template_ref"]
     if form.get("video_tier") and form["template"] in VIDEO_TIER_TEMPLATES:
@@ -194,6 +249,8 @@ _INPUT_LABELS = {
 def prompt_label(entry: str, action: str, lang: str | None, has_script: bool) -> str:
     labels = _INPUT_LABELS.get(lang, _INPUT_LABELS["zh-CN"])
     if action == "prepare":
+        if entry == "poster":
+            return {"en-US": "Draft the poster copy.", "vi-VN": "Soạn nội dung áp phích."}.get(lang, "请起草海报文案。")
         return labels[2 if entry == "menu" else int(has_script)]
     return labels[3 + tuple(TEMPLATES).index(entry)]
 
@@ -354,7 +411,7 @@ def edition_instruction(form: dict, action: str) -> str:
     data = json.dumps(recipe, ensure_ascii=False)
     return (operation + "\n以下模板描述仅用于创作，按本次用户输入改编。样片仅供浏览。"
             + "\n模板创作资料 " + data + "\n当次已确认输入 " + prompt_data(form)
-            + "\n" + video_language.task_direction(form))
+            + "\n" + video_language.task_direction(form) + duration_direction(form))
 
 
 def turn_instruction(session, action: str) -> str:
@@ -421,7 +478,7 @@ _ARTWORK_NAMES = {"zh": "Simplified Chinese", "en": "English", "vi": "Vietnamese
 
 def artwork_language(form: dict, lang: str | None) -> video_language.Language:
     approved_copy = "\n".join(filter(None, [
-        form.get("script"), form.get("poster_title"), form.get("notes"),
+        form.get("script"), form.get("poster_title"), form.get("poster_subtitle"), form.get("notes"),
         *(item["name"] for item in form.get("dishes") or []),
     ]))
     return video_language.for_form({"reference_copy": approved_copy, "brief": form.get("brief")}, lang)
@@ -454,6 +511,11 @@ def prepare_prompt(entry: str, form: dict) -> str:
             "only when the dish name can be translated reliably. Do not invent dishes or prices. "
             "Save the editable dish rows with the light_production_form tool. If nothing is legible, save an empty list."
         )
+    elif entry == "poster":
+        task = ("Draft an editable headline, an optional subtitle and concise selling points from poster_brief, "
+                "shop, confirmed facts and the chosen example's layout. Preserve the merchant's prices, products "
+                "and promotion conditions. Do not invent claims. Put the selling points in script and use an empty "
+                "subtitle when the chosen layout has no place for one.")
     else:
         task = (
             "Draft or refine short video copy using the shop name, the brief, and the actual selected materials. "
@@ -469,10 +531,12 @@ def prepare_prompt(entry: str, form: dict) -> str:
                 "Leave the exported soundtrack to the separate music setting and do not promise a silent export."
             )
     promotion = PROMOTION_GUIDANCE if form.get("promotion_brief") else ""
+    fields = {"menu": "dishes", "poster": "poster_title, poster_subtitle and script"}.get(entry, "script")
     return (
         f"Prepare the editable form only. {task} Use action=update and revision={form['revision']}. "
-        f"{promotion}"
-        "Save only script (video/footage) or dishes (menu). If needed, reveal light_production_form with capability_search. "
+        f"{promotion}{duration_direction(form)}"
+        f"Save only {fields}. "
+        "If needed, reveal light_production_form with capability_search. "
         "Do not generate or render media, "
         "ask for confirmation, or place the draft only in your reply. "
         f"Template recipe: {TEMPLATES[entry][form['template']]}\nForm: {prompt_data(form)}"
@@ -523,16 +587,22 @@ def render_prompt(entry: str, form: dict, job_prefix: str, existing: list[dict])
                     "prepare it with music_search and pass its ID as music.track_id. If no suitable "
                     "recording is available, submit without music so the App can choose a fallback."
                 )
-        else:
+        elif not (form.get("run") or {}).get("target_duration"):
             task += " A complete single shot may be attached directly."
         if (form.get("run") or {}).get("video_model") == COMFYUI_H3:
             task += (
-                " Fast tier uses ComfyUI MiniMax H3. Load comfyui-h3 for prompt writing and reference roles. "
+                " The selected local video route uses ComfyUI MiniMax H3. Load comfyui-h3 for prompt writing and reference roles. "
                 "For source-video timing or motion use reference_video, optionally with reference_image. "
                 "To match a speaker across shots, reuse their approved reference_audio with reference_image or reference_video, "
                 "binding its <Audio N> to the speaker and providing the new lines in native dialogue tags. "
                 "Use frame roles for actual opening or ending stills. When the active model routing supports it, "
                 "submit these together with reference_video to preserve both composition and motion."
+            )
+        elif (form.get("run") or {}).get("video_model") == "JusuanHub-MiniMax-H3":
+            task += (
+                " The selected cloud tier uses fixed aspect ratios, 5–15 seconds, and a native audio track. "
+                "Use 9:16 for portraits. For wordless shots use no_speech=true and keep ambience. "
+                "Use first_frame plus optional last_frame, or visual/audio references as a distinct mode."
             )
         elif form.get("video_tier") == "fast":
             task += (
@@ -614,10 +684,12 @@ def render_prompt(entry: str, form: dict, job_prefix: str, existing: list[dict])
             )
             if (form.get("run") or {}).get("creative_motion"):
                 tools += ", video_generate"
+                model = (form.get("run") or {}).get("video_model")
+                ratio = "9:16" if model in {COMFYUI_H3, "JusuanHub-MiniMax-H3"} else "adaptive"
                 task += (
                     "When animation improves a cut, animate one graphic with video_generate. "
                     "Use the selected video tier: omit model/resolution, set duration=5, "
-                    "ratio=adaptive, generate_audio=true, and choose the actual prepared image or original "
+                    f"ratio={ratio}, generate_audio=true, no_speech=true, and choose the actual prepared image or original "
                     "capture as first_frame (or use an actual matching last_frame when helpful). Keep deliberate "
                     "lettering still if animating it would warp the text. Connect pictures by action, scale or "
                     "color. Keep generated audio muted and select only the interval that helps the edit. "
@@ -635,8 +707,9 @@ def render_prompt(entry: str, form: dict, job_prefix: str, existing: list[dict])
         tools = "image_gen"
         task = (
             "Use image_gen to create one finished portrait promotional poster. Use the selected example's layout, "
-            "typographic hierarchy and visual treatment as guidance. Use the form's poster_title as the exact headline, "
-            "script as the promotional copy and shop as the signature. Keep those words and names accurate, including "
+            "typographic hierarchy and visual treatment as guidance. Use poster_title as the exact headline, "
+            "poster_subtitle as the optional subheading, script as the promotional copy and shop as the signature. "
+            "Keep those words and names accurate, including "
             "diacritics. Leave unspecified information out. Never invent a price, offer, date, address or phone number. "
             "Pass relevant selected photo asset IDs as input_images and preserve the recognizable product and setting. "
             "If there are no photos, choose a fitting visual treatment based on the brief. Integrate typography with "
@@ -658,7 +731,7 @@ def render_prompt(entry: str, form: dict, job_prefix: str, existing: list[dict])
     promotion = PROMOTION_GUIDANCE if form.get("promotion_brief") else ""
     return (
         "I confirmed the current form and pressed Generate in the app. Start production now. "
-        f"{task} {promotion}Reveal {tools} with capability_search if necessary. You already have confirmation. "
+        f"{task} {promotion}{duration_direction(form)}Reveal {tools} with capability_search if necessary. You already have confirmation. "
         "Do not ask another Question or use examples/settings from old turns. Use the current form below "
         "and the library example, if the owner selected one for this task. "
         f"Use stable idempotency keys under '{job_prefix}' with ':shot1', ':shot2' etc. and ':final' for composition. "

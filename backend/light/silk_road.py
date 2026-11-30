@@ -171,15 +171,16 @@ def shot_request(prefix, index, shot, plan, ref, product_refs, *, cast_ref=None,
 
 def framed_shot_request(prefix, index, plan, frames, *, model=None, resolution=RESOLUTION):
     from light.wan_story import MODEL
+    from tool.video_jusuanhub import MODEL as JUSUANHUB_H3
     from tool.video_production import VideoGenerateArgs, VideoInputRef
 
     shot = case()["shots"][index - 1]
     span = max(section["end"] for section in case()["cuts"] if section["take"] == shot["name"])
     model = model or MODEL
-    minimum = {TURBO: 5, SEEDANCE: 4}.get(model, 2)
+    minimum = {TURBO: 5, JUSUANHUB_H3: 5, SEEDANCE: 4}.get(model, 2)
     return VideoGenerateArgs(
-        action="submit", model=model, resolution=resolution, ratio="adaptive",
-        duration=max(minimum, math.ceil(span)), generate_audio=model == TURBO, watermark=False, no_speech=True,
+        action="submit", model=model, resolution=resolution, ratio="21:9" if model == JUSUANHUB_H3 else "adaptive",
+        duration=max(minimum, math.ceil(span)), generate_audio=model in {TURBO, JUSUANHUB_H3}, watermark=False, no_speech=True,
         seed=31952026 if model == MODEL else None, idempotency_key=f"{prefix}:shot{index}", shot=index,
         input_assets=[VideoInputRef(asset_id=asset, role=role) for role, asset in frames.items()],
         prompt=animate_endpoints(plan.world, index),

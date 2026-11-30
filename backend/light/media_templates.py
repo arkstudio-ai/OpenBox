@@ -41,7 +41,7 @@ _BUILTIN_VIDEO = {
 BUILTIN_VIDEO = {key: card for key, card in _BUILTIN_VIDEO.items() if key not in RETIRED_VIDEO_TEMPLATES}
 _MEDIA_FIELDS = (
     "shop", "brief", "script", "product_name", "poster_title", "dishes", "reference_copy", "notes",
-    "keep_original", "promotion_brief", "output_language", "perfect_film", "video_tier", "music_style",
+    "keep_original", "promotion_brief", "output_language", "perfect_film", "video_tier", "video_resolution", "music_style",
     "beat_music", "redo_narration", "creative_effects",
 )
 

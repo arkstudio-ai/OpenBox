@@ -169,7 +169,7 @@ async def test_revert_and_disable(admin):
                                                                 "expected_revision": 1, "status": "disabled", "confirm_disable": True})
         assert off.status_code == 200
         assert media.quote_generation("wan3.0-video", "480p", 2).credits is None
-        assert media.quote_generation("wan3.0-video", "720p", 2).credits == Decimal("2.80")
+        assert media.quote_generation("wan3.0-video", "720p", 2).credits == Decimal("2.40")
         row = next(r for r in (await client.get("/api/admin/pricing")).json()["items"] if r["key"] == key)
         assert "disabled" in row["flags"] and "unpriced" not in row["flags"]
         back = await client.post(f"/api/admin/pricing/{key}/revert", json={"request_key": uuid.uuid4().hex, "reason": "恢复",

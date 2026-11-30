@@ -3,6 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/i18n/i18n.dart';
+import '../../../shared/models/app_config.dart';
+import '../../../shared/widgets/app_dialog.dart';
+import '../../chat/widgets/composer/picker_sheets.dart';
 import 'production_api.dart';
 import 'production_media.dart';
 
@@ -256,48 +259,76 @@ class ProductionTemplates extends ConsumerWidget {
   }
 }
 
+String? productionVideoLabel(
+  I18nState i18n,
+  List<VideoTierRow> options,
+  ProductionVideoTier? tier,
+  String? resolution,
+) {
+  final row = options.where((item) => item.tier == tier?.name).firstOrNull;
+  if (row == null) return null;
+  final quality = videoQualityLabel(i18n, row, resolution ?? row.resolution);
+  return [
+    videoTierLabel(i18n, row),
+    if (quality.isNotEmpty) quality,
+  ].join(' · ');
+}
+
 class ProductionTierPicker extends ConsumerWidget {
   const ProductionTierPicker({
     super.key,
     required this.selected,
     required this.available,
     required this.onChoose,
+    this.options = const [],
+    this.selectedResolution,
+    this.onChooseProduct,
     this.forInsert = false,
   });
 
   final ProductionVideoTier? selected;
   final Set<ProductionVideoTier> available;
   final ValueChanged<ProductionVideoTier>? onChoose;
+  final List<VideoTierRow> options;
+  final String? selectedResolution;
+  final void Function(ProductionVideoTier, String)? onChooseProduct;
   final bool forInsert;
 
   Future<void> _open(BuildContext context, I18nState i18n) async {
+    if (options.isNotEmpty) {
+      await showProductVideoTierPicker(
+        context,
+        i18n,
+        options,
+        selectedTier: selected?.name,
+        selectedResolution: selectedResolution,
+        onPick: (row, resolution) {
+          final tier = ProductionVideoTier.fromId(row.tier);
+          if (tier != null &&
+              (tier != selected || resolution != selectedResolution)) {
+            onChooseProduct?.call(tier, resolution);
+          }
+        },
+      );
+      return;
+    }
+    const legacyTiers = [
+      ProductionVideoTier.fast,
+      ProductionVideoTier.medium,
+      ProductionVideoTier.high,
+    ];
     final title = i18n.t('light:production.videoTier.title');
     final theme = context.tokens;
-    final tier = await showModalBottomSheet<ProductionVideoTier>(
-      context: context,
-      backgroundColor: theme.bg,
-      isScrollControlled: true,
-      useSafeArea: true,
-      showDragHandle: true,
-      builder: (sheet) => SafeArea(
-        top: false,
-        minimum: const EdgeInsets.fromLTRB(18, 0, 18, 8),
-        child: ListView(
-          shrinkWrap: true,
+    final tier = await showAppSheet<ProductionVideoTier>(
+      context,
+      (sheet) => AppDialogFrame(
+        title: title,
+        sheet: true,
+        body: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-              child: Text(
-                title,
-                style: TextStyle(
-                  fontSize: 19,
-                  fontWeight: FontWeight.w800,
-                  color: theme.ink,
-                ),
-              ),
-            ),
-            for (final item in ProductionVideoTier.values) ...[
-              if (item != ProductionVideoTier.values.first)
+            for (final item in legacyTiers) ...[
+              if (item != legacyTiers.first)
                 Divider(height: 1, color: theme.hair),
               ListTile(
                 key: Key('production-model-${item.name}'),
@@ -315,7 +346,7 @@ class ProductionTierPicker extends ConsumerWidget {
                     : null,
               ),
             ],
-            if (available.length < ProductionVideoTier.values.length)
+            if (available.length < legacyTiers.length)
               Padding(
                 padding: const EdgeInsets.fromLTRB(4, 6, 4, 8),
                 child: Text(
@@ -335,14 +366,19 @@ class ProductionTierPicker extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final i18n = ref.watch(i18nProvider);
+    final value = options.isEmpty
+        ? selected?.label(i18n)
+        : productionVideoLabel(i18n, options, selected, selectedResolution);
+    final enabled = options.isEmpty
+        ? onChoose != null
+        : onChooseProduct != null;
     return ProductionSettingRow(
       key: const Key('production-tier-picker'),
       icon: Icons.movie_creation_outlined,
       label: i18n.t('light:production.videoTier.title'),
       detail: forInsert ? i18n.t('light:production.videoTier.forInsert') : null,
-      value:
-          selected?.label(i18n) ?? i18n.t('light:production.videoTier.choose'),
-      onTap: onChoose == null ? null : () => _open(context, i18n),
+      value: value ?? i18n.t('light:production.videoTier.choose'),
+      onTap: enabled ? () => _open(context, i18n) : null,
     );
   }
 }
@@ -354,29 +390,14 @@ Future<ProductionMusic?> chooseProductionMusic(
 ) {
   final theme = context.tokens;
   final title = i18n.t('light:production.music.title');
-  return showModalBottomSheet<ProductionMusic>(
-    context: context,
-    backgroundColor: theme.bg,
-    isScrollControlled: true,
-    useSafeArea: true,
-    showDragHandle: true,
-    builder: (sheet) => SafeArea(
-      top: false,
-      minimum: const EdgeInsets.fromLTRB(18, 0, 18, 8),
-      child: ListView(
-        shrinkWrap: true,
+  return showAppSheet<ProductionMusic>(
+    context,
+    (sheet) => AppDialogFrame(
+      title: title,
+      sheet: true,
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-            child: Text(
-              title,
-              style: TextStyle(
-                fontSize: 19,
-                fontWeight: FontWeight.w800,
-                color: theme.ink,
-              ),
-            ),
-          ),
           for (final style in ProductionMusic.values) ...[
             if (style != ProductionMusic.values.first)
               Divider(height: 1, color: theme.hair),
@@ -590,9 +611,9 @@ class ProductionDishes extends ConsumerWidget {
   final ValueChanged<List<ProductionDish>> onChange;
 
   Future<void> _edit(BuildContext context, int? index) async {
-    final edited = await showDialog<ProductionDish>(
-      context: context,
-      builder: (_) => _DishDialog(dish: index == null ? null : dishes[index]),
+    final edited = await showAppDialog<ProductionDish>(
+      context,
+      (_) => _DishDialog(dish: index == null ? null : dishes[index]),
     );
     if (edited == null || !context.mounted) return;
     final next = [...dishes];
@@ -673,16 +694,13 @@ class _DishDialogState extends ConsumerState<_DishDialog> {
   @override
   Widget build(BuildContext context) {
     final i18n = ref.watch(i18nProvider);
-    return AlertDialog(
-      title: Text(
-        i18n.t(
-          widget.dish == null
-              ? 'light:production.addDish'
-              : 'light:production.editDish',
-        ),
+    return AppDialogFrame(
+      title: i18n.t(
+        widget.dish == null
+            ? 'light:production.addDish'
+            : 'light:production.editDish',
       ),
-      scrollable: true,
-      content: Column(
+      body: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           TextField(

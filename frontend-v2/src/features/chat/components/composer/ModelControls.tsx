@@ -38,16 +38,19 @@ export function ModelControls({ choices, chatOnly = false }: Props) {
   const videoName = (id: string | undefined) => videoModels.find((m) => m.id === id)?.name ?? id ?? ""
   const videoTierOptions = tiers.video.map((row) => ({
     tier: row.tier,
-    label: row.label || t(`tier.video.${row.tier}`),
-    hint: videoName(row.model),
-    description: row.description || undefined,
+    label: tiers.productVideo ? t(`tier.video.product.${row.tier}`, { defaultValue: row.label })
+      : row.label || t(`tier.video.${row.tier}`),
+    hint: tiers.productVideo ? "" : videoName(row.model),
+    description: tiers.productVideo ? undefined : row.description || undefined,
     defaultChip: row.resolution,
-    chips: row.resolutions.map((resolution) => ({
-      id: resolution,
-      label: resolution,
-    })),
+    chips: row.resolutions.map((resolution) => {
+      const quality = row.qualities?.[resolution]
+      const price = row.prices?.[resolution]
+      return { id: resolution, label: tiers.productVideo ? t(`tier.video.quality.${quality ?? "standard"}`) : resolution,
+        note: tiers.productVideo && price ? t("tier.video.perSecond", { price }) : undefined }
+    }),
   }))
-  const videoFallbackLabel = [videoName(video.activeId), video.activeResolution ?? ""]
+  const videoFallbackLabel = tiers.productVideo ? t("tier.video.pick") : [videoName(video.activeId), video.activeResolution ?? ""]
     .filter(Boolean)
     .join(" ")
 
@@ -95,7 +98,7 @@ export function ModelControls({ choices, chatOnly = false }: Props) {
         fallbackLabel={videoFallbackLabel}
         onPick={tiers.pickVideo}
         catalogue={
-          isAdmin
+          isAdmin && !tiers.productVideo
             ? (close) => (
                 <VideoModelMenuRows
                   models={videoModels}
@@ -110,7 +113,7 @@ export function ModelControls({ choices, chatOnly = false }: Props) {
             : undefined
         }
       />
-    ) : (
+    ) : tiers.productVideo ? null : (
       <VideoModelPicker
         models={videoModels}
         activeId={video.activeId}
@@ -121,7 +124,7 @@ export function ModelControls({ choices, chatOnly = false }: Props) {
 
   return (
     <>
-      {chatControl}
+      {(!chatOnly || tiers.productChat) && chatControl}
       {!tiers.productChat && (chatTierOptions.length === 0 || isAdmin) && (
         <ReasoningPicker
           variants={reasoning.variants}
@@ -133,7 +136,7 @@ export function ModelControls({ choices, chatOnly = false }: Props) {
       {/* Beside the chat model on purpose — the two are picked independently,
           and a person setting up a video turn expects to choose both in one
           place. */}
-      {!chatOnly && videoControl}
+      {(!chatOnly || tiers.productVideo) && videoControl}
     </>
   )
 }

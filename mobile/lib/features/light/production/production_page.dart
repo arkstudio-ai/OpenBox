@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -10,7 +11,9 @@ import '../../../shared/api/api_error.dart';
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/download/asset_download.dart';
 import '../../../shared/i18n/i18n.dart';
+import '../../../shared/models/app_config.dart';
 import '../../../shared/router/paths.dart';
+import '../../../shared/widgets/app_dialog.dart';
 import '../../../shared/widgets/toast.dart';
 import '../../chat/state/chat_session_controller.dart';
 import '../../chat/state/config_providers.dart';
@@ -44,8 +47,16 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
   final _shop = TextEditingController();
   final _script = TextEditingController();
   final _posterTitle = TextEditingController();
+  final _posterSubtitle = TextEditingController();
   final _productName = TextEditingController();
   final _pending = <String, Object?>{};
+  final _draftToken = productionRequestId();
+  late bool _newDraft = widget.sessionId.isEmpty;
+  bool _draftAttached = false;
+  String _defaultDraftShop = '';
+  bool _confirmingExit = false;
+  bool _leaving = false;
+  (int, Offset)? _edgeBack;
   LightProduction? _task;
   Future<LightProduction>? _creating;
   Future<bool>? _saving;
@@ -69,6 +80,10 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
   I18nState get _i18n => ref.read(i18nProvider);
   String get _sessionId => _task?.sessionId ?? widget.sessionId;
   bool get _imagesOnly => _task?.kind.imagesOnly ?? false;
+  bool get _asksBeforeExit =>
+      _task?.status == 'draft' ||
+      (_task?.working == true &&
+          const {'copy', 'recognize'}.contains(_task?.phase));
   List<ProductionDish> get _dishes =>
       _pending['dishes'] is List<Map<String, String>>
       ? (_pending['dishes']! as List<Map<String, String>>)
@@ -81,6 +96,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     super.initState();
     final initial = widget.initial;
     if (initial != null && initial.sessionId == widget.sessionId) {
+      if (_newDraft) _defaultDraftShop = initial.shop;
       _readTask(initial);
     }
     if (_sessionId.isNotEmpty) unawaited(_refresh());
@@ -107,6 +123,10 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     if (!_pending.containsKey('poster_title') &&
         _posterTitle.text.trim() != task.posterTitle) {
       _posterTitle.text = task.posterTitle;
+    }
+    if (!_pending.containsKey('poster_subtitle') &&
+        _posterSubtitle.text.trim() != task.posterSubtitle) {
+      _posterSubtitle.text = task.posterSubtitle;
     }
     final field = task.remake ? 'reference_copy' : 'script';
     final copy = task.remake ? task.referenceCopy : task.script;
@@ -246,7 +266,11 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
   void _notify(Object error) =>
       ref.read(toastProvider.notifier).error(productionErrorText(_i18n, error));
 
-  void _stage(String key, Object? value) {
+  void _stage(
+    String key,
+    Object? value, {
+    Map<String, Object?> also = const {},
+  }) {
     if (!mounted) return;
     setState(() {
       if (_sessionId.isEmpty &&
@@ -256,12 +280,19 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
       } else {
         _pending[key] = value;
       }
+      _pending.addAll(also);
     });
+    _scheduleSave();
+  }
+
+  void _scheduleSave() {
     _autosave?.cancel();
-    _autosave = Timer(
-      const Duration(milliseconds: 480),
-      () => unawaited(_flush()),
-    );
+    if (_pending.isNotEmpty && !_confirmingExit) {
+      _autosave = Timer(
+        const Duration(milliseconds: 480),
+        () => unawaited(_flush()),
+      );
+    }
   }
 
   Future<bool> _flush() {
@@ -273,12 +304,30 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     final task = _task!;
     if (task.sessionId.isNotEmpty) return task;
     return _creating ??= _api
-        .create(task.kind, brief: task.brief)
+        .create(task.kind, brief: task.brief, draftToken: _draftToken)
         .then((saved) {
+          _draftAttached = true;
           _receive(saved);
           return saved;
         })
         .whenComplete(() => _creating = null);
+  }
+
+  Future<LightProduction> _edit(
+    LightProduction task,
+    Map<String, Object?> fields,
+  ) async {
+    if (task.sessionId.isEmpty) task = await _ensureDraft();
+    final editing = task.status == 'draft';
+    final updated = await _api.edit(
+      task,
+      fields,
+      draftToken: editing ? _draftToken : null,
+    );
+    if (editing) {
+      _draftAttached = true;
+    }
+    return updated;
   }
 
   Future<bool> _saveEdits() async {
@@ -287,7 +336,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
       try {
         final task = await _ensureDraft();
         if (!mounted) return false;
-        final saved = await _api.edit(task, changes);
+        final saved = await _edit(task, changes);
         if (!mounted) return false;
         if (changes.containsKey('chat_tier')) {
           ref.invalidate(pickedModelProvider(task.sessionId));
@@ -299,7 +348,16 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
             changes.containsKey('video_tier')) {
           ref.invalidate(chatSessionProvider(task.sessionId));
         }
+        final videoSelectionChanged =
+            changes.containsKey('video_resolution') &&
+            (changes['video_tier'] != _pending['video_tier'] ||
+                changes['video_resolution'] != _pending['video_resolution']);
         for (final change in changes.entries) {
+          if (videoSelectionChanged &&
+              (change.key == 'video_tier' ||
+                  change.key == 'video_resolution')) {
+            continue;
+          }
           if (_pending[change.key] == change.value) _pending.remove(change.key);
         }
         _receive(saved);
@@ -338,19 +396,31 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
   }
 
   Future<void> _send(String action) async {
-    final task = _task!;
+    final task = await _ensureDraft();
     final previous = _request;
     final same =
         previous?.action == action && previous?.revision == task.revision;
     final id = same ? previous!.id : productionRequestId();
     _request = (action: action, id: id, revision: task.revision);
-    final updated = await _api.action(task, action, id);
+    final preparing = action == 'prepare';
+    final updated = await _api.action(
+      task,
+      action,
+      id,
+      draftToken: preparing ? _draftToken : null,
+    );
+    if (preparing) {
+      _draftAttached = true;
+    } else {
+      _newDraft = false;
+      _draftAttached = false;
+    }
     _request = null;
     _receive(updated);
   }
 
   Future<void> _goTo(String page) async =>
-      _receive(await _api.edit(await _ensureDraft(), {'page': page}));
+      _receive(await _edit(_task!, {'page': page}));
 
   Future<void> _prepareReview() async {
     if (!mounted) return;
@@ -362,7 +432,8 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     final needsCopy = review.remake
         ? !review.remakePrepared
         : !review.kind.imagesOnly && review.script.isEmpty;
-    if (menuNeedsReading ||
+    if (review.kind == ProductionKind.poster ||
+        menuNeedsReading ||
         (needsCopy &&
             !review.manualPreparation &&
             review.template != galleryWishes)) {
@@ -376,7 +447,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
       final task = _task!;
       final advance = task.kind == ProductionKind.video && !task.templateTrial;
       _receive(
-        await _api.edit(task, {
+        await _edit(task, {
           'reference_example_id': id,
           if (advance) 'page': 'review',
         }),
@@ -401,7 +472,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
         }
       case 'style':
         _receive(
-          await _api.edit(task, {
+          await _edit(task, {
             'page': 'review',
             if (skip) ...{'template': '', 'reference_example_id': ''},
           }),
@@ -422,33 +493,96 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     );
     if (!mounted) return;
     if (rendered != null) {
+      _newDraft = false;
+      _draftAttached = false;
       _receive(rendered);
     } else {
       await _refresh();
     }
   }
 
-  void _leave() {
-    if (context.canPop()) {
-      context.pop();
-    } else {
-      context.go(Paths.home);
-    }
-  }
-
-  Future<void> _back() async {
-    if (_task == null) {
-      _leave();
-      return;
-    }
-    await _perform(() async {
-      final task = _task!;
-      if (task.status != 'draft' || task.page == 'materials') {
-        _leave();
+  void _leave({bool home = false}) {
+    setState(() => _leaving = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (!home && context.canPop()) {
+        context.pop();
       } else {
-        await _goTo(task.page == 'review' ? 'style' : 'materials');
+        context.go(Paths.home);
       }
     });
+  }
+
+  Future<void> _back({bool home = false}) async {
+    if (_busy || _confirmingExit || _leaving) return;
+    if (!_asksBeforeExit) {
+      _leave(home: home);
+      return;
+    }
+    _confirmingExit = true;
+    _autosave?.cancel();
+    FocusManager.instance.primaryFocus?.unfocus();
+    try {
+      final task = _task!;
+      final canSave =
+          !_newDraft ||
+          task.brief.trim().isNotEmpty ||
+          _shop.text.trim() != _defaultDraftShop.trim() ||
+          _posterTitle.text.trim().isNotEmpty ||
+          _script.text.trim().isNotEmpty ||
+          _productName.text.trim().isNotEmpty ||
+          _dishes.isNotEmpty ||
+          (_pending['asset_ids'] as List<String>? ?? task.assets).isNotEmpty ||
+          task.referenceExampleId != null;
+      final save = await showAppDialog<bool>(
+        context,
+        (dialog) => AppDialogFrame(
+          title: _text('draftExit.title'),
+          body: Text(_text(canSave ? 'draftExit.body' : 'draftExit.empty')),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: Text(_text('draftExit.continueEditing')),
+            ),
+            OutlinedButton(
+              key: const Key('production-discard-draft'),
+              onPressed: () => Navigator.pop(dialog, false),
+              child: Text(
+                _text('draftExit.discard'),
+                style: TextStyle(color: dialog.tokens.dangerInk),
+              ),
+            ),
+            FilledButton(
+              key: const Key('production-save-draft'),
+              onPressed: canSave ? () => Navigator.pop(dialog, true) : null,
+              child: Text(_text('saveDraft')),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || save == null) return;
+      setState(() => _busy = true);
+      if (save) {
+        if (!await _flush() || !mounted) return;
+        await _ensureDraft();
+      } else {
+        await _saving;
+      }
+      if (!mounted) return;
+      final latest = _task!;
+      if (_draftAttached && latest.sessionId.isNotEmpty) {
+        await _api.decideDraft(latest, _draftToken, save: save);
+      }
+      if (mounted) _leave(home: home);
+    } catch (error) {
+      if (mounted) _notify(error);
+    } finally {
+      _confirmingExit = false;
+      if (mounted && !_leaving) {
+        setState(() => _busy = false);
+        _scheduleSave();
+      }
+    }
   }
 
   Future<void> _advanced() async {
@@ -457,6 +591,12 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     try {
       if (!await _flush() || !mounted) return;
       final before = await _ensureDraft();
+      if (!mounted) return;
+      if (_draftAttached) {
+        await _api.decideDraft(before, _draftToken, save: true);
+      }
+      _draftAttached = false;
+      _newDraft = false;
       if (!mounted) return;
       if (_advancedUpdated) setState(() => _advancedUpdated = false);
       await context.push(Paths.lightProductionAgent(before.sessionId));
@@ -476,21 +616,27 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
 
   Future<void> _importDishes({bool images = false}) => _perform(() async {
     final revision = _task!;
-    final merged = await showModalBottomSheet<List<ProductionDish>>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (_) => DishImportSheet(
+    final merged = await showAppSheet<List<ProductionDish>>(
+      context,
+      (_) => DishImportSheet(
         showImages: images,
+        replaceSame: () => _replaceSameDishes(_task!),
+        settings: (refresh) => _settingsBar(
+          _task!,
+          onTap: () async {
+            await _openSettings();
+            refresh();
+          },
+        ),
         existing: revision.dishes,
         hasMaterials: revision.assets.isNotEmpty && revision.assets.length <= 3,
         recognize: (source) => _recognizeDishes(source, revision),
       ),
     );
-    if (merged == null || !mounted) return;
-    final saved = revision.sessionId.isEmpty ? await _ensureDraft() : revision;
+    if (merged == null || !mounted || !await _flush() || !mounted) return;
+    final saved = await _ensureDraft();
     _receive(
-      await _api.edit(saved, {
+      await _edit(saved, {
         'dishes': merged.map((dish) => dish.toJson()).toList(),
       }),
     );
@@ -505,11 +651,9 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     if (source == DishImageSource.materials) {
       assets = revision.assets;
     } else if (source == DishImageSource.library) {
-      assets = await showModalBottomSheet<List<String>>(
-        context: context,
-        isScrollControlled: true,
-        showDragHandle: true,
-        builder: (_) => const ProductionLibrary(
+      assets = await showAppSheet<List<String>>(
+        context,
+        (_) => const ProductionLibrary(
           imagesOnly: true,
           selected: [],
           limit: limit,
@@ -566,16 +710,14 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
   );
 
   Future<void> _library() => _perform(() async {
-    final selected = await showModalBottomSheet<List<String>>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (_) =>
+    final selected = await showAppSheet<List<String>>(
+      context,
+      (_) =>
           ProductionLibrary(imagesOnly: _imagesOnly, selected: _task!.assets),
     );
     if (selected != null && mounted && !listEquals(selected, _task!.assets)) {
       final task = await _ensureDraft();
-      if (mounted) _receive(await _api.edit(task, {'asset_ids': selected}));
+      if (mounted) _receive(await _edit(task, {'asset_ids': selected}));
     }
   });
 
@@ -585,11 +727,12 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     if (limit <= 0) return;
     final List<XFile> files;
     if (camera && !_imagesOnly) {
-      final video = await showModalBottomSheet<bool>(
-        context: context,
-        showDragHandle: true,
-        builder: (context) => SafeArea(
-          child: Column(
+      final video = await showAppSheet<bool>(
+        context,
+        (context) => AppDialogFrame(
+          sheet: true,
+          title: _text('camera'),
+          body: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               ListTile(
@@ -698,101 +841,130 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
         ? productName
         : task?.kind.label(_i18n) ?? _text('history');
     final t = context.tokens;
+    final rtl = Directionality.of(context) == TextDirection.rtl;
+    final width = MediaQuery.sizeOf(context).width;
+    final guardEdge =
+        _asksBeforeExit && defaultTargetPlatform == TargetPlatform.iOS;
     return PopScope(
-      canPop: !_busy && _pending.isEmpty,
+      canPop: _leaving || (!_busy && !_asksBeforeExit && _pending.isEmpty),
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && !_busy) unawaited(_back());
+        if (!didPop) unawaited(_back());
       },
-      child: Scaffold(
-        backgroundColor: t.bg,
-        appBar: AppBar(
+      child: Listener(
+        onPointerDown: guardEdge
+            ? (event) {
+                final edge = rtl
+                    ? event.position.dx >= width - 24
+                    : event.position.dx <= 24;
+                if (edge) _edgeBack = (event.pointer, event.position);
+              }
+            : null,
+        onPointerCancel: (_) => _edgeBack = null,
+        onPointerUp: guardEdge
+            ? (event) {
+                final start = _edgeBack;
+                _edgeBack = null;
+                if (start == null || start.$1 != event.pointer) return;
+                final delta = event.position - start.$2;
+                final inward = rtl ? -delta.dx : delta.dx;
+                if (inward > 64 && inward > 2 * delta.dy.abs()) {
+                  unawaited(_back());
+                }
+              }
+            : null,
+        child: Scaffold(
           backgroundColor: t.bg,
-          surfaceTintColor: Colors.transparent,
-          titleSpacing: 0,
-          centerTitle: false,
-          leading: BackButton(
-            key: const Key('production-back'),
-            onPressed: _busy ? null : _back,
-          ),
-          title: Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-          ),
-          actions: [
-            if (task != null)
-              TextButton(
-                key: const Key('production-advanced'),
-                onPressed: _busy ? null : _advanced,
-                child: Text(_text('advanced'), style: TextStyle(color: t.n800)),
-              ),
-          ],
-        ),
-        body: SafeArea(
-          top: false,
-          child: task == null
-              ? ProductionLoading(error: _error, onRetry: _refresh)
-              : Column(
-                  children: [
-                    if (_advancedUpdated)
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 16),
-                          child: Chip(
-                            avatar: const Icon(
-                              Icons.check_circle_outline,
-                              size: 16,
-                            ),
-                            label: Text(_text('updatedFromChat')),
-                          ),
-                        ),
-                      ),
-                    Expanded(
-                      child: switch (task.status) {
-                        'working' || 'completed'
-                            when task.shotWorkspace != null =>
-                          ProductionShotList(
-                            task: task,
-                            onEdit: task.working ? null : _shotDetail,
-                            onHistory: _versionHistory,
-                            onCompose: _confirmAssembly,
-                          ),
-                        'working' => ProductionProgress(task: task),
-                        'completed' when task.output != null =>
-                          ProductionResult(task: task),
-                        'review' ||
-                        'blocked' ||
-                        'failed' => ProductionDecision(task: task),
-                        _ => _form(task),
-                      },
-                    ),
-                    if (task.status != 'working')
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (task.kind == ProductionKind.video &&
-                                task.page == 'review' &&
-                                task.status == 'draft')
-                              ProductionFilmSetting(
-                                enabled:
-                                    _pending['perfect_film'] as bool? ??
-                                    task.perfectFilm,
-                                i18n: _i18n,
-                                onChanged: _busy
-                                    ? null
-                                    : (value) => _stage('perfect_film', value),
-                              ),
-                            _footer(task),
-                          ],
-                        ),
-                      ),
-                  ],
+          appBar: AppBar(
+            backgroundColor: t.bg,
+            surfaceTintColor: Colors.transparent,
+            titleSpacing: 0,
+            centerTitle: false,
+            leading: BackButton(
+              key: const Key('production-back'),
+              onPressed: _busy ? null : _back,
+            ),
+            title: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+            ),
+            actions: [
+              if (_asksBeforeExit)
+                IconButton(
+                  key: const Key('production-return-home'),
+                  tooltip: _text('draftExit.home'),
+                  onPressed: _busy ? null : () => _back(home: true),
+                  icon: const Icon(Icons.home_outlined, size: 20),
                 ),
+              if (task != null)
+                TextButton(
+                  key: const Key('production-advanced'),
+                  onPressed: _busy ? null : _advanced,
+                  child: Text(
+                    _text('advanced'),
+                    style: TextStyle(color: t.n800),
+                  ),
+                ),
+            ],
+          ),
+          body: SafeArea(
+            top: false,
+            child: task == null
+                ? ProductionLoading(error: _error, onRetry: _refresh)
+                : Column(
+                    children: [
+                      if (_advancedUpdated)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            child: Chip(
+                              avatar: const Icon(
+                                Icons.check_circle_outline,
+                                size: 16,
+                              ),
+                              label: Text(_text('updatedFromChat')),
+                            ),
+                          ),
+                        ),
+                      Expanded(
+                        child: switch (task.status) {
+                          'working' || 'completed'
+                              when task.shotWorkspace != null =>
+                            ProductionShotList(
+                              task: task,
+                              onEdit: task.working ? null : _shotDetail,
+                              onHistory: _versionHistory,
+                              onCompose: _confirmAssembly,
+                            ),
+                          'working' => ProductionProgress(task: task),
+                          'completed' when task.output != null =>
+                            ProductionResult(task: task),
+                          'review' ||
+                          'blocked' ||
+                          'failed' => ProductionDecision(task: task),
+                          _ => _form(task),
+                        },
+                      ),
+                      if (task.status != 'working')
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (task.status == 'draft') ...[
+                                _settingsBar(task),
+                                const SizedBox(height: 5),
+                              ],
+                              _footer(task),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+          ),
         ),
       ),
     );
@@ -803,6 +975,18 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
     children: [
+      if (task.page != 'materials')
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton(
+            onPressed: _busy
+                ? null
+                : () => _perform(
+                    () => _goTo(task.page == 'review' ? 'style' : 'materials'),
+                  ),
+            child: Text(_text('draftExit.previousStep')),
+          ),
+        ),
       switch (task.page) {
         'style' => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -832,6 +1016,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
                   if (_busy) return;
                   if (!task.supportsVideoTiers(value)) {
                     _pending.remove('video_tier');
+                    _pending.remove('video_resolution');
                   }
                   if (task.referenceExampleId == null) {
                     _stage('template', value);
@@ -839,7 +1024,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
                   }
                   await _perform(() async {
                     _receive(
-                      await _api.edit(_task!, {
+                      await _edit(_task!, {
                         'template': value,
                         'reference_example_id': '',
                       }),
@@ -847,17 +1032,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
                   });
                 },
               ),
-            if (task.kind == ProductionKind.footage) ...[
-              _promotion(task),
-              const SizedBox(height: 12),
-              _sourceSpeech(task),
-              if (!_redoNarration(task)) ...[
-                _originalAudio(task),
-                _creativeEffects(task),
-              ],
-              if (_redoNarration(task) && task.status == 'draft')
-                const SizedBox(height: 12),
-            ],
+            if (task.kind == ProductionKind.footage) _promotion(task),
           ],
         ),
         'review' => _review(task),
@@ -956,7 +1131,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
               ? null
               : (item) => _perform(
                   () async => _receive(
-                    await _api.edit(_task!, {
+                    await _edit(_task!, {
                       'asset_ids': _task!.assets
                           .where((id) => id != item.id)
                           .toList(),
@@ -970,7 +1145,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
               ? null
               : () => _perform(
                   () async => _receive(
-                    await _api.edit(_task!, {
+                    await _edit(_task!, {
                       'asset_ids': task.materials.map((m) => m.id).toList(),
                     }),
                   ),
@@ -981,15 +1156,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
         const SizedBox(height: 12),
         Text(_text('selected', vars: {'count': task.materials.length})),
       ],
-      _productionSettings(task),
     ],
-  );
-
-  Widget _sourceSpeech(LightProduction task) => SourceSpeechSettings(
-    task: task,
-    enabled: !_busy,
-    redo: _redoNarration(task),
-    onChange: (value) => _stage('redo_narration', value),
   );
 
   Widget _shopField({bool signature = false}) => TextField(
@@ -1024,6 +1191,19 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
               counterText: '',
             ),
           ),
+          if (review)
+            TextField(
+              key: const Key('production-poster-subtitle'),
+              controller: _posterSubtitle,
+              maxLength: 240,
+              enabled: !_busy,
+              textInputAction: TextInputAction.next,
+              onChanged: (value) => _stage('poster_subtitle', value),
+              decoration: InputDecoration(
+                labelText: _text('poster.subtitle'),
+                counterText: '',
+              ),
+            ),
           TextField(
             key: const Key('production-poster-copy'),
             controller: _script,
@@ -1033,7 +1213,8 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
             enabled: !_busy,
             onChanged: (value) => _stage('script', value),
             decoration: InputDecoration(
-              labelText: _text('poster.copy'),
+              labelText: _text(review ? 'poster.sellingPoints' : 'poster.copy'),
+              hintText: review ? null : _text('poster.factsHint'),
               counterText: '',
             ),
           ),
@@ -1043,136 +1224,301 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     ),
   );
 
-  Widget _productionSettings(LightProduction task) {
-    final t = context.tokens;
-    final config = ref.watch(appConfigProvider).valueOrNull;
+  bool _hasVideoTemplate(LightProduction task) =>
+      task.template.isNotEmpty || task.referenceExampleId != null;
+
+  ProductionVideoTier? _selectedVideoTier(LightProduction task) =>
+      ProductionVideoTier.fromId(_pending['video_tier']) ??
+      task.videoTier ??
+      (task.productVideo ? null : task.availableVideoTiers.firstOrNull);
+
+  bool _replaceSameDishes(LightProduction task) =>
+      _pending['replace_same_dishes'] as bool? ?? task.replaceSameDishes;
+
+  Widget _settingsBar(LightProduction task, {VoidCallback? onTap}) {
+    final selected = _selectedVideoTier(task);
+    final video = task.productVideo
+        ? productionVideoLabel(
+            _i18n,
+            task.videoTierOptions,
+            selected,
+            _pending['video_resolution'] as String? ?? task.videoResolution,
+          )
+        : selected?.label(_i18n);
+    final chat = _pending['chat_tier'] as String? ?? task.chatTier;
+    final language =
+        _pending['output_language'] as String? ?? task.outputLanguage;
+    final effects =
+        _pending['creative_effects'] as bool? ?? task.creativeEffects;
+    final summary = <String>[
+      if (task.kind == ProductionKind.video) ...[
+        productionDurationLabel(
+          _i18n,
+          _pending['video_duration'] as int? ?? task.videoDuration,
+          hasTemplate: _hasVideoTemplate(task),
+          templateDuration: task.templateDuration,
+        ),
+        ?video,
+        _text(
+          'settingControls.languageSummary',
+          vars: {
+            'language': language.isEmpty
+                ? _text('renderOptions.auto')
+                : language,
+          },
+        ),
+        if (task.supportsMusic)
+          (ProductionMusic.fromId(_pending['music_style']) ?? task.music).label(
+            _i18n,
+          ),
+        _text(
+          (_pending['perfect_film'] as bool? ?? task.perfectFilm)
+              ? 'settingControls.perfectOn'
+              : 'settingControls.perfectOff',
+        ),
+      ],
+      if (task.kind == ProductionKind.footage) ...[
+        _text(
+          (_pending['keep_original'] as bool? ?? task.keepOriginal)
+              ? 'keepOriginal'
+              : 'settingControls.originalOff',
+        ),
+        if (_redoNarration(task)) _text('settingControls.replaceNarration'),
+        _text(
+          effects ? 'settingControls.effectsOn' : 'settingControls.effectsOff',
+        ),
+        if (effects && video != null) video,
+      ],
+      if (task.kind != ProductionKind.video && chat != null)
+        _text(
+          'settingControls.textSummary',
+          vars: {'tier': tierLabel(_i18n, 'chat', chat)},
+        ),
+      if (task.kind == ProductionKind.menu)
+        _text(
+          _replaceSameDishes(task)
+              ? 'settingControls.replaceDishes'
+              : 'settingControls.keepDishes',
+        ),
+      if (task.kind == ProductionKind.poster)
+        _text('settingControls.reviewCopy'),
+    ];
+    return ProductionSettingsBar(
+      title: _text('settings'),
+      summary: summary.join(' · '),
+      onTap: onTap ?? (_busy ? null : _openSettings),
+    );
+  }
+
+  Future<void> _openSettings() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    await showAppSheet<void>(
+      context,
+      (sheet) => Consumer(
+        builder: (context, settingsRef, _) {
+          final config = settingsRef.watch(appConfigProvider).valueOrNull;
+          return StatefulBuilder(
+            builder: (_, rebuild) => AppDialogFrame(
+              sheet: true,
+              title: _text('settings'),
+              body: _settingsContents(
+                _task!,
+                sheet,
+                config,
+                () => rebuild(() {}),
+              ),
+              actions: [
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    key: const Key('production-settings-done'),
+                    onPressed: () => Navigator.pop(sheet),
+                    child: Text(_text('settingControls.done')),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _settingsContents(
+    LightProduction task,
+    BuildContext sheet,
+    AppConfig? config,
+    VoidCallback redraw,
+  ) {
+    void change(
+      String key,
+      Object? value, {
+      Map<String, Object?> also = const {},
+    }) {
+      if (!mounted || !sheet.mounted) return;
+      _stage(key, value, also: also);
+      redraw();
+    }
+
     final chat = config?.modelTiers.productChat == true && task.chatTier != null
         ? config!.modelTiers.chat
         : null;
     final current = _pending['chat_tier'] as String? ?? task.chatTier;
-    final selected =
-        ProductionVideoTier.fromId(_pending['video_tier']) ??
-        task.videoTier ??
-        task.availableVideoTiers.firstOrNull;
-    final hasVideo =
-        task.availableVideoTiers.isNotEmpty &&
-        (task.kind == ProductionKind.footage ||
-            task.supportsVideoTiers(task.template));
-    final hasVoice = task.kind == ProductionKind.footage;
-    final hasMusic = task.supportsMusic;
+    final isVideo = task.kind == ProductionKind.video;
+    final isFootage = task.kind == ProductionKind.footage;
+    final effects =
+        _pending['creative_effects'] as bool? ?? task.creativeEffects;
+    final selected = _selectedVideoTier(task);
     final music = ProductionMusic.fromId(_pending['music_style']) ?? task.music;
     final voice = _pending['voice_id'] as String? ?? task.voiceId;
-    final voices = hasVoice && voice.startsWith('voice:')
-        ? ref.watch(productionVoicesProvider).valueOrNull
+    final voices = isFootage && voice.startsWith('voice:')
+        ? ref.read(productionVoicesProvider).valueOrNull
         : null;
-    if (chat == null && !hasVideo && !hasVoice && !hasMusic) {
-      return const SizedBox.shrink();
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const SizedBox(height: 8),
-        Text(
-          _text('settings'),
-          style: Theme.of(context).textTheme.titleMedium?.copyWith(
-            color: t.ink,
-            fontWeight: FontWeight.w800,
-          ),
+    final items = <Widget>[
+      if (isVideo)
+        ProductionDurationPicker(
+          i18n: _i18n,
+          seconds: _pending['video_duration'] as int? ?? task.videoDuration,
+          hasTemplate: _hasVideoTemplate(task),
+          templateDuration: task.templateDuration,
+          onChanged: (value) => change('video_duration', value),
         ),
-        const SizedBox(height: 12),
-        Material(
-          color: t.card,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: BorderSide(color: t.hair),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              if (chat != null)
-                ProductionSettingRow(
-                  key: const Key('production-chat-tier-picker'),
-                  icon: Icons.text_fields_rounded,
-                  label: _text('chatTier'),
-                  value: tierLabel(_i18n, 'chat', current),
-                  onTap: _busy
-                      ? null
-                      : () async {
-                          final choice = await chooseProductChatTier(
-                            context,
-                            _i18n,
-                            chat,
-                            current,
-                          );
-                          if (mounted &&
-                              choice != null &&
-                              choice.tier != current) {
-                            _stage('chat_tier', choice.tier);
-                          }
-                        },
-                ),
-              if (chat != null && hasVideo)
-                Divider(height: 1, indent: 16, endIndent: 16, color: t.hair),
-              if (hasVideo)
-                ProductionTierPicker(
-                  selected: selected,
-                  available: task.availableVideoTiers,
-                  forInsert: task.kind == ProductionKind.footage,
-                  onChoose: _busy
-                      ? null
-                      : (tier) => _stage('video_tier', tier.name),
-                ),
-              if (hasMusic && (chat != null || hasVideo))
-                Divider(height: 1, indent: 16, endIndent: 16, color: t.hair),
-              if (hasMusic)
-                ProductionSettingRow(
-                  key: const Key('production-music-settings'),
-                  icon: Icons.music_note_rounded,
-                  label: _text('music.title'),
-                  value: music.label(_i18n),
-                  onTap: _busy
-                      ? null
-                      : () async {
-                          final choice = await chooseProductionMusic(
-                            context,
-                            _i18n,
-                            music,
-                          );
-                          if (mounted && choice != null && choice != music) {
-                            _stage('music_style', choice.name);
-                          }
-                        },
-                ),
-              if (hasVoice && (chat != null || hasVideo))
-                Divider(height: 1, indent: 16, endIndent: 16, color: t.hair),
-              if (hasVoice)
-                ProductionSettingRow(
-                  key: const Key('production-voice-settings'),
-                  icon: Icons.graphic_eq,
-                  label: voiceText(_i18n, 'settings'),
-                  value: voiceLabel(
-                    _i18n,
-                    voice,
-                    name: savedVoiceName(voices, voice),
-                  ),
-                  onTap: _busy
-                      ? null
-                      : () async {
-                          final choice = await chooseProductionVoice(
-                            context,
-                            voice,
-                            allowNone: true,
-                          );
-                          if (mounted && choice != null) {
-                            _stage('voice_id', choice);
-                          }
-                        },
-                ),
-            ],
-          ),
+      if (isFootage) ...[
+        SwitchListTile.adaptive(
+          key: const Key('production-keep-original'),
+          title: Text(_text('keepOriginal')),
+          value: _pending['keep_original'] as bool? ?? task.keepOriginal,
+          onChanged: (value) => change('keep_original', value),
         ),
-        if (task.kind == ProductionKind.footage) _sourceSpeech(task),
+        if (task.assets.isNotEmpty)
+          SourceSpeechSettings(
+            task: task,
+            enabled: true,
+            redo: _redoNarration(task),
+            onChange: (value) => change('redo_narration', value),
+          ),
+        if (_redoNarration(task))
+          ProductionSettingRow(
+            key: const Key('production-voice-settings'),
+            icon: Icons.graphic_eq,
+            label: voiceText(_i18n, 'settings'),
+            value: voiceLabel(
+              _i18n,
+              voice,
+              name: savedVoiceName(voices, voice),
+            ),
+            onTap: () async {
+              final choice = await chooseProductionVoice(
+                sheet,
+                voice,
+                allowNone: true,
+              );
+              if (choice != null) change('voice_id', choice);
+            },
+          ),
+        SwitchListTile.adaptive(
+          key: const Key('production-creative-effects'),
+          title: Text(_text('creativeEffects')),
+          subtitle: Text(_text('creativeEffectsHint')),
+          value: effects,
+          onChanged: (value) => change('creative_effects', value),
+        ),
       ],
+      if ((isVideo || (isFootage && effects)) &&
+          task.availableVideoTiers.isNotEmpty &&
+          (isFootage || task.supportsVideoTiers(task.template)))
+        ProductionTierPicker(
+          selected: selected,
+          available: task.availableVideoTiers,
+          options: task.videoTierOptions,
+          selectedResolution:
+              _pending['video_resolution'] as String? ?? task.videoResolution,
+          forInsert: isFootage,
+          onChoose: (tier) => change('video_tier', tier.name),
+          onChooseProduct: (tier, resolution) => change(
+            'video_tier',
+            tier.name,
+            also: {'video_resolution': resolution},
+          ),
+        ),
+      if (isVideo)
+        ProductionLanguageButton(
+          language:
+              _pending['output_language'] as String? ?? task.outputLanguage,
+          i18n: _i18n,
+          onChanged: (value) => change('output_language', value),
+        ),
+      if (task.supportsMusic)
+        ProductionSettingRow(
+          key: const Key('production-music-settings'),
+          icon: Icons.music_note_rounded,
+          label: _text('music.title'),
+          value: music.label(_i18n),
+          onTap: () async {
+            final choice = await chooseProductionMusic(sheet, _i18n, music);
+            if (choice != null && choice != music) {
+              change('music_style', choice.name);
+            }
+          },
+        ),
+      if (chat != null)
+        ProductionSettingRow(
+          key: const Key('production-chat-tier-picker'),
+          icon: Icons.text_fields_rounded,
+          label: _text('settingControls.textTier'),
+          value: tierLabel(_i18n, 'chat', current),
+          onTap: () async {
+            final choice = await chooseProductChatTier(
+              sheet,
+              _i18n,
+              chat,
+              current,
+            );
+            if (choice != null && choice.tier != current) {
+              change('chat_tier', choice.tier);
+            }
+          },
+        ),
+      if (isVideo)
+        ProductionFilmSetting(
+          enabled: _pending['perfect_film'] as bool? ?? task.perfectFilm,
+          i18n: _i18n,
+          onChanged: (value) => change('perfect_film', value),
+        ),
+      if (task.kind == ProductionKind.menu)
+        SwitchListTile.adaptive(
+          key: const Key('production-replace-dishes'),
+          title: Text(_text('settingControls.replaceDishes')),
+          subtitle: Text(_text('settingControls.keepDishes')),
+          value:
+              _pending['replace_same_dishes'] as bool? ??
+              task.replaceSameDishes,
+          onChanged: (value) => change('replace_same_dishes', value),
+        ),
+      if (task.kind == ProductionKind.poster)
+        ListTile(
+          title: Text(_text('settingControls.aiCopy')),
+          trailing: Text(_text('settingControls.reviewCopy')),
+        ),
+    ];
+    final t = sheet.tokens;
+    return Card(
+      margin: EdgeInsets.zero,
+      color: t.bg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: t.hair),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < items.length; i++) ...[
+            if (i > 0)
+              Divider(height: 1, color: t.hair, indent: 12, endIndent: 12),
+            items[i],
+          ],
+        ],
+      ),
     );
   }
 
@@ -1317,22 +1663,6 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     ),
   );
 
-  Widget _originalAudio(LightProduction task) => SwitchListTile.adaptive(
-    contentPadding: EdgeInsets.zero,
-    title: Text(_text('keepOriginal')),
-    value: _pending['keep_original'] as bool? ?? task.keepOriginal,
-    onChanged: _busy ? null : (value) => _stage('keep_original', value),
-  );
-
-  Widget _creativeEffects(LightProduction task) => SwitchListTile.adaptive(
-    key: const Key('production-creative-effects'),
-    contentPadding: EdgeInsets.zero,
-    title: Text(_text('creativeEffects')),
-    subtitle: Text(_text('creativeEffectsHint')),
-    value: _pending['creative_effects'] as bool? ?? task.creativeEffects,
-    onChanged: _busy ? null : (value) => _stage('creative_effects', value),
-  );
-
   Widget _promotion(LightProduction task) => ProductionPromotion(
     brief:
         _pending['promotion_brief'] as Map<String, String>? ??
@@ -1358,6 +1688,15 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
             const SizedBox(height: 12),
           ],
           _posterFields(review: true),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: TextButton.icon(
+              key: const Key('production-regenerate-poster-copy'),
+              onPressed: _busy ? null : () => _perform(() => _send('prepare')),
+              icon: const Icon(Icons.refresh, size: 19),
+              label: Text(_text('poster.regenerateCopy')),
+            ),
+          ),
         ],
       );
     }
@@ -1369,37 +1708,11 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
       if (task.materials.isNotEmpty)
         _text('selected', vars: {'count': task.materials.length}),
       productionStyleLabel(_i18n, task),
-      if (task.supportsVideoTiers(task.template) && task.videoTier != null)
-        "${_text('videoTier.title')} ${task.videoTier!.label(_i18n)}",
-      if (gallery) _text('template.gallery_wishes.model'),
-      if (task.supportsMusic)
-        "${_text('music.title')} ${task.music.label(_i18n)}",
     ].where((value) => value.isNotEmpty).join(' · ');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (task.kind == ProductionKind.video)
-          Row(
-            children: [
-              Expanded(child: ProductionHeading(_text('review.video'))),
-              Flexible(
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: ProductionLanguageButton(
-                    language:
-                        _pending['output_language'] as String? ??
-                        task.outputLanguage,
-                    i18n: _i18n,
-                    onChanged: _busy
-                        ? null
-                        : (value) => _stage('output_language', value),
-                  ),
-                ),
-              ),
-            ],
-          )
-        else
-          ProductionHeading(_text('review.${task.kind.id}')),
+        ProductionHeading(_text('review.${task.kind.id}')),
         if (summary.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 8, bottom: 12),
@@ -1480,10 +1793,6 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
             hint: _text('scriptPlaceholder'),
             onChanged: (value) => _stage('script', value),
           ),
-        if (task.kind == ProductionKind.footage) ...[
-          _originalAudio(task),
-          _creativeEffects(task),
-        ],
         if (!gallery && (!menu || task.materials.isNotEmpty)) ...[
           const SizedBox(height: 12),
           Align(
@@ -1636,7 +1945,9 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
           _canRender(task) ? _next : null,
         ),
         'style' => primary(
-          'next',
+          task.kind == ProductionKind.poster
+              ? 'settingControls.draftPosterCopy'
+              : 'next',
           task.referenceExampleId == null ? null : _next,
         ),
         _ => primary(
@@ -1672,7 +1983,8 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     ProductionKind.video => task.remake || _script.text.trim().isNotEmpty,
     ProductionKind.footage => task.materials.isNotEmpty,
     ProductionKind.menu => _dishes.isNotEmpty,
-    ProductionKind.poster => _posterTitle.text.trim().isNotEmpty,
+    ProductionKind.poster =>
+      task.phase != 'prepare_failed' && _posterTitle.text.trim().isNotEmpty,
   };
 
   bool _canMoveFromMaterials(LightProduction task) => switch (task.kind) {
@@ -1692,6 +2004,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     _shop.dispose();
     _script.dispose();
     _posterTitle.dispose();
+    _posterSubtitle.dispose();
     _productName.dispose();
     super.dispose();
   }

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/i18n/i18n.dart';
+import '../../../shared/widgets/app_dialog.dart';
+import 'production_widgets.dart';
 
 class ProductionFilmSetting extends StatelessWidget {
   const ProductionFilmSetting({
@@ -17,63 +19,28 @@ class ProductionFilmSetting extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     String t(String key) => i18n.t('light:production.renderOptions.$key');
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(t('title'), style: const TextStyle(fontWeight: FontWeight.w700)),
-        Card(
-          child: SwitchListTile.adaptive(
-            key: const Key('production-perfect-film'),
-            title: Text(
-              t('perfect'),
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
-            subtitle: Text(t(enabled ? 'on' : 'off')),
-            value: enabled,
-            onChanged: onChanged == null
-                ? null
-                : (next) async {
-                    if (!next) {
-                      onChanged!(false);
-                      return;
-                    }
-                    final accepted = await showDialog<bool>(
-                      context: context,
-                      builder: (dialog) => AlertDialog(
-                        title: Text(t('confirmTitle')),
-                        content: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(t('confirmBody')),
-                            const SizedBox(height: 12),
-                            Text(
-                              t('impact'),
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(dialog, false),
-                            child: Text(t('cancelEnable')),
-                          ),
-                          TextButton(
-                            key: const Key('production-perfect-confirm'),
-                            onPressed: () => Navigator.pop(dialog, true),
-                            child: Text(t('enable')),
-                          ),
-                        ],
-                      ),
-                    );
-                    if (context.mounted && accepted == true) onChanged!(true);
-                  },
-          ),
-        ),
-        const SizedBox(height: 4),
-      ],
+    return SwitchListTile.adaptive(
+      key: const Key('production-perfect-film'),
+      title: Text(t('perfect')),
+      subtitle: Text(t(enabled ? 'on' : 'off')),
+      value: enabled,
+      onChanged: onChanged == null
+          ? null
+          : (next) async {
+              if (!next) {
+                onChanged!(false);
+                return;
+              }
+              final accepted = await confirmAppAction(
+                context,
+                title: t('confirmTitle'),
+                body: Text("${t('confirmBody')}\n\n${t('impact')}"),
+                cancel: t('cancelEnable'),
+                confirm: t('enable'),
+                confirmKey: const Key('production-perfect-confirm'),
+              );
+              if (context.mounted && accepted) onChanged!(true);
+            },
     );
   }
 }
@@ -92,36 +59,22 @@ class ProductionLanguageButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final label =
-        "${t('language')} · ${language.isEmpty ? t('auto') : language}";
-    return OutlinedButton(
+    return ProductionSettingRow(
       key: const Key('production-output-language'),
-      onPressed: onChanged == null
+      icon: Icons.translate,
+      label: t('language'),
+      value: language.isEmpty ? t('auto') : language,
+      onTap: onChanged == null
           ? null
           : () async {
-              final value = await showDialog<String>(
-                context: context,
-                builder: (ctx) =>
-                    _LanguageDialog(language: language, i18n: i18n),
+              final value = await showAppSheet<String>(
+                context,
+                (_) => _LanguageDialog(language: language, i18n: i18n),
               );
               if (context.mounted && value != null && value != language) {
                 onChanged!(value);
               }
             },
-      style: OutlinedButton.styleFrom(
-        minimumSize: const Size(0, 32),
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        side: BorderSide(color: context.tokens.hair),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Flexible(
-            child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-          ),
-          const Icon(Icons.expand_more, size: 15),
-        ],
-      ),
     );
   }
 }
@@ -155,10 +108,10 @@ class _LanguageDialogState extends State<_LanguageDialog> {
     };
     final canSave = !custom || controller.text.trim().isNotEmpty;
     void save() => Navigator.pop(context, custom ? controller.text.trim() : '');
-    return AlertDialog(
-      title: Text(t('language')),
-      scrollable: true,
-      content: Column(
+    return AppDialogFrame(
+      sheet: true,
+      title: t('language'),
+      body: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -210,6 +163,235 @@ class _LanguageDialogState extends State<_LanguageDialog> {
           key: const Key('production-language-save'),
           onPressed: canSave ? save : null,
           child: Text(t('save')),
+        ),
+      ],
+    );
+  }
+}
+
+class ProductionSettingsBar extends StatelessWidget {
+  const ProductionSettingsBar({
+    super.key,
+    required this.title,
+    required this.summary,
+    required this.onTap,
+  });
+
+  final String title;
+  final String summary;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final border = BorderRadius.circular(14);
+    return Material(
+      color: t.card,
+      shape: RoundedRectangleBorder(
+        borderRadius: border,
+        side: BorderSide(color: t.hair),
+      ),
+      child: InkWell(
+        key: const Key('production-settings'),
+        borderRadius: border,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            children: [
+              Icon(Icons.tune_rounded, color: t.n700, size: 19),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        color: t.ink,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Text(
+                      summary,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: t.n700, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right, size: 18, color: t.n700),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+String productionDurationLabel(
+  I18nState i18n,
+  int value, {
+  required bool hasTemplate,
+  double? templateDuration,
+}) {
+  String seconds(num value) => i18n.t(
+    'light:production.settingControls.seconds',
+    vars: {'seconds': value},
+  );
+  if (value != 0) return seconds(value);
+  if (!hasTemplate) return seconds(15);
+  final label = i18n.t('light:production.settingControls.templateDuration');
+  return templateDuration == null
+      ? label
+      : '$label · ${seconds(templateDuration.round())}';
+}
+
+class ProductionDurationPicker extends StatelessWidget {
+  const ProductionDurationPicker({
+    super.key,
+    required this.i18n,
+    required this.seconds,
+    required this.hasTemplate,
+    required this.onChanged,
+    this.templateDuration,
+  });
+
+  final I18nState i18n;
+  final int seconds;
+  final bool hasTemplate;
+  final double? templateDuration;
+  final ValueChanged<int>? onChanged;
+
+  String _text(String key) => i18n.t('light:production.settingControls.$key');
+
+  Future<void> _choose(BuildContext context, int next) async {
+    if (next == seconds) return;
+    if (hasTemplate && next != 0) {
+      final confirmed = await confirmAppAction(
+        context,
+        title: _text('durationWarningTitle'),
+        body: Text(_text('durationWarning')),
+        cancel: _text('keepDuration'),
+        confirm: _text('changeDuration'),
+      );
+      if (!confirmed || !context.mounted) return;
+    }
+    onChanged?.call(next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = seconds == 0 && !hasTemplate ? 15 : seconds;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            _text('duration'),
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              for (final value in [if (hasTemplate) 0, 15, 30])
+                ChoiceChip(
+                  key: Key('production-duration-$value'),
+                  label: Text(
+                    productionDurationLabel(
+                      i18n,
+                      value,
+                      hasTemplate: hasTemplate,
+                      templateDuration: templateDuration,
+                    ),
+                  ),
+                  selected: selected == value,
+                  onSelected: onChanged == null
+                      ? null
+                      : (_) => _choose(context, value),
+                ),
+              ChoiceChip(
+                key: const Key('production-duration-custom'),
+                label: Text(
+                  ![0, 15, 30].contains(seconds)
+                      ? productionDurationLabel(
+                          i18n,
+                          seconds,
+                          hasTemplate: hasTemplate,
+                        )
+                      : _text('customDuration'),
+                ),
+                selected: ![0, 15, 30].contains(seconds),
+                onSelected: onChanged == null
+                    ? null
+                    : (_) async {
+                        final value = await showAppSheet<int>(
+                          context,
+                          (_) => _DurationEntry(i18n: i18n, seconds: seconds),
+                        );
+                        if (value != null && context.mounted) {
+                          await _choose(context, value);
+                        }
+                      },
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DurationEntry extends StatefulWidget {
+  const _DurationEntry({required this.i18n, required this.seconds});
+  final I18nState i18n;
+  final int seconds;
+
+  @override
+  State<_DurationEntry> createState() => _DurationEntryState();
+}
+
+class _DurationEntryState extends State<_DurationEntry> {
+  late final _controller = TextEditingController(
+    text: widget.seconds > 0 ? widget.seconds.toString() : '',
+  );
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    String t(String key) =>
+        widget.i18n.t('light:production.settingControls.$key');
+    final seconds = int.tryParse(_controller.text.trim());
+    return AppDialogFrame(
+      sheet: true,
+      title: t('customDuration'),
+      body: TextField(
+        key: const Key('production-custom-duration-input'),
+        controller: _controller,
+        autofocus: true,
+        maxLength: 3,
+        keyboardType: TextInputType.number,
+        decoration: InputDecoration(
+          labelText: t('durationRange'),
+          counterText: '',
+        ),
+        onChanged: (_) => setState(() {}),
+      ),
+      actions: [
+        FilledButton(
+          key: const Key('production-custom-duration-confirm'),
+          onPressed: seconds != null && seconds >= 1 && seconds <= 180
+              ? () => Navigator.pop(context, seconds)
+              : null,
+          child: Text(widget.i18n.t('common:action.confirm')),
         ),
       ],
     );

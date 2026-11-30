@@ -140,6 +140,19 @@ async def test_validate_resolves_owned_asset_and_reports_duration(env):
     assert _kv(result)["duration_sec"] == "9.5"
 
 
+async def test_guided_duration_rejects_timeline_before_submission(env):
+    ctx, aid = await _user_with_asset()
+    ctx.production_target_duration = 15
+    timeline = _timeline(aid)
+    result = await execute_compose(VideoComposeArgs(action="validate", timeline=timeline), ctx)
+    assert result.metadata["valid"] is False and "15 seconds" in result.output
+    result = await execute_compose(VideoComposeArgs(action="submit", timeline=timeline, idempotency_key="guided-length"), ctx)
+    assert result.title == "Composition refused" and not env[1].submits
+    ctx.production_target_duration = 9.5
+    result = await execute_compose(VideoComposeArgs(action="validate", timeline=timeline), ctx)
+    assert result.metadata["valid"] is True
+
+
 async def test_validate_rejects_bad_timeline_with_field_path(env):
     ctx, aid = await _user_with_asset()
     bad = _timeline(aid)

@@ -41,6 +41,7 @@ class ToolContext:
     run_id: str = ""
     run_generation: int = 0
     guided_video_render: bool = False  # App submission or the same render resumed by the backend
+    production_target_duration: int | None = None
     production_output_language: str = ""  # Also applies to subsequent edits in this conversation.
     agent_id: str = ""
     # Bound by the loop for attribution, never accepted from tool arguments.

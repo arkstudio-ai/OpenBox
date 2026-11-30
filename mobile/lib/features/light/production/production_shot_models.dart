@@ -22,6 +22,9 @@ class ShotVersion {
       media = ProductionMedia.fromJson(asMap(json['media'])),
       first = ShotFrame.from(json['first_frame']),
       last = ShotFrame.from(json['last_frame']),
+      referenceRoles = asList(
+        json['reference_roles'],
+      ).whereType<String>().toList(),
       framePrompts = {
         for (final entry in asMap(json['frame_prompts']).entries)
           entry.key: ?asString(entry.value),
@@ -32,6 +35,7 @@ class ShotVersion {
   final DateTime? createdAt;
   final ProductionMedia media;
   final ShotFrame? first, last;
+  final List<String> referenceRoles;
   final Map<String, String> framePrompts;
 
   static ShotVersion? from(Object? json) =>
@@ -70,6 +74,9 @@ class ProductionShot {
           entry.key: ShotFrameDraft.fromJson(asMap(entry.value)),
       },
       version = ShotVersion.from(json['version']),
+      referenceRoles = asList(
+        json['reference_roles'],
+      ).whereType<String>().toList(),
       versions = asList(
         json['versions'],
       ).map((value) => ShotVersion.fromJson(asMap(value))).toList(),
@@ -84,6 +91,7 @@ class ProductionShot {
   final Map<String, ShotFrameDraft> frameDrafts;
   final ShotVersion? version;
   final List<ShotVersion> versions;
+  final List<String> referenceRoles;
   final ShotFrame? first, last;
   ShotFrameDraft? draft(bool tail) => frameDrafts[shotFrameRole(tail)];
 }

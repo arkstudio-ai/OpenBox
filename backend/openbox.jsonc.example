@@ -78,10 +78,16 @@
       "base_url": "{env:NEWAPI_BASE_URL}",
       "options": { "auth_scheme": "raw" }
     },
+    "aliyun-video": {
+      "api_key": "{env:DASHSCOPE_API_KEY}",
+      "base_url": "https://dashscope.aliyuncs.com"
+    },
     "runninghub": {
       "api_key": "{env:RUNNINGHUB_API_KEY}",
       "base_url": "https://www.runninghub.cn"
     }
+    // Add this provider and the matching model below when JUSP_API_KEY is set:
+    // , "jusuanhub": { "api_key": "{env:JUSP_API_KEY}", "base_url": "https://api.jusuanhub.com" }
     // Custom / self-hosted example:
     // "custom": {
     //   "api_key": "sk-xxx",
@@ -101,6 +107,7 @@
   // A model that is not declared above fails config validation at startup.
   // Leave both lists empty to keep the full pickers.
   "model_tiers": {
+    "product_video": true,
     // Enable these four product tiers only with an OpenAI-compatible gateway
     // that serves GPT-6.2 Sol, Gemini 4 Neon/Carbon, and Gemini 3.8 Flash.
     // OPENBOX_PRODUCT_CHAT_TIERS=true also enables them for this deployment.
@@ -111,26 +118,6 @@
       { "tier": "high",   "model": "openai/qwen3.8-max",     "variant": "xhigh" },
       { "tier": "medium", "model": "openai/gemini-3.8-flash", "variant": "medium" },
       { "tier": "low",    "model": "openai/qwen3.8-flash",   "variant": "low" }
-    ],
-    "video": [
-      // Each video tier is one model with a name and a one-line description;
-      // the person still picks a resolution inside it, and the picker shows
-      // the per-second price beside each resolution from billing/rates.json
-      // (media.video-gen). "resolutions" narrows what the tier offers (empty
-      // = all the model declares); "resolution" is the tier's default.
-      // Existing tiers remain deployment-specific. Fast uses RunningHub Turbo.
-      // An optional fifth tier "ultra" sits above "high" (production: Seedance
-      // 2.5, doubao-seedance-2-5-260628, 4-30s, 1080p 10-bit):
-      // { "tier": "ultra", "model": "doubao-seedance-2-5-260628", "label": "极致",
-      //   "description": "Seedance 2.5：30 秒长叙事、全模态参考", "resolution": "1080p" },
-      { "tier": "high",   "model": "wan3.0-video", "label": "质量", "description": "画质优先，适合成片",
-        "resolutions": ["1080p"], "resolution": "1080p" },
-      { "tier": "medium", "model": "wan3.0-video", "label": "标准", "description": "日常短视频的均衡选择",
-        "resolutions": ["720p", "1080p"], "resolution": "720p" },
-      { "tier": "low",    "model": "wan3.0-video", "label": "灵活", "description": "灵活创作，适合先看效果",
-        "resolutions": ["480p", "720p"], "resolution": "480p" },
-      { "tier": "fast", "model": "MiniMax-H3-Max-Turbo", "label": "快速", "description": "快速生成，支持文字与首尾帧",
-        "resolutions": ["480p", "768p"], "resolution": "768p" }
     ]
   },
 
@@ -165,8 +152,8 @@
   // official TokenSpace origin keeps the native contents/tasks format.
   "video_generation": {
     "provider": "bossip",
-    "model": "MiniMax-H3-Max-Turbo",
-    "default_resolution": "768p",
+    "model": "wan3.0-video",
+    "default_resolution": "1080p",
     "default_ratio": "9:16",
     "default_duration": 5,
     "default_generate_audio": true,
@@ -214,12 +201,10 @@
     // the BossIP-compatible `/v1/videos` relay; name-based inference would
     // otherwise select the unrelated native `task` protocol.
     "models": [
-      { "id": "wan3.0-video", "name": "Wan 3.0", "channel": "sd2",
-        "provider": "newapi", "tier": "标准", "max_duration_seconds": 30,
-        "resolutions": ["480p", "720p", "1080p"],
-        // wan3 refuses 21:9 outright rather than substituting a default,
-        // so the accepted set is declared per model rather than globally.
-        "ratios": ["adaptive", "16:9", "4:3", "1:1", "3:4", "9:16"],
+      { "id": "wan3.0-video", "name": "Wan 3.0", "channel": "dashscope",
+        "provider": "aliyun-video", "tier": "标准", "max_duration_seconds": 30,
+        "resolutions": ["720p", "1080p"],
+        "ratios": ["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
         "duration_range": [2, 30], "supports_smart_duration": true,
         "supports_seed": true, "supports_first_last_frame": true,
         "supports_reference_audio": true },
@@ -233,6 +218,11 @@
         "supports_seed": false, "supports_first_last_frame": true,
         "supports_reference_image": true, "supports_reference_video": false,
         "supports_reference_audio": false, "supports_generated_audio": true }
+      // , { "id": "JusuanHub-MiniMax-H3", "name": "星海云 MiniMax H3", "channel": "jusuanhub",
+      //     "provider": "jusuanhub", "resolutions": ["768p", "1080p"],
+      //     "ratios": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+      //     "duration_range": [5, 15], "max_duration_seconds": 15, "supports_smart_duration": false,
+      //     "supports_first_last_frame": true, "supports_reference_audio": true }
       // Seedance 2.5 (Volcano upstream via TokenSpace): 4-30s or -1, 480p/720p/
       // 1080p, 21:9 and adaptive ratios, up to 30 reference images + 10 videos
       // + 10 audios, first/last frame, reference_audio alone is allowed.
@@ -272,6 +262,9 @@
     // Optional whitelist for per-segment model overrides; empty = any model
     // the routing accepts.
     "allowed_models": [],
+    // Hide these models from selection while keeping their existing routes.
+    "hidden_models": ["doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128",
+      "doubao-seedance-2-5-260628", "video-sd-1080p-pro", "wan3.0-video-prime", "MiniMax-H3", "MiniMax-H3-Max-Turbo"],
     // Cross-user reuse of identical completed segments (prompt-hash cache).
     "dedupe": true
   },

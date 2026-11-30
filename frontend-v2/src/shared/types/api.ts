@@ -384,6 +384,7 @@ export interface ChatTierRow {
 export interface VideoTierRow {
   replaces_models?: string[]
   tier: VideoTier
+  qualities?: Record<string, "standard" | "hd">
   model: string
   /** Deployment wording; empty falls back to the UI's high/medium/low. */
   label: string
@@ -401,6 +402,7 @@ export interface VideoTierRow {
 export interface ModelTiers {
   chat: ChatTierRow[]
   video: VideoTierRow[]
+  product_video?: boolean
   product_chat?: boolean
 }
 

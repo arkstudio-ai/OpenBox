@@ -63,7 +63,7 @@ def default_choice(config) -> VideoChoice:
 def describe(config, choice: VideoChoice) -> dict[str, Any]:
     """Display fields for one option: tier name, description, price per second."""
     from billing.media import quote_generation
-    from core.model_tiers import video_label
+    from core.model_tiers import VIDEO_QUALITY_LABELS, video_label, video_quality
     tier = next((row for row in _tiers(config) if row["model"] == choice.model
                  and (not row["resolutions"] or choice.resolution in row["resolutions"])), None)
     per_second, currency = None, ""
@@ -74,16 +74,19 @@ def describe(config, choice: VideoChoice) -> dict[str, Any]:
                 per_second, currency = quote.snapshot["per_second"], quote.snapshot.get("currency", "")
         except Exception:  # a missing rate only hides the price
             pass
+    product_video = config.model_tiers.product_video
     return {"model": choice.model, "resolution": choice.resolution,
             "tier": tier["tier"] if tier else None,
-            "tier_label": video_label(tier["tier"], tier.get("label") or "") if tier else None,
+            "tier_label": video_label(tier["tier"], tier.get("label") or "") if tier else ("原档位" if product_video else None),
             "description": tier.get("description", "") if tier else "",
-            "per_second": per_second, "currency": currency}
+            "per_second": per_second, "currency": currency,
+            **({"quality_label": VIDEO_QUALITY_LABELS[video_quality(choice.resolution)] if tier else ""} if product_video else {})}
 
 
 def _name(info: dict) -> str:
     name = info["tier_label"] or info["model"]
-    return f"{name} · {info['resolution']}" if info["resolution"] else name
+    quality = info.get("quality_label", info["resolution"])
+    return f"{name} · {quality}" if quality else name
 
 
 def _price(info: dict) -> str:

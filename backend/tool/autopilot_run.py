@@ -61,7 +61,10 @@ def _need_run(ctx: ToolContext) -> ledger.RunLedger | None:
 
 async def execute(args: AutopilotRunArgs, ctx: ToolContext) -> ToolResult:
     if args.action == "tiers":
-        tiers = describe_tiers()
+        from core.config import get_config
+
+        hidden = set(get_config().video_generation.hidden_models)
+        tiers = [tier for tier in describe_tiers() if tier["model_id"] not in hidden]
         lines = [f"- {t['tier']}（{t['label']}）：{t['model_id']} @ {t['resolution']}，每 {t['reference_seconds']} 秒约 {t['reference_credits'] or '价格未定'} 积分 — {t['pitch']}" for t in tiers]
         return ToolResult(title="Model tiers", output="\n".join(lines), metadata={"tiers": tiers})
     if args.action == "validate_template":

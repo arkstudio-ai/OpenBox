@@ -137,7 +137,7 @@ class VideoGenerateArgs(BaseModel):
             "If the user requests a change, submit their selection to show the switch card."
         ),
     )
-    resolution: Literal["480p", "512p", "720p", "768p", "1080p", "2k"] | None = Field(
+    resolution: Literal["480p", "512p", "544p", "720p", "768p", "1080p", "2k"] | None = Field(
         default=None,
         description=(
             "Use the composer selection and a resolution supported by models."
@@ -2004,11 +2004,17 @@ async def _resolve_open_submission(
             wanted_model,
             requested_resolution or (locked.resolution if wanted_model == locked.model
                                      else video_model_card.default_resolution(config, wanted_model)))
+        if config.model_tiers.product_video and not any(
+            row.model == wanted.model and wanted.resolution in row.resolutions for row in config.model_tiers.video
+        ):
+            raise _RequestError("请在输入框选择当前可用的视频档位和画质，再继续生成。")
         if wanted != locked:
             if may_ask and not getattr(session_row, "parent_id", None):
                 # Suspends this call until the person answers; returns only when
                 # no card can be shown here (nested call, no persisted part).
                 await video_model_card.ask_switch(ctx, config, locked, wanted, picked=bool(selected_model))
+            if config.model_tiers.product_video:
+                raise _RequestError("请在输入框切换视频档位和画质，或省略模型和画质参数以使用当前选择。")
             raise _RequestError(
                 f"This conversation generates with model '{locked.model}' at '{locked.resolution}'. "
                 f"'{wanted.model}' at '{wanted.resolution}' was not used. Omit model and resolution to use "
@@ -2318,17 +2324,29 @@ def _model_capability_lines(config, unavailable: dict[str, dict[str, Any]] | Non
     """
     settings = config.video_generation
     lines = [f"default_model={settings.model}", ""]
+    from core.model_tiers import VIDEO_QUALITY_LABELS, video_quality
     from tool.video_providers import effective_reference_support, selectable_video_models
 
+    product_tiers = {row.model: row for row in config.model_tiers.video} if config.model_tiers.product_video else {}
+    if product_tiers:
+        lines.append("Use the tier and quality labels in user-facing text. IDs and resolution values are tool inputs.")
     for entry in selectable_video_models(settings):
+        preset = product_tiers.get(entry.id)
+        if config.model_tiers.product_video and preset is None:
+            continue
         reference_support = effective_reference_support(entry)
         parts = [f"id={entry.id}"]
-        if entry.name:
+        if preset:
+            parts.append(f"tier={preset.label}")
+        elif entry.name:
             parts.append(f"name={entry.name}")
-        if entry.tier:
+        if entry.tier and not preset:
             parts.append(f"tier={entry.tier}")
-        if entry.resolutions:
-            parts.append(f"resolutions={'/'.join(entry.resolutions)}")
+        resolutions = preset.resolutions if preset else entry.resolutions
+        if resolutions:
+            parts.append(f"resolutions={'/'.join(resolutions)}")
+        if preset:
+            parts.append("qualities=" + "/".join(VIDEO_QUALITY_LABELS[video_quality(res)] for res in resolutions))
         if entry.ratios:
             parts.append(f"ratios={'/'.join(entry.ratios)}")
         if entry.duration_range:
@@ -2375,6 +2393,10 @@ def _model_capability_lines(config, unavailable: dict[str, dict[str, Any]] | Non
                          "(12 steps); load comfyui-h3 for prompt format")
         if entry.channel == "dashscope":
             parts.append("routing=first_frame plus optional last_frame OR reference_image/video/audio; never mix frame roles with reference roles; last_frame requires first_frame; image<=10, video<=5, audio<=5; total reference video/audio duration each<=15s; input+output video duration<=30s; prompt<=20000 characters; output=30fps")
+        if entry.channel == "jusuanhub":
+            parts.append("routing=first_frame plus optional last_frame OR visual/audio references; no mixing; "
+                         "image<=9 (8 with video), video<=1, audio<=3, total<=12; "
+                         "audio requires a visual reference; prompt<=7000; native audio and no watermark")
         if entry.channel == "sd2" and not reference_support["video"] and entry.supports_reference_video:
             parts.append("routing=this configured adapter cannot carry video references; do not infer native vendor capabilities or silently extract/rebuild frames")
         if unavailable and entry.id in unavailable:
@@ -2433,6 +2455,10 @@ async def _prepare_provider_inputs(target, approved, inputs, roles, ctx, *, save
         from tool.video_runninghub import prepare_frame_assets
 
         return await prepare_frame_assets(inputs, roles, user_id=ctx.user_id, save_copies=save_copies)
+    if getattr(target, "channel", "ark") == "jusuanhub":
+        from tool.video_jusuanhub import validate_sizes
+
+        validate_sizes(inputs, roles)
     if getattr(target, "channel", "ark") == "comfyui":
         from tool.video_comfyui import (
             REFERENCE_SIZE_ERROR, extended_inputs, reference_size_limit, validate_poster_motion_region,
@@ -2674,7 +2700,7 @@ async def _run_rejected_submission(ctx: ToolContext, target: Any):
         ).order_by(VideoJob.created_at.desc()).limit(1))).scalar_one_or_none()
 
 
-_RESOLUTION_ORDER = ("480p", "512p", "720p", "768p", "1080p", "2k")
+_RESOLUTION_ORDER = ("480p", "512p", "544p", "720p", "768p", "1080p", "2k")
 
 
 def _closest_resolution(wanted: str, allowed: list[str]) -> str:
@@ -2943,6 +2969,8 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 raise _RequestError(f"This resolution is not offered by your tariff tier: {_quote.snapshot.get('reason')}")
             if getattr(target, "channel", "ark") == "runninghub" and _quote.credits is None:
                 raise _RequestError("RunningHub video has no verified price for these parameters; no paid request was submitted")
+            if getattr(target, "channel", "ark") == "jusuanhub" and _quote.credits is None:
+                raise _RequestError("星海云 H3 尚未配置此规格的积分价格，当前请求未提交。")
             rejected = await _run_rejected_submission(ctx, target)
             if rejected is not None:
                 return _rejected_submission_result(
@@ -3002,7 +3030,6 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 # What this job holds against the workspace balance until it
                 # settles (billing.media.hold_for_submit). Not the charge itself.
                 request_data["balance_hold"] = str(_quote.credits)
-            if channel == "runninghub" or _quote.snapshot.get("partner"):
                 # The actual job owns this quote, so a rates (or tariff) update
                 # during a long-running generation cannot change its charge.
                 request_data["billing_quote"] = {
@@ -3196,6 +3223,8 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     return await _provider_submit(target, payload)
                 if pool_prompt:
                     return await video_providers.submit(target, submit_path, payload, before_post=record_pool_dispatch)
+                if channel == "jusuanhub":
+                    return await video_providers.submit(target, submit_path, payload, idempotency_key=job.id)
                 return await video_providers.submit(target, submit_path, payload)
 
             async def submit_and_persist_provider_identity():

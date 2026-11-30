@@ -384,6 +384,7 @@ async def _execute_validate(args: VideoComposeArgs, ctx: ToolContext) -> ToolRes
     try:
         oss = _oss_or_refuse()
         timeline, _music_data = await _prepare_timeline(args, ctx, oss)
+        _require_target_duration(timeline, ctx)
         compiled = _compile(timeline, output_url=f"https://{oss.host}/assets/{ctx.user_id}/validate/preview.mp4")
     except Exception as exc:
         return ToolResult(title="Timeline rejected", output=_public(exc), metadata={"valid": False})
@@ -393,6 +394,12 @@ async def _execute_validate(args: VideoComposeArgs, ctx: ToolContext) -> ToolRes
     lines += [f"warning={w}" for w in compiled.warnings]
     return ToolResult(title="Timeline valid", output="\n".join(lines),
                       metadata={"valid": True, "duration_sec": compiled.duration_sec, "warnings": compiled.warnings})
+
+
+def _require_target_duration(timeline: Timeline, ctx: ToolContext) -> None:
+    target = getattr(ctx, "production_target_duration", None)
+    if target and (timeline.duration_sec is None or abs(timeline.duration_sec - target) > 0.15):
+        raise ComposeRefusal(f"The selected finished duration is {target} seconds. Set explicit shot durations so the timeline matches it.")
 
 
 async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited_music=None) -> ToolResult:
@@ -405,6 +412,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
 
         await precheck_compose(ctx.session_id)
         timeline, music_data = await _prepare_timeline(args, ctx, oss, inherited_music=inherited_music)
+        _require_target_duration(timeline, ctx)
     except Exception as exc:
         return ToolResult(title="Composition refused", output=_public(exc))
 

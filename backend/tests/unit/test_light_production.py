@@ -99,6 +99,78 @@ async def test_video_preview_creates_no_session_and_history_filters_untouched_dr
         assert (await client.get(f"{path}/{blank_id}")).status_code == 200
 
 
+async def test_mobile_draft_exit_saves_new_and_restores_existing_revisions(monkeypatch):
+    owner = await _user()
+
+    async def facts(_):
+        return {"plan_id": "free", "paid_plan": False, "desktop": False, "bound": set()}
+
+    monkeypatch.setattr(mode, "_workspace_facts", facts)
+    path = "/api/light/productions"
+    token = {"X-Bossip-Draft": uuid4().hex}
+    other_token = {"X-Bossip-Draft": uuid4().hex}
+    async with _client(owner) as client:
+        created = await client.post(path, json={"entry_id": "menu", "brief": "晚市菜单"}, headers=token)
+        assert created.status_code == 201, created.text
+        item = f"{path}/{created.json()['session_id']}"
+        assert not (await client.get(path)).json()["items"]
+        saved = await client.post(f"{item}/draft-decision", json={"revision": 1, "save": True}, headers=token)
+        assert saved.status_code == 204, saved.text
+        assert len((await client.get(path)).json()["items"]) == 1
+
+        changes = {"revision": 1, "shop": "临时店名", "replace_same_dishes": True}
+        updated = await client.patch(item, json=changes, headers=other_token)
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["replace_same_dishes"] is True
+        discard = {"revision": 2, "save": False}
+        assert (await client.post(f"{item}/draft-decision", json=discard, headers=token)).status_code == 409
+        restored = await client.post(f"{item}/draft-decision", json=discard, headers=other_token)
+        assert restored.status_code == 204, restored.text
+        current = (await client.get(item)).json()
+        assert current["shop"] == created.json()["shop"] and current["revision"] == 3
+        assert not current.get("replace_same_dishes")
+        assert (await client.patch(item, json=changes, headers=other_token)).status_code == 409
+
+        created = await client.post(path, json={"entry_id": "poster", "brief": "菜品海报"}, headers=token)
+        disposable = f"{path}/{created.json()['session_id']}"
+        discarded = await client.post(f"{disposable}/draft-decision", json={"revision": 1, "save": False}, headers=token)
+        assert discarded.status_code == 204, discarded.text
+        assert (await client.get(disposable)).status_code == 404
+
+
+async def test_discard_cancels_queued_poster_copy_without_losing_saved_materials(monkeypatch):
+    owner = await _user()
+
+    async def facts(_):
+        return {"plan_id": "free", "paid_plan": False, "desktop": False, "bound": set()}
+
+    monkeypatch.setattr(mode, "_workspace_facts", facts)
+    monkeypatch.setattr(production, "schedule_inbox_wake", lambda *_: None)
+    token = {"X-Bossip-Draft": uuid4().hex}
+    root = "/api/light/productions"
+    async with _client(owner) as client:
+        created = (await client.post(root, json={"entry_id": "poster", "brief": "新品海报"})).json()
+        item = f"{root}/{created['session_id']}"
+        saved = await client.patch(item, json={"revision": 1, "script": "周五上新", "page": "review"})
+        assert saved.status_code == 200, saved.text
+        revision = saved.json()["revision"]
+        prepared = await client.post(f"{item}/actions", headers=token, json={
+            "action": "prepare", "revision": revision, "request_id": uuid4().hex,
+        })
+        assert prepared.status_code == 200, prepared.text
+        assert prepared.json()["phase"] == "copy"
+        discarded = await client.post(f"{item}/draft-decision", headers=token, json={
+            "revision": revision, "save": False,
+        })
+        assert discarded.status_code == 204, discarded.text
+        restored = (await client.get(item)).json()
+        assert restored["script"] == "周五上新" and restored["status"] == "draft"
+        assert restored["revision"] == revision + 1
+    async with get_db_session() as db:
+        receipt = await db.scalar(select(AgentInboxItem).where(AgentInboxItem.session_id == created["session_id"]))
+        assert receipt.state == "canceled"
+
+
 async def test_production_uses_only_the_selected_active_example(monkeypatch):
     owner = await _user()
     now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -233,6 +305,9 @@ async def test_poster_draft_uses_library_sample_and_queues_image_render_in_same_
 
 async def test_video_draft_retires_old_choices_and_locks_the_model_for_render(monkeypatch):
     owner = await _user()
+    from core.config import get_config
+
+    monkeypatch.setattr(get_config().model_tiers, "product_video", False)
 
     async def facts(_):
         return {"plan_id": "free", "paid_plan": False, "desktop": False, "bound": set()}

@@ -25,6 +25,7 @@
 
 | 状态 | 主题与原稿 | 判断依据 | 下一步或收尾去向 |
 |---|---|---|---|
+| 实施中 | [Agent 重构计划 3 · 工具执行、产品插件与内核结构](plans/agent-media-refactor.md) | 基于 `v2@e84b891f` 核实了工具身份、文件系统、产品装配和回合状态边界。 | 优先验证批量超时、目录指令和 MCP 全文读回，各批进度见主稿。 |
 | 实施中 | [自动营销定时任务](plans/AUTO_MARKETING_AUTOPILOT_PLAN.md) | 热点采集等已有实施记录，定时模板已有[实现](../backend/autopilot/template.py)。第 7 节 F1–F4 仍列为后续阶段。 | 先核对 F1 连续五天观察的成本、发布成功率和降级次数，再判断放量条件。 |
 | 实施中 | [Light 挑样例](plans/LIGHT_EXAMPLE_PICK_PLAN.md) | M1–M3 有发版记录，后续视频参考卡含剪辑清单（`56c516c8`）。M4 补库是独立的内容交付。 | 按入口和类型复核启用样例数量，补齐缺口后用真机验证选择流程。 |
 | 实施中 | [视频复刻与模板中心 · HTML 设计稿](plans/LIGHT_VIDEO_AGENT_REMAKE_PROPOSAL_20261125.html) | `b39556a2` 已接入草稿、试用和审核；[模板测试](../backend/tests/unit/test_media_template_library.py)覆盖复用。HTML 的跨账号成片是拟议验收。 | 用相同 App 构建核对作者发布、另一账号换商品制作及成片回执；把剩余差距回写本稿。 |

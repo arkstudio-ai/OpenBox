@@ -4,9 +4,9 @@
 ECD cloud-desktop and browser operations. It covers deleting, clearing, wiping,
 or otherwise removing existing data or resources through any tool or route,
 regardless of platform, object type, or recoverability. Platform and browser
-skills do not duplicate it. The same text is the first section of
-`backend/AGENTS.md`, which developers' coding agents read;
-`tests/unit/test_deletion_boundary.py` fails while the two differ.
+skills do not duplicate it. Developers' coding agents read the identical policy in
+[the backend development guide](../backend/AGENTS.md#deletion-boundary--ecd-与浏览器统一删除边界).
+The [policy test](../backend/tests/unit/test_deletion_boundary.py) checks that both texts match.
 
 Deletion requires explicit authorization of a reviewable scope. Existing approval
 of the same scope remains valid. Targets must be identified independently of
@@ -14,10 +14,9 @@ changing list positions, execution stays within the approved set, and uncertain
 results or unexpected loss stop deletion for a read-only investigation.
 
 The instruction loader injects this policy on every model step of a deployment
-that lists the file in `instructions`. Nothing else loads it: since ebe2278c
-(2026-10-26) the server checkout's own `AGENTS.md` is not discovered implicitly,
-and `AGENTS.md` now also holds about 8.5K characters of kernel developer rules,
-so listing `AGENTS.md` would put those into every request. It is a model
+that lists the file in `instructions`. Since ebe2278c (2026-10-26), the server
+loads its checkout's `AGENTS.md` only if explicitly configured. Listing that file
+would include its developer instructions in every request. The policy is a model
 behavior boundary, not a tool-level authorization engine; it does not technically
 block arbitrary shell, GUI, CDP, or API deletion. No destructive operation was
 executed during validation.

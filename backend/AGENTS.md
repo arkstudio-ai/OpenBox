@@ -1,6 +1,43 @@
-<!-- The product's models get the Deletion boundary section from policies/deletion-boundary.md
-     when a deployment lists that file in `instructions`. Edit both;
-     tests/unit/test_deletion_boundary.py fails while they differ. -->
+# Kernel boundary / 内核依赖方向
+
+本约定适用于 `backend/`。仓库通用的代码风格、测试范围和设计文档归类见[根目录约定](../AGENTS.md)。下文路径从 `backend/` 起算。
+
+## 修改从哪里开始
+
+| 要改的行为 | 所属模块与入口 |
+|---|---|
+| 改 HTTP 请求或响应 | 在 `api/` 找已注册的路由，沿调用进入负责该行为的业务包。Light 制作规则归 `light/`，Task、审批和交付归 `assistant/`，视频供应商实现归 `video/`。 |
+| 改回合、模型步骤或工具执行 | [loop.py](agent/loop.py) 编排一轮，[processor.py](agent/processor.py) 编排一步，[hooks.py](agent/hooks.py) 调度工具调用，[tool.py](tool/tool.py) 定义通用工具执行规则。先找到真正拥有该行为的阶段。 |
+| 改落库和读取 | 主库的 ORM 映射在 `db/models/`，迁移在 `db/migrations/versions/`。改表时一并核对读写入口、已有记录，以及会在升级后继续执行的任务。 |
+
+内核包含 `agent/`、`session/`、`question/`、`permission/`、`command/`、`snapshot/` 和 `tool/` 中列入 `TOOL_FRAMEWORK` 的文件。新增仓库内依赖只指向内核或基础层（`core`、`db`、`cache`、`bus`、`blob`、`storage`、`models`、`audit`）。函数内导入、`TYPE_CHECKING` 和模块名为字面量的动态导入也计入检查。新增后端顶层包时，在[分层表](tests/unit/test_kernel_import_direction.py)登记归属。尚待迁移的目录和依赖由[重构计划](../docs/plans/agent-kernel-refactor.md)跟踪。
+
+## 新能力接到哪里
+
+产品包实现[内核协议](agent/extensions.py)，在 [kernel_plugins.py](kernel_plugins.py) 的 `production_extensions()` 中装配。产品运行必需的能力登记到 `REQUIRED`，由启动入口 `verify` 检查。独立执行回合或模型调用的进程也要先安装生产注册表。新增插件可参照[轨迹实现](trajectory/plugin.py)或[记忆实现](memory/plugin.py)。
+
+| 需要介入的时刻 | 选择的接口 |
+|---|---|
+| 构造模型请求 | 会话提示段用 `PromptSection`。临时召回用 `ContextProvider`，声明失败策略，召回正文只进入本次请求。涉及读取权限或历史脱敏时，核对隔离、临时输出和历史投影。[上下文契约](../docs/kernel-refactor/memory-stage2-3.md) |
+| 提供或执行工具 | 通用内置工具登记到 [builtin_catalog.py](tool/builtin_catalog.py)。产品工具通过 `ToolPack` 提供，也可在每步筛选或调用前复查。执行中的守卫、准入、包装和收尾分别走 `ToolGuard`、`ToolAdmission`、`ToolWrapper`、`ToolFinisher`。单次调用的产品状态用 `plugin_state`。[工具流水线](../docs/kernel-refactor/tool-pipeline.md) |
+| 按会话类型改变行为 | 用 `SessionKindPolicy` 选择会话的 agent、可见性或步骤投影。先前工具结果需要限制后续工具时用 `ToolRestriction`。创建会话时须同时写入的业务记录用 `SessionCreation`。[会话类型契约](../docs/kernel-refactor/assistant-session-kind.md) |
+| 处理提问或审批 | 答案校验用 `AnswerGate`，答案解释用 `AnswerInterpreter`，持久化问题的后续动作用 `ContinuationHandler`。产品参与提问或审批生命周期分别用 `QuestionInteraction`、`ApprovalInteraction`。 |
+| 控制运行、挂起和恢复 | 随运行预约、接管或释放的写入用 `RunParticipant`。判断暂停用 `HoldCheck`，随 Inbox 结算的写入用 `SettlementParticipant`。进程重启后需要恢复的工作用 `RecoveryHook`。 |
+| 计量或观察 | 模型调用计费用 `ModelMeter`，采集调用过程用 `CallWrapper`，观察回合事实用 `TurnObserver`。插件的路由、预热和后台服务由插件生命周期注册。[完整接口、顺序与失败策略](../docs/kernel-refactor/plugin-interfaces.md) |
+
+## 事务、续跑与交付
+
+- **必须一起成功的写入**放入已有事务参与者，使用调用方传入的 `db`，由调用方提交。锁内钩子沿用调用点的持锁顺序。在已锁定会话的路径上，先持有会话行，再锁插件自己的业务行。
+- **查询显式续跑绑定**用 `RunParticipant.read_continuation`，按 `(session_id, run_id, generation)` 在当前事务中只读。调用方可能尚未持有写锁。无人认领时返回 `None`，重复认领或查询异常须传播给调用方。[续跑绑定约定](../docs/plans/run-continuation-binding.md)
+- **提交后观察**适合轨迹等用途。`TurnObserver` 收到带 `db` 的事实时，最外层事务提交后才投递，回滚时丢弃，无 `db` 的事实可立即投递。需要保证交付的业务结果要先持久化，恢复时凭同一标识核对。
+- **现有协议缺少所需时点**时，例如需要推迟准入，或要在尚无钩子的事务内写入，先按[变更设计模板](../docs/templates/change-design.md)说明调用位置、锁顺序、回滚和重试语义，评审后再扩展接口。
+
+## 按改动验证
+
+- 修改内核文件，在仓库根目录运行 `make check-kernel`，并记录导入方向、单轮 SQL 预算和回放的结果。改插件装配时，在 `backend/` 运行 `uv run --extra test pytest tests/unit/test_kernel_plugins.py -q`，再选对应业务入口的测试。
+- 移除上层导入后，在 `backend/` 运行 `uv run python scripts/kernel_import_baseline.py --write`，随变更提交基线。使用 `--allow-increase` 须说明新增依赖的原因。单轮 SQL 减少时，下调[用例中的预算](tests/unit/test_kernel_turn_sql_budget.py)，提高预算时给出原因。
+- 回放出现差异时，核对模型收到的请求和落库事件。确认是预期改变后，在 `backend/` 运行 `OPENBOX_REPLAY_UPDATE=1 uv run --extra test pytest tests/replay -q`，审阅并说明录制差异。提交的回放基线关闭全部 `agent_tuning` 开关。改变提示、工具可见性或技能加载的实验默认关闭，并增加对应的[行为评测](../docs/kernel-refactor/eval-set.md)。
+- 下节与[部署采用的删除策略](policies/deletion-boundary.md)须逐字一致。修改条款时同步两处，在 `backend/` 运行 `uv run --extra test pytest tests/unit/test_deletion_boundary.py -q`。部署在 `instructions` 中列出独立策略文件。[删除授权与部署说明](../docs/DELETION_BOUNDARY.md)
 
 # Deletion boundary / ECD 与浏览器统一删除边界
 
@@ -24,84 +61,3 @@ This applies equally to GUI, browser automation, shell, API, and scheduled actio
   scope is complete; do not repeatedly try equivalent deletion commands.
 - If the user objects or reports unexpected loss, immediately stop deletion and
   investigate read-only. Do not bypass this boundary by switching tools or routes.
-
-# Kernel boundary / 内核依赖方向
-
-The kernel is the packages `agent`, `session`, `question`, `permission`,
-`command` and `snapshot`, plus the 12 framework files of `tool/`: `tool.py`,
-`registry.py`, `truncation.py`, `argument_repair.py`, `invalid.py`, `batch.py`,
-`capability_search.py`, `platform_plugins.py`, `plugin_lifecycle.py`,
-`sensitive_paths.py`, `filetime.py` and `__init__.py`. It may import only the
-foundation (`core`, `db`, `cache`, `bus`, `blob`, `storage`, `models`, `audit`)
-and itself. The full layer table is in
-`tests/unit/test_kernel_import_direction.py`; the plan is
-`docs/KERNEL_DSH_COMPARISON_20261128.md`.
-
-- Do not add imports from kernel files to upper layers (sandbox and tools,
-  memory, platform services such as trajectory or billing, products such as
-  assistant, light or video, or `api`/`main`). This applies above all to
-  `run_loop` (`agent/loop.py`), `process_step` (`agent/processor.py`),
-  `ToolHooks` (`agent/hooks.py`) and `define_tool` (`tool/tool.py`). Lazy imports
-  inside functions and `TYPE_CHECKING` imports count too.
-- Put new product logic in its own package. Let that package call into the
-  kernel, or pass the value in from the caller; do not teach the kernel about it.
-- When you change a kernel file, run `make check-kernel` (import direction,
-  per-turn SQL budget and the loop replay in `tests/replay`, under a minute) and
-  include its result in the change description.
-- When you remove an upward import, regenerate the baseline in the same change:
-  `cd backend && uv run python scripts/kernel_import_baseline.py --write`. The
-  baseline only goes down; `--allow-increase` needs a stated reason.
-- When a change lowers the SQL counts, lower `BUDGET` in
-  `tests/unit/test_kernel_turn_sql_budget.py` too. Raise it only with a reason.
-- A replay failure means the model is sent something else, or different events
-  are persisted. Fix it, or, if the change is intended, re-record in the same
-  change (`cd backend && OPENBOX_REPLAY_UPDATE=1 uv run --extra test pytest
-  tests/replay -q`) and say in the description why the recordings changed.
-  Recordings are made with every `agent_tuning` switch off.
-
-## Where new behaviour goes / 新行为放在哪里
-
-The kernel's extension points are in `agent/extensions.py`; their contracts
-(when each is called, failure policy, ordering) are in
-`docs/kernel-refactor/plugin-interfaces.md`. A feature registers its plugin in
-`kernel_plugins.py` (`production_extensions`), the one list `main.py` installs
-and every test starts with; the kernel never imports it. If the product cannot
-run without what the plugin registers, add that role to `kernel_plugins.REQUIRED`.
-A process that runs agent turns or model calls outside `main.py` installs the
-same list first (`agent.extensions.install`); without it the kernel refuses.
-Reference plugins: `trajectory/plugin.py`, `memory/plugin.py`.
-
-| New behaviour | Put it on | Not |
-|---|---|---|
-| Text the model should read in every system prompt for some sessions | Prompt section (`PromptSection.render`) | a new `system.append` in `run_loop` |
-| A group of tools, when they are available, checks before a call | Tool pack (`ToolPack.tools` / `admit` / `before_call`) | name checks in `process_step` or `define_tool` |
-| React to facts the kernel commits (turns, steps, tool calls, messages) | Turn observer (`TurnObserver.record`, delivered after commit, at most once) | a call into your package from `loop.py` |
-| Wrap a model call or a tool body (capture, timing) | Call wrapper (`CallWrapper`) / timing port | code around `stream_llm` or inside `define_tool` |
-| Admit, meter and settle every model call (credits) | Model meter (`ModelMeter`, one per process; `billing/plugin.py`) | an import of `billing` in `agent/llm.py` |
-| Check a user's answer to a durable question before it is applied (a priced plan) | Answer gate (`AnswerGate.check` / `accepted_locked`) | an import in `question/question.py` |
-| Refuse, admit, wrap or post-process every tool body (holds, budgets, fences, deadlines) | Tool stages (`ToolGuard` / `ToolAdmission` / `ToolWrapper` / `ToolFinisher`, `docs/kernel-refactor/tool-pipeline.md`) | an import in `define_tool` or `ToolContext` |
-| A built-in tool | `tool/builtin_catalog.py` (or the owning package's tool pack) | an import in `tool/registry.py` |
-| A new durable question continuation kind, answer reading or card kind | `ContinuationHandler` / `AnswerInterpreter` / `add_card_kind` | a branch in `question/continuation.py` or an import in `question/cards.py` |
-| Take part in a question's or a permission request's life (bind when asked, read visibility, take a reply over, verify and settle a decision around the continuation, resume through the Inbox), a value a reply carries | `QuestionInteraction` / `AnswerExtra` / `ApprovalInteraction` (`docs/kernel-refactor/plugin-interfaces.md`; `_locked` methods run in the kernel's transaction, after its Session lock) | an import in `question/` or `permission/` |
-| Per-call state of a product on `ToolContext` | `agent.extensions.plugin_state` (or `PLUGIN_FIELDS` for an existing attribute) | a new `ToolContext` field |
-| Per-turn input to the model (recalled context, its read scope, settings it carries) | Context provider (`ContextProvider` / `Contribution`, `docs/kernel-refactor/memory-stage2-3.md`): ephemeral, never saved as history; declare a failure policy | a recall call or a history cut in `run_loop` |
-| Sessions that must not see a person's own context; tool results kept as references only; re-reading them per request | `ContextIsolation` / `TransientOutput` / `HistoryProjection` | name checks in `loop.py`, `batch.py` or `agent_event_log.py` |
-| A write that must commit with the Inbox settlement | Settlement participant (`SettlementParticipant.settled_locked`, inside the settlement transaction) | an import in `agent/inbox.py` |
-| What your exception means to the loop (stop the run, end or fail the turn, fail the step) | Outcome classifier (`OutcomeClassifier.classify` returning a `Refusal`; sites ask `refusal_of` / `outcome_of` / `refused`, `docs/kernel-refactor/plugin-interfaces.md`) | an `except` naming your exception type in the kernel |
-| Persisted state that holds a Session's automatic work (a paused Task), including saved answers (`ANSWER_APPLY`) | Hold check (`HoldCheck` at a `HoldPoint`; the `*_locked` methods run in the caller's transaction after the kernel locked the Session) | an import in `driver.py`, `loop.py` or `llm.py` |
-| A write that must commit with a run's reservation, takeover, release, explicit stop or end; a token your caller passes through | Run participant (`RunParticipant`, every method optional: the driver's `reserved_locked` / `recovered_locked` / `released_locked`, a stop's `cancel_requested_locked` (question runtime and driver), the question runtime's `finished_locked`) and `reserve_run(claims=...)` (`Claim`) | a product parameter on `reserve_run`, an import in `driver.py` or `question/runtime.py` |
-| Look up an explicit continuation for one session, run and generation | The owning `RunParticipant.read_continuation` reads its binding in the caller's transaction | product event or payload lookups in the loop, recovery or attachment delivery |
-| Choosing a turn's agent; one corrective step after a stopped reply | `AgentChoice` / `FollowThrough` | a call into your package from `loop.py` |
-| Work that must resume after a restart | Recovery hook (`RecoveryHook.recover`, runs after the kernel's Inbox resume and before the external-effect scan; one hook's failure never stops the others) | a new branch in `agent/recovery_service.py` |
-| Behaviour that differs by session kind (agent, audience, sandbox, title, prompt, step view, compaction rules) | The owning package's `SessionKindPolicy` (`add_session_kind`, base `PlainSessionKind`; `docs/kernel-refactor/assistant-session-kind.md`) | a `kind == "..."` branch in the kernel |
-| A mode a run's own tool results put it in, narrowing its tools | Tool restriction (`ToolRestriction`) | name checks in `run_loop` or `process_step` |
-| Workers, routes and warm-up at startup | The plugin's startup / background hooks | `main.py` lifespan code |
-| A prompt, visibility or skill-loading change that alters agent behaviour | An `agent_tuning` switch (`core/config.py`), off by default, checked with the replay tests and the eval set (`tests/manual/agent_behavior_eval.py`) | an unconditional edit to the prompts |
-
-Not covered yet, so ask before adding: anything that must run inside a kernel
-transaction other than the Inbox settlement, the hold checks, the run
-participants, the question hooks, session creation and the session kind's
-three `_locked` hooks above (the assistant's other `_locked` calls), and
-admission decisions that can postpone rather than refuse.
-`4bb0d546:docs/kernel-refactor/assistant-probe.md` lists the proposed interfaces for
-those.

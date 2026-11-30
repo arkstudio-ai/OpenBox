@@ -243,7 +243,9 @@ def assemble_tool_runtime(
     # all modes but never enter the persistent/discoverable catalogue.
     for provider_name, tool in sorted(synthetic.items()):
         canonical_id = tool.canonical_id or tool.id or provider_name
-        if canonical_id in execution_lookup or provider_name in provider_tools:
+        # Batch accepts both canonical IDs and wire names, including names
+        # revealed in a later step. Neither spelling may shadow another tool.
+        if any(name in execution_lookup or name in provider_to_canonical for name in (canonical_id, provider_name)):
             raise ValueError("synthetic tool identity collides with eligible catalogue")
         tool.source = "synthetic"
         tool.plane = "platform"

@@ -299,6 +299,9 @@ def build_eligible_catalog(tools: Mapping[str, ToolInfo]) -> EligibleCatalog:
         raise ValueError("duplicate provider tool name")
 
     stable_tools = {canonical: tool for canonical, tool, _entry in projected}
+    for canonical, _, entry in projected:
+        if entry.provider_name != canonical and entry.provider_name in stable_tools:
+            raise ValueError(f"provider tool name {entry.provider_name!r} collides with another canonical tool identity")
     stable_entries = {canonical: entry for canonical, _tool, entry in projected}
     generation_source = "\n".join(
         f"{entry.id}:{entry.provider_name}:{entry.schema_digest}"

@@ -153,6 +153,36 @@ async def test_runtime_is_prepared_only_for_sandbox_tools(monkeypatch, sandbox_r
     assert order == (["snapshot"] if sandbox_required else []) + ["a", "b"]
 
 
+@pytest.mark.parametrize("batch", [False, True], ids=["direct", "batch"])
+@pytest.mark.parametrize("required", [False, True], ids=["local", "workspace"])
+async def test_wire_alias_prepares_the_same_workspace_as_its_canonical_tool(monkeypatch, batch, required):
+    from unittest.mock import AsyncMock
+
+    prepare = AsyncMock()
+    execute = AsyncMock(return_value=ToolResult(output="ok"))
+    tool = SimpleNamespace(id="canonical", sandbox_required=required, execute=execute)
+    composite = SimpleNamespace(id="batch", sandbox_required=False, execute=execute)
+    name = "batch" if batch else "wire_alias"
+    args = {"invocations": [{"tool": "wire_alias", "parameters": {}}]} if batch else {}
+    monkeypatch.setattr(P, "stream_llm", fake_stream(events=[
+        {"type": "tool_call", "tool": name, "args": args, "call_id": "one"},
+        {"type": "finish", "reason": "tool_calls", "usage": {}},
+    ]))
+
+    class Hooks:
+        async def wrap_execute(self, name, execute_fn, args, ctx, **kwargs):
+            return await execute_fn(args, ctx)
+
+    await process_step(session_id="s1", user_id="u1", session=None,
+        agent_def=AgentDef(name="build", description="test"), system=[], llm_messages=[],
+        tools={"batch": composite, "wire_alias": tool}, model_id="test/model", ctx=Ctx(),
+        hooks=Hooks(), assistant_info=Info(), sandbox=None, abort=NotAborted(), doom_loop_history=[],
+        execution_lookup={"canonical": tool, "batch": composite},
+        provider_to_canonical={"wire_alias": "canonical", "batch": "batch"}, before_tools=prepare)
+    assert prepare.await_count == int(required)
+    execute.assert_awaited_once()
+
+
 @pytest.mark.parametrize("children,expected", [(["memory"], False), (["memory", "bash"], True),
                                              (["unknown"], True), (["batch"], True)])
 def test_nested_batch_preparation_uses_each_frozen_tool_contract(children, expected):

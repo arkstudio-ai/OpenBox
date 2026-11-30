@@ -116,7 +116,7 @@ STREAM_CHECKPOINT_INTERVAL = 1.0
 STREAM_INTERRUPTED_MESSAGE = "模型服务中途断开，自动重试后仍未成功。已完成的内容会保留，请稍后重试。"
 
 
-def _needs_runtime_preparation(tool_info, args, lookup) -> bool:
+def _needs_runtime_preparation(tool_info, args, lookup, provider_to_canonical=None) -> bool:
     """Use the frozen tool contract, not the user's wording, to select snapshots."""
     from tool.tool import needs_sandbox
     if needs_sandbox(getattr(tool_info, "sandbox_required", True), args):
@@ -126,8 +126,10 @@ def _needs_runtime_preparation(tool_info, args, lookup) -> bool:
     invocations = args.get("invocations") if isinstance(args, dict) else None
     if not isinstance(invocations, list):
         return True
+    wire_names = provider_to_canonical or {}
     for item in invocations:
-        child = lookup.get(item.get("tool")) if isinstance(item, dict) else None
+        name = item.get("tool") if isinstance(item, dict) else None
+        child = lookup.get(wire_names.get(name, name)) if isinstance(name, str) else None
         # Unknown/recursive composite calls retain conservative preparation.
         if (getattr(child, "id", None) == "batch"
                 or needs_sandbox(getattr(child, "sandbox_required", True),
@@ -1144,7 +1146,8 @@ async def _run_tool_calls(s: _Step) -> None:
     if (s.before_tools is not None and not _stop_requested(s)
             and any(_needs_runtime_preparation(
                 s.binding.execution_lookup.get(s.binding.provider_to_canonical.get(call["tool"])),
-                call["args"], s.binding.execution_lookup) for call in s.pending_tool_calls)):
+                call["args"], s.binding.execution_lookup, s.binding.provider_to_canonical)
+                for call in s.pending_tool_calls)):
         await _assert_current(s)
         await s.before_tools()
     s.ctx.message_id = s.assistant_info.id

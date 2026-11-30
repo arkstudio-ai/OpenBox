@@ -155,6 +155,29 @@ def test_request_local_synthetic_tool_is_direct_but_not_catalogued():
     assert synthetic.source == "synthetic"
 
 
+@pytest.mark.parametrize("mode", ["legacy_eager", "portable"])
+def test_provider_alias_cannot_shadow_another_canonical_id(mode):
+    with pytest.raises(ValueError, match="collides with another canonical"):
+        assemble_tool_runtime({
+            "image_gen": _tool("image_gen", provider_name="draw"),
+            "read": _tool("read", provider_name="image_gen"),
+        }, mode=mode, agent_name="build")
+
+
+@pytest.mark.parametrize("canonical,wire", [
+    ("draw", "report"),      # synthetic canonical ID shadows a deferred wire name
+    ("report", "image_gen"), # synthetic wire name shadows a deferred canonical ID
+    ("report", "draw"),      # both tools would own the same wire name
+])
+def test_synthetic_tool_cannot_shadow_a_deferred_identity(canonical, wire):
+    tools = {"image_gen": _tool("image_gen", provider_name="draw"), "read": _tool("read")}
+    runtime = assemble_tool_runtime(tools, mode="portable", agent_name="build")
+    assert "image_gen" not in runtime.step_executable_ids
+    with pytest.raises(ValueError, match="synthetic tool identity collides"):
+        assemble_tool_runtime(runtime.eligible_catalog, mode="portable", agent_name="build",
+                              synthetic_tools={wire: _tool(canonical)})
+
+
 def test_provider_name_maps_to_canonical_security_identity():
     mcp = _tool(
         "wire_name",

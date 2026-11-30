@@ -1,0 +1,268 @@
+"""Dispatch question, approval and run-participant transactions."""
+from __future__ import annotations
+
+from typing import Any, Mapping, Sequence
+from .contracts import (
+    AnswerExtra, AnswerInterpreter, ContinuationHandler, QuestionInteraction, RecordedDecision,
+    RunContinuation,
+)
+from .validation import _defining
+from .registry import extensions, require_installed
+
+
+# ---------------------------------------------------------------------------
+# Question continuations: lookups (question/continuation.py, question/cards.py)
+# ---------------------------------------------------------------------------
+
+
+def question_continuation(kind: str | None) -> ContinuationHandler | None:
+    return extensions().question_continuations.get(kind or "")
+
+
+def continuation_asked_from(tool: str | None) -> str | None:
+    """The registered kind whose ``tools`` name this tool (its own call asks it), or None."""
+    for kind, handler in extensions().question_continuations.items():
+        if tool in getattr(handler, "tools", ()):
+            return kind
+    return None
+
+
+def answer_interpreters() -> tuple[AnswerInterpreter, ...]:
+    return extensions().answer_interpreters
+
+
+def card_kinds() -> Mapping[str, Any]:
+    return extensions().card_kinds
+
+
+async def check_answer_gates(session_id: str, questions: list, answers: list) -> None:
+    for gate in extensions().answer_gates:
+        await gate.check(session_id, questions, answers)
+
+
+def accept_answer_locked(session, questions: list, answers: list) -> None:
+    for gate in extensions().answer_gates:
+        gate.accepted_locked(session, questions, answers)
+
+
+# ---------------------------------------------------------------------------
+# Question and approval interaction, and run participants: the kernel's call
+# points (question/, permission/, agent/driver.py). Each calls, in registration
+# order, every registered interaction or participant that defines the method;
+# an exception reaches the caller unchanged.
+# ---------------------------------------------------------------------------
+
+
+def _merge_continuation(row, changes: Mapping[str, Any] | None) -> None:
+    if changes:
+        row.continuation = {**row.continuation, **changes}
+
+
+async def bind_question_locked(db, session, execution, row) -> None:
+    """``question.ask``, right after the row is inserted (``QuestionInteraction.bind_locked``)."""
+    for _item, bind in _defining(extensions().question_interactions, "bind_locked"):
+        _merge_continuation(row, await bind(db, session, execution, row))
+
+
+async def question_waiting_locked(db, session, row) -> None:
+    for _item, waiting in _defining(extensions().question_interactions, "waiting_locked"):
+        await waiting(db, session, row)
+
+
+def question_deadline_changed(row) -> None:
+    for _item, changed in _defining(extensions().question_interactions, "deadline_changed"):
+        _merge_continuation(row, changed(row))
+
+
+async def question_changed_locked(db, row, event: str) -> None:
+    for _item, changed in _defining(extensions().question_interactions, "changed_locked"):
+        await changed(db, row, event)
+
+
+async def check_question_read(db, row) -> None:
+    for _item, check in _defining(extensions().question_interactions, "check_read"):
+        await check(db, row)
+
+
+async def question_visible(db, row) -> bool:
+    for _item, visible in _defining(extensions().question_interactions, "visible"):
+        if not await visible(db, row):
+            return False
+    return True
+
+
+async def take_question_reply(row, *, answers, attachments, **binding) -> dict | None:
+    """The first receipt of an interaction that took the reply over, or None for the kernel's own reply."""
+    for _item, take in _defining(extensions().question_interactions, "take_reply"):
+        receipt = await take(row, answers=answers, attachments=attachments, **binding)
+        if receipt is not None:
+            return receipt
+    return None
+
+
+async def question_reply_owned_locked(db, row) -> bool:
+    for _item, owns in _defining(extensions().question_interactions, "owns_reply_locked"):
+        if await owns(db, row):
+            return True
+    return False
+
+
+async def question_resolved_locked(db, row) -> None:
+    for _item, resolved in _defining(extensions().question_interactions, "resolved_locked"):
+        await resolved(db, row)
+
+
+def detached_keeper(row, session) -> QuestionInteraction | None:
+    """The interaction that keeps this decision across a new turn, or None."""
+    for item, detachable in _defining(extensions().question_interactions, "detachable"):
+        if detachable(row, session):
+            return item
+    return None
+
+
+async def question_superseded_locked(db, session, execution, row) -> bool:
+    """Whether an interaction kept the row a new turn supersedes (the first that did stops the rest)."""
+    for _item, superseded in _defining(extensions().question_interactions, "superseded_locked"):
+        if await superseded(db, session, execution, row):
+            return True
+    return False
+
+
+async def question_invalidated_locked(db, row) -> None:
+    for _item, invalidated in _defining(extensions().question_interactions, "invalidated_locked"):
+        await invalidated(db, row)
+
+
+async def verify_decisions_locked(db, session, execution, row) -> tuple[tuple[Any, RecordedDecision], ...]:
+    """``(interaction, decision)`` for every interaction that verified a decision for this row."""
+    found = []
+    for item, verify in _defining(extensions().question_interactions, "verify_locked"):
+        decision = await verify(db, session, execution, row)
+        if decision is not None:
+            found.append((item, decision))
+    return tuple(found)
+
+
+async def decision_failed_locked(db, row, error_code: str, *, announce: str | None = None) -> tuple[Any, ...]:
+    """The interactions that had a decision for this row and settled it as failed.
+
+    With ``announce``, each of them hears that change (``changed_locked``) right after it settled.
+    """
+    failed = []
+    for item, fail in _defining(extensions().question_interactions, "apply_failed_locked"):
+        if await fail(db, row, error_code):
+            failed.append(item)
+            if announce is not None:
+                for _same, changed in _defining((item,), "changed_locked"):
+                    await changed(db, row, announce)
+    return tuple(failed)
+
+
+async def decisions_applied_locked(db, row, decisions: Sequence[tuple[Any, RecordedDecision]]) -> None:
+    for item, decision in decisions:
+        await item.applied_locked(db, row, decision)
+
+
+def inbox_resumer(session) -> QuestionInteraction | None:
+    """The interaction whose sessions resume an answered turn through an Inbox input, or None."""
+    for item, resumes in _defining(extensions().question_interactions, "resumes_through_inbox"):
+        if resumes(session):
+            return item
+    return None
+
+
+def answer_extras() -> tuple[AnswerExtra, ...]:
+    return extensions().answer_extras
+
+
+async def read_run_continuation(db, session_id: str, run_id: str, generation: int) -> RunContinuation | None:
+    binding = None
+    for participant, read in require_installed("Run continuation lookup").continuation_readers():
+        candidate = await read(db, session_id, run_id, generation)
+        if candidate is not None:
+            if binding is not None:
+                raise RuntimeError(f"Multiple run participants own the continuation for {run_id} "
+                                   f"generation {generation} (also {participant.name})")
+            binding = candidate
+    return binding
+
+
+async def run_reserved_locked(db, session, state, claims=()) -> None:
+    for _item, reserved in _defining(extensions().run_participants, "reserved_locked"):
+        await reserved(db, session, state, tuple(claims))
+
+
+async def run_recovered_locked(db, session, state, record) -> None:
+    for _item, recovered in _defining(extensions().run_participants, "recovered_locked"):
+        await recovered(db, session, state, record)
+
+
+async def run_released_locked(db, session, ending_run: Mapping[str, Any]) -> None:
+    for _item, released in _defining(extensions().run_participants, "released_locked"):
+        await released(db, session, ending_run)
+
+
+async def run_cancel_requested_locked(db, session, *, expected_run_id: str | None) -> str | None:
+    """Every participant hears the stop; the first run id one of them closed itself, or None."""
+    closed = None
+    for _item, cancel in _defining(extensions().run_participants, "cancel_requested_locked"):
+        run_id = await cancel(db, session, expected_run_id=expected_run_id)
+        if closed is None:
+            closed = run_id
+    return closed
+
+
+async def run_finished_locked(db, session, ticket, *, failed: bool) -> None:
+    for _item, finished in _defining(extensions().run_participants, "finished_locked"):
+        await finished(db, session, ticket, failed=failed)
+
+
+async def register_approval(request):
+    """The request to wait on after every interaction registered it."""
+    for _item, register in _defining(extensions().approval_interactions, "register"):
+        registered = await register(request)
+        if registered is not None:
+            request = registered
+    return request
+
+
+async def approval_waiting(request, ticket) -> None:
+    for _item, waiting in _defining(extensions().approval_interactions, "waiting"):
+        await waiting(request, ticket)
+
+
+async def approval_resolved(request_id: str, user_id: str) -> None:
+    for _item, resolved in _defining(extensions().approval_interactions, "resolved"):
+        await resolved(request_id, user_id)
+
+
+async def take_approval_reply(request_id: str, action: str, message: str | None, user_id: str,
+                              **binding) -> dict | None:
+    for _item, take in _defining(extensions().approval_interactions, "take_reply"):
+        receipt = await take(request_id, action, message, user_id, **binding)
+        if receipt is not None:
+            return receipt
+    return None
+
+
+async def refuse_approval_reply(request) -> None:
+    for _item, refuse in _defining(extensions().approval_interactions, "refuse_reply"):
+        await refuse(request)
+
+
+async def consume_approval(request) -> dict | None:
+    for _item, consume in _defining(extensions().approval_interactions, "consume"):
+        decision = await consume(request)
+        if decision is not None:
+            return decision
+    return None
+
+
+async def approval_application_failed(request) -> None:
+    for _item, failed in _defining(extensions().approval_interactions, "application_failed"):
+        await failed(request)
+
+
+async def close_approval(request) -> None:
+    for _item, close in _defining(extensions().approval_interactions, "close"):
+        await close(request)

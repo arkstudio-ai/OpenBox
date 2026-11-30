@@ -1,0 +1,432 @@
+"""Process-wide plugin registration, installation and lifecycle."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterator, Mapping
+
+from core.log import create_logger
+from .contracts import (
+    AgentChoice, AnswerExtra, AnswerGate, AnswerInterpreter, ApprovalInteraction, AuxiliaryContext,
+    CONTEXT_FAILURES, CallWrapper, ContextIsolation, ContextProvider, ContinuationHandler,
+    FollowThrough, HistoryProjection, HoldCheck, ModelMeter, OutcomeClassifier, PlainSessionKind,
+    Plugin, PromptSection, QuestionInteraction, Recorder, RecoveryHook, RunParticipant,
+    SessionCreation, SessionKindPolicy, SettlementParticipant, TimingPort, ToolAdmission,
+    ToolCatalog, ToolFinisher, ToolGuard, ToolPack, ToolRestriction, ToolWrapper, TransientOutput,
+)
+from .defaults import NULL_CALL_WRAPPER, NULL_RECORDER
+from .validation import IncompleteRegistration, _background_services, _checked, _defining, _member
+
+log = create_logger("agent.extensions")
+
+
+# ---------------------------------------------------------------------------
+# Registry
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class KernelExtensions:
+    """Everything registered for one process; built at startup, sealed once installed.
+
+    Every ``add_*`` and ``set_*`` checks the object against its interface
+    (``_INTERFACES``): the members it requires, and both halves of each pair of
+    hooks the kernel calls without checking for the other. A gap raises
+    IncompleteRegistration, naming the plugin, so startup fails instead of the
+    first call that needs the missing member.
+    """
+
+    recorder: Recorder = field(default=NULL_RECORDER)
+    call_wrapper: CallWrapper = field(default=NULL_CALL_WRAPPER)
+    timing: TimingPort | None = None
+    prompt_sections: tuple[PromptSection, ...] = ()
+    tool_catalogs: tuple[ToolCatalog, ...] = ()
+    tool_packs: tuple[ToolPack, ...] = ()
+    recovery_hooks: tuple[RecoveryHook, ...] = ()
+    tool_guards: tuple[ToolGuard, ...] = ()
+    tool_admissions: tuple[ToolAdmission, ...] = ()
+    #: Outermost first (sorted by ``order`` at registration).
+    tool_wrappers: tuple[ToolWrapper, ...] = ()
+    tool_finishers: tuple[ToolFinisher, ...] = ()
+    question_continuations: Mapping[str, ContinuationHandler] = field(default_factory=dict)
+    #: Sorted by ``order`` at registration.
+    answer_interpreters: tuple[AnswerInterpreter, ...] = ()
+    #: ``question.cards.CardKind`` by kind.
+    card_kinds: Mapping[str, Any] = field(default_factory=dict)
+    #: ``agent.execution_space.ExecutionSpace``; None means every call uses ``ctx.sandbox``.
+    execution_space: Any = None
+    context_providers: tuple[ContextProvider, ...] = ()
+    context_isolations: tuple[ContextIsolation, ...] = ()
+    transient_outputs: tuple[TransientOutput, ...] = ()
+    history_projections: tuple[HistoryProjection, ...] = ()
+    settlement_participants: tuple[SettlementParticipant, ...] = ()
+    #: None: model calls are neither admitted by credit nor metered.
+    model_meter: ModelMeter | None = None
+    answer_gates: tuple[AnswerGate, ...] = ()
+    outcome_classifiers: tuple[OutcomeClassifier, ...] = ()
+    hold_checks: tuple[HoldCheck, ...] = ()
+    #: The driver's reservation hooks and the question runtime's run ends (one interface).
+    run_participants: tuple[RunParticipant, ...] = ()
+    agent_choices: tuple[AgentChoice, ...] = ()
+    follow_throughs: tuple[FollowThrough, ...] = ()
+    question_interactions: tuple[QuestionInteraction, ...] = ()
+    answer_extras: tuple[AnswerExtra, ...] = ()
+    approval_interactions: tuple[ApprovalInteraction, ...] = ()
+    #: ``SessionKindPolicy`` by ``Session.kind``; an unregistered kind is ``PLAIN_SESSION_KIND``.
+    session_kinds: Mapping[str, SessionKindPolicy] = field(default_factory=dict)
+    session_creations: tuple[SessionCreation, ...] = ()
+    tool_restrictions: tuple[ToolRestriction, ...] = ()
+    auxiliary_contexts: tuple[AuxiliaryContext, ...] = ()
+    #: Why a person may say a reply was not helpful ("down" reactions); none without a plugin.
+    reaction_reasons: frozenset[str] = frozenset()
+    plugins: tuple[Plugin, ...] = ()
+    _sealed: bool = field(default=False, repr=False)
+
+    def _open(self) -> None:
+        if self._sealed:
+            raise RuntimeError("kernel extensions are registered only at startup")
+
+    def add(self, plugin: Plugin) -> "KernelExtensions":
+        self._open()
+        _checked(plugin, "plugin")
+        if any(existing.name == plugin.name for existing in self.plugins):
+            raise ValueError(f"plugin {plugin.name!r} is already registered")
+        taken = self.background_services() & _background_services(plugin)
+        if taken:
+            raise ValueError(f"plugin {plugin.name!r} declares background services another plugin declares: "
+                             + ", ".join(sorted(taken)))
+        try:
+            plugin.register(self)
+        except IncompleteRegistration as error:
+            raise IncompleteRegistration(f"plugin {plugin.name!r}: {error}") from None
+        self.plugins = (*self.plugins, plugin)
+        return self
+
+    def set_recorder(self, recorder: Recorder) -> None:
+        self._open()
+        if self.recorder is not NULL_RECORDER:
+            raise ValueError("one turn observer is supported this round")
+        self.recorder = _checked(recorder, "turn observer")
+
+    def set_call_wrapper(self, wrapper: CallWrapper) -> None:
+        self._open()
+        if self.call_wrapper is not NULL_CALL_WRAPPER:
+            raise ValueError("one call wrapper is supported this round")
+        self.call_wrapper = _checked(wrapper, "call wrapper")
+
+    def set_timing(self, timing: TimingPort) -> None:
+        self._open()
+        if self.timing is not None:
+            raise ValueError("one timing port is supported")
+        self.timing = _checked(timing, "timing port")
+
+    def add_recovery_hook(self, hook: RecoveryHook) -> None:
+        self._open()
+        self.recovery_hooks = (*self.recovery_hooks, _checked(hook, "recovery hook"))
+
+    def add_prompt_section(self, section: PromptSection) -> None:
+        self._open()
+        self.prompt_sections = (*self.prompt_sections, _checked(section, "prompt section"))
+
+    def add_tool_catalog(self, catalog: ToolCatalog) -> None:
+        self._open()
+        self.tool_catalogs = (*self.tool_catalogs, _unique(self.tool_catalogs, catalog, "tool catalog"))
+
+    def add_tool_pack(self, pack: ToolPack) -> None:
+        self._open()
+        _checked(pack, "tool pack")
+        if any(existing.name == pack.name for existing in self.tool_packs):
+            raise ValueError(f"tool pack {pack.name!r} is already registered")
+        self.tool_packs = (*self.tool_packs, pack)
+
+    def add_tool_guard(self, guard: ToolGuard) -> None:
+        self._open()
+        self.tool_guards = (*self.tool_guards, _unique(self.tool_guards, guard, "tool guard"))
+
+    def add_tool_admission(self, admission: ToolAdmission) -> None:
+        self._open()
+        self.tool_admissions = (*self.tool_admissions, _unique(self.tool_admissions, admission, "tool admission"))
+
+    def add_tool_wrapper(self, wrapper: ToolWrapper) -> None:
+        self._open()
+        added = (*self.tool_wrappers, _unique(self.tool_wrappers, wrapper, "tool wrapper"))
+        self.tool_wrappers = tuple(sorted(added, key=lambda item: item.order))  # stable: ties keep registration
+
+    def add_tool_finisher(self, finisher: ToolFinisher) -> None:
+        self._open()
+        self.tool_finishers = (*self.tool_finishers, _unique(self.tool_finishers, finisher, "tool finisher"))
+
+    def add_question_continuation(self, handler: ContinuationHandler) -> None:
+        self._open()
+        _checked(handler, "question continuation")
+        if handler.kind in self.question_continuations or handler.kind in KERNEL_CONTINUATIONS:
+            raise ValueError(f"question continuation {handler.kind!r} is already registered")
+        tools = getattr(handler, "tools", frozenset())
+        if not isinstance(tools, (tuple, list, frozenset, set)) or not all(isinstance(tool, str) for tool in tools):
+            raise IncompleteRegistration(f"question continuation {handler.kind!r}: tools must list tool ids")
+        for other in self.question_continuations.values():
+            if set(tools) & set(getattr(other, "tools", ())):
+                raise ValueError(f"question continuation {handler.kind!r} names a tool {other.kind!r} names")
+        self.question_continuations = {**self.question_continuations, handler.kind: handler}
+
+    def add_answer_interpreter(self, interpreter: AnswerInterpreter) -> None:
+        self._open()
+        added = (*self.answer_interpreters, _unique(self.answer_interpreters, interpreter, "answer interpreter"))
+        self.answer_interpreters = tuple(sorted(added, key=lambda item: item.order))
+
+    def add_card_kind(self, card: Any) -> None:
+        self._open()
+        _checked(card, "card kind")
+        if card.kind in self.card_kinds:
+            raise ValueError(f"card kind {card.kind!r} is already registered")
+        self.card_kinds = {**self.card_kinds, card.kind: card}
+
+    def set_execution_space(self, space: Any) -> None:
+        self._open()
+        if self.execution_space is not None:
+            raise ValueError("one execution space is supported")
+        self.execution_space = _checked(space, "execution space")
+
+    def add_context_provider(self, provider: ContextProvider) -> None:
+        self._open()
+        _checked(provider, "context provider")
+        if provider.failure not in CONTEXT_FAILURES:
+            raise ValueError(f"context provider {provider.name!r} declares an unknown failure policy")
+        self.context_providers = (*self.context_providers,
+                                  _unique(self.context_providers, provider, "context provider"))
+
+    def add_context_isolation(self, isolation: ContextIsolation) -> None:
+        self._open()
+        self.context_isolations = (*self.context_isolations,
+                                   _unique(self.context_isolations, isolation, "context isolation"))
+
+    def add_transient_output(self, declaration: TransientOutput) -> None:
+        self._open()
+        self.transient_outputs = (*self.transient_outputs,
+                                  _unique(self.transient_outputs, declaration, "transient output"))
+
+    def add_history_projection(self, projection: HistoryProjection) -> None:
+        self._open()
+        self.history_projections = (*self.history_projections,
+                                    _unique(self.history_projections, projection, "history projection"))
+
+    def add_settlement_participant(self, participant: SettlementParticipant) -> None:
+        self._open()
+        self.settlement_participants = (*self.settlement_participants,
+                                        _unique(self.settlement_participants, participant, "settlement participant"))
+
+    def set_model_meter(self, meter: ModelMeter) -> None:
+        self._open()
+        if self.model_meter is not None:
+            raise ValueError("one model meter is supported")
+        self.model_meter = _checked(meter, "model meter")
+
+    def add_answer_gate(self, gate: AnswerGate) -> None:
+        self._open()
+        self.answer_gates = (*self.answer_gates, _unique(self.answer_gates, gate, "answer gate"))
+
+    def add_outcome_classifier(self, classifier: OutcomeClassifier) -> None:
+        self._open()
+        self.outcome_classifiers = (*self.outcome_classifiers,
+                                    _unique(self.outcome_classifiers, classifier, "outcome classifier"))
+
+    def add_hold_check(self, check: HoldCheck) -> None:
+        self._open()
+        self.hold_checks = (*self.hold_checks, _unique(self.hold_checks, check, "hold check"))
+
+    def add_run_participant(self, participant: RunParticipant) -> None:
+        self._open()
+        self.run_participants = (*self.run_participants,
+                                 _unique(self.run_participants, participant, "run participant"))
+
+    def continuation_readers(self) -> list[tuple[RunParticipant, Callable]]:
+        return _defining(self.run_participants, "read_continuation")
+
+    def add_agent_choice(self, choice: AgentChoice) -> None:
+        self._open()
+        self.agent_choices = (*self.agent_choices, _unique(self.agent_choices, choice, "agent choice"))
+
+    def add_follow_through(self, policy: FollowThrough) -> None:
+        self._open()
+        self.follow_throughs = (*self.follow_throughs, _unique(self.follow_throughs, policy, "follow-through"))
+
+    def add_question_interaction(self, interaction: QuestionInteraction) -> None:
+        self._open()
+        self.question_interactions = (*self.question_interactions,
+                                      _unique(self.question_interactions, interaction, "question interaction"))
+
+    def add_answer_extra(self, extra: AnswerExtra) -> None:
+        self._open()
+        self.answer_extras = (*self.answer_extras, _unique(self.answer_extras, extra, "answer extra"))
+
+    def add_approval_interaction(self, interaction: ApprovalInteraction) -> None:
+        self._open()
+        self.approval_interactions = (*self.approval_interactions,
+                                      _unique(self.approval_interactions, interaction, "approval interaction"))
+
+    def add_session_kind(self, policy: SessionKindPolicy) -> None:
+        self._open()
+        _checked(policy, "session kind")
+        if policy.turn_budget and _member(policy, "open_turn_budget") is vars(PlainSessionKind)["open_turn_budget"]:
+            raise IncompleteRegistration(f"session kind {policy.kind!r} sets turn_budget without its own "
+                                         "open_turn_budget: its runs would open no budget")
+        if policy.kind in self.session_kinds:
+            raise ValueError(f"session kind {policy.kind!r} is already registered")
+        bound = policy.bound_agent
+        if bound is not None and any(other.bound_agent == bound for other in self.session_kinds.values()):
+            raise ValueError(f"agent {bound!r} is already bound to another session kind")
+        self.session_kinds = {**self.session_kinds, policy.kind: policy}
+
+    def add_session_creation(self, participant: SessionCreation) -> None:
+        self._open()
+        self.session_creations = (*self.session_creations,
+                                  _unique(self.session_creations, participant, "session creation"))
+
+    def add_tool_restriction(self, restriction: ToolRestriction) -> None:
+        self._open()
+        self.tool_restrictions = (*self.tool_restrictions,
+                                  _unique(self.tool_restrictions, restriction, "tool restriction"))
+
+    def add_auxiliary_context(self, context: AuxiliaryContext) -> None:
+        self._open()
+        self.auxiliary_contexts = (*self.auxiliary_contexts,
+                                   _unique(self.auxiliary_contexts, context, "auxiliary context"))
+
+    def add_reaction_reasons(self, reasons) -> None:
+        self._open()
+        self.reaction_reasons = self.reaction_reasons | frozenset(reasons)
+
+    def seal(self) -> None:
+        self._sealed = True
+
+    def background_services(self) -> frozenset[str]:
+        """Every name a plugin declared for a background stop operation (``Plugin.background_services``)."""
+        return frozenset(name for plugin in self.plugins for name in _background_services(plugin))
+
+    def mount(self, app) -> None:
+        """Let plugins add their routes, at the position the entry point calls this."""
+        for plugin in self.plugins:
+            mount = getattr(plugin, "mount", None)
+            if mount is not None:
+                mount(app)
+
+    async def startup(self, app) -> None:
+        """Each plugin's ``startup``, in registration order; one that fails is logged and the rest go on."""
+        for plugin in self.plugins:
+            await _lifecycle(plugin, "startup", app)
+
+    async def start_background(self, app) -> None:
+        """Plugins' background workers, after the kernel's own background services started.
+
+        One that fails to start is logged and the rest go on.
+        """
+        for plugin in self.plugins:
+            await _lifecycle(plugin, "start_background", app)
+
+    def stop_background(self, app, *, reserved: frozenset[str] = frozenset()) -> dict[str, Any]:
+        """Plugins' named stop operations, for the entry point to run alongside its own.
+
+        ``reserved`` are the entry point's own names. A plugin whose
+        ``stop_background`` fails is logged and the others still stop. A name
+        the plugin did not declare, or one already taken, is logged and kept
+        as ``<plugin>.<name>``, so every operation still runs and none replaces
+        another.
+        """
+        stops: dict[str, Any] = {}
+        for plugin in self.plugins:
+            stop = getattr(plugin, "stop_background", None)
+            if stop is None:
+                continue
+            try:
+                operations = dict(stop(app))
+            except Exception:
+                log.exception("Plugin background stop not collected plugin=%s", plugin.name)
+                continue
+            declared = _background_services(plugin)
+            for name, operation in operations.items():
+                if name not in declared or name in stops or name in reserved:
+                    log.error("Plugin background stop renamed plugin=%s name=%s", plugin.name, name)
+                    name = f"{plugin.name}.{name}"
+                stops[name] = operation
+        return stops
+
+    async def shutdown(self, app) -> None:
+        """Each plugin's ``shutdown``, in reverse registration order; one that fails is logged and the rest go on."""
+        for plugin in reversed(self.plugins):
+            await _lifecycle(plugin, "shutdown", app)
+
+
+#: Continuation kinds the kernel applies itself (question/continuation.py).
+KERNEL_CONTINUATIONS = frozenset({"question", "plan_enter"})
+
+
+async def _lifecycle(plugin, hook: str, app) -> None:
+    """Run one plugin's lifecycle hook; its failure is logged and never stops another plugin's."""
+    call = getattr(plugin, hook, None)
+    if call is None:
+        return
+    try:
+        await call(app)
+    except Exception:
+        log.exception("Plugin %s failed plugin=%s", hook, plugin.name)
+
+
+def _unique(registered, item, what: str):
+    _checked(item, what)
+    if any(existing.name == item.name for existing in registered):
+        raise ValueError(f"{what} {item.name!r} is already registered")
+    return item
+
+
+#: A kernel without plugins, installed on purpose (``install(None)``: tests, benchmarks).
+_EMPTY = KernelExtensions(_sealed=True)
+#: What a process sees before its entry point installed anything. It answers
+#: lookups like the empty registry, so observing code (recording, timing) stays
+#: a no-op in tools and scripts, but ``require_installed`` refuses it.
+_UNINSTALLED = KernelExtensions(_sealed=True)
+#: The registry the entry point installed; one slot, nothing appends to it.
+_installed: KernelExtensions = _UNINSTALLED
+
+
+class KernelExtensionsNotInstalled(RuntimeError):
+    """Kernel work that depends on the deployment's plugins ran before any were installed."""
+
+
+def extensions() -> KernelExtensions:
+    return _installed
+
+
+def require_installed(what: str) -> KernelExtensions:
+    """The installed registry; raises when this process never installed one.
+
+    Called where running on no registry would silently drop what the
+    deployment's plugins enforce: an agent turn, a model call (credit
+    admission and metering), run continuation lookup, registering the built-in tools. ``install(None)``
+    installs a deliberately empty kernel, which passes.
+    """
+    if _installed is _UNINSTALLED:
+        raise KernelExtensionsNotInstalled(
+            f"{what} needs the kernel extensions, and this process installed none. Install them "
+            "at startup with agent.extensions.install(...) and the deployment's list "
+            "(backend/kernel_plugins.py), or install(None) for a kernel without plugins.")
+    return _installed
+
+
+def install(registry: KernelExtensions | None) -> KernelExtensions:
+    """Install ``registry`` for the process (None installs the empty one); returns the previous one."""
+    global _installed
+    previous = _installed
+    registry = registry if registry is not None else _EMPTY
+    registry.seal()
+    _installed = registry
+    return previous
+
+
+@contextmanager
+def use(registry: KernelExtensions | None) -> Iterator[KernelExtensions]:
+    """Run a block with ``registry`` installed (tests and benchmarks)."""
+    previous = install(registry)
+    try:
+        yield extensions()
+    finally:
+        install(previous)

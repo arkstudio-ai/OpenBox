@@ -1,0 +1,217 @@
+"""Dispatch prompt, step-context and model metering contributions."""
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Mapping, Sequence
+
+from core.log import create_logger
+from .contracts import (
+    CONTEXT_FAILURE_SKIP, CONTEXT_FAILURE_STATUS, ContextStep, ContextTurn, FULL_HISTORY, Meter,
+    PromptRequest, ReadScope, Settlement,
+)
+from .registry import extensions, require_installed
+
+log = create_logger("agent.extensions")
+
+
+async def render_prompt_sections(request: PromptRequest, *, start: int | None = None,
+                                 stop: int | None = None) -> list[str]:
+    """Registered sections with ``start <= order < stop``, by order then registration.
+
+    A section that fails is skipped and logged and the prompt is still built,
+    unless it is ``required``: then its exception reaches the caller.
+    """
+    chosen = [(section.order, index, section) for index, section in enumerate(extensions().prompt_sections)
+              if (start is None or section.order >= start) and (stop is None or section.order < stop)]
+    parts = []
+    for _order, _index, section in sorted(chosen, key=lambda item: item[:2]):
+        try:
+            text = await section.render(request)
+        except Exception as exc:
+            if getattr(section, "required", False):
+                raise
+            log.warning("Prompt section skipped section=%s error_type=%s",
+                        getattr(section, "name", type(section).__name__), type(exc).__name__)
+            continue
+        if text:
+            parts.append(text)
+    return parts
+
+
+# ---------------------------------------------------------------------------
+# Per-turn context: the kernel's call points (agent/loop.py, agent/inbox.py)
+# ---------------------------------------------------------------------------
+
+
+def claim_context(lease, batch) -> None:
+    """A woken run claimed its input: providers may start the turn's work before the run starts.
+
+    Only a head start: a provider whose ``claimed`` fails is logged and skipped,
+    the others still run, and its run does that work itself once it starts. The
+    claimed input and its lease always reach the run (``agent.inbox``).
+    """
+    for provider in extensions().context_providers:
+        claimed = getattr(provider, "claimed", None)
+        if claimed is None:
+            continue
+        try:
+            claimed(lease, batch)
+        except Exception:
+            log.exception("Context provider head start skipped provider=%s",
+                          getattr(provider, "name", type(provider).__name__))
+
+
+def open_context_runs(session_id: str) -> tuple:
+    """``(provider, run)`` for every provider, in registration order.
+
+    When a provider's ``open_run`` raises, the runs opened before it are closed
+    and the exception reaches the caller: ``run_loop`` opens them inside its
+    guarded section, so the run fails and releases what it holds.
+    """
+    runs = []
+    try:
+        for provider in extensions().context_providers:
+            runs.append((provider, provider.open_run(session_id)))
+    except BaseException:
+        close_context_runs(runs)
+        raise
+    return tuple(runs)
+
+
+def prefetch_context(runs: Sequence, turn: ContextTurn) -> None:
+    for _provider, run in runs:
+        run.prefetch(turn)
+
+
+async def _contribution(provider, run, step: ContextStep):
+    try:
+        if provider.time_limit is None:
+            return await run.contribute(step)
+        return await asyncio.wait_for(run.contribute(step), provider.time_limit)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # the time limit included
+        log.warning("Context provider failed provider=%s policy=%s error_type=%s",
+                    provider.name, provider.failure, type(exc).__name__)
+        if provider.failure == CONTEXT_FAILURE_SKIP:
+            return None
+        if provider.failure == CONTEXT_FAILURE_STATUS:
+            return await run.unavailable(step, exc)
+        raise
+
+
+async def gather_context(runs: Sequence, step: ContextStep) -> tuple:
+    """Every provider's contribution to this step, gathered concurrently, in registration order.
+
+    Each provider's failure policy applies to its own exception or time limit;
+    an exception the policy lets through (``raise``, or ``unavailable`` failing)
+    reaches the caller.
+    """
+    if not runs:
+        return ()
+    if len(runs) == 1:
+        found = [await _contribution(*runs[0], step)]
+    else:
+        found = await asyncio.gather(*(_contribution(provider, run, step) for provider, run in runs))
+    return tuple(contribution for contribution in found if contribution is not None)
+
+
+def close_context_runs(runs: Sequence) -> None:
+    """End each provider's run state; one failure never stops the rest or the run's own release."""
+    for provider, run in runs:
+        try:
+            run.close()
+        except Exception:
+            log.exception("Context run not closed provider=%s", provider.name)
+
+
+def context_read_scope(contributions: Sequence) -> ReadScope:
+    """The step's read scope: full history only when every contribution allows it."""
+    for contribution in contributions:
+        scope = contribution.read_scope()
+        if not scope.history:
+            return scope
+    return FULL_HISTORY
+
+
+def context_isolated(session) -> bool:
+    """Whether a registered isolation policy cuts this session off from the person's context."""
+    return any(isolation.isolated(session) for isolation in extensions().context_isolations)
+
+
+def withheld_tools(session) -> frozenset[str]:
+    """Tool names and ids this session never gets under its persistent isolation policies."""
+    withheld: frozenset[str] = frozenset()
+    for isolation in extensions().context_isolations:
+        if isolation.isolated(session):
+            withheld |= isolation.withheld
+    return withheld
+
+
+def transient_operation(tool: Any, part: Mapping[str, Any]) -> str | None:
+    """The transient read a tool part performed, or None.
+
+    Only the declarations whose ``tool_ids`` hold ``tool`` are asked. One that
+    fails counts as a transient read of that part (fail closed); the parts of
+    tools it does not cover are never touched by its failure.
+    """
+    if not isinstance(tool, str):
+        return None
+    for declaration in extensions().transient_outputs:
+        if tool not in declaration.tool_ids:
+            continue
+        try:
+            operation = declaration.operation(tool, part)
+        except Exception:
+            log.exception("Transient output check failed declaration=%s tool=%s", declaration.name, tool)
+            return "unknown"
+        if operation:
+            return operation
+    return None
+
+
+def guard_transient_part(part: dict, *, verified: bool) -> dict:
+    """A request's copy of a history part after every transient-output guard."""
+    for declaration in extensions().transient_outputs:
+        part = declaration.guard(part, verified=verified)
+    return part
+
+
+async def project_history(messages: list, *, ctx=None, session_id: str | None = None, user_id: str | None = None,
+                          for_compaction: bool = False) -> list:
+    """A request's history after every history projection; unchanged when none is registered."""
+    for projection in extensions().history_projections:
+        messages = await projection.project(messages, ctx=ctx, session_id=session_id, user_id=user_id,
+                                            for_compaction=for_compaction)
+    return messages
+
+
+def history_needs_refresh(messages: Sequence[Any]) -> bool:
+    return any(projection.needs_refresh(messages) for projection in extensions().history_projections)
+
+
+async def settle_participants_locked(db, settlement: Settlement) -> None:
+    """Every settlement participant, in registration order, inside the caller's transaction."""
+    for participant in extensions().settlement_participants:
+        await participant.settled_locked(db, settlement)
+
+
+# ---------------------------------------------------------------------------
+# Model call metering (agent/llm.py, agent/context_budget.py) and answer gates
+# (question/question.py). An exception always reaches the caller unchanged.
+# ---------------------------------------------------------------------------
+
+
+async def start_model_meter(*, model_id: str, session_id: str | None, user_id: str | None,
+                            message_id: str | None, kind: str) -> Meter | None:
+    """The call's open meter, None when it is not metered; raises when the call is refused."""
+    meter = require_installed("A model call").model_meter
+    if meter is None:
+        return None
+    return await meter.start(model_id=model_id, session_id=session_id, user_id=user_id,
+                             message_id=message_id, kind=kind)
+
+
+def long_context_cutoff(model_id: str) -> int | None:
+    meter = extensions().model_meter
+    return None if meter is None else meter.long_context_cutoff(model_id)

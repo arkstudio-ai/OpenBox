@@ -1,0 +1,201 @@
+"""Dispatch catalogues, tool admission, wrappers and completion."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import Any, Callable, Iterator
+
+from core.log import create_logger
+from .contracts import Outcome, ToolCall, ToolWrapper
+from .registry import extensions
+from .runs import outcome_of
+
+log = create_logger("agent.extensions")
+
+
+def catalog_tools() -> list:
+    """The installed catalogs' tools, in registration order; a catalog's exception reaches the caller."""
+    found = []
+    for catalog in extensions().tool_catalogs:
+        found.extend(catalog.tools())
+    return found
+
+
+def pack_tools() -> list:
+    """The installed packs' tools, in registration order; a pack's exception reaches the caller.
+
+    ``register_builtin_tools`` calls this at startup, so a pack that cannot list
+    its tools stops startup, as an import error of one of its tools did when
+    the registry imported them itself.
+    """
+    found = []
+    for pack in extensions().tool_packs:
+        found.extend(pack.tools().values())
+    return found
+
+
+def admit_pack_tools(tools: dict, *, user_id: str | None) -> dict:
+    """A step's resolved tools after every pack withheld what it does not offer now.
+
+    A pack whose ``admit`` fails withholds its own tools and every id it
+    declares in ``withholds`` (fail closed).
+    """
+    for pack in extensions().tool_packs:
+        try:
+            tools = pack.admit(tools, user_id=user_id)
+        except Exception:
+            log.exception("Tool pack withheld after a failure pack=%s", pack.name)
+            withheld: set = set()
+            try:
+                withheld |= set(pack.tools())
+            except Exception:
+                log.exception("Tool pack lists no tools after a failure pack=%s", pack.name)
+            try:
+                withheld |= set(getattr(pack, "withholds", ()))
+            except Exception:
+                log.exception("Tool pack declares no withheld tools after a failure pack=%s", pack.name)
+            tools = {tool_id: tool for tool_id, tool in tools.items() if tool_id not in withheld}
+    return tools
+
+
+async def check_before_call(tool_id: str, args: dict, ctx) -> Any:
+    """The first pack refusal of this call, or None. A pack's exception reaches the caller, never allows."""
+    for pack in extensions().tool_packs:
+        refusal = await pack.before_call(tool_id, args, ctx)
+        if refusal is not None:
+            return refusal
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Tool pipeline: the kernel's call points (tool/tool.py)
+# ---------------------------------------------------------------------------
+#
+# A stage's exception always reaches the caller unchanged: a guard or admission
+# that fails refuses the call, it never lets it through.
+
+
+async def check_tool_guards(ctx) -> None:
+    """Every registered guard, in registration order (``ToolContext.assert_dispatch_allowed``)."""
+    for guard in extensions().tool_guards:
+        await guard.check(ctx)
+
+
+async def admit_tool_call(call: ToolCall) -> None:
+    """Every registered admission, in registration order, before the body clock starts."""
+    for admission in extensions().tool_admissions:
+        await admission.admit(call)
+
+
+async def run_tool_call(call: ToolCall, body: Callable[[], Any]) -> Any:
+    """``body()`` inside every registered wrapper, the lowest ``order`` outermost."""
+    proceed = body
+    for wrapper in reversed(extensions().tool_wrappers):
+        proceed = _wrapped(wrapper, call, proceed)
+    return await proceed()
+
+
+def _wrapped(wrapper: ToolWrapper, call: ToolCall, proceed: Callable[[], Any]) -> Callable[[], Any]:
+    async def run():
+        return await wrapper.wrap(call, proceed)
+    return run
+
+
+async def finish_tool_call(call: ToolCall, result: Any) -> Any:
+    """The result after every registered finisher, in registration order."""
+    for finisher in extensions().tool_finishers:
+        result = await finisher.finish(call, result)
+    return result
+
+
+@dataclass(slots=True, eq=False)
+class _StagedCall:
+    ctx: Any
+    part_id: str
+    open: bool = True
+    claimed: bool = False
+
+
+_staged_call: ContextVar[_StagedCall | None] = ContextVar("staged_tool_call", default=None)
+
+
+@contextmanager
+def staged_tool_call(ctx, part_id: str) -> Iterator[_StagedCall]:
+    """A dispatcher runs this call's stages itself around the body it calls in this block.
+
+    The body claims the call (``claim_staged_call``) when it runs a pipeline of
+    its own (``define_tool``): it then runs only its finishers. After the body,
+    ``claimed`` tells the dispatcher whether to run the finishers itself.
+    """
+    state = _StagedCall(ctx, part_id)
+    token = _staged_call.set(state)
+    try:
+        yield state
+    finally:
+        state.open = False
+        _staged_call.reset(token)
+
+
+def claim_staged_call(ctx) -> bool:
+    """``define_tool``: whether a dispatcher staged exactly this call, and nothing claimed it yet.
+
+    True claims it, so its body runs only the finishers. False means nobody
+    staged this call (a direct call, or a body's own nested call): the body runs
+    every stage itself.
+    """
+    state = _staged_call.get()
+    if (state is None or not state.open or state.claimed or state.ctx is not ctx
+            or state.part_id != getattr(ctx, "part_id", None)):
+        return False
+    state.claimed = True
+    return True
+
+
+def tool_control_exceptions() -> tuple[type[BaseException], ...]:
+    """Exception types a registered stage raises to stop a run; a generic tool error handler re-raises them."""
+    registry = extensions()
+    found: list[type[BaseException]] = []
+    for stage in (*registry.tool_guards, *registry.tool_admissions, *registry.tool_wrappers,
+                  *registry.tool_finishers):
+        for kind in getattr(stage, "propagates", ()):
+            if kind not in found:
+                found.append(kind)
+    return tuple(found)
+
+
+#: The outcomes that stop a tool call where it is (a held Task, a spent turn
+#: budget), wherever the exception is raised: in a stage or in the body itself.
+STOPS_TOOL_CALL = frozenset({Outcome.ABORT, Outcome.END_TURN})
+
+
+def stops_tool_call(error: BaseException) -> bool:
+    """Whether a generic tool error handler re-raises ``error`` instead of reporting it as the tool's error.
+
+    True for a type a registered stage declares (``propagates``) and for any
+    exception whose outcome stops the call (``STOPS_TOOL_CALL``), so a plugin's
+    hold or spent budget reaches the loop however it was raised.
+    """
+    return isinstance(error, tool_control_exceptions()) or outcome_of(error) in STOPS_TOOL_CALL
+
+
+# ---------------------------------------------------------------------------
+# Plugin-private state on a ToolContext
+# ---------------------------------------------------------------------------
+#
+# ``ToolContext._plugin_state`` maps a plugin's keys to its values; the kernel
+# never reads it. A write replaces the whole mapping instead of mutating it, so
+# ``copy.copy(ctx)`` copies keep the semantics of separate attributes: a write
+# on a copy never changes the original.
+
+
+def plugin_state(ctx, key: str, default: Any = None) -> Any:
+    state = getattr(ctx, "_plugin_state", None)
+    if not state:
+        return default
+    return state.get(key, default)
+
+
+def set_plugin_state(ctx, key: str, value: Any) -> None:
+    state = getattr(ctx, "_plugin_state", None) or {}
+    ctx._plugin_state = {**state, key: value}

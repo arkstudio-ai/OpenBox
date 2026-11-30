@@ -941,6 +941,44 @@ def _get_cached_schema_models(
     }
 
 
+async def _render_mcp_result(result: dict, canonical_id: str, ctx: ToolContext) -> ToolResult:
+    """Keep the original wire JSON and put any model-readable copy in this call's file system."""
+    from agent.recording import retain_full_output
+    from core.identifier import ascending
+    from tool.framework.truncation import MAX_BYTES, MAX_LINES, SANDBOX_WRITE_TIMEOUT_S, head_within, overflow_dir
+
+    raw = json.dumps(result, ensure_ascii=False, default=str)
+    retain_full_output(ctx, raw)
+    is_error = bool(result.get("isError"))
+    title = _mcp_result_title(canonical_id, is_error=is_error)
+    if len(raw.encode("utf-8")) <= MAX_BYTES and raw.count("\n") < MAX_LINES:
+        return ToolResult(title=title, output=raw, metadata={"error": is_error})
+
+    hint = "Full output could not be saved in this execution space."
+    directory = overflow_dir(ctx.session_id)
+    if directory is not None:
+        stem = f"{directory}/{ascending('tool')}"
+        raw_path = f"{stem}.json"
+        try:
+            files = ctx.files
+            await asyncio.wait_for(files.write_file(raw_path, raw), timeout=SANDBOX_WRITE_TIMEOUT_S)
+            hint = f"Full output saved to: {raw_path}"
+            # Deployed Action Servers clip each physical line of a read at 2,000
+            # characters. The compact JSON is a single line, so also paginate a
+            # lossless view without changing the file that JSON consumers open.
+            if len(raw) > 2000:
+                view_path = f"{stem}.txt"
+                view = "\n".join(raw[i:i + 2000] for i in range(0, len(raw), 2000))
+                await asyncio.wait_for(files.write_file(view_path, view), timeout=SANDBOX_WRITE_TIMEOUT_S)
+                hint += (f"\nUse read with offset/limit on {view_path}. "
+                         "Remove the line-number prefixes and join the lines without separators to recover the original JSON.")
+        except Exception as exc:
+            log.warning("MCP output write failed: %s", type(exc).__name__)
+    note = "\n\n" + hint
+    preview = head_within(raw, MAX_LINES - note.count("\n"), MAX_BYTES - len(note.encode("utf-8")))
+    return ToolResult(title=title, output=preview + note, metadata={"truncated": True, "error": is_error})
+
+
 def _make_mcp_executor(server_name: str, tool_name: str, canonical_id: str):
     """Create an executor function for a specific MCP tool.
 
@@ -985,52 +1023,7 @@ def _make_mcp_executor(server_name: str, tool_name: str, canonical_id: str):
                 bool(result.get("isError")),
             )
 
-            # Pass raw MCP result to LLM, with truncation.
-            # If truncated, save full output ONLY to container (not host).
-            import json as _json
-            raw_output = _json.dumps(result, ensure_ascii=False, default=str)
-            from agent.recording import retain_full_output
-            retain_full_output(ctx, raw_output)
-            from tool.framework.truncation import MAX_BYTES, MAX_LINES
-            raw_bytes = len(raw_output.encode("utf-8"))
-            raw_lines = raw_output.count("\n") + 1
-
-            if raw_bytes > MAX_BYTES or raw_lines > MAX_LINES:
-                safe_id = canonical_id.removeprefix(MCP_CANONICAL_PREFIX)
-                saved_path = f"{ctx.workdir}/.mcp_output_{safe_id}_{int(time.time())}.json"
-                try:
-                    await ctx.sandbox.write_file(saved_path, raw_output)
-                except Exception:
-                    saved_path = None
-                # Truncate: keep first portion as preview
-                lines = raw_output.split("\n")
-                preview_lines = []
-                byte_count = 0
-                for line in lines:
-                    size = len(line.encode("utf-8")) + 1
-                    if byte_count + size > MAX_BYTES or len(preview_lines) >= MAX_LINES:
-                        break
-                    preview_lines.append(line)
-                    byte_count += size
-                preview = "\n".join(preview_lines)
-                hint = f"\n\nFull output saved to: {saved_path}\nUse the read tool with offset/limit to view specific sections." if saved_path else ""
-                return ToolResult(
-                    title=_mcp_result_title(
-                        canonical_id,
-                        is_error=bool(result.get("isError")),
-                    ),
-                    output=preview + hint,
-                    metadata={"truncated": True, "error": bool(result.get("isError"))},
-                )
-
-            return ToolResult(
-                title=_mcp_result_title(
-                    canonical_id,
-                    is_error=bool(result.get("isError")),
-                ),
-                output=raw_output,
-                metadata={"error": bool(result.get("isError"))},
-            )
+            return await _render_mcp_result(result, canonical_id, ctx)
         except Exception as e:
             # Exception messages from remote clients can embed full URLs or
             # rejected argument values. The model receives a bounded actionable
@@ -1391,56 +1384,7 @@ def _create_meta_tools(
             result = await ctx.sandbox.call_mcp_tool(
                 binding.server, binding.name, arguments
             )
-            import json as _json
-            raw_output = _json.dumps(result, ensure_ascii=False, default=str)
-            from agent.recording import retain_full_output
-            retain_full_output(ctx, raw_output)
-
-            # Truncate large MCP results to prevent context explosion.
-            # Save full output ONLY to container (not host) so LLM can read it.
-            from tool.framework.truncation import MAX_BYTES, MAX_LINES
-            raw_bytes = len(raw_output.encode("utf-8"))
-            raw_lines = raw_output.count("\n") + 1
-
-            if raw_bytes > MAX_BYTES or raw_lines > MAX_LINES:
-                # Save full output to container only
-                safe_id = binding.canonical_id.removeprefix(MCP_CANONICAL_PREFIX)
-                saved_path = f"{ctx.workdir}/.mcp_output_{safe_id}_{int(time.time())}.json"
-                try:
-                    await ctx.sandbox.write_file(saved_path, raw_output)
-                except Exception:
-                    saved_path = None
-
-                # Truncate: keep first portion as preview
-                lines = raw_output.split("\n")
-                preview_lines = []
-                byte_count = 0
-                for line in lines:
-                    size = len(line.encode("utf-8")) + 1
-                    if byte_count + size > MAX_BYTES or len(preview_lines) >= MAX_LINES:
-                        break
-                    preview_lines.append(line)
-                    byte_count += size
-                preview = "\n".join(preview_lines)
-
-                hint = f"\n\nFull output saved to: {saved_path}\nUse the read tool with offset/limit to view specific sections." if saved_path else ""
-                return ToolResult(
-                    title=_mcp_result_title(
-                        binding.canonical_id,
-                        is_error=bool(result.get("isError")),
-                    ),
-                    output=preview + hint,
-                    metadata={"truncated": True, "error": bool(result.get("isError"))},
-                )
-
-            return ToolResult(
-                title=_mcp_result_title(
-                    binding.canonical_id,
-                    is_error=bool(result.get("isError")),
-                ),
-                output=raw_output,
-                metadata={"error": bool(result.get("isError"))},
-            )
+            return await _render_mcp_result(result, binding.canonical_id, ctx)
         except Exception as e:
             log.error(
                 "MCP tool %s failed: %s",

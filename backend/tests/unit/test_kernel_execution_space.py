@@ -15,8 +15,6 @@ _LEGACY = {
     ("tool.builtin.computer", "_execute_locked", "execute"): 1,
     ("image.tools.generate", "_store_output", "execute"): 1,
     ("image.tools.generate", "_store_reused", "execute"): 1,
-    ("mcp.mcp_tool", "_make_mcp_executor.executor", "write_file"): 1,
-    ("mcp.mcp_tool", "_create_meta_tools.call_executor", "write_file"): 1,
     ("tool.builtin.share_file", "execute", "execute"): 1,
     ("video.tools.analyze", "_sample", "execute"): 2,
     ("video.tools.analyze", "_content_digest", "execute"): 1,

@@ -1370,3 +1370,88 @@ async def test_success_and_failure_logs_never_contain_argument_values(monkeypatc
 
     assert sentinel not in "\n".join(messages)
     assert any("argument_count=1" in message for message in messages)
+
+
+@pytest.mark.parametrize("meta", [False, True])
+async def test_large_result_can_be_read_from_the_bound_files_even_with_long_lines(meta):
+    from agent.execution_space import BoundExecutionSpace, using_execution_space
+    from tool.builtin.read import read_tool
+
+    remote_result = {"isError": True, "content": [{"type": "text", "text": "剧本" * MAX_BYTES}]}
+    raw = json.dumps(remote_result, ensure_ascii=False)
+
+    class Remote(Sandbox):
+        async def call_mcp_tool(self, *args):
+            return remote_result
+
+        async def write_file(self, *args):
+            pytest.fail("MCP response went to the desktop instead of the bound file system")
+
+    class Files:
+        def __init__(self):
+            self.contents = {}
+
+        async def write_file(self, path, content):
+            self.contents[path] = content
+
+        async def read_file(self, path, offset, limit):
+            # Existing Action Servers clip individual lines at 2,000 characters.
+            lines = self.contents[path].split("\n")[offset:offset + limit]
+            return "\n".join(f"{idx}\t{line[:2000]}" for idx, line in enumerate(lines, offset + 1))
+
+    sandbox = Remote([_raw_tool(i) for i in range(42 if meta else 1)])
+    tools = await create_mcp_tools(sandbox, [], agent_id="build")
+    ctx = _ctx(sandbox)
+    args = {}
+    if meta:
+        await tools["mcp_find_tool"].execute({"query": "fixture_0"}, ctx)
+        call = tools["mcp_call_tool"]
+        args = {"canonical_id": _canonical_tool_id("srv", "search_fixture_0"), "arguments": {}}
+    else:
+        call, = tools.values()
+    files = Files()
+    with using_execution_space(ctx, BoundExecutionSpace(files, None)):
+        result = await call.execute(args, ctx)
+        assert result.metadata == {"truncated": True, "error": True}
+        assert len(result.output.encode("utf-8")) <= MAX_BYTES
+        saved_path = result.output.split("Full output saved to: ")[1].splitlines()[0]
+        view_path = result.output.split("Use read with offset/limit on ")[1].split(".txt.")[0] + ".txt"
+        assert "/session-a/" in saved_path and files.contents[saved_path] == raw
+        chunks = []
+        for page in range(0, len(files.contents[view_path].splitlines()), 2):
+            read = await read_tool.execute({"file_path": view_path, "offset": page, "limit": 2}, ctx)
+            chunks.extend(line.partition("\t")[2] for line in read.output.splitlines())
+        assert "".join(chunks) == raw
+
+        again = await call.execute(args, ctx)
+        assert saved_path not in again.output
+
+
+@pytest.mark.parametrize("failed_write", [1, 2])
+async def test_overflow_only_advertises_paths_that_were_written(failed_write, monkeypatch):
+    from agent.execution_space import BoundExecutionSpace, using_execution_space
+    from mcp.mcp_tool import _render_mcp_result
+
+    def forbidden_host_write(_raw):
+        pytest.fail("MCP overflow must not copy the payload to the host")
+
+    monkeypatch.setattr("tool.framework.truncation._save_full_output", forbidden_host_write)
+
+    class Files:
+        paths = []
+
+        async def write_file(self, path, content):
+            if len(self.paths) + 1 == failed_write:
+                raise OSError("volume unavailable")
+            self.paths.append(path)
+
+    files = Files()
+    ctx = _ctx(Sandbox([]))
+    with using_execution_space(ctx, BoundExecutionSpace(files, None)):
+        result = await _render_mcp_result({"text": "a" * MAX_BYTES}, "tool", ctx)
+    assert result.metadata["truncated"]
+    assert "Use read" not in result.output
+    if files.paths:
+        assert result.output.endswith(files.paths[0])
+    else:
+        assert "/tmp/" not in result.output

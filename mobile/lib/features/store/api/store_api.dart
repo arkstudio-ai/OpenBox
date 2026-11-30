@@ -19,22 +19,6 @@ class StoreApi {
     final first = items.first;
     return first is Map<String, dynamic> ? Store.fromJson(first) : null;
   }
-
-  Future<List<StarterCard>> starterCards(
-    String id, {
-    required String locale,
-  }) async {
-    final resp = await _dio.get<Map<String, dynamic>>(
-      '/api/stores/${Uri.encodeComponent(id)}/starter-cards',
-      queryParameters: {'locale': locale},
-    );
-    final items = resp.data?['items'];
-    return [
-      if (items is List)
-        for (final item in items)
-          if (item is Map<String, dynamic>) StarterCard.fromJson(item),
-    ];
-  }
 }
 
 final storeApiProvider = Provider<StoreApi>(

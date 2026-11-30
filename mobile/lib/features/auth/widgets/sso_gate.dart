@@ -5,12 +5,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../shared/api/first_video_entry.dart';
+import '../../../shared/api/logto_session.dart';
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/appearance/type_scale.dart';
 import '../../../shared/i18n/i18n.dart';
 import '../../../shared/legal/legal_links.dart';
 import '../../../shared/router/paths.dart';
-import '../api/logto.dart';
 import '../state/auth_flow.dart';
 
 /// Debug builds only: `--dart-define=AUTH_PASSWORD_FORM=true` shows the

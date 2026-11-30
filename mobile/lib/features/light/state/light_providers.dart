@@ -41,19 +41,6 @@ final lightEntryProvider = Provider.family<LightEntry?, String>(
   (ref, id) => ref.watch(lightEntriesProvider).valueOrNull?.byId(id),
 );
 
-/// 「最近做的」, polled while the home is on screen.
-final lightRecentProvider = FutureProvider.autoDispose<List<LightRecentGroup>>((
-  ref,
-) {
-  _scope(ref);
-  final timer = Timer.periodic(
-    const Duration(seconds: 30),
-    (_) => ref.invalidateSelf(),
-  );
-  ref.onDispose(timer.cancel);
-  return ref.watch(lightApiProvider).recent();
-});
-
 /// Presigned URL of a result for its thumbnail; cached well inside the
 /// hour the link lives.
 final lightAssetUrlProvider = FutureProvider.family<String?, String>((

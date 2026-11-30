@@ -60,7 +60,6 @@ Future<bool> startLightTopic(
     ref
         .read(lightStartsProvider.notifier)
         .update((starts) => {...starts, result.sessionId: result});
-    ref.invalidate(lightRecentProvider);
     ref.invalidate(lightConversationsProvider);
     if (!context.mounted) return false;
     final path = Paths.lightChat(result.sessionId);

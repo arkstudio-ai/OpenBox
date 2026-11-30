@@ -17,23 +17,3 @@ class Store {
   /// What the shop leads with (主打).
   final String? headline;
 }
-
-/// One line of 「今天可以做」: `GET /api/stores/{id}/starter-cards`.
-class StarterCard {
-  const StarterCard({
-    required this.entryId,
-    required this.title,
-    this.hint = '',
-  });
-
-  factory StarterCard.fromJson(Map<String, dynamic> json) => StarterCard(
-    entryId: asString(json['entry']) ?? '',
-    title: asString(json['title']) ?? '',
-    hint: asString(json['hint']) ?? '',
-  );
-
-  /// The Light entry the card opens.
-  final String entryId;
-  final String title;
-  final String hint;
-}

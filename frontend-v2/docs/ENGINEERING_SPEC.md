@@ -2,7 +2,7 @@
 
 > **适用范围**：`frontend-v2/` 下全部代码
 > **生效日期**：2026-08-20（2026-08-20 依据 bossip 设计稿修订，见附录 D）
-> **文档定位**：本文档规定「怎么写」。产品视觉与交互的唯一标准是 **bossip 设计稿**（`design-reference/Agent 聊天.dc.html`、`design-reference/bossip-landing-login.dc.html`、`前端说明与对接文档.md`）。设计稿与本文档冲突时，**以设计稿为准**，并同步修订本文档（本次修订记录在附录 D）。
+> **文档定位**：本文档规定「怎么写」。产品视觉与交互的唯一标准是 [bossip 聊天设计稿](../design-reference/Agent%20聊天.dc.html)和[落地页与登录设计稿](../design-reference/bossip-landing-login.dc.html)。设计稿与本文档冲突时，**以设计稿为准**，并同步修订本文档（本次修订记录在附录 D）。
 
 ---
 

@@ -1,6 +1,5 @@
 // The model's voice: 24 kHz PCM16 chunks played back to back on one timeline,
-// all dropped at once when the user cuts in (spec §5.2). Ported from the demo's
-// playAudio/clearPlayback (demos/realtime-voice/app.js).
+// all dropped at once when the user cuts in (spec §5.2).
 
 /** Lead time before the first chunk of a burst, so its start is not clipped. */
 const LEAD_SECONDS = 0.025

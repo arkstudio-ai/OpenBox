@@ -5,13 +5,14 @@
 // state, so these runs are fixture evidence for the production components —
 // not proof of the backend's authorization, storage or API.
 //
-//   npx playwright test -c playwright.trajectories.config.ts
+//   npx playwright test -c e2e/config/trajectories.config.ts
 import { defineConfig } from "@playwright/test"
+import { fileURLToPath } from "node:url"
 
-const EVIDENCE = "test-results/trajectory-claude/qa-playwright"
+const EVIDENCE = fileURLToPath(new URL("../../test-results/trajectory-claude/qa-playwright", import.meta.url))
 
 export default defineConfig({
-  testDir: "./e2e",
+  testDir: "..",
   testMatch: /trajectories(-[a-z]+)?\.spec\.ts$/,
   // Playwright empties outputDir on every run; screenshots meant to be kept are
   // written next to it by the specs instead.

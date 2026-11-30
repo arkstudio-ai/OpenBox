@@ -66,7 +66,7 @@
 - `/api/agent/config` 的模型条目新增可选 `compaction` 描述：`enabled`、默认输入 `threshold`、各推理档位的 `variants` 阈值。后端复用运行时的阈值和输出预留计算；两端随模型/推理档位选择显示，旧服务端缺字段或关闭自动压缩时不承诺会自动压缩。
 - 同步 Web 中英文 locale，包含此前遗漏的管理端和账单文案；压缩算法与 80% 默认值由后端负责，客户端不截断模型上下文。
 
-回归入口：Flutter `compaction_*_test.dart`、`context_ring_test.dart`；Web `playwright.compaction.config.ts`；后端 `test_compaction_metadata.py`。浏览器和原生组件验收使用隔离数据，不调用线上模型或云桌面。
+回归入口：Flutter `compaction_*_test.dart`、`context_ring_test.dart`；Web `e2e/config/compaction.config.ts`；后端 `test_compaction_metadata.py`。浏览器和原生组件验收使用隔离数据，不调用线上模型或云桌面。
 
 ### 对齐前差异（已解决）
 

@@ -1,6 +1,6 @@
 // A voice call from the assistant's top bar, through the real workspace shell:
 // dial, talk, hand a request to the assistant, collapse, hang up. The server
-// side is scripted here (helpers/voice.ts); see playwright.voice-call.config.ts.
+// side is scripted here (helpers/voice.ts); see e2e/config/voice-call.config.ts.
 import { expect, test } from "@playwright/test"
 import { assistantApi, sockets, voiceDebug } from "./helpers/voice"
 

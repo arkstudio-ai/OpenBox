@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:bossip_mobile/features/skills/api/skills_api.dart';
-import 'package:bossip_mobile/features/skills/widgets/archive_upload_queue.dart';
+import 'package:bossip_mobile/shared/widgets/archive_upload_queue.dart';
 import 'package:bossip_mobile/features/skills/widgets/entry_row.dart';
 import 'package:bossip_mobile/shared/api/auth_session.dart';
 import 'package:bossip_mobile/shared/api/http_client.dart';

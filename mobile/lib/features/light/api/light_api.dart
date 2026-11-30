@@ -164,14 +164,6 @@ class LightApi {
     await _dio.delete<void>('/api/light/autopilot/${Uri.encodeComponent(id)}');
   }
 
-  Future<List<LightRecentGroup>> recent({int limit = 8}) async {
-    final resp = await _dio.get<Map<String, dynamic>>(
-      '/api/light/recent',
-      queryParameters: {'limit': limit},
-    );
-    return lightRecentGroupsFromJson(resp.data ?? const {});
-  }
-
   /// Presigned GET for a result's thumbnail (`GET /api/assets/{id}/url`),
   /// fetched here because features never import each other.
   Future<String?> assetUrl(String assetId) async {

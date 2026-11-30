@@ -6,7 +6,7 @@ import '../../../shared/appearance/type_scale.dart';
 import '../../../shared/i18n/i18n.dart';
 import '../../../shared/widgets/section_tabs.dart';
 import '../utils/parse_mcp_config.dart';
-import 'archive_upload_queue.dart';
+import '../../../shared/widgets/archive_upload_queue.dart';
 import 'mcp_config_form.dart';
 import 'sheet_scaffold.dart';
 

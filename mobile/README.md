@@ -80,10 +80,7 @@ flutter build ios --simulator --debug \
   `/app/assistant → /assistant`、`/app/inbox → /inbox`（带 query）；pro 下反向。其余路由（聊天、
   设置、订购…）两边共用；pro 路由树一字未动。light 下 `WorkspaceShell` 的「返回＝开抽屉」改为回
   `/home`。`InboxScreen` / `SettingsScreen` / `AssistantScreen` 多一个 `embedded: true`。
-- **首页** `features/light/home_screen.dart`：店名（`extra.first_video.shop_name`，没有则用户名）、
-  积分、入口卡按 `GET /api/light/entries` 的 `kind` 与 `availability` 渲染——灰卡写明缺什么，点了
-  去订购（免费档）/ 云电脑（付费档）/ 授权中心；「省心托管」黑横幅暂指 `/app/cron`（M2.5 前）；
-  「最近做的」按会话分组读 `GET /api/light/recent`，图/视频混排；底部输入条进「对话」tab。
+- **首页** `features/light/home_screen.dart` 展示店铺、积分与制作入口。入口卡读取 `GET /api/light/entries`，制作记录由「制作历史」打开，首页下方提供助理快捷入口。
 - **专题页**：样片画廊 `topic_gallery_page.dart`（子类切换 → 「就做这种」→ `POST /api/light/start`；
   `sample_media` 目前为空，画廊有占位块，无样片的入口展示步骤预览直接开始）→
   `topic_chat_screen.dart` 复用 `ChatScreen`（新参数 `light: true` + `inputBuilder`）：顶部步骤条
@@ -103,18 +100,13 @@ flutter build ios --simulator --debug \
 
 ### 测试环境的账密登录
 
-联调机 `https://light-test.bossipai.com.cn` 开着 Logto SSO，App 登录页只有 SSO 面板。无人值守
-联调时可用调试开关让 `SsoGate` 显示账密表单（仅 `kDebugMode`，release 不可达，默认关）：
+在启用了 Logto 的隔离测试环境中，debug 构建可通过 `AUTH_PASSWORD_FORM=true` 显示账密表单。`TEST_BASE` 填入本次测试环境的地址，旧 Light 测试域名已跳转到生产环境。
 
 ```bash
 cd mobile
-flutter run --dart-define=API_BASE=https://light-test.bossipai.com.cn \
-  --dart-define=WEB_BASE=https://light-test.bossipai.com.cn \
-  --dart-define=AUTH_PASSWORD_FORM=true
+flutter run --dart-define="API_BASE=${TEST_BASE:?请设置测试环境地址}" \
+  --dart-define="WEB_BASE=$TEST_BASE" --dart-define=AUTH_PASSWORD_FORM=true
 ```
-
-然后用 App 注册页建 `light-m2-*` 测试账号（该环境 `/api/auth/register` 可用，新账号默认 `ui_mode=light`）。
-不要在生产 `https://ai.bossipai.com.cn` 用这个开关。
 
 ## 单点登录(Logto)
 

@@ -1,6 +1,6 @@
 # OpenBox Frontend v2
 
-OpenBox 当前主推且持续开发的 Web UI，基于 [bossip 设计稿](design-reference/) 完成 v2 重构。原 `frontend/` 仅作为旧版迁移参考保留，新增功能与修复统一进入本目录。工程规范见 [docs/ENGINEERING_SPEC.md](docs/ENGINEERING_SPEC.md)。
+OpenBox 当前主推且持续开发的 Web UI，基于 [bossip 设计稿](design-reference/) 完成 v2 重构。工程规范见 [docs/ENGINEERING_SPEC.md](docs/ENGINEERING_SPEC.md)。
 
 ## 主要能力
 
@@ -24,6 +24,8 @@ npm run dev        # http://localhost:3000（代理 /api /ws → localhost:8080�
 npm run check      # i18n parity + lint + tsc + vitest
 npx playwright test  # E2E（需后端 + devtest 账号）
 ```
+
+各功能的 Playwright 定向配置集中在 [e2e/config/](e2e/config/)。在 `frontend-v2/` 运行 `npx playwright test -c e2e/config/billing.config.ts` 可单独验证模拟计费流程。默认的 `playwright.config.ts` 仍用于共享开发环境。
 
 ## 结构
 

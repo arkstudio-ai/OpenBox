@@ -16,4 +16,6 @@
 
 ### 继续重构
 
-[DSH 对照与决策记录](KERNEL_DSH_COMPARISON_20261128.md)第 27、28 节记录了 11 月 29 日的 91 处上层导入，其中助理 39 处。11 月 30 日将[原任务续跑绑定](plans/run-continuation-binding.md)的三处读取移入既有运行参与者后，总数降到 88 处，其中助理 36 处。后续审查以[导入基线](../backend/tests/unit/kernel_import_baseline.txt)和当次扫描为准。涉及预算、问题回答、任务挂起和准入顺序的变动，应保留锁顺序、失败顺序和相应回放样本。
+后续目标目录、迁移顺序及验收场景统一见 [Agent 内核重构计划 2](plans/agent-kernel-refactor.md)。计划 1 的实现及两次审查可查 [DSH 对照记录](KERNEL_DSH_COMPARISON_20261128.md)第 26 至 29 节。
+
+11 月 30 日将[原任务续跑绑定](plans/run-continuation-binding.md)的三处读取移入既有运行参与者后，上层导入从 91 处降至 88 处，其中助理从 39 处降至 36 处。审查后续代码以当次扫描和[导入基线](../backend/tests/unit/kernel_import_baseline.txt)为准。

@@ -2,7 +2,7 @@
 
 | 工作 | 从这里开始 |
 |---|---|
-| 理解或修改 Agent 执行链 | [v2 内核架构](architecture.md) · [开发约定](../backend/AGENTS.md) · [DSH 对照与剩余问题](KERNEL_DSH_COMPARISON_20261128.md) |
+| 理解或修改 Agent 执行链 | [v2 内核架构](architecture.md) · [开发约定](../backend/AGENTS.md) · [重构进度](#计划状态) |
 | 扩展插件与工具 | [插件接口](kernel-refactor/plugin-interfaces.md) · [工具流水线](kernel-refactor/tool-pipeline.md) · [技能 Provider](SKILL_PROVIDER_LIFECYCLE.md) · [行为评测](kernel-refactor/eval-set.md) |
 | 修改个人助理、记忆和语音 | [助理与子会话](PERSONAL_ASSISTANT_DESIGN_V2.md) · [会话类型策略](kernel-refactor/assistant-session-kind.md) · [记忆提供者](kernel-refactor/memory-stage2-3.md) · [用户知识库](CONSUMER_KNOWLEDGE_IMPLEMENTATION.md) · [语音通话](VOICE_CALL_SPEC.md) |
 | 修改 Light、消息或移动端 | [Light 接口与术语](LIGHT_MODE_BACKEND.md) · [消息中心](MESSAGE_CENTER.md) · [移动通知](MOBILE_NOTIFICATIONS.md) · [Web / App 对齐清单](MOBILE_WEB_PARITY.md) |
@@ -25,6 +25,7 @@
 
 | 状态 | 主题与原稿 | 判断依据 | 下一步或收尾去向 |
 |---|---|---|---|
+| 草案 | [Agent 内核重构计划 2](plans/agent-kernel-refactor.md) | 接续计划 1 的已交付工作。以 `v2@97a8637b` 为基线，列出目录迁移、可替换接口和事务恢复的八批改动。 | 从压缩与主循环的依赖开始评审，在同一稿跟踪实施与验收。 |
 | 实施中 | [自动营销定时任务](plans/AUTO_MARKETING_AUTOPILOT_PLAN.md) | 热点采集等已有实施记录，定时模板已有[实现](../backend/autopilot/template.py)。第 7 节 F1–F4 仍列为后续阶段。 | 先核对 F1 连续五天观察的成本、发布成功率和降级次数，再判断放量条件。 |
 | 实施中 | [Light 挑样例](plans/LIGHT_EXAMPLE_PICK_PLAN.md) | M1–M3 有发版记录，后续视频参考卡含剪辑清单（`56c516c8`）。M4 补库是独立的内容交付。 | 按入口和类型复核启用样例数量，补齐缺口后用真机验证选择流程。 |
 | 实施中 | [视频复刻与模板中心 · HTML 设计稿](plans/LIGHT_VIDEO_AGENT_REMAKE_PROPOSAL_20261125.html) | `b39556a2` 已接入草稿、试用和审核；[模板测试](../backend/tests/unit/test_media_template_library.py)覆盖复用。HTML 的跨账号成片是拟议验收。 | 用相同 App 构建核对作者发布、另一账号换商品制作及成片回执；把剩余差距回写本稿。 |

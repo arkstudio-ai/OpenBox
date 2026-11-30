@@ -1,5 +1,7 @@
 # OpenBox 内核重构：与 DeepSeek Harness 的对比分析和计划（2026-11-28）
 
+> **计划 1 · 历史记录。** 此稿的执行清单已由[Agent 内核重构计划 2](plans/agent-kernel-refactor.md)接续。第 26 至 29 节保存当时的实现、审查、验收和遗留事项。后续批次及状态统一在新稿维护。
+
 > OpenBox：`main` @ `b18b3a47`。DeepSeek Harness（下称 dsh）：`master` @ `4b399c39`，版本 0.2.3-alpha.2，本机路径 `/Volumes/fanxiang/workspace2/deepseek-harness`。
 > 第 1 到 25 节写于动手之前，行号和统计数字都对应上面这两个提交。2026-11-28 当天按第 25 节的清单执行了第 0 到 2 步，结果在第 26 节，代码在分支 `kernel-refactor/round1`。11-29 合进主干、发布到 gw2，评估点之后的清单分三批做完，结果在第 27 节；当天下午整套改动从主干移到 `v2` 分支（主干上由 PR #248 撤回，`v2` 上由 #249–#255 重新合入，代码逐字相同），第 27 节里“合进主干”的说法照当时的记录保留。11-29 晚上的独立审查和随后的修复在第 28 节。9 月的旧对比是 [DeepSeek-Harness-vs-OpenBox-source-analysis.md](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/DeepSeek-Harness-vs-OpenBox-source-analysis.md)，基于 dsh 0.1.2；两边代码都变了，凡与旧文不一致的地方以本文为准。
 > 第 18 到 21 节关于工具可见性的建议，是在 2026 年 8 月已经落地的延迟物化设计 [TOOL_SCHEMA_DEFERRED_LOADING_PLAN.md](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/TOOL_SCHEMA_DEFERRED_LOADING_PLAN.md) 之上提的；第 15 节的方案建立在 2026 年 9 月的轨迹改造规范 [trajectory-rearch/SPEC.md](trajectory-rearch/SPEC.md) 之上；第 8、9 节对照了记忆、助理、云桌面的设计文档和 [DEPLOY.md](DEPLOY.md) 里的部署记录。

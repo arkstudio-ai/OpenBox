@@ -48,6 +48,7 @@
   "untitledChat": "Untitled chat",
   "pin": "Pin",
   "settings": "Settings",
+  "loginLog": "Sign-in log",
   "adminConsole": "Admin console",
   "adminConsoleHint": "Fleet, skill store and subscriptions",
   "readOnlySession": "This conversation belongs to another workspace member and is read-only.",

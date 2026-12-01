@@ -194,6 +194,7 @@ function QuickConversationSettings() {
 
 export function AssistantQuickSettings({ inCall, onResetPosition, onNavigate }: Props) {
   const { t } = useTranslation("companion")
+  const enterprise = useAuthStore((state) => !!state.user?.demo)
   return (
     <div className="scr h-full overflow-y-auto overscroll-contain px-5 py-4">
       <div className="divide-hair space-y-5 divide-y [&>section]:pb-5">
@@ -211,13 +212,15 @@ export function AssistantQuickSettings({ inCall, onResetPosition, onNavigate }: 
             {t("settings.resetPosition")}
           </button>
         )}
-        <Link
-          to={paths.settings("assistant")}
-          onClick={onNavigate}
-          className="text-ink min-h-11 content-center underline underline-offset-4"
-        >
-          {t("settings.all")}
-        </Link>
+        {!enterprise && (
+          <Link
+            to={paths.settings("assistant")}
+            onClick={onNavigate}
+            className="text-ink min-h-11 content-center underline underline-offset-4"
+          >
+            {t("settings.all")}
+          </Link>
+        )}
       </div>
     </div>
   )

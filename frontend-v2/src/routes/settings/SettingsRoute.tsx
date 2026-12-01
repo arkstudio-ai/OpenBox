@@ -55,7 +55,26 @@ export default function SettingsRoute() {
   const voiceEnabled = useVoiceEnabled()
   // Demo build: 登录日志 belongs to the enterprise's main account only.
   const mainAccount = useAuthStore((s) => !!s.user?.demo && (s.user.demo.seat ?? 1) === 1)
+  const enterprise = useAuthStore((s) => !!s.user?.demo)
   if (tab === "usage") return <Navigate to={paths.billing("usage")} replace />
+  // Demo build: for an enterprise the whole of 设置 is the sign-in log — no rail,
+  // no other pages — and only its main account has one.
+  if (enterprise) {
+    if (!mainAccount) return <Navigate to={paths.newChat()} replace />
+    return (
+      <div className="flex min-h-0 w-full flex-1 overflow-hidden">
+        <main className="scr min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-x-none">
+          <div className="mx-auto w-full max-w-[1080px] min-w-0 space-y-5 px-3 py-6 md:px-6 xl:py-10">
+            <div>
+              <h1 className="text-xl font-semibold xl:text-2xl">{t("nav.loginlog")}</h1>
+              <p className="text-n600 mt-1 text-sm">{t("hint.loginlog")}</p>
+            </div>
+            <LoginLogPage />
+          </div>
+        </main>
+      </div>
+    )
+  }
   // 语音通话 only where this deployment takes calls.
   const tabs = SETTINGS_TABS.filter(
     (item) => (item !== "voice" || voiceEnabled) && (item !== "loginlog" || mainAccount),

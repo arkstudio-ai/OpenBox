@@ -35,14 +35,18 @@ export function UserRow({ sessionCount }: UserRowProps) {
   return (
     <div className="relative mt-1 flex-none">
       <Menu open={menuOpen} onClose={() => setMenuOpen(false)} className="start-1 end-1 bottom-11.5 z-25">
-        <MenuItem
-          onClick={() => {
-            setMenuOpen(false)
-            navigate(paths.settings())
-          }}
-        >
-          {t("settings")}
-        </MenuItem>
+        {/* Demo build: an enterprise has no settings — the entry is its main
+            account's sign-in log, and the other accounts have no entry. */}
+        {(!user?.demo || (user.demo.seat ?? 1) === 1) && (
+          <MenuItem
+            onClick={() => {
+              setMenuOpen(false)
+              navigate(paths.settings())
+            }}
+          >
+            {user?.demo ? t("loginLog") : t("settings")}
+          </MenuItem>
+        )}
         {user?.role === "admin" && (
           <MenuItem
             onClick={() => {

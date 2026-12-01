@@ -807,6 +807,30 @@ async def test_nonempty_terminal_manifest_must_confirm_the_entire_batch(monkeypa
     _assert_failed_before_dispatch(result)
 
 
+@pytest.mark.parametrize("route", ["responses", "native"])
+@pytest.mark.parametrize("kind", ["output_text", "refusal"])
+async def test_completed_inventory_must_confirm_visible_reply_before_dispatch(monkeypatch, route, kind):
+    call = {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "bash", "arguments": "{}"}
+    delta = {"type": f"response.{kind}.delta", "item_id": "m", "output_index": 0,
+             "content_index": 0, "delta": "visible"}
+    for output in ([call], [_message("m"), call]):
+        if route == "responses":
+            result = await _play(monkeypatch, delta, _end(output))
+        else:
+            result = await _run_native("native_success", monkeypatch, lines=_sse(CREATED, delta, _end(output)))
+        _assert_failed_before_dispatch(result)
+
+
+async def test_truncated_reply_can_omit_its_last_item_from_the_inventory(monkeypatch):
+    monkeypatch.setattr("agent.model.responses.unified_channel_rules", lambda request: True)
+    result = await _play(monkeypatch, {"type": "response.output_text.delta", "item_id": "m", "delta": "visible"},
+                         {"type": "response.incomplete", "response": {"id": "resp_1",
+                          "incomplete_details": {"reason": "max_output_tokens"},
+                          "output": [{"type": "reasoning", "id": "r", "summary": []}]}})
+    assert result["events"][0] == {"type": "text_delta", "text": "visible"}
+    assert result["events"][-1]["truncated"] is True
+
+
 @pytest.mark.parametrize("manifest", ["empty", "completed"])
 async def test_terminal_manifest_can_complete_a_partially_identified_call(monkeypatch, manifest):
     call = {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "read", "arguments": "{}"}

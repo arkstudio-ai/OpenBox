@@ -134,9 +134,9 @@ class _StreamedText:
         self.closed.update(dict.fromkeys(keys, text))
         return tail
 
-    def suffixes(self, blocks, *, damaged):
-        if not blocks and not damaged:
-            return {}  # Some gateways send only deltas and an empty summary.
+    def suffixes(self, blocks, *, allow_missing):
+        if not blocks and allow_missing:
+            return {}
         chunk = consumed = 0
         missing = {}
         for item_id, index, part, text in blocks:
@@ -647,7 +647,7 @@ class ResponsesAdapter:
                     events.append(tool_call_args_delta(tc_index, final_delta))
                 return events
 
-            def output_events(response: Mapping[str, Any]):
+            def output_events(response: Mapping[str, Any], *, complete: bool):
                 """What a final response carries that was not streamed (GPT-5.4 batches everything)."""
                 nonlocal received_text
                 output = response.get("output") or []
@@ -674,8 +674,11 @@ class ResponsesAdapter:
                     raise incomplete_reply(None)
                 if damaged and not (text_blocks or reasoning_blocks or confirmed):
                     raise incomplete_reply(None)
-                tails = streamed_text.suffixes(text_blocks, damaged=damaged)
-                summaries = streamed_reasoning.suffixes(reasoning_blocks, damaged=damaged)
+                # Completed inventories must include all previously displayed reply text.
+                # A truncated response can omit its last item; legacy gateways can omit
+                # the entire inventory. Reasoning summaries are optional on a clean stream.
+                tails = streamed_text.suffixes(text_blocks, allow_missing=not damaged and (not complete or not output))
+                summaries = streamed_reasoning.suffixes(reasoning_blocks, allow_missing=not damaged)
                 for index, item in enumerate(output):
                     if item.get("type") == "function_call":
                         yield from call_events[index]
@@ -841,7 +844,7 @@ class ResponsesAdapter:
                                     # it instead of reading as a protocol violation.
                                     for event in native_events(data):
                                         yield event
-                                for event in output_events(data.get("response") or {}):
+                                for event in output_events(data.get("response") or {}, complete=False):
                                     yield event
                                 break
                             if terminal_error:
@@ -964,7 +967,7 @@ class ResponsesAdapter:
                                 # Extract content from response.output for models
                                 # that don't stream individual events (e.g. GPT-5.4).
                                 # Only extract items that weren't already streamed.
-                                for event in output_events(completed_response):
+                                for event in output_events(completed_response, complete=True):
                                     yield event
 
             if unified and completed_response is None:

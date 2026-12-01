@@ -110,8 +110,9 @@ async def test_script_page_with_only_a_title_marks_missing_static_body(monkeypat
 
 @pytest.mark.parametrize("visible,expected", [
     ("browser_action bash view_image skill_search skill", "Try browser_action"),
-    ("skill skill_search bash capability_search", 'Try skill_search(name="dev-browser"). If found'),
-    ("capability_search", 'Try capability_search(names=["browser_action"]) to look for a browser'),
+    ("skill skill_search bash capability_search", 'Try capability_search(names=["browser_action", "view_image"])'),
+    ("skill skill_search bash", 'Try skill_search(name="dev-browser"). If found'),
+    ("capability_search", 'Try capability_search(names=["browser_action", "bash", "view_image"])'),
     ("browser_action bash", None),  # Missing the screenshot tool and a discovery route.
     ("skill bash", None),  # A loader alone does not establish an installed browser workflow.
     ("skill_search skill", None),  # The workflow needs a shell.
@@ -138,6 +139,68 @@ async def test_empty_body_offers_only_the_current_steps_browser_routes(monkeypat
         ctx.sandbox_error = None
         ctx.sandbox = object()  # The local evaluator has files and commands without a desktop lease.
         assert "browser" not in await fetch()
+
+
+@pytest.mark.parametrize("already_visible", [frozenset(), frozenset({"bash", "view_image"})])
+async def test_empty_page_discovery_reveals_the_complete_browser_operation(monkeypatch, already_visible):
+    import json
+    from agent.tool_exposure import build_eligible_catalog
+    from tool.builtin.bash import bash_tool
+    from tool.builtin.browser_action import browser_action_tool
+    from tool.builtin.view_image import view_image_tool
+    from tool.capability_search import CapabilitySearchArgs, execute_capability_search
+
+    _serve(monkeypatch, '<title>Article</title><script src="/app.js"></script>')
+    tools = {tool.id: tool for tool in (browser_action_tool, bash_tool, view_image_tool)}
+    committed = []
+    ctx = ToolContext(
+        available_tools=frozenset({"capability_search", "skill", "skill_search"}) | already_visible,
+        sandbox=SimpleNamespace(desktop_lease=lambda: None),
+        _capability_catalog=build_eligible_catalog(tools),
+        _capability_discovery_ids=frozenset(tools) - already_visible,
+        _commit_tool_reveal=lambda ids, *_: committed.extend(ids),
+    )
+    fetched = await web_fetch_tool.execute({"url": "https://example.test/article"}, ctx)
+    suggestion = re.search(r"capability_search\(names=(\[[^\]]*\])\)", fetched.output)
+    assert suggestion
+    await execute_capability_search(CapabilitySearchArgs(names=json.loads(suggestion[1])), ctx)
+    assert set(json.loads(suggestion[1])) == set(committed) == tools.keys() - already_visible
+
+
+@pytest.mark.parametrize("fallback,expected", [
+    ({"skill", "skill_search"}, 'Try skill_search(name="dev-browser")'),
+    (set(), "Try another readable source for the article."),
+])
+@pytest.mark.parametrize("frontier", [frozenset({"browser_action"}), None], ids=["explicit", "catalog-only"])
+async def test_empty_page_respects_partial_discovery_frontier(monkeypatch, fallback, expected, frontier):
+    _serve(monkeypatch, '<title>Article</title><script src="/app.js"></script>')
+    ctx = ToolContext(sandbox=SimpleNamespace(desktop_lease=lambda: None),
+                      available_tools=frozenset({"capability_search", "bash"} | fallback),
+                      _capability_catalog=SimpleNamespace(entries={"browser_action": object()}),
+                      _capability_discovery_ids=frontier)
+    fetched = await web_fetch_tool.execute({"url": "https://example.test/article"}, ctx)
+    assert expected in fetched.output and "capability_search(" not in fetched.output
+
+
+@pytest.mark.parametrize("format", ["text", "markdown"])
+async def test_template_is_inert_and_cannot_supply_article_text_or_links(monkeypatch, format):
+    template = ('<template><base href="/unrendered/"><template><p>Draft price 199</p></template>'
+                '<a href="draft">Draft rules</a></template>')
+    shell = '<title>Rules</title><script src="/app.js"></script>' + template
+    with monkeypatch.context() as patch:
+        _serve(patch, shell)
+        result = await _fetch(format=format)
+    assert result.metadata.get("static_body_empty") is True
+    assert "Draft" not in result.output
+
+    page = shell + '<article>Current price 99. <a href="policy">Policy</a></article>'
+    _serve(monkeypatch, page)
+    result = await _fetch(format=format)
+    assert "Current price 99" in result.output and "Draft" not in result.output
+    assert "static_body_empty" not in result.metadata
+    if format == "markdown":
+        assert "[Policy](https://example.test/policy)" in result.output
+    assert (await _fetch(format="html")).output == page
 
 
 @pytest.mark.parametrize(("start", "article"), [
@@ -289,6 +352,71 @@ async def test_related_shells_guide_without_blocking_another_page_or_turn(monkey
 async def test_invalid_fetch_url_is_a_tool_failure():
     result = await _fetch(url="not a URL")
     assert result.metadata["error"] is True and "http_status" not in result.metadata
+
+
+@pytest.mark.parametrize("format,media_type", [("text", "application/pdf"), ("markdown", "application/octet-stream")])
+async def test_pdf_returns_readable_text_and_final_citation(monkeypatch, format, media_type):
+    import httpx
+    from tests.support.pdf import pdf_bytes
+
+    def serve(request):
+        if request.url.path == "/page":
+            return httpx.Response(302, headers={"Location": "/source"})
+        return httpx.Response(200, content=pdf_bytes(blank_cover=True), headers={"Content-Type": media_type})
+    _transport(monkeypatch, serve)
+    result = await _fetch(format=format)
+    assert "No entry on Mondays." in result.output and "%PDF-" not in result.output
+    assert result.metadata["http_status"] == 200 and result.metadata["final_url"].endswith("/source")
+    assert not result.metadata.get("error")
+
+
+@pytest.mark.parametrize("kind,error", [("encrypted", "document_password_protected"), ("scanned", "document_ocr_required"),
+                                        ("blank", "document_no_text"), ("broken", "document_parse_failed")])
+async def test_unreadable_pdf_fails_with_reason(monkeypatch, kind, error):
+    from io import BytesIO
+    import httpx
+    from PIL import Image
+    from pypdf import PdfWriter
+
+    file = BytesIO()
+    if kind == "scanned":
+        Image.new("RGB", (16, 16), "white").save(file, format="PDF")
+    elif kind == "broken":
+        file.write(b"%PDF-truncated")
+    else:
+        pdf = PdfWriter()
+        pdf.add_blank_page(200, 200)
+        if kind == "encrypted":
+            pdf.encrypt("password")
+        pdf.write(file)
+    _transport(monkeypatch, lambda _: httpx.Response(200, content=file.getvalue(), headers={"Content-Type": "application/pdf"}))
+    result = await _fetch()
+    assert result.metadata["error"] and result.metadata["error_code"] == error
+    assert "%PDF-" not in result.output and (kind != "scanned" or "OCR" in result.output)
+
+
+@pytest.mark.parametrize("format,media,body", [
+    ("html", "application/pdf", b"%PDF-"),
+    ("text", "image/jpeg", b"image"),
+    ("markdown", "application/octet-stream", b"binary\x00data"),
+])
+async def test_unrepresentable_media_is_explicit(monkeypatch, format, media, body):
+    import httpx
+    _transport(monkeypatch, lambda _: httpx.Response(200, content=body, headers={"Content-Type": media}))
+    result = await _fetch(format=format)
+    assert result.metadata["error"] and result.metadata["http_status"] == 200
+
+
+async def test_utf16_notice_is_readable(monkeypatch):
+    import httpx
+    _transport(monkeypatch, lambda _: httpx.Response(200, content="公告".encode("utf-16"), headers={"Content-Type": "text/plain"}))
+    assert (await _fetch()).output == "公告"
+
+
+async def test_plain_text_pdf_example_keeps_its_declared_format(monkeypatch):
+    source = "%PDF-1.7 is an example header."
+    _serve(monkeypatch, source, content_type="text/plain")
+    assert (await _fetch()).output == source
 
 
 @pytest.mark.parametrize("declaration", [

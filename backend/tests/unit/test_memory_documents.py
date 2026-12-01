@@ -24,6 +24,7 @@ from memory.policy import resolve_access_scope
 from memory.retrieval import authorized_documents, search_memory
 from memory.wiki import editing, reader
 from memory.wiki.service import WikiStateError, now
+from tests.support.pdf import pdf_bytes
 from tests.unit.test_memory_wiki import seed, wiki_database  # noqa: F401
 
 
@@ -217,21 +218,6 @@ def docx_bytes():
           <w:tbl><w:tr><w:tc><w:p><w:r><w:t>类型</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>人数</w:t></w:r></w:p></w:tc></w:tr>
           <w:tr><w:tc><w:p><w:r><w:t>团体</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>12</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
         </w:body></w:document>''')
-    return output.getvalue()
-
-
-def pdf_bytes():
-    from pypdf import PdfWriter
-    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
-    writer = PdfWriter()
-    page = writer.add_blank_page(width=600, height=800)
-    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"), NameObject("/BaseFont"): NameObject("/Helvetica")})
-    page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})})
-    stream = DecodedStreamObject()
-    stream.set_data(b"BT /F1 12 Tf 50 700 Td (The Blue Hall opens at 09:30. No entry on Mondays.) Tj ET")
-    page[NameObject("/Contents")] = writer._add_object(stream)
-    output = BytesIO()
-    writer.write(output)
     return output.getvalue()
 
 

@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 import inspect
 
 from core import config as runtime_config
-from memory.documents.parser import DocumentError, MAX_BYTES
+from core.document_parser import DocumentError, MAX_BYTES
 
 
 @asynccontextmanager

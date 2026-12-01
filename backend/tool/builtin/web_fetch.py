@@ -4,12 +4,14 @@ Matches opencode's webfetch.ts: supports text/markdown/html formats,
 Cloudflare challenge retry, size limits, and proper HTML stripping.
 """
 import codecs
+import json
 import re
 from html.parser import HTMLParser
 from urllib.parse import quote, urljoin, urlsplit
 
 from pydantic import BaseModel, Field
 
+from core.document_parser import DocumentError, parse_isolated
 from tool.framework.tool import ToolResult, ToolContext, define_tool
 from tool.framework.truncation import MAX_BYTES, MAX_LINES, head_within
 
@@ -102,8 +104,14 @@ class _PageText(HTMLParser):
         self.title = []
         self.in_head = self.in_title = self.in_raw_text = False
         self.has_script = self.has_body_text = False
+        self.template_depth = 0
 
     def handle_starttag(self, tag, attrs):
+        # Template contents belong to a separate document fragment until inserted.
+        if tag == "template":
+            self.template_depth += 1
+        if self.template_depth:
+            return
         if tag in {"head", "body"}:
             self.in_head = tag == "head"
         elif tag == "title":
@@ -158,6 +166,10 @@ class _PageText(HTMLParser):
             self.row_start = None
 
     def handle_endtag(self, tag):
+        if self.template_depth:
+            if tag == "template":
+                self.template_depth -= 1
+            return
         if tag == "head":
             self.in_head = False
         elif tag == "title":
@@ -186,7 +198,7 @@ class _PageText(HTMLParser):
 
     def handle_data(self, data):
         # HTMLParser decodes ordinary text once, while script/style data stays hidden.
-        if self.in_raw_text:
+        if self.template_depth or self.in_raw_text:
             return
         if self.markdown and self.in_table and self.row_start is None and not data.strip():
             return
@@ -211,12 +223,16 @@ def _empty_body_hint(ctx: ToolContext) -> str:
     if ctx.sandbox_error or not callable(getattr(ctx.sandbox, "desktop_lease", None)):
         return fallback
     visible = ctx.available_tools or frozenset()
-    if {"browser_action", "bash", "view_image"} <= visible:
+    missing = [name for name in ("browser_action", "bash", "view_image") if name not in visible]
+    frontier = ctx._capability_discovery_ids
+    if frontier is None and ctx._capability_catalog is not None:
+        frontier = ctx._capability_catalog.entries
+    if not missing:
         route = "Try browser_action."
+    elif "capability_search" in visible and (frontier is None or all(name in frontier for name in missing)):
+        route = f"Try capability_search(names={json.dumps(missing)}) to look for the remaining browser tools."
     elif {"skill_search", "skill", "bash"} <= visible:
         route = 'Try skill_search(name="dev-browser"). If found, load its instructions and use its browser operations.'
-    elif "capability_search" in visible:
-        route = 'Try capability_search(names=["browser_action"]) to look for a browser.'
     else:
         return fallback
     return f"{route} If available, open the same URL and wait for visible article text. Otherwise try another readable source."
@@ -322,24 +338,49 @@ async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
                             return size_error
                         body.extend(chunk)
                     content_type = resp.headers.get("content-type", "").partition(";")[0].strip().lower()
-                    encoding = _response_encoding(body, content_type, resp.charset_encoding)
-                    content = body.decode(encoding, errors="replace")
                     redirected = bool(resp.history)
                     break
 
-        if content_type in {"text/html", "application/xhtml+xml"} and args.format != "html":
-            page = _PageText(markdown=args.format == "markdown", base_url=final_url)
-            page.feed(content)
-            page.close()
-            content, empty_body = page.extract()
-            if empty_body:
-                metadata["static_body_empty"] = True
-                if not nearby and final_url != url:
-                    same_page, same_directory = _static_history(ctx, final_url, args.format)
-                    nearby = same_page or same_directory
-                related = (" Static reads here have repeatedly returned empty shells this turn;"
-                           " use another route before trying more URL variants.") if nearby else ""
-                content += f"\n\nThis static HTML response contains no body text.{related} {_empty_body_hint(ctx)}"
+        if content_type in {"application/pdf", "application/x-pdf"} or (
+            content_type in {"", "application/octet-stream", "binary/octet-stream"} and body.startswith(b"%PDF-")
+        ):
+            if args.format == "html":
+                return ToolResult(title="PDF source", output="This URL returns a PDF. Request text or markdown to read it.",
+                                  metadata={**metadata, "error": True, "error_code": "unsupported_representation"})
+            try:
+                document = await parse_isolated(bytes(body), "source.pdf")
+            except (DocumentError, TimeoutError) as exc:
+                reason = str(exc) if isinstance(exc, DocumentError) else "document_parse_limit"
+                message = {
+                    "document_ocr_required": "This PDF contains a scanned page that requires OCR.",
+                    "document_no_text": "This PDF has no extractable text. Image-only pages require OCR.",
+                    "document_password_protected": "This PDF is password protected.",
+                    "document_parse_failed": "The PDF could not be parsed. It may be damaged or incomplete.",
+                }.get(reason, f"Could not extract the PDF within the parser limits ({reason}).")
+                return ToolResult(title="PDF text unavailable", output=message,
+                                  metadata={**metadata, "error": True, "error_code": reason})
+            content = "".join(section["body"] for section in document["sections"])
+        else:
+            encoding = _response_encoding(body, content_type, resp.charset_encoding)
+            if (content_type.startswith(("image/", "audio/", "video/")) or content_type in {"application/zip", "application/gzip"}
+                    or (b"\x00" in body[:1024] and not encoding.lower().startswith(("utf-16", "utf-32")))):
+                return ToolResult(title="Binary source", output="This URL returned a binary file without a supported text representation.",
+                                  metadata={**metadata, "error": True, "error_code": "unsupported_binary"})
+            content = body.decode(encoding, errors="replace")
+
+            if content_type in {"text/html", "application/xhtml+xml"} and args.format != "html":
+                page = _PageText(markdown=args.format == "markdown", base_url=final_url)
+                page.feed(content)
+                page.close()
+                content, empty_body = page.extract()
+                if empty_body:
+                    metadata["static_body_empty"] = True
+                    if not nearby and final_url != url:
+                        same_page, same_directory = _static_history(ctx, final_url, args.format)
+                        nearby = same_page or same_directory
+                    related = (" Static reads here have repeatedly returned empty shells this turn;"
+                               " use another route before trying more URL variants.") if nearby else ""
+                    content += f"\n\nThis static HTML response contains no body text.{related} {_empty_body_hint(ctx)}"
 
         title = f"Fetched {final_url} (HTTP {resp.status_code})"
         if redirected and args.format != "html":

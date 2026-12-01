@@ -311,6 +311,168 @@ async def test_missing_http_client_marks_provider_unavailable(monkeypatch):
     assert result.metadata["error"] and "unavailable" in result.output
 
 
+@pytest.mark.parametrize("status,options,expected_calls,notice", [
+    (401, {}, 1, "authentication"),
+    (422, {"time_range": "week"}, 1, "HTTP 422"),
+    (429, {"topic": "news", "time_range": "week"}, 1, "time_range=week"),
+    (503, {"include_answer": True}, 1, "include_answer=True"),
+    (429, {}, 2, "rate limit"),
+    (503, {}, 2, "HTTP 503"),
+])
+async def test_tavily_failure_preserves_requested_options(monkeypatch, status, options, expected_calls, notice):
+    import core.config
+
+    hosts = []
+    def respond(request):
+        hosts.append(request.url.host)
+        if request.url.host == "api.tavily.com":
+            return httpx.Response(status)
+        return httpx.Response(200, text='<a class="result-link" href="https://example.test/notice">Result</a>')
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
+    monkeypatch.setattr(core.config, "get_config", lambda: SimpleNamespace(provider={}))
+    monkeypatch.setenv("TAVILY_API_KEY", "test")
+    result = await web_search.web_search_tool.execute({"query": "notices", **options}, ToolContext())
+    assert notice in result.output and len(hosts) == expected_calls
+    if expected_calls == 1:
+        assert result.metadata["error"] and "https://example.test/notice" not in result.output
+    else:
+        assert result.metadata["provider"] == "duckduckgo"
+        assert "DuckDuckGo" in result.output and "https://example.test/notice" in result.output
+
+
+@pytest.mark.parametrize("endpoint", [None, "https://search.example.test/"])
+async def test_configured_non_tavily_route_rejects_filters_before_network(monkeypatch, endpoint):
+    import core.config
+    providers = {"search": SimpleNamespace(options={"endpoint": endpoint}, api_key=None)} if endpoint else {}
+    monkeypatch.setattr(core.config, "get_config", lambda: SimpleNamespace(provider=providers))
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: pytest.fail("unfiltered query sent"))
+    result = await web_search.web_search_tool.execute({"query": "notice", "time_range": "week"}, ToolContext())
+    assert result.metadata["error_code"] == "unsupported_search_options" and "time_range=week" in result.output
+
+
+@pytest.mark.parametrize("form", ['<form id="challenge-form">', "<FORM id='challenge-form'>"])
+async def test_challenge_links_never_become_search_results(monkeypatch, form):
+    client = httpx.AsyncClient
+    markup = form + '<a rel="nofollow" href="https://example.test/help">Help</a></form>'
+    mock = httpx.MockTransport(lambda r: httpx.Response(200, text=markup))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=mock, **kw))
+    result = await web_search._search_duckduckgo("notice", 5)
+    assert result.metadata["error"] and "example.test/help" not in result.output
+
+
+@pytest.mark.parametrize("provider", ["tavily", "custom"])
+@pytest.mark.parametrize("body", ['{"error":"unavailable"}', "<html>Service unavailable</html>"])
+async def test_invalid_search_payload_is_distinct_from_zero_matches(monkeypatch, provider, body):
+    client = httpx.AsyncClient
+    mock = httpx.MockTransport(lambda _: httpx.Response(200, text=body))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=mock, **kw))
+    if provider == "tavily":
+        result = await web_search._search_tavily(web_search.WebSearchArgs(query="q"), "key")
+    else:
+        result = await web_search._search_custom("q", 1, "https://search.test/", None)
+    assert result.metadata["error_code"] == "invalid_response"
+    assert result.metadata["provider"] == provider
+
+
+async def test_non_text_tavily_answer_preserves_source_links(monkeypatch):
+    import core.config
+
+    monkeypatch.setattr(core.config, "get_config", lambda: SimpleNamespace(provider={}))
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-test")
+    url = "https://source.test/rule"
+    reply = {"answer": {"detail": "malformed optional answer"}, "results": [{"title": "Rule", "url": url}]}
+    client = httpx.AsyncClient
+    mock = httpx.MockTransport(lambda _: httpx.Response(200, json=reply))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=mock, **kw))
+    result = await web_search.web_search_tool.execute({"query": "notice", "include_answer": True}, ToolContext())
+    assert url in result.output and "malformed optional answer" not in result.output
+    assert result.metadata["results"][0]["url"] == url
+
+
+async def test_no_upstream_request_after_step_limit_and_new_step_starts_fresh(monkeypatch):
+    calls = []
+    async def search(args):
+        calls.append(args.query)
+        return web_search._SearchPage(args.query, "mock", [{"url": f"https://test/{i}"} for i in range(args.max_results)])
+    monkeypatch.setattr(web_search, "_search_one", search)
+    ctx = ToolContext(message_id="first")
+    await web_search.web_search_tool.execute({"query": "initial", "max_results": 20}, ctx)
+    blocked = await web_search.web_search_tool.execute({"query": ["a", "b", "c", "d", "e", "f"]}, ctx)
+    assert calls == ["initial"] and blocked.metadata["source_limit_reached"]
+    ctx.message_id = "second"
+    await web_search.web_search_tool.execute({"query": "next"}, ctx)
+    assert calls == ["initial", "next"]
+
+
+@pytest.mark.parametrize("outcome", ["success", "empty", "cancelled"])
+async def test_last_source_slot_with_two_inflight_searches(monkeypatch, outcome):
+    import asyncio
+    import copy
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+    async def search(args):
+        calls.append(args.query)
+        if args.query == "first":
+            entered.set()
+            await release.wait()
+            if outcome == "empty":
+                return web_search._SearchPage("first", "mock", [])
+        return web_search._SearchPage(args.query, "mock", [{"url": "https://test/" + args.query}])
+    monkeypatch.setattr(web_search, "_search_one", search)
+    ctx = ToolContext(message_id="step")
+    state = ctx.step_state("web_search.sources", web_search._StepSources)
+    state.returned = web_search.MAX_STEP_SOURCES - 1
+    async def run(q):
+        return await web_search.execute(web_search.WebSearchArgs(query=q), copy.copy(ctx))
+    first = asyncio.create_task(run("first"))
+    await asyncio.wait_for(entered.wait(), 2)
+    second = asyncio.create_task(run("second"))
+    await asyncio.sleep(0)
+    assert calls == ["first"]
+    if outcome == "cancelled":
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+    else:
+        release.set()
+        await first
+    result = await asyncio.wait_for(second, 2)
+    assert state.pending == 0 and state.returned == web_search.MAX_STEP_SOURCES
+    assert calls == (["first"] if outcome == "success" else ["first", "second"])
+    assert bool(result.metadata.get("source_limit_reached")) == (outcome == "success")
+
+
+async def test_mixed_results_charge_only_rows_with_a_source_url(monkeypatch):
+    async def mixed(args):
+        return web_search._SearchPage(args.query, "mock", [
+            {"title": "Placeholder", "url": " "}, {"title": "Rule", "url": "https://source.test/rule"},
+        ])
+    monkeypatch.setattr(web_search, "_search_one", mixed)
+    ctx = ToolContext(message_id="step")
+    result = await web_search.web_search_tool.execute({"query": "notice", "max_results": 1}, ctx)
+    assert "https://source.test/rule" in result.output and "Placeholder" not in result.output
+    assert ctx.step_state("web_search.sources", web_search._StepSources).returned == 1
+
+
+async def test_grouped_transient_fallback_is_disclosed_for_each_query(monkeypatch):
+    import core.config
+    def respond(req):
+        if req.url.host == "api.tavily.com":
+            raise httpx.ReadTimeout("upstream timed out", request=req)
+        link = "https://source.test/" + req.url.params["q"]
+        return httpx.Response(200, text=f'<a class="result-link" href="{link}">Result</a>')
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
+    monkeypatch.setattr(core.config, "get_config", lambda: SimpleNamespace(provider={}))
+    monkeypatch.setenv("TAVILY_API_KEY", "test")
+    report = await web_search.web_search_tool.execute({"query": ["one", "two"]}, ToolContext())
+    assert report.output.count("Using DuckDuckGo") == 2
+    assert "https://source.test/one" in report.output and "https://source.test/two" in report.output
+
+
 @pytest.mark.parametrize("provider", ["custom", "tavily"])
 async def test_provider_filters_unusable_rows_before_limiting_sources(monkeypatch, provider):
     import core.config

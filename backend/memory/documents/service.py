@@ -6,13 +6,13 @@ import re
 from sqlalchemy import String, and_, delete as delete_rows, func, literal, or_, select, update
 
 from core import config as runtime_config
+from core.document_parser import DocumentError, EXTENSIONS, MAX_BYTES
 from core.identifier import ascending
 from core.log import create_logger
 from db.base import get_db_session
 from db.models.memory_document import MemoryDocument, MemoryDocumentCleanup, MemoryDocumentRevision
 from db.models.memory_v2 import MemoryIndexState, MemoryOutbox, MemorySource
 from db.models.memory_wiki import MemoryWikiPage
-from memory.documents.parser import DocumentError, EXTENSIONS, MAX_BYTES
 from memory.documents.storage import document_storage, download_bytes
 from memory.policy import resolve_access_scope
 from memory.service import _utc, lock_memory_authority

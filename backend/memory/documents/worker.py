@@ -3,22 +3,18 @@ import asyncio
 from dataclasses import dataclass
 from datetime import timedelta
 import hashlib
-import json
-import os
-from pathlib import Path
-import sys
 import uuid
 
 from sqlalchemy import and_, or_, select, update
 
 from core import config as runtime_config
+from core.document_parser import DocumentError, parse_isolated, split_text
 from core.identifier import ascending
 from core.log import create_logger
 from db.base import get_db_session
 from db.models.memory_document import MemoryDocument, MemoryDocumentRevision
 from db.models.memory_v2 import MemorySource
 from db.models.memory_wiki import MemoryWikiDependency, MemoryWikiPage
-from memory.documents.parser import DocumentError, split_text
 from memory.documents.service import enqueue_source
 from memory.documents.storage import document_storage, download_bytes
 from memory.policy import MemoryAccessDenied, resolve_access_scope
@@ -73,46 +69,6 @@ async def live(db, lease, *, lock=False):
     if not row:
         raise DocumentError("document_lease_lost")
     return row
-
-
-async def parse_isolated(data, filename):
-    backend = str(Path(__file__).resolve().parents[2])
-    process = await asyncio.create_subprocess_exec(sys.executable, "-m", "memory.documents.parser", filename,
-        cwd=backend, env={"PATH": os.defpath, "PYTHONPATH": backend, "LANG": "C.UTF-8"},
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-    async def watch_memory():
-        while process.returncode is None:
-            if sys.platform == "darwin":
-                probe = await asyncio.create_subprocess_exec("/bin/ps", "-o", "rss=", "-p", str(process.pid),
-                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-                output, _ = await probe.communicate()
-                if output.strip().isdigit() and int(output) > 768 * 1024 and process.returncode is None:
-                    process.kill()
-                    return
-            await asyncio.sleep(0.25)
-    monitor = asyncio.create_task(watch_memory())
-    try:
-        output, _ = await asyncio.wait_for(process.communicate(data), 30)
-    except (asyncio.TimeoutError, asyncio.CancelledError):
-        if process.returncode is None:
-            process.kill()
-        await process.wait()
-        raise
-    finally:
-        monitor.cancel()
-        try:
-            await monitor
-        except asyncio.CancelledError:
-            pass
-    if process.returncode or len(output) > 4 * 1024 * 1024:
-        raise DocumentError("document_parse_limit")
-    try:
-        value = json.loads(output)
-    except ValueError:
-        raise DocumentError("document_parse_failed") from None
-    if "error" in value:
-        raise DocumentError(value["error"])
-    return value
 
 
 async def publish(db, scope, document, revision, config):

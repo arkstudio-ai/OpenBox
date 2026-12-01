@@ -5,8 +5,8 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Respon
 
 from auth.middleware import get_current_user
 from auth.workspace import get_workspace
+from core.document_parser import DocumentError, MAX_BYTES
 from memory.documents import service
-from memory.documents.parser import DocumentError, MAX_BYTES
 from memory.wiki.api import _call, _identity, _no_store
 
 router = APIRouter(prefix="/api/memory-documents", tags=["memory-documents"],

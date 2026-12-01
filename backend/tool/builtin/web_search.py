@@ -1,6 +1,7 @@
 """Web search tool: search the web using DuckDuckGo or configurable endpoint."""
 import asyncio
 import json
+import os
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
@@ -32,6 +33,7 @@ class _SearchPage:
     provider: str
     rows: list[dict]
     answer: str = ""
+    notice: str = ""
 
 
 @dataclass
@@ -40,6 +42,7 @@ class _StepSources:
     shown: dict[str, tuple[str, str, str]] = field(default_factory=dict)
     pending: int = 0
     returned: int = 0
+    capacity: asyncio.Condition = field(default_factory=asyncio.Condition)
 
 
 def _source(row: dict) -> tuple[str, str, str]:
@@ -49,8 +52,23 @@ def _source(row: dict) -> tuple[str, str, str]:
     return str(title), url.strip() if isinstance(url, str) else "", str(snippet)
 
 
-def _linked_rows(rows: list) -> list[dict]:
-    return [row for row in rows if isinstance(row, dict) and _source(row)[1]]
+def _search_payload(response) -> dict:
+    try:
+        data = response.json()
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _result_rows(data: dict, *keys: str) -> list[dict] | None:
+    """An empty list is a valid search; a missing or unusable result list is not."""
+    if data.get("error"):
+        return None
+    rows = next((data[key] for key in keys if key in data), None)
+    if not isinstance(rows, list):
+        return None
+    usable = [row for row in rows if isinstance(row, dict) and _source(row)[1]]
+    return usable if usable or not rows else None
 
 
 def _excerpt(text: str, limit: int) -> str:
@@ -125,14 +143,17 @@ def _merge_pages(queries: list[str], pages: list[_SearchPage | ToolResult], stat
         rows = [row for row in page.rows if isinstance(row, dict)]
         urls = [url for row in rows if (url := _source(row)[1])]
         distinct = set(urls)
-        if len(rows) <= quota and len(distinct) == len(urls) and distinct.isdisjoint(state.shown):
+        if len(page.rows) <= quota and len(distinct) == len(page.rows) and distinct.isdisjoint(state.shown):
             # Preserve the original single-query receipt, including provider metadata.
             for row in rows:
                 title, url, snippet = _source(row)
                 if url:
                     state.shown[url] = (page.query, title, _excerpt(snippet, SNIPPET_CHARS))
             state.returned += len(rows)
-            return _search_result(page.query, page.provider, rows, total=len(rows), answer=page.answer)
+            result = _search_result(page.query, page.provider, rows, total=len(rows), answer=page.answer)
+            if page.notice:
+                result.output = page.notice + "\n" + result.output
+            return result
 
     raw = []
     sections = []
@@ -146,11 +167,15 @@ def _merge_pages(queries: list[str], pages: list[_SearchPage | ToolResult], stat
             clipped |= len(page.output) > 200
             continue
         section = [heading]
+        if page.notice:
+            section.append(page.notice)
         if page.answer:
             section.append("Answer: " + _excerpt(page.answer, 180))
             clipped |= len(page.answer) > 180
         sections.append(section)
         raw.append({"query": query, "provider": page.provider, "results": page.rows, "answer": page.answer})
+        if page.notice:
+            raw[-1]["notice"] = page.notice
 
     # Reserve all headings, answers and the notice before distributing space
     # in rank order across queries. A URL is either visible in full or remains
@@ -166,8 +191,11 @@ def _merge_pages(queries: list[str], pages: list[_SearchPage | ToolResult], stat
             if isinstance(page, ToolResult) or rank >= len(page.rows) or not isinstance(page.rows[rank], dict):
                 continue
             title, url, snippet = _source(page.rows[rank])
+            if not url:
+                clipped = True
+                continue
             excerpt = _excerpt(snippet, GROUP_SNIPPET_CHARS)
-            if url and url in state.shown:
+            if url in state.shown:
                 clipped = True
                 if i in matched:
                     continue
@@ -180,9 +208,7 @@ def _merge_pages(queries: list[str], pages: list[_SearchPage | ToolResult], stat
                     sections[i].append(entry)
                     budget -= len(entry) + 1
                 continue
-            entry = f"{counts[i] + 1}. {_excerpt(title, 100)}"
-            if url:
-                entry += f"\n   URL: {url}"
+            entry = f"{counts[i] + 1}. {_excerpt(title, 100)}\n   URL: {url}"
             if excerpt:
                 entry += f"\n   {excerpt}"
             if quota <= 0 or len(entry) + 1 > budget:
@@ -194,8 +220,7 @@ def _merge_pages(queries: list[str], pages: list[_SearchPage | ToolResult], stat
             quota -= 1
             counts[i] += 1
             state.returned += 1
-            if url:
-                state.shown[url] = (page.query, title, excerpt)
+            state.shown[url] = (page.query, title, excerpt)
 
     output = "\n\n".join("\n".join(lines) for lines in sections)
     metadata = {}
@@ -214,7 +239,16 @@ async def execute(args: WebSearchArgs, ctx: ToolContext) -> ToolResult:
     queries = [args.query] if isinstance(args.query, str) else list(dict.fromkeys(args.query))
     maximum = max(1, min(args.max_results, MAX_STEP_SOURCES))
     state = ctx.step_state("web_search.sources", _StepSources) if ctx.message_id else _StepSources()
-    state.pending += 1
+    async with state.capacity:
+        # Leave a place for each in-flight sibling. A failed or cancelled call releases it.
+        await state.capacity.wait_for(lambda: state.returned >= MAX_STEP_SOURCES
+                                      or state.returned + state.pending < MAX_STEP_SOURCES)
+        if state.returned >= MAX_STEP_SOURCES:
+            return ToolResult(title="Search source limit reached",
+                              output=f"This step has already shown {MAX_STEP_SOURCES} sources. Open the listed URLs to verify their contents.",
+                              metadata={"source_limit_reached": True})
+        maximum = min(maximum, MAX_STEP_SOURCES - state.returned)
+        state.pending += 1
     try:
         async def fetch(query):
             try:
@@ -226,56 +260,49 @@ async def execute(args: WebSearchArgs, ctx: ToolContext) -> ToolResult:
         pages = await asyncio.gather(*(fetch(query) for query in queries))
         return _merge_pages(queries, pages, state, maximum)
     finally:
-        state.pending -= 1
+        async with state.capacity:
+            state.pending -= 1
+            state.capacity.notify_all()
+
+
+def _unsupported_options(args: WebSearchArgs, provider: str, reason: str = "") -> ToolResult | None:
+    options = [f"{key}={_excerpt(str(value), 40)}" for key, value in args.model_dump(exclude_defaults=True).items()
+               if key in {"topic", "time_range", "search_depth", "include_answer"}]
+    if not options:
+        return None
+    message = f"{provider} cannot apply {', '.join(options)}. No unfiltered search was sent."
+    return ToolResult(title="Search options unavailable", output=" ".join(filter(None, (reason, message))),
+                      metadata={"error": True, "provider": provider, "error_code": "unsupported_search_options"})
 
 
 async def _search_one(args: WebSearchArgs) -> _SearchPage | ToolResult:
-    """Search the web using configured provider.
+    from core.config import get_config
 
-    Priority: Tavily (if configured) → custom endpoint → DuckDuckGo (default).
-    """
-    try:
-        from core.config import get_config
-        import os
-        config = get_config()
-        provider = config.provider
-        search_config = provider.get("search", None)
-
-        if search_config:
-            search_type = search_config.options.get("type", "").lower() if search_config.options else ""
-            api_key = search_config.api_key or search_config.options.get("api_key", "")
-
-            # Tavily: explicit type or api_key starts with "tvly-"
-            if search_type == "tavily" or (api_key and api_key.startswith("tvly-")):
-                if api_key:
-                    return await _search_tavily(args, api_key)
-                else:
-                    log.warning("Tavily search configured but no API key provided")
-
-            # Custom endpoint
-            endpoint = search_config.options.get("endpoint", "") if search_config.options else ""
-            if endpoint:
-                if "tavily.com" in endpoint:
-                    return await _search_tavily(args, api_key)
-                return await _search_custom(args.query, args.max_results, endpoint, api_key)
-
-        # Also check TAVILY_API_KEY env var
-        tavily_key = os.environ.get("TAVILY_API_KEY", "")
-        if tavily_key:
-            return await _search_tavily(args, tavily_key)
-
-    except Exception:
-        pass
-
-    # Default: use DuckDuckGo HTML scraping
-    return await _search_duckduckgo(args.query, args.max_results)
+    config = get_config().provider.get("search")
+    options = (config.options or {}) if config else {}
+    endpoint = options.get("endpoint", "")
+    key = (config.api_key if config else None) or options.get("api_key") or ""
+    if (options.get("type", "").lower() == "tavily" or key.startswith("tvly-")
+            or urlsplit(endpoint).hostname in {"api.tavily.com", "tavily.com"}):
+        key = key or os.environ.get("TAVILY_API_KEY", "")
+        if not key:
+            return ToolResult(title="Search unavailable", output="Tavily requires an API key.",
+                              metadata={"provider": "tavily", "error": True, "error_code": "authentication"})
+        return await _search_tavily(args, key)
+    if endpoint:
+        return (_unsupported_options(args, "custom")
+                or await _search_custom(args.query, args.max_results, endpoint, key))
+    if key := os.environ.get("TAVILY_API_KEY"):
+        return await _search_tavily(args, key)
+    return (_unsupported_options(args, "duckduckgo")
+            or await _search_duckduckgo(args.query, args.max_results))
 
 
 async def _search_tavily(args: WebSearchArgs, api_key: str) -> _SearchPage | ToolResult:
     """Search using Tavily API (POST https://api.tavily.com/search)."""
-    try:
-        import httpx
+    import httpx
 
+    try:
         body: dict = {
             "query": args.query,
             "max_results": min(args.max_results, 20),
@@ -298,18 +325,45 @@ async def _search_tavily(args: WebSearchArgs, api_key: str) -> _SearchPage | Too
                 json=body,
             )
             resp.raise_for_status()
-            data = resp.json()
+            data = _search_payload(resp)
 
-        results = _linked_rows(data.get("results", []))
-        answer = data.get("answer") or ""
+        results = _result_rows(data, "results")
+        if results is None:
+            return ToolResult(title="Tavily search failed", output="Tavily returned an invalid result list.",
+                              metadata={"provider": "tavily", "error": True, "error_code": "invalid_response"})
+        answer = data.get("answer")
+        if not isinstance(answer, str):
+            answer = ""
         if not results and not answer:
-            return ToolResult(title=f"Search: {args.query}", output=f"No results found for: {args.query}")
+            return ToolResult(title=f"Search: {args.query}", output=f"No results found for: {args.query}",
+                              metadata={"provider": "tavily"})
         return _SearchPage(args.query, "tavily", results[:args.max_results], answer)
 
-    except Exception as e:
-        log.warning(f"Tavily search failed: {e}")
-        log.info("Falling back to DuckDuckGo search")
-        return await _search_duckduckgo(args.query, args.max_results)
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status not in (408, 429) and status < 500:
+            code = "authentication" if status in (401, 403) else "request_rejected"
+            return ToolResult(title="Tavily search failed", output=f"Tavily {code.replace('_', ' ')} error (HTTP {status}).",
+                              metadata={"provider": "tavily", "error": True, "http_status": status, "error_code": code})
+        reason = "Tavily rate limit reached (HTTP 429)." if status == 429 else f"Tavily returned HTTP {status}."
+    except httpx.RequestError:
+        status = None
+        reason = "Tavily could not be reached."
+
+    unsupported = _unsupported_options(args, "duckduckgo", reason)
+    if unsupported:
+        unsupported.metadata["provider"] = "tavily"
+        if status is not None:
+            unsupported.metadata["http_status"] = status
+        return unsupported
+    notice = reason + " Using DuckDuckGo general web search."
+    result = await _search_duckduckgo(args.query, args.max_results)
+    if isinstance(result, _SearchPage):
+        result.notice = notice
+    else:
+        result.output = notice + "\n" + result.output
+        result.metadata["provider"] = "duckduckgo"
+    return result
 
 
 async def _search_duckduckgo(query: str, max_results: int) -> _SearchPage | ToolResult:
@@ -326,9 +380,8 @@ async def _search_duckduckgo(query: str, max_results: int) -> _SearchPage | Tool
             )
             resp.raise_for_status()
 
-            results = _parse_ddg_html(resp.text, max_results)
-
-            if not results and (resp.status_code == 202 or 'id="challenge-form"' in resp.text):
+            results = None if resp.status_code == 202 else _parse_ddg_html(resp.text, max_results)
+            if results is None:
                 return ToolResult(
                     title="Web search unavailable",
                     output="The search provider requires verification. Use another available source.",
@@ -357,7 +410,7 @@ async def _search_duckduckgo(query: str, max_results: int) -> _SearchPage | Tool
 
 
 async def _search_custom(query: str, max_results: int, endpoint: str, api_key: str | None) -> _SearchPage | ToolResult:
-    """Search using a custom API endpoint (e.g., SearXNG, Brave, Serper)."""
+    """Query a configurable JSON search endpoint using its q parameter."""
     try:
         import httpx
 
@@ -372,10 +425,13 @@ async def _search_custom(query: str, max_results: int, endpoint: str, api_key: s
                 headers=headers,
             )
             resp.raise_for_status()
-            data = resp.json()
+            data = _search_payload(resp)
 
             # Try common response formats
-            results = _linked_rows(data.get("results", data.get("organic", data.get("items", []))))
+            results = _result_rows(data, "results", "organic", "items")
+            if results is None:
+                return ToolResult(title="Search unavailable", output="The search endpoint returned an invalid result list.",
+                                  metadata={"provider": "custom", "error": True, "error_code": "invalid_response"})
 
             return _SearchPage(query, "custom", results[:max_results])
 
@@ -394,12 +450,15 @@ class _LiteResults(HTMLParser):
         super().__init__()
         self.results = []
         self.fallback = []
+        self.challenge = False
         self.current = None
         self.field = ""
         self.text = []
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag == "form" and attrs.get("id") == "challenge-form":
+            self.challenge = True
         classes = (attrs.get("class") or "").split()
         if tag == "a" and ("result-link" in classes or "nofollow" in (attrs.get("rel") or "").split()):
             href = attrs.get("href") or ""
@@ -430,10 +489,12 @@ class _LiteResults(HTMLParser):
             self.field = ""
 
 
-def _parse_ddg_html(html: str, max_results: int) -> list[dict]:
+def _parse_ddg_html(html: str, max_results: int) -> list[dict] | None:
     parser = _LiteResults()
     parser.feed(html)
     parser.close()
+    if parser.challenge:
+        return None
     return [row for row in (parser.results or parser.fallback) if row["title"]][:max(0, max_results)]
 
 

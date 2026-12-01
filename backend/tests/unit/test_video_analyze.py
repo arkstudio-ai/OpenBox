@@ -398,7 +398,8 @@ async def test_owned_visual_analysis_uses_selected_model_and_retries_original_se
     async def transient(target: ToolContext, **kwargs):
         calls.append(kwargs["model"])
         if len(calls) == 1:
-            raise TimeoutError
+            import httpx
+            raise httpx.ReadTimeout("vision timed out")
         if action == "analyze":
             return GOOD_JSON, {}, Decimal("0.09")
         return await complete(target, **kwargs)
@@ -488,7 +489,8 @@ async def test_screen_text_too_few_frames_is_a_failure_not_a_pass(text_env):
     assert "prompt_text" not in calls
 
 
-async def test_chat_retry_of_owned_video_reuses_transcription_after_vision_timeout(env, monkeypatch):
+@pytest.mark.parametrize("interrupted", ["", "vision", "settlement"])
+async def test_chat_retry_of_owned_video_reuses_transcription_after_vision_timeout(env, monkeypatch, interrupted):
     import asyncio
     from unittest.mock import AsyncMock
     from video import media_probe
@@ -502,8 +504,21 @@ async def test_chat_retry_of_owned_video_reuses_transcription_after_vision_timeo
     read_audio = AsyncMock(wraps=va._transcribe)
     monkeypatch.setattr(va, "_transcribe", read_audio)
     started, release = asyncio.Event(), asyncio.Event()
+    if interrupted == "settlement":
+        from billing import media
+        settle = media.settle_transcription
+        async def interrupt_settlement(*args, **kwargs):
+            result = await settle(*args, **kwargs)
+            if settlement.await_count == 1:
+                raise asyncio.CancelledError()
+            return result
+        settlement = AsyncMock(side_effect=interrupt_settlement)
+        monkeypatch.setattr(media, "settle_transcription", settlement)
+
     async def vision(*_, **__):
-        if complete.await_count == 1:
+        if complete.await_count == 1 and interrupted != "settlement":
+            if interrupted == "vision":
+                raise asyncio.CancelledError()
             raise TimeoutError
         started.set()
         await release.wait()
@@ -511,10 +526,24 @@ async def test_chat_retry_of_owned_video_reuses_transcription_after_vision_timeo
 
     complete = AsyncMock(side_effect=vision)
     monkeypatch.setattr(va, "_complete", complete)
-    failed = await execute(VideoAnalyzeArgs(source=aid, transcribe=True, force=True), ctx)
-    assert failed.metadata["retryable"]
-    job_id = failed.metadata["job_id"]
+    original = VideoAnalyzeArgs(source=aid, transcribe=True, force=True)
+    if interrupted:
+        from db.base import get_db_session
+        from db.models.video_job import VideoJob
+        from sqlalchemy import select
+        with pytest.raises(asyncio.CancelledError):
+            await execute(original, ctx)
+        async with get_db_session() as db:
+            job = (await db.scalars(select(VideoJob).where(VideoJob.user_id == ctx.user_id))).one()
+            assert job.status == "failed" and job.result_data["analysis_retryable"]
+            job_id = job.id
+    else:
+        failed = await execute(original, ctx)
+        assert failed.metadata["retryable"]
+        job_id = failed.metadata["job_id"]
 
+    status = await execute(VideoAnalyzeArgs(action="status", job_id=job_id), ctx)
+    assert status.metadata["status"] == "failed" and status.metadata["retryable"]
     ctx.sandbox = None
     ctx.model_id = "openai/another-model"
     args = VideoAnalyzeArgs(action="retry", job_id=job_id)
@@ -531,7 +560,10 @@ async def test_chat_retry_of_owned_video_reuses_transcription_after_vision_timeo
     assert complete.await_args.kwargs["model"] == "openai/first-vision-model"
     read_audio.assert_awaited_once()
     replay = await execute(VideoAnalyzeArgs(action="retry", job_id=job_id), ctx)
-    assert replay.metadata["status"] == "completed" and complete.await_count == 2
+    assert replay.metadata["status"] == "completed"
+    assert complete.await_count == (1 if interrupted == "settlement" else 2)
+    if interrupted == "settlement":
+        assert settlement.await_count == 2
 
 
 async def test_visual_provider_call_reaches_transport_and_preserves_report(monkeypatch):
@@ -551,3 +583,65 @@ async def test_visual_provider_call_reaches_transport_and_preserves_report(monke
                                        duration=1, transcript="", timeout=2)
     assert report == GOOD_JSON
     send.assert_awaited_once()
+
+
+@pytest.mark.parametrize("action", ["analyze", "screen_text"])
+async def test_force_replays_original_part_and_separates_new_parts(request, action, monkeypatch):
+    request.getfixturevalue("text_env" if action == "screen_text" else "env")
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 1, 1, tzinfo=tz)
+
+    monkeypatch.setattr(va, "datetime", FixedClock)
+    ctx, _ = await _ctx(FrameCountingSandbox())
+    args = VideoAnalyzeArgs(action=action, source="/workspace/take.mp4", force=True, transcribe=False)
+    ctx.part_id = "part-first"
+    first = await execute(args, ctx)
+    replay = await execute(args, ctx)
+    ctx.part_id = "part-second"
+    second = await execute(args, ctx)
+    assert first.metadata["status"] == second.metadata["status"] == "completed"
+    assert replay.metadata["job_id"] == first.metadata["job_id"]
+    assert second.metadata["job_id"] != first.metadata["job_id"]
+
+
+async def test_full_analysis_identifies_retake_by_contents(env):
+    sandbox = FrameCountingSandbox()
+    ctx, _ = await _ctx(sandbox)
+    args = VideoAnalyzeArgs(source="/workspace/take.mp4", transcribe=False)
+    first = await execute(args, ctx)
+    assert (await execute(args, ctx)).metadata["job_id"] == first.metadata["job_id"]
+    sandbox.md5 = "2" * 32
+    fresh = await execute(args, ctx)
+    assert fresh.metadata["status"] == "completed" and fresh.metadata["job_id"] != first.metadata["job_id"]
+
+
+async def test_public_media_identity_uses_host_and_distinguishes_query_selected_videos(env):
+    ctx, _ = await _ctx(FakeSandbox())
+    with pytest.raises(va.AnalyzeRefusal):
+        await va._resolve_source("https://notdouyinvod.com/clip", ctx)
+    first = await va._resolve_source("https://media.bytecdn.cn/video?id=first", ctx)
+    second = await va._resolve_source("https://media.bytecdn.cn/video?id=second", ctx)
+    assert first[2] != second[2] and "id=first" not in first[2]
+
+
+async def test_timed_out_file_digest_reuses_only_the_same_tool_invocation(env, monkeypatch):
+    sandbox = FrameCountingSandbox()
+    run_command = sandbox.execute
+
+    async def without_digest(command, **kwargs):
+        if command.startswith("md5sum "):
+            raise TimeoutError
+        return await run_command(command, **kwargs)
+
+    monkeypatch.setattr(sandbox, "execute", without_digest)
+    ctx, _ = await _ctx(sandbox)
+    args = VideoAnalyzeArgs(source="/workspace/take.mp4", transcribe=False)
+    ctx.part_id = "first"
+    first = await execute(args, ctx)
+    assert first.metadata["status"] == "completed"
+    assert (await execute(args, ctx)).metadata["job_id"] == first.metadata["job_id"]
+    ctx.part_id = "second"
+    assert (await execute(args, ctx)).metadata["job_id"] != first.metadata["job_id"]

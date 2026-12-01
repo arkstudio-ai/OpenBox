@@ -141,13 +141,14 @@ def split_text(text, maximum, *, overlap=0):
         start = end - overlap
 
 
-def parse(data, filename):
+def parse(data, filename, *, allow_partial_pdf=False):
     suffix = PurePath(filename).suffix.lower()
     if suffix not in EXTENSIONS:
         raise DocumentError("document_format_unsupported")
     if not data or len(data) > MAX_BYTES:
         raise DocumentError("document_size_limit")
     locations = []
+    ocr_pages = []
     if suffix == ".pdf":
         from pypdf import PdfReader
         reader = PdfReader(BytesIO(data))
@@ -162,10 +163,14 @@ def parse(data, filename):
                 raise DocumentError("document_page_too_complex")
             body = page.extract_text(extraction_mode="layout") if stream is not None else ""
             if not body.strip() and len(page.images):
-                raise DocumentError("document_ocr_required")
+                if not allow_partial_pdf:
+                    raise DocumentError("document_ocr_required")
+                ocr_pages.append(index + 1)
+            if pages:
+                offset += 2  # separator between pages in the emitted text
             pages.append(body)
             locations.append({"page": index + 1, "start": offset, "end": offset + len(body)})
-            offset += len(body) + 2
+            offset += len(body)
             if offset > MAX_CHARS:
                 raise DocumentError("document_text_limit")
         text = "\n\n".join(pages)
@@ -180,19 +185,23 @@ def parse(data, filename):
         elif suffix == ".csv":
             text = table(list(csv.reader(StringIO(text))))
     if not text.strip():
-        raise DocumentError("document_no_text")
+        raise DocumentError("document_ocr_required" if ocr_pages else "document_no_text")
     if len(text) > MAX_CHARS:
         raise DocumentError("document_text_limit")
     title = PurePath(filename).stem[:150] or "Document"
     sections = [{"title": title if not i else f"{title} · {i + 1}", "body": piece["text"],
                  "start": piece["start"], "end": piece["end"]}
                 for i, piece in enumerate(split_text(text, 12000))]
-    return {"sections": sections, "metadata": {"parser": VERSION, "characters": len(text), "locations": locations}}
+    metadata = {"parser": VERSION, "characters": len(text), "locations": locations}
+    if ocr_pages:
+        metadata["ocr_required_pages"] = ocr_pages
+    return {"sections": sections, "metadata": metadata}
 
 
-async def parse_isolated(data, filename):
+async def parse_isolated(data, filename, *, allow_partial_pdf=False):
     backend = str(Path(__file__).resolve().parents[1])
-    process = await asyncio.create_subprocess_exec(sys.executable, "-m", "core.document_parser", filename,
+    options = ["--partial-pdf"] if allow_partial_pdf else []
+    process = await asyncio.create_subprocess_exec(sys.executable, "-m", "core.document_parser", filename, *options,
         cwd=backend, env={"PATH": os.defpath, "PYTHONPATH": backend, "LANG": "C.UTF-8"},
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     async def watch_memory():
@@ -237,7 +246,7 @@ def main():
         # Darwin does not support lowering RLIMIT_AS; the parent watches RSS.
         if sys.platform != "darwin":
             resource.setrlimit(resource.RLIMIT_AS, (1024 ** 3, 1024 ** 3))
-        result = parse(sys.stdin.buffer.read(MAX_BYTES + 1), sys.argv[1])
+        result = parse(sys.stdin.buffer.read(MAX_BYTES + 1), sys.argv[1], allow_partial_pdf="--partial-pdf" in sys.argv[2:])
         print(json.dumps(result, ensure_ascii=False))
     except DocumentError as exc:
         print(json.dumps({"error": str(exc)}))

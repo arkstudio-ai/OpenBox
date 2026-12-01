@@ -90,42 +90,63 @@ def _bounded_json(response: Any) -> Any:
     try:
         # Bound parsing even when a gateway accidentally replies with a page.
         return response.json() if len(response.content) <= 16_384 else None
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, RecursionError):
         return None
 
 
 def _names_a_task(raw: Any) -> bool:
     """Whether a reply carries a provider task identity, i.e. accepted work."""
-    if not isinstance(raw, dict):
-        return False
-    for source in (raw, raw.get("data"), raw.get("output"), raw.get("task")):
-        if not isinstance(source, dict):
-            continue
-        for key in ("id", "task_id", "taskId"):
-            value = source.get(key)
-            if isinstance(value, (str, int)) and not isinstance(value, bool) and str(value).strip() not in ("", "0", "-1"):
-                return True
+    pending = [(None, raw)]
+    while pending:
+        name, item = pending.pop()
+        if isinstance(item, list):
+            pending.extend((name, entry) for entry in item)
+        elif isinstance(item, dict):
+            for key, value in item.items():
+                if key in ("task_id", "taskId") or (key == "id" and name in (None, "data", "output", "task")):
+                    if isinstance(value, (str, int)) and not isinstance(value, bool) and str(value).strip() not in ("", "0", "-1"):
+                        return True
+                if isinstance(value, (dict, list)):
+                    pending.append((key, value))
     return False
 
 
-def rate_limit_task_id(exc: Exception) -> str | None:
+def rate_limit_task_id(exc: Exception, *, channel: str) -> str | None:
     """A 429 may name the existing video task, even though the POST raised."""
     import httpx
 
     if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code != 429:
         return None
     raw = _bounded_json(exc.response)
-    task = raw.get("task") if isinstance(raw, dict) else None
-    value = task.get("id") if isinstance(task, dict) else None
-    if isinstance(value, (str, int)) and not isinstance(value, bool):
-        task_id = str(value)
-        if task_id not in ("0", "-1") and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,190}", task_id):
-            return task_id
-    return None
+    if not isinstance(raw, dict):
+        return None
+    task = raw.get("task")
+    candidates = [task.get("id")] if isinstance(task, dict) else []
+    if channel == "dashscope":
+        from video.providers.dashscope import output
+        candidates.append(output(raw).get("task_id"))
+    elif channel == "runninghub":
+        from video.providers.runninghub import task_id
+        candidates.append(task_id(raw))
+    elif channel == "jusuanhub":
+        candidates.append(raw.get("task_id"))
+    elif channel == "sd2" and isinstance(raw.get("id"), str) and raw["id"].startswith("task_"):
+        candidates.append(raw["id"])
+    handles = set()
+    for value in candidates:
+        if isinstance(value, (str, int)) and not isinstance(value, bool):
+            handle = str(value)
+            if handle not in ("0", "-1") and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,159}", handle):
+                handles.add(handle)
+    return handles.pop() if len(handles) == 1 else None
 
 
 def _unavailable_rejection(response: Any) -> dict[str, Any] | None:
     raw = _bounded_json(response)
+    if response.status_code == 429 and not isinstance(raw, dict):
+        # An unreadable receipt can contain an accepted task. Retrying a paid
+        # POST requires a receipt we could actually check for that identity.
+        return None
     if _names_a_task(raw):
         # A refusal that names a task contradicts itself: keep it ambiguous.
         return None

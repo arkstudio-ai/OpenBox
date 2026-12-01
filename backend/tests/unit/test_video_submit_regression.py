@@ -548,7 +548,8 @@ async def test_only_recent_account_refusals_on_the_current_route_mark_a_model():
 
 @pytest.mark.parametrize("initial_rate_limit", [False, True])
 @pytest.mark.parametrize("poll_failed", [False, True])
-async def test_rate_limit_with_task_identity_reconciles_without_another_paid_post(monkeypatch, initial_rate_limit, poll_failed):
+@pytest.mark.parametrize("receipt", [{"task": {"id": "task_original"}}, {"id": "task_original", "task_id": "obsolete"}])
+async def test_rate_limit_with_task_identity_reconciles_without_another_paid_post(monkeypatch, initial_rate_limit, poll_failed, receipt):
     calls = []
 
     def handler(request):
@@ -556,11 +557,11 @@ async def test_rate_limit_with_task_identity_reconciles_without_another_paid_pos
         if initial_rate_limit and len(calls) == 1:
             return httpx.Response(429, json={})
         if request.method == "POST":
-            return httpx.Response(429, json={"task": {"id": "original-task"}})
-        assert request.url.path.endswith("/original-task")
+            return httpx.Response(429, json=receipt)
+        assert request.url.path.endswith("/task_original")
         if poll_failed:
             return httpx.Response(503, json={"error": "temporarily unavailable"})
-        return httpx.Response(200, json={"id": "original-task", "status": "queued"})
+        return httpx.Response(200, json={"id": "task_original", "status": "queued"})
 
     _gateway_env(monkeypatch, handler)
     monkeypatch.setattr(providers, "RATE_LIMIT_RETRY_SECONDS", 0.01)
@@ -568,5 +569,87 @@ async def test_rate_limit_with_task_identity_reconciles_without_another_paid_pos
     result = await vp.execute_generate(vp.VideoGenerateArgs(**SHOT, idempotency_key="task-on-429"), ctx)
     job = await vp._owned_job(result.metadata["job_id"], ctx, "segment")
     assert [r.method for r in calls] == (["POST"] if initial_rate_limit else []) + ["POST", "GET"]
-    assert job.provider_task_id == "original-task"
+    assert job.provider_task_id == "task_original"
     assert job.status == ("in_progress" if poll_failed else "queued")
+
+
+@pytest.mark.parametrize("body", [
+    json.dumps({"task": {"id": "accepted-video"}, "details": "x" * 17_000}).encode(),
+    b'{"task":{"id":"accepted-video"',
+], ids=["large-response", "truncated-response"])
+async def test_unreadable_rate_limit_never_replays_paid_submission(monkeypatch, body):
+    calls = []
+
+    def handler(request):
+        calls.append(request.method)
+        return httpx.Response(429, content=body, headers={"Content-Type": "application/json"})
+
+    _gateway_env(monkeypatch, handler)
+    monkeypatch.setattr(providers, "RATE_LIMIT_RETRY_SECONDS", 0.01)
+    result = await vp.execute_generate(vp.VideoGenerateArgs(**SHOT, idempotency_key="ambiguous-429"), await new_context())
+    assert calls == ["POST"]
+    assert result.metadata["outcome_unknown"] and result.metadata["do_not_retry"]
+
+
+@pytest.mark.parametrize("channel,body,expected", [
+    ("dashscope", {"output": {"task_id": "wan-task"}}, "wan-task"),
+    ("jusuanhub", {"task_id": "video-123"}, "video-123"),
+    ("runninghub", {"taskId": 123}, "123"),
+    ("sd2", {"id": "task_123", "task_id": "replaced"}, "task_123"),
+    ("sd2", {"id": "req_123"}, None),
+    ("dashscope", {"task": {"id": "different"}, "output": {"task_id": "wan-task"}}, None),
+    ("dashscope", {"output": {"task_id": True}}, None),
+])
+def test_429_task_handle_follows_the_original_channel(channel, body, expected):
+    error = _refusal(429, body=body)
+    assert providers.rate_limit_task_id(error, channel=channel) == expected
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_nested_task_receipt_prevents_a_second_paid_post(status):
+    receipt = {"error": {"code": "content_safety_unavailable"}, "data": {"task": {"id": "video-013"}}}
+    failure = _refusal(status, body=receipt)
+    assert providers.submission_retry_delay(failure, channel="jusuanhub") is None
+    assert providers.submission_rejection(failure, channel="jusuanhub") is None
+
+
+def test_rate_limit_handle_fits_the_durable_task_column():
+    from db.models.video_job import VideoJob
+    maximum = VideoJob.__table__.c.provider_task_id.type.length
+    for size in (maximum, maximum + 1):
+        value = "v" * size
+        error = _refusal(429, body={"task": {"id": value}})
+        assert providers.rate_limit_task_id(error, channel="jusuanhub") == (value if size == maximum else None)
+        assert providers.submission_retry_delay(error, channel="jusuanhub") is None
+
+
+@pytest.mark.parametrize("reserve_output", [False, True])
+@pytest.mark.parametrize("same_request", [False, True])
+async def test_concurrent_job_reservations_validate_the_winning_request(monkeypatch, reserve_output, same_request):
+    from contextlib import asynccontextmanager
+    from db import base
+    from video import jobs
+
+    ctx = await new_context()
+    params = dict(ctx=ctx, kind="analyze", idempotency_key="reserved-on-race", model=None,
+                  prompt=None, request_data={}, filename=None, reserve_output=reserve_output)
+    original_session = base.get_db_session
+    insert_after_lookup = True
+    winner = None
+
+    @asynccontextmanager
+    async def interleave():
+        nonlocal insert_after_lookup, winner
+        async with original_session() as db:
+            yield db
+        if insert_after_lookup:
+            insert_after_lookup = False
+            winner, _, _ = await jobs.create_pending_job(**params, request_hash="original")
+
+    monkeypatch.setattr(base, "get_db_session", interleave)
+    if same_request:
+        job, _, created = await jobs.create_pending_job(**params, request_hash="original")
+        assert not created and job.id == winner.id
+    else:
+        with pytest.raises(providers.VideoRequestError, match="idempotency key conflict"):
+            await jobs.create_pending_job(**params, request_hash="different")

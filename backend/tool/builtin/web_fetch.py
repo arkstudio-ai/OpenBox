@@ -348,7 +348,7 @@ async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
                 return ToolResult(title="PDF source", output="This URL returns a PDF. Request text or markdown to read it.",
                                   metadata={**metadata, "error": True, "error_code": "unsupported_representation"})
             try:
-                document = await parse_isolated(bytes(body), "source.pdf")
+                document = await parse_isolated(bytes(body), "source.pdf", allow_partial_pdf=True)
             except (DocumentError, TimeoutError) as exc:
                 reason = str(exc) if isinstance(exc, DocumentError) else "document_parse_limit"
                 message = {
@@ -360,6 +360,10 @@ async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
                 return ToolResult(title="PDF text unavailable", output=message,
                                   metadata={**metadata, "error": True, "error_code": reason})
             content = "".join(section["body"] for section in document["sections"])
+            if pages := document["metadata"].get("ocr_required_pages"):
+                metadata["ocr_required_pages"] = pages
+                skipped = ", ".join(map(str, pages))
+                content = f"Partial PDF text. Pages requiring OCR were omitted: {skipped}.\n\n{content}"
         else:
             encoding = _response_encoding(body, content_type, resp.charset_encoding)
             if (content_type.startswith(("image/", "audio/", "video/")) or content_type in {"application/zip", "application/gzip"}

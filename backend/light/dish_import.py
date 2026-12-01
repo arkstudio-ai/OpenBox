@@ -77,7 +77,6 @@ async def recognize(user_id: str, workspace_id: str, session_id: str, body: Reco
         row = await _lock(db, session_id, user_id, workspace_id)
         if row.light_entry != "menu":
             raise LightError("LIGHT_PRODUCTION_NOT_FOUND", "Menu draft not found", 404)
-        _check_revision(_form(row), body.revision)
         metadata = row.metadata_ or {}
         imports = dict(metadata.get(_IMPORTS) or {})
         previous = imports.get(body.request_id)
@@ -90,6 +89,7 @@ async def recognize(user_id: str, workspace_id: str, session_id: str, body: Reco
                 raise LightError("LIGHT_MENU_IMPORT_RUNNING", "Menu recognition is still running.", 409)
             model, source = previous["model"], previous["source"]
         else:
+            _check_revision(_form(row), body.revision)
             model, _, source = await production_chat_choice(db, row, get_config())
         if not is_available(model, get_config()):
             raise LightError("LIGHT_CHAT_TIER_UNAVAILABLE", "The selected chat model is unavailable.", 409)

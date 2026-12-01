@@ -370,6 +370,29 @@ async def test_pdf_returns_readable_text_and_final_citation(monkeypatch, format,
     assert not result.metadata.get("error")
 
 
+async def test_pdf_with_image_cover_returns_readable_pages_and_identifies_ocr_gap(monkeypatch):
+    from io import BytesIO
+    import httpx
+    from PIL import Image
+    from pypdf import PdfReader, PdfWriter
+    from core.document_parser import DocumentError, parse_isolated
+    from tests.support.pdf import pdf_bytes
+
+    cover, output = BytesIO(), BytesIO()
+    Image.new("RGB", (16, 16), "white").save(cover, format="PDF")
+    document = PdfWriter()
+    document.append(PdfReader(cover))
+    document.append(PdfReader(BytesIO(pdf_bytes())))
+    document.write(output)
+    body = output.getvalue()
+    _transport(monkeypatch, lambda _: httpx.Response(200, content=body, headers={"Content-Type": "application/pdf"}))
+    result = await _fetch()
+    assert "No entry on Mondays." in result.output
+    assert "OCR" in result.output and result.metadata["ocr_required_pages"] == [1]
+    with pytest.raises(DocumentError, match="document_ocr_required"):
+        await parse_isolated(body, "upload.pdf")
+
+
 @pytest.mark.parametrize("kind,error", [("encrypted", "document_password_protected"), ("scanned", "document_ocr_required"),
                                         ("blank", "document_no_text"), ("broken", "document_parse_failed")])
 async def test_unreadable_pdf_fails_with_reason(monkeypatch, kind, error):
@@ -440,3 +463,17 @@ async def test_http_charset_takes_precedence_over_html_meta(monkeypatch):
     body = f"<meta charset=gbk><p>{article}</p>".encode()
     _transport(monkeypatch, lambda _: httpx.Response(200, content=body, headers={"Content-Type": "text/html; charset=utf-8"}))
     assert article in (await _fetch()).output
+
+
+def test_pdf_character_limit_counts_only_emitted_separators(monkeypatch):
+    from core import document_parser
+    from tests.support.pdf import pdf_bytes
+    data = pdf_bytes(blank_cover=True)
+    expected = document_parser.parse(data, "notice.pdf")
+    length = expected["metadata"]["characters"]
+    assert expected["metadata"]["locations"][-1]["end"] == length
+    monkeypatch.setattr(document_parser, "MAX_CHARS", length)
+    assert document_parser.parse(data, "notice.pdf") == expected
+    monkeypatch.setattr(document_parser, "MAX_CHARS", length - 1)
+    with pytest.raises(document_parser.DocumentError, match="document_text_limit"):
+        document_parser.parse(data, "notice.pdf")

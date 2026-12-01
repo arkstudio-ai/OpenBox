@@ -566,17 +566,22 @@ async def test_menu_recognition_honors_user_preference_and_pins_same_request_on_
         timeout = await client.post(f"{path}/dish-import", json=request)
         assert timeout.status_code == 504
         await prefs.upsert(owner["id"], default_model=standard)
+        selected = (await client.patch(path, json={"revision": item["revision"], "chat_tier": "creative"})).json()
         retry = await client.post(f"{path}/dish-import", json=request)
         assert retry.json()["model"] == deep
         assert (await client.post(f"{path}/dish-import", json=request)).json() == retry.json()
         assert model_calls == [deep, deep]
-        selected = (await client.patch(path, json={"revision": item["revision"], "chat_tier": "creative"})).json()
+        assert (await client.post(f"{path}/dish-import", json={**request, "request_id": uuid4().hex})).status_code == 409
+        assert (await client.post(f"{path}/dish-import", json={**request, "asset_ids": [uuid4().hex]})).status_code == 409
         assert (selected["chat_model"], selected["chat_model_source"]) == (creative, "current")
         inherited = (await client.patch(path, json={"revision": selected["revision"], "chat_tier": "inherit"})).json()
         assert (inherited["chat_model"], inherited["chat_model_source"]) == (standard, "user")
 
 
 async def test_chat_retry_updates_only_the_owned_analysis_result(monkeypatch):
+    import asyncio
+    from sqlalchemy import func, select
+    from db.models.agent_event import AgentEvent
     from fastapi import HTTPException
     from api.sessions import retry_video_analysis
     from db.models.part import Part
@@ -603,9 +608,20 @@ async def test_chat_retry_updates_only_the_owned_analysis_result(monkeypatch):
                         metadata={"job_id": job_id, "retryable": True})
     await sessions.save_part(part, is_new=True, user_id=owner["id"])
     requests = []
+    started, release = asyncio.Event(), asyncio.Event()
+    count = select(func.count()).select_from(AgentEvent).where(AgentEvent.part_id == part.id)
 
     async def retry(args, ctx):
         requests.append((args.action, args.job_id, ctx.session_id))
+        if len(requests) == 1:
+            started.set()
+            await release.wait()
+            return ToolResult(title="Late failure", output="Timed out", metadata={"status": "failed", "retryable": True})
+        if args.action == "retry":
+            async with get_db_session() as db:
+                row = await db.get(Part, part.id)
+                row.data = {**row.data, "metadata": {**row.data["metadata"], "reviewed": True}}
+                (await db.get(VideoJob, job_id)).status = "completed"
         return ToolResult(title="Analysis ready", output="The video is ready", metadata={"status": "completed"})
 
     monkeypatch.setattr(video_analyze, "execute", retry)
@@ -616,11 +632,23 @@ async def test_chat_retry_updates_only_the_owned_analysis_result(monkeypatch):
     with pytest.raises(HTTPException) as forbidden:
         await retry_video_analysis(sid, part.id, {"user_id": other["id"], "workspace_id": other["default_workspace_id"]})
     assert forbidden.value.status_code == 404 and not requests
-    result = await retry_video_analysis(sid, part.id, identity)
-    assert requests == [("retry", job_id, sid)] and result["metadata"]["status"] == "completed"
+    slow = asyncio.create_task(retry_video_analysis(sid, part.id, identity))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        result = await retry_video_analysis(sid, part.id, identity)
+        async with get_db_session() as db:
+            after_success = await db.scalar(count)
+    finally:
+        release.set()
+        late = await slow
+    assert late == result and result["metadata"]["status"] == "completed"
+    assert requests == [("retry", job_id, sid)] * 2
+    replay = await retry_video_analysis(sid, part.id, identity)
+    assert requests[-1] == ("status", job_id, sid) and replay == result
     async with get_db_session() as db:
+        assert await db.scalar(count) == after_success
         saved = (await db.get(Part, part.id)).data["metadata"]
-    assert saved == {"job_id": job_id, "retryable": False, "status": "completed", "analysis_retried": True}
+    assert saved == {"job_id": job_id, "retryable": False, "status": "completed", "analysis_retried": True, "reviewed": True}
 
 
 @pytest.mark.parametrize("deleted", [False, True])

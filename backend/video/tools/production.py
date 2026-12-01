@@ -1903,7 +1903,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                             submitted = await send_once()
                             break
                         except Exception as exc:
-                            accepted_task_id = video_providers.rate_limit_task_id(exc)
+                            accepted_task_id = video_providers.rate_limit_task_id(exc, channel=channel)
                             if accepted_task_id:
                                 # Persist the handle before querying it, including on the last attempt.
                                 await video_jobs.update_job(job.id, provider_task_id=accepted_task_id,

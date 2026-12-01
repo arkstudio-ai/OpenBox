@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from pydantic import BaseModel, Field
@@ -2176,11 +2177,11 @@ async def update_part_data_locked(
     db,
     session_row: SessionORM,
     part_id: str,
-    data: dict,
+    data: dict | Callable[[dict], dict],
     *,
     user_id: str,
     run_fence: RunFence | None = None,
-) -> tuple[dict, str]:
+) -> tuple[dict, str | None]:
     """Mutate one Part and append its AgentEvent in the caller's transaction.
 
     ``session_row`` must come from ``prepare_agent_event_write`` so the owning
@@ -2195,11 +2196,7 @@ async def update_part_data_locked(
 
     from session.agent_event_log import sanitize_public_part_data
 
-    clean_data = sanitize_public_part_data(public_part_data(data))
     session_id = session_row.id
-    payload_session_id = str(clean_data.get("session_id") or "")
-    if payload_session_id and payload_session_id != session_id:
-        raise ValueError("Part payload crosses its Session owner")
     if session_row.user_id != user_id:
         raise LookupError("session not found")
 
@@ -2213,6 +2210,14 @@ async def update_part_data_locked(
     )).scalar_one_or_none()
     if row is None:
         raise LookupError("part not found")
+    current = row.data or {}
+    merged = data(sanitize_public_part_data(public_part_data(current))) if callable(data) else data
+    clean_data = sanitize_public_part_data(public_part_data(merged))
+    payload_session_id = str(clean_data.get("session_id") or "")
+    if payload_session_id and payload_session_id != session_id:
+        raise ValueError("Part payload crosses its Session owner")
+    if callable(data) and clean_data == current:
+        return clean_data, None
     message_row = (await db.execute(
         select(MessageORM).where(
             MessageORM.id == row.message_id,
@@ -2237,13 +2242,15 @@ async def update_part_data_locked(
 
 async def update_part_data(
     part_id: str,
-    data: dict,
+    data: dict | Callable[[dict], dict],
     publish: bool = False,
     user_id: str = "default",
     *,
     run_fence: RunFence | None = None,
-) -> None:
-    """Update a part's data directly by ID.
+) -> dict | None:
+    """Update a part by ID. A merge callback runs under the owning session lock.
+
+    Merges return the committed Part. An unchanged merge emits no event.
 
     Persists silently by default — some callers (compaction pruning) only
     stamp bookkeeping the UI never renders. Pass ``publish=True`` when the
@@ -2251,10 +2258,8 @@ async def update_part_data(
     the event the row spins forever, because the store still holds the stale
     ``running`` copy until something forces a refetch.
     """
-    from session.agent_event_log import sanitize_public_part_data
-
-    data = sanitize_public_part_data(public_part_data(data))
-    session_id = str(data.get("session_id") or (run_fence[0] if run_fence else ""))
+    merge = callable(data)
+    session_id = str((data.get("session_id") if isinstance(data, dict) else "") or (run_fence[0] if run_fence else ""))
     async with get_db_session() as db:
         from session.agent_event_log import (
             prepare_agent_event_write,
@@ -2280,10 +2285,12 @@ async def update_part_data(
             user_id=user_id,
             run_fence=run_fence,
         )
+        if message_id is None:
+            return data
         await record_projection_in_tx(db, session_id, user_id, "part.committed",
             {"part": data, "operation": "updated"}, message_id=message_id, part_id=part_id)
     if not publish:
-        return
+        return data if merge else None
     sse_dict = {k: v for k, v in data.items() if k not in ("session_id", "message_id", "state")}
     from bus.events import PART_UPDATED
     payload = {
@@ -2295,3 +2302,4 @@ async def update_part_data(
     if run_fence is not None:
         payload["generation"] = run_fence[2]
     bus.publish(PART_UPDATED, payload)
+    return data if merge else None

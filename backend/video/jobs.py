@@ -132,21 +132,21 @@ async def create_pending_job(
     from db.models.video_job import VideoJob
     from sandbox.assets import _session_project
 
+    async def find_existing(db):
+        existing = await db.scalar(select(VideoJob).where(
+            VideoJob.user_id == ctx.user_id, VideoJob.kind == kind, VideoJob.idempotency_key == idempotency_key,
+        ))
+        if existing is None:
+            return None
+        if existing.request_hash and existing.request_hash != request_hash:
+            raise idempotency_conflict_error(idempotency_key, existing)
+        asset = await db.get(FileAsset, existing.output_asset_id) if existing.output_asset_id else None
+        return existing, asset, False
+
     async with get_db_session() as db:
-        existing = (
-            await db.execute(
-                select(VideoJob).where(
-                    VideoJob.user_id == ctx.user_id,
-                    VideoJob.kind == kind,
-                    VideoJob.idempotency_key == idempotency_key,
-                )
-            )
-        ).scalar_one_or_none()
+        existing = await find_existing(db)
         if existing:
-            if existing.request_hash and existing.request_hash != request_hash:
-                raise idempotency_conflict_error(idempotency_key, existing)
-            asset = await db.get(FileAsset, existing.output_asset_id) if existing.output_asset_id else None
-            return existing, asset, False
+            return existing
 
     job_id = ascending("video")
     if ctx.message_id:
@@ -187,17 +187,10 @@ async def create_pending_job(
                 return job, None, True
             except IntegrityError:
                 await db.rollback()
-        async with get_db_session() as db:
-            existing = (
-                await db.execute(
-                    select(VideoJob).where(
-                        VideoJob.user_id == ctx.user_id,
-                        VideoJob.kind == kind,
-                        VideoJob.idempotency_key == idempotency_key,
-                    )
-                )
-            ).scalar_one()
-            return existing, None, False
+                existing = await find_existing(db)
+                if existing:
+                    return existing
+                raise
 
     asset_id = ascending("asset")
     name = (
@@ -264,21 +257,10 @@ async def create_pending_job(
             return job, asset, True
         except IntegrityError:
             await db.rollback()
-
-    async with get_db_session() as db:
-        existing = (
-            await db.execute(
-                select(VideoJob).where(
-                    VideoJob.user_id == ctx.user_id,
-                    VideoJob.kind == kind,
-                    VideoJob.idempotency_key == idempotency_key,
-                )
-            )
-        ).scalar_one()
-        if existing.request_hash and existing.request_hash != request_hash:
-            raise idempotency_conflict_error(idempotency_key, existing)
-        asset = await db.get(FileAsset, existing.output_asset_id) if existing.output_asset_id else None
-        return existing, asset, False
+            existing = await find_existing(db)
+            if existing:
+                return existing
+            raise
 
 
 def idempotency_conflict_error(idempotency_key: str, existing: Any) -> Exception:

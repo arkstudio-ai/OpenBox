@@ -488,3 +488,39 @@ async def test_provider_filters_unusable_rows_before_limiting_sources(monkeypatc
     result = await web_search.web_search_tool.execute({"query": "notice", "max_results": 1}, ToolContext())
     assert [item["url"] for item in result.metadata["results"]] == [url]
     assert url in result.output and "Missing link" not in result.output
+
+
+@pytest.mark.parametrize("provider", ["custom", "tavily", "duckduckgo"])
+async def test_unusable_and_duplicate_urls_leave_room_for_distinct_sources(monkeypatch, provider):
+    import core.config
+
+    options = {"endpoint": "https://custom.test/search"} if provider == "custom" else {"type": provider}
+    config = {} if provider == "duckduckgo" else {"search": SimpleNamespace(options=options, api_key="example")}
+    monkeypatch.setattr(core.config, "get_config", lambda: SimpleNamespace(provider=config))
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    first, second = "https://source.test/first", "https://source.test/second"
+    urls = ["unavailable", "https://source.test:oops/post", "https://bad host.test/page", first, first, second]
+    if provider == "duckduckgo":
+        response = httpx.Response(200, text="".join(f'<a class="result-link" href="{url}">Title</a>' for url in urls))
+    else:
+        rows = [{"url": url, "title": "Title"} for url in urls[:-1]]
+        response = httpx.Response(200, json={"results": [*rows, {"url": "unknown", "link": second}]})
+    client = httpx.AsyncClient
+    mock = httpx.MockTransport(lambda _: response)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=mock, **kw))
+    result = await web_search.web_search_tool.execute({"query": "notice", "max_results": 2}, ToolContext())
+    assert first in result.output and second in result.output and "URL: unavailable" not in result.output
+
+
+@pytest.mark.parametrize("markup,empty", [
+    ("<html>Temporarily unavailable</html>", False),
+    ('<a class="result-link" href="https://source.test:oops/page">Notice</a>', False),
+    ('<div class="no-results"><h1>No results found for this query</h1></div>', True),
+])
+async def test_ddg_zero_matches_requires_a_recognized_empty_page(monkeypatch, markup, empty):
+    client = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, text=markup))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=transport, **kw))
+    result = await web_search._search_duckduckgo("notice", 4)
+    assert bool(result.metadata.get("error")) is not empty
+    assert ("No results found" in result.output) is empty

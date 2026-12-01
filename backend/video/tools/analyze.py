@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Callable, Literal
 from urllib.parse import unquote, urlsplit
+from uuid import uuid4
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -102,6 +103,10 @@ async def _resolve_source(source: str, ctx: ToolContext, *, cloud_asset=False) -
     """Return (kind, ffmpeg_input, digest_seed). kind: url | asset | path."""
 
     if source.startswith("oss://") or source.startswith("https://") or source.startswith("http://"):
+        parts = urlsplit(source)
+        host = (parts.hostname or "").lower().rstrip(".")
+        if parts.username is not None or parts.password is not None:
+            raise AnalyzeRefusal("Use a media URL without embedded credentials.")
         owned = _owned_bucket_key(source, ctx)
         if owned is not None:
             # The asset bucket is private: ffmpeg on the desktop needs a signed
@@ -112,15 +117,19 @@ async def _resolve_source(source: str, ctx: ToolContext, *, cloud_asset=False) -
             oss = get_oss()
             signed = oss.presign_get(owned, expires_sec=3600, internal=_use_internal_oss(oss))
             return "url", signed, f"https://{oss.host}/{owned}"
-        host = urlsplit(source).netloc.lower()
-        if not host or not any(host.endswith(h) or h in host for h in _MEDIA_HOSTS):
+        if parts.scheme not in {"https", "http"} or not any(host == h or host.endswith("." + h) for h in _MEDIA_HOSTS):
             raise AnalyzeRefusal(
-                f"{host or source!r} is not a known media host; pass an owned asset_id, a workspace path, "
+                f"{host!r} is not a known media host; pass an owned asset_id, a workspace path, "
                 "or a direct media URL (web pages must be resolved by the browser first)"
             )
-        return "url", source, source.split("?")[0]
+        seed = parts._replace(query="", fragment="").geturl()
+        if parts.query:
+            seed += ":query:" + hashlib.sha256(parts.query.encode()).hexdigest()
+        return "url", source, seed
     if source.startswith("/"):
-        return "path", source, f"path:{ctx.user_id}:{source}"
+        digest = await _content_digest(ctx, source)
+        version = f"md5:{digest}" if digest else f"part:{ctx.part_id or uuid4().hex}"
+        return "path", source, f"path:{ctx.user_id}:{source}:{version}"
     row = await video_jobs.find_owned_asset(source, ctx)
     if not row:
         raise AnalyzeRefusal(f"{source!r} is not a ready asset owned by you, a workspace path, or a media URL")
@@ -153,12 +162,14 @@ def _owned_bucket_key(ref: str, ctx: ToolContext) -> str | None:
             return None
     else:
         parts = urlsplit(ref)
-        if parts.netloc.lower() not in (oss.host.lower(), oss.internal_host.lower()):
+        if (parts.hostname or "").lower().rstrip(".") not in (oss.host.lower(), oss.internal_host.lower()):
             return None
+        if parts.port not in (None, 443 if parts.scheme == "https" else 80):
+            raise AnalyzeRefusal("Use the configured asset bucket endpoint.")
         key = parts.path.lstrip("/")
     key = unquote(key)
     if not key.startswith(f"assets/{ctx.user_id}/"):
-        raise AnalyzeRefusal(f"{ref!r} is in the asset bucket but is not your asset")
+        raise AnalyzeRefusal("The object in the asset bucket is not your asset.")
     return key
 
 
@@ -171,7 +182,8 @@ def _digest(seed: str, frames: int, transcribe: bool, model: str) -> str:
 def _headers_for(kind: str, ffmpeg_input: str) -> str:
     if kind != "url":
         return ""
-    referer = "https://www.douyin.com/" if "douyin" in ffmpeg_input else ""
+    host = (urlsplit(ffmpeg_input).hostname or "").lower().rstrip(".")
+    referer = "https://www.douyin.com/" if host == "douyinvod.com" or host.endswith(".douyinvod.com") else ""
     hdr = f"User-Agent: {_UA}\\r\\n" + (f"Referer: {referer}\\r\\n" if referer else "")
     return f"-headers {shlex.quote(hdr)} "
 
@@ -240,7 +252,12 @@ async def _owned_frames(oss, key: str, seed: str, ctx, cfg, count: int | None):
 async def _content_digest(ctx: ToolContext, path: str) -> str | None:
     """md5 of a workspace file, so a retake written to the same path is never
     answered from the previous take's cached report."""
-    res = await ctx.sandbox.execute(f"md5sum {shlex.quote(path)} | cut -d' ' -f1", timeout=120)
+    import httpx
+
+    try:
+        res = await ctx.sandbox.execute(f"md5sum {shlex.quote(path)} | cut -d' ' -f1", timeout=120)
+    except (TimeoutError, httpx.TransportError):
+        return None
     value = (res.stdout or "").strip().splitlines()[-1:] or [""]
     return value[0] if _MD5.match(value[0]) else None
 
@@ -455,14 +472,17 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
                                    source=saved["source"], frames=count if isinstance(count, int) else None,
                                    transcribe=saved.get("transcribe"))
             model = job.model
-        elif job.kind == SCREEN_TEXT_KIND:
-            return ToolResult(title="Screen text check", output="\n".join(_screen_text_lines(job, cached=False)),
-                              metadata={"job_id": job.id, "status": job.status, "model": job.model,
-                                        "screen_text": (job.result_data or {}).get("screen_text")})
         else:
-            analysis = (job.result_data or {}).get("analysis")
+            report = job.result_data or {}
+            metadata = {"job_id": job.id, "status": job.status, "model": job.model}
+            if job.status == "failed" and job.session_id == ctx.session_id and report.get("analysis_retryable") is True:
+                metadata["retryable"] = True
+            if job.kind == SCREEN_TEXT_KIND:
+                return ToolResult(title="Screen text check", output="\n".join(_screen_text_lines(job, cached=False)),
+                                  metadata={**metadata, "screen_text": report.get("screen_text")})
+            analysis = report.get("analysis")
             return ToolResult(title="Video analysis", output="\n".join(_lines(job, analysis, cached=False)),
-                              metadata={"job_id": job.id, "status": job.status, "model": job.model, "analysis": analysis})
+                              metadata={**metadata, "analysis": analysis})
 
     model = model or selected_model(ctx.model_id)
     if not supports_vision(model):
@@ -484,6 +504,8 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
         except OssNotConfigured as exc:
             raise AnalyzeRefusal(f"video_analyze needs the OSS asset bucket: {exc}") from exc
         kind, ffmpeg_input, seed = await _resolve_source(args.source or "", ctx, cloud_asset=cloud_asset)
+    except RunRevoked:
+        raise
     except Exception as exc:
         return ToolResult(title="Analysis refused", output=_public(exc))
 
@@ -496,8 +518,8 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
             return ToolResult(title="Video analysis (cached)", output="\n".join(_lines(cached, (cached.result_data or {}).get("analysis"), cached=True)),
                               metadata={"job_id": cached.id, "status": "completed", "cached": True,
                                         "analysis": (cached.result_data or {}).get("analysis")})
-    if args.force:
-        key = f"{key}:{int(datetime.now(timezone.utc).timestamp())}"
+    else:
+        key = f"{key}:part:{ctx.part_id or uuid4().hex}"
 
     job, _asset, created = await video_jobs.create_pending_job(
         ctx=ctx, kind=KIND, idempotency_key=key, model=model, prompt=None,
@@ -513,6 +535,7 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
         return ToolResult(title="Video analysis pending", output="An analysis of this video is already in progress.",
                           metadata={"job_id": job.id, "status": "in_progress", "model": model})
 
+    saved_speech = (job.result_data or {}).get("transcription")
     workdir = None
     try:
         from autopilot import ledger as _autopilot
@@ -521,9 +544,8 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
         # autopilot run's cap before spending anything.
         _autopilot.guard_paid_step(ctx.session_id, kind="analysis", credits="0.15", note=f"analyze {seed[:60]}")
     except _autopilot.BudgetStop as exc:
-        await video_jobs.update_job(job.id, status="failed", error=f"budget stop: {exc}", result_data={}, completed_at=datetime.now(timezone.utc))
+        await video_jobs.update_job(job.id, status="failed", error=f"budget stop: {exc}", result_data=job.result_data or {}, completed_at=datetime.now(timezone.utc))
         return ToolResult(title="Analysis refused", output=str(exc), metadata={"job_id": job.id, "status": "failed", "budget_stop": True})
-    saved_speech = (job.result_data or {}).get("transcription")
     transcript = {"text": saved_speech["text"]} if saved_speech else {}
     stt_credits = Decimal(saved_speech["credits"]) if saved_speech and saved_speech.get("credits") else None
     try:
@@ -558,18 +580,23 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
             try:
                 async with service_scope(media_ctx, job=job, asset_urls=asset_urls, retained_media=retained_media):
                     transcript = await _transcribe(staged["audio_url"])
-                from billing.media import settle_transcription
-
-                stt_credits = await settle_transcription(
-                    job, workspace_id=ctx.workspace_id, model_id=str(transcript.get("model") or "fun-asr"),
-                    duration_sec=(float(transcript["duration_ms"]) / 1000.0) if transcript.get("duration_ms") else duration,
-                )
-                saved_speech = {"text": transcript.get("text") or "", "credits": _fmt(stt_credits)}
             except RunRevoked:
                 raise
             except Exception as exc:  # a failed transcript is reported, not fatal: the frames still tell the story
                 log.info(f"analysis {job.id}: transcription failed: {type(exc).__name__}")
                 transcript = {"error": generation.public_error(exc)}
+            else:
+                saved_speech = {"text": transcript.get("text") or "", "model": transcript.get("model") or "fun-asr",
+                                "duration_sec": (float(transcript["duration_ms"]) / 1000 if transcript.get("duration_ms") else duration)}
+                await video_jobs.update_job(job.id, expected_statuses={"dispatching"},
+                                            result_data={"transcription": saved_speech})
+        if saved_speech and "credits" not in saved_speech:
+            # Settlement deduplicates on job ID. If interrupted here, the
+            # saved provider response is sufficient to finish without new ASR.
+            from billing.media import settle_transcription
+            stt_credits = await settle_transcription(job, workspace_id=ctx.workspace_id,
+                model_id=saved_speech["model"], duration_sec=saved_speech["duration_sec"])
+            saved_speech = {**saved_speech, "credits": _fmt(stt_credits)}
 
         await ctx.update_output("Reading the frames…")
         text, usage, llm_credits = await _complete(media_ctx, model=model, frames=staged["frames"], duration=duration,
@@ -587,10 +614,12 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
         await video_jobs.update_job(job.id, status="completed", error=None, result_data=result,
                              completed_at=datetime.now(timezone.utc), attempt=1)
     except (RunRevoked, asyncio.CancelledError):
-        await video_jobs.update_job(job.id, expected_statuses={"dispatching"}, status="failed", error="Analysis interrupted.")
+        await _interrupt_analysis(job, saved_speech)
         raise
     except AnalysisParseError as exc:
-        await video_jobs.update_job(job.id, status="failed", error=f"analysis unparseable: {exc}", result_data={}, completed_at=datetime.now(timezone.utc))
+        await video_jobs.update_job(job.id, status="failed", error=f"analysis unparseable: {exc}",
+                                    result_data={"transcription": saved_speech} if saved_speech else {},
+                                    completed_at=datetime.now(timezone.utc))
         return ToolResult(title="Analysis failed", output=str(exc), metadata={"job_id": job.id, "status": "failed"})
     except Exception as exc:
         return await _analysis_failure(job, exc, "Analysis failed", saved_speech=saved_speech)
@@ -657,9 +686,8 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
         if not cloud_asset and not ctx.sandbox:
             raise AnalyzeRefusal("A workspace path or external media URL needs the cloud desktop; an owned video asset can be sampled directly.")
         kind, ffmpeg_input, seed = await _resolve_source(args.source or "", ctx, cloud_asset=cloud_asset)
-        if kind == "path":
-            digest = await _content_digest(ctx, ffmpeg_input)
-            seed = f"{seed}:md5:{digest}" if digest else f"{seed}:at:{int(datetime.now(timezone.utc).timestamp())}"
+    except RunRevoked:
+        raise
     except Exception as exc:
         return ToolResult(title="Screen text check refused", output=_public(exc))
 
@@ -672,7 +700,7 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
         if cached:
             return _screen_text_result(cached, cached=True)
     else:
-        key = f"{key}:{int(datetime.now(timezone.utc).timestamp())}"
+        key = f"{key}:part:{ctx.part_id or uuid4().hex}"
 
     job, _asset, created = await video_jobs.create_pending_job(
         ctx=ctx, kind=SCREEN_TEXT_KIND, idempotency_key=key, model=model, prompt=None,
@@ -734,7 +762,7 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
         await video_jobs.update_job(job.id, status="completed", error=None, result_data=result,
                              completed_at=datetime.now(timezone.utc), attempt=1)
     except (RunRevoked, asyncio.CancelledError):
-        await video_jobs.update_job(job.id, expected_statuses={"dispatching"}, status="failed", error="Analysis interrupted.")
+        await _interrupt_analysis(job)
         raise
     except AnalysisParseError as exc:
         await video_jobs.update_job(job.id, status="failed", error=f"screen text unparseable: {exc}", result_data={}, completed_at=datetime.now(timezone.utc))
@@ -752,13 +780,25 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
     return _screen_text_result(job, cached=False)
 
 
+async def _interrupt_analysis(job, saved_speech=None):
+    result = {"analysis_retryable": (job.request_data or {}).get("source_kind") == "asset"}
+    if saved_speech:
+        result["transcription"] = saved_speech
+    await video_jobs.update_job(job.id, expected_statuses={"dispatching"}, status="failed",
+                                error="Analysis interrupted.", result_data=result, completed_at=datetime.now(timezone.utc))
+
+
 async def _analysis_failure(job, exc, title, *, saved_speech=None) -> ToolResult:
+    import httpx
+    from openai import APIConnectionError
+
     detail = _public(exc)
     status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
-    transient = isinstance(exc, TimeoutError) or status in {408, 429, 502, 503, 504}
+    transient = isinstance(exc, (TimeoutError, APIConnectionError, httpx.TimeoutException, httpx.NetworkError,
+                                 httpx.RemoteProtocolError)) or status in {408, 429, 500, 502, 503, 504, 524, 529}
     can_retry = transient and (job.request_data or {}).get("source_kind") == "asset"
     result_data = {"analysis_retryable": can_retry}
-    if can_retry and saved_speech:
+    if saved_speech:
         result_data["transcription"] = saved_speech
     await video_jobs.update_job(job.id, status="failed", error=detail, result_data=result_data,
                                 completed_at=datetime.now(timezone.utc))

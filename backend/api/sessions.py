@@ -731,16 +731,27 @@ async def retry_video_analysis(session_id: str, part_id: str, current_user: dict
     else:
         raise HTTPException(409, "This analysis cannot be retried")
     status = result.metadata.get("status")
-    if status in {"completed", "failed"}:
-        try:
-            await session_mod.update_part_data(part_id, {**data, **({"status": "completed", "error": None} if status == "completed" else {}),
-                "title": result.title, "output": result.output,
-                "metadata": {**metadata, **result.metadata, "retryable": result.metadata.get("retryable", False),
-                             "analysis_retried": True}}, user_id=user_id, publish=True)
-        except LookupError:
-            # The result remains on the owned job if the user dismissed the
-            # original chat message while the analysis was in progress.
-            pass
+
+    def merge_analysis(current: dict) -> dict:
+        latest = current.get("metadata") or {}
+        if latest.get("job_id") != job_id:
+            raise HTTPException(409, "This chat result now refers to another analysis")
+        if status not in {"completed", "failed"} or (latest.get("analysis_retried") and latest.get("status") == "completed"):
+            return current
+        merged = {**current, "title": result.title, "output": result.output,
+                  "metadata": {**latest, **result.metadata, "retryable": result.metadata.get("retryable", False),
+                               "analysis_retried": True}}
+        if status == "completed":
+            merged.update(status="completed", error=None)
+        return merged
+
+    try:
+        committed = await session_mod.update_part_data(part_id, merge_analysis, user_id=user_id, publish=True)
+    except LookupError:
+        # The owned job still holds the result if the chat message was dismissed.
+        committed = None
+    if committed and (committed.get("metadata") or {}).get("status") == "completed":
+        return {"title": committed["title"], "output": committed["output"], "metadata": committed["metadata"]}
     return result.model_dump()
 
 

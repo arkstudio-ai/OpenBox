@@ -60,6 +60,28 @@ def _search_payload(response) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _distinct_sources(rows: list) -> list[dict]:
+    sources = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        for value in (row.get("url"), row.get("link")):
+            if not isinstance(value, str):
+                continue
+            url = value.strip()
+            if not url or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+                continue
+            try:
+                parsed = urlsplit(url)
+                if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.port == 0:
+                    continue
+            except ValueError:
+                continue
+            sources.setdefault(url, {**row, "url": url})
+            break
+    return list(sources.values())
+
+
 def _result_rows(data: dict, *keys: str) -> list[dict] | None:
     """An empty list is a valid search; a missing or unusable result list is not."""
     if data.get("error"):
@@ -67,7 +89,7 @@ def _result_rows(data: dict, *keys: str) -> list[dict] | None:
     rows = next((data[key] for key in keys if key in data), None)
     if not isinstance(rows, list):
         return None
-    usable = [row for row in rows if isinstance(row, dict) and _source(row)[1]]
+    usable = _distinct_sources(rows)
     return usable if usable or not rows else None
 
 
@@ -384,7 +406,7 @@ async def _search_duckduckgo(query: str, max_results: int) -> _SearchPage | Tool
             if results is None:
                 return ToolResult(
                     title="Web search unavailable",
-                    output="The search provider requires verification. Use another available source.",
+                    output="The search provider returned an unreadable page or requires verification. Use another available source.",
                     metadata={"provider": "duckduckgo", "error": True},
                 )
             if not results:
@@ -451,6 +473,7 @@ class _LiteResults(HTMLParser):
         self.results = []
         self.fallback = []
         self.challenge = False
+        self.no_matches = False
         self.current = None
         self.field = ""
         self.text = []
@@ -460,6 +483,8 @@ class _LiteResults(HTMLParser):
         if tag == "form" and attrs.get("id") == "challenge-form":
             self.challenge = True
         classes = (attrs.get("class") or "").split()
+        if "no-results" in classes or "result--no-result" in classes:
+            self.no_matches = True
         if tag == "a" and ("result-link" in classes or "nofollow" in (attrs.get("rel") or "").split()):
             href = attrs.get("href") or ""
             try:
@@ -480,6 +505,8 @@ class _LiteResults(HTMLParser):
             self.text = []
 
     def handle_data(self, data):
+        if not self.field and data.strip().lower().startswith(("no results found", "no more results")):
+            self.no_matches = True
         if self.field:
             self.text.append(data)
 
@@ -495,7 +522,10 @@ def _parse_ddg_html(html: str, max_results: int) -> list[dict] | None:
     parser.close()
     if parser.challenge:
         return None
-    return [row for row in (parser.results or parser.fallback) if row["title"]][:max(0, max_results)]
+    if parser.no_matches and not parser.results:
+        return []
+    rows = _distinct_sources([row for row in (parser.results or parser.fallback) if row["title"]])
+    return rows[:max(0, max_results)] if rows else None
 
 
 web_search_tool = define_tool(

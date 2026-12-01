@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:bossip_mobile/features/chat/chat_screen.dart';
 import 'package:bossip_mobile/features/chat/widgets/composer/composer.dart';
 import 'package:bossip_mobile/features/chat/widgets/composer/mention_menu.dart';
 import 'package:bossip_mobile/features/chat/widgets/composer/resource_slot.dart';
@@ -353,9 +354,12 @@ void main() {
                       ),
                     ],
                   );
+            fixture.api.messages = [
+              answer(parts: [suggestions]),
+            ];
             await tester.pumpWidget(
               fixture.app(
-                composer(suggestions: suggestions),
+                const ChatScreen(sessionId: 's1'),
                 brightness: brightness,
                 scale: 1.5,
               ),
@@ -427,6 +431,42 @@ void main() {
               lessThanOrEqualTo(544),
             );
             expect(find.byType(SuggestionChips), findsOneWidget);
+            final field = find.byType(TextField);
+            expect(field.hitTestable(), findsOneWidget);
+            final dock = find
+                .ancestor(of: row, matching: find.byType(SingleChildScrollView))
+                .first;
+            final visible = tester.getRect(dock);
+            expect(
+              visible.bottom,
+              lessThanOrEqualTo(tester.getTopLeft(field).dy),
+            );
+            final position = Scrollable.of(
+              tester.element(row),
+              axis: Axis.vertical,
+            ).position;
+            if (position.maxScrollExtent > 0) {
+              final inputBeforeScroll = tester.getRect(field);
+              await tester.dragFrom(
+                visible.center,
+                Offset(0, -tester.getSize(row).height),
+              );
+              await tester.pumpAndSettle();
+              expect(position.extentAfter, closeTo(0, 0.1));
+              expect(tester.getRect(field), inputBeforeScroll);
+              expect(fixture.api.sends, isEmpty);
+            }
+            final draftButton = tester
+                .getRect(buttons.at(1))
+                .intersect(visible);
+            expect(draftButton.height, greaterThanOrEqualTo(44));
+            await tester.tapAt(draftButton.center);
+            await tester.pumpAndSettle();
+            expect(
+              tester.widget<TextField>(field).controller!.text,
+              suggestions.items[1].prompt,
+            );
+            expect(fixture.api.sends, isEmpty);
             expect(tester.takeException(), isNull);
           },
         );

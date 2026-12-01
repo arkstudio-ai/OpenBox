@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -815,20 +816,40 @@ class _ComposerState extends ConsumerState<Composer> {
         ],
       ),
     );
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (_showSuggestions)
-          SuggestionDock(
-            controller: widget.historyController,
-            child: SuggestionChips(
-              suggestions: widget.suggestions!,
-              onSelect: _selectSuggestion,
+    return LayoutBuilder(
+      builder: (context, viewport) {
+        final showSuggestions = _showSuggestions;
+        final suggestionSpace = showSuggestions
+            ? math.min(kMinInteractiveDimension, viewport.maxHeight / 2)
+            : 0.0;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // A drag scrolls overflowing labels locally. When they fit, the
+            // outer dock can forward that gesture to the transcript.
+            if (showSuggestions)
+              Flexible(
+                child: SuggestionDock(
+                  controller: widget.historyController,
+                  child: SingleChildScrollView(
+                    primary: false,
+                    child: SuggestionChips(
+                      suggestions: widget.suggestions!,
+                      onSelect: _selectSuggestion,
+                    ),
+                  ),
+                ),
+              ),
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: viewport.maxHeight - suggestionSpace,
+              ),
+              child: SingleChildScrollView(primary: false, child: input),
             ),
-          ),
-        input,
-      ],
+          ],
+        );
+      },
     );
   }
 

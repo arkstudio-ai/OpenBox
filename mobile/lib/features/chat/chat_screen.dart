@@ -18,6 +18,7 @@ import 'widgets/assistant_turn.dart';
 import 'widgets/cards/permission_card.dart';
 import 'widgets/cards/question_dock.dart';
 import 'widgets/chat_flow.dart';
+import 'widgets/composer/chat_composer_layout.dart';
 import 'widgets/composer/composer.dart';
 import 'widgets/composer/conversation_voice_input.dart';
 import 'widgets/composer/resource_slot.dart';
@@ -309,40 +310,36 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             );
       });
     }
-    final body = Column(
-      children: [
-        TaskRoomBanner(
-          session: sessionState.session,
-          onBack: () => context.go(Paths.assistant),
-        ),
-        Expanded(
-          child: sessionState.loading && messages.isEmpty
-              ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-              : sessionState.failed && messages.isEmpty
-              ? _ErrorState(sessionId: sessionId)
-              : ChatFlow(
-                  key: ValueKey(sessionId),
-                  rows: widgets,
-                  olderCount: olderCount,
-                  forceScrollToken: lastUserId,
-                  controller: _historyController,
-                  onNearTop: sessionState.hasMore
-                      ? () => ref
-                            .read(chatSessionProvider(sessionId).notifier)
-                            .loadOlder()
-                      : null,
-                  // The first row's first message: the row widgets are new
-                  // on every delta, the message they start with is not.
-                  topKey: switch (rows.firstOrNull) {
-                    UserRowData(:final message) => message.id,
-                    AssistantTurnData(:final messages) =>
-                      messages.firstOrNull?.id,
-                    null => null,
-                  },
-                  loadingOlder:
-                      sessionState.hasMore && sessionState.loadingOlder,
-                ),
-        ),
+    final body = ChatComposerLayout(
+      header: TaskRoomBanner(
+        session: sessionState.session,
+        onBack: () => context.go(Paths.assistant),
+      ),
+      history: sessionState.loading && messages.isEmpty
+          ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+          : sessionState.failed && messages.isEmpty
+          ? _ErrorState(sessionId: sessionId)
+          : ChatFlow(
+              key: ValueKey(sessionId),
+              rows: widgets,
+              olderCount: olderCount,
+              forceScrollToken: lastUserId,
+              controller: _historyController,
+              onNearTop: sessionState.hasMore
+                  ? () => ref
+                        .read(chatSessionProvider(sessionId).notifier)
+                        .loadOlder()
+                  : null,
+              // The first row's first message: the row widgets are new
+              // on every delta, the message they start with is not.
+              topKey: switch (rows.firstOrNull) {
+                UserRowData(:final message) => message.id,
+                AssistantTurnData(:final messages) => messages.firstOrNull?.id,
+                null => null,
+              },
+              loadingOlder: sessionState.hasMore && sessionState.loadingOlder,
+            ),
+      notices: [
         // One line, and it must survive until the next send, so it stays
         // above the composer rather than scrolling away with the transcript.
         if (runError != null)
@@ -366,85 +363,80 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               .read(chatSessionProvider(sessionId).notifier)
               .refreshSession(),
         ),
-        if (readOnly)
-          SafeArea(
-            top: false,
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
-              decoration: BoxDecoration(
-                border: Border(top: BorderSide(color: context.tokens.hair)),
-              ),
-              child: Text(
-                ref.watch(i18nProvider).t('workspace:readOnlySession'),
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: FontSizes.sm,
-                  color: context.tokens.n600,
+      ],
+      composer: SafeArea(
+        top: false,
+        child: readOnly
+            ? Container(
+                width: double.infinity,
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
+                decoration: BoxDecoration(
+                  border: Border(top: BorderSide(color: context.tokens.hair)),
                 ),
-              ),
-            ),
-          )
-        else if (widget.inputBuilder != null)
-          SafeArea(
-            top: false,
-            child: widget.inputBuilder!(
-              context,
-              ChatInputState(
-                busy: busy,
-                status: status,
-                userTurns: rows.whereType<UserRowData>().length,
-                hasPendingInput: permissions.isNotEmpty || questions.isNotEmpty,
+                child: Text(
+                  ref.watch(i18nProvider).t('workspace:readOnlySession'),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: FontSizes.sm,
+                    color: context.tokens.n600,
+                  ),
+                ),
+              )
+            : widget.inputBuilder != null
+            ? widget.inputBuilder!(
+                context,
+                ChatInputState(
+                  busy: busy,
+                  status: status,
+                  userTurns: rows.whereType<UserRowData>().length,
+                  hasPendingInput:
+                      permissions.isNotEmpty || questions.isNotEmpty,
+                  voiceInput: conversationVoiceInput(
+                    ref,
+                    sessionKey: sessionId,
+                    disabled: busy,
+                  ),
+                  onSend: (text, attachments) => ref
+                      .read(chatSessionProvider(sessionId).notifier)
+                      .send(text, attachments: attachments),
+                  onStop: busy
+                      ? () => ref
+                            .read(chatSessionProvider(sessionId).notifier)
+                            .stop()
+                      : null,
+                ),
+              )
+            : Composer(
+                key: ValueKey(sessionId),
+                sessionKey: sessionId,
                 voiceInput: conversationVoiceInput(
                   ref,
                   sessionKey: sessionId,
                   disabled: busy,
                 ),
-                onSend: (text, attachments) => ref
+                session: sessionState.session,
+                busy: busy,
+                resources: resources,
+                historyController: _historyController,
+                draft: widget.draft,
+                suggestions: latestSuggestions(
+                  rows,
+                  status,
+                  readOnly: readOnly,
+                  hasRunError: runError != null,
+                  hasPendingInput:
+                      permissions.isNotEmpty || questions.isNotEmpty,
+                ),
+                onSend: (text, attachments, selectedSkills) => ref
                     .read(chatSessionProvider(sessionId).notifier)
-                    .send(text, attachments: attachments),
-                onStop: busy
-                    ? () => ref
-                          .read(chatSessionProvider(sessionId).notifier)
-                          .stop()
-                    : null,
+                    .send(
+                      text,
+                      attachments: attachments,
+                      selectedSkills: selectedSkills,
+                    ),
+                onStop: busy ? () => _requestStop(sessionState.session) : null,
               ),
-            ),
-          )
-        else
-          SafeArea(
-            top: false,
-            child: Composer(
-              key: ValueKey(sessionId),
-              sessionKey: sessionId,
-              voiceInput: conversationVoiceInput(
-                ref,
-                sessionKey: sessionId,
-                disabled: busy,
-              ),
-              session: sessionState.session,
-              busy: busy,
-              resources: resources,
-              historyController: _historyController,
-              draft: widget.draft,
-              suggestions: latestSuggestions(
-                rows,
-                status,
-                readOnly: readOnly,
-                hasRunError: runError != null,
-                hasPendingInput: permissions.isNotEmpty || questions.isNotEmpty,
-              ),
-              onSend: (text, attachments, selectedSkills) => ref
-                  .read(chatSessionProvider(sessionId).notifier)
-                  .send(
-                    text,
-                    attachments: attachments,
-                    selectedSkills: selectedSkills,
-                  ),
-              onStop: busy ? () => _requestStop(sessionState.session) : null,
-            ),
-          ),
-      ],
+      ),
     );
     return widget.light
         ? LightChatScope(resultActions: widget.lightResultActions, child: body)

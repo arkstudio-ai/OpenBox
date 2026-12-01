@@ -443,7 +443,8 @@ void main() {
       expect(find.text('Original task'), findsOneWidget);
       expect(find.text('In progress'), findsOneWidget);
       expect(find.text('Remembered: Prefers dark pages'), findsOneWidget);
-      expect(find.byTooltip('Copy'), findsNWidgets(2));
+      final copyLabel = f.container.read(i18nProvider).t('chat:meta.copyReply');
+      expect(find.byTooltip(copyLabel), findsNWidgets(2));
       expect(find.textContaining('Today '), findsNWidgets(2));
       for (final hidden in [
         'cmd-secret',

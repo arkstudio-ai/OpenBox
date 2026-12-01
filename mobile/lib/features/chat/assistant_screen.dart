@@ -27,6 +27,7 @@ import 'widgets/assistant_persona_turn.dart';
 import 'widgets/assistant_tour.dart';
 import 'widgets/assistant_welcome.dart';
 import 'widgets/chat_flow.dart';
+import 'widgets/composer/chat_composer_layout.dart';
 import 'widgets/composer/composer.dart';
 import 'widgets/composer/resource_slot.dart';
 import 'widgets/composer/voice_message_input.dart';
@@ -258,45 +259,44 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
               (session.status == SessionStatus.idle && rows.isNotEmpty
                   ? assistantQuickPrompts(i18n, lastKey)
                   : null);
-    return Column(
-      children: [
-        if (widget.taskId != null && widget.resultId != null)
-          AssistantNotificationTarget(
-            key: ValueKey((widget.taskId, widget.resultId)),
-            scope: widget.scope,
-            taskId: widget.taskId!,
-            resultId: widget.resultId!,
-          ),
-        Expanded(
-          child: _FadedBottom(
-            // Light 模式: the page fades out above the composer instead of
-            // being cut by its top edge (2026-11-04 feedback).
-            enabled: widget.embedded,
-            child: SizedBox(
-              key: _viewport,
-              child: empty
-                  ? AssistantWelcome(
-                      onPick: _fill,
-                      // Light 模式 meets the person in a sheet over the page
-                      // instead of a card inside it (2026-11-04).
-                      inlineMeeting: showFirstMeeting && !widget.embedded,
-                    )
-                  : ChatFlow(
-                      rows: widgets,
-                      controller: _scroll,
-                      olderCount: anchor < 0 ? 0 : anchor,
-                      topKey: state.messages.firstOrNull?.id,
-                      forceScrollToken: rows
-                          .whereType<UserRowData>()
-                          .lastOrNull
-                          ?.message
-                          .id,
-                      onNearTop: state.hasMore ? controller.loadOlder : null,
-                      loadingOlder: state.loadingOlder,
-                    ),
-            ),
-          ),
+    return ChatComposerLayout(
+      header: widget.taskId != null && widget.resultId != null
+          ? AssistantNotificationTarget(
+              key: ValueKey((widget.taskId, widget.resultId)),
+              scope: widget.scope,
+              taskId: widget.taskId!,
+              resultId: widget.resultId!,
+            )
+          : null,
+      history: _FadedBottom(
+        // Light 模式: the page fades out above the composer instead of
+        // being cut by its top edge (2026-11-04 feedback).
+        enabled: widget.embedded,
+        child: SizedBox(
+          key: _viewport,
+          child: empty
+              ? AssistantWelcome(
+                  onPick: _fill,
+                  // Light 模式 meets the person in a sheet over the page
+                  // instead of a card inside it (2026-11-04).
+                  inlineMeeting: showFirstMeeting && !widget.embedded,
+                )
+              : ChatFlow(
+                  rows: widgets,
+                  controller: _scroll,
+                  olderCount: anchor < 0 ? 0 : anchor,
+                  topKey: state.messages.firstOrNull?.id,
+                  forceScrollToken: rows
+                      .whereType<UserRowData>()
+                      .lastOrNull
+                      ?.message
+                      .id,
+                  onNearTop: state.hasMore ? controller.loadOlder : null,
+                  loadingOlder: state.loadingOlder,
+                ),
         ),
+      ),
+      notices: [
         if (receipt != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 2, 20, 0),
@@ -322,31 +322,31 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
               context,
             )?.go(widget.embedded ? Paths.lightAssistant : Paths.assistant),
           ),
-        SafeArea(
-          top: false,
-          child: Composer(
-            key: ValueKey(session.id),
-            sessionKey: session.id,
-            session: session,
-            busy: busy,
-            assistant: true,
-            historyController: _scroll,
-            resources: widget.resources,
-            suggestions: suggestions,
-            draft: _draft,
-            onSend: _send,
-            voiceInput:
-                ref.watch(appConfigProvider).valueOrNull?.voiceInputEnabled ==
-                    true
-                ? VoiceMessageInput(
-                    key: ValueKey('voice-${session.id}'),
-                    scope: widget.scope,
-                    sessionId: session.id,
-                  )
-                : null,
-          ),
-        ),
       ],
+      composer: SafeArea(
+        top: false,
+        child: Composer(
+          key: ValueKey(session.id),
+          sessionKey: session.id,
+          session: session,
+          busy: busy,
+          assistant: true,
+          historyController: _scroll,
+          resources: widget.resources,
+          suggestions: suggestions,
+          draft: _draft,
+          onSend: _send,
+          voiceInput:
+              ref.watch(appConfigProvider).valueOrNull?.voiceInputEnabled ==
+                  true
+              ? VoiceMessageInput(
+                  key: ValueKey('voice-${session.id}'),
+                  scope: widget.scope,
+                  sessionId: session.id,
+                )
+              : null,
+        ),
+      ),
     );
   }
 }

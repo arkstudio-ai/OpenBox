@@ -357,7 +357,8 @@ void main() {
 
       // Copying just copies: no read of any kind.
       final before = backend.requests.length;
-      await tester.tap(find.byTooltip('Copy').last);
+      final copyLabel = container.read(i18nProvider).t('chat:meta.copyReply');
+      await tester.tap(find.byTooltip(copyLabel).last);
       await tester.pump();
       await tester.pump();
       expect(writes, [

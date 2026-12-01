@@ -306,6 +306,7 @@ class RetryPart(BaseModel):
     type: Literal["retry"] = "retry"
     id: str = Field(default_factory=lambda: ascending("part"))
     attempt: int = 0
+    usage: TokenUsage | None = Field(default=None, exclude_if=lambda value: value is None)
     reason: str | None = None
     session_id: str = ""
     message_id: str = ""

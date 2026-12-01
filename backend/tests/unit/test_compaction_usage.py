@@ -183,3 +183,53 @@ def test_usage_of_several_calls_adds_counts_cost_and_exact_credits():
     assert "cache_read_explicit" not in partial and "cache_write_1h" not in partial
     assert compaction._combined_usage({"input": 1, "credits": None}, {"input": 2})["credits"] is None
     assert compaction._combined_usage({"input": 1, "credits": "0.5"}, {"input": 2, "credits": None})["credits"] == "0.5"
+
+
+@pytest.mark.parametrize("end", ["deadline", "stop", "lease-lost", "deadline-receipt"])
+async def test_interrupted_summary_records_one_receipt_while_owned(state, monkeypatch, end):
+    import asyncio
+    from agent import llm
+    from agent.driver import LeaseLostError
+    from agent.model.stream_deadline import ModelResponseDeadline
+
+    await _seed("s1", "u1", turns=5)
+    await compaction.create_compaction("s1", auto=False, user_id="u1")
+    abort = asyncio.Event()
+    charged = []
+    monkeypatch.setattr(llm, "start_model_meter", _meter(["0.50"], charged))
+
+    async def provider(*args, **kwargs):
+        yield {"type": "text_delta", "text": "Partial summary"}
+        yield {"type": "usage", "usage": RETRY}
+        if end == "stop":
+            abort.set()
+            await asyncio.Event().wait()
+        if end == "lease-lost":
+            raise LeaseLostError("another worker owns the run")
+        raise ModelResponseDeadline("idle")
+
+    monkeypatch.setattr(llm, "_stream_litellm_direct", provider)
+    if end == "deadline-receipt":
+        async def deadline_with_receipt(**kwargs):
+            yield {"type": "text_delta", "text": "Partial summary"}
+            deadline = ModelResponseDeadline("idle")
+            deadline.usage = {**RETRY, "cost": 0.5, "credits": "0.50"}
+            raise deadline
+        monkeypatch.setattr(llm, "stream_llm", deadline_with_receipt)
+
+    request = compaction.process_compaction("s1", await get_messages("s1", user_id="u1"), "openai/gpt-4o",
+                                            auto=False, user_id="u1", abort=abort)
+    if end == "lease-lost":
+        with pytest.raises(LeaseLostError):
+            await request
+    else:
+        await asyncio.wait_for(request, timeout=5)
+    assert charged == ([] if end == "deadline-receipt" else [RETRY])
+    attempt = next(m for m in await get_messages("s1", user_id="u1") if m.agent == "compaction" and m.role == "assistant")
+    if end == "lease-lost":
+        # Settlement can finish but the previous owner cannot update the summary.
+        assert not attempt.finish and not attempt.error and not (attempt.tokens and attempt.tokens.total)
+    else:
+        assert (attempt.tokens.input, attempt.tokens.output, attempt.tokens.total) == (9100, 300, 9400)
+        assert attempt.tokens.credits == "0.50"
+        assert attempt.finish == ("aborted" if end == "stop" else None)

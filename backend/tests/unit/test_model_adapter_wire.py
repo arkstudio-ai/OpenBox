@@ -516,7 +516,7 @@ def _native_success(native_plan):
 NATIVE_CASES = ("native_success", "native_unsupported_fallback", "native_protocol_violation")
 
 
-async def _run_native(name: str, monkeypatch, *, lines=None) -> dict:
+async def _run_native(name: str, monkeypatch, *, lines=None, limits=None) -> dict:
     tools, native_plan, budget = _native()
     if lines is not None:
         responses = [_Response(200, lines)]
@@ -547,7 +547,7 @@ async def _run_native(name: str, monkeypatch, *, lines=None) -> dict:
                 {"role": "user", "content": "go"}],
             {"bash": tools["bash"]}, native_plan=native_plan, native_portable_tools=tools,
             native_portable_system=["portable system"], native_record_capability=record,
-            native_discovery_state=budget, tool_choice="auto", cache_key="c" * 64,
+            native_discovery_state=budget, tool_choice="auto", cache_key="c" * 64, limits=limits,
         )]
     return {"sent": sent, "wrapper": wrapper.log, "recorded": recorded, "events": _events(events)}
 
@@ -599,7 +599,7 @@ async def _run_facade(case: dict, monkeypatch) -> dict:
     with use(registry):
         events = [event async for event in llm.stream_llm(
             SimpleNamespace(name="build"), ["System"], case["messages"], _tools() if case["tools"] else {},
-            case["model"], ctx, variant=case.get("variant"), tool_choice=case.get("tool_choice"),
+            case["model"], ctx, prompt_tokens=case.get("prompt_tokens", 0), variant=case.get("variant"), tool_choice=case.get("tool_choice"),
             cache_key=case.get("cache_key", ""), max_output_tokens=case.get("max_output_tokens"),
         )]
     return {"sent": inner, "wrapper": wrapper.log, "meter": log, "events": _events(events)}
@@ -794,3 +794,239 @@ async def test_terminal_call_identity_cannot_change(monkeypatch, field, value):
     result = await _play(monkeypatch, {"type": "response.output_item.done", "item": call},
                          _end([{**call, field: value}]))
     _assert_failed_before_dispatch(result)
+
+
+@pytest.mark.parametrize("framed", [False, True])
+async def test_responses_recovers_each_done_block_once_in_wire_order(monkeypatch, framed):
+    message = {"id": "m", "type": "message", "content": [
+        {"type": "output_text", "text": "complete"}, {"type": "refusal", "refusal": "Unavailable."}]}
+    def event(kind, position=0, **fields):
+        return {"type": "response." + kind, "item_id": "m", "output_index": 0, "content_index": position, **fields}
+
+    frames = _sse(CREATED, event("output_text.delta", delta="com"),
+                  event("output_text.done", text="complete"),
+                  event("content_part.done", part=message["content"][0]),
+                  event("refusal.delta", 1, delta="Un"), event("refusal.done", 1, refusal="Unavailable."),
+                  {"type": "response.output_item.done", "output_index": 0, "item": message},
+                  _end([message] if framed else []))
+    if framed:
+        frames = [line for field in frames for line in (field, "")]
+    result = await _run_responses({"model": GPT, "messages": HISTORY, "tools": False,
+                                   "responses": [_Response(200, frames)]}, monkeypatch)
+    assert [e["text"] for e in result["events"] if e["type"] == "text_delta"] == ["com", "plete", "Un", "available."]
+    assert result["events"][-1]["reason"] == "stop"
+
+
+@pytest.mark.parametrize("kind", ["output_item", "content_part", "refusal", "output_text"])
+async def test_responses_delivers_block_done_without_delta_or_final_output(monkeypatch, kind):
+    block = {"type": "refusal", "refusal": "declined"}
+    message = {"type": "message", "id": "m", "content": [block]}
+    fields = {"output_item": {"item": message}, "content_part": {"part": block},
+              "refusal": {"refusal": "declined"}, "output_text": {"text": "declined"}}[kind]
+    done = {"type": f"response.{kind}.done", "output_index": 0, **fields}
+    result = await _play(monkeypatch, done, done, _end([]))
+    assert [e["text"] for e in result["events"] if e["type"] == "text_delta"] == ["declined"]
+    assert result["events"][-1]["type"] == "finish"
+
+
+@pytest.mark.parametrize("conflict", [
+    {"type": "response.output_text.done", "text": "different"},
+    {"type": "response.output_text.delta", "delta": "more"},
+    {"type": "response.completed", "response": {"id": "resp_1", "output": [_message("m", "different")]}},
+    {"type": "response.completed", "response": {"id": "resp_1", "output": [_message("m", "initial + extra")]}},
+])
+async def test_conflicting_done_text_never_dispatches_a_pending_tool(monkeypatch, conflict):
+    pending = {"type": "function_call", "id": "fc_1", "name": "read", "call_id": "c1", "arguments": "{}"}
+    result = await _play(monkeypatch, {"type": "response.output_item.done", "item": pending},
+                         {"type": "response.output_text.done", "item_id": "m", "text": "initial"},
+                         {"item_id": "m", **conflict}, _end([]))
+    _assert_failed_before_dispatch(result)
+
+
+async def test_multiline_sse_data_fields_form_one_event(monkeypatch):
+    lines = ['event: response.completed', 'data: {"type":"response.completed",', ': heartbeat',
+             'data: "response":{"id":"r","output":[', 'data: ' + json.dumps(_message("m", "ok")),
+             'data: ]}}', '', 'data: [DONE]', '']
+    result = await _run_responses({"model": GPT, "messages": HISTORY, "tools": False,
+                                   "responses": [_Response(200, lines)]}, monkeypatch)
+    assert [e["type"] for e in result["events"]] == ["text_delta", "finish"]
+    assert result["events"][0]["text"] == "ok"
+
+
+def _chat_call(index, call_id, name, args):
+    return _chunk({"tool_calls": [{"index": index, "id": call_id, "type": "function",
+                                   "function": {"name": name, "arguments": args}}]})
+
+
+@pytest.mark.parametrize("call_id,name", [("c1", "write"), ("changed", "read")])
+async def test_chat_identity_conflict_prevents_the_whole_batch(monkeypatch, call_id, name):
+    reply = [_chat_call(0, "c0", "read", "{}"), _chat_call(1, "c1", "read", "{"),
+             _chat_call(1, call_id, name, "}"), _chunk({}, "tool_calls")]
+    result = await _run_litellm({**LITELLM_CASES["qwen_reasoning_text"], "reply": reply}, monkeypatch)
+    assert [(e["tool"], e["call_id"]) for e in result["events"] if e["type"] == "tool_call_start"] == [
+        ("read", "c0"), ("read", "c1")]
+    _assert_failed_before_dispatch(result)
+
+
+async def test_chat_interleaved_calls_can_supply_missing_identity(monkeypatch):
+    reply = [_chat_call(1, "c1", None, "{"), _chat_call(0, None, "read", "{"),
+             _chat_call(1, None, "write", "}"), _chat_call(0, "c0", "read", "}"), _chunk({}, "tool_calls")]
+    result = await _run_litellm({**LITELLM_CASES["qwen_reasoning_text"], "reply": reply}, monkeypatch)
+    assert [(e["tool"], e["call_id"], e["args"]) for e in result["events"] if e["type"] == "tool_call"] == [
+        ("read", "c0", {}), ("write", "c1", {})]
+
+
+@pytest.mark.parametrize("inputs,final_details,expected", [(100, {}, 80), (100, {"cached_tokens": 0}, 0),
+                                                            (101, {}, None)])
+async def test_responses_merges_only_same_input_cumulative_cache_read(monkeypatch, inputs, final_details, expected):
+    initial = {"input_tokens": 100, "output_tokens": 7, "input_tokens_details": {"cached_tokens": 80}}
+    final = {"input_tokens": inputs, "output_tokens": 9, "input_tokens_details": final_details}
+    result = await _play(monkeypatch, {"type": "response.in_progress", "response": {"id": "resp_1", "usage": initial}},
+                         _end([_message("m", "ok")], final))
+    usage = result["events"][-1]["usage"]
+    assert usage["total"] == inputs + 9 and usage.get("cache_read") == expected
+    assert [r["usage"] for r in result["wrapper"] if "usage" in r][-1] == usage
+
+
+@pytest.mark.parametrize("channel", ["responses", "litellm"])
+@pytest.mark.parametrize("prompt_tokens,explicit,expected", [(127999, None, 30), (128000, None, 90), (128000, 105, 105)])
+async def test_one_prompt_limit_bounds_facade_gateway_and_wire(monkeypatch, channel, prompt_tokens, explicit, expected):
+    from agent.model import gateway, stream_deadline
+    from core.config import OpenBoxConfig
+
+    case = dict(FACADE_CASES["litellm_text" if channel == "litellm" else "responses_calls"],
+                prompt_tokens=prompt_tokens, variant="none")
+    if channel == "responses":
+        case["responses"] = [_Response(200, _streamed_calls())]
+        monkeypatch.setattr("agent.model.responses.unified_channel_rules", lambda request: True)
+    config = OpenBoxConfig(models=[{"id": case["model"], "first_progress_timeout_seconds": explicit}])
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    outer, observed, reads = [], [], []
+    guard, observe, timeout = stream_deadline.bounded_stream, gateway.Observation.__init__, llm.request_timeout
+
+    def bounded(stream, limits):
+        outer.append(limits)
+        return guard(stream, limits)
+
+    def observation(self, *args, **kw):
+        observed.append(kw["first_seconds"])
+        observe(self, *args, **kw)
+
+    def transport(*, read_seconds):
+        reads.append(read_seconds)
+        return timeout(read_seconds=read_seconds)
+
+    monkeypatch.setattr(stream_deadline, "bounded_stream", bounded)
+    monkeypatch.setattr(gateway.Observation, "__init__", observation)
+    monkeypatch.setattr(llm, "request_timeout", transport)
+    result = await _run_facade(case, monkeypatch)
+    assert result["events"][-1]["type"] == "finish"
+    assert [limit.first_progress for limit in outer] == observed == [expected]
+    assert reads == [max(expected, outer[0].idle)]
+
+
+async def test_pre_stream_portable_fallback_inherits_the_same_progress_budget(monkeypatch):
+    from agent.model.stream_deadline import StreamLimits
+    limits = StreamLimits(105, 60, 180)
+    result = await _run_native("native_unsupported_fallback", monkeypatch, limits=limits)
+    assert result["events"][-1]["portable_fallback"] is True
+    assert [r["timeout"] for r in result["sent"]] == [repr(llm.request_timeout(read_seconds=105))] * 2
+
+
+async def test_item_done_confirms_several_already_visible_parts_without_repetition(monkeypatch):
+    result = await _play(monkeypatch,
+        {"type": "response.output_text.delta", "item_id": "m", "content_index": 0, "delta": "first"},
+        {"type": "response.output_text.delta", "item_id": "m", "content_index": 1, "delta": "second"},
+        {"type": "response.output_item.done", "output_index": 0, "item": _message("m", "first", "second")},
+        _end([]))
+    assert [e["text"] for e in result["events"] if e["type"] == "text_delta"] == ["first", "second"]
+    assert result["events"][-1]["type"] == "finish"
+
+
+@pytest.mark.parametrize("metered", [True, False])
+@pytest.mark.parametrize("deadline", [True, False])
+async def test_stream_llm_keeps_observed_usage_on_deadline_or_sparse_finish(monkeypatch, deadline, metered):
+    from unittest.mock import AsyncMock
+    from agent.model.stream_deadline import ModelResponseDeadline
+    ctx = SimpleNamespace(session_id=None, user_id=None, message_id="m", abort=None)
+    usage = {"input": 100, "output": 9, "total": 109}
+    log = []
+    meter = _Meter(log) if metered else None
+    monkeypatch.setattr(llm, "_admit", AsyncMock())
+    monkeypatch.setattr(llm, "_start_meter", AsyncMock(return_value=meter))
+    monkeypatch.setattr(llm, "capture_billing", AsyncMock())
+    monkeypatch.setattr(llm, "active_request", lambda _ctx: None)
+    monkeypatch.setattr(llm, "_needs_responses_api", lambda _model: False)
+
+    async def provider(*args, **kwargs):
+        yield {"type": "usage", "usage": usage}
+        if deadline:
+            raise ModelResponseDeadline("idle")
+        yield {"type": "finish", "reason": "stop"}
+
+    monkeypatch.setattr(llm, "_stream_litellm_direct", provider)
+    observed = []
+    stream = llm.stream_llm(None, [], [], {}, "test/chat", ctx, on_usage_settled=observed.append)
+    if deadline:
+        with pytest.raises(ModelResponseDeadline) as error:
+            await anext(stream)
+        receipt = error.value.usage
+    else:
+        events = [e async for e in stream]
+        assert len(events) == 1 and events[0]["type"] == "finish"
+        receipt = events[0]["usage"]
+    assert observed == [receipt]
+    assert {k: receipt[k] for k in usage} == usage
+    assert llm.capture_billing.await_count == int(metered)
+    assert len(log) == int(metered)
+
+
+async def test_item_done_matches_anonymous_gateway_delta_spanning_two_blocks(monkeypatch):
+    message = _message("m", "first", "second")
+    result = await _play(monkeypatch, {"type": "response.output_text.delta", "delta": "firstsecond"},
+                         {"type": "response.output_item.done", "output_index": 0, "item": message},
+                         _end([message]))
+    assert [e["text"] for e in result["events"] if e["type"] == "text_delta"] == ["firstsecond"]
+    assert result["events"][-1]["type"] == "finish"
+
+
+@pytest.mark.parametrize("usage,fee,expected", [
+    ({}, None, {}),
+    ({}, "0.00", {}),
+    ({}, "0.25", {"cost": .25, "credits": "0.25"}),
+    ({"input": 0, "output": 0, "total": 0}, None,
+     {"input": 0, "output": 0, "total": 0, "cost": 0.0, "credits": None}),
+])
+async def test_metered_finish_distinguishes_missing_counts_from_zero_and_fees(monkeypatch, usage, fee, expected):
+    from unittest.mock import AsyncMock
+    ctx = SimpleNamespace(session_id=None, user_id=None, message_id="m", abort=None)
+
+    class Meter:
+        finished = False
+
+        async def finish(self, receipt):
+            self.finished = True
+            return fee
+
+    async def provider(*args, **kwargs):
+        yield {"type": "finish", "reason": "stop", "usage": usage}
+
+    monkeypatch.setattr(llm, "_admit", AsyncMock())
+    monkeypatch.setattr(llm, "_start_meter", AsyncMock(return_value=Meter()))
+    monkeypatch.setattr(llm, "capture_billing", AsyncMock())
+    monkeypatch.setattr(llm, "active_request", lambda _ctx: None)
+    monkeypatch.setattr(llm, "_needs_responses_api", lambda _model: False)
+    monkeypatch.setattr(llm, "_stream_litellm_direct", provider)
+    events = [e async for e in llm.stream_llm(None, [], [], {}, "test/chat", ctx)]
+    assert events == [{"type": "finish", "reason": "stop", "usage": expected}]
+
+
+@pytest.mark.parametrize("raw,reported", [({"input_tokens": 0, "output_tokens": 0}, True),
+                                            ({"input_tokens": None, "output_tokens": None}, False),
+                                            ({"metadata": "empty"}, False)])
+async def test_zero_token_receipt_requires_reported_counts(monkeypatch, raw, reported):
+    result = await _play(monkeypatch, _end([_message("m", "ok")], raw))
+    usage = result["events"][-1]["usage"]
+    assert ("input" in usage, "output" in usage) == (reported, reported)
+    if reported:
+        assert usage["input"] == usage["output"] == 0

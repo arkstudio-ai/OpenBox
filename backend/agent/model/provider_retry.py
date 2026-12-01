@@ -113,9 +113,10 @@ async def run_provider_attempts(
 class InterruptedStream(Exception):
     """A transient transport failure after provisional output, before any irreversible event."""
 
-    def __init__(self, error: Exception):
+    def __init__(self, error: Exception, usage: dict | None = None):
         super().__init__(str(error))
         self.error = error
+        self.usage = usage
 
 
 async def provider_events(stream: AsyncIterator[dict]) -> AsyncIterator[dict]:
@@ -140,7 +141,7 @@ async def provider_events(stream: AsyncIterator[dict]) -> AsyncIterator[dict]:
             if kind == "error":
                 error = event["error"]
                 if interrupted(error):
-                    raise InterruptedStream(error) from error
+                    raise InterruptedStream(error, event.get("usage")) from error
             else:
                 progressed = True
                 if kind in _REPLAY_UNSAFE_EVENTS:

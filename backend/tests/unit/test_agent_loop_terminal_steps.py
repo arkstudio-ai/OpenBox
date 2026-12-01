@@ -591,3 +591,47 @@ async def test_guided_action_settles_once_and_keeps_the_persisted_reason(
     assert assistants[-1].finish == finish
     if finish == "error":
         assert assistants[-1].error == {"code": "GUIDED_PRODUCTION_PAUSED", "message": "Awaiting manual review"}
+
+
+@pytest.mark.parametrize("last_fails", [False, True])
+async def test_retry_and_terminal_receipts_match_run_outcome(ensure_test_db, monkeypatch, last_fails):
+    from unittest.mock import AsyncMock
+    from question import runtime
+    from session.session import get_session
+
+    config = _loop_config()
+    uid, _, sid, _, lease = await _seed_session(model=config.model, output_format=None)
+    first = {"input": 100, "output": 9, "total": 109, "cache_read": 80, "cost": 0.5, "credits": "0.50"}
+    last = {"input": 120, "output": 6, "total": 126, "cache_read": 0, "cost": 0.25, "credits": "0.25"}
+    steps = iter([
+        StepResult(outcome=StepOutcome.RETRY, retry_reason="upstream disconnected", usage=first),
+        StepResult(outcome=StepOutcome.ERROR, error="no usable response", usage=last) if last_fails else
+        StepResult(outcome=StepOutcome.CONTINUE, finish_reason="stop", text="done", usage=last),
+    ])
+    contexts = []
+
+    async def step(**_kwargs):
+        contexts.append((await get_session(sid, user_id=uid)).token_usage.context)
+        return next(steps)
+
+    _patch_real_loop_runtime(monkeypatch, config=config, process_step=step)
+    terminal = AsyncMock(wraps=runtime._record_run_terminal)
+    monkeypatch.setattr(runtime, "_record_run_terminal", terminal)
+    monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock())
+    monkeypatch.setitem(loop._run_provider_attempts.__kwdefaults__, "delay_for", lambda *_: 0)
+    await loop.run_loop(sid, user_id=uid, lease=lease)
+
+    [message] = await _assert_balanced_steps(sid, uid, 1)
+    assert message.finish == ("error" if last_fails else "stop")
+    assert terminal.await_args.kwargs["status"] == ("failed" if last_fails else "completed")
+    assert message.tokens["input"] == 120 and message.tokens["cache_read"] == 0
+    assert ("input_anchor" in message.tokens) is (not last_fails)
+    async with get_db_session() as db:
+        parts = (await db.scalars(select(Part).where(Part.message_id == message.id))).all()
+    [retry] = [row.data for row in parts if row.type == "retry"]
+    [finish] = [row.data for row in parts if row.type == "step-finish"]
+    assert (retry["usage"]["total"], retry["usage"]["cache_read"]) == (109, 80)
+    assert (finish["input_tokens"], finish["output_tokens"], finish["credits"]) == (120, 6, "0.25")
+    totals = (await get_session(sid, user_id=uid)).token_usage
+    assert (totals.total, totals.cache_read, totals.credits) == (235, 80, "0.75")
+    assert totals.context == (contexts[-1] if last_fails else 126)

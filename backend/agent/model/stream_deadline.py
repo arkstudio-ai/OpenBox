@@ -11,6 +11,7 @@ class ModelResponseDeadline(Exception):
 
     def __init__(self, phase: str):
         self.phase = phase
+        self.usage: dict | None = None
         super().__init__("模型响应等待超时，已停止本次请求。已完成的内容会保留，请稍后重试。")
 
 

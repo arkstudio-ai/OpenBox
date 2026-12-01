@@ -204,7 +204,7 @@ class ChatCompletionsAdapter:
             with provider_wait():
                 response = await observation.dispatch(lambda: litellm.acompletion(**call_kwargs))
 
-            tool_calls: list[dict[str, Any]] = []
+            tool_calls: dict[int, dict[str, Any]] = {}
             stream_usage: dict = {}  # Captured from the final chunk(s)
             provider_finish_reason = None
             received_text = False
@@ -244,16 +244,16 @@ class ChatCompletionsAdapter:
                     if delta.tool_calls:
                         for tc in delta.tool_calls:
                             if tc.index is not None:
-                                while len(tool_calls) <= tc.index:
-                                    tool_calls.append({"id": "", "name": "", "args": "", "_started": False})
-                                if tc.id:
-                                    tool_calls[tc.index]["id"] = tc.id
-                                if tc.function:
-                                    if tc.function.name:
-                                        tool_calls[tc.index]["name"] = tc.function.name
-                                    if tc.function.arguments:
-                                        tool_calls[tc.index]["args"] += tc.function.arguments
-                                entry = tool_calls[tc.index]
+                                if tc.index < 0:
+                                    raise ValueError("Negative Chat tool call index")
+                                entry = tool_calls.setdefault(tc.index, {"id": "", "name": "", "args": "", "_started": False})
+                                for field, value in (("id", tc.id), ("name", tc.function.name if tc.function else None)):
+                                    if value:
+                                        if entry[field] and value != entry[field]:
+                                            raise ValueError(f"Chat tool call {field} changed before completion")
+                                        entry[field] = value
+                                if tc.function and tc.function.arguments:
+                                    entry["args"] += tc.function.arguments
                                 if entry["name"] and not entry["_started"]:
                                     entry["_started"] = True
                                     yield tool_call_start(tc.index, entry["name"], entry["id"])
@@ -288,8 +288,10 @@ class ChatCompletionsAdapter:
                 provider_finish_reason = response.received_finish_reason
             truncated = settle_finish(request.purpose, provider_finish_reason,
                                       received_text=received_text, has_tool_calls=bool(tool_calls))
+            if tool_calls and max(tool_calls) + 1 != len(tool_calls):
+                raise ValueError("Missing Chat tool call index")
             calls = [tool_call_event(tc["name"], tc["args"], tc["id"], request.tools)
-                     for tc in tool_calls]
+                     for _, tc in sorted(tool_calls.items())]
             await run.complete(provider_finish_reason)
             outcome = "completed"
 

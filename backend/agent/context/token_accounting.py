@@ -12,7 +12,8 @@ def current_context_usage(msgs: list, scan: MessageScan) -> TokenUsage | None:
     termination rule), so only steps newer than the summary are applicable.
     """
     latest = scan.last_finished
-    if latest is None or getattr(latest, "summary", False):
+    if (latest is None or getattr(latest, "summary", False) or getattr(latest, "error", None)
+            or getattr(latest, "finish", None) == "aborted"):
         return None
     summary_id = max((message.id for message in msgs
                       if getattr(message, "summary", False) and message.finish
@@ -24,14 +25,5 @@ def current_context_usage(msgs: list, scan: MessageScan) -> TokenUsage | None:
 
 def step_token_usage(total_usage: dict, *, input_anchor: InputTokenAnchor | None = None) -> TokenUsage:
     """A step's provider usage as stored on its message and summed per Session."""
-    return TokenUsage(
-        input=total_usage.get("input", 0),
-        input_anchor=input_anchor,
-        output=total_usage.get("output", 0),
-        cache=total_usage.get("cache", 0),
-        cache_read=total_usage.get("cache_read"),
-        cache_write=total_usage.get("cache_write"),
-        total=total_usage.get("total", 0),
-        cost=total_usage.get("cost", 0.0),
-        credits=total_usage.get("credits"),
-    )
+    fields = ("input", "output", "cache", "cache_read", "cache_write", "total", "cost", "credits")
+    return TokenUsage(input_anchor=input_anchor, **{key: total_usage[key] for key in fields if key in total_usage})

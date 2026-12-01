@@ -86,6 +86,10 @@ Completed cache keys contain the full `ScopeKey`, registry epoch, and every
 provider revision. Concurrent observations for one key share a single in-flight
 task. Each request can reuse its complete scoped snapshot. For fixed host installation directories, a process-local LRU holds up to 2,000 SHA-256 digests keyed by absolute path, device, inode, change time, modification time and size. Each revision check enumerates directories and obtains fresh file metadata. The first hash verifies the open file's identity before and after reading. A scan error marks the revision incomplete and blocks loading against it until a complete scan succeeds.
 
+The personal library reads ownership, invocation policy and linked experience grants in one metadata query. Each observation rechecks the evidence for enabled experience-backed Skills. Saving a new or changed draft records its effective invocation flags. For an older draft missing those flags, the reader fetches the matching draft ZIP on demand and caches only the flags by digest and installation directory. [Personal library](../backend/skill/user_library.py)
+
+Simultaneous revision checks share work for the same scope, registry generation and supplied desktop observation. A subsequent check reads current revisions again. Disposal cancels and joins pending revision and catalogue reads before releasing the providers. [Lifecycle regressions](../backend/tests/unit/test_skill_provider_lifecycle.py)
+
 Project workdirs, files changed within the last second and hosts without a usable POSIX inode or sub-millisecond change timestamp use the request-local memo, which closes before tool execution. Explicit fixed-provider invalidation clears the shared digests. Directory membership, granted permissions and selected bodies are resolved again at their usual scope and lifecycle boundaries. These checks also run when no filesystem change notification arrives. [Cross-step measurement](plans/agent-step-context-refactor.md#p3-跨步目录指纹实测)
 
 Explicit installation/removal invalidates the sandbox catalogue and the

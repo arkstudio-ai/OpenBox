@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from agent.model.capabilities import Channel, ModelCapabilities
+from agent.model.stream_deadline import StreamLimits
 from agent.recording import begin_model_call, chunk_blocks
 from core.log import create_logger
 
@@ -96,6 +97,7 @@ class ModelRequest:
     trace_ctx: Any = None
     native: NativeToolSearch | None = None
     portable_fallback: bool = False
+    limits: StreamLimits | None = None
 
 
 @dataclass(frozen=True)
@@ -176,30 +178,36 @@ class ChannelRun:
     def progress_limits(self):
         from agent.model.stream_deadline import limits_for
         request = self.request
-        return limits_for(request.model_id, request.variant, request.purpose)
+        return request.limits or limits_for(request.model_id, request.variant, request.purpose)
 
     def transport_timeout(self, limits):
         """Stalled transport phases may not outlast the progress deadlines."""
         return self.deps.request_timeout(
             read_seconds=max(limits.first_progress, limits.idle) if limits else 60)
 
-    def normalize_usage(self, raw: Any) -> dict:
-        return self.deps.normalize_usage(raw)
-
     def merge_usage(self, target: dict, raw: Any) -> None:
         """Fold a usage object into ``target`` unless it counts nothing."""
         normalized = self.deps.normalize_usage(raw)
-        if normalized["total"]:
-            # Some cumulative chunks repeat the input total without its breakdown.
-            if target.get("input") == normalized["input"]:
-                for bucket, fields in (("cache_read", ("cache_read", "cache_read_explicit")),
-                                       ("cache_write", ("cache_write", "cache_write_1h"))):
-                    if bucket in target and bucket not in normalized:
-                        normalized.update({key: target[key] for key in fields if key in target})
-                normalized["cache"] = max(normalized["cache"],
-                    normalized.get("cache_read", 0) + normalized.get("cache_write", 0))
-            target.clear()
-            target.update(normalized)
+        if not normalized["total"]:
+            # An explicit zero on the first observation is a receipt. Empty
+            # usage metadata or a later placeholder must not fabricate counts.
+            fields = raw.model_dump(exclude_unset=True) if hasattr(raw, "model_dump") else raw
+            if not isinstance(fields, Mapping):
+                fields = getattr(raw, "__dict__", {})
+            counts = ("input", "output", "input_tokens", "output_tokens", "prompt_tokens", "completion_tokens")
+            if target or not (any(fields.get(key) is not None for key in counts)
+                              or "cache_read" in normalized or "cache_write" in normalized):
+                return
+        # Some cumulative chunks repeat the input total without its breakdown.
+        if target.get("input") == normalized["input"]:
+            for bucket, fields in (("cache_read", ("cache_read", "cache_read_explicit")),
+                                   ("cache_write", ("cache_write", "cache_write_1h"))):
+                if bucket in target and bucket not in normalized:
+                    normalized.update({key: target[key] for key in fields if key in target})
+            normalized["cache"] = max(normalized["cache"],
+                normalized.get("cache_read", 0) + normalized.get("cache_write", 0))
+        target.clear()
+        target.update(normalized)
 
     async def usage(self, usage: dict) -> dict:
         """Record usage and return the ``usage`` event for it."""

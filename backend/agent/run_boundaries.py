@@ -36,14 +36,19 @@ async def _close_failed_provider_step(
     duration: float,
     code: str,
     message: str,
+    usage: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
     """Persist one honest terminal boundary for a failed provider step."""
     public_error = {"code": code, "message": message}
     assistant_info.error = public_error
     assistant_info.finish = "error"
+    if usage:
+        from agent.context.token_accounting import step_token_usage
+        assistant_info.tokens = step_token_usage(usage)
     await update_message_info(
         assistant_info,
         user_id=user_id,
+        session_tokens=assistant_info.tokens if usage else None,
         run_fence=run_fence,
     )
     await _finish_step_gateway(
@@ -53,7 +58,7 @@ async def _close_failed_provider_step(
         run_fence=run_fence,
         step=step,
         snapshot_id=start_snapshot,
-        usage={},
+        usage=usage or {},
         duration=duration,
     )
     return public_error

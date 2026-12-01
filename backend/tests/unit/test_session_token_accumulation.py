@@ -165,3 +165,90 @@ async def test_update_session_tokens_leaves_a_deleted_session_alone():
     async with get_db_session() as db:
         stored = await db.get(SessionORM, sid)
     assert stored.token_usage["total"] == 10
+
+
+async def test_replayed_terminal_receipt_counts_once_and_keeps_later_metadata():
+    from session.session import create_assistant_message, create_user_message, update_message_info
+    from tests.unit.test_agent_driver import _seed
+
+    uid, sid = await _seed()
+    prompt = await create_user_message(sid, "hello", user_id=uid)
+    assistant = await create_assistant_message(sid, prompt.id, user_id=uid)
+    assistant.finish = "error"
+    # A finish may be known before its first usage receipt arrives.
+    await update_message_info(assistant, user_id=uid)
+    receipt = TokenUsage(input=100, output=9, total=109, cache_read=80, credits="0.5")
+    assistant.tokens = receipt
+    await update_message_info(assistant, user_id=uid, session_tokens=receipt)
+    # Reconnect after the commit acknowledgement was lost. A repeated receipt
+    # must not add costs or prevent a legitimate update to the same message.
+    assistant.structured = {"source": "recovery"}
+    await update_message_info(assistant, user_id=uid, session_tokens=receipt)
+    totals = (await get_session(sid, user_id=uid)).token_usage
+    assert (totals.total, totals.cache_read, totals.credits, totals.context) == (109, 80, "0.5", 0)
+    from db.base import get_db_session
+    from db.models.message import Message
+    async with get_db_session() as db:
+        row = await db.get(Message, assistant.id)
+        assert row.finish == "error" and row.structured == {"source": "recovery"}
+        assert row.tokens["total"] == 109
+
+
+async def test_explicit_zero_terminal_receipt_is_settled():
+    from session.session import create_assistant_message, create_user_message, update_message_info
+    from tests.unit.test_agent_driver import _seed
+
+    uid, sid = await _seed()
+    prompt = await create_user_message(sid, "hello", user_id=uid)
+    assistant = await create_assistant_message(sid, prompt.id, user_id=uid)
+    assistant.finish = "stop"
+    assistant.tokens = TokenUsage(input=0, output=0, total=0, cache_read=0, credits="0")
+    await update_message_info(assistant, user_id=uid, session_tokens=assistant.tokens)
+    replay = TokenUsage(input=100, total=100, cache_read=20, credits="1")
+    assistant.tokens = replay
+    await update_message_info(assistant, user_id=uid, session_tokens=replay)
+    totals = (await get_session(sid, user_id=uid)).token_usage
+    assert (totals.total, totals.cache_read, totals.credits) == (0, 0, "0")
+    assert assistant.tokens.total == 0 and assistant.tokens.cache_read == 0
+
+
+async def test_replayed_retry_attempt_reuses_earliest_part_id_and_receipt():
+    from sqlalchemy import select
+
+    from db.base import get_db_session
+    from db.models.part import Part
+    from models.message import RetryPart
+    from session.session import create_assistant_message, create_user_message, save_part
+    from tests.unit.test_agent_driver import _seed
+
+    uid, sid = await _seed()
+    user = await create_user_message(sid, "hello", user_id=uid)
+    assistant = await create_assistant_message(sid, user.id, user_id=uid)
+
+    def retry(attempt):
+        return RetryPart(attempt=attempt, reason="timeout", message_id=assistant.id, session_id=sid,
+                         usage=TokenUsage(input=6, total=6, cache_read=0))
+
+    original, replay, next_attempt = retry(1), retry(1), retry(2)
+    assert original.id != replay.id
+    for part in (original, replay, next_attempt, next_attempt):
+        await save_part(part, is_new=True, user_id=uid)
+    assert replay.id == original.id
+    async with get_db_session() as db:
+        ids = set(await db.scalars(select(Part.id).where(Part.message_id == assistant.id, Part.type == "retry")))
+    assert ids == {original.id, next_attempt.id}
+    usage = (await get_session(sid, user_id=uid)).token_usage
+    assert (usage.total, usage.cache_read, usage.context) == (12, 0, 0)
+
+
+async def test_fee_without_token_counts_preserves_last_context():
+    from agent.context.token_accounting import step_token_usage
+
+    sid = "sess_" + uuid.uuid4().hex[:10]
+    await _insert_session(sid)
+    await update_session_context(sid, 230, 1000, user_id=USER)
+    await update_session_tokens(sid, step_token_usage({"cost": 0.25, "credits": "0.25"}), user_id=USER)
+    usage = (await get_session(sid, user_id=USER)).token_usage
+    assert (usage.context, usage.total, usage.credits) == (230, 0, "0.25")
+    await update_session_tokens(sid, step_token_usage({"input": 0, "output": 0}), user_id=USER)
+    assert (await get_session(sid, user_id=USER)).token_usage.context == 0

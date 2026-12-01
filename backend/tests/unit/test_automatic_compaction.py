@@ -394,3 +394,139 @@ async def test_cancelling_the_summary_consumer_closes_the_provider(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, timeout=2)
     assert closed.is_set()
+
+
+def test_chunk_text_preserves_image_references_without_serializing_pixels():
+    import base64
+    from pathlib import Path
+    from agent.context.budget import RequestPrefix, measure_request
+
+    png = Path(__file__).parents[2] / "light/remake_assets/this-order/lettering/趁热吃.png"
+    uri = "data:image/png;base64," + base64.b64encode(png.read_bytes()).decode()
+    history = [{"role": ("user", "assistant")[i % 2],
+                "content": f"message {i} " + "Record the agreed parameters and summarize pending tasks. " * 8}
+               for i in range(180)]
+
+    def split(source):
+        return compaction._chunk_requests(source, 5000, measure=lambda request:
+            measure_request("openai/gpt-4o", request, RequestPrefix(), max_output_tokens=1000).input_tokens)
+
+    original = len(split(history))
+    history[-2].update(content="Keep the original red logo.",
+                       _images=[uri, {"asset_id": "asset-logo", "key": "private/object/key", "mime": "image/png"}])
+    history[-1]["content"] = [{"type": "text", "text": "Second view"}, {"type": "image_url", "image_url": {"url": uri}}]
+    requests = split(history)
+    assert len(requests) <= original + 1
+    source = "".join(request[0]["content"] for request in requests)
+    assert "asset-logo" in source and "original red logo" in source and "Second view" in source
+    assert "base64" not in source and "private/object/key" not in source
+    assert history[-2]["_images"][0] == uri
+
+
+@pytest.mark.parametrize("outcome", ["complete", "provider-error", "cancel", "nonconverging", "limit"])
+async def test_summary_reduces_adjacent_parts_until_the_final_request_fits(state, monkeypatch, outcome):
+    import re
+    from agent.context.budget import RequestPrefix, measure_request
+    from core.config import get_config
+
+    ids = await _seed("s1", "u1", turns=5, tool_output="stable source")
+    await compaction.create_compaction("s1", auto=False, user_id="u1")
+    monkeypatch.setattr(compaction, "get_model_context_limit", lambda _: 6000)
+    prefix = RequestPrefix(system=["Keep evidence in order."])
+    if outcome == "limit":
+        monkeypatch.setattr(get_config().compaction, "max_requests", 3)
+    abort = asyncio.Event()
+    chunks = merges = 0
+    finals = []
+    usage = {"input": 50, "output": 530, "total": 580}
+
+    async def build_messages(_):
+        return [{"role": "user", "content": "Historical project notes for compaction. " * 250}
+                for _ in range(60)]
+
+    async def provider(**kwargs):
+        nonlocal chunks, merges
+        messages = kwargs["messages"]
+        assert measure_request("test/main", messages, prefix, max_output_tokens=kwargs["max_output_tokens"]).input_tokens <= 4500
+        if messages[0]["content"].startswith("Here are summaries"):
+            markers = re.findall(r"source-\d+", messages[0]["content"])
+            if kwargs["billing_kind"] == "compaction":
+                finals.append(markers)
+                reply = "Finished. " + " ".join(markers)
+            else:
+                merges += 1
+                if outcome == "cancel":
+                    abort.set()
+                    await asyncio.Event().wait()
+                if outcome == "provider-error":
+                    yield {"type": "error", "error": "provider unavailable", "usage": usage}
+                    return
+                reply = " ".join(markers) + " checkpoint notes" * 260
+        else:
+            chunks += 1
+            length = 3100 if outcome == "nonconverging" else 260
+            reply = f"source-{chunks} " + "checkpoint notes " * length
+        yield {"type": "text_delta", "text": reply}
+        yield {"type": "finish", "reason": "stop", "usage": usage}
+
+    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    await asyncio.wait_for(compaction.process_compaction(
+        "s1", await get_messages("s1", user_id="u1"), "test/main", auto=False, user_id="u1",
+        prefix=prefix, build_messages=build_messages, abort=abort), timeout=20)
+    attempt = next(m for m in await get_messages("s1", user_id="u1") if m.agent == "compaction" and m.role == "assistant")
+    surface = await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
+    if outcome == "limit":
+        assert (chunks, merges, finals) == (0, 0, []) and "request limit" in attempt.error["message"]
+    elif outcome == "cancel":
+        assert merges == 1 and not finals and attempt.finish == "aborted"
+        assert attempt.tokens.total == chunks * 580
+    elif outcome == "nonconverging":
+        assert chunks > 1 and merges == 0 and not finals and "cannot be combined" in attempt.error["message"]
+        assert attempt.tokens.total == chunks * 580
+    else:
+        assert 0 < merges < chunks and attempt.tokens.total == (chunks + merges + len(finals)) * 580
+    if outcome == "complete":
+        assert finals == [[f"source-{n}" for n in range(1, chunks + 1)]]
+        assert attempt.finish == "stop" and any(m.id == attempt.id for m in surface.messages)
+    else:
+        assert not finals and set(ids) <= {m.id for m in surface.messages}
+        assert not any(m.summary and m.finish == "stop" for m in surface.messages)
+
+
+@pytest.mark.parametrize("oversized", [False, True], ids=["visual-request", "reference-only-chunks"])
+async def test_summary_fetches_images_only_for_a_direct_visual_request(state, monkeypatch, oversized):
+    from unittest.mock import AsyncMock
+    from agent.context import image_window
+
+    await _seed("s1", "u1", turns=5)
+    await compaction.create_compaction("s1", auto=False, user_id="u1")
+    monkeypatch.setattr(compaction, "get_model_context_limit", lambda _: 20000)
+    uri = "data:image/png;base64,YQ=="
+    attached = "data:image/png;base64,Yg=="
+    ref = {"asset_id": "asset-one", "mime": "image/png", "key": "private/source"}
+
+    async def build_messages(_):
+        return [{"role": "user", "content": "Read the description. " * (8000 if oversized else 5),
+                 "_images": [ref, attached]}]
+
+    monkeypatch.setattr(image_window, "_IMAGE_CACHE", {"asset-one": uri})
+    resolver = AsyncMock(wraps=image_window.resolve_images)
+    monkeypatch.setattr("agent.context.image_window.resolve_images", resolver)
+    requests = []
+
+    async def provider(**kwargs):
+        requests.append(kwargs["messages"])
+        yield {"type": "text_delta", "text": "A concise summary."}
+        yield {"type": "finish", "reason": "stop", "usage": {}}
+
+    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    await compaction.process_compaction("s1", await get_messages("s1", user_id="u1"), "test/main",
+                                        auto=False, user_id="u1", build_messages=build_messages)
+    assert requests
+    if oversized:
+        assert resolver.await_count == 0 and len(requests) > 1
+        data = "".join(request[0]["content"] for request in requests)
+        assert "asset-one" in data and "private/source" not in data
+    else:
+        assert resolver.await_count == 1 and requests[0][0]["_images"] == [uri, attached]
+        assert uri not in requests[0][0]["content"]

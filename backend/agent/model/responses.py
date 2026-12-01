@@ -70,10 +70,69 @@ class _StreamedText:
 
     def __init__(self):
         self.chunks = []
+        self.pending = []
+        self.closed = {}
+
+    @staticmethod
+    def block_keys(item_id, index, part):
+        return [(axis, value, part or 0) for axis, value in (("id", item_id), ("index", index))
+                if value is not None] or [("anonymous", None, part or 0)]
 
     def append(self, event, part_field):
-        self.chunks.append((event.get("item_id"), event.get("output_index"),
-                            event.get(part_field), event["delta"]))
+        item_id, index, part = event.get("item_id"), event.get("output_index"), event.get(part_field)
+        if any(key in self.closed for key in self.block_keys(item_id, index, part)):
+            raise incomplete_reply(None)
+        self.pending.append((len(self.chunks), 0))
+        self.chunks.append((item_id, index, part, event["delta"]))
+
+    def finish_block(self, item_id, index, part, text):
+        """Match fragments by block, also when item.done confirms several parts at once."""
+        if not isinstance(text, str):
+            raise incomplete_reply(None)
+        keys = self.block_keys(item_id, index, part)
+        if any(key in self.closed for key in keys):
+            if any(self.closed[key] != text for key in keys if key in self.closed):
+                raise incomplete_reply(None)
+            self.closed.update(dict.fromkeys(keys, text))
+            return ""
+
+        offset, last_match, remaining = 0, None, []
+        for pos, consumed in self.pending:
+            seen_id, seen_index, seen_part, delta = self.chunks[pos]
+            if ((item_id and seen_id and seen_id != item_id)
+                    or (index is not None and seen_index is not None and seen_index != index)
+                    or (seen_part is not None and seen_part != part)):
+                remaining.append((pos, consumed))
+                continue
+            # Legacy gateways can omit content_index and put several blocks
+            # in a single delta. Only such a fragment may span two blocks.
+            take = min(len(text) - offset, len(delta) - consumed)
+            if not text.startswith(delta[consumed:consumed + take], offset):
+                raise incomplete_reply(None)
+            if take < len(delta) - consumed:
+                if seen_part is not None:
+                    raise incomplete_reply(None)
+                remaining.append((pos, consumed + take))
+            elif not consumed:
+                self.chunks[pos] = (seen_id or item_id, seen_index if seen_index is not None else index,
+                                    part, delta)
+            if take:
+                offset += take
+                last_match = pos
+        tail = text[offset:]
+        if tail:
+            # The public stream is append-only. A suffix for an earlier
+            # block can no longer be delivered once a later block is visible.
+            if self.chunks:
+                last_id, last_index, last_part, _ = self.chunks[-1]
+                if ((last_match is not None and last_match != len(self.chunks) - 1)
+                        or (index is not None and last_index is not None and index < last_index)
+                        or (item_id and item_id == last_id and last_part is not None and part < last_part)):
+                    raise incomplete_reply(None)
+            self.chunks.append((item_id, index, part, tail))
+        self.pending = remaining
+        self.closed.update(dict.fromkeys(keys, text))
+        return tail
 
     def suffixes(self, blocks, *, damaged):
         if not blocks and not damaged:
@@ -81,6 +140,8 @@ class _StreamedText:
         chunk = consumed = 0
         missing = {}
         for item_id, index, part, text in blocks:
+            if any(self.closed[key] != text for key in self.block_keys(item_id, index, part) if key in self.closed):
+                raise incomplete_reply(None)
             offset = 0
             while chunk < len(self.chunks) and offset < len(text):
                 seen_id, seen_index, seen_part, delta = self.chunks[chunk]
@@ -255,6 +316,13 @@ def _sse_progress(data: Mapping[str, Any]) -> bool:
     kind = str(data.get("type") or "")
     if kind in _PROGRESS_DELTAS:
         return bool(data.get("delta"))
+    if kind in {"response.output_text.done", "response.refusal.done"}:
+        return bool(data.get("text") or data.get("refusal"))
+    if kind == "response.content_part.done":
+        return bool(_reply_block(data.get("part") or {}))
+    if kind == "response.output_item.done":
+        item = data.get("item") or {}
+        return item.get("type") == "message" and any(_reply_block(block) for block in item.get("content", []))
     if kind == "response.output_item.added":
         item = data.get("item")
         return isinstance(item, dict) and item.get("type") == "function_call"
@@ -264,6 +332,48 @@ def _sse_progress(data: Mapping[str, Any]) -> bool:
 #: The Responses incomplete reason that means the output allowance ran out,
 #: as the Chat Completions finish reason the shared end-of-stream rule reads.
 _INCOMPLETE_FINISH = {"max_output_tokens": "length"}
+
+
+def _reply_block(block):
+    if block.get("type") == "output_text":
+        return block["text"]
+    if block.get("type") == "refusal":
+        return block.get("refusal", block.get("text"))
+    return None
+
+
+async def _sse_events(lines):
+    """Join SSE data fields. Complete JSON lines also work on unframed gateways."""
+    fields = []
+    framed = False
+    async for line in lines:
+        if not line:
+            framed = True
+            if not fields:
+                continue
+            payload = "\n".join(fields)
+            fields.clear()
+        elif line == "data" or line.startswith("data:"):
+            payload = line[5:].removeprefix(" ")
+            if framed or fields:
+                fields.append(payload)
+                continue
+        else:
+            continue
+
+        if payload == "[DONE]":
+            return
+        try:
+            event = json.loads(payload)
+        except json.JSONDecodeError as exc:
+            if not framed and exc.pos >= len(payload.rstrip()):
+                # The first data line ends at an open JSON token boundary.
+                fields.append(payload)
+                continue
+            event = None
+        yield event if isinstance(event, dict) else {"type": "malformed_sse"}
+    if fields and fields != ["[DONE]"]:
+        yield {"type": "malformed_sse"}
 
 
 def _incomplete_details(data: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -532,9 +642,9 @@ class ResponsesAdapter:
                 for index, item in enumerate(output):
                     kind, item_id = item.get("type"), item.get("id")
                     if kind == "message":
-                        text_blocks.extend((item_id, index, part, block["text"])
+                        text_blocks.extend((item_id, index, part, text)
                                            for part, block in enumerate(item.get("content", []))
-                                           if block.get("type") == "output_text")
+                                           if (text := _reply_block(block)) is not None)
                     elif kind == "reasoning":
                         reasoning_blocks.extend((item_id, index, part, block["text"])
                                                 for part, block in enumerate(item.get("summary", []))
@@ -665,25 +775,7 @@ class ResponsesAdapter:
                                "error": provider_http_error(resp.status_code, message, resp.headers)}
                         return
 
-                    async def decoded_events():
-                        async for line in resp.aiter_lines():
-                            if not line.startswith("data:"):
-                                continue
-                            data_str = line[5:].lstrip(" ")
-                            if data_str == "[DONE]":
-                                break
-                            try:
-                                event = json.loads(data_str)
-                                if not isinstance(event, dict):
-                                    raise ValueError("Expected a Responses event object")
-                            except ValueError as exc:
-                                if native is not None:
-                                    raise NativeProtocolError("native Responses stream emitted malformed JSON") from exc
-                                yield {"type": "malformed_sse"}
-                            else:
-                                yield event
-
-                    observed = decoded_events()
+                    observed = _sse_events(resp.aiter_lines())
                     if observation is not None:
                         observed = observation.chunks(observed, progress=_sse_progress)
                     async with (aclosing(observed) if observation is not None else nullcontext()), \
@@ -696,28 +788,25 @@ class ResponsesAdapter:
                                     continue
                                 raise protocol_error("Unexpected Responses event after completion")
                             if etype == "malformed_sse":
+                                if native is not None:
+                                    raise NativeProtocolError("native Responses stream emitted malformed JSON")
                                 damaged = True
                                 continue
 
-                            # Capture provider usage before protocol/content handling can
-                            # fail. Incomplete Responses may still contain billable usage.
-                            raw_usage = (data.get("response") or {}).get("usage")
-                            if raw_usage:
-                                stream_usage = run.normalize_usage(raw_usage)
-                                yield await run.usage(stream_usage)
+                            response = data.get("response") or {}
+                            candidate_id = response.get("id")
+                            if candidate_id and response_chain_id and candidate_id != response_chain_id:
+                                raise protocol_error("Responses stream changed response id before completion")
+                            if candidate_id and etype in {"response.created", "response.completed"}:
+                                response_chain_id = candidate_id
 
-                            if etype in {"response.created", "response.completed"}:
-                                candidate_response_id = str(
-                                    (data.get("response") or {}).get("id") or ""
-                                )
-                                if (
-                                    candidate_response_id
-                                    and response_chain_id
-                                    and candidate_response_id != response_chain_id
-                                ):
-                                    raise protocol_error("Responses stream changed response id before completion")
-                                if candidate_response_id:
-                                    response_chain_id = candidate_response_id
+                            # Fold same-attempt cumulative receipts before handling a
+                            # terminal failure, which can still carry billable usage.
+                            raw_usage = response.get("usage")
+                            if raw_usage:
+                                run.merge_usage(stream_usage, raw_usage)
+                                if stream_usage:
+                                    yield await run.usage(stream_usage)
 
                             terminal_error = responses_event_error(data)
                             if terminal_error and unified and etype == "response.incomplete":
@@ -758,12 +847,36 @@ class ResponsesAdapter:
                                     yield {"type": "reasoning_delta", "text": delta}
 
                             # Output text
-                            elif etype == "response.output_text.delta":
+                            elif etype in {"response.output_text.delta", "response.refusal.delta"}:
                                 delta = data.get("delta", "")
                                 if delta:
                                     streamed_text.append(data, "content_index")
                                     received_text = True
                                     yield {"type": "text_delta", "text": delta}
+
+                            elif etype in {"response.output_text.done", "response.refusal.done",
+                                           "response.content_part.done", "response.output_item.done"}:
+                                item = data.get("item") or {}
+                                item_id = item.get("id") or data.get("item_id")
+                                part = data.get("content_index", 0)
+                                if etype == "response.output_item.done":
+                                    if item.get("type") == "function_call":
+                                        for event in final_call_events(item):
+                                            yield event
+                                    blocks = enumerate(item.get("content", [])) if item.get("type") == "message" else ()
+                                elif etype == "response.content_part.done":
+                                    blocks = [(part, data["part"])]
+                                elif etype == "response.refusal.done":
+                                    blocks = [(part, {"type": "refusal", "refusal": data["refusal"]})]
+                                else:
+                                    blocks = [(part, {"type": "output_text", "text": data["text"]})]
+                                for part, block in blocks:
+                                    text = _reply_block(block)
+                                    if text is not None:
+                                        tail = streamed_text.finish_block(item_id, data.get("output_index"), part, text)
+                                        if tail:
+                                            received_text = True
+                                            yield {"type": "text_delta", "text": tail}
 
                             # Function call: output_item.added creates the entry,
                             # then function_call_arguments.delta accumulates args.
@@ -819,23 +932,9 @@ class ResponsesAdapter:
                                 if delta and native is None:
                                     yield tool_call_args_delta(tc_index, delta)
 
-                            elif etype in {
-                                "response.output_item.done",
-                                "response.function_call_arguments.done",
-                            }:
-                                item = (
-                                    data.get("item", {})
-                                    if etype == "response.output_item.done"
-                                    else {
-                                        "item_id": data.get("item_id", ""),
-                                        "call_id": data.get("call_id", ""),
-                                        "name": data.get("name", ""),
-                                        "arguments": data.get("arguments", ""),
-                                    }
-                                )
-                                if isinstance(item, dict) and item.get("type", "function_call") == "function_call":
-                                    for event in final_call_events(item):
-                                        yield event
+                            elif etype == "response.function_call_arguments.done":
+                                for event in final_call_events(data):
+                                    yield event
 
                             # Response completed — extract usage + non-streamed content
                             # GPT-5.4 does NOT stream tool calls or reasoning; everything

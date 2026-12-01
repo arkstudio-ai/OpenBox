@@ -193,3 +193,44 @@ async def test_stopping_or_breaking_the_summary_never_changes_the_answered_turn(
     monkeypatch.setattr(event_range, "freeze_compaction_event_range", original)
     settled = await human_turn(main, owner, "STILL_FINE")
     assert (settled.state, settled.outcome) == ("settled", "succeeded")
+
+
+@pytest.mark.parametrize("fault", ["read-status", "claim-status", "summarize"])
+async def test_rolling_failure_releases_monitors_and_restores_the_callers_budget(monkeypatch, fault):
+    from contextvars import ContextVar
+    from unittest.mock import AsyncMock
+    from agent import compaction
+    from agent.context.budget import RequestPrefix
+    from models.message import SessionStatus
+
+    budget = ContextVar("rolling-test-budget", default="settled")
+    monkeypatch.setattr(compaction, "rolling_summary_due", AsyncMock(return_value=True))
+    monkeypatch.setattr(context_pressure, "create_compaction", AsyncMock(return_value=object()))
+    read = AsyncMock(return_value=SimpleNamespace(status=SessionStatus.IDLE))
+    claim = AsyncMock()
+    if fault == "read-status":
+        read.side_effect = RuntimeError("injected")
+    if fault == "claim-status":
+        claim.side_effect = RuntimeError("injected")
+    monkeypatch.setattr(context_pressure, "get_session", read)
+    monkeypatch.setattr(context_pressure, "set_session_status", claim)
+    monitors = []
+    before = asyncio.all_tasks()
+
+    async def fail(*args, **kwargs):
+        monitors.extend(asyncio.all_tasks() - before)
+        assert budget.get() is None
+        raise RuntimeError("injected")
+
+    monkeypatch.setattr(context_pressure, "process_compaction", fail)
+    with pytest.raises(RuntimeError, match="injected"):
+        await context_pressure.roll_assistant_history(
+            session_id="s", user_id="u", run_fence=None, generation=1, model_id="test/main",
+            prefix=RequestPrefix(), build_messages=AsyncMock(), load_messages=AsyncMock(return_value=[None] * 121),
+            abort=asyncio.Event(), budget=budget, instructions="")
+    assert budget.get() == "settled"
+    assert not (asyncio.all_tasks() - before)
+    assert all(task.done() for task in monitors)
+    expected = {"read-status": [], "claim-status": [SessionStatus.COMPACTING],
+                "summarize": [SessionStatus.COMPACTING, SessionStatus.IDLE]}
+    assert [call.args[1] for call in claim.await_args_list] == expected[fault]

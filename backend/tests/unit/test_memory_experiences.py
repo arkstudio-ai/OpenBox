@@ -68,6 +68,9 @@ async def test_revoke_original_evidence_hides_enabled_content_and_private_skill(
             passed=True, notes="别的用户不能确认这个私有经验记录")
     passed = await experiences.review(**args, expected_revision=1, passed=True, notes="用测试素材完整验证字幕流程，结果符合预期")
     enabled = await experiences.enable(**args, expected_revision=passed["revision"])
+    owned = await list_owned_skills(args["user_id"], args["workspace_id"], catalogue_only=True)
+    assert [skill["id"] for skill in owned] == [enabled["skill_id"]]
+    assert not await list_owned_skills(other, args["workspace_id"], catalogue_only=True)
     async with get_db_session() as db:
         (await db.get(MemorySource, source_id)).status = "REVOKED"
     result = await experiences.listing(user_id=args["user_id"], workspace_id=args["workspace_id"])
@@ -75,6 +78,7 @@ async def test_revoke_original_evidence_hides_enabled_content_and_private_skill(
     assert result["items"][0]["content"] is None
     assert await get_owned_skill(args["user_id"], enabled["skill_id"], workspace_id=args["workspace_id"]) is None
     assert not await list_owned_skills(args["user_id"], args["workspace_id"])
+    assert not await list_owned_skills(args["user_id"], args["workspace_id"], catalogue_only=True)
 
 
 @pytest.mark.parametrize("query", ["帮门店视频做一下字幕检查", "导出门店宣传片之前要核对哪些内容？"])

@@ -1608,6 +1608,9 @@ async def _build_projected_llm_messages(
         elif r.main_budget is not None and r.main_budget.needs_reply(r.step):
             prompt = getattr(r.main_budget, "final_reply_prompt", MAX_STEPS_PROMPT)
             result.append({"role": "user", "content": prompt})
+    if for_compaction:
+        # The summarizer decides whether the source fits a visual request before fetching assets.
+        return result
     # Fetch image bytes only for the actual provider-shaped path.
     media_sources, inline_media = recording.media_capture(r.ctx, recording.enabled(r.user_id))
     r.ctx._resource_image_inputs = {} if isinstance(getattr(r.sandbox, "desktop_id", None), str) else None
@@ -1936,7 +1939,7 @@ async def _run_provider_step(r: _Run) -> "_StepFlow | None":
         await attempt_parts.close_pending(user_id=r.user_id, run_fence=r.run_fence)
     if r.main_budget is not None and r.main_budget.error:
         await r.main_budget.reconcile_error()
-        provider_step.result = StepResult(outcome=StepOutcome.ERROR, error=r.main_budget.error["message"])
+        provider_step.result = replace(provider_step.result, outcome=StepOutcome.ERROR, error=r.main_budget.error["message"])
     elif r.main_budget is not None:
         r.main_budget.slowest_step_seconds = max(r.main_budget.slowest_step_seconds, provider_step.result.duration or 0)
     r.last_reply_truncated = getattr(provider_step.result, "truncated", False)
@@ -2179,7 +2182,8 @@ async def _attempt_provider_step(r: _Run, prepare, attempt_parts: StreamAttemptP
         # turns can still answer in plain text.
         tool_choice=frozen.tool_choice,
     )
-    if result.usage.get("input") and frozen.native_plan is None:
+    if (result.outcome is StepOutcome.CONTINUE and result.finish_reason != "aborted"
+            and result.usage.get("input") and frozen.native_plan is None):
         # A native request can fall back to a different wire payload inside the adapter.
         from models.message import InputTokenAnchor
         result.input_anchor = InputTokenAnchor(
@@ -2239,6 +2243,7 @@ async def _checkpoint_provider_retry(
             id=ascending("part"),
             attempt=attempt_number,
             reason=retry_result.retry_reason,
+            usage=step_token_usage(retry_result.usage) if retry_result.usage else None,
             session_id=r.session_id,
             message_id=r.assistant_info.id,
         ),
@@ -2267,8 +2272,7 @@ async def _close_failed_step(r: _Run) -> "_StepFlow | None":
     # idle paired with an open tail.
     provider_step = r.provider_step
     if provider_step.result.outcome in (StepOutcome.RETRY, StepOutcome.ERROR):
-        if provider_step.error is not None or (r.main_budget is not None and r.main_budget.error):
-            r.failed = True
+        r.failed = True
         exhausted = provider_step.result.outcome is StepOutcome.RETRY
         public_error = await _close_failed_provider_step(
             r.assistant_info,
@@ -2278,6 +2282,7 @@ async def _close_failed_step(r: _Run) -> "_StepFlow | None":
             step=r.step,
             start_snapshot=r.start_snapshot,
             duration=time.monotonic() - provider_step.started_at,
+            usage=provider_step.result.usage,
             code=r.main_budget.error["code"] if r.main_budget is not None and r.main_budget.error else
                 provider_step.error["code"] if provider_step.error is not None else
                 provider_step.result.error_code or ("LLM_UNAVAILABLE" if exhausted else "LLM_ERROR"),
@@ -2466,7 +2471,7 @@ async def _record_step_reply(r: _Run) -> "_StepFlow | None":
         r.assistant_info,
         user_id=r.user_id,
         run_fence=r.run_fence,
-        session_tokens=last_finished_tokens,
+        session_tokens=last_finished_tokens if r.provider_step.result.usage else None,
     )
 
     # Only a step that would carry on is stopped for stalling: a stop, a

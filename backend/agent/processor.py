@@ -23,6 +23,7 @@ through ``agent/context_pressure.py``.
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing
 import copy
 import functools
 import hashlib
@@ -479,6 +480,8 @@ async def process_step(
         await _validate_tool_calls(s)
         await _run_tool_calls(s)
     except InterruptedStream as interrupted:
+        if interrupted.usage is not None:
+            s.finish_event["usage"] = interrupted.usage
         if attempt_parts is not None:
             attempt_parts.text_id, attempt_parts.reasoning_id = s.text_part_id, s.reasoning_part_id
         return await _on_step_error(s, interrupted.error,
@@ -508,7 +511,7 @@ async def _open_step(s: _Step, attempt_parts: StreamAttemptParts | None) -> None
     s.text_checkpoint_at = 0.0
     s.reasoning_checkpoint_at = 0.0
     s.pending_tool_calls = []      # collected during the stream, executed after
-    s.finish_event = {"usage": {"input": 0, "output": 0, "total": 0}}
+    s.finish_event = {}
     s.finish_reason = "unknown"
     # The finish event said the reply was cut at the output limit and kept.
     s.completed_tool_parts = []
@@ -585,40 +588,43 @@ async def _stream_response(s: _Step) -> None:
     s.ctx.message_id = s.assistant_info.id
     s.questions_waiting = False
 
-    async for event in _iter_until_abort(provider_events(_open_provider_stream(s)), s.abort):
-        if event.get("trajectory_context") is not None:
-            recording.attach(s.ctx, event["trajectory_context"])
-        # Only the transport classifier may request withdrawal after progress.
-        # Failures while persisting a card or dispatching tools are never replayed.
-        event_type = event["type"]
-        if event_type != "error":
-            s.provider_event_received = True
-        if event_type == "reasoning_delta":
-            await _on_reasoning_delta(s, event)
+    async with aclosing(_iter_until_abort(provider_events(_open_provider_stream(s)), s.abort)) as events:
+        async for event in events:
+            if event.get("trajectory_context") is not None:
+                recording.attach(s.ctx, event["trajectory_context"])
+            # Only the transport classifier may request withdrawal after progress.
+            # Failures while persisting a card or dispatching tools are never replayed.
+            event_type = event["type"]
+            if event_type != "error":
+                s.provider_event_received = True
+            if event_type == "reasoning_delta":
+                await _on_reasoning_delta(s, event)
 
-        elif event_type == "text_delta":
-            await _on_text_delta(s, event)
+            elif event_type == "text_delta":
+                await _on_text_delta(s, event)
 
-        elif event_type in {"native_search_started", "native_search_result"}:
-            await _on_native_search(s, event)
+            elif event_type in {"native_search_started", "native_search_result"}:
+                await _on_native_search(s, event)
 
-        elif event_type == "native_tool_revealed":
-            await _on_native_tool_revealed(s, event)
+            elif event_type == "native_tool_revealed":
+                await _on_native_tool_revealed(s, event)
 
-        elif event_type == "tool_call_start":
-            await _on_tool_call_start(s, event)
+            elif event_type == "tool_call_start":
+                await _on_tool_call_start(s, event)
 
-        elif event_type == "tool_call_args_delta":
-            await _on_tool_call_args_delta(s, event)
+            elif event_type == "tool_call_args_delta":
+                await _on_tool_call_args_delta(s, event)
 
-        elif event_type == "tool_call":
-            await _on_tool_call(s, event)
+            elif event_type == "tool_call":
+                await _on_tool_call(s, event)
 
-        elif event_type == "finish":
-            await _on_finish(s, event)
+            elif event_type == "finish":
+                await _on_finish(s, event)
 
-        elif event_type == "error":
-            await _on_error_event(s, event)
+            elif event_type == "error":
+                await _on_error_event(s, event)
+    if s.abort.is_set() and s.finish_reason == "unknown":
+        s.finish_reason = "aborted"
 
 
 def _waiting_outcome(s: _Step, tool_part, suspended):
@@ -663,6 +669,9 @@ def _open_provider_stream(s: _Step):
         tool_choice=s.tool_choice,
         cache_key=s.prompt_cache_key,
         prompt_tokens=s.prompt_tokens,
+        # One attempt owns this dictionary. Closing a stopped stream cannot yield
+        # a terminal event, but settlement can still hand its receipt to the step.
+        on_usage_settled=lambda usage: s.finish_event.update(usage=usage),
     )
 
 
@@ -934,6 +943,8 @@ async def _on_finish(s: _Step, event) -> None:
 
 async def _on_error_event(s: _Step, event) -> None:
     """An error envelope: a context overflow asks for compaction, anything else is raised."""
+    if event.get("usage") is not None:
+        s.finish_event["usage"] = event["usage"]
     error = event["error"]
     if is_context_overflow(str(error)):
         await _assert_current(s)
@@ -978,6 +989,7 @@ async def _close_stream(s: _Step) -> StepResult | None:
         return StepResult(
             outcome=StepOutcome.RETRY,
             retry_reason="Empty model response",
+            usage=s.finish_event.get("usage") or {},
             error="The model returned an empty response",
             duration=time.time() - s.step_start_time,
         )
@@ -1617,6 +1629,7 @@ async def _on_step_error(s: _Step, e: Exception, *, interrupted: bool = False) -
         return StepResult(
             outcome=StepOutcome.RETRY,
             retry_reason=retry_msg,
+            usage=s.finish_event.get("usage") or {},
             retry_error=e,
             interrupted=interrupted,
             error=STREAM_INTERRUPTED_MESSAGE if interrupted else error_message,
@@ -1634,6 +1647,7 @@ async def _on_step_error(s: _Step, e: Exception, *, interrupted: bool = False) -
         outcome=StepOutcome.ERROR,
         error=public_message,
         error_code=error_code,
+        usage=s.finish_event.get("usage") or {},
         duration=time.time() - s.step_start_time,
     )
 

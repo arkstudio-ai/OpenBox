@@ -976,3 +976,77 @@ async def test_wire_name_executes_under_canonical_permission_identity(monkeypatc
 
     assert authorized == [canonical]
     assert executed == [{"value": 1}]
+
+
+@pytest.mark.parametrize("error,partial,expected", [
+    (ValueError("invalid response"), True, StepOutcome.ERROR),
+    (RetryableError("gateway unavailable", status_code=503), False, StepOutcome.RETRY),
+    (RetryableError("connection lost", status_code=503), True, StepOutcome.ERROR),
+])
+async def test_failed_attempt_reports_its_terminal_usage(monkeypatch, error, partial, expected):
+    usage = {"input": 100, "output": 9, "total": 109, "cache_read": 0, "cost": .5, "credits": "0.50"}
+    events = [{"type": "text_delta", "text": "partial"}] if partial else []
+    result = await run(monkeypatch, events=[*events, {"type": "error", "error": error, "usage": usage}])
+    assert result.outcome is expected
+    assert result.usage == usage
+
+
+@pytest.mark.parametrize("stop", ["user", "shutdown", "revoked"])
+@pytest.mark.parametrize("metered", [False, True])
+async def test_cancelled_provider_receipt_belongs_to_its_attempt(monkeypatch, stop, metered):
+    from unittest.mock import AsyncMock
+    from agent.model import llm
+    from question.runtime import RunRevoked
+
+    abort, observed, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    usage = {"input": 100, "output": 0, "total": 100, "cache_read": 0}
+    billed = AsyncMock(return_value="0.25")
+
+    class Meter:
+        finished = False
+
+        async def finish(self, receipt):
+            assert not self.finished
+            self.finished = True
+            return await billed(receipt)
+
+    async def provider(*args, **kwargs):
+        yield {"type": "usage", "usage": usage}
+        observed.set()
+        await release.wait()
+        raise RunRevoked(SimpleNamespace(run_id="cancelled-attempt"), "superseded", "request")
+
+    monkeypatch.setattr(llm, "_admit", AsyncMock())
+    monkeypatch.setattr(llm, "_start_meter", AsyncMock(return_value=Meter() if metered else None))
+    monkeypatch.setattr(llm, "capture_billing", AsyncMock())
+    monkeypatch.setattr(llm, "active_request", lambda _ctx: None)
+    monkeypatch.setattr(llm, "_needs_responses_api", lambda _model: False)
+    monkeypatch.setattr(llm, "_stream_litellm_direct", provider)
+    writes = AsyncMock()
+    for name in ("save_part", "update_message_info", "update_session"):
+        monkeypatch.setattr(P, name, writes)
+
+    task = asyncio.create_task(process_step(
+        session_id="s1", user_id="u1", session=None, agent_def=AgentDef(name="build", description="test"),
+        system=[], llm_messages=[], tools={}, model_id="test/model", ctx=Ctx(), hooks=None,
+        assistant_info=Info(), sandbox=None, abort=abort, doom_loop_history=[],
+    ))
+    await asyncio.wait_for(observed.wait(), timeout=2)
+    if stop == "user":
+        abort.set()
+        result = await asyncio.wait_for(task, timeout=2)
+        assert result.finish_reason == "aborted"
+        assert result.usage == ({**usage, "cost": .25, "credits": "0.25"} if metered else usage)
+    elif stop == "shutdown":
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        release.set()
+        with pytest.raises(RunRevoked):
+            await task
+    writes.assert_not_awaited()
+    if metered:
+        billed.assert_awaited_once_with(usage)
+    else:
+        billed.assert_not_awaited()

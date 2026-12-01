@@ -821,3 +821,50 @@ async def test_cancelled_waiters_release_completed_collections(keep_reader):
     assert not registry._inflight
     assert provider.observe_calls == len(scopes)
     await registry.dispose()
+
+
+@pytest.mark.parametrize("phase", ["revision", "observe"])
+async def test_dispose_cancels_waiting_observation_and_cannot_refill_caches(phase, monkeypatch):
+    registry = SkillRegistry()
+    provider = MemoryProvider("memory", 10)
+    registry.register(provider)
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def waiting(scope):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr(provider, phase, waiting)
+    scope = ScopeKey(user_id="owner")
+    observation = asyncio.create_task(registry.snapshot(scope))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    await asyncio.wait_for(registry.dispose(), timeout=2)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(observation, timeout=2)
+    assert cancelled.is_set() and provider.disposed
+    assert not registry._inflight and not registry._cache and not registry._lkg
+    with pytest.raises(RuntimeError, match="disposed"):
+        await registry.snapshot(scope)
+
+
+async def test_concurrent_desktop_observations_keep_their_own_availability():
+    from skill.provider import catalogue_observation
+
+    sandbox = ScopedSandbox("alice")
+    registry = SkillRegistry()
+    registry.register(SandboxCatalogueSkillProvider(sandbox))
+    scope = ScopeKey(user_id="alice")
+    try:
+        ready = {"generation": "one", "skills": [{"name": "remote", "description": "Ready"}]}
+        with catalogue_observation(sandbox, "available", ready):
+            online = asyncio.create_task(registry.snapshot(scope))
+        with catalogue_observation(sandbox, "unavailable", None):
+            offline = asyncio.create_task(registry.snapshot(scope))
+        complete, incomplete = await asyncio.gather(online, offline)
+        assert complete.complete and complete.selection("remote") is not None
+        assert not incomplete.complete and incomplete.for_explicit_input().selection("remote") is None
+    finally:
+        await registry.dispose()

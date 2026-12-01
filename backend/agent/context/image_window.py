@@ -233,6 +233,9 @@ async def resolve_images(messages: list[dict], model_id: str | None = None, *,
             continue
         resolved = []
         for ref in images:
+            if isinstance(ref, str) and ref.startswith("data:image/"):
+                resolved.append(ref)
+                continue
             if not isinstance(ref, dict):
                 continue
             key = cache_key(ref)

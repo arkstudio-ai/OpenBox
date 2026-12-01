@@ -40,6 +40,8 @@ class CompactionConfig(BaseModel):
     threshold_ratio: float = Field(default=0.8, gt=0, lt=1)
     retain_ratio: float = Field(default=0.16, ge=0, lt=1)
     max_tokens: int = Field(default=8192, ge=256)
+    # Total summary requests for one replacement, including intermediate merges and retries.
+    max_requests: int = Field(default=64, ge=1, le=256)
     max_retries: int = Field(default=1, ge=0, le=4)
     reserved: int | None = Field(default=None, ge=0)
     # How much recent history survives a compaction verbatim instead of being

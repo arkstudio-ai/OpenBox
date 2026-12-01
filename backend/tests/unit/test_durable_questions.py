@@ -156,7 +156,10 @@ async def test_ask_persists_and_returns_without_a_waiter(state):
     assert not hasattr(q, "_pending")
 
 
-async def test_waiting_releases_execution_and_quota(state):
+async def test_waiting_releases_execution_and_quota(state, monkeypatch):
+    from unittest.mock import AsyncMock
+    terminal = AsyncMock(wraps=runtime._record_run_terminal)
+    monkeypatch.setattr(runtime, "_record_run_terminal", terminal)
     ticket = await runtime.start_run("s1", "u1")
     token = runtime.current_run.set(ticket)
     try:
@@ -167,8 +170,20 @@ async def test_waiting_releases_execution_and_quota(state):
         runtime.current_run.reset(token)
     assert (await read(Session, "s1")).status == "waiting_input"
     assert (await read(SessionExecution, "s1")).run_id is None
+    assert terminal.await_count == 1 and terminal.await_args.kwargs["status"] == "waiting"
     from db.repository.session_repo import PgSessionRepo
     assert await PgSessionRepo().count_busy("u1") == 0
+
+
+async def test_user_stop_records_one_cancellation_even_when_the_old_worker_finishes(state, monkeypatch):
+    from unittest.mock import AsyncMock
+    terminal = AsyncMock(wraps=runtime._record_run_terminal)
+    monkeypatch.setattr(runtime, "_record_run_terminal", terminal)
+    ticket = await runtime.start_run("s1", "u1")
+    await runtime.cancel_session("s1", "u1", expected_run_id=ticket.run_id)
+    await runtime.finish_run(ticket, completed=True)
+    assert (await read(Session, "s1")).status == "idle"
+    assert terminal.await_count == 1 and terminal.await_args.kwargs["status"] == "cancelled"
 
 
 async def test_answer_is_durable_idempotent_and_completed_tool_not_replayed(state):

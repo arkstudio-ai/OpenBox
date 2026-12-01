@@ -470,7 +470,7 @@ class SkillRegistry:
         self._cache: OrderedDict[tuple[Any, ...], _CacheEntry] = OrderedDict()
         # Keyed by scope (legacy rule) or (scope, rule); see _lkg_key.
         self._lkg: OrderedDict[Any, SkillCatalogSnapshot] = OrderedDict()
-        self._inflight: dict[tuple[Any, ...], asyncio.Task[SkillCatalogSnapshot]] = {}
+        self._inflight: dict[tuple[Any, ...], asyncio.Task] = {}
         self._epoch = 0
         self._ttl_seconds = ttl_seconds
         self._max_cache_entries = max_cache_entries
@@ -574,6 +574,25 @@ class SkillRegistry:
             *(provider.dispose() for provider in providers), return_exceptions=True
         )
 
+    async def _observe_once(self, key, observe):
+        """Coalesce overlapping I/O and own it until registry teardown."""
+        task = self._inflight.get(key)
+        if task is None or task.done():
+            task = asyncio.create_task(observe())
+            self._inflight[key] = task
+
+            def collected(done: asyncio.Task) -> None:
+                if self._inflight.get(key) is done:
+                    del self._inflight[key]
+                if not done.cancelled():
+                    done.exception()  # The last waiter may already have left.
+
+            task.add_done_callback(collected)
+        result = await asyncio.shield(task)
+        if self._disposed:
+            raise RuntimeError("SkillRegistry is disposed")
+        return result
+
     async def _revisions(
         self, scope: ScopeKey
     ) -> tuple[tuple[tuple[str, str], ...], tuple[SkillDiagnostic, ...], bool]:
@@ -643,7 +662,12 @@ class SkillRegistry:
         revision_diagnostics: tuple[SkillDiagnostic, ...] = ()
         for _attempt in range(2):
             observed_epoch = self._epoch
-            revisions, revision_diagnostics, complete_revisions = await self._revisions(scope)
+            # A resolution can supply its own desktop observation, including an
+            # outage. Only observers sharing that input may share the revision I/O.
+            observation_key = ("revision", scope, observed_epoch, id(_catalogue_observation.get()))
+            revisions, revision_diagnostics, complete_revisions = await self._observe_once(
+                observation_key, lambda: self._revisions(scope)
+            )
             if observed_epoch == self._epoch:
                 epoch = observed_epoch
                 break
@@ -685,21 +709,9 @@ class SkillRegistry:
             self._cache.move_to_end(key)
             return cached.snapshot
 
-        task = self._inflight.get(key)
-        if task is None:
-            task = asyncio.create_task(
-                self._collect(scope, revisions, revision_diagnostics, epoch, precedence)
-            )
-            self._inflight[key] = task
-
-            def collected(done: asyncio.Task) -> None:
-                if self._inflight.get(key) is done:
-                    del self._inflight[key]
-                if not done.cancelled():
-                    done.exception()  # The last waiter may already have left.
-
-            task.add_done_callback(collected)
-        result = await asyncio.shield(task)
+        result = await self._observe_once(
+            key, lambda: self._collect(scope, revisions, revision_diagnostics, epoch, precedence)
+        )
         if result.complete:
             prepared.update(key=key, snapshot=result)
         return result
@@ -726,6 +738,8 @@ class SkillRegistry:
             *(provider.observe(scope) for _, provider in providers),
             return_exceptions=True,
         )
+        if self._disposed:
+            raise RuntimeError("SkillRegistry is disposed")
         observations: list[tuple[SkillProvider, SkillProviderSnapshot]] = []
         diagnostics = list(revision_diagnostics)
         complete = not revision_diagnostics
@@ -1048,7 +1062,9 @@ class SkillRegistry:
         if provider is None:
             raise SkillSnapshotStale("Selected Skill provider is no longer registered")
         before = await provider.revision(snapshot.scope)
-        if before != selection.provider_revision:
+        if self._disposed:
+            raise RuntimeError("SkillRegistry is disposed")
+        if provider is not self._providers.get(selection.provider_id) or before != selection.provider_revision:
             self._invalidate_local(snapshot.scope)
             raise SkillSnapshotStale(
                 f"Skill provider {selection.provider_id!r} changed after selection"
@@ -1059,7 +1075,9 @@ class SkillRegistry:
             revision=selection.provider_revision,
         )
         after = await provider.revision(snapshot.scope)
-        if after != selection.provider_revision:
+        if self._disposed:
+            raise RuntimeError("SkillRegistry is disposed")
+        if provider is not self._providers.get(selection.provider_id) or after != selection.provider_revision:
             self._invalidate_local(snapshot.scope)
             raise SkillSnapshotStale(
                 f"Skill provider {selection.provider_id!r} changed while loading"
@@ -1683,8 +1701,9 @@ class PersonalLibrarySkillProvider:
         if loader is None:
             from skill.user_library import list_owned_skills
 
-            loader = list_owned_skills
-        rows = await loader(scope.user_id)
+            rows = await list_owned_skills(scope.user_id, catalogue_only=True)
+        else:
+            rows = await loader(scope.user_id)
         if len(rows) > _MAX_PROVIDER_CANDIDATES:
             raise ValueError("Personal Skill library exceeds the candidate limit")
         detached = tuple(

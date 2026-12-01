@@ -30,7 +30,7 @@ class StepResult:
     finish_reason: str = "unknown"
     text: str = ""
     reasoning: str = ""
-    usage: dict = field(default_factory=lambda: {"input": 0, "output": 0, "total": 0})
+    usage: dict = field(default_factory=dict)
     # Completed tool parts from this step, appended to the loop's doom-loop
     # history. Returned rather than mutated so the step owns no shared state.
     completed_tool_parts: list = field(default_factory=list)

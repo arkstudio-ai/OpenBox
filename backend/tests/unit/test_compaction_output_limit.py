@@ -115,3 +115,24 @@ async def test_chunk_summary_cut_at_limit_is_retried_shorter(monkeypatch):
     assert requests[1][:-1] == requests[0][:-1]
     assert "<platform_context>" in requests[0][0]["content"]
     assert "cut off at the" in requests[1][-1]["content"]
+
+
+async def test_final_output_limit_retry_obeys_compaction_request_budget(state, monkeypatch):
+    from core.config import get_config
+
+    ids = await _seed("s1", "u1", turns=5)
+    await compaction.create_compaction("s1", auto=False, user_id="u1")
+    monkeypatch.setattr(get_config().compaction, "max_requests", 1)
+    calls = []
+
+    async def provider(**kwargs):
+        calls.append(kwargs["billing_kind"])
+        yield {"type": "finish", "reason": "length", "usage": {"input": 20, "output": 10, "total": 30}}
+
+    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    await compaction.process_compaction("s1", await get_messages("s1", user_id="u1"), "test/main",
+                                        auto=False, user_id="u1")
+    attempt = next(m for m in await get_messages("s1", user_id="u1") if m.summary)
+    assert calls == ["compaction"] and not attempt.finish and attempt.tokens.total == 30
+    surface = await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
+    assert set(ids) <= {message.id for message in surface.messages}

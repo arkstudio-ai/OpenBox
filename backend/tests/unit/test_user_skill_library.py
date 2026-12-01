@@ -992,3 +992,90 @@ async def test_old_personal_archive_recovers_picker_policy_without_a_desktop(lib
     row, = [row for row in await list_owned_skills(owner) if row["name"] == name]
     assert row["user_invocable"] is False and row["model_invocable"] is True
     assert "PRIVATE_ARCHIVE" not in str(row)
+
+
+async def test_owned_directory_and_warm_registry_read_no_package_bytes(library_users):
+    import asyncio
+    import re
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from db.models.user_skill import UserSkill
+    from skill.provider import PersonalLibrarySkillProvider, SandboxCatalogueSkillProvider, ScopeKey, SkillRegistry
+
+    owner = library_users["alice_id"]
+    scope = ScopeKey(user_id=owner)
+    data = b"x" * 65_536
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        workspace = await db.scalar(select(User.default_workspace_id).where(User.id == owner))
+        for index in range(100):
+            name = f"sample-{index}"
+            db.add(UserSkill(
+                id=f"{library_users['suffix']}-{index}", owner_id=owner, workspace_id=workspace,
+                name=name, install_dir=name, archive_data=data, published_archive_data=data,
+                archive_sha256="a" * 64, archive_size=len(data), created_at=now, updated_at=now,
+                metadata_data={"model_invocable": True, "user_invocable": True},
+            ))
+    desktop = SimpleNamespace(list_skills=AsyncMock(return_value=[{"name": "sample-0", "description": "Sample"}]))
+    registry = SkillRegistry(ttl_seconds=60)
+    registry.register(PersonalLibrarySkillProvider(SandboxCatalogueSkillProvider(desktop)))
+    try:
+        rows, direct_sql = await _capture_sql(lambda: list_owned_skills(owner))
+        cold, cold_sql = await _capture_sql(lambda: registry.snapshot(scope))
+        hot, hot_sql = await _capture_sql(lambda: registry.snapshot(scope))
+        peers, concurrent_sql = await _capture_sql(
+            lambda: asyncio.gather(*(registry.snapshot(scope) for _ in range(20)))
+        )
+        assert len(rows) == 100 and all(row["restore_available"] for row in rows)
+        assert cold.complete and cold.selection("sample-0") is not None
+        assert hot is cold and all(peer is cold for peer in peers)
+        for statements, expected in ((direct_sql, 1), (cold_sql, 2), (hot_sql, 1), (concurrent_sql, 1)):
+            reads = [query for query in statements if query.lstrip().upper().startswith("SELECT")]
+            assert len(reads) == expected
+            # Presence and length are scalar expressions; neither ZIP itself may be selected.
+            assert all(not re.search(r"user_skills\.(?:published_)?archive_data\s*(?:,|AS\b|FROM\b)",
+                                     query, re.I) for query in reads)
+    finally:
+        await registry.dispose()
+
+
+async def test_old_draft_policy_reads_only_its_archive_once_and_preserves_release(library_users):
+    import io
+    import zipfile
+    from hashlib import sha256
+
+    from db.models.user_skill import UserSkill
+    from skill import user_library
+
+    owner = library_users["alice_id"]
+    name = f"old-{library_users['suffix']}"
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as bundle:
+        bundle.writestr(f"{name}/SKILL.md", "---\nuser-invocable: false\n---\nprivate instructions")
+    archive = data.getvalue()
+    created = await upsert_personal_snapshot(owner, {"name": name}, archive)
+    released = await publish_personal_skill(owner, name)
+    async with get_db_session() as db:
+        row = await db.get(UserSkill, created["id"])
+        # A release created before either invocation flag was recorded.
+        metadata = {k: v for k, v in row.metadata_data.items() if k not in {"archive_invocation_policy", "model_invocable", "user_invocable"}}
+        row.metadata_data = metadata
+        row.published_metadata_data = metadata
+    user_library._archived_policies.pop((sha256(archive).hexdigest(), name), None)
+    cold, reads = await _capture_sql(lambda: list_owned_skills(owner, catalogue_only=True))
+    hot, warm_reads = await _capture_sql(lambda: list_owned_skills(owner, catalogue_only=True))
+    assert cold == hot and len(hot) == 1
+    assert hot[0]["model_invocable"] is True and hot[0]["user_invocable"] is False
+    queries = [q for q in reads if q.lstrip().upper().startswith("SELECT")]
+    assert len(queries) == 2 and "user_skills.archive_data" in queries[1]
+    assert "published_archive_data" not in queries[1]
+    assert all("archive_data" not in query for query in warm_reads)
+    unchanged = await upsert_personal_snapshot(owner, {"name": name}, archive)
+    assert unchanged["version"] == created["version"] and not unchanged["has_unpublished_changes"]
+    assert (await publish_personal_skill(owner, name))["published_version"] == released["published_version"]
+    await upsert_personal_snapshot(owner, {"name": name, "description": "edited"}, archive)
+    reverted = await upsert_personal_snapshot(owner, {"name": name}, archive)
+    assert not reverted["has_unpublished_changes"]
+    assert (await publish_personal_skill(owner, name))["published_version"] == released["published_version"]

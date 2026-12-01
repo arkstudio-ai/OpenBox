@@ -386,6 +386,8 @@ async def roll_assistant_history(
     from agent.context.compaction import input_waiting, rolling_summary_due
     if not await rolling_summary_due(session_id, user_id):
         return
+    current = await get_session(session_id, user_id=user_id)
+    previous = current.status if current is not None else SessionStatus.IDLE
     # Not "auto": no continuation input follows the summary.
     request = await create_compaction(
         session_id, auto=False, user_id=user_id, messages=list(messages),
@@ -414,16 +416,14 @@ async def roll_assistant_history(
             except Exception:
                 pass
 
-    relay = asyncio.create_task(relay_stop())
-    yielding = asyncio.create_task(yield_to_input())
+    await set_session_status(session_id, SessionStatus.COMPACTING, user_id=user_id,
+                             generation=generation, run_fence=run_fence)
+    monitors = []
     deadline = asyncio.get_running_loop().call_later(ASSISTANT_ROLLING_SECONDS, stop.set)
-    # Maintenance, not the settled turn's budget.
     budget_token = budget.set(None)
-    current = await get_session(session_id, user_id=user_id)
-    previous = current.status if current is not None else SessionStatus.IDLE
     try:
-        await set_session_status(session_id, SessionStatus.COMPACTING, user_id=user_id,
-                                 generation=generation, run_fence=run_fence)
+        monitors.append(asyncio.create_task(relay_stop()))
+        monitors.append(asyncio.create_task(yield_to_input()))
         await process_compaction(
             session_id, list(messages), model_id, auto=False, user_id=user_id,
             run_fence=run_fence, prefix=prefix, build_messages=build_messages,
@@ -432,10 +432,13 @@ async def roll_assistant_history(
     finally:
         budget.reset(budget_token)
         deadline.cancel()
-        relay.cancel()
-        yielding.cancel()
-        await set_session_status(session_id, previous, user_id=user_id,
-                                 generation=generation, run_fence=run_fence)
+        for task in monitors:
+            task.cancel()
+        try:
+            await asyncio.gather(*monitors, return_exceptions=True)
+        finally:
+            await set_session_status(session_id, previous, user_id=user_id,
+                                     generation=generation, run_fence=run_fence)
 
 
 def _find_pending_compaction(msgs: list[MessageWithParts]) -> tuple | None:

@@ -18,12 +18,13 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from hashlib import sha256
+from itertools import groupby
 from typing import Any
 
 from sqlalchemy import ColumnElement, and_, delete, func, literal, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import defer, load_only
 from sqlalchemy.sql import Subquery
 
 from core.identifier import ascending
@@ -208,20 +209,16 @@ def _has_release_snapshot(row: UserSkill) -> bool:
     return row.published_archive_data is not None
 
 
-def _publication_status(row: UserSkill) -> str:
-    """The author-facing state of a row: published, withdrawn, or neither."""
-    if _has_published_snapshot(row):
-        return PUBLISHED
-    if row.status == WITHDRAWN and _has_release_snapshot(row):
-        return WITHDRAWN
-    return UNPUBLISHED
+def _publication_status(status: str, released: bool) -> str:
+    return status if released and status in (PUBLISHED, WITHDRAWN) else UNPUBLISHED
 
 
-def _has_unpublished_changes(row: UserSkill) -> bool:
-    """Compare the current draft with the immutable public release."""
-    if not _has_published_snapshot(row):
-        return True
-    return _release_differs_from_draft(row)
+def _same_snapshot_metadata(left, right):
+    # Indexing an old ZIP's invocation policy changes no authored metadata.
+    return left == right or (
+        {k: v for k, v in left.items() if k != "archive_invocation_policy"}
+        == {k: v for k, v in right.items() if k != "archive_invocation_policy"}
+    )
 
 
 def _release_differs_from_draft(row: UserSkill) -> bool:
@@ -230,8 +227,6 @@ def _release_differs_from_draft(row: UserSkill) -> bool:
     Deliberately blind to ``status``: re-submitting a withdrawn package that
     nobody edited must not burn a version number for an identical release.
     """
-    if not _has_release_snapshot(row):
-        return True
     return (
         row.name != row.published_name
         or row.install_dir != row.published_install_dir
@@ -239,7 +234,7 @@ def _release_differs_from_draft(row: UserSkill) -> bool:
         or row.icon != row.published_icon
         or row.archive_sha256 != row.published_archive_sha256
         or row.archive_size != row.published_archive_size
-        or (row.metadata_data or {}) != (row.published_metadata_data or {})
+        or not _same_snapshot_metadata(row.metadata_data or {}, row.published_metadata_data or {})
     )
 
 
@@ -248,27 +243,49 @@ def _release_differs_from_draft(row: UserSkill) -> bool:
 _archived_policies: OrderedDict[tuple[str, str], dict[str, bool]] = OrderedDict()
 
 
-def _stored_policy(metadata, archive, digest, install_dir):
-    if ("model_invocable" in metadata or "user_invocable" in metadata or not archive or not digest):
+def _known_policy(metadata, digest, install_dir):
+    if "model_invocable" in metadata or "user_invocable" in metadata or not digest:
         return catalogue_policy(metadata)
+    index = metadata.get("archive_invocation_policy")
+    if (isinstance(index, dict) and index.get("digest") == digest and index.get("directory") == install_dir
+            and isinstance(index.get("model_invocable"), bool) and isinstance(index.get("user_invocable"), bool)):
+        return {"model_invocable": index["model_invocable"], "user_invocable": index["user_invocable"]}
     key = (digest, install_dir)
-    if key not in _archived_policies:
-        from skill.archive import personal_skill_manifest
-        try:
-            policy = catalogue_policy({"content": personal_skill_manifest(archive, install_dir)})
-        except (ValueError, OSError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error):
-            policy = {"model_invocable": False, "user_invocable": False}
-        _archived_policies[key] = policy
-        if len(_archived_policies) > 1024:
-            _archived_policies.popitem(last=False)
-    _archived_policies.move_to_end(key)
-    return _archived_policies[key]
+    policy = _archived_policies.get(key)
+    if policy is not None:
+        _archived_policies.move_to_end(key)
+    return policy
 
 
-def _snapshot_dict(row: UserSkill, *, include_archive: bool = False) -> dict[str, Any]:
+def _stored_policy(metadata, archive, digest, install_dir):
+    if not archive:
+        return catalogue_policy(metadata)
+    policy = _known_policy(metadata, digest, install_dir)
+    if policy is not None:
+        return policy
+    from skill.archive import personal_skill_manifest
+    try:
+        policy = catalogue_policy({"content": personal_skill_manifest(archive, install_dir)})
+    except (ValueError, OSError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error):
+        policy = {"model_invocable": False, "user_invocable": False}
+    _archived_policies[digest, install_dir] = policy
+    if len(_archived_policies) > 1024:
+        _archived_policies.popitem(last=False)
+    return policy
+
+
+def _snapshot_dict(
+    row: UserSkill, *, include_archive: bool = False, released: bool | None = None,
+    has_draft: bool | None = None, policy: dict[str, bool] | None = None,
+) -> dict[str, Any]:
     metadata = row.metadata_data or {}
-    released = _has_release_snapshot(row)
-    publication_status = _publication_status(row)
+    if released is None:
+        released = _has_release_snapshot(row)
+    if has_draft is None:
+        has_draft = bool(row.archive_data)
+    if policy is None:
+        policy = _stored_policy(metadata, row.archive_data, row.archive_sha256, row.install_dir)
+    publication_status = _publication_status(row.status, released)
     result: dict[str, Any] = {
         "id": row.id,
         "library_id": row.id,
@@ -293,10 +310,10 @@ def _snapshot_dict(row: UserSkill, *, include_archive: bool = False) -> dict[str
         "published_version": row.published_version if released else None,
         "archive_size": row.archive_size,
         "published_archive_size": row.published_archive_size if released else None,
-        "has_unpublished_changes": _has_unpublished_changes(row),
-        "restore_available": bool(row.archive_data) and not metadata.get("admin_restore_disabled", False),
+        "has_unpublished_changes": publication_status != PUBLISHED or _release_differs_from_draft(row),
+        "restore_available": has_draft and not metadata.get("admin_restore_disabled", False),
         "homepage": metadata.get("homepage", ""),
-        **_stored_policy(metadata, row.archive_data, row.archive_sha256, row.install_dir),
+        **policy,
         "requires_mcp": list(metadata.get("requires_mcp") or []),
         "files": list(metadata.get("files") or []),
         "created_at": _iso(row.created_at),
@@ -421,7 +438,7 @@ def _apply_snapshot(
         or row.icon != icon
         or row.archive_sha256 != archive_sha256
         or row.archive_size != len(archive_data)
-        or (row.metadata_data or {}) != metadata
+        or not _same_snapshot_metadata(row.metadata_data or {}, metadata)
     )
     if not changed:
         return
@@ -475,6 +492,11 @@ async def upsert_personal_snapshot(
     icon = _optional_text(skill_info.get("icon"), limit=16)
     digest = sha256(archive).hexdigest()
     metadata = _snapshot_metadata(skill_info)
+    if "model_invocable" not in metadata and "user_invocable" not in metadata:
+        metadata["archive_invocation_policy"] = {
+            "digest": digest, "directory": install_dir,
+            **_stored_policy(metadata, archive, digest, install_dir),
+        }
     now = _now()
 
     async def save(*, retry: bool) -> dict[str, Any]:
@@ -573,44 +595,96 @@ async def get_owned_skill(
         return _snapshot_dict(row, include_archive=include_archive) if row else None
 
 
-async def list_owned_skills(
-    user_id: str, workspace_id: str | None = None
-) -> list[dict[str, Any]]:
-    """List a user's durable draft snapshots using a JSON-stable contract.
-
-    Archive bytes and hashes are intentionally absent.  A restore path first
-    discovers entries here, then fetches one owner-only snapshot through
-    :func:`get_owned_skill` with ``include_archive=True``.
-    """
-    user_id = _required_text(user_id, "user_id")
-    async with get_db_session() as session:
-        rows = list(
-            (
-                await session.execute(
-                    select(UserSkill)
-                    .where(
-                        UserSkill.owner_id == user_id,
-                        *([UserSkill.workspace_id == workspace_id] if workspace_id else []),
-                    )
-                    .order_by(UserSkill.updated_at.desc(), UserSkill.id.desc())
-                )
-            ).scalars()
+async def _listing_policies(
+    session: AsyncSession, user_id: str, rows: Sequence[UserSkill],
+) -> dict[str, dict[str, bool]]:
+    """Read old manifests only when their exact package policy is unknown."""
+    policies = {}
+    missing = {}
+    for row in rows:
+        policy = _known_policy(row.metadata_data or {}, row.archive_sha256, row.install_dir)
+        if policy is not None:
+            policies[row.id] = policy
+        else:
+            missing[row.id] = row
+            # A replacement or deleted archive cannot supply this revision's permission.
+            policies[row.id] = {"model_invocable": False, "user_invocable": False}
+    ids = list(missing)
+    for start in range(0, len(ids), 200):
+        archives = await session.stream(
+            select(UserSkill.id, UserSkill.archive_sha256, UserSkill.archive_data)
+            .where(UserSkill.owner_id == user_id, UserSkill.id.in_(ids[start:start + 200]))
+            .execution_options(yield_per=1)
         )
+        try:
+            async for identity, digest, archive in archives:
+                row = missing[identity]
+                if digest == row.archive_sha256:
+                    policies[identity] = _stored_policy(row.metadata_data or {}, archive, digest, row.install_dir)
+        finally:
+            await archives.close()
+    return policies
+
+
+async def list_owned_skills(
+    user_id: str, workspace_id: str | None = None, *, catalogue_only: bool = False,
+) -> list[dict[str, Any]]:
+    """Read the owner's directory and its current experience-backed grants together.
+
+    The provider needs only identity, revision, and invocation flags. The
+    management listing also projects release/restore state without fetching ZIPs.
+    """
     from db.models.memory_protocol import MemoryExperience
     from memory.policy import resolve_access_scope
     from memory.experiences import sources_current
-    result = []
+
+    user_id = _required_text(user_id, "user_id")
+    statement = (
+        select(UserSkill, MemoryExperience.id, MemoryExperience.state,
+               MemoryExperience.skill_hash, MemoryExperience.source_refs)
+        .outerjoin(MemoryExperience, MemoryExperience.skill_id == UserSkill.id)
+        .where(UserSkill.owner_id == user_id)
+        .order_by(UserSkill.updated_at.desc(), UserSkill.id.desc())
+    )
+    if workspace_id:
+        statement = statement.where(UserSkill.workspace_id == workspace_id)
+    if catalogue_only:
+        statement = statement.options(load_only(
+            UserSkill.id, UserSkill.workspace_id, UserSkill.name, UserSkill.install_dir,
+            UserSkill.version, UserSkill.updated_at, UserSkill.metadata_data, UserSkill.archive_sha256,
+            raiseload=True,
+        ))
+    else:
+        statement = statement.options(
+            defer(UserSkill.archive_data, raiseload=True), defer(UserSkill.published_archive_data, raiseload=True),
+        ).add_columns(
+            (func.length(UserSkill.archive_data) > 0).label("has_draft"),
+            UserSkill.published_archive_data.is_not(None).label("released"),
+        )
     async with get_db_session() as session:
-        for row in rows:
-            experience = await session.scalar(select(MemoryExperience).where(MemoryExperience.skill_id == row.id))
-            if experience is not None:
-                scope = await resolve_access_scope(session, user_id=user_id, workspace_id=row.workspace_id,
-                    include_all_projects=True)
-                if (experience.state != "enabled" or row.archive_sha256 != experience.skill_hash
-                        or not await sources_current(session, scope, experience.source_refs)):
+        listing = []
+        grants = {}
+        for _, group in groupby(await session.execute(statement), key=lambda item: item[0].id):
+            item = next(group)
+            row, experience_id, state, digest, refs = item[:5]
+            if experience_id is not None:
+                # An ambiguous binding cannot prove a single grant for this skill.
+                if next(group, None) is not None or state != "enabled" or row.archive_sha256 != digest:
                     continue
-            result.append(_snapshot_dict(row))
-    return result
+                if row.workspace_id not in grants:
+                    grants[row.workspace_id] = await resolve_access_scope(
+                        session, user_id=user_id, workspace_id=row.workspace_id, include_all_projects=True
+                    )
+                if not await sources_current(session, grants[row.workspace_id], refs):
+                    continue
+            listing.append(item)
+        policies = await _listing_policies(session, user_id, [item[0] for item in listing])
+        if catalogue_only:
+            return [{"id": row.id, "name": row.name, "install_dir": row.install_dir,
+                     "version": row.version, "updated_at": _iso(row.updated_at), **policies[row.id]}
+                    for row, *_ in listing]
+        return [_snapshot_dict(item[0], has_draft=item.has_draft, released=item.released,
+                               policy=policies[item[0].id]) for item in listing]
 
 
 def _listing_after_publish(
@@ -672,7 +746,7 @@ async def publish_personal_skill(
 async def publish_locked_snapshot(session, row: UserSkill, *, review_required: bool, publisher_is_admin: bool):
     """Publish the locked owner's row in the caller's transaction."""
     now = _now()
-    if _release_differs_from_draft(row):
+    if not _has_release_snapshot(row) or _release_differs_from_draft(row):
         row.published_name = row.name
         row.published_install_dir = row.install_dir
         row.published_description = row.description
@@ -1440,7 +1514,7 @@ async def annotate_installed_skills(
                 personal_row is not None and _has_release_snapshot(personal_row)
             )
             skill["publication_status"] = (
-                _publication_status(personal_row)
+                _publication_status(personal_row.status, released)
                 if personal_row is not None
                 else UNPUBLISHED
             )

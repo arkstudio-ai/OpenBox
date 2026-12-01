@@ -27,7 +27,7 @@ import copy as _copy
 import hashlib as _hashlib
 import hmac as _hmac
 import json as _json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import aclosing
 from typing import Any, AsyncIterator
 from urllib.parse import parse_qs as _parse_qs, urlsplit as _urlsplit
@@ -55,6 +55,7 @@ from agent.model.capabilities import (  # noqa: F401 - the table's names stay im
     reasoning_profile,
     validate_reasoning_variant,
 )
+from agent.model.stream_deadline import ModelResponseDeadline, StreamLimits
 from agent.model.chat import CHAT_COMPLETIONS, build_litellm_messages, history_has_tool_calls  # noqa: F401
 from agent.model.responses import (  # noqa: F401 - re-exported
     _FC_ID_OK,
@@ -721,6 +722,7 @@ def _model_request(
     max_output_tokens: int | None,
     native: NativeToolSearch | None = None,
     portable_fallback: bool = False,
+    limits: StreamLimits | None = None,
 ) -> ModelRequest:
     """Resolve one model call once: credentials, capabilities, reasoning, output allowance."""
     return ModelRequest(
@@ -737,7 +739,7 @@ def _model_request(
         purpose=purpose,
         cache_key=cache_key,
         trace_ctx=trace_ctx,
-        native=native, portable_fallback=portable_fallback,
+        native=native, portable_fallback=portable_fallback, limits=limits,
     )
 
 
@@ -765,6 +767,7 @@ async def _stream_responses_api(
     cache_key: str = "",
     max_output_tokens: int | None = None,
     portable_fallback: bool = False,
+    limits: StreamLimits | None = None,
 ) -> AsyncIterator[dict]:
     """Stream one request through the OpenAI Responses API (GPT-5.x reasoning)."""
     native = None
@@ -782,7 +785,7 @@ async def _stream_responses_api(
                 trace_ctx=trace_ctx,
                 purpose=purpose,
                 cache_key=cache_key,
-                max_output_tokens=max_output_tokens, portable_fallback=True,
+                max_output_tokens=max_output_tokens, portable_fallback=True, limits=limits,
             )
 
         native = NativeToolSearch(
@@ -795,7 +798,7 @@ async def _stream_responses_api(
         request = _model_request(
             model_id, system, messages, tools, variant=variant, tool_choice=tool_choice,
             trace_ctx=trace_ctx, purpose=purpose, cache_key=cache_key,
-            max_output_tokens=max_output_tokens, native=native, portable_fallback=portable_fallback,
+            max_output_tokens=max_output_tokens, native=native, portable_fallback=portable_fallback, limits=limits,
         )
     except Exception as e:
         # agent_tuning.unified_model_channel_rules: as on the Chat Completions
@@ -822,6 +825,7 @@ async def _stream_litellm_direct(
     purpose: str = "chat",
     cache_key: str = "",
     max_output_tokens: int | None = None,
+    limits: StreamLimits | None = None,
 ) -> AsyncIterator[dict]:
     """Stream one Chat Completions request through LiteLLM. Only yields stream events — no tool execution.
 
@@ -832,7 +836,7 @@ async def _stream_litellm_direct(
         request = _model_request(
             model_id, system, messages, tools, variant=variant, tool_choice=tool_choice,
             trace_ctx=trace_ctx, purpose=purpose, cache_key=cache_key,
-            max_output_tokens=max_output_tokens,
+            max_output_tokens=max_output_tokens, limits=limits,
         )
     except Exception as e:
         # This channel reports every failure as an event, resolution included.
@@ -869,7 +873,7 @@ async def _start_meter(model_id: str, ctx: ToolContext, billing_kind: str):
     return meter
 
 
-async def _settle(meter, usage, context, billing_kind: str) -> None:
+async def _settle(meter, usage, context, billing_kind: str, on_usage_settled=None) -> dict:
     """Settle ``meter`` exactly once, even if the caller is cancelled meanwhile.
 
     ``context`` is read after the charge, as the capture it names may only
@@ -877,10 +881,20 @@ async def _settle(meter, usage, context, billing_kind: str) -> None:
     """
     async def settle():
         credits = await meter.finish(usage)
+        receipt = dict(usage or {})
+        if receipt or float(credits or 0):
+            if credits is not None:
+                receipt.update(cost=float(credits), credits=str(credits))
+            else:
+                receipt.setdefault("cost", 0.0)
+                receipt.setdefault("credits", None)
+            if on_usage_settled is not None:
+                on_usage_settled(receipt)
         await capture_billing(context(), meter, usage, credits, billing_kind)
+        return receipt
     settlement = asyncio.create_task(settle())
     try:
-        await asyncio.shield(settlement)
+        return await asyncio.shield(settlement)
     except asyncio.CancelledError:
         await settlement
         raise
@@ -900,6 +914,7 @@ async def stream_llm(
     cache_key: str = "",
     max_output_tokens: int | None = None,
     prompt_tokens: int = 0,
+    on_usage_settled: Callable[[dict], None] | None = None,
 ) -> AsyncIterator[dict]:
     """Stream one model response, metered and bounded by the response deadlines.
 
@@ -937,11 +952,17 @@ async def stream_llm(
             trace_ctx=ctx,
             purpose=billing_kind,
             cache_key=cache_key,
-            max_output_tokens=max_output_tokens,
+            max_output_tokens=max_output_tokens, limits=limits,
         )
     else:
-        stream = _stream_litellm_direct(model_id, system, messages, tools, variant=variant, tool_choice=tool_choice, trace_ctx=ctx, purpose=billing_kind, cache_key=cache_key, max_output_tokens=max_output_tokens)
+        stream = _stream_litellm_direct(
+            model_id, system, messages, tools, variant=variant, tool_choice=tool_choice,
+            trace_ctx=ctx, purpose=billing_kind, cache_key=cache_key,
+            max_output_tokens=max_output_tokens, limits=limits,
+        )
     stream = bounded_stream(stream, limits)
+    deadline = None
+    receipt = {}
     try:
         async for event in stream:
             trace = active_request(ctx)
@@ -953,23 +974,28 @@ async def stream_llm(
             if event["type"] in {"finish", "error"}:
                 usage = event.get("usage") or usage
                 if meter:
-                    credits = await meter.finish(usage)
-                    await capture_billing(trace, meter, usage, credits, billing_kind)
-                    # A call that failed after using tokens (a summary cut at its
-                    # output limit) was charged too; its error event says for what.
-                    if event["type"] == "finish" or usage:
-                        event["usage"] = {**(usage or {}), "cost": float(credits or 0),
-                                          "credits": str(credits) if credits is not None else None}
-                elif usage and event["type"] == "error":
+                    receipt = await _settle(meter, usage, lambda: trace, billing_kind, on_usage_settled)
+                    if receipt:
+                        event["usage"] = receipt
+                elif usage:
                     event["usage"] = dict(usage)
             yield event
+    except ModelResponseDeadline as error:
+        deadline = error
+        raise
     finally:
         try:
             await stream.aclose()
         finally:
             if meter and not meter.finished:
                 # Aborting the consumer must not abandon an already observed charge.
-                await _settle(meter, usage, lambda: active_request(ctx), billing_kind)
+                receipt = await _settle(meter, usage, lambda: active_request(ctx), billing_kind, on_usage_settled)
+            elif meter is None and usage:
+                receipt = dict(usage)
+                if on_usage_settled is not None:
+                    on_usage_settled(receipt)
+            if deadline is not None and receipt:
+                deadline.usage = receipt
 
 
 async def metered_completion(*, ctx: ToolContext, billing_kind: str, **kwargs):

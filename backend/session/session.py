@@ -814,7 +814,7 @@ async def update_session_tokens(
 
 
 async def _add_step_tokens_locked(db, session_id: str, user_id: str, stored_usage, model: str | None,
-                                  step_tokens: TokenUsage) -> TokenUsage:
+                                  step_tokens: TokenUsage, *, update_context: bool = True) -> TokenUsage:
     """Write the session's counters plus one step's usage; the caller holds the Session row lock.
 
     ``stored_usage`` and ``model`` are the row's columns as read under that lock.
@@ -840,7 +840,8 @@ async def _add_step_tokens_locked(db, session_id: str, user_id: str, stored_usag
         cu.credits = str(Decimal(cu.credits or "0") + Decimal(step_tokens.credits))
 
     # Context window = last step's total tokens (input + output), matching opencode's isOverflow
-    cu.context = step_tokens.total or (step_tokens.input + step_tokens.output)
+    if update_context and step_tokens.model_fields_set.intersection({"input", "output", "total"}):
+        cu.context = step_tokens.total or (step_tokens.input + step_tokens.output)
 
     # Always update limit based on current model (supports model switching)
     from agent.context.compaction import get_model_context_limit
@@ -1429,16 +1430,29 @@ async def update_message_info(
                 run_fence=run_fence,
             )
             await ensure_surface_seed_locked(db, session_row)
-            # The updated row comes back from the UPDATE itself (RETURNING, as the
-            # driver's lease renewal uses), not from a second SELECT.
-            row = (await db.execute(
-                update(MessageORM).where(
-                    MessageORM.id == info.id,
-                    MessageORM.session_id == info.session_id,
-                    MessageORM.user_id == user_id,
-                ).values(**values).returning(MessageORM)
-                .execution_options(synchronize_session=False, populate_existing=True)
-            )).scalar_one_or_none()
+            write = update(MessageORM).where(
+                MessageORM.id == info.id,
+                MessageORM.session_id == info.session_id,
+                MessageORM.user_id == user_id,
+            ).returning(MessageORM).execution_options(synchronize_session=False, populate_existing=True)
+            terminal_receipt = session_tokens is not None and info.finish is not None
+            first_write = write
+            if terminal_receipt:
+                # The open -> closed transition owns the receipt. A message
+                # closed without any counts can also accept its first late receipt.
+                from sqlalchemy import String, cast, func
+                empty_receipt = func.coalesce(cast(MessageORM.tokens, String), "null").in_(("null", "{}"))
+                first_write = write.where(or_(MessageORM.finish.is_(None), empty_receipt))
+                values.setdefault("tokens", session_tokens.model_dump())
+            row = (await db.execute(first_write.values(**values))).scalar_one_or_none()
+            if row is None and terminal_receipt:
+                # A delivered receipt can be retried after the commit acknowledgement
+                # is lost. Keep the recorded attempt and still apply metadata updates.
+                session_tokens = None
+                values.pop("tokens")
+                row = (await db.execute(write.values(**values))).scalar_one_or_none()
+                if row is not None:
+                    info.tokens = TokenUsage.model_validate(row.tokens)
             if row is None:
                 raise LookupError("message not found")
             if run_fence is not None:
@@ -1461,7 +1475,8 @@ async def update_message_info(
                      "boundary_message_id": info.parent_id, "applied": True}, message_id=info.id)
             if session_tokens is not None:
                 session_usage = await _add_step_tokens_locked(
-                    db, info.session_id, user_id, session_row.token_usage, session_row.model, session_tokens)
+                    db, info.session_id, user_id, session_row.token_usage, session_row.model, session_tokens,
+                    update_context=info.finish not in {"error", "aborted"})
 
     from bus.events import MESSAGE_UPDATED, PART_CREATED
     # The media, canonical events and processed receipt have now committed.
@@ -1542,23 +1557,34 @@ async def save_part(
             run_fence=run_fence,
         )
         await ensure_surface_seed_locked(db, session_row)
-        part_match = [PartORM.id == part.id]
-        if not is_new:
-            part_match.extend((PartORM.message_id == msg_id,
-                PartORM.session_id == session_id, PartORM.user_id == user_id))
-        # The same locked transaction needs both identities. Read them in one
-        # statement, retaining the global-ID collision check for creation and
-        # all owner/message predicates for updates.
-        found = (await db.execute(
-            select(MessageORM, PartORM).outerjoin(PartORM, and_(*part_match)).where(
-                MessageORM.id == msg_id,
-                MessageORM.session_id == session_id,
-                MessageORM.user_id == user_id,
-            )
-        )).one_or_none()
+        by_id = PartORM.id == part.id
+        retry_create = is_new and part.type == "retry"
+        part_match = by_id
+        if retry_create:
+            from sqlalchemy import JSON, String, cast, type_coerce
+            attempt = type_coerce(PartORM.data, JSON)["attempt"].as_string()
+            part_match = or_(by_id, and_(
+                PartORM.message_id == msg_id, PartORM.session_id == session_id,
+                PartORM.user_id == user_id, PartORM.type == "retry",
+                cast(attempt, String) == str(part.attempt),
+            ))
+        elif not is_new:
+            part_match = and_(by_id, PartORM.message_id == msg_id,
+                              PartORM.session_id == session_id, PartORM.user_id == user_id)
+        # The same locked transaction checks the global part ID and its owner.
+        lookup = select(MessageORM, PartORM).outerjoin(PartORM, part_match).where(
+            MessageORM.id == msg_id, MessageORM.session_id == session_id, MessageORM.user_id == user_id,
+        )
+        if retry_create:
+            # A replay may mint another timestamp-based ID for the same attempt.
+            # Prefer an explicit ID match so genuine collisions are still rejected.
+            lookup = lookup.order_by(by_id.desc(), PartORM.created_at, PartORM.id).limit(1)
+        found = (await db.execute(lookup)).one_or_none()
         if found is None:
             raise LookupError("message not found")
         message_row, row = found
+        if retry_create and row is not None and row.id != part.id:
+            part.id = part_dict["id"] = row.id
         if is_new:
             created_now = False
             if row is None:
@@ -1596,6 +1622,12 @@ async def save_part(
             for key, value in identity_values.items():
                 setattr(row, key, value)
             await db.flush()
+        if is_new and created_now and part.type == "retry" and part.usage is not None:
+            # This attempt and its receipt commit together, even if backoff is interrupted.
+            from question.runtime import _after_commit
+            totals = await _add_step_tokens_locked(db, session_id, user_id, session_row.token_usage,
+                                                   session_row.model, part.usage, update_context=False)
+            _after_commit(db, lambda: _publish_session_tokens(session_id, user_id, totals, run_fence))
         # A repeated create of the same stable Part is an idempotent retry,
         # while a later update that returns A -> B -> A is three real events.
         if not is_new or created_now:

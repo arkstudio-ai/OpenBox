@@ -7477,6 +7477,10 @@
     "text": "Batched"
    },
    {
+    "type": "text_delta",
+    "text": "no"
+   },
+   {
     "type": "tool_call_start",
     "index": 0,
     "tool": "read",
@@ -8158,6 +8162,10 @@
     "error": {
      "type": "RuntimeError",
      "message": "Provider returned error 503"
+    },
+    "usage": {
+     "cost": 0.25,
+     "credits": "0.25"
     }
    }
   ]

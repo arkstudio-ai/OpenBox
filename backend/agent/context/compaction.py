@@ -183,11 +183,7 @@ async def create_compaction(session_id: str, auto: bool = True, user_id: str = "
                 def measure_tail(source):
                     projected = to_llm_messages(source, user_id=user_id)
                     if vision:
-                        # This private projection has already applied the image window.
-                        # Empty URLs reserve the route's unknown-size cost on both wires.
-                        for message in projected:
-                            if refs := message.get("_images"):
-                                message["_images"] = ["" if isinstance(ref, dict) else ref for ref in refs]
+                        projected = _unresolved_image_budget_view(projected)
                     return count_payload(request_payload(model_id, projected, RequestPrefix()), model_id=model_id)
 
                 sel = await asyncio.to_thread(select, messages, usable, configured, tail_turns, measure=measure_tail)
@@ -253,6 +249,17 @@ class CompactionPreparationError(RuntimeError):
     """The complete source could not be summarized safely; keep its history."""
 
 
+class _SummaryRequestBudget:
+    def __init__(self):
+        from core.config import get_config
+        self.remaining = get_config().compaction.max_requests
+
+    def claim(self, *, keep: int = 0) -> None:
+        if self.remaining <= keep:
+            raise CompactionPreparationError("Compaction exceeds its summary request limit")
+        self.remaining -= 1
+
+
 class CompactionInterrupted(RuntimeError):
     """The owning turn stopped while waiting for summary output."""
 
@@ -263,10 +270,12 @@ class CompactionInterrupted(RuntimeError):
 TOOL_MARKUP = re.compile(r"<tool_call>|</tool_call>|\]<\]minimax\[>\[|<\|tool_calls?_(?:begin|start)\|>", re.IGNORECASE)
 
 
-async def _summary_stream(*, abort: asyncio.Event | None = None, provenance=None, **kwargs):
+async def _summary_stream(*, spent: list[dict] | None = None, abort: asyncio.Event | None = None,
+                          provenance=None, **kwargs):
     """Use chat's interruptible provider stream for every summary request."""
     from contextlib import aclosing
     from agent.model.llm import stream_llm
+    from agent.model.stream_deadline import ModelResponseDeadline
 
     from agent.extensions import current_turn_budget
     budget = current_turn_budget.get()
@@ -283,19 +292,31 @@ async def _summary_stream(*, abort: asyncio.Event | None = None, provenance=None
     checkpoint = (await provenance.requested(kwargs["messages"], kwargs["model_id"], kwargs["billing_kind"])
                   if provenance else None)
     consumed = False
-    stream = stream_llm(**kwargs)
-    async with aclosing(stream):
-        events = iter_until_abort(stream, abort) if abort is not None else stream
-        async with aclosing(events):
-            async for event in events:
-                if abort is not None and abort.is_set():
-                    raise CompactionInterrupted()
-                if provenance and not consumed and event["type"] != "error":
-                    await provenance.consumed(checkpoint)
-                    consumed = True
-                yield event
-        if abort is not None and abort.is_set():
-            raise CompactionInterrupted()
+    # The terminal event, deadline and settlement callback describe the same
+    # provider attempt. Closing an interrupted stream can deliver its only receipt.
+    receipt = {}
+    try:
+        stream = stream_llm(on_usage_settled=receipt.update, **kwargs)
+        async with aclosing(stream):
+            events = iter_until_abort(stream, abort) if abort is not None else stream
+            async with aclosing(events):
+                async for event in events:
+                    if usage := event.get("usage"):
+                        receipt.update(usage)
+                    if abort is not None and abort.is_set():
+                        raise CompactionInterrupted()
+                    if provenance and not consumed and event["type"] != "error":
+                        await provenance.consumed(checkpoint)
+                        consumed = True
+                    yield event
+            if abort is not None and abort.is_set():
+                raise CompactionInterrupted()
+    except ModelResponseDeadline as exc:
+        receipt.update(exc.usage or {})
+        raise
+    finally:
+        if receipt and spent is not None:
+            spent.append(receipt)
 
 
 def _reached_output_limit(event: dict) -> bool:
@@ -364,7 +385,53 @@ def _compaction_input_tokens(messages: list[dict]) -> int:
     return count_payload(messages)
 
 
-def _chunk_requests(messages: list[dict], budget: int, *, measure=None, instructions: str = "") -> list[list[dict]]:
+def _unresolved_image_budget_view(messages: list[dict]) -> list[dict]:
+    """Reserve the route's unknown-size price for assets before their pixels are loaded."""
+    return [
+        {**message, "_images": ["" if isinstance(ref, dict) else ref for ref in message["_images"]]}
+        if message.get("_images") else message
+        for message in messages
+    ]
+
+
+def _image_reference_text(ref) -> str:
+    asset_id = ref.get("asset_id") if isinstance(ref, dict) else None
+    identity = f" asset_id={asset_id}" if asset_id else ""
+    return f"[Image{identity} from the original message. Pixels omitted from this summary input.]"
+
+
+def _chunk_source(messages: list[dict]) -> list[dict]:
+    """Project image fields to citations when serializing history as summary text."""
+    result = []
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, list):
+            content = [
+                {"type": "text", "text": _image_reference_text(part)}
+                if isinstance(part, dict) and part.get("type") in {"input_image", "image_url", "image"} else part
+                for part in content
+            ]
+            message = {**message, "content": content}
+        images = message.get("_images")
+        if images:
+            message = {key: value for key, value in message.items() if key not in {"_images", "_transient_images"}}
+            references = "\n".join(_image_reference_text(image) for image in images)
+            message["content"] = ([*content, {"type": "text", "text": references}] if isinstance(content, list)
+                                  else f"{content or ''}\n{references}".strip())
+        result.append(message)
+    return result
+
+
+def _summary_messages(summaries: list[str], prompt: str) -> list[dict]:
+    return [
+        {"role": "user", "content": "Here are summaries of the conversation so far:\n\n"
+         + "\n\n---\n\n".join(summaries)},
+        {"role": "user", "content": prompt},
+    ]
+
+
+def _chunk_requests(messages: list[dict], budget: int, *, measure=None, instructions: str = "",
+                    max_chunks: int | None = None) -> list[list[dict]]:
     """Bound serialized source fragments, including tool arguments/results.
 
     Treat source as data rather than sending incomplete provider tool-call
@@ -383,9 +450,11 @@ def _chunk_requests(messages: list[dict], budget: int, *, measure=None, instruct
     if measure(request("")) >= budget:
         raise CompactionPreparationError("Summary model has no usable input budget")
     # The entire serialized fragment is data, including keys and partial JSON.
-    source = json.dumps(messages, ensure_ascii=False, sort_keys=True, default=str)
+    source = json.dumps(_chunk_source(messages), ensure_ascii=False, sort_keys=True, default=str)
     requests, start = [], 0
     while start < len(source):
+        if max_chunks is not None and len(requests) >= max_chunks:
+            raise CompactionPreparationError("Compaction exceeds its summary request limit")
         # Start with a bounded character slice, then price the complete
         # request (including its prefix) and shrink with the shared meter.
         low, high = start, min(len(source), start + budget * 4)
@@ -418,6 +487,9 @@ async def _chunked_summarize(
     instructions: str = "",
     usage: list[dict] | None = None,
     workspace_id: str = "",
+    final_prompt: str = COMPACTION_PROMPT,
+    request_budget: _SummaryRequestBudget | None = None,
+    run_fence: tuple[str, str, int] | None = None,
 ) -> list[str]:
     """Split large message history into chunks, summarize each independently.
 
@@ -428,37 +500,47 @@ async def _chunked_summarize(
     ``workspace_id`` is the Session's, for the switches the calls read.
     """
     spent = usage if usage is not None else []
+    request_budget = request_budget or _SummaryRequestBudget()
     # MCP filtering is an independent auxiliary task. It must not choose the
     # model that rewrites the conversation, including intermediate summaries.
     prefix = prefix or RequestPrefix()
     output_limit = summary_output_tokens(model_id, prefix)
     chunk_budget = min(safe_limit, get_model_context_limit(model_id) - output_limit)
-    chunks = await asyncio.to_thread(
-        _chunk_requests, messages, chunk_budget, measure=lambda value: measure_request(
-            model_id, value, prefix, max_output_tokens=output_limit,
-        ).input_tokens,
-        instructions=instructions,
-    )
+
+    def measure(request):
+        return measure_request(model_id, request, prefix, max_output_tokens=output_limit).input_tokens
+
+    def price_with_retry(request):
+        # A length stop gets one shorter-output retry, including its extra instruction.
+        return max(measure(request), measure(_shorter_summary_request(request, output_limit)))
+
+    if await asyncio.to_thread(measure, _summary_messages([], final_prompt)) >= chunk_budget:
+        raise CompactionPreparationError("The summary prompt and request prefix exhaust the input budget")
+    chunks = await asyncio.to_thread(_chunk_requests, messages, chunk_budget,
+                                     measure=price_with_retry, instructions=instructions,
+                                     max_chunks=request_budget.remaining - 1)
     log.info(f"Chunked compaction: {len(chunks)} chunks from {len(messages)} messages; "
              f"model={model_id}, input budget={chunk_budget}")
 
-    # Summarize each chunk independently
     from tool.framework.tool import ToolContext
-
     from contextlib import aclosing
 
-    summaries = []
-    for i, chunk_msgs in enumerate(chunks):
+    async def summarize(chunk_msgs, i, *, keep):
+        if abort is not None and abort.is_set():
+            raise CompactionInterrupted()
         summary_text = ""
         finished = False
         try:
             request_msgs = chunk_msgs
             for attempt in range(2):
+                request_budget.claim(keep=keep)
                 summary_text, finished, cut = "", False, False
-                ctx = ToolContext(session_id=session_id, user_id=user_id, workspace_id=workspace_id)
+                ctx = ToolContext(session_id=session_id, user_id=user_id, workspace_id=workspace_id,
+                                  run_id=run_fence[1] if run_fence else "",
+                                  run_generation=run_fence[2] if run_fence else 0)
                 ctx._native_tool_plan = prefix.native_plan
                 async with aclosing(_summary_stream(
-                    abort=abort,
+                    spent=spent, abort=abort,
                     provenance=provenance,
                     agent_def=None,
                     system=prefix.system,
@@ -476,7 +558,6 @@ async def _chunked_summarize(
                         if event["type"] == "text_delta":
                             summary_text += event.get("text", "")
                         elif _reached_output_limit(event):
-                            spent.append(event.get("usage") or {})
                             cut = True
                             break
                         elif event["type"] == "error":
@@ -484,7 +565,6 @@ async def _chunked_summarize(
                         elif event["type"] == "finish":
                             if event.get("reason") in {"content_filter", "error"}:
                                 raise CompactionPreparationError(f"Chunk {i + 1} summary was incomplete")
-                            spent.append(event.get("usage") or {})
                             finished = True
                 if not cut:
                     break
@@ -496,15 +576,46 @@ async def _chunked_summarize(
         except Exception as e:
             from question.runtime import RunRevoked
             from agent.driver import LeaseLostError
-            if isinstance(e, (RunRevoked, LeaseLostError, CompactionInterrupted)):
+            if isinstance(e, (RunRevoked, LeaseLostError, CompactionInterrupted, CompactionPreparationError)):
                 raise
             raise CompactionPreparationError(f"Chunk {i + 1} could not be summarized") from e
-        if not finished or not summary_text.strip():
+        if not finished or not summary_text.strip() or TOOL_MARKUP.search(summary_text):
             raise CompactionPreparationError(f"Chunk {i + 1} did not produce a complete summary")
 
-        summaries.append(f"## Part {i+1}/{len(chunks)}\n{summary_text}")
-        log.info(f"Chunk {i+1}/{len(chunks)} summarized: {len(summary_text)} chars")
+        return summary_text
 
+    summaries = []
+    for i, request in enumerate(chunks):
+        text = await summarize(request, i, keep=len(chunks) - i)
+        summaries.append(f"## Part {i + 1}/{len(chunks)}\n{text}")
+
+    def group_level():
+        groups, group = [], []
+        for summary in summaries:
+            if group and price_with_retry(_summary_messages([*group, summary], final_prompt)) > chunk_budget:
+                groups.append(group)
+                group = []
+            group.append(summary)
+        if group:
+            groups.append(group)
+        return groups
+
+    while await asyncio.to_thread(measure, _summary_messages(summaries, final_prompt)) > chunk_budget:
+        groups = await asyncio.to_thread(group_level)
+        if len(groups) >= len(summaries):
+            raise CompactionPreparationError("Partial summaries cannot be combined within the input budget")
+        # Every paid merge replaces at least two adjacent summaries. At most N-1
+        # extra calls (each with the normal bounded retry) can precede the final pass.
+        merged = []
+        pending_merges = sum(len(group) > 1 for group in groups)
+        for i, group in enumerate(groups):
+            if len(group) == 1:
+                merged.append(group[0])
+            else:
+                # Reserve the remaining merges and the final request before this call or its retry.
+                merged.append(await summarize(_summary_messages(group, final_prompt), i, keep=pending_merges))
+                pending_merges -= 1
+        summaries = merged
     return summaries
 
 
@@ -590,11 +701,19 @@ async def process_compaction(
     def mark(stage: str) -> None:
         marks[stage] = round(time.monotonic() - compaction_started, 1)
 
+    spent: list[dict] = []
+    request_budget = _SummaryRequestBudget()
+
+    def attach_spent_usage():
+        if usage := _combined_usage(*spent):
+            assistant.tokens = TokenUsage.model_validate(usage)
+
     async def finish_interrupted():
         log.warning("Compaction interrupted for session %s after %.1fs; stages reached (s since start): %s",
                     session_id, time.monotonic() - compaction_started, marks)
         assistant.finish = "aborted"
         assistant.summary = False
+        attach_spent_usage()
         await update_message_info(assistant, user_id=user_id, run_fence=run_fence)
         await record_trace("compaction.finished", {
             "compaction_id": compaction_id, "status": "cancelled", "applied": False,
@@ -667,18 +786,41 @@ async def process_compaction(
     # tool output, has no platform-owned step block in a summary request.
 
     mark("messages_built")
-    # Estimate total tokens
-    source_token_count = await asyncio.to_thread(count_payload, compaction_messages)
-    estimated_tokens = (await asyncio.to_thread(measure_request, model_id, compaction_messages + [
-        {"role": "user", "content": summary_prompt},
-    ], prefix, max_output_tokens=output_limit)).input_tokens
-    mark("measured")
     context_limit = get_model_context_limit(model_id)
     safe_limit = context_limit - output_limit
+    prompt = {"role": "user", "content": summary_prompt}
 
-    # Every summary call's usage: the chunks', a cut attempt's and the summary's
-    # own. Each was charged, so the summary message records all of them.
-    spent: list[dict] = []
+    def input_size(rows):
+        return measure_request(model_id, [*rows, prompt], prefix, max_output_tokens=output_limit).input_tokens
+
+    with_images = any(message.get("_images") for message in compaction_messages)
+    estimate_view = compaction_messages
+    if with_images:
+        from agent.vision import supports_vision
+        if supports_vision(model_id):
+            estimate_view = _unresolved_image_budget_view(compaction_messages)
+        else:
+            compaction_messages = estimate_view = _chunk_source(compaction_messages)
+    estimated_tokens = await asyncio.to_thread(input_size, estimate_view)
+    if estimated_tokens <= safe_limit and any(
+        isinstance(ref, dict) for row in compaction_messages for ref in row.get("_images") or ()
+    ):
+        from agent.context.image_window import resolve_images
+        visual = await resolve_images([dict(message) for message in compaction_messages], model_id)
+        estimated_tokens = await asyncio.to_thread(input_size, visual)
+        if estimated_tokens <= safe_limit:
+            compaction_messages = visual
+
+    def source_size():
+        if with_images and estimated_tokens <= safe_limit:
+            from agent.context.budget import request_payload
+            return count_payload(request_payload(model_id, compaction_messages, RequestPrefix()), model_id=model_id)
+        source = _chunk_source(compaction_messages) if with_images else compaction_messages
+        return count_payload(source)
+
+    source_token_count = await asyncio.to_thread(source_size)
+    mark("measured")
+
     # The summary calls read the session's agent_tuning switches, as its chat turns do.
     workspace_id = await _session_workspace(session_id, user_id)
 
@@ -690,8 +832,8 @@ async def process_compaction(
         try:
             chunk_summaries = await _chunked_summarize(
                 compaction_messages, model_id, safe_limit, session_id, user_id, prefix, abort, provenance,
-                instructions=STAGE_SUMMARY_RULES if stage_summary else "", usage=spent,
-                workspace_id=workspace_id,
+                instructions=instructions or "", usage=spent, workspace_id=workspace_id,
+                final_prompt=summary_prompt, run_fence=run_fence, request_budget=request_budget,
             )
         except CompactionInterrupted:
             return await finish_interrupted()
@@ -700,6 +842,7 @@ async def process_compaction(
             # No source pruning or compaction descriptor has been committed.
             assistant.summary = True
             assistant.error = {"message": str(exc)}
+            attach_spent_usage()
             await update_message_info(assistant, user_id=user_id, run_fence=run_fence)
             complete_payload = {"userId": user_id, "sessionId": session_id}
             if run_fence is not None:
@@ -707,14 +850,9 @@ async def process_compaction(
             bus.publish(SESSION_COMPACTION_COMPLETE, complete_payload)
             await record_failure(reason=str(exc))
             return "stop"
-        # Replace messages with the combined chunk summaries
-        compaction_messages = [
-            {"role": "user", "content": "Here are summaries of the conversation so far:\n\n"
-             + "\n\n---\n\n".join(chunk_summaries)},
-        ]
-
-    # Append the compaction prompt as the final user message
-    compaction_messages.append({"role": "user", "content": summary_prompt})
+        compaction_messages = _summary_messages(chunk_summaries, summary_prompt)
+    else:
+        compaction_messages = [*compaction_messages, {"role": "user", "content": summary_prompt}]
 
     # Create text part upfront for streaming (matching opencode's processor pattern)
     text_part_id = ascending("part")
@@ -742,21 +880,21 @@ async def process_compaction(
     )
     ctx._native_tool_plan = prefix.native_plan
     summary_text = ""
-    stream_usage: dict = {}
     llm_error = False
     finished = False
 
     try:
-        if measure_request(model_id, compaction_messages, prefix,
-                           max_output_tokens=output_limit).input_tokens > safe_limit:
+        if (await asyncio.to_thread(measure_request, model_id, compaction_messages, prefix,
+                                    max_output_tokens=output_limit)).input_tokens > safe_limit:
             raise CompactionPreparationError("Combined summaries and request prefix exceed the input budget")
         mark("request_sent")
         from contextlib import aclosing
         request_messages = compaction_messages
         for attempt in range(2):
+            request_budget.claim()
             summary_text, cut = "", False
             async with aclosing(_summary_stream(
-                abort=abort,
+                spent=spent, abort=abort,
                 provenance=provenance,
                 agent_def=None,
                 system=prefix.system,
@@ -787,11 +925,9 @@ async def process_compaction(
                             delta_payload["generation"] = run_fence[2]
                         bus.publish(MESSAGE_TEXT_DELTA, delta_payload)
                     elif _reached_output_limit(event):
-                        spent.append(event.get("usage") or {})
                         cut = True
                         break
                     elif event["type"] == "finish":
-                        stream_usage = _combined_usage(*spent, event.get("usage", {}))
                         if event.get("reason") in {"content_filter", "error"}:
                             llm_error = True
                             break
@@ -842,6 +978,7 @@ async def process_compaction(
         assistant.summary = True  # Mark as summary attempt
         # assistant.finish deliberately NOT set — prevents bad boundary
         assistant.error = {"message": "Compaction failed to produce a complete summary"}
+        attach_spent_usage()
         await update_message_info(
             assistant,
             user_id=user_id,
@@ -865,6 +1002,7 @@ async def process_compaction(
     if evidence:
         summary_text = f"{summary_text.rstrip()}\n\n{STAGE_EVIDENCE_HEADING}\n{evidence}"
     summary_token_count = count_payload([{"role": "assistant", "content": summary_text}])
+    stream_usage = _combined_usage(*spent)
     try:
         await finalize_compaction_replacement(
             frozen=compaction_range.source,
@@ -891,6 +1029,7 @@ async def process_compaction(
         await save_part(text_part, user_id=user_id, run_fence=run_fence)
         assistant.summary = True
         assistant.error = {"message": str(exc)}
+        attach_spent_usage()
         # finish deliberately remains unset: filter_compacted cannot mistake
         # this diagnostic attempt for a committed replacement.
         await update_message_info(

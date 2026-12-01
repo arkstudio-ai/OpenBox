@@ -49,6 +49,7 @@
   "pin": "Pin",
   "settings": "Settings",
   "loginLog": "Sign-in log",
+  "operationLog": "Operation log",
   "adminConsole": "Admin console",
   "adminConsoleHint": "Fleet, skill store and subscriptions",
   "readOnlySession": "This conversation belongs to another workspace member and is read-only.",

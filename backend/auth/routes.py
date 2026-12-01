@@ -315,6 +315,16 @@ async def demo_login_log(current_user: dict = Depends(get_current_user)):
     return {"items": demo_seats.login_log((user or {}).get("username"))}
 
 
+@router.get("/demo/operation-log")
+async def demo_operation_log(current_user: dict = Depends(get_current_user)):
+    """Demo build: what the enterprise did, read back from its own records (操作日志)."""
+    from auth import demo_oplog, demo_seats
+    user = await _user_repo.get(current_user["user_id"])
+    if not demo_seats.for_username((user or {}).get("username")):
+        return {"items": []}
+    return {"items": await demo_oplog.operation_log(current_user["user_id"])}
+
+
 @router.get("/logto/config")
 async def logto_config(request: Request):
     """Public values the browser needs to start the PKCE flow.

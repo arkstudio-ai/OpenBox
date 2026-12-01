@@ -49,6 +49,7 @@
   "pin": "置顶",
   "settings": "设置",
   "loginLog": "登录日志",
+  "operationLog": "操作日志",
   "adminConsole": "超管系统",
   "adminConsoleHint": "舰队、技能商店与订阅",
   "readOnlySession": "此会话由其他工作空间成员发起，当前为只读模式。",

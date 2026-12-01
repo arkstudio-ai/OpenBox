@@ -42,7 +42,8 @@ function deviceLabel(userAgent: string | null | undefined): string {
   return [system, browser].filter(Boolean).join(" · ") || "—"
 }
 
-function timeLabel(iso: string): string {
+// eslint-disable-next-line react-refresh/only-export-components -- shared with OperationLogPage
+export function timeLabel(iso: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return "—"
   const pad = (n: number) => String(n).padStart(2, "0")

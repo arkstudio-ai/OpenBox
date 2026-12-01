@@ -47,6 +47,16 @@ export function UserRow({ sessionCount }: UserRowProps) {
             {user?.demo ? t("loginLog") : t("settings")}
           </MenuItem>
         )}
+        {user?.demo && (user.demo.seat ?? 1) === 1 && (
+          <MenuItem
+            onClick={() => {
+              setMenuOpen(false)
+              navigate(paths.settings("oplog"))
+            }}
+          >
+            {t("operationLog")}
+          </MenuItem>
+        )}
         {user?.role === "admin" && (
           <MenuItem
             onClick={() => {

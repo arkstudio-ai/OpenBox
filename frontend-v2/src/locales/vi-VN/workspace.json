@@ -49,6 +49,7 @@
   "pin": "Ghim",
   "settings": "Cài đặt",
   "loginLog": "Nhật ký đăng nhập",
+  "operationLog": "Nhật ký thao tác",
   "adminConsole": "Bảng quản trị",
   "adminConsoleHint": "Đội máy, cửa hàng kỹ năng và gói đăng ký",
   "readOnlySession": "Cuộc trò chuyện này của một thành viên khác trong không gian làm việc, chỉ xem được.",

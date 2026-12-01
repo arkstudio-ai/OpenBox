@@ -1,5 +1,8 @@
 import { SeatsPage } from "@/shared/demo/SeatsPage"
 import { LoginLogPage } from "@/shared/demo/LoginLogPage"
+import { OperationLogPage } from "@/shared/demo/OperationLogPage"
+import { Link } from "react-router"
+import { cn } from "@/shared/lib/cn"
 import { useAuthStore } from "@/shared/api/auth-store"
 import { useTranslation } from "react-i18next"
 import { Navigate, useParams } from "react-router"
@@ -17,6 +20,10 @@ import {
   AssistantPage,
 } from "@/features/settings"
 import { useVoiceEnabled } from "@/features/voice"
+
+// Demo build: an enterprise's settings are these two logs.
+// eslint-disable-next-line i18next/no-literal-string -- route segments, not copy
+const ENTERPRISE_LOGS = ["loginlog", "oplog"] as const
 
 function ActivePage({ tab }: { tab: SettingsTab }) {
   switch (tab) {
@@ -57,19 +64,36 @@ export default function SettingsRoute() {
   const mainAccount = useAuthStore((s) => !!s.user?.demo && (s.user.demo.seat ?? 1) === 1)
   const enterprise = useAuthStore((s) => !!s.user?.demo)
   if (tab === "usage") return <Navigate to={paths.billing("usage")} replace />
-  // Demo build: for an enterprise the whole of 设置 is the sign-in log — no rail,
-  // no other pages — and only its main account has one.
+  // Demo build: for an enterprise the whole of 设置 is its two logs — sign-ins
+  // and business operations — and only its main account has them.
   if (enterprise) {
     if (!mainAccount) return <Navigate to={paths.newChat()} replace />
+    const log = tab === "oplog" ? "oplog" : "loginlog"
     return (
       <div className="flex min-h-0 w-full flex-1 overflow-hidden">
         <main className="scr min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-x-none">
           <div className="mx-auto w-full max-w-[1080px] min-w-0 space-y-5 px-3 py-6 md:px-6 xl:py-10">
-            <div>
-              <h1 className="text-xl font-semibold xl:text-2xl">{t("nav.loginlog")}</h1>
-              <p className="text-n600 mt-1 text-sm">{t("hint.loginlog")}</p>
+            <div className="flex gap-1.5">
+              {ENTERPRISE_LOGS.map((item) => (
+                <Link
+                  key={item}
+                  to={paths.settings(item)}
+                  replace
+                  aria-current={log === item ? "page" : undefined}
+                  className={cn(
+                    "flex h-9 items-center rounded-md px-3.5 text-sm font-medium",
+                    log === item ? "bg-n200 text-ink" : "text-n800 hover:bg-hairsoft",
+                  )}
+                >
+                  {t(`nav.${item}`)}
+                </Link>
+              ))}
             </div>
-            <LoginLogPage />
+            <div>
+              <h1 className="text-xl font-semibold xl:text-2xl">{t(`nav.${log}`)}</h1>
+              <p className="text-n600 mt-1 text-sm">{t(`hint.${log}`)}</p>
+            </div>
+            {log === "oplog" ? <OperationLogPage /> : <LoginLogPage />}
           </div>
         </main>
       </div>

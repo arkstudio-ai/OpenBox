@@ -141,7 +141,8 @@ def head_within(text: str, max_lines: int, max_bytes: int) -> str:
     return text[:_head_end(text, max_lines, max_bytes)]
 
 
-def _save_full_output(text: str) -> str | None:
+def save_full_output(text: str) -> str | None:
+    """Keep an operator-readable copy in the standard tool output archive."""
     try:
         from core.identifier import ascending
         filepath = os.path.join(_get_data_dir(), ascending("tool"))
@@ -176,7 +177,7 @@ async def truncate_output(
     return TruncateResult(
         content=_join(cut, note),
         truncated=True,
-        output_path=_save_full_output(text),
+        output_path=save_full_output(text),
     )
 
 
@@ -300,7 +301,7 @@ async def bound_tool_output(text: str, ctx=None, *, narrowable: bool = False,
                 return TruncateResult(
                     content=_join(cut, SANDBOX_NOTE, path=path),
                     truncated=True,
-                    output_path=_save_full_output(text),
+                    output_path=save_full_output(text),
                     sandbox_path=path,
                 )
     return await (truncate_output(text, note=NARROWING_NOTE) if narrowable else truncate_output(text))

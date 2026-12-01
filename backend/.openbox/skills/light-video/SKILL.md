@@ -1,6 +1,6 @@
 ---
 name: light-video
-description: The Light home's 做一条视频 — one 15-second vertical clip for a small shop from a picked style and 0–3 photos, generated in the cloud with the shop name overlaid. Needs no desktop, so it works on the free plan. Use only on the Light 做一条视频 topic page; spoken presenter videos and multi-shot cuts are the video-production skill.
+description: The Light home's 做一条视频 — one 15-second vertical clip for a small shop from a picked style and 0–3 photos, generated in the cloud with the shop name overlaid. Needs no desktop, so it works on the free plan. Use for single clips in chat or on the Light 做一条视频 page. Spoken presenter videos and multi-shot cuts use video-production.
 allowed-tools:
   - question
   - example_pick
@@ -20,7 +20,7 @@ desktop is unavailable, that does not matter here; `video_generate`,
 
 ## Steps
 
-The page shows these steps; put the matching `step_id` on every `question`.
+On a guided page use the step IDs shown in the session. In ordinary chat use the requested look and proceed directly to the photos or review.
 
 | step_id | what happens |
 |---|---|
@@ -33,7 +33,7 @@ The page shows these steps; put the matching `step_id` on every `question`.
 
 ## 0. The model clip (`example`)
 
-On your first turn, before anything else, call `example_pick` once with the
+Only when the guided page lists the `example` step, call `example_pick` once with the
 kind of video as `scene`: 餐品展示 → `dish`, 店内环境 → `shop`, 探店 →
 `visit` (the opening line names it; omit `scene` when it names none). The tool
 shows the owner up to three finished clips from other shops and waits for the
@@ -63,7 +63,7 @@ once on `photos` with options 「我拍一张」/「没照片，就做招牌菜�
 
 ## 2. Review card (`confirm`)
 
-One `question` card, `purpose` review. In plain words, three short lines:
+One `question` card, `purpose="review"`, `requires_confirmation=true`, and `video_seconds=[15]` on the approval option. The server prices the shot at the selected tier. In plain words, three short lines:
 
 ```
 画面：<one sentence: subject + the picked look, e.g. 红烧肉特写，热气和酱汁光泽，镜头慢慢推近>
@@ -115,19 +115,18 @@ Call:
 
 ```
 video_generate(action="submit", prompt=<prompt>, duration=15, ratio="9:16",
+               final_clip=true,   # omit if a name overlay, music or another edit follows
                input_assets=[{"asset_id": <photo>, "role": "reference_image"}],   # omit without a photo
                idempotency_key="light_video:<this conversation's session id>:<n>:<now, e.g. 1109-0308>")
 ```
 
-The key is scoped to the owner, not to this conversation: a plain
-`light_video:<session>:1` collides with the clip they made yesterday and the
-tool answers that the key "already belongs to a different request". That means
-the key, not the clip, is wrong: submit once more with a fresh key (new time
-suffix). Never resend the same key, and never copy a session id from the brief
-or an earlier task — use this conversation's own.
+Give each approved take its own key using the current session id and a time suffix.
+Keep that exact key for retries and reconnects. Once a job id exists, recover it with await_ready.
+Use a fresh key only for a separately approved take.
 
-Do not pass `model` or `resolution` (the page fixed them). Then
-`video_generate(action="wait", job_id=…, wait_seconds=25)` until it completes;
+If the approved clip is finished as generated, include `final_clip=true` on submit.
+When a shop name, titles, music or another edit will be added, leave it out and finish the edit below.
+Keep the selected model and resolution. Call `video_generate(action="await_ready", job_id=…)` once;
 while waiting say nothing technical. If the tool says polling is paused, end
 the turn with one line (「片子还在做，做好了会自动出现在这里」): the clip — and later the
 name overlay — wakes this conversation by itself when it lands. If the generation is refused because of the photo (a face,
@@ -153,7 +152,8 @@ owner's video.
 
 ## 5. Deliver (`deliver`)
 
-The finished clip attaches itself. Close with one short line in the owner's
+A `final_card_shown` receipt means the playable clip is already in the conversation.
+Close with one short line in the owner's
 language, e.g. 「做好了，可以直接保存或者发到抖音。想换个样子再做一条，直接说。」.
 Do not ask another question; the page's result card has the buttons.
 

@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 from PIL import Image, ImageDraw
 import pytest
 
-from light import commercial_product_reference as ref
+from light.commercial import product_reference as ref
 from light.remake import RemakeStopped
 
 
@@ -278,7 +278,8 @@ def film_plan():
 
 @pytest.mark.parametrize("route", ["verified", "different-product", "missing-angle"])
 async def test_visibly_obstructed_video_goes_directly_to_verified_photography(monkeypatch, route):
-    from light import commercial_plan, commercial_product_photograph as studio, product_story, production, remake
+    from light import product_story, production, remake
+    from light.commercial import plan as commercial_plan, product_photograph as studio
 
     plan = film_plan()
     plan.score_revision = 2
@@ -318,7 +319,8 @@ async def test_visibly_obstructed_video_goes_directly_to_verified_photography(mo
 async def test_failed_selected_video_frames_recover_opening_from_that_upload_and_replay_each_verdict(
     monkeypatch,
 ):
-    from light import commercial_plan, production, remake
+    from light import production, remake
+    from light.commercial import plan as commercial_plan
 
     roles = {
         "product_1": ("video", "middle", ["f62"]),
@@ -370,7 +372,8 @@ async def test_failed_selected_video_frames_recover_opening_from_that_upload_and
 
 @pytest.mark.asyncio
 async def test_alternate_must_show_the_named_product_and_cannot_borrow_another_material(monkeypatch):
-    from light import commercial_plan, remake
+    from light import remake
+    from light.commercial import plan as commercial_plan
 
     roles = {
         "product_1": ("montage", "middle", ["selected"]),
@@ -409,7 +412,8 @@ async def test_alternate_must_show_the_named_product_and_cannot_borrow_another_m
 
 @pytest.mark.asyncio
 async def test_accepted_selected_view_photo_or_provider_error_never_uses_another_timestamp(monkeypatch):
-    from light import commercial_plan, remake
+    from light import remake
+    from light.commercial import plan as commercial_plan
 
     pick = AsyncMock(
         return_value={
@@ -438,7 +442,8 @@ async def test_accepted_selected_view_photo_or_provider_error_never_uses_another
 
 @pytest.mark.parametrize("outcome", ["complete-alternate", "all-partial", "vision-unavailable", "studio-original"])
 async def test_faithful_cutout_of_an_occluded_part_needs_an_intact_camera_reference(monkeypatch, outcome):
-    from light import commercial_plan, commercial_product_photograph as studio, product_story, production, remake
+    from light import product_story, production, remake
+    from light.commercial import plan as commercial_plan, product_photograph as studio
 
     p = film_plan()
     p.score_revision = 2
@@ -490,7 +495,8 @@ async def test_faithful_cutout_of_an_occluded_part_needs_an_intact_camera_refere
 
 @pytest.mark.parametrize("outcome", ["match", "new-feature", "unreadable", "different-upload"])
 async def test_neutral_product_photography_requires_actual_source_evidence_and_saves_one_receipt(monkeypatch, outcome):
-    from light import commercial_plan, commercial_product_photograph as studio, product_story, production, remake
+    from light import product_story, production, remake
+    from light.commercial import plan as commercial_plan, product_photograph as studio
 
     plan = film_plan()
     plan.score_revision = 2

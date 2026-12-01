@@ -17,7 +17,7 @@ import { useTranslation } from "react-i18next"
 import { Check, ChevronLeft, ChevronRight } from "lucide-react"
 import { cn } from "@/shared/lib/cn"
 import type { QuestionDraftAnswer, QuestionItem, QuestionRequest } from "@/shared/types/api"
-import { useRejectQuestion, useReplyQuestion } from "../api/question"
+import { questionFailureMessage, useRejectQuestion, useReplyQuestion } from "../api/question"
 import { VideoApprovalDetail } from "./VideoApprovalDetail"
 import { DesktopTakeoverDetail } from "./DesktopTakeoverDetail"
 import { questionAnswers, useQuestionDraft } from "../hooks/useQuestionDraft"
@@ -274,7 +274,7 @@ export function QuestionDock({ request, resourceScope }: { request: QuestionRequ
       )}
       {(reply.isError || reject.isError) && (
         <p className="text-danger mt-2 text-xs" role="alert">
-          {t("question.submitFailed")}
+          {t(questionFailureMessage(reply.error ?? reject.error))}
         </p>
       )}
     </div>

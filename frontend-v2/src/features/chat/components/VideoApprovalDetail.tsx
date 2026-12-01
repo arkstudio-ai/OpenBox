@@ -81,13 +81,20 @@ export function VideoApprovalDetail({ item }: { item: QuestionItem }) {
   const kind = firstText(detail, ["kind", "type"])
   const script = readScript(detail)
   const segments = readSegments(detail)
+  const quote = asRecord(detail.video_quote)
+  const quoteLabel = quote && typeof quote.credits === "string" && typeof quote.seconds === "number"
+    ? t("question.videoApproval.generationQuote", {
+        seconds: quote.seconds, credits: quote.credits,
+        quality: [quote.tier_label, quote.resolution].filter(Boolean).join(" · "),
+      })
+    : null
   const isVideoDetail =
     kind === "video_script_approval" ||
     kind === "video_segments_approval" ||
     "script_text" in detail ||
     Array.isArray(detail.segments)
 
-  if (!isVideoDetail) return null
+  if (!isVideoDetail && !quoteLabel) return null
 
   const roleLabel = (role: string) => {
     if (["hook", "body", "transition", "closing"].includes(role)) {
@@ -98,6 +105,7 @@ export function VideoApprovalDetail({ item }: { item: QuestionItem }) {
 
   return (
     <div className="border-hair bg-bg max-h-[min(52vh,32rem)] overflow-y-auto overscroll-contain rounded-lg border p-3 pr-2">
+      {quoteLabel && <p className="text-ink text-sm font-medium">{quoteLabel}</p>}
       {script && (
         <section className="space-y-1.5">
           <h3 className="text-ink text-sm font-medium">{t("question.videoApproval.fullScript")}</h3>

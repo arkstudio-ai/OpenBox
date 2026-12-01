@@ -844,7 +844,8 @@ def test_shot_progress_counts_only_distinct_shots_in_the_current_render():
 
 
 def test_commercial_progress_counts_the_latest_verdict_for_each_paid_take():
-    from light import commercial_plan, production
+    from light import production
+    from light.commercial import plan as commercial_plan
 
     decisions = {"raised-hand": {"ok": True, "cut": {"shot": 11, "review_board": "old-board"}},
                  "entry-review": {"ok": False, "replaces_review": "raised-hand"},

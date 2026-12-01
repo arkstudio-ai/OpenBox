@@ -20,7 +20,8 @@ from db.models.question import QuestionCheckpoint
 from db.models.session import Session
 from db.models.video_job import VideoJob
 from light import production_form as forms, video_templates
-from light import commercial_plan, examples, h3_recipes, product_story_plan, production_music, remake_case, shortcut_plan, shot_editor, silk_road, video_language, video_tiers, wan_story
+from light import examples, h3_recipes, product_story_plan, production_music, remake_case, shortcut_plan, shot_editor, silk_road, video_language, video_tiers, wan_story
+from light.commercial import plan as commercial_plan
 from light.mode import LightError
 from light.production_title import production_title
 from session.agent_event_log import prepare_agent_event_write

@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from light import commercial_film as film, commercial_plan as recipe, commercial_recovery as recovery
+from light.commercial import film, plan as recipe, recovery
 from light.product_story_continuity import ReviewRejected
 
 

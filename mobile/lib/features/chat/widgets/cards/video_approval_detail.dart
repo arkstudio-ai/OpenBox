@@ -30,7 +30,10 @@ class VideoApprovalDetail extends ConsumerWidget {
         kind == 'video_segments_approval' ||
         detail.containsKey('script_text') ||
         detail['segments'] is List;
-    if (!isVideoDetail) return const SizedBox.shrink();
+    final quote = detail['video_quote'];
+    final hasQuote =
+        quote is Map && quote['credits'] is String && quote['seconds'] is num;
+    if (!isVideoDetail && !hasQuote) return const SizedBox.shrink();
 
     final t = context.tokens;
     final i18n = ref.watch(i18nProvider);
@@ -47,12 +50,27 @@ class VideoApprovalDetail extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          FirstSeenHint(
-            guide: Guides.cardVideoReview,
-            title: i18n.t('onboarding:m2.cards.videoReview.title'),
-            body: i18n.t('onboarding:m2.cards.videoReview.body'),
-            compact: true,
-          ),
+          if (hasQuote)
+            Text(
+              i18n.t(
+                'chat:question.videoApproval.generationQuote',
+                vars: {
+                  'seconds': quote['seconds'],
+                  'quality': [
+                    quote['tier_label'],
+                    quote['resolution'],
+                  ].whereType<String>().where((s) => s.isNotEmpty).join(' · '),
+                  'credits': quote['credits'],
+                },
+              ),
+            ),
+          if (isVideoDetail)
+            FirstSeenHint(
+              guide: Guides.cardVideoReview,
+              title: i18n.t('onboarding:m2.cards.videoReview.title'),
+              body: i18n.t('onboarding:m2.cards.videoReview.body'),
+              compact: true,
+            ),
           if (script != null) ...[
             Text(
               i18n.t('chat:question.videoApproval.fullScript'),

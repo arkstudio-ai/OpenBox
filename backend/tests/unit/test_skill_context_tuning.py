@@ -211,11 +211,13 @@ async def test_digest_is_always_reported_and_off_never_drops_the_body(tuning, pr
     assert again.output == first.output and "skill_unchanged" not in again.metadata
 
 
-async def test_unchanged_body_still_in_view_is_not_sent_twice(tuning, project):
+@pytest.mark.parametrize("argument", ["name", "skill"])
+async def test_unchanged_body_still_in_view_is_not_sent_twice(tuning, project, argument):
     tuning(skill_reload_dedupe=True)
     first = await _load()
     digest = first.metadata["skill_sha256"]
-    again = await _load(view=_view(_skill_part("alpha", digest=digest)))
+    part = {**_skill_part("alpha", digest=digest), "input": {argument: "alpha"}}
+    again = await _load(view=_view(part))
     assert "Do alpha things." not in again.output
     assert "<skill_unchanged" in again.output and "load the skill again" in again.output
     assert again.metadata == {"skill_sha256": digest, "skill_unchanged": True}
@@ -296,7 +298,7 @@ def _history():
         [_skill("s1", "alpha")],
         [_skill("b2", "beta")],
         [_skill("u3", "alpha", tokens=50, skill_unchanged=True)],
-        [_skill("s4", "alpha")],
+        [{**_skill("s4", "alpha"), "input": {"name": "alpha"}}],
         [_tool("r5", "read", 10)],
     ]
     msgs = []

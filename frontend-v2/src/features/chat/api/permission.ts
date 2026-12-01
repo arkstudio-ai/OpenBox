@@ -5,6 +5,7 @@ import { useAuthStore } from "@/shared/api/auth-store"
 import { useWorkspaceStore } from "@/shared/api/workspace-store"
 import { toast } from "@/shared/ui/Toast"
 import type { PermissionRequest } from "@/shared/types/api"
+import { useChatPollInterval } from "../hooks/useChatPollInterval"
 import { usePendingStore } from "../stores/pending"
 import { chatKeys } from "./keys"
 import { useUserId } from "./messages"
@@ -39,11 +40,14 @@ export async function postPermissionReply(userId: string, { requestId, action, a
   }
 }
 
-export function usePermissionsQuery() {
+export function usePermissionsQuery(busy = false) {
   const userId = useUserId()
+  // Permission prompts pause the tool while the session remains busy.
+  const interval = useChatPollInterval(busy, { online: false, offline: 5_000 })
   return useQuery({
     queryKey: chatKeys.permissions(userId),
-    queryFn: () => http.get<PermissionRequest[]>("/api/agent/permission"),
+    queryFn: ({ signal }) => http.get<PermissionRequest[]>("/api/agent/permission", { signal }),
+    refetchInterval: interval,
   })
 }
 

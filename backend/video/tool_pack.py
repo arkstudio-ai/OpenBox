@@ -4,14 +4,44 @@ from __future__ import annotations
 import re
 
 from agent.tools.intent_packs import IntentPack, IntentRequest, IntentToolPack
+from assets.media_intent import affirmed, requests_media_work, requests_redelivery
 
 _VIDEO_ATTACHMENTS = frozenset({"video", "mp4", "mov", "m4v", "quicktime"})
 # 你拍我剪 speaks of cutting footage, not of video: 「素材传好了，帮我剪」「就这么剪」.
-_VIDEO_WORK = re.compile(r"视频|短片|口播|成片|video|字幕|逐字稿|剪辑|剪成|帮我剪|这么剪|素材")
+_VIDEO_WORK = re.compile(r"视频|短片|口播|成片|video|字幕|逐字稿|剪辑|剪成|帮我剪|这么剪|素材|footage|clip\b|phụ đề")
 
 
-def _requested(request: IntentRequest) -> bool:
-    return bool(request.attachment_kinds & _VIDEO_ATTACHMENTS) or bool(_VIDEO_WORK.search(request.text))
+_VIDEO_ACTION = re.compile(
+    r"生成|制作|做|创建|拍|剪|复刻|合成|分析|转录|提取|加字幕|加配乐|拼接|导出|发布|来一|"
+    r"\b(?:make|create|generate|produce|edit|compose|trim|transcribe|analy[sz]e|export|publish|render)\b|"
+    r"tạo|dựng|chỉnh sửa|ghép|cắt"
+)
+
+
+# Existing footage, multiple shots, or post-production can need several controls at once.
+_VIDEO_WORKFLOW = re.compile(
+    r"剪|配乐|字幕|逐字稿|分镜|拼接|转场|多镜|多段|口播|素材|项目|脚本|发布|导出|"
+    r"\b(?:edit(?:ing)?|montage|captions?|subtitles?|storyboard|project|script|publish|compose|music|footage|multi[- ]?shot|transcrib\w*)\b|"
+    r"phụ đề|chỉnh sửa|dựng phim|nhạc nền|đăng video"
+)
+
+
+def _requested_pack(request: IntentRequest) -> str | None:
+    work = requests_media_work(request.text, _VIDEO_WORK, _VIDEO_ACTION)
+    attached = bool(request.attachment_kinds & _VIDEO_ATTACHMENTS)
+    if attached and (work or not requests_redelivery(request.text)):
+        return "video"
+    if work:
+        return "video" if affirmed(request.text, _VIDEO_WORKFLOW) else "video_clip"
+    return None
+
+
+CLIP = IntentPack(
+    "video_clip", ("video_generate",),
+    when_requested=lambda request: _requested_pack(request) == "video_clip",
+    when_active=lambda signals: signals.only_standalone_video_jobs and not signals.has_active_video_production,
+    order=89,
+)
 
 
 VIDEO = IntentPack(
@@ -33,8 +63,8 @@ VIDEO = IntentPack(
         "autopilot_run",
         "example_pick",
     ),
-    when_requested=_requested,
-    when_active=lambda signals: signals.has_active_video_production or signals.has_active_video_job,
+    when_requested=lambda request: _requested_pack(request) == "video",
+    when_active=lambda signals: signals.has_active_video_production or (signals.has_active_video_job and not signals.only_standalone_video_jobs),
     # Paid video outputs come first when packs compete for budget.
     order=90, precedence=0,
 )
@@ -47,9 +77,11 @@ class VideoToolPacks:
 
     def register(self, registry) -> None:
         from video.tools.model_card import CARD
+        from video.review_quote import VideoReviewQuote
         registry.add_card_kind(CARD)
+        registry.add_question_interaction(VideoReviewQuote())
         registry.add_tool_catalog(VideoToolCatalog())
-        registry.add_tool_pack(IntentToolPack("video", VIDEO))
+        registry.add_tool_pack(IntentToolPack("video", CLIP, VIDEO))
 
 
 class VideoToolCatalog:

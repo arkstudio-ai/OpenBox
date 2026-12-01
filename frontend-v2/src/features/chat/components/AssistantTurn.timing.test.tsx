@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { cleanup, render, screen } from "@testing-library/react"
+import { act, cleanup, render, screen } from "@testing-library/react"
 import { MemoryRouter } from "react-router"
 import type { MessageWithParts } from "@/shared/types/api"
 import type { AssistantSnapshot } from "../api/assistant"
@@ -33,12 +33,12 @@ const answer: MessageWithParts = {
 const snapshot = { answers: [], session: { id: "main" } } as unknown as AssistantSnapshot
 
 /** `other` renders another session's turn while the assistant page context is present. */
-function turn(messages: MessageWithParts[], scope: "main" | "other" | "ordinary" = "main") {
+function turn(messages: MessageWithParts[], scope: "main" | "other" | "ordinary" = "main", streaming = false) {
   const [group] = mergeTurns(messages)
   if (group.kind !== "assistant") throw new Error("Expected assistant group")
   const context = scope === "ordinary" ? null : { snapshot, displayed: vi.fn() }
   return <MemoryRouter><AssistantReadContext.Provider value={context}>
-    <AssistantTurn sessionId={scope === "other" ? "execution" : "main"} messages={group.messages} meta={group.meta} streaming={false} />
+    <AssistantTurn sessionId={scope === "other" ? "execution" : "main"} messages={group.messages} meta={group.meta} streaming={streaming} />
   </AssistantReadContext.Provider></MemoryRouter>
 }
 
@@ -86,6 +86,26 @@ describe("main assistant reply elapsed time", () => {
   })
 })
 
+it("counts each finished step once and separates shadow media usage from charged chat", () => {
+  const submit = { ...answer, id: "submit", finish: "tool_calls",
+    tokens: { input: 12000, output: 45, cache: 1024, total: 12045, cost: 0, context: 0, limit: 0, credits: "0.1" },
+    credit_usage: [{ category: "media" as const, status: "shadow", credits: "12" },
+      { category: "chat" as const, status: "charged", credits: "0.1" }],
+    parts: [{ type: "tool" as const, id: "render", tool: "video_generate", status: "completed" as const,
+      call_id: "render", input: {}, metadata: { duration: 233 } },
+      { id: "step1", type: "step-finish" as const, step: 1, input_tokens: 12000, output_tokens: 45, cost: 0, duration: 241 }],
+  }
+  const final = { ...answer, tokens: { ...submit.tokens, input: 15000, output: 33, cache: 8192, credits: "0.2" },
+    credit_usage: [{ category: "chat" as const, status: "charged", credits: "0.0371276" }] }
+  render(turn([submit, final], "ordinary"))
+  expect(screen.getByLabelText("meta.totalDuration").textContent).toBe("4m 6s")
+  expect(screen.getByLabelText("meta.inputTokens").textContent).toBe("27,000")
+  expect(screen.getByLabelText("meta.outputTokens").textContent).toBe("78")
+  expect(screen.getByLabelText("meta.cacheTokens").textContent).toBe("9,216")
+  expect(screen.getByLabelText("meta.usage.chat.charged").textContent).toContain("0.1371276")
+  expect(screen.getByLabelText("meta.usage.media.uncharged").textContent).toContain("12")
+})
+
 it("distinguishes an explicit cold read from steps without cache details", () => {
   const tokens = { input: 100, output: 12, cache: 0, total: 112, cost: 0, context: 0, limit: 0 }
   const unreported = { ...answer, id: "unknown", tokens }
@@ -94,6 +114,21 @@ it("distinguishes an explicit cold read from steps without cache details", () =>
   const cold = { ...answer, id: "cold", tokens: { ...tokens, cache_read: 0 } }
   rerender(turn([unreported, cold], "ordinary"))
   expect(screen.getByLabelText("meta.cacheReadCoverage").textContent).toContain("0 · 1/2")
+})
+
+it("adds live time only while the latest step has no completion", async () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date("2026-10-05T00:02:04Z"))
+    const active = { ...answer, id: "live", created_at: "2026-10-05T00:02:00Z", finish: null, parts: [] }
+    const { rerender } = render(turn([answer, active], "ordinary", true))
+    await act(() => vi.advanceTimersByTimeAsync(0))
+    expect(screen.getByLabelText("meta.generationDuration").textContent).toBe("8.8s")
+    rerender(turn([answer, { ...active, parts: answer.parts }], "ordinary", true))
+    expect(screen.getByLabelText("meta.generationDuration").textContent).toBe("9.6s")
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it("uses live step counters until authoritative message totals and receipts arrive", () => {

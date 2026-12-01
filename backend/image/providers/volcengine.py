@@ -21,6 +21,9 @@ MIN_PIXELS = 921_600
 MAX_PIXELS = 4_624_220
 #: Ark's price list splits output images at 2.61 megapixels (0.30 / 0.60 CNY).
 TIER_SPLIT_PIXELS = 2_610_000
+OUTPUT_FORMATS = ("png", "jpeg")
+MAX_VARIANTS = 1
+TRANSPARENT_INPUTS = 1
 MAX_INPUTS = 10
 MAX_INPUT_MB = 10
 #: Ark downloads the inputs itself while the request is open.
@@ -48,13 +51,13 @@ class PlannedRequest:
 def unsupported(*, n: int, mask: bool, background: str | None, input_count: int,
                 output_format: str) -> str | None:
     """Why Seedream on Ark cannot take this request, or None."""
-    if n != 1:
+    if n != MAX_VARIANTS:
         return "Seedream makes one image per call; call image_gen again for each variant"
     if mask:
         return "Seedream has no mask input; describe the region to change in the prompt instead"
-    if output_format not in {"png", "jpeg"}:
+    if output_format not in OUTPUT_FORMATS:
         return "Seedream outputs png or jpeg only"
-    if background == "transparent" and input_count != 1:
+    if background == "transparent" and input_count != TRANSPARENT_INPUTS:
         return ("Seedream makes a transparent background only when editing exactly one input image; "
                 "generate the picture first, then edit it with background=transparent")
     if input_count > MAX_INPUTS:

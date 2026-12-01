@@ -551,7 +551,7 @@ async def test_new_task_uses_account_default_without_model_question(monkeypatch,
         async with get_db_session() as db:
             assert (await db.get(Session, receipt['execution_session_id'])).model == expected
             assert await db.scalar(select(QuestionCheckpoint.id)) is None
-        from assistant.status_tools import models
+        from assistant.tools.status import models
         assert (await models(user_id=owner, workspace_id=workspace, main_id=main.id))['default_chat'] == (
             preferred if preferred == 'test/preferred' else 'test/default')
     finally:

@@ -101,24 +101,25 @@ def browser_section(tools: ToolSet) -> str:
     if action or skill:
         if action and skill:
             route = ('use `browser_action`, or load `skill("dev-browser")`, which explains setup, the two browsers '
-                     "it can drive (the cloud desktop's Chrome, or the user's own Chrome with their logins), stuck "
+                     "it can drive (cloud desktop Chrome or the connected personal Chrome profile), stuck "
                      "dialogs and recovery")
         elif action:
             route = "use `browser_action`"
         else:
             route = ('load `skill("dev-browser")`, which explains setup, the two browsers it can drive (the cloud '
-                     "desktop's Chrome, or the user's own Chrome with their logins), stuck dialogs and recovery")
+                     "desktop's Chrome or the connected personal Chrome profile), stuck dialogs and recovery")
         lines.append("- For anything inside a web page (clicking, filling forms, logging in, pages that need "
                      f"JavaScript), {route}. "
                      + ("Do not click a page by screenshot coordinates with `computer`, and do not launch a browser "
                         "of your own." if computer else "Do not launch a browser of your own."))
+        if action:
+            lines.append('- For a screenshot of one named browser tab, call `browser_action` with its page name '
+                         'and an empty script. A desktop screenshot includes other windows and apps.')
         if skill:
-            lines.append("- When a task needs the user's own logged-in session and you are on the cloud desktop's "
-                         "browser, ask whether to connect their own browser or log in on the cloud one, instead of "
-                         "running into a login wall.")
+            lines.append("- Cloud and personal Chrome profiles have separate login sessions. Check the effective "
+                         "browser for account-dependent work; ask before switching profiles or requesting a login.")
     if computer:
-        lines.append('- No browser open? Call `computer` with action "open_browser"'
-                     + (" or load the Skill" if skill else "") + "; never hunt for a browser icon.")
+        lines.append('- No browser open? Call `computer` with action "open_browser"; never hunt for a browser icon.')
     challenge = ("- A site that challenges automation (a slider or puzzle, an image, SMS or email code, 安全验证 / "
                  '环境异常 / 访问过于频繁, "verify you are human") is the user\'s to pass. Do not drag, guess, '
                  "switch user agents, clear cookies or reload in a loop: reload once at most to confirm it, then ")
@@ -174,7 +175,10 @@ BUILTIN_TOOL_SECTIONS: tuple[ToolSection, ...] = (
 TOOLS_HEADER = "# Using your tools"
 
 
-def render_tool_sections(tools: ToolSet, *, browser_on_demand: bool, legacy_browser: Callable[[ToolSet], str]) -> str:
+def render_tool_sections(
+    tools: ToolSet, *, browser_on_demand: bool, legacy_browser: Callable[[ToolSet], str],
+    browser_tools: ToolSet | None = None,
+) -> str:
     """The tool part of the unified base prompt for the eligible ``tools``.
 
     With ``browser_on_demand`` (B2) the web bullet and the short browser
@@ -191,8 +195,9 @@ def render_tool_sections(tools: ToolSet, *, browser_on_demand: bool, legacy_brow
             if text:
                 bullets.append(text)
     blocks = [TOOLS_HEADER + "\n" + "\n".join(bullets)] if bullets else []
-    browser = browser_section(tools) if browser_on_demand else (
-        legacy_browser(tools) if has_browser_tools(tools) or {"web_search", "web_fetch"} & tools else "")
+    routes = tools if browser_tools is None else browser_tools
+    browser = browser_section(routes) if browser_on_demand else (
+        legacy_browser(routes) if has_browser_tools(routes) or {"web_search", "web_fetch"} & routes else "")
     if browser:
         blocks.append(browser)
     return "\n\n".join(blocks)

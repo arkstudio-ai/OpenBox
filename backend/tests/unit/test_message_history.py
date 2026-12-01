@@ -5,8 +5,6 @@ first, and re-download all of it about once a second while a run was live:
 4,515 requests and 2.6 GB for one 350-message session in a day (2026-09-14).
 """
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -149,14 +147,12 @@ async def test_turns_are_clamped_to_at_least_one():
     assert _ids(window) == ids[-3:]
 
 
-async def test_the_route_returns_a_page_and_names_a_gone_cursor(monkeypatch):
+async def test_the_route_returns_a_page_and_names_a_gone_cursor():
     from api import sessions as route
 
     user_id, session = await _account()
     ids = await _seed(session.id, user_id, _turns(1, 2))
-    monkeypatch.setattr(route.session_mod, "get_session_in_workspace",
-                        AsyncMock(return_value=SimpleNamespace(user_id=user_id)))
-    current_user = {"user_id": user_id, "workspace_id": "w1"}
+    current_user = {"user_id": user_id, "workspace_id": session.workspace_id}
 
     page = await route.get_history(session.id, turns=1, current_user=current_user)
     assert [m["id"] for m in page["messages"]] == ids[-3:]
@@ -170,3 +166,50 @@ async def test_the_route_returns_a_page_and_names_a_gone_cursor(monkeypatch):
     with pytest.raises(HTTPException) as both:
         await route.get_history(session.id, before=ids[0], after=ids[1], current_user=current_user)
     assert both.value.status_code == 400
+
+
+async def test_transcript_usage_links_receipts_once_to_the_original_media_and_chat_steps():
+    from decimal import Decimal
+    from billing.transcript import add_message_credit_usage
+    from db.models.billing import UsageEvent
+    from db.models.video_job import VideoJob
+
+    owner, session = await _account()
+    outsider, _ = await _account()
+    first, second = await _seed(session.id, owner, ["assistant", "assistant"])
+    now = datetime.now(timezone.utc)
+    job = VideoJob(id=ascending("video"), user_id=owner, session_id=session.id, kind="segment",
+                   status="completed", idempotency_key=uuid4().hex, created_at=now, updated_at=now,
+                   request_data={"_trajectory_context": {"message_id": first}}, attached_message_id=second)
+    image_part = ascending("part")
+
+    def event(key, kind, credits, status, mid=None):
+        return UsageEvent(id=ascending("usage"), idempotency_key=key, user_id=owner,
+                          session_id=session.id, workspace_id=session.workspace_id, session_title="",
+                          message_id=mid, model_id="test", kind=kind, status=status, tokens={}, total_tokens=0,
+                          credits=Decimal(credits) if credits else None, pricing={}, created_at=now)
+
+    async with get_db_session() as db:
+        db.add_all([job, event(f"generate:{job.id}", "video_generate", "12", "shadow"),
+                    event(f"image:{image_part}", "image_gen", "5", "charged"),
+                    event(uuid4().hex, "chat", "0.125", "shadow", first),
+                    event(uuid4().hex, "chat", None, "unpriced", second),
+                    event(uuid4().hex, "suggestions", "0.01", "shadow", second)])
+
+    submit = {"id": first, "role": "assistant", "parts": [{"type": "tool", "tool": "video_alias", "id": ascending("part")}]}
+    delivery = {"id": second, "role": "assistant", "parts": [
+        {"type": "file", "mime_type": "video/mp4"}, {"type": "tool", "tool": "image_gen", "id": image_part}]}
+    page = [dict(submit), dict(delivery)]
+    await add_message_credit_usage(session, page, owner)
+    def amounts(message):
+        return {(row["category"], row["status"], Decimal(row["credits"]) if row["credits"] else None)
+                for row in message.get("credit_usage", [])}
+    assert amounts(page[0]) == {("media", "shadow", Decimal("12")), ("chat", "shadow", Decimal("0.125"))}
+    assert amounts(page[1]) == {("media", "charged", Decimal("5")), ("chat", "unpriced", None)}
+    second_page = [dict(delivery)]
+    await add_message_credit_usage(session, second_page, owner)
+    assert amounts(second_page[0]) == amounts(page[1])
+
+    other_reader = [dict(submit), dict(delivery)]
+    await add_message_credit_usage(session, other_reader, outsider)
+    assert not any(amounts(message) for message in other_reader)

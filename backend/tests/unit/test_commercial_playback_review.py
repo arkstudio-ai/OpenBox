@@ -4,9 +4,9 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from light import commercial_film as film
-from light import commercial_frame_audit as pixels
-from light import commercial_playback_review as review
+from light.commercial import film
+from light.commercial import frame_audit as pixels
+from light.commercial import playback_review as review
 
 
 class Plan(SimpleNamespace):

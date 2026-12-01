@@ -24,7 +24,7 @@ from assistant.linking import archive_task, candidate, link_existing
 from assistant.policy import AssistantError
 from assistant.reads import list_sessions, watch_list
 from assistant.service import ensure_main_session
-from assistant.session_tools import rename_session
+from assistant.tools.sessions import rename_session
 from assistant.task_context import task_context
 from core.config import get_config
 from db.base import get_db_session

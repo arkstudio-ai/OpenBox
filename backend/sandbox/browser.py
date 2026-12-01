@@ -963,8 +963,8 @@ async def _ensure_browser_locked(client, container_key: str, mode: str) -> dict:
 async def ensure_browser(client, container_key: str, mode: str) -> dict:
     """Bring up a browser while holding the shared desktop lease.
 
-    Browser launch enters the X session and changes the visible desktop. The
-    skill tool can call this without going through `computer`, so the lock
+    Browser launch enters the X session and changes the visible desktop. Shell-based
+    browser actions can call this without going through `computer`, so the lock
     belongs at this shared boundary rather than only in one caller.
     """
     if mode not in _VALID_MODES:

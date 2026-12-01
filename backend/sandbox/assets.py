@@ -387,9 +387,9 @@ async def attach_sandbox_image(
     head = await oss.head(key)
     if not head:
         raise RuntimeError("Object missing in OSS after upload")
-    if managed and head["size"] != size:
-        raise RuntimeError("Output retained; OSS size verification failed")
-    verified = head["size"] or size
+    verified = head["size"]
+    if verified != size:
+        raise RuntimeError("Uploaded object size does not match the desktop file")
     from trajectory.artifacts import capture_result_asset_in_tx
 
     async with get_db_session() as db:

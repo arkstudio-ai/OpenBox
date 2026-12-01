@@ -24,6 +24,7 @@ answer, or for a card that belongs before the step (a poster's 用途, a menu's
 from __future__ import annotations
 
 from core.log import create_logger
+from core.markdown import skill_call_name
 
 log = create_logger(__name__)
 
@@ -38,7 +39,7 @@ _REFUSED_LIMIT = 2048
 def _guided_entry(session):
     """The Light entry of a guided conversation (any entry with a skill), or None."""
     from light.entries import light_entries
-    if getattr(session, "light_production", None):
+    if not getattr(session, "light_entry", None) or getattr(session, "light_production", None):
         return None  # This form already owns the template choice and confirmation.
     entry = light_entries().entry(getattr(session, "light_entry", None) or "")
     return entry if entry is not None and entry.skill else None
@@ -56,7 +57,7 @@ async def skill_loaded(session_id: str, skill: str) -> bool:
         if not isinstance(data, dict) or data.get("tool") != "skill" or data.get("status") != "completed":
             continue
         arguments = data.get("input") if isinstance(data.get("input"), dict) else {}
-        if arguments.get("skill") == skill and str(data.get("title") or "").startswith("Loaded skill"):
+        if skill_call_name(arguments) == skill and str(data.get("title") or "").startswith("Loaded skill"):
             return True
     return False
 
@@ -78,17 +79,22 @@ async def _skill_refusal(session, entry, tool: str, ctx=None):
     log.info("light skill gate: %s turned back session=%s skill=%s", tool, session.id, entry.skill)
     return ToolResult(title="先加载技能", metadata={"blocked": True, "gate": "light_skill", "skill": entry.skill}, output=(
         f"Not executed: this is the guided 「{entry.title}」 page and its skill `{entry.skill}` has not been loaded "
-        f"in this conversation. Call the `skill` tool with skill=\"{entry.skill}\" now, follow it from its first "
+        f"in this conversation. Call the `skill` tool with name=\"{entry.skill}\" now, follow it from its first "
         f"step (the owner's earlier answers still count), and only then make this `{tool}` call again if the "
         "skill calls for it. Do not write the owner's content, the image prompt or a card from memory."))
 
 
-def _entry(session):
-    from light.entries import light_entries
-    entry = light_entries().entry(getattr(session, "light_entry", None) or "")
+def example_entry(session):
+    """The entry whose steps actually offer the example card to this conversation."""
+    entry = _guided_entry(session)
     if entry is None or EXAMPLE_STEP not in entry.step_ids():
         return None
     return entry
+
+
+def can_answer_card(session) -> bool:
+    from video.tools.model_card import unattended
+    return not getattr(session, "parent_id", None) and not unattended(session, session.id)
 
 
 def before_the_step(entry, step_ids: list[str | None]) -> bool:
@@ -148,16 +154,15 @@ async def before(ctx, *, tool: str, step_ids: list[str | None] | None = None):
     """
     from light.tools import example_pick
     from tool.framework.tool import ToolResult
-    from video.tools.model_card import unattended
     try:
         session = await example_pick._session(ctx)
         guided = _guided_entry(session) if session is not None else None
-        if guided is None or session.parent_id or unattended(session, ctx.session_id):
+        if guided is None or not can_answer_card(session):
             return None
         refusal = await _skill_refusal(session, guided, tool, ctx)
         if refusal is not None:
             return refusal
-        entry = _entry(session)
+        entry = example_entry(session)
         if entry is None or session.light_example_id:
             return None
         if not getattr(ctx, "part_id", "") or not getattr(ctx, "message_id", ""):

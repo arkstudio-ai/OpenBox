@@ -107,18 +107,11 @@ async def execute(args: CronToolArgs, ctx: ToolContext) -> ToolResult:
                 task_prompt=args.task,
                 template=args.template,
             )
-            result = await cron_service.add(
-                ctx.user_id, create, workspace_id=ctx.workspace_id or None
-            )
-            return ToolResult(
-                title=f"Created: {args.name}",
-                output=f"Cron job created successfully.\nID: {result['id']}\nNext run: {result.get('next_run_at', 'N/A')}",
-            )
-        except Exception as e:
-            return ToolResult(
-                title="Failed to create cron job",
-                output=str(e),
-            )
+            from cron.confirmation import request_creation
+            await request_creation(ctx, create)
+        except ValueError as e:
+            return ToolResult(title="Invalid schedule proposal", output=str(e), metadata={"error": True})
+        raise RuntimeError("Schedule confirmation did not suspend")
 
     if args.action == "remove":
         if not args.job_id:
@@ -188,7 +181,7 @@ cron_tool = define_tool(
 Create, list, or manage scheduled tasks (cron jobs) for the current project.
 
 Actions:
-  - add: Create a new scheduled task (requires name, schedule, task)
+  - add: Show a confirmation card for the exact name, schedule, task and optional template. A user approval creates it.
   - list: Show all cron jobs for this project
   - remove: Delete a cron job (requires job_id)
   - enable/disable: Toggle a cron job (requires job_id)

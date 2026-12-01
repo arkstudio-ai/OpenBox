@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 
 from assistant.commands import ToolSource
 from assistant.policy import AssistantError
-from assistant.project_tools import create_project
+from assistant.tools.projects import create_project
 from assistant.runtime import ASSISTANT_PROMPT
 from db.base import get_db_session
 from db.models.assistant import AssistantCommand

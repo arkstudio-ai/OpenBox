@@ -19,16 +19,16 @@ refuses its ``memory_proposal`` cards when they are asked.
 """
 from __future__ import annotations
 
-from agent.extensions import NULL_CALL_WRAPPER, NULL_RECORDER, KernelExtensions
+from agent.extensions import NULL_CALL_WRAPPER, NULL_RECORDER, CallWrapper, KernelExtensions
 
 
-def production_extensions() -> KernelExtensions:
+def production_extensions(*, call_wrapper: CallWrapper | None = None) -> KernelExtensions:
     """A fresh, unsealed registry with every production plugin, in registration order."""
     from assistant.plugin import AssistantPlugin
     from autopilot.tool_catalog import AutopilotTools
     from billing.plugin import BillingPlugin
     from image.plugin import ImagePlugin
-    from light.persona import LightPromptPlugin
+    from light.plugin import LightPromptPlugin
     from memory.plugin import MemoryCleanup, MemoryPlugin
     from notifications.plugin import NotificationsPlugin
     from project.plugin import ProjectPlugin
@@ -56,7 +56,7 @@ def production_extensions() -> KernelExtensions:
     # ends, and NotificationsPlugin sends their push notices
     # (docs/kernel-refactor/plugin-interfaces.md).
     return (KernelExtensions()
-            .add(BuiltinToolsPlugin()).add(TrajectoryPlugin()).add(MemoryCleanup()).add(MemoryPlugin())
+            .add(BuiltinToolsPlugin()).add(TrajectoryPlugin(call_wrapper=call_wrapper)).add(MemoryCleanup()).add(MemoryPlugin())
             .add(SandboxPlugin()).add(AssistantPlugin()).add(ProductToolsPlugin())
             .add(ImagePlugin()).add(LightPromptPlugin()).add(PlatformToolPacks()).add(VideoToolPacks())
             .add(TrendsTools()).add(PublishingTools()).add(AutopilotTools())
@@ -138,6 +138,7 @@ REQUIRED = (
     ("the call wrapper that records model calls and tool bodies", "trajectory",
      lambda r: r.call_wrapper is not NULL_CALL_WRAPPER),
     ("the run timing port", "trajectory", lambda r: r.timing is not None),
+    ("the cron_create confirmation for scheduled tasks", "tool.builtin", lambda r: "cron_create" in r.question_continuations),
     *_catalog_roles("builtin", "tool.builtin", "the built-in tool catalogue", "patch_targets"),
     # Without these an answered assistant card resumes by a direct run and its turn
     # closes with ASSISTANT_INPUT_REQUIRED, a Task resume is never claimed, a stop
@@ -151,6 +152,7 @@ REQUIRED = (
      "assistant", _has("question_interactions", "assistant.requests")),
     ("the assistant's durable permission requests", "assistant",
      _has("approval_interactions", "assistant.permission_requests")),
+    ("the server price on a video generation review", "video", _has("question_interactions", "video.review_quote")),
     ("the notices of waiting cards", "notifications", _has("question_interactions", "notifications.questions")),
     ("the notices of waiting approvals", "notifications", _has("approval_interactions", "notifications.approvals")),
     ("the notices of finished runs", "notifications", _has("run_participants", "notifications.runs")),

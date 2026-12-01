@@ -92,9 +92,8 @@ class ToolContext:
     # registry after a plugin/catalogue generation has changed.
     _tool_execution_lookup: Any = None
     _step_tool_binding: Any = None
-    # Sibling reads share claims for this context's assistant message. A new step
-    # or independent turn gets its own set, including when turns run concurrently.
-    _instruction_claims: dict[tuple[int, str], Any] = field(default_factory=dict, repr=False, kw_only=True)
+    # Copied call contexts share only their step's namespaced read/search state.
+    _step_state: dict[tuple[str, object], Any] = field(default_factory=dict, repr=False, kw_only=True)
     _assistant_context: InitVar[dict[str, Any] | None] = _UNSET  # PLUGIN_FIELDS
     memory_turn: InitVar[Any] = _UNSET  # PLUGIN_FIELDS
     memory_read_budget: InitVar[Any] = _UNSET  # PLUGIN_FIELDS
@@ -176,6 +175,12 @@ class ToolContext:
             if key not in self._plugin_state and type(value) is type(default) and value == default:
                 continue
             set_plugin_state(self, key, value)
+
+    def step_state[T](self, namespace: object, factory: Callable[[], T]) -> T:
+        key = (self.message_id, namespace)
+        if key not in self._step_state:
+            self._step_state[key] = factory()
+        return self._step_state[key]
 
     async def update_output(self, output: str) -> None:
         """Push incremental output update (for real-time tool display)."""
@@ -330,6 +335,8 @@ class ToolInfo:
     resident_when_sole: bool = False
     # Read the owner-scoped receipt after an interrupted dispatch, without submitting work.
     interrupted_receipt: Callable[[dict, ToolContext, str], Awaitable[ToolResult | None]] | None = None
+    # Exact names the step's loader can offer to the model, before its directory is shortened.
+    model_invocable_names: frozenset[str] = frozenset()
 
 
 def define_tool(

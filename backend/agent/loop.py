@@ -51,6 +51,7 @@ from agent.context.pressure import (
 from agent.context.stall import CONTEXT_STALLED_MESSAGE, ContextStallDetector
 from agent.extensions import KindStep, agent_session_kind, context_isolated, session_kind
 from agent.hooks import ToolHooks
+from agent.input_origin import is_plain_greeting
 from agent.tools.permission import _get_permission_rules, _get_platform_guard_rules
 from agent.context.token_accounting import current_context_usage, step_token_usage
 from agent.turn_state import (  # noqa: F401 - re-exported for callers and tests
@@ -1123,6 +1124,10 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
             # Workspace scope for resident_tool_promotion.
             workspace_id=r.session.workspace_id,
         )
+    if (portable and r.agent_name == "build" and len(r.step_request.msgs) == 1
+            and is_plain_greeting(r.last_user) and r.session.kind == "normal"
+            and not r.session.parent_id and not r.session.light_entry and not r.session.light_production):
+        signals = replace(signals, opening_greeting=True)
     reuse_scope = ((r.exposure_user.id, r.model_id)
                   if r.session.kind == "normal" and r.agent_name == "build" and r.exposure_mode == "portable"
                   else None)
@@ -1281,6 +1286,8 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
         memory_packet=any(c.carries_settings() for c in request_material.contributions),
         device_locale=r.device_locale,
         prompt_tool_ids=frozenset(catalogue.prompt.tools),
+        model_invocable_skills=(catalogue.runtime.execution_lookup["skill"].model_invocable_names
+                                if {"skill", "bash"} <= catalogue.runtime.step_executable_ids else frozenset()),
     )
     from agent.prompts.layout import step_system
     workflow_fragment, workflow_data = await catalogue.scope.workflow.prompt(
@@ -2504,7 +2511,10 @@ async def _next_step(r: _Run) -> "_StepFlow | None":
         return _StepFlow.BREAK
     if reply.finish_reason == "stop":
         r.completed = (bool(r.provider_step.result.text.strip()) or reply.coordinated or reply.guided_complete) and not r.abort.is_set()
-        r.suggestion_target = (r.assistant_info.id, r.model_id)
+        if len(r.step_request.msgs) == 1 and is_plain_greeting(r.last_user):
+            r.suggestion_target = None
+        else:
+            r.suggestion_target = (r.assistant_info.id, r.model_id)
         from models.message import id_to_iso
         r.last_assistant_msg = MessageWithParts(
             id=r.assistant_info.id,
@@ -2933,6 +2943,7 @@ async def _build_system_prompt(
     memory_packet: bool = False,
     device_locale: DeviceLocale | None = None,
     prompt_tool_ids: frozenset[str] | None = None,
+    model_invocable_skills: frozenset[str] | None = None,
 ) -> list[str]:
     """Build the system prompt for an LLM call.
 
@@ -2978,7 +2989,10 @@ async def _build_system_prompt(
         parts.append(frozen_subagent.prompt)
     elif agent_def.name in ("build", "plan"):
         from agent.prompts.system import get_system_prompt
-        parts.append(get_system_prompt(model_id, workspace_id=workspace_id or None, tool_ids=prompt_tool_ids))
+        parts.append(get_system_prompt(
+            model_id, workspace_id=workspace_id or None, tool_ids=prompt_tool_ids,
+            model_invocable_skills=model_invocable_skills,
+        ))
     elif agent_def.prompt:
         parts.append(agent_def.prompt)
     else:

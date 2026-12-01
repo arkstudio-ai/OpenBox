@@ -19,6 +19,20 @@ Every observation carries `complete`, `revision`, `diagnostics`, and
 catalog. An incomplete observation never replaces the registry's last-known
 good (LKG) snapshot.
 
+Explicit selection, model discovery and loading share the invocation view of the
+workspace catalog. When a desktop source goes offline, this view exposes only
+host entries whose precedence and identity the registry can still establish.
+A successful Skill listing remains usable within its cache lifetime, including on desktops with separate legacy listing endpoints. A failed refresh or an invalidation racing with the read removes that proof. The desktop provider checks availability and revision before and after loading the body. User and model invocation flags are checked against the corresponding caller.
+Loading a workflow leaves authorization of its tools with the normal dispatch
+path. [Invocation view](../backend/skill/skill_tool.py) · [Source precedence](../backend/skill/provider.py)
+
+The system prompt recommends the desktop `dev-browser` workflow only when
+both `skill` and `bash` are executable and the prepared catalog includes
+that name among Skills the model may invoke. This uses the complete authorized
+name set even when the visible catalog is truncated. Portable discovery can
+establish the catalog on a later step. Independent desktop and browser tools
+retain their own visibility rules. [Prompt assembly](../backend/agent/prompts/system.py)
+
 The standard registry (`create_default_skill_registry`) mounts five sources
 (corrected 2026-11-29; an earlier version of this table listed four, with the
 built-ins ranked last, which the code never did):
@@ -70,7 +84,7 @@ The winning package can declare two independent YAML frontmatter flags. Omitting
 | `user-invocable: false` | Yes | No |
 | Both of the above | No | No |
 
-The flags accept booleans and the case-insensitive spellings `true/false`, `yes/no`, `on/off` and `1/0`. An invalid flag closes both invocation surfaces. The installation management list retains restricted packages. In an existing workspace chat the mention picker resolves project overrides in the session’s working directory. The Assistant uses durable directory metadata for its picker. Older personal snapshots recover omitted policy metadata from the archived SKILL.md without contacting the desktop. Old desktop directories with a package digest obtain the flags from the matching manifest generation once per changed catalogue. Body loading rechecks the policy before returning instructions.
+The flags accept booleans and the case-insensitive spellings `true/false`, `yes/no`, `on/off` and `1/0`. An invalid flag closes both invocation surfaces. The installation management list retains restricted packages. In an existing workspace chat the mention picker resolves project overrides in the session’s working directory. The Assistant picker uses the host providers available to its fixed session and project. Personal packages that require desktop loading remain in workspace management. Older personal snapshots recover omitted policy metadata from the archived SKILL.md without contacting the desktop. Old desktop directories with a package digest obtain the flags from the matching manifest generation once per changed catalogue. Body loading rechecks the policy before returning instructions.
 
 Web and mobile send an optional `selected_skills` list of up to 32 names alongside the user's text. Acceptance binds the selection to an authenticated human message. Quoted names, tool output and text such as `@skill:poster-maker` carry ordinary text semantics. Removing a selection before sending removes it from the request. If the Inbox claims several messages at one step boundary, each selected workflow in that batch is projected once.
 
@@ -78,7 +92,10 @@ For an explicit selection, each model dispatch checks the active tool scope and 
 
 Before summarizing history, the projection checks the combined size of the authorized selected bodies against the current model’s input allowance. If the bodies alone reach the limit, the turn returns `SELECTED_SKILLS_TOO_LARGE` with the selected names. The user can reduce the selection and send again. [Selection budget](../backend/skill/selection.py)
 
-For ordinary language tasks, portable and native tool search offer a permission-filtered catalogue of common built-ins. The directory is budgeted with the other prompt material and capped at 3,000 characters. Installed workflows remain searchable by name or description through the bounded `skill_search` tool. Chinese queries also match adjacent character pairs in the permitted names and descriptions. The model can load a result with `skill(skill=...)` or answer an ordinary question directly. Sandbox catalogues without an explicit generation use the same directory fingerprint during discovery and loading. [Discovery and catalogue bounds](../backend/skill/skill_tool.py) · [Provider revisions](../backend/skill/provider.py)
+For ordinary language tasks, portable and native tool search offer a permission-filtered catalogue of common built-ins. The directory is budgeted with the other prompt material and capped at 3,000 characters. Installed workflows remain searchable by name or description through the bounded `skill_search` tool. Chinese queries also match adjacent character pairs in the permitted names and descriptions. The model can load a result with `skill(name=...)` or answer an ordinary question directly. The loader publishes `name` in its schema. Old calls using `skill` resolve the same target for permissions, history and reloads. A call supplying conflicting values fails validation. Sandbox catalogues without an explicit generation use the same directory fingerprint during discovery and loading. [Discovery and catalogue bounds](../backend/skill/skill_tool.py) · [Provider revisions](../backend/skill/provider.py)
+
+Loading `dev-browser` reads its instructions without starting Chrome or taking the desktop lease. A permitted `browser_action` or the documented dev-browser shell invocation prepares the selected browser before sending the script. The relay status command can check the effective identity first. Use `computer(action="open_browser")` for an explicit open request or before running a custom shell wrapper. [Desktop workflow](../container/dev-browser/SKILL.md)
+
 
 ## Cache and lifecycle
 

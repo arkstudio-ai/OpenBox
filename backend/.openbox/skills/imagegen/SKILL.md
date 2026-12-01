@@ -123,47 +123,11 @@ invariants on every iteration.
 - Sketch-to-render: preserve layout, proportions, and perspective; do not add
   unrequested elements.
 
-## Configured `gpt-image-2` controls
+## Check the selected model
 
-Omit `size`, `quality`, and `output_format` when the defaults in
-`openbox.json` are suitable.
+Use `image_gen(action="models")` when the request depends on the current model, such as masking, transparency, precise dimensions or several variants. Use `model_scope="available"` to compare configured alternatives. The user's selected channel still owns generation. Discuss a change of model, output specification or number of paid calls with the user when it falls outside the agreed scope.
 
-- Quality: `low`, `medium`, `high`, or `auto`. Use `low` for quick drafts and
-  `medium`/`high` for final assets, dense text, diagrams, or identity-sensitive
-  edits.
-- Format: `png`, `jpeg`, or `webp`. Compression applies only to JPEG/WebP.
-- Size: `auto` or `WIDTHxHEIGHT`. For `gpt-image-2`, both edges must be
-  multiples of 16 (off-grid sizes are snapped and the result says so), the
-  longest edge must be at most 3840px, aspect ratio at most 3:1, and total
-  pixels between 655,360 and 8,294,400.
-- Common sizes: `1024x1024`, `1536x1024`, `1024x1536`, `2048x2048`,
-  `2048x1152`, `3840x2160`, and `2160x3840`. Square drafts are typically
-  fastest.
-- `gpt-image-2` always uses high-fidelity image inputs; there is no
-  `input_fidelity` argument.
-- The configured `gpt-image-2` API does not provide native
-  `background=transparent`. Do not silently switch models. Use an opaque or
-  explicitly requested chroma-key background, or explain that another model
-  must be configured for native alpha.
-
-## Configured RunningHub models
-
-When the result names Seedream v5 Pro, Nano Banana Pro/2 or GPT Image 2:
-one image per call (`n=1`; call again per variant), no mask, no transparent
-background. `WIDTHxHEIGHT` becomes the nearest supported aspect ratio and a
-1k/2k/4k tier (Seedream takes exact pixels, 240-8192); `auto` keeps an edited
-image's shape. `image_task_pending` means the paid task is still running and
-will appear in the resource centre: never resubmit it.
-
-## Configured Volcengine Seedream models
-
-When the result names a `doubao-seedream-*` model: one image per call (`n=1`;
-call again per variant), no mask, `png` or `jpeg` only, and `quality` has no
-effect. `WIDTHxHEIGHT` is used as exact pixels between 921,600 and 4,624,220
-total; a size outside that range is made at the same shape inside it and the
-result says so (A4 `2048x2896` becomes about `1808x2552`). `auto` makes
-`2048x2048`, or keeps an edited image's shape. `background=transparent` works
-only when editing exactly one input image.
+Use `image_gen(action="validate", prompt=..., ...)` with the intended options and owned inputs when their combination matters. Read the effective size, notes and limits before promising the deliverable. This check creates no image or paid job. For an authorized generation based on that model, pass its ID as `expected_model` so a later preference change is caught before submission. Omit the action to generate. An `image_task_pending` result means a paid task is already in progress; follow the existing task.
 
 ## Boundaries and failure handling
 

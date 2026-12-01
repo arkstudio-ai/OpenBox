@@ -8,12 +8,15 @@ import { useWorkspaceStore } from "@/shared/api/workspace-store"
 import type { MessageWithParts } from "@/shared/types/api"
 import { useChatEvents } from "../hooks/useChatEvents"
 import { useChatHistory } from "../hooks/useChatHistory"
-import { useStreamStore } from "../stores/stream"
+import { isBusyStatus, useStreamStore } from "../stores/stream"
+import { useSessionQuery } from "./message-actions"
+import { usePermissionsQuery } from "./permission"
+import { useQuestionsQuery } from "./question"
 import { assistantKeys, useAssistantEvents, type AssistantSnapshot } from "./assistant"
 
 type Frame = { sessionId: string; generation?: number; [key: string]: unknown }
-const { listeners } = vi.hoisted(() => ({ listeners: new Map<string, Set<(data: Frame) => void>>() }))
-vi.mock("@/shared/ws/client", () => ({ wsClient: { connect: vi.fn(), on: (event: string, callback: (data: Frame) => void) => {
+const { socket, listeners } = vi.hoisted(() => ({ socket: { connected: false }, listeners: new Map<string, Set<(data: Frame) => void>>() }))
+vi.mock("@/shared/ws/client", () => ({ wsClient: { get connected() { return socket.connected }, connect: vi.fn(), on: (event: string, callback: (data: Frame) => void) => {
   if (!listeners.has(event)) listeners.set(event, new Set())
   listeners.get(event)!.add(callback)
   return () => listeners.get(event)!.delete(callback)
@@ -37,6 +40,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.clearAllMocks()
   listeners.clear()
+  socket.connected = false
   changed = false
   useAuthStore.setState({ user: { id: "owner" } as never })
   useWorkspaceStore.setState({ currentId: "workspace" })
@@ -173,4 +177,151 @@ it("restores a paused Inbox receipt separately from the transcript and withdraws
   await tick()
   expect(http.delete).toHaveBeenCalledWith("/api/agent/session/main/inbox/input-1")
   expect(result.current.pausedInputs).toEqual([])
+})
+
+/** Mount the same socket, metadata and incremental history observers as ChatSessionView. */
+async function mountVideoWait(holdFinalDelta = false) {
+  const video: MessageWithParts = { id: "render", session_id: "main", role: "assistant",
+    created_at: "2026-11-30T15:55:52Z", parts: [{ id: "wait", type: "tool", tool: "video_generate",
+      input: { action: "await_ready" }, status: "running" }] }
+  let finished = false
+  vi.mocked(http.get).mockImplementation(async (url) => {
+    if (url === "/api/agent/session/main") return { id: "main", status: finished ? "idle" : "busy" }
+    if (url.startsWith("/api/agent/session/main/history?")) {
+      // The last incremental read can see the running job just before the
+      // server commits the final reply. Only a later read can see delivery.
+      const delivered = finished && !(holdFinalDelta && url.includes("after="))
+      return { messages: delivered ? [video, { ...question, id: "delivered" }] : [video], has_more: false }
+    }
+    throw new Error(`Unexpected read: ${url}`)
+  })
+  const wrapper = ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  renderHook(() => {
+    useChatEvents("main", "workspace")
+    useSessionQuery("main", { poll: true })
+    useChatHistory("main", useStreamStore((s) => isBusyStatus(s.status.get("main"))))
+  }, { wrapper })
+  await tick()
+  expect(held().at(-1)?.id).toBe("render")
+  vi.mocked(http.get).mockClear()
+  return () => { finished = true }
+}
+
+it("uses HTTP as a safety net during a 237-second render and immediately reconciles its terminal frame", async () => {
+  socket.connected = true
+  const finish = await mountVideoWait()
+  await tick(237_000)
+  expect(calls("/history?")).toHaveLength(15)
+  expect(http.get).toHaveBeenCalledTimes(30)
+  // No timer tick is needed to see the final file and stop both fallback reads.
+  finish()
+  emit("session.status", { sessionId: "main", generation: 1, status: "idle" })
+  await tick()
+  expect(held().at(-1)?.id).toBe("delivered")
+  vi.mocked(http.get).mockClear()
+  await tick(30_000)
+  expect(http.get).not.toHaveBeenCalled()
+})
+
+it("falls back to HTTP promptly when the socket drops, then reconciles status and history on reconnect", async () => {
+  socket.connected = true
+  const finish = await mountVideoWait()
+  await tick(2_000)
+  expect(http.get).not.toHaveBeenCalled()
+  socket.connected = false
+  emit("__disconnected")
+  await tick(1_050)
+  expect(calls("/history?")).toHaveLength(1)
+  expect(http.get).toHaveBeenCalledTimes(2)
+  vi.mocked(http.get).mockClear()
+
+  finish()
+  socket.connected = true
+  emit("__connected")
+  await tick()
+  expect(calls("/history?")).toHaveLength(1)
+  expect(held().at(-1)?.id).toBe("delivered")
+  expect(useStreamStore.getState().status.get("main")).toBe("idle")
+  await tick(20_000)
+  expect(http.get).toHaveBeenCalledTimes(2)
+})
+
+it("fetches the durable reply when HTTP alone observes the run ending", async () => {
+  const finish = await mountVideoWait(true)
+  finish()
+  await tick(1_100)
+  expect(useStreamStore.getState().status.get("main")).toBe("idle")
+  expect(held().at(-1)?.id).toBe("delivered")
+  vi.mocked(http.get).mockClear()
+  await tick(3_000)
+  expect(http.get).not.toHaveBeenCalled()
+})
+
+it.each(["question", "permission"] as const)("recovers a missed %s prompt while the socket stays disconnected", async (kind) => {
+  socket.connected = true
+  let status = "busy"
+  let pending = false
+  vi.mocked(http.get).mockImplementation(async (url) => {
+    if (url === "/api/agent/session/main") return { id: "main", status }
+    if (url === "/api/agent/question" || url === "/api/agent/permission") {
+      return pending && url.endsWith(kind) ? [{ id: "approval", session_id: "main" }] : []
+    }
+    throw new Error(`Unexpected read: ${url}`)
+  })
+  const wrapper = ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  const view = renderHook(() => {
+    useSessionQuery("main", { poll: true })
+    const busy = useStreamStore((s) => isBusyStatus(s.status.get("main")))
+    const permissions = usePermissionsQuery(busy)
+    const questions = useQuestionsQuery()
+    return kind === "permission" ? permissions.data : questions.data?.items
+  }, { wrapper })
+  await tick()
+  await tick(20_000)
+  expect(calls("/api/agent/permission")).toHaveLength(1)
+  expect(calls("/api/agent/question")).toHaveLength(1)
+  expect(view.result.current).toEqual([])
+
+  socket.connected = false
+  emit("__disconnected")
+  pending = true
+  if (kind === "question") status = "waiting_input"
+  await tick(kind === "question" ? 1_100 : 5_100)
+  expect(view.result.current?.map((item) => item.id)).toEqual(["approval"])
+
+  if (kind === "permission") {
+    pending = false
+    status = "idle"
+    await tick(1_100)
+    expect(view.result.current).toEqual([])
+  }
+  vi.mocked(http.get).mockClear()
+  await tick(20_000)
+  expect(http.get).not.toHaveBeenCalled()
+})
+
+it("replaces an unfinished initial question read when HTTP discovers a waiting card", async () => {
+  let release!: () => void
+  let first = true
+  vi.mocked(http.get).mockImplementation(async (url) => {
+    if (url === "/api/agent/session/main") return { id: "main", status: "waiting_input" }
+    if (url !== "/api/agent/question") throw new Error(`Unexpected read: ${url}`)
+    if (first) {
+      first = false
+      await new Promise<void>((resolve) => { release = resolve })
+      return []
+    }
+    return [{ id: "approval", session_id: "main" }]
+  })
+  const wrapper = ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  const view = renderHook(() => {
+    useSessionQuery("main", { poll: true })
+    return useQuestionsQuery()
+  }, { wrapper })
+  await tick()
+  await act(async () => release())
+  expect(view.result.current.data?.items.map((item) => item.id)).toEqual(["approval"])
+  vi.mocked(http.get).mockClear()
+  await tick(20_000)
+  expect(http.get).not.toHaveBeenCalled()
 })

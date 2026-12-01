@@ -143,6 +143,16 @@ async def _iter_until_abort(
                 check_judge_failure()
 
 
+# The shipped Skill's shell entry points and the command produced by
+# browser_action. An arbitrary shell command or a mention inside a heredoc
+# must never start a browser. Custom wrappers can use explicit open_browser.
+_BROWSER_COMMAND = re.compile(
+    r"""^\s*cd\s+["']?/opt/openbox/skills/dev-browser/?["']?\s*(?:&&|;|\n)\s*"""
+    r"""(?:timeout --signal=TERM --kill-after=3s \d+s\s+)?"""
+    r"""(?:npx\s+(?:--no-install\s+)?tsx|(?:\./)?node_modules/\.bin/tsx)(?=\s|$)"""
+)
+
+
 class BashArgs(BaseModel):
     command: str = Field(description="The command to execute")
     timeout: int = Field(default=120, description="Optional timeout in seconds. Default 120s (2 minutes). Max 600s (10 minutes).")
@@ -253,6 +263,42 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
             metadata={"exit_code": 1, "blocked": True},
         )
 
+    processes = ctx.processes
+    browser_note = ""
+    # Prepare only the desktop on which this command will actually execute.
+    if (_BROWSER_COMMAND.match(args.command) and processes is ctx.sandbox
+            and callable(getattr(processes, "desktop_lease", None))):
+        from agent.driver import LeaseLostError
+        from question.runtime import RunRevoked
+        from sandbox.browser import ensure_browser
+        from sandbox.diag import summarize_error
+        from session.browser_pref import get_browser_mode, relay_mode
+
+        await ctx.assert_run_current()
+        try:
+            preference = await get_browser_mode(ctx.user_id)
+            state = await ensure_browser(processes, ctx.session_id, relay_mode(preference))
+        except (LeaseLostError, RunRevoked):
+            raise
+        except Exception as exc:
+            from agent.extensions import stops_tool_call
+            if stops_tool_call(exc):
+                raise
+            return ToolResult(title="Browser command not sent",
+                output=f"Managed browser preparation failed. The requested script did not run. {summarize_error(exc)}",
+                metadata={"error": True, "failure_code": "browser_not_ready"})
+        mode = state["mode"]
+        browser_note = f"Managed browser: {mode} (preference: {preference}). "
+        if mode == "local":
+            from sandbox.browser import is_headless
+            if is_headless(state.get("chrome")):
+                browser_note += "Headless cloud Chrome uses an isolated profile, separate from the graphical desktop's logins."
+            else:
+                browser_note += "Cloud Chrome on the desktop, with its own login sessions."
+        else:
+            browser_note += "The user's own Chrome, with their login sessions."
+        await ctx.assert_run_current()
+
     # The action server gets MAX_TIMEOUT as the hard safety cap.
     # Actual timeout decisions are made by the idle detection + LLM judgment system.
     # Timeline: idle check at IDLE_TIMEOUT intervals → LLM decides wait/kill/success
@@ -273,7 +319,6 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
                 ctx=ctx,
             )
 
-        processes = ctx.processes
         stream = processes.execute_stream(
             command=args.command,
             timeout=MAX_TIMEOUT,
@@ -333,7 +378,7 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
 
         return ToolResult(
             title=f"exit code: {exit_code}",
-            output=output,
+            output=f"{browser_note}\n{output}" if browser_note else output,
             metadata={"exit_code": exit_code,
                       "stream_output_complete": stream_output_complete,
                       "output_complete": False if output_truncated else stream_output_complete,

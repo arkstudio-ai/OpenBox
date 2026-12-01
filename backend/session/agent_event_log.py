@@ -32,7 +32,7 @@ import re
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import delete, event as sa_event, func, select
+from sqlalchemy import JSON, delete, event as sa_event, func, select, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.extensions import session_kind, transient_operation
@@ -583,11 +583,9 @@ async def append_agent_event_locked(
                 raise AgentEventProjectionError("Agent event idempotency conflict")
             return existing
 
-    sequence = int((await db.execute(
-        select(func.coalesce(func.max(AgentEvent.sequence), 0) + 1).where(
-            AgentEvent.session_id == session_row.id
-        )
-    )).scalar_one())
+    sequence = select(func.coalesce(func.max(AgentEvent.sequence), 0) + 1).where(
+        AgentEvent.session_id == session_row.id
+    ).scalar_subquery()
     event = AgentEvent(
         id=event_id,
         session_id=session_row.id,
@@ -727,20 +725,23 @@ async def ensure_model_seed_locked(
     db: AsyncSession,
     session_row: Session,
 ) -> AgentEvent | None:
-    """Append one private model seed for logs created before canonical serving."""
-    markers = (await db.execute(select(AgentEvent.payload).where(
+    """Ensure public and model initialization, returning any newly appended seed."""
+    # Seed payloads may contain the entire pre-migration transcript. Only the
+    # model version and the existence of a second marker matter on a warm log.
+    version = type_coerce(AgentEvent.payload, JSON)[("model", "version")]
+    markers = (await db.execute(select(version).where(
         AgentEvent.session_id == session_row.id,
         AgentEvent.kind.in_(("surface.seed", "surface.model_seed")),
     ).order_by(AgentEvent.sequence).limit(2))).scalars().all()
     if markers:
-        # Only the first version and existence of a second marker matter.
-        # Read both under the existing session lock in one SQL snapshot.
-        first_model = (markers[0] or {}).get("model")
-        if (
-            isinstance(first_model, Mapping)
-            and first_model.get("version") == MODEL_SURFACE_SCHEMA_VERSION
-        ) or len(markers) > 1:
+        if markers[0] == MODEL_SURFACE_SCHEMA_VERSION or len(markers) > 1:
             return None
+    else:
+        # A new public seed includes the model snapshot. Logs with events but
+        # no markers retain the legacy private-only bootstrap below.
+        seed = await ensure_surface_seed_locked(db, session_row)
+        if seed is not None:
+            return seed
     await _sanitize_read_model_locked(db, session_row)
     model = await _model_snapshot_locked(db, session_row)
     return await append_agent_event_locked(
@@ -2193,9 +2194,8 @@ async def bootstrap_agent_event_log(
             user_id=user_id,
             run_fence=None,
         )
-        seeded = await ensure_surface_seed_locked(db, session_row)
-        await ensure_model_seed_locked(db, session_row)
-        return seeded
+        seeded = await ensure_model_seed_locked(db, session_row)
+        return seeded if seeded is not None and seeded.kind == "surface.seed" else None
 
 
 async def _load_events_locked(
@@ -2939,7 +2939,6 @@ async def load_canonical_model_surface(
             user_id=user_id,
             run_fence=run_fence,
         )
-        await ensure_surface_seed_locked(db, session_row)
         await ensure_model_seed_locked(db, session_row)
         fold = await load_event_fold_locked(db, session_row)
         if repair_tail:
@@ -3114,7 +3113,6 @@ async def checkpoint_model_request(
         )
         from agent.extensions import HoldPoint, require_unheld_locked
         await require_unheld_locked(db, session_row, HoldPoint.CHECKPOINT)
-        await ensure_surface_seed_locked(db, session_row)
         await ensure_model_seed_locked(db, session_row)
         fold = await load_event_fold_locked(db, session_row)
         snapshot = await _project_fold(_fold_model_surface, fold)

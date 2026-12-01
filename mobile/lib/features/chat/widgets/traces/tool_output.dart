@@ -479,9 +479,11 @@ class _SkillOutput extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = context.tokens;
     final i18n = ref.watch(i18nProvider);
-    final name = toolInput(part.input, 'skill').isNotEmpty
-        ? toolInput(part.input, 'skill')
-        : (part.title ?? '');
+    final name = [
+      toolInput(part.input, 'name'),
+      toolInput(part.input, 'skill'),
+      part.title ?? '',
+    ].firstWhere((value) => value.isNotEmpty, orElse: () => '');
 
     return ToolBlocks(
       children: [

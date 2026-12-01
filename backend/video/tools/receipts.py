@@ -19,6 +19,7 @@ def job_lines(
     *,
     queue_position: int | None = None,
     retry_after: int | None = 5,
+    attached: bool | None = None,
 ) -> list[str]:
     lines = [f"job_id={job.id}", f"status={job.status}", *reuse_origin_lines(job)]
     if (getattr(job, "request_data", None) or {}).get("background_review"):
@@ -49,19 +50,20 @@ def job_lines(
                 f"name={asset.name}",
                 f"bytes={asset.size}",
                 (
-                    "delivery_instruction=this video is attached to the reply as a playable "
-                    "card with its own download button; to hand it to the user again in a "
-                    "later reply call video_generate action=attach with this asset_id. "
-                    "Never write a markdown link or URL for it: asset links are not "
-                    "clickable in the app and expire."
-                ),
-                (
                     "workspace_instruction=for bash/share_file use only workspace_path; "
                     "if absent, call video_generate action=fetch with this asset_id "
                     "to obtain the actual workspace path"
                 ),
             ]
         )
+        from video.jobs import DIRECT_CLAIM
+        shown = attached if attached is not None else getattr(job, "attached_message_id", None) not in (None, "", DIRECT_CLAIM)
+        lines.append(f"shown_in_chat={'true' if shown else 'false'}")
+        if (job.request_data or {}).get("final_clip"):
+            lines.append("delivery=final_card_shown" if shown else "delivery=final_card_pending")
+        handoff = ("Use the playable card already in chat. Reattach only if the person asks." if shown
+                   else "Use action=attach with this asset_id to show the ready video when delivering.")
+        lines.append(f"delivery_instruction={handoff} Deliver through the card and its download button; never write a markdown URL.")
         if getattr(job, "kind", None) == "render":
             lines.append(
                 "handoff_instruction=use the attached final-video card or "

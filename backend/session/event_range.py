@@ -29,7 +29,6 @@ from session.agent_event_log import (
     append_message_events_locked,
     append_part_event_locked,
     ensure_model_seed_locked,
-    ensure_surface_seed_locked,
     model_excluded_message_ids,
     prepare_agent_event_write,
     project_agent_events,
@@ -483,7 +482,6 @@ async def freeze_compaction_event_range(
             user_id=user_id,
             run_fence=run_fence,
         )
-        await ensure_surface_seed_locked(db, session_row)
         await ensure_model_seed_locked(db, session_row)
         events, raw_surface = await _events_and_surface_locked(db, session_row)
 
@@ -568,7 +566,6 @@ async def freeze_fork_event_range(
             user_id=user_id,
             run_fence=None,
         )
-        await ensure_surface_seed_locked(db, session_row)
         await ensure_model_seed_locked(db, session_row)
         events, raw_surface = await _events_and_surface_locked(db, session_row)
         if not require_closed_turn:

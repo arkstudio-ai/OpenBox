@@ -58,6 +58,9 @@ class BuiltinToolsPlugin:
         from skill.tool_catalog import SkillToolCatalog
         from mcp.tool_catalog import MCPToolCatalog
 
+        from cron.confirmation import ScheduleCreation
+
+        registry.add_question_continuation(ScheduleCreation())
         registry.add_tool_catalog(BuiltinTools())
         registry.add_tool_catalog(SkillToolCatalog())
         registry.add_history_projection(SelectedSkillProjection())

@@ -276,7 +276,7 @@ def test_explicit_video_text_remains_intent_without_recovery_state():
         signals=ExposureSignals(user_task_text="生成一段视频"),
     )
 
-    assert plan.reasons["video_generate"] == "intent:video"
+    assert plan.reasons["video_generate"] == "intent:video_clip"
 
 
 def test_product_recovery_pack_survives_adversarial_multi_intent_budgeting():
@@ -361,3 +361,12 @@ def test_manual_catalog_requires_identical_tool_and_entry_keys():
             entries=MappingProxyType({}),
             generation="generation",
         )
+
+
+def test_new_greeting_defers_work_tools_but_keeps_discovery_and_requested_capabilities():
+    ids = ("bash", "edit", "read", "skill", "skill_search", "capability_search")
+    catalog = build_eligible_catalog({name: _tool(name) for name in ids})
+    plan = portable_plan(catalog, agent_name="build", signals=ExposureSignals(opening_greeting=True),
+                         requested_ids=("read",), editor_id="edit")
+    assert set(plan.direct_ids) == {"skill_search", "capability_search", "read"}
+    assert set(plan.discovery_ids) == {"bash", "edit", "skill"}

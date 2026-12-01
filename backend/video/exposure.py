@@ -2,7 +2,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 
-from sqlalchemy import select
+from sqlalchemy import JSON, and_, or_, select, type_coerce
 
 from db.base import get_db_session
 from db.models.video_job import VideoJob
@@ -35,8 +35,19 @@ def _video_state_queries(user_id: str, session_id: str):
         VideoApproval.user_id == user_id, VideoApproval.session_id == session_id,
         VideoProduction.user_id == user_id, VideoProduction.session_id == session_id,
         VideoProduction.status != "delivered")
-    return {"production": production, "job": jobs.where(VideoJob.status.in_(_RUNNING_VIDEO_JOB_STATUSES)),
-        "approval": approval, "recovery": jobs.where(VideoJob.status.in_(_RECOVERY_VIDEO_JOB_STATUSES))}
+    final_clip = and_(VideoJob.kind == "segment", type_coerce(VideoJob.request_data, JSON)["final_clip"].as_boolean().is_(True))
+    pending_delivery = and_(
+        VideoJob.status.in_(("completed", "failed")), VideoJob.attached_message_id.is_(None),
+        type_coerce(VideoJob.result_data, JSON)["completion_delivery_pending"].as_boolean().is_(True),
+    )
+    workflow = jobs.where(~final_clip)
+    return {
+        "production": production, "approval": approval,
+        "job": workflow.where(VideoJob.status.in_(_RUNNING_VIDEO_JOB_STATUSES)),
+        "recovery": workflow.where(or_(VideoJob.status.in_(_RECOVERY_VIDEO_JOB_STATUSES), pending_delivery)),
+        "standalone": jobs.where(final_clip, or_(
+            VideoJob.status.in_(_RUNNING_VIDEO_JOB_STATUSES + _RECOVERY_VIDEO_JOB_STATUSES), pending_delivery)),
+    }
 
 
 async def _read_video_states(user_id: str, session_id: str) -> dict[str, bool]:

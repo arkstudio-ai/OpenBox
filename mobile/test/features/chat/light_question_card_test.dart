@@ -171,6 +171,37 @@ Future<_FakeApi> _mount(WidgetTester tester, QuestionRequest request) async {
 }
 
 void main() {
+  for (final guided in [false, true]) {
+    testWidgets('displays the bound video price, guided=$guided', (
+      tester,
+    ) async {
+      await _mount(
+        tester,
+        QuestionRequest(
+          id: 'quote',
+          sessionId: 's1',
+          questions: [
+            QuestionItem(
+              question: 'Make it?',
+              options: const [QuestionOption(label: 'Go')],
+              detail: {
+                if (guided) ..._light,
+                'video_quote': {
+                  'seconds': 15,
+                  'tier_label': '快速档',
+                  'resolution': '768p',
+                  'credits': '12',
+                },
+              },
+            ),
+          ],
+        ),
+      );
+      expect(find.text('镜头生成预计 12 积分（15 秒，快速档 · 768p）'), findsOneWidget);
+      expect(find.text('Go'), findsOneWidget);
+    });
+  }
+
   testWidgets('a Light-tagged card wears big chips; one tap is the answer', (
     tester,
   ) async {

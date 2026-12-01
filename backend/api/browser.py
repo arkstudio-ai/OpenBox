@@ -1,10 +1,10 @@
 """Browser view: which browser the agent drives, and its live availability.
 
 The agent can reach the web two ways. **local** is Chrome on the cloud desktop
-(the sandbox), always there but carrying none of the user's logins. **remote**
+(the sandbox) with its own saved login sessions. **remote**
 is the user's own Chrome, driven through a browser extension that connects back
-here — it has the real sessions, but only while the extension is connected.
-**auto** prefers remote and falls back to local the moment the extension
+here and uses the sessions signed into the connected Chrome profile.
+**auto** and **remote** prefer the personal browser and fall back to local when the extension
 drops. **local is the default**: most users have no extension to connect.
 
 The chosen mode is a per-user preference. Reads and writes go through

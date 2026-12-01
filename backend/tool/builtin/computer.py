@@ -21,6 +21,7 @@ from core.log import create_logger
 from sandbox.desktop import (
     SHOT_PATH,
     NoDesktopError,
+    capture_size,
     ensure_desktop_tools,
     fixed_x,
     invalidate,
@@ -437,11 +438,12 @@ async def _attach_screenshot(ctx: ToolContext, geometry: dict) -> str:
     from sandbox.assets import attach_sandbox_image
 
     width, height = geometry["scaled"]
+    path = geometry.get("path") or SHOT_PATH
     asset_id, size = await attach_sandbox_image(
         ctx,
-        geometry.get("path") or SHOT_PATH,
+        path,
         "image/png",
-        int(geometry.get("bytes", 0)),
+        await capture_size(ctx.sandbox, path, geometry),
         name=f"screen-{ctx.part_id or 'shot'}.png",
         transient=True,
         relation_kind="computer_screenshot",
@@ -497,13 +499,14 @@ async def _open_browser(ctx: ToolContext, key: str) -> ToolResult:
     if effective == "local" and headless:
         lines.append(
             "The browser is headless because no graphical desktop session was available at launch. "
-            "Use dev-browser for page actions and screenshots; it is not visible on the cloud desktop. "
+            "Its isolated service profile has separate logins from the graphical desktop. "
+            "Use the available browser tools for page actions and screenshots; it is not visible on the cloud desktop. "
             "Existing browser sessions were not stopped or switched."
         )
     elif effective == "local":
         lines.append(
             "This is the cloud desktop's Chrome, so it is on the screen you can "
-            "screenshot — but drive pages with the dev-browser skill, not by clicking "
+            "screenshot. Use the available browser tools to drive pages instead of clicking "
             "pixels. Use `computer` only for what the page cannot reach."
         )
     elif effective == "extension":
@@ -763,7 +766,8 @@ def _describe(action: str, args: _ActionPayload) -> str:
 
 COMPUTER_DESCRIPTION = """\
 Control the shared, stateful graphical desktop. Take a `screenshot` first and
-act only on visible state; each visual action returns a fresh screenshot.
+act only on visible state. Each screenshot captures the entire visible desktop, including
+other apps; it cannot isolate a named browser tab.
 Coordinates must use the shown screenshot's pixel space. Never guess an unseen
 target. Click the intended window or field before typing, then verify the next
 frame.

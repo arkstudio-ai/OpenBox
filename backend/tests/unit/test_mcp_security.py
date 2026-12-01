@@ -1435,7 +1435,7 @@ async def test_overflow_only_advertises_paths_that_were_written(failed_write, mo
     def forbidden_host_write(_raw):
         pytest.fail("MCP overflow must not copy the payload to the host")
 
-    monkeypatch.setattr("tool.framework.truncation._save_full_output", forbidden_host_write)
+    monkeypatch.setattr("tool.framework.truncation.save_full_output", forbidden_host_write)
 
     class Files:
         paths = []

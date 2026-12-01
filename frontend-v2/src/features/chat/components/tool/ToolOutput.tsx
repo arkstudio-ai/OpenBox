@@ -265,7 +265,7 @@ function AgentOutput({ part, failed }: LayoutProps) {
  *  into a wall of manual the user had to scroll past to find the answer. */
 function SkillOutput({ part, failed }: LayoutProps) {
   const { t } = useTranslation("chat")
-  const name = strv((part.input ?? {}).skill) || part.title || ""
+  const name = strv(part.input?.name) || strv(part.input?.skill) || part.title || ""
   return (
     <Wrap failed={failed}>
       <StatusLine status={part.status} />

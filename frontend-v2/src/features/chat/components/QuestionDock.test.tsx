@@ -9,7 +9,8 @@ import { QuestionDock } from "./QuestionDock"
 
 vi.mock("react-i18next", async (importOriginal) => ({
   ...await importOriginal<typeof import("react-i18next")>(),
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string, values?: Record<string, unknown>) =>
+    key === "question.videoApproval.generationQuote" ? `${values?.seconds}s ${values?.quality}: ${values?.credits} credits` : key }),
 }))
 vi.mock("../api/messages", () => ({ useUserId: () => "u1" }))
 
@@ -73,6 +74,14 @@ afterEach(() => {
 })
 
 describe("one durable ask with multiple questions", () => {
+  it("shows the server price beside the review without changing the answer labels", () => {
+    mount({ ...request, questions: [{ question: "Make it?", options: [{ label: "Go" }],
+      detail: { video_quote: { credits: "12", seconds: 15, tier_label: "Fast", resolution: "768p" } },
+    }] })
+    expect(screen.getByText("15s Fast · 768p: 12 credits")).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Go" })).toBeTruthy()
+  })
+
   it("refreshes a clean mounted draft from the server but preserves dirty local edits", () => {
     const { rerender, client } = mount()
     const remote = {
@@ -239,6 +248,15 @@ describe("one durable ask with multiple questions", () => {
     expect(usePendingStore.getState().questions.get("s1")).toHaveLength(1)
     fireEvent.click(screen.getByRole("button", { name: "question.submit" }))
     await waitFor(() => expect(http.post).toHaveBeenCalledTimes(2))
+  })
+
+  it("keeps a stale video quote open and explains how to request the new price", async () => {
+    vi.mocked(http.post).mockRejectedValueOnce(new ApiError(409, "VIDEO_REVIEW_PRICE_CHANGED", "new price"))
+    mount()
+    answerAll()
+    fireEvent.click(screen.getByRole("button", { name: "question.submit" }))
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("question.videoPriceChanged"))
+    expect(usePendingStore.getState().questions.get("s1")).toHaveLength(1)
   })
 
   it("removes an expired ask and cannot resurrect it from a delayed event", async () => {

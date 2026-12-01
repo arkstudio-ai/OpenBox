@@ -103,21 +103,21 @@ export function TokenBadge({ usage }: { usage: TurnUsage }) {
   )
 }
 
-/** Live-ticking elapsed time while streaming, total wall-clock once finished. */
+/** Step durations already include their tools. Only the unfinished step adds live time. */
 export function LatencyBadge({
-  createdAt,
+  liveStepStart,
   streaming,
   durationSec,
   completedLabel,
 }: {
-  createdAt: string
+  liveStepStart?: string
   streaming: boolean
   durationSec: number
   completedLabel?: string
 }) {
   const { t } = useTranslation("chat")
-  const liveMs = useLiveElapsed(createdAt, streaming)
-  const seconds = streaming ? liveMs / 1000 : durationSec
+  const liveMs = useLiveElapsed(liveStepStart, streaming && Boolean(liveStepStart))
+  const seconds = durationSec + liveMs / 1000
   if (seconds <= 0) return null
   const desc = streaming ? t("meta.generationDuration") : completedLabel ?? t("meta.totalDuration")
   return (

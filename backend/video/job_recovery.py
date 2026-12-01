@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from video.providers import generation
 from video import jobs as video_jobs
+from video.jobs import DIRECT_CLAIM
 
 import asyncio
 import time
@@ -314,8 +315,11 @@ async def _recover_job(job) -> bool:
                 await resume_conversation(settled, SEGMENT_FAILED_PROMPT)
         return True
 
-    # Provider still working: refresh status/updated_at so staleness stays honest.
-    await video_jobs.update_job(job.id, expected_statuses={"queued", "in_progress"}, status=state, error=None)
+    # Keep the durable heartbeat fresh for the recovery sweep. An unchanged
+    # provider tick needs no write until the row approaches the stale window.
+    needs_refresh = state != job.status or job.error or _age_seconds(job.updated_at) >= STALE_AFTER_SECONDS / 2
+    if job.status in {"queued", "in_progress"} and needs_refresh:
+        await video_jobs.update_job(job.id, expected_statuses={job.status}, status=state, error=None)
     return False
 
 
@@ -408,7 +412,6 @@ async def resume_conversation(job, prompt: str = RESUME_PROMPT) -> bool:
 
 
 MOVED_ON = {"moved_on": True}  # _resume_reference: the task's goal changed after this job was submitted
-DIRECT_CLAIM = "direct-delivery"
 SUPERSEDED_PROMPT = "（按之前的要求生成好的一段视频，贴进对话）"
 SUPERSEDED_TEXT = {
     "zh-CN": "这一段是按之前的要求生成的，已经做好了，先放在这里。后来改的要求不受影响，照新的继续。",
@@ -487,11 +490,14 @@ async def deliver_superseded(job) -> bool:
         await chat.say(job.session_id, assistant.id, job.user_id,
                        SUPERSEDED_TEXT.get(lang, SUPERSEDED_TEXT["zh-CN"]) if attached else SUPERSEDED_PROMPT)
         await chat.finish(job.session_id, assistant.id, job.user_id)
-        if not attached:  # the asset went away in between: the exchange stands, the job is not posted again
-            await video_jobs.update_job(job.id, attached_message_id=assistant.id)
-    except Exception:
-        await video_jobs.update_job(job.id, attached_message_id=None)  # nothing shown: swept again
-        raise
+    finally:
+        # A committed card owns the real message id even if its trailing text
+        # fails. Release only an unfulfilled claim so the next sweep can retry.
+        async with get_db_session() as db:
+            await db.execute(update(VideoJob).where(VideoJob.id == job.id,
+                VideoJob.attached_message_id == DIRECT_CLAIM).values(attached_message_id=None))
+    if not attached:
+        return False
     log.info(f"Delivered superseded video job {job.id} to {job.session_id} without an agent turn")
     return True
 

@@ -277,12 +277,15 @@ class CatalogueProjectionState:
 
     availability: CatalogueAvailability
     snapshot: dict | None
+    # A successful single /skills listing is usable even without an aggregate ETag.
+    skills_confirmed: bool = False
 
 
 @dataclass(frozen=True)
 class _CatalogueLoad:
     availability: Literal["available", "stale"]
     snapshot: dict
+    skills_confirmed: bool = False
 
 
 class _MeasuredResponseStream(httpx.AsyncByteStream):
@@ -1145,7 +1148,7 @@ print(json.dumps(out))
 
         if self._catalogue_epoch == load_epoch:
             self._catalogue_cache = entry
-            return _CatalogueLoad(availability, entry.snapshot)
+            return _CatalogueLoad(availability, entry.snapshot, skills_confirmed=True)
         # A local mutation raced this read. Its response is still a bounded,
         # last-known snapshot, but it cannot authoritatively describe the
         # post-mutation directory and must not drive destructive validation.
@@ -1162,7 +1165,7 @@ print(json.dumps(out))
         if current is not None and self._catalogue_clock() < current.expires_at:
             # A TTL hit is last-known-good, not proof that another worker has
             # not already observed a newer remote generation.
-            return _CatalogueLoad("stale", current.snapshot)
+            return _CatalogueLoad("stale", current.snapshot, skills_confirmed=True)
 
         if lease is not None:
             # Do not inherit a non-Driver request, another Driver's scope or a
@@ -1199,6 +1202,7 @@ print(json.dumps(out))
         return CatalogueProjectionState(
             loaded.availability,
             copy.deepcopy(loaded.snapshot),
+            skills_confirmed=loaded.skills_confirmed,
         )
 
     async def get_catalogue_projection(self) -> dict:

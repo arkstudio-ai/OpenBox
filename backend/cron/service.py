@@ -81,36 +81,29 @@ class CronService:
                     )
                 ).scalar_one_or_none() or "ws_default"
 
-        now = datetime.now(timezone.utc)
-        from cron.records import check_quota_locked, new_job
-        from db.models.user import User
-        from sqlalchemy import select
         from session.internal_parts import begin_session_write
         async with get_db_session() as db:
             await begin_session_write(db)
-            await db.scalar(select(User.id).where(User.id == user_id).with_for_update(key_share=True))
-            await check_quota_locked(db, user_id, create.project_id)
-            row = new_job(user_id, workspace_id, create, now)
-            db.add(row)
-            job_id, next_run = row.id, row.next_run_at
+            return await self.add_locked(db, user_id, create, workspace_id)
 
-        # Re-arm timer
-        arm_timer(self._state)
-
-        log.info(f"Created cron job {job_id} ({create.name}) for project {create.project_id}")
-
-        # Publish event
+    async def add_locked(self, db, user_id: str, create: CronJobCreate, workspace_id: str) -> dict:
+        """Insert a validated proposal in its caller's transaction and notify after commit."""
+        from sqlalchemy import select
         from bus import bus
         from bus.events import CRON_JOB_CREATED
-        bus.publish(CRON_JOB_CREATED, {
-            "userId": user_id,
-            "jobId": job_id,
-            "projectId": create.project_id,
-            "sessionId": create.session_id,
-            "name": create.name,
-        })
+        from cron.records import check_quota_locked, new_job
+        from db.models.user import User
+        from question.runtime import _after_commit
 
-        return {"id": job_id, "next_run_at": next_run.isoformat() if next_run else None}
+        await db.scalar(select(User.id).where(User.id == user_id).with_for_update(key_share=True))
+        await check_quota_locked(db, user_id, create.project_id)
+        row = new_job(user_id, workspace_id, create, datetime.now(timezone.utc))
+        db.add(row)
+        event = {"userId": user_id, "jobId": row.id, "projectId": create.project_id,
+                 "sessionId": create.session_id, "name": create.name}
+        _after_commit(db, lambda: arm_timer(self._state))
+        _after_commit(db, lambda: bus.publish(CRON_JOB_CREATED, event))
+        return {"id": row.id, "next_run_at": row.next_run_at.isoformat() if row.next_run_at else None}
 
     async def update(
         self, job_id: str, user_id: str, patch: CronJobUpdate,

@@ -1,6 +1,8 @@
 """Durable human-input checkpoints. Asking suspends; replying schedules work."""
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -124,6 +126,10 @@ class QuestionGone(Exception):
 
 class QuestionConflict(Exception):
     pass
+
+
+def _question_digest(questions: list[dict]) -> str:
+    return hashlib.sha256(json.dumps(questions, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def _request(row: QuestionCheckpoint) -> QuestionRequest:
@@ -278,6 +284,7 @@ async def ask(
         if not part_id or not message_id:
             raise ValueError("A durable question requires a persisted tool call to receive its answer")
         request = None
+        requested = [q.model_dump() for q in questions]
         if part_id:
             existing = await db.scalar(select(QuestionCheckpoint).where(QuestionCheckpoint.part_id == part_id))
             if existing:
@@ -287,7 +294,10 @@ async def ask(
                     raise QuestionGone(existing.status)
                 if existing.generation != execution.generation:
                     raise QuestionGone("superseded")
-                if existing.message_id != message_id or existing.questions != [q.model_dump() for q in questions]:
+                source_digest = existing.continuation.get("question_source_digest")
+                same_questions = (_question_digest(requested) == source_digest if source_digest
+                                  else existing.questions == requested)
+                if existing.message_id != message_id or not same_questions:
                     raise QuestionConflict("An existing question's content cannot be replaced")
                 request = _request(existing)
         if request is None:
@@ -299,14 +309,14 @@ async def ask(
             if part_id and (part is None or part.session_id != session_id or part.user_id != user_id or part.message_id != message_id):
                 raise KeyError("Question tool call not found")
             part_tool = (part.canonical_tool_id or part.data.get("tool")) if part else None
-            if part and _tool_continuation(part_tool) is None:
+            if part and (part.provider_dialect == "nested" or _tool_continuation(part_tool) is None):
                 raise ValueError("Question tools must be called directly, not inside a batch")
             if part and continuation["kind"] != _tool_continuation(part_tool):
                 raise ValueError("Saved continuation does not match the question's tool")
             row = QuestionCheckpoint(
                 id=generate_id(), session_id=session_id, user_id=user_id,
                 generation=execution.generation, message_id=message_id, part_id=part_id,
-                status="pending", questions=[q.model_dump() for q in questions],
+                status="pending", questions=requested,
                 draft=[DraftAnswer().model_dump(exclude_none=True) for _ in questions], draft_revision=0,
                 continuation=continuation, applied=False,
                 created_at=runtime.now(), updated_at=runtime.now(), expires_at=expires_at,
@@ -315,6 +325,10 @@ async def ask(
             await db.flush()
             # A product binds the question to its own state (QuestionInteraction.bind_locked).
             await ext.bind_question_locked(db, session, execution, row)
+            # A display snapshot bound by a product (such as a price) stays frozen
+            # on retry. Compare the original tool request, even if rates changed.
+            if row.questions != requested:
+                row.continuation = {**row.continuation, "question_source_digest": _question_digest(requested)}
             trace = await record_checkpoint(db, row, execution, "question.asked")
             if part:
                 from question import surface

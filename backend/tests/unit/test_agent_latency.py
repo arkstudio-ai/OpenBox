@@ -133,7 +133,7 @@ async def test_failed_and_cancelled_provider_waits_still_close_the_measurement()
         with pytest.raises(exception), timing.provider_wait():
             clock.advance(60)
             raise exception()
-        assert timing.active == 0
+        assert timing.waits["provider"].active == 0
     clock.advance(1)
     assert timing.snapshot()["application_ms"] == 1000
 
@@ -176,7 +176,7 @@ def test_phases_reconcile_and_network_model_overlap_is_subtracted_once():
     clock.advance(5)
     assert timing.snapshot()["total_ms"] == 17000
     assert timing.network_snapshot() == {
-        "runtime_network_wait_ms": 11000, "external_wait_ms": 11000, "internal_ms": 6000}
+        "background_job_wait_ms": 0, "runtime_network_wait_ms": 11000, "external_wait_ms": 11000, "internal_ms": 6000}
     phases = timing.breakdown()
     assert sum(p["total_ms"] for p in phases.values()) == 17000
     assert sum(p["internal_ms"] for p in phases.values()) == 6000
@@ -212,7 +212,7 @@ async def test_early_recall_counts_only_transport_while_run_awaits_it():
             assert await latency.await_dependency(task) == "packet"
             assert run.snapshot() == {"total_ms": 16000, "provider_wait_ms": 3000, "application_ms": 13000}
             assert run.network_snapshot() == {
-                "runtime_network_wait_ms": 2000, "external_wait_ms": 5000, "internal_ms": 11000}
+                "background_job_wait_ms": 0, "runtime_network_wait_ms": 2000, "external_wait_ms": 5000, "internal_ms": 11000}
             assert run.breakdown()["setup"]["internal_ms"] == 7000
             assert run.breakdown()["context"]["internal_ms"] == 4000
             assert run.spans["memory.prefetch_wait"]["internal_ms"] == 4000
@@ -235,7 +235,7 @@ async def test_completed_or_unused_recall_does_not_subtract_its_io_from_run():
     try:
         task = latency.create_dependency_task(recall())
         await asyncio.sleep(0)
-        assert task.done() and run.active == 0 and run.provider_seconds == 0
+        assert task.done() and run.snapshot()["provider_wait_ms"] == 0
         before = run.snapshot()
         assert await latency.await_dependency(task) == "already ready"
         assert run.snapshot() == before
@@ -263,9 +263,28 @@ async def test_dependency_error_clears_overlapping_transport_and_observers(failu
             await latency.await_dependency(task)
         child = latency._dependencies[task]
         assert child.wait_observers == []
-        assert run.active == run.network_active == run.external_active == 0
+        assert not run.external.active and not any(wait.active for wait in run.waits.values())
         assert run.network_snapshot() == {
-            "runtime_network_wait_ms": 5000, "external_wait_ms": 5000, "internal_ms": 1000}
+            "background_job_wait_ms": 0, "runtime_network_wait_ms": 5000, "external_wait_ms": 5000, "internal_ms": 1000}
         assert run.snapshot()["provider_wait_ms"] == 3000
     finally:
         latency.current.reset(token)
+
+
+def test_background_job_wait_is_separate_and_overlapping_external_time_counts_once():
+    clock = Clock()
+    timing = latency.RunTiming(clock)
+    with timing.background_job_wait():
+        clock.advance(3)
+        with timing.provider_wait(), timing.background_job_wait():
+            clock.advance(2)
+        timing.switch_phase("delivery")
+        clock.advance(4)
+    clock.advance(1)
+    sample = timing.network_snapshot()
+    assert sample["background_job_wait_ms"] == 9000
+    assert sample["external_wait_ms"] == 9000
+    assert sample["runtime_network_wait_ms"] == 0
+    assert sample["internal_ms"] == 1000
+    assert timing.snapshot()["provider_wait_ms"] == 2000
+    assert timing.breakdown()["delivery"]["background_job_wait_ms"] == 4000

@@ -49,6 +49,22 @@ async def test_a_conversation_at_rest_gets_the_clip_in_its_own_exchange_once():
     assert len(await _messages(session_id)) == 2
 
 
+async def test_trailing_chat_error_preserves_the_committed_card_and_prevents_redelivery(monkeypatch):
+    import pytest
+    from unittest.mock import AsyncMock
+    _, session_id, job_id = await _task_with_finished_clip()
+    async with get_db_session() as db:
+        await db.execute(update(AgentInboxItem).where(AgentInboxItem.session_id == session_id)
+                         .values(**SETTLED, outcome="completed"))
+    monkeypatch.setattr("light.chat.say", AsyncMock(side_effect=RuntimeError("interrupted")))
+    with pytest.raises(RuntimeError, match="interrupted"):
+        await job_recovery.deliver_superseded(await _fetch(job_id))
+    rows = await _messages(session_id)
+    assert (await _fetch(job_id)).attached_message_id == rows[1].id
+    assert not await job_recovery.deliver_superseded(await _fetch(job_id))
+    assert len(await _messages(session_id)) == 2
+
+
 async def test_a_wake_a_card_closed_unrun_gets_a_fresh_key():
     owner, session_id, job_id = await _task_with_finished_clip()
     job = await _fetch(job_id)

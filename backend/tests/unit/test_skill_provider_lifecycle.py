@@ -822,13 +822,15 @@ async def test_offline_directory_invalidates_warm_selection_with_same_content_re
     registry.register(MemoryProvider("builtin", 20, [candidate("guide", scope)]))
     with reading(ReadMemo()):
         online = await registry.snapshot(scope)
-        assert online.complete and online.for_explicit_input().selection("remote")
+        assert online.complete and online.for_invocation().selection("remote")
         with catalogue_observation(sandbox, "unavailable", None):
             offline = await registry.snapshot(scope)
             assert offline.stale
             assert offline.selection("remote")  # The last directory can still be displayed.
-            verified = offline.for_explicit_input()
+            verified = offline.for_invocation()
             assert verified.selection("remote") is None
+            with pytest.raises(SkillSnapshotStale):
+                await registry.load(online, "remote", scope=scope)
             assert (await registry.load(verified, "guide")).content == "body:builtin:guide"
 
 
@@ -942,6 +944,6 @@ async def test_concurrent_desktop_observations_keep_their_own_availability():
             offline = asyncio.create_task(registry.snapshot(scope))
         complete, incomplete = await asyncio.gather(online, offline)
         assert complete.complete and complete.selection("remote") is not None
-        assert not incomplete.complete and incomplete.for_explicit_input().selection("remote") is None
+        assert not incomplete.complete and incomplete.for_invocation().selection("remote") is None
     finally:
         await registry.dispose()

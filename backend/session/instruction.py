@@ -76,7 +76,7 @@ class _ReadInstructions:
 
 def _read_state(ctx, files):
     # Keep the filesystem alive while its identity is part of this message's key.
-    return ctx._instruction_claims.setdefault((id(files), ctx.message_id), _ReadInstructions(files))
+    return ctx.step_state(("read.instructions", id(files)), lambda: _ReadInstructions(files))
 
 
 def remember_instruction_paths(ctx, files, source, canonical_source, candidates):

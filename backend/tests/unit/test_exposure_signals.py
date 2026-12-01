@@ -115,9 +115,25 @@ async def test_video_snapshot_is_one_fresh_statement_per_collection(monkeypatch)
     event.listen(engine, "before_cursor_execute", observe)
     try:
         first = await collect_exposure_signals([], user_id=user_id, session_id=session_id)
-        assert first.has_active_video_job and len(statements) == 1
+        assert first.has_active_video_job and not first.only_standalone_video_jobs and len(statements) == 1
         async with get_db_session() as db:
-            await db.execute(update(VideoJob).where(VideoJob.id == job_id).values(status="completed"))
+            await db.execute(update(VideoJob).where(VideoJob.id == job_id).values(request_data={"final_clip": True}))
+        statements.clear()
+        standalone = await collect_exposure_signals([], user_id=user_id, session_id=session_id)
+        assert standalone.has_active_video_job and standalone.only_standalone_video_jobs and len(statements) == 1
+        async with get_db_session() as db:
+            db.add(VideoJob(id=job_id+"b", user_id=user_id, session_id=session_id, kind="render", status="queued",
+                idempotency_key=job_id+"b", request_hash="hash", request_data={}, result_data={}, created_at=now, updated_at=now))
+        mixed = await collect_exposure_signals([], user_id=user_id, session_id=session_id)
+        assert mixed.has_active_video_job and not mixed.only_standalone_video_jobs
+        async with get_db_session() as db:
+            await db.execute(update(VideoJob).where(VideoJob.id == job_id+"b").values(status="completed"))
+            await db.execute(update(VideoJob).where(VideoJob.id == job_id).values(status="completed",
+                result_data={"completion_delivery_pending": True}))
+        pending = await collect_exposure_signals([], user_id=user_id, session_id=session_id)
+        assert pending.has_active_video_job and pending.only_standalone_video_jobs
+        async with get_db_session() as db:
+            await db.execute(update(VideoJob).where(VideoJob.id == job_id).values(attached_message_id="delivered"))
         statements.clear()
         second = await collect_exposure_signals([], user_id=user_id, session_id=session_id)
         assert not second.has_active_video_job and len(statements) == 1

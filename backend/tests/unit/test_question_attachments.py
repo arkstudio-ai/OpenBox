@@ -29,7 +29,7 @@ async def test_review_content_is_visible_and_does_not_grant_media_execution(monk
         seen.extend(kwargs["questions"])
         return [["Change the wording"]]
     monkeypatch.setattr(q, "ask", ask)
-    monkeypatch.setattr("tool.question_tool._interaction_timeout", _no_timeout)
+    monkeypatch.setattr("auth.api_key.interaction_deadline_for_session", _no_timeout)
     draft = "0–6s: camera moves over the real shelf.\n6–12s: widen the view.\nNo media generation."
     result = await execute(QuestionArgs.model_validate({"questions": [{"purpose": "review",
         "review_content": draft, "question": "Does this new draft work?",

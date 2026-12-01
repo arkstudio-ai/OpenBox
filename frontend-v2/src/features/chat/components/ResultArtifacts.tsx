@@ -227,7 +227,6 @@ export function ResultArtifacts({
   verification: ArtifactGroup | null
 }) {
   const finals = groups.filter((group) => group.role === "final" && group.artifactKind !== "video_segment")
-  const segments = groups.filter((group) => group.artifactKind === "video_segment")
   const ordinary = groups.filter((group) => group.role !== "final" && group.artifactKind !== "video_segment")
   // Only an attached, displayable final video folds its materials. Final prose,
   // another kind of deliverable, and a pending/failed render are not a final video.
@@ -237,6 +236,11 @@ export function ResultArtifacts({
       group.parts.filter((part) => isGalleryMedia(part) && isVideoPart(part)).map((part) => part.asset_id!),
     )
     .sort()
+  const finalIds = new Set(finalVideoAssets)
+  const segments = groups.filter((group) => group.artifactKind === "video_segment" && (
+    group.ordinal != null || group.metadata.segment_id || group.metadata.production_id ||
+    !group.parts.length || group.parts.some((part) => !part.asset_id || !finalIds.has(part.asset_id))
+  ))
   if (groups.length === 0 && !verification) return null
 
   return (

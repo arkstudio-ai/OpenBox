@@ -126,18 +126,18 @@ async def show(ctx: ToolContext, *, scene: str | None, again: bool = False, via:
     from core.ui_language import ui_language_for
     from db.repository.preference_repo import PgPreferenceRepo
     from light import examples
+    from light.example_gate import can_answer_card, example_entry
     from light.taxonomy import refresh, taxonomy
-    from video.tools.model_card import unattended
 
-    await refresh()
     session = await _session(ctx)
     entry_id = getattr(session, "light_entry", None)
-    if session is None or not entry_id or entry_id not in taxonomy().entry_ids():
+    if not example_entry(session):
         return _skip("this is not a guided Light conversation")
+    await refresh()
     scene = scene if scene in taxonomy().scene_ids(entry_id) else None
     if scene and scene != session.light_scene:
         await _set(ctx, light_scene=scene)
-    if unattended(session, ctx.session_id) or session.parent_id:
+    if not can_answer_card(session):
         return _skip("nobody is here to answer a card")
 
     if session.light_example_id and not again:

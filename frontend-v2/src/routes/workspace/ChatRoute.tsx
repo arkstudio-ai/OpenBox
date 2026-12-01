@@ -224,9 +224,10 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
   const retry = useStreamStore((s) => s.retry.get(sessionId))
   const runError = useStreamStore((s) => s.runError.get(sessionId))
   const recoveredStatus = liveStatus ?? session.data?.status
-  const chatHistory = useChatHistory(sessionId, isBusyStatus(recoveredStatus))
+  const sessionBusy = isBusyStatus(recoveredStatus)
+  const chatHistory = useChatHistory(sessionId, sessionBusy)
   const messagesQ = chatHistory.messagesQ
-  const permsQ = usePermissionsQuery()
+  const permsQ = usePermissionsQuery(sessionBusy)
   const questionsQ = useQuestionsQuery()
   const errorMessage = useApiErrorMessage()
 
@@ -258,7 +259,7 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
       ),
     [messages],
   )
-  const busy = recoveredStatus === undefined ? hasRunningTool : isBusyStatus(recoveredStatus)
+  const busy = recoveredStatus === undefined ? hasRunningTool : sessionBusy
 
   const send = useSendChat(sessionId, sendRequest)
   const abort = useAbortSession(sessionId, session.data)

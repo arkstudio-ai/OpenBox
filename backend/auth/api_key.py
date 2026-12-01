@@ -213,3 +213,15 @@ async def interaction_timeout_for_session(session_id: str) -> int | None:
     except (TypeError, ValueError):
         return None
     return seconds if seconds > 0 else None
+
+
+async def interaction_deadline_for_session(session_id: str) -> datetime | None:
+    """Use the key's interaction deadline for durable cards created by tools."""
+    if not session_id:
+        return None
+    try:
+        timeout = await interaction_timeout_for_session(session_id)
+    except Exception:
+        # Desktop-only deployments can lack the API-key tables.
+        return None
+    return datetime.now(timezone.utc) + timedelta(seconds=timeout) if timeout else None

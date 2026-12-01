@@ -122,7 +122,7 @@ async def _load_pinned(ctx, part, names, registry, snapshot):
             continue
         # Stable IDs can be absolute filesystem paths. Store only a digest in the public Part.
         source = [selected.provider_id, selected.candidate.stable_id]
-        args = SkillArgs(skill=name)
+        args = SkillArgs(name=name)
         try:
             instructions = prepare_skill_content(skill, args, scoped=True)
         except (OSError, ValueError) as exc:
@@ -155,7 +155,7 @@ async def _explicit_snapshot(ctx):
     registry = skill_registry_for(ctx.sandbox)
     scope = ScopeKey(user_id=ctx.user_id, project_id=ctx.project_id, workdir=ctx.workdir)
     try:
-        return registry, (await workspace_snapshot(registry, scope, ctx.workspace_id)).for_explicit_input()
+        return registry, await workspace_snapshot(registry, scope, ctx.workspace_id)
     except Exception as exc:
         log.warning("Selected Skill catalogue unavailable error_type=%s", type(exc).__name__)
         return registry, None
@@ -171,7 +171,7 @@ async def _instructions(ctx, part, loaded, messages):
     already_approved = set()
     if ctx._authorize_tool is not None:
         for name in names:
-            refusal = await ctx._authorize_tool("skill", {"skill": name}, ctx=ctx, check_only=True, input_reference=True)
+            refusal = await ctx._authorize_tool("skill", {"name": name}, ctx=ctx, check_only=True, input_reference=True)
             if refusal is not None and not refusal.metadata.get("approval_required"):
                 continue
             if visible_copy_digest(messages, name, after_input=part.message_id or ""):

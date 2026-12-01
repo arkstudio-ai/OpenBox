@@ -292,7 +292,7 @@ async def test_client_ttl_singleflight_304_and_copy_on_read():
     assert clean["mcp_tools"][0]["input_schema"]["properties"]["query"]["type"] == "string"
     assert len(calls) == 1
     cached_state = await client.get_catalogue_projection_state()
-    assert cached_state.availability == "stale"
+    assert cached_state.availability == "stale" and cached_state.skills_confirmed
     assert cached_state.snapshot["generation"] == "g1"
     assert len(calls) == 1
 
@@ -344,6 +344,7 @@ async def test_client_404_fallback_coalesces_three_legacy_lists_and_strips_resou
         "/mcp/tools": 1,
         "/mcp/resources": 1,
     }
+    assert (await client.get_catalogue_projection_state()).skills_confirmed
     assert skills[0]["content"] == "kept for compatibility"
     assert tools[0]["name"] == "legacy_tool"
     assert resources == [{
@@ -384,7 +385,7 @@ async def test_client_transient_failure_keeps_snapshot_but_retries_immediately()
     clock.advance(2)
 
     stale = await client.get_catalogue_projection_state()
-    assert stale.availability == "stale"
+    assert stale.availability == "stale" and not stale.skills_confirmed
     assert stale.snapshot["generation"] == "g1"
     assert attempts == 2
 
@@ -478,7 +479,7 @@ async def test_failed_mutation_keeps_last_known_good_until_reconnect():
         await client.refresh_mcp_server("srv")
 
     stale = await client.get_catalogue_projection_state()
-    assert stale.availability == "stale"
+    assert stale.availability == "stale" and not stale.skills_confirmed
     assert stale.snapshot["generation"] == "g1"
     recovered = await client.get_catalogue_projection_state()
     assert recovered.availability == "available"

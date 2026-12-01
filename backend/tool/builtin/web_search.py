@@ -1,17 +1,97 @@
 """Web search tool: search the web using DuckDuckGo or configurable endpoint."""
+import asyncio
 import json
+from dataclasses import dataclass, field
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Annotated
+from urllib.parse import parse_qs, urlsplit
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from tool.framework.tool import ToolResult, ToolContext, define_tool
+from tool.framework.truncation import save_full_output
 from core.log import create_logger
 
 log = create_logger("tool.web_search")
 
 
+# Each result is a discovery excerpt. A single long indexed page must not
+# replace later titles/URLs, or be mistaken for a verified primary source.
+SNIPPET_CHARS = 480
+ANSWER_CHARS = 960
+MAX_STEP_SOURCES = 20
+GROUP_RESULT_CHARS = 4_800
+GROUP_SNIPPET_CHARS = 180
+_Query = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+@dataclass
+class _SearchPage:
+    query: str
+    provider: str
+    rows: list[dict]
+    answer: str = ""
+
+
+@dataclass
+class _StepSources:
+    # URL -> (query, title, excerpt), for short citations between sibling calls.
+    shown: dict[str, tuple[str, str, str]] = field(default_factory=dict)
+    pending: int = 0
+    returned: int = 0
+
+
+def _source(row: dict) -> tuple[str, str, str]:
+    title = row.get("title") or row.get("name") or ""
+    url = row.get("url") or row.get("link") or ""
+    snippet = row.get("content") or row.get("snippet") or row.get("description") or ""
+    return str(title), str(url), str(snippet)
+
+
+def _excerpt(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def _search_result(query: str, provider: str, rows: list[dict], *, total: int,
+                   answer: str = "") -> ToolResult:
+    lines = [f"Search results for: {query}\n"]
+    metadata = {"provider": provider, "query": query, "results": []}
+    clipped = bool(answer and len(answer) > ANSWER_CHARS)
+    if answer:
+        lines.append(f"Answer: {_excerpt(answer, ANSWER_CHARS)}\n")
+    for index, row in enumerate(rows, 1):
+        title, url, snippet = _source(row)
+        metadata["results"].append({"title": title, "url": url, "snippet": snippet})
+        lines.append(f"{index}. {title}")
+        if url:
+            lines.append(f"   URL: {url}")
+        if snippet:
+            text = str(snippet)
+            lines.append(f"   {_excerpt(text, SNIPPET_CHARS)}")
+            clipped |= len(text) > SNIPPET_CHARS
+        if provider == "tavily" and isinstance(row.get("score"), (int, float)) and row["score"]:
+            lines.append(f"   Score: {row['score']:.2f}")
+        lines.append("")
+
+    if clipped:
+        # Standard seven-day operator archive. Tool-part history retains the
+        # opaque receipt; raw provider text and host paths never enter the model prompt.
+        receipt = save_full_output(json.dumps(
+            {**metadata, "answer": answer}, ensure_ascii=False,
+        ))
+        metadata["truncated"] = True
+        if receipt:
+            metadata["tool_output_archive"] = Path(receipt).name
+        lines.append("Search excerpts shortened; open the listed source URLs to verify their contents.")
+    return ToolResult(title=f"Search: {query} ({total} results)", output="\n".join(lines), metadata=metadata)
+
+
 class WebSearchArgs(BaseModel):
-    query: str = Field(description="Search query")
-    max_results: int = Field(default=5, description="Maximum number of results to return")
+    query: _Query | Annotated[list[_Query], Field(min_length=1, max_length=6)] = Field(
+        description="One query, or up to six related queries searched together with a shared source limit."
+    )
+    max_results: int = Field(default=5, description="Maximum distinct sources across the queries (1 to 20)")
     search_depth: str = Field(
         default="basic",
         description="Search depth: 'basic' (balanced), 'advanced' (highest relevance, 2x cost), 'fast' (lower latency), 'ultra-fast' (minimum latency). Only used with Tavily provider.",
@@ -30,7 +110,122 @@ class WebSearchArgs(BaseModel):
     )
 
 
+def _merge_pages(queries: list[str], pages: list[_SearchPage | ToolResult], state: _StepSources, maximum: int) -> ToolResult:
+    if len(pages) == 1 and isinstance(pages[0], ToolResult):
+        return pages[0]
+    # No awaits between dividing the step quota and claiming the displayed URLs.
+    remaining = max(0, MAX_STEP_SOURCES - state.returned)
+    quota = min(maximum, (remaining + state.pending - 1) // state.pending)
+    if len(pages) == 1:
+        page = pages[0]
+        rows = [row for row in page.rows if isinstance(row, dict)]
+        urls = [url for row in rows if (url := _source(row)[1])]
+        distinct = set(urls)
+        if len(rows) <= quota and len(distinct) == len(urls) and distinct.isdisjoint(state.shown):
+            # Preserve the original single-query receipt, including provider metadata.
+            for row in rows:
+                title, url, snippet = _source(row)
+                if url:
+                    state.shown[url] = (page.query, title, _excerpt(snippet, SNIPPET_CHARS))
+            state.returned += len(rows)
+            return _search_result(page.query, page.provider, rows, total=len(rows), answer=page.answer)
+
+    raw = []
+    sections = []
+    clipped = False
+    for query, page in zip(queries, pages):
+        heading = f"Search results for: {_excerpt(query, 120)}"
+        clipped |= len(query) > 120
+        if isinstance(page, ToolResult):
+            sections.append([heading, _excerpt(page.output, 200)])
+            raw.append({"query": query, "status": page.output})
+            clipped |= len(page.output) > 200
+            continue
+        section = [heading]
+        if page.answer:
+            section.append("Answer: " + _excerpt(page.answer, 180))
+            clipped |= len(page.answer) > 180
+        sections.append(section)
+        raw.append({"query": query, "provider": page.provider, "results": page.rows, "answer": page.answer})
+
+    # Reserve all headings, answers and the notice before distributing space
+    # in rank order across queries. A URL is either visible in full or remains
+    # unclaimed, so another search can return it.
+    notice = "Some matches or excerpts were shortened or omitted. Open source URLs to verify."
+    headings_size = sum(len(line) + 1 for lines in sections for line in lines) + len(sections)
+    budget = GROUP_RESULT_CHARS - headings_size - len(notice) - 2
+    counts = [0] * len(pages)
+    matched = set()
+    ranks = max((len(page.rows) for page in pages if isinstance(page, _SearchPage)), default=0)
+    for rank in range(ranks):
+        for i, page in enumerate(pages):
+            if isinstance(page, ToolResult) or rank >= len(page.rows) or not isinstance(page.rows[rank], dict):
+                continue
+            title, url, snippet = _source(page.rows[rank])
+            excerpt = _excerpt(snippet, GROUP_SNIPPET_CHARS)
+            if url and url in state.shown:
+                clipped = True
+                if i in matched:
+                    continue
+                owner, source, original = state.shown[url]
+                entry = f'Matched "{_excerpt(source, 60)}" from "{_excerpt(owner, 60)}".'
+                if snippet and not original.startswith(excerpt.rstrip("…")):
+                    entry += " " + _excerpt(snippet, 90)
+                if len(entry) + 1 <= budget:
+                    matched.add(i)
+                    sections[i].append(entry)
+                    budget -= len(entry) + 1
+                continue
+            entry = f"{counts[i] + 1}. {_excerpt(title, 100)}"
+            if url:
+                entry += f"\n   URL: {url}"
+            if excerpt:
+                entry += f"\n   {excerpt}"
+            if quota <= 0 or len(entry) + 1 > budget:
+                clipped = True
+                continue
+            clipped |= len(title) > 100 or excerpt != snippet or bool(page.rows[rank].get("score"))
+            sections[i].append(entry)
+            budget -= len(entry) + 1
+            quota -= 1
+            counts[i] += 1
+            state.returned += 1
+            if url:
+                state.shown[url] = (page.query, title, excerpt)
+
+    output = "\n\n".join("\n".join(lines) for lines in sections)
+    metadata = {}
+    if clipped:
+        metadata["truncated"] = True
+        output += "\n\n" + notice
+        receipt = save_full_output(json.dumps(raw, ensure_ascii=False))
+        if receipt:
+            metadata["tool_output_archive"] = Path(receipt).name
+    if all(isinstance(page, ToolResult) and page.metadata.get("error") for page in pages):
+        metadata["error"] = True
+    return ToolResult(title="Search: " + ", ".join(_excerpt(query, 80) for query in queries), output=output, metadata=metadata)
+
+
 async def execute(args: WebSearchArgs, ctx: ToolContext) -> ToolResult:
+    queries = [args.query] if isinstance(args.query, str) else list(dict.fromkeys(args.query))
+    maximum = max(1, min(args.max_results, MAX_STEP_SOURCES))
+    state = ctx.step_state("web_search.sources", _StepSources) if ctx.message_id else _StepSources()
+    state.pending += 1
+    try:
+        async def fetch(query):
+            try:
+                return await _search_one(args.model_copy(update={"query": query, "max_results": maximum}))
+            except Exception as exc:
+                log.warning("Web search failed: %s", exc)
+                return ToolResult(title=f"Search: {query}", output=f"Search failed: {exc}", metadata={"error": True})
+
+        pages = await asyncio.gather(*(fetch(query) for query in queries))
+        return _merge_pages(queries, pages, state, maximum)
+    finally:
+        state.pending -= 1
+
+
+async def _search_one(args: WebSearchArgs) -> _SearchPage | ToolResult:
     """Search the web using configured provider.
 
     Priority: Tavily (if configured) → custom endpoint → DuckDuckGo (default).
@@ -72,7 +267,7 @@ async def execute(args: WebSearchArgs, ctx: ToolContext) -> ToolResult:
     return await _search_duckduckgo(args.query, args.max_results)
 
 
-async def _search_tavily(args: WebSearchArgs, api_key: str) -> ToolResult:
+async def _search_tavily(args: WebSearchArgs, api_key: str) -> _SearchPage | ToolResult:
     """Search using Tavily API (POST https://api.tavily.com/search)."""
     try:
         import httpx
@@ -102,46 +297,10 @@ async def _search_tavily(args: WebSearchArgs, api_key: str) -> ToolResult:
             data = resp.json()
 
         results = data.get("results", [])
-        output_lines = [f"Search results for: {args.query}\n"]
-
-        # Include LLM-generated answer if requested
-        answer = data.get("answer")
-        if answer:
-            output_lines.append(f"Answer: {answer}\n")
-
-        if not results:
-            if not answer:
-                return ToolResult(
-                    title=f"Search: {args.query}",
-                    output=f"No results found for: {args.query}",
-                )
-        else:
-            for i, result in enumerate(results[:args.max_results], 1):
-                output_lines.append(f"{i}. {result.get('title', '')}")
-                if result.get("url"):
-                    output_lines.append(f"   URL: {result['url']}")
-                if result.get("content"):
-                    output_lines.append(f"   {result['content']}")
-                if result.get("score"):
-                    output_lines.append(f"   Score: {result['score']:.2f}")
-                output_lines.append("")
-
-        return ToolResult(
-            title=f"Search: {args.query} ({len(results)} results)",
-            output="\n".join(output_lines),
-            metadata={
-                "provider": "tavily",
-                "query": args.query,
-                "results": [
-                    {
-                        "title": r.get("title", ""),
-                        "url": r.get("url", ""),
-                        "snippet": r.get("content", ""),
-                    }
-                    for r in results[: args.max_results]
-                ],
-            },
-        )
+        answer = data.get("answer") or ""
+        if not results and not answer:
+            return ToolResult(title=f"Search: {args.query}", output=f"No results found for: {args.query}")
+        return _SearchPage(args.query, "tavily", results[:args.max_results], answer)
 
     except Exception as e:
         log.warning(f"Tavily search failed: {e}")
@@ -149,7 +308,7 @@ async def _search_tavily(args: WebSearchArgs, api_key: str) -> ToolResult:
         return await _search_duckduckgo(args.query, args.max_results)
 
 
-async def _search_duckduckgo(query: str, max_results: int) -> ToolResult:
+async def _search_duckduckgo(query: str, max_results: int) -> _SearchPage | ToolResult:
     """Search using DuckDuckGo HTML endpoint."""
     try:
         import httpx
@@ -165,52 +324,35 @@ async def _search_duckduckgo(query: str, max_results: int) -> ToolResult:
 
             results = _parse_ddg_html(resp.text, max_results)
 
+            if not results and (resp.status_code == 202 or 'id="challenge-form"' in resp.text):
+                return ToolResult(
+                    title="Web search unavailable",
+                    output="The search provider requires verification. Use another available source.",
+                    metadata={"provider": "duckduckgo", "error": True},
+                )
             if not results:
                 return ToolResult(
                     title=f"Search: {query}",
                     output=f"No results found for: {query}",
                 )
 
-            output_lines = [f"Search results for: {query}\n"]
-            for i, result in enumerate(results, 1):
-                output_lines.append(f"{i}. {result['title']}")
-                if result.get("url"):
-                    output_lines.append(f"   URL: {result['url']}")
-                if result.get("snippet"):
-                    output_lines.append(f"   {result['snippet']}")
-                output_lines.append("")
-
-            return ToolResult(
-                title=f"Search: {query} ({len(results)} results)",
-                output="\n".join(output_lines),
-                metadata={
-                    "provider": "duckduckgo",
-                    "query": query,
-                    "results": [
-                        {
-                            "title": r.get("title", ""),
-                            "url": r.get("url", ""),
-                            "snippet": r.get("snippet", ""),
-                        }
-                        for r in results
-                    ],
-                },
-            )
+            return _SearchPage(query, "duckduckgo", results)
 
     except ImportError:
         return ToolResult(
             title=f"Search: {query}",
-            output="httpx is required for web search. Install with: pip install httpx",
+            output="The backend HTTP client for web search is unavailable.",
+            metadata={"error": True},
         )
     except Exception as e:
         log.warning(f"DuckDuckGo search failed: {e}")
         return ToolResult(
             title=f"Search: {query}",
-            output=f"Search failed: {e}",
+            output=f"Search failed: {e}", metadata={"error": True},
         )
 
 
-async def _search_custom(query: str, max_results: int, endpoint: str, api_key: str | None) -> ToolResult:
+async def _search_custom(query: str, max_results: int, endpoint: str, api_key: str | None) -> _SearchPage | ToolResult:
     """Search using a custom API endpoint (e.g., SearXNG, Brave, Serper)."""
     try:
         import httpx
@@ -231,101 +373,64 @@ async def _search_custom(query: str, max_results: int, endpoint: str, api_key: s
             # Try common response formats
             results = data.get("results", data.get("organic", data.get("items", [])))
 
-            output_lines = [f"Search results for: {query}\n"]
-            for i, result in enumerate(results[:max_results], 1):
-                title = result.get("title", result.get("name", ""))
-                url = result.get("url", result.get("link", ""))
-                snippet = result.get("content", result.get("snippet", result.get("description", "")))
-                output_lines.append(f"{i}. {title}")
-                if url:
-                    output_lines.append(f"   URL: {url}")
-                if snippet:
-                    output_lines.append(f"   {snippet}")
-                output_lines.append("")
-
-            return ToolResult(
-                title=f"Search: {query} ({min(len(results), max_results)} results)",
-                output="\n".join(output_lines),
-                metadata={
-                    "provider": "custom",
-                    "query": query,
-                    "results": [
-                        {
-                            "title": r.get("title", r.get("name", "")),
-                            "url": r.get("url", r.get("link", "")),
-                            "snippet": r.get("content", r.get("snippet", r.get("description", ""))),
-                        }
-                        for r in results[:max_results]
-                    ],
-                },
-            )
+            return _SearchPage(query, "custom", results[:max_results])
 
     except Exception as e:
         log.warning(f"Custom search failed: {e}")
         return ToolResult(
             title=f"Search: {query}",
-            output=f"Search failed: {e}",
+            output=f"Search failed: {e}", metadata={"error": True},
         )
+
+
+class _LiteResults(HTMLParser):
+    """Read result anchors and their following snippet cells from DuckDuckGo Lite."""
+
+    def __init__(self):
+        super().__init__()
+        self.results = []
+        self.fallback = []
+        self.current = None
+        self.field = ""
+        self.text = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        classes = (attrs.get("class") or "").split()
+        if tag == "a" and ("result-link" in classes or "nofollow" in (attrs.get("rel") or "").split()):
+            href = attrs.get("href") or ""
+            try:
+                parsed = urlsplit(href)
+                if parsed.path == "/l/" and parsed.hostname in (None, "duckduckgo.com", "lite.duckduckgo.com"):
+                    href = next(iter(parse_qs(parsed.query).get("uddg", [])), "")
+                if urlsplit(href).scheme not in ("http", "https"):
+                    return
+            except ValueError:
+                return
+            self.current = {"title": "", "url": href, "snippet": ""}
+            target = self.results if "result-link" in classes else self.fallback
+            target.append(self.current)
+            self.field = "title"
+            self.text = []
+        elif tag == "td" and "result-snippet" in classes and self.current is not None:
+            self.field = "snippet"
+            self.text = []
+
+    def handle_data(self, data):
+        if self.field:
+            self.text.append(data)
+
+    def handle_endtag(self, tag):
+        if (tag, self.field) in (("a", "title"), ("td", "snippet")):
+            self.current[self.field] = " ".join("".join(self.text).split())
+            self.field = ""
 
 
 def _parse_ddg_html(html: str, max_results: int) -> list[dict]:
-    """Parse DuckDuckGo Lite HTML response to extract results."""
-    results = []
-
-    # Simple HTML parsing without external dependencies
-    # DuckDuckGo Lite returns results in <a class="result-link"> tags
-    import re
-
-    # Pattern for result links
-    link_pattern = re.compile(
-        r'<a[^>]*class="result-link"[^>]*href="([^"]*)"[^>]*>(.*?)</a>',
-        re.DOTALL,
-    )
-    # Pattern for result snippets
-    snippet_pattern = re.compile(
-        r'<td[^>]*class="result-snippet"[^>]*>(.*?)</td>',
-        re.DOTALL,
-    )
-
-    links = link_pattern.findall(html)
-    snippets = snippet_pattern.findall(html)
-
-    for i, (url, title) in enumerate(links):
-        if i >= max_results:
-            break
-
-        # Clean HTML tags from title and snippet
-        clean_title = re.sub(r"<[^>]+>", "", title).strip()
-        clean_snippet = ""
-        if i < len(snippets):
-            clean_snippet = re.sub(r"<[^>]+>", "", snippets[i]).strip()
-
-        if clean_title:
-            results.append({
-                "title": clean_title,
-                "url": url,
-                "snippet": clean_snippet,
-            })
-
-    # Fallback: try parsing table-based results (DDG Lite alternative format)
-    if not results:
-        # Look for links in result rows
-        row_pattern = re.compile(
-            r'<a[^>]*rel="nofollow"[^>]*href="([^"]*)"[^>]*>(.*?)</a>',
-            re.DOTALL,
-        )
-        for i, (url, title) in enumerate(row_pattern.findall(html)):
-            if i >= max_results:
-                break
-            clean_title = re.sub(r"<[^>]+>", "", title).strip()
-            if clean_title and url.startswith("http"):
-                results.append({
-                    "title": clean_title,
-                    "url": url,
-                    "snippet": "",
-                })
-
-    return results
+    parser = _LiteResults()
+    parser.feed(html)
+    parser.close()
+    return [row for row in (parser.results or parser.fallback) if row["title"]][:max(0, max_results)]
 
 
 web_search_tool = define_tool(

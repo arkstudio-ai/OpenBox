@@ -42,6 +42,8 @@ export function useStartChat(
         const session = choices.voiceMessage?.session_id ? { id: choices.voiceMessage.session_id } : await create.mutateAsync({
           projectId: choices.projectId,
           model: choices.model,
+          videoModel: choices.videoModel,
+          videoResolution: choices.videoResolution,
           variant: choices.variant,
           agent: choices.agent,
         })

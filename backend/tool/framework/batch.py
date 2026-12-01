@@ -41,16 +41,19 @@ def image_call_count(tool_id: str, args: dict, lookup, wire_names=None) -> int:
         bound = _bound_name(name, wire_names)
         return getattr(lookup.get(bound), "id", bound) if lookup is not None else bound
 
+    def generates_image(canonical, parameters):
+        read_only = isinstance(parameters, dict) and parameters.get("action") in ("models", "validate")
+        return canonical == "image_gen" and not read_only
+
     canonical = canonical_name(tool_id)
-    if canonical == "image_gen":
-        return 1
-    if canonical == "batch":
-        invocations = args.get("invocations") or []
-        if isinstance(invocations, list):
-            # Recursion is rejected by the dispatcher, never traversed here.
-            return sum(canonical_name(item.get("tool")) == "image_gen"
-                       for item in invocations if isinstance(item, dict))
-    return 0
+    if canonical != "batch":
+        return int(generates_image(canonical, args))
+    invocations = args.get("invocations")
+    if not isinstance(invocations, list):
+        return 0
+    # Recursion is rejected by the dispatcher, never traversed here.
+    return sum(generates_image(canonical_name(item.get("tool")), item.get("parameters"))
+               for item in invocations if isinstance(item, dict))
 
 
 def image_batch_rejection(count: int) -> ToolResult | None:

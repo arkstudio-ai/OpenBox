@@ -6,7 +6,7 @@
 
 Skill 生成会话权限过滤后的说明和索引。MCP 负责目录可用性以及具体资源的权限对象。Light、Assistant、视频各在产品插件注册静态工具。注册目录通过锚点保留工具在请求中的迭代顺序；编排层只消费有效定义。Light 的按钮工具必须交付与本次动作、规范工具 ID 和状态一致的回执，产品工作流才会结束回合。[Skill 目录](../../backend/skill/tool_catalog.py) · [MCP 目录](../../backend/mcp/tool_catalog.py) · [Light 工作流](../../backend/light/workflow.py)
 
-批量调用先解析本步工具绑定，再求和超时、统计付费调用和派发子工具。付费调用超限会拒绝整批。平台换代由加载器协调，注册表原子替换活动版本并保护已经开始的调用。[批量调度](../../backend/tool/framework/batch.py) · [平台换代](../../backend/tool/platform_loader/reconcile.py)
+批量调用先解析本步工具绑定、计算超时、统计付费调用，并完成整批授权和预检。通过后按并行上限派发。控制异常会停止派发并取消在途任务，已取得回执、未开始和结果未知分别落库；媒体工具按当前输入和持久化业务记录确认已提交的作业，接管运行可以继续核对作业。批次分别报告已返回的调用、已完成、失败、等待供应商完成和结果未知的数量。平台换代由加载器协调，注册表原子替换活动版本并保护已经开始的调用。[批量调度](../../backend/tool/framework/batch.py) · [平台换代](../../backend/tool/platform_loader/reconcile.py)
 
 `read` 在本步的 `ctx.files` 上查找所读文件的目录指令，向上止于工作区根，读取记录按回合、消息及文件后端隔离。部署显式配置的指令仍由服务端加载。MCP 的普通工具和动态工具共用结果处理。超长 JSON 保存到同一文件后端的会话目录，过长的单行另提供可分段读取的文本视图。保存失败时保留有界预览，轨迹录制继续遵循独立策略。[目录指令](../../backend/session/instruction.py) · [MCP 结果处理](../../backend/mcp/mcp_tool.py)
 
@@ -122,7 +122,7 @@ from agent.execution_space import PathTarget    # 代替 sandbox.client.PathReso
 
 ## 6. 数字
 
-| 指标 | 改动前（`main@75b6af0f`） | 现在 |
+| 指标 | 改动前（`main@75b6af0f`） | 本轮拆分完成时 |
 |---|---|---|
 | 内核对上层的 import（总数） | 296 | 237 |
 | 其中跨包 | 254 | 237 |

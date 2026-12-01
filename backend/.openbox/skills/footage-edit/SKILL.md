@@ -50,7 +50,7 @@ on `upload`: 「从相册选 3–10 段（总共不超过 5 分钟），想突�
 
 ## 1b. The look (`example`)
 
-As soon as the type is known, call `example_pick` once with it as `scene`:
+In ordinary chat continue with the owner’s footage and requested look. Only when the guided page lists the `example` step, call `example_pick` once with the known type as `scene`:
 探店 → `visit`, 新品上市 → `new_item`, 活动促销 → `promo`, 日常记录 →
 `daily`. Do it before `footage_analyze`, even when the clips are already
 attached; the tool shows the owner up to three finished cuts and waits for

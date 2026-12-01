@@ -20,6 +20,13 @@ SILENT_SENTINEL = "NO_REPLY"
 
 _TEXTS: dict[str, dict[str, str]] = {
     "en-US": {
+        "schedule_daily": "Daily",
+        "schedule_workdays": "Weekdays (Mon–Fri)",
+        "schedule_monday": "Every Monday",
+        "schedule_spread": "Top-of-hour jobs start within five minutes of the scheduled time.",
+        "schedule_approve": "Confirm creation",
+        "schedule_change": "Change schedule",
+        "schedule_interval": "Every {minutes} minutes",
         "scheduled_task": "Scheduled Task",
         "execute_now": "Execute the following task now:",
         "template_block": "Template (budget authorisation)",
@@ -56,6 +63,13 @@ _TEXTS: dict[str, dict[str, str]] = {
         "runlog_silent": "Nothing to report.",
     },
     "zh-CN": {
+        "schedule_daily": "每天",
+        "schedule_workdays": "工作日（周一至周五）",
+        "schedule_monday": "每周一",
+        "schedule_spread": "整点任务在计划时间起五分钟内错峰启动。",
+        "schedule_approve": "确认创建",
+        "schedule_change": "修改安排",
+        "schedule_interval": "每 {minutes} 分钟",
         "scheduled_task": "定时任务",
         "execute_now": "现在立即执行以下任务:",
         "template_block": "模版参数（预算授权）",

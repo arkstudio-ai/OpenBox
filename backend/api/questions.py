@@ -42,7 +42,7 @@ async def _question_action(action):
     except q_mod.QuestionGone as exc:
         raise HTTPException(410, {"code": "QUESTION_GONE", "status": exc.status})
     except q_mod.QuestionConflict as exc:
-        raise HTTPException(409, {"code": "QUESTION_CONFLICT", "message": str(exc)})
+        raise HTTPException(409, {"code": getattr(exc, "code", "QUESTION_CONFLICT"), "message": str(exc)})
     except CreditCapExceeded as exc:
         # Confirming a plan over the request's max_credits (billing/plan_quote.py).
         raise HTTPException(402, {"code": exc.code, "message": str(exc)})

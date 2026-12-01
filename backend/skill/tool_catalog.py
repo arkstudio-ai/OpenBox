@@ -139,6 +139,7 @@ class SkillToolCatalog:
         from skill.provider import catalogue_observation, skill_registry_for
 
         registry = skill_registry_for(sandbox) if scope_key is not None else None
-        with catalogue_observation(sandbox, availability, getattr(view, "_snapshot", None)):
+        skill_availability = "available" if getattr(view, "skills_confirmed", False) is True else availability
+        with catalogue_observation(sandbox, skill_availability, getattr(view, "_snapshot", None)):
             return await self.listing(tools, sandbox if scope_key is not None else view, ruleset,
                 scope_key=scope_key, skill_registry=registry, compact=compact, workspace_id=workspace_id)

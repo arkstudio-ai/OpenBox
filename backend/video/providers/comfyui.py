@@ -44,6 +44,25 @@ WORKFLOW = Path(__file__).with_name("workflows") / "h3-workflow.json"
 TURBO_WORKFLOW = WORKFLOW.with_name("h3-turbo.json")
 
 
+MAX_REFERENCE_AUDIO = 3
+MAX_REFERENCE_VIDEO = 3
+MAX_INPUTS = 8
+MAX_PROMPT = 12_000
+DURATION = (2, 15)
+
+
+def model_guidance(provider) -> str:
+    if provider and provider.options.get("workers"):
+        mode = "Short Drama Workbench Hybrid, 10 steps or poster 12; supports first/last frames, visual/audio references and poster_motion_region"
+    elif provider and direct_endpoint(provider.base_url):
+        mode = ("Turbo FL2VA 8 steps for text or first/last frames; Ref2VA 4 steps for visual/audio references, optionally combined "
+                "with first/last frames; anchors do not consume R2V Picture slots. Gallery Hybrid uses 10 steps for action, 12 for poster; poster_motion_region animates a rectangle between identical poster endpoints")
+    else:
+        mode = "workbench: first_frame plus optional last_frame OR R2V reference_image/video/audio"
+    return (f"{mode}; audio needs a visual input; max {MAX_INPUTS} inputs, {MAX_REFERENCE_VIDEO} video and "
+            f"{MAX_REFERENCE_AUDIO} audio clips; prompt<={MAX_PROMPT}; load comfyui-h3 for prompt format")
+
+
 def direct_endpoint(endpoint: str | None) -> bool:
     return bool(endpoint) and not urlsplit(endpoint).path.rstrip("/")
 
@@ -86,12 +105,12 @@ def dialogue(prompt: str) -> list[str]:
 
 
 def validate(*, resolution, ratio, duration, input_mimes, roles, generate_audio, prompt, watermark, direct=False):
-    if resolution not in MEGAPIXELS or ratio not in RATIOS or not 2 <= duration <= 15:
+    if resolution not in MEGAPIXELS or ratio not in RATIOS or not DURATION[0] <= duration <= DURATION[1]:
         raise VideoRequestError("ComfyUI H3 支持 2–15 秒、9:16 或 16:9，以及 480p/720p/768p 档。")
     if not generate_audio or watermark:
         raise VideoRequestError("ComfyUI H3 固定生成原生音轨，水印选项请关闭。")
-    if not prompt or len(prompt) > 12_000:
-        raise VideoRequestError("ComfyUI H3 需要 1–12000 字符的分镜提示词。")
+    if not prompt or len(prompt) > MAX_PROMPT:
+        raise VideoRequestError(f"ComfyUI H3 需要 1–{MAX_PROMPT} 字符的分镜提示词。")
     has_references = any(role in REFERENCE_MEDIA for role in roles)
     if has_references or direct:
         pictures, videos, audios = (roles.count(role) for role in REFERENCE_MEDIA)
@@ -100,7 +119,7 @@ def validate(*, resolution, ratio, duration, input_mimes, roles, generate_audio,
             formats = {**REFERENCE_MEDIA, "first_frame": IMAGE_EXT, "last_frame": IMAGE_EXT}
             if any(roles.count(role) > 1 for role in ("first_frame", "last_frame")):
                 raise VideoRequestError("H3 每段至多一张首帧和一张尾帧。")
-        if (len(input_mimes) != len(roles) or len(roles) > 8 or videos > 3 or audios > 3
+        if (len(input_mimes) != len(roles) or len(roles) > MAX_INPUTS or videos > MAX_REFERENCE_VIDEO or audios > MAX_REFERENCE_AUDIO
                 or any(mime not in formats.get(role, ()) for mime, role in zip(input_mimes, roles))):
             if not direct:
                 raise VideoRequestError("H3 R2V 最多 8 个参考，其中视频与音频各至多 3 段，请使用参考图、参考视频或参考音频角色。")

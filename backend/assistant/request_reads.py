@@ -27,7 +27,7 @@ async def get_request(*, user_id, workspace_id, main_id, kind, request_id, db=No
             if linked is None:
                 # requests.list includes owned ordinary conversations. Reading
                 # that exact card must not require linking or resuming its task.
-                from assistant.session_tools import owned_session
+                from assistant.tools.sessions import owned_session
                 from assistant.request_answers import answerable
                 session = await owned_session(db, user_id=user_id, workspace_id=workspace_id,
                                               session_id=row.session_id)

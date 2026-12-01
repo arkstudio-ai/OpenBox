@@ -128,6 +128,7 @@
     "cancelWaiting": "Hủy chờ",
     "queued": "Đã nhận câu trả lời — đang chờ tiếp tục",
     "submitting": "Đang gửi…",
+    "videoPriceChanged": "Hạng video hoặc giá đã thay đổi. Hãy sửa kế hoạch hoặc gửi tin nhắn mới để nhận báo giá hiện tại.",
     "submitFailed": "Gửi không thành công. Câu trả lời của bạn vẫn được giữ, hãy thử lại.",
     "gone": "Câu hỏi này không còn hiệu lực. Đã yêu cầu trạng thái mới nhất.",
     "conflict": "Câu hỏi này đã được trả lời ở nơi khác. Đang đồng bộ trạng thái mới nhất.",
@@ -147,6 +148,7 @@
     "draftConflict": "Bản nháp đã bị sửa ở nơi khác. Hãy mở lại để xem, hoặc thử lưu lại câu trả lời trên máy bạn.",
     "retrySave": "Thử lưu lại",
     "videoApproval": {
+      "generationQuote": "Ước tính tạo cảnh: {{credits}} tín dụng ({{seconds}} giây, {{quality}})",
       "fullScript": "Kịch bản đầy đủ",
       "segment": "Đoạn {{number}}",
       "role": "Vai trò: {{role}}",

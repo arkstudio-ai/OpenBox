@@ -2,7 +2,7 @@
 import json
 
 import pytest
-from assistant.project_tools import create_project
+from assistant.tools.projects import create_project
 from assistant.reads import list_projects, list_sessions
 from assistant.work_context import directory
 from core.identifier import generate_id

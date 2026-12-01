@@ -128,6 +128,7 @@
     "cancelWaiting": "取消等待",
     "queued": "已收到回答，等待继续执行",
     "submitting": "提交中…",
+    "videoPriceChanged": "视频档位或价格已变更。请修改方案或发送新消息获取最新报价。",
     "submitFailed": "提交未成功，答案已保留，请重试。",
     "gone": "这个问题已失效，已同步最新状态。",
     "conflict": "这个问题已在其他页面或设备处理，正在同步结果。",
@@ -147,6 +148,7 @@
     "draftConflict": "草稿已在其他页面或设备修改。请重新打开查看，或重试保存当前答案。",
     "retrySave": "重试保存",
     "videoApproval": {
+      "generationQuote": "镜头生成预计 {{credits}} 积分（{{seconds}} 秒，{{quality}}）",
       "fullScript": "完整讲稿",
       "segment": "第 {{number}} 段",
       "role": "角色：{{role}}",

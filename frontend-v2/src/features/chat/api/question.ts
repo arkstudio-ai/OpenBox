@@ -115,6 +115,13 @@ export function useRejectQuestion() {
   })
 }
 
+export function questionFailureMessage(error: unknown) {
+  if (error instanceof ApiError && error.status === 409) {
+    return error.code === "VIDEO_REVIEW_PRICE_CHANGED" ? "question.videoPriceChanged" : "question.conflict"
+  }
+  return "question.submitFailed"
+}
+
 function useQuestionFailure() {
   const { t } = useTranslation("chat")
   const userId = useUserId()
@@ -127,7 +134,7 @@ function useQuestionFailure() {
       toast("error", t("question.gone"))
       void qc.invalidateQueries({ queryKey: chatKeys.questions(userId) })
     } else {
-      toast("error", t(error instanceof ApiError && error.status === 409 ? "question.conflict" : "question.submitFailed"))
+      toast("error", t(questionFailureMessage(error)))
       if (error instanceof ApiError && error.status === 409) {
         void qc.invalidateQueries({ queryKey: chatKeys.questions(userId) })
       }

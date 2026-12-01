@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from PIL import Image
 import pytest
 
-from light import commercial_film as film
+from light.commercial import film
 
 
 GROUNDED = {"same_item": True, "consistent_hands": True, "plausible_support": True,
@@ -352,7 +352,7 @@ async def test_a_stationary_product_keeps_its_actual_installation_at_work(monkey
         captured[kind] = (prompt, refs)
         return "generated-" + kind
 
-    from light import commercial_product_reference
+    from light.commercial import product_reference as commercial_product_reference
 
     async def inputs(_ctx, supplied, *, prefix, run):
         assert supplied is p and prefix == "prefix"
@@ -1082,7 +1082,7 @@ async def test_resume_rechecks_previously_accepted_handoff_without_refilming(mon
     (2, "provider", False), (2, "unknown_submission", False),
 ])
 async def test_only_evidenced_visual_failures_call_one_new_directed_take(monkeypatch, tmp_path, revision, case, recovered):
-    import light
+    import light.commercial
 
     p, s = plan(), shot(22, 77)
     p.score_revision = revision
@@ -1101,7 +1101,7 @@ async def test_only_evidenced_visual_failures_call_one_new_directed_take(monkeyp
         reviews.append((args[-1].review_feedback["shot"], user_revision))
         return None if case == "no_evidence" else ("Keep the camera low.", [("Real evidence", "source-frame")])
     monkeypatch.setattr(film, "_film", photograph)
-    monkeypatch.setattr(light, "commercial_recovery", SimpleNamespace(restage=restage), raising=False)
+    monkeypatch.setattr(light.commercial, "recovery", SimpleNamespace(restage=restage), raising=False)
     args = (None, tmp_path, "job", {}, p, s, {}, [], {}, "Original correction.")
     if recovered:
         result = await film._photograph(*args, adjacent=[("Neighbor", "neighbor")], user_revision=2)
@@ -1208,7 +1208,7 @@ async def test_previously_misread_carry_plate_is_regraded_before_purchasing_anot
 @pytest.mark.parametrize("case", ["first pose", "second pose", "hand never matches", "merchant declined", "regrade failed"])
 async def test_carry_alignment_uses_the_first_physically_valid_pose_and_grades_it_again(monkeypatch, case):
     import copy
-    from light import commercial_calibration
+    from light.commercial import calibration as commercial_calibration
 
     p = plan()
     p.protagonist = "Mai"
@@ -1333,7 +1333,8 @@ async def test_scout_preserves_the_user_site_installed_goods_and_an_established_
 @pytest.mark.parametrize("resumed", [False, True])
 async def test_render_uses_the_calibrated_script_for_filming_review_and_publication(monkeypatch, resumed):
     from unittest.mock import AsyncMock
-    from light import commercial_post, production
+    from light import production
+    from light.commercial import post as commercial_post
     from tests.unit.test_commercial_plan import treatment
     from tool.tool import ToolContext
 
@@ -1391,7 +1392,7 @@ async def test_render_uses_the_calibrated_script_for_filming_review_and_publicat
 @pytest.mark.asyncio
 async def test_requested_retry_of_failed_calibrated_photo_photographs_the_same_corrected_plan(monkeypatch):
     from unittest.mock import AsyncMock
-    from light import commercial_calibration
+    from light.commercial import calibration as commercial_calibration
 
     p = plan()
     p.protagonist = "Mai"

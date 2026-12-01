@@ -57,3 +57,16 @@ async def test_attachment_reads_actual_capture_instead_of_legacy_path(monkeypatc
     geometry = {'scaled': [160, 90], 'bytes': 123, 'path': '/tmp/obx-screen.png.997'}
     assert await _attach_screenshot(ToolContext(), geometry) == '160x90'
     assert paths == [geometry['path']]
+
+
+async def test_legacy_capture_without_byte_count_measures_the_actual_path():
+    from unittest.mock import AsyncMock
+    from sandbox.desktop import capture_size
+    probe = AsyncMock(return_value=SimpleNamespace(exit_code=0, stdout="6412\n"))
+    client = SimpleNamespace(execute=probe)
+    assert await capture_size(client, "/tmp/captured page.png", {}) == 6412
+    probe.assert_awaited_once_with("stat -c %s -- '/tmp/captured page.png'", timeout=10)
+    probe.reset_mock()
+    with pytest.raises(RuntimeError, match="empty"):
+        await capture_size(client, "/tmp/captured page.png", {"bytes": 0})
+    probe.assert_not_awaited()

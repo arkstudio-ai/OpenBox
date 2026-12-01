@@ -9,8 +9,8 @@ import pytest
 from PIL import Image
 from pydantic import ValidationError
 
-from light import commercial_film as film
-from light import commercial_frame_audit as audit
+from light.commercial import film
+from light.commercial import frame_audit as audit
 
 
 class Plan(SimpleNamespace):
@@ -157,7 +157,8 @@ async def test_reopen_rejected_saved_window_preserves_history_and_published_outp
     from contextlib import asynccontextmanager
 
     from db import base
-    from light import commercial_playback_review, production
+    from light import production
+    from light.commercial import playback_review as commercial_playback_review
     from light.remake import RemakeStopped
 
     prior = {'job_prefix': 'job', 'wan_review_version': audit.recipe.REVIEW, 'wan_final_key': 'old-composition',

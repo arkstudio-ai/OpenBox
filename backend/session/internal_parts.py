@@ -530,12 +530,8 @@ async def save_internal_part(
                 user_id=user_id,
             )
             session_row = await _lock_fenced(db, session_id, user_id)
-            from session.agent_event_log import (
-                ensure_model_seed_locked,
-                ensure_surface_seed_locked,
-            )
+            from session.agent_event_log import ensure_model_seed_locked
 
-            await ensure_surface_seed_locked(db, session_row)
             await ensure_model_seed_locked(db, session_row)
             await _require_owned_message(
                 db,

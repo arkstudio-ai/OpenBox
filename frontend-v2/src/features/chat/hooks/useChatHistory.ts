@@ -1,5 +1,5 @@
 // What a chat view shows of its conversation: the newest turns, a catch-up
-// once a second while a run is live, and older turns when the reader scrolls up.
+// while a run is live, and older turns when the reader scrolls up.
 //
 // Every page lands in the stream store, merged so older pages the reader has
 // loaded stay put and live WebSocket deltas are never clobbered. The view used

@@ -2,7 +2,7 @@
 
 Only provider awaits belong in ``provider_wait``. ``application_ms`` retains
 the historical total-minus-provider meaning. ``internal_ms`` also excludes
-observed runtime HTTP IO; authorization, parsing, SQL and retry backoff remain
+observed runtime HTTP IO and time suspended for background jobs; authorization, parsing, SQL and retry backoff remain
 internal. Overlapping external waits count once. Other tool/service IO is not
 instrumented here; these are wall-clock measurements, not CPU time. Queue time
 before run_loop and browser/playback latency are outside this measurement.
@@ -15,6 +15,7 @@ former ``agent.latency``.
 import time
 import json
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 from core.log import create_logger
 from core.timing import attach_sql_timing, current, network_wait, provider_wait, span  # noqa: F401
@@ -27,21 +28,40 @@ from agent.timing import (  # noqa: F401
 log = create_logger("agent.latency")
 
 
+@dataclass
+class _WaitClock:
+    """Wall-clock union of all active scopes belonging to one kind of wait."""
+    active: int = 0
+    started: float = 0.0
+    seconds: float = 0.0
+
+    def elapsed(self, now):
+        return self.seconds + (now - self.started if self.active else 0.0)
+
+    @contextmanager
+    def measure(self, clock):
+        if not self.active:
+            self.started = clock()
+        self.active += 1
+        try:
+            yield
+        finally:
+            self.active -= 1
+            if not self.active:
+                self.seconds += clock() - self.started
+
+
 class RunTiming:
     def __init__(self, clock=time.monotonic):
         self.clock = clock
         self.started = clock()
-        self.provider_seconds = 0.0
-        self.active = 0
-        self.provider_started = None
+        self.waits = {kind: _WaitClock() for kind in ("provider", "network", "background_job")}
+        self.external = _WaitClock()
         self.run_id = None
         self.phase = "setup"
-        self.phase_start = (0.0, 0.0, 0.0, 0.0)
+        self.phase_start = (0.0,) * 5
         self.phases = {}
         self.spans = {}
-        self.network_seconds = self.external_seconds = 0.0
-        self.network_active = self.external_active = 0
-        self.network_started = self.external_started = None
         self.wait_observers = []
         self.sql = {}
 
@@ -61,7 +81,7 @@ class RunTiming:
 
         def changed(kind, waiting):
             if waiting and kind not in active:
-                scope = parent.provider_wait() if kind == "provider" else parent.network_wait()
+                scope = getattr(parent, f"{kind}_wait")()
                 active[kind] = scope
                 scope.__enter__()
             elif not waiting and kind in active:
@@ -69,8 +89,8 @@ class RunTiming:
 
         self.wait_observers.append(changed)
         try:
-            changed("provider", bool(self.active))
-            changed("network", bool(self.network_active))
+            for kind, timer in self.waits.items():
+                changed(kind, bool(timer.active))
             yield
         finally:
             self.wait_observers.remove(changed)
@@ -82,19 +102,20 @@ class RunTiming:
         values = self.snapshot(now)
         network = self.network_snapshot(now)
         return (values["total_ms"], values["provider_wait_ms"],
-                network["runtime_network_wait_ms"], network["external_wait_ms"])
+                network["runtime_network_wait_ms"], network["background_job_wait_ms"], network["external_wait_ms"])
 
     @staticmethod
     def _add(target, name, start, end):
         values = target.setdefault(name, {key: 0.0 for key in (
-            "total_ms", "provider_wait_ms", "application_ms", "runtime_network_wait_ms", "internal_ms")})
-        total, provider, network, external = (end[i] - start[i] for i in range(4))
+            "total_ms", "provider_wait_ms", "application_ms", "runtime_network_wait_ms", "background_job_wait_ms", "internal_ms")})
+        total, provider, network, background, external = (b - a for a, b in zip(start, end, strict=True))
         values["count"] = values.get("count", 0) + 1
         values["max_ms"] = max(values.get("max_ms", 0.0), total)
         values["total_ms"] += total
         values["provider_wait_ms"] += provider
         values["application_ms"] += max(total - provider, 0.0)
         values["runtime_network_wait_ms"] += network
+        values["background_job_wait_ms"] += background
         values["internal_ms"] += max(total - external, 0.0)
 
     def switch_phase(self, name):
@@ -117,67 +138,39 @@ class RunTiming:
         return {name: {key: round(value, 1) for key, value in values.items()}
                 for name, values in phases.items()}
 
-    @contextmanager
     def provider_wait(self):
-        if not self.active:
-            self.provider_started = self.clock()
-        self.active += 1
-        if self.active == 1:
-            self._notify_wait("provider", True)
-        try:
-            with self._external_wait():
-                yield
-        finally:
-            self.active -= 1
-            if not self.active:
-                self.provider_seconds += self.clock() - self.provider_started
-                self.provider_started = None
-                self._notify_wait("provider", False)
+        return self._wait("provider")
 
-    @contextmanager
-    def _external_wait(self):
-        if not self.external_active:
-            self.external_started = self.clock()
-        self.external_active += 1
-        try:
-            yield
-        finally:
-            self.external_active -= 1
-            if not self.external_active:
-                self.external_seconds += self.clock() - self.external_started
-                self.external_started = None
-
-    @contextmanager
     def network_wait(self):
-        if not self.network_active:
-            self.network_started = self.clock()
-        self.network_active += 1
-        if self.network_active == 1:
-            self._notify_wait("network", True)
-        try:
-            with self._external_wait():
+        return self._wait("network")
+
+    def background_job_wait(self):
+        return self._wait("background_job")
+
+    @contextmanager
+    def _wait(self, kind):
+        timer = self.waits[kind]
+        with self.external.measure(self.clock), timer.measure(self.clock):
+            if timer.active == 1:
+                self._notify_wait(kind, True)
+            try:
                 yield
-        finally:
-            self.network_active -= 1
-            if not self.network_active:
-                self.network_seconds += self.clock() - self.network_started
-                self.network_started = None
-                self._notify_wait("network", False)
+            finally:
+                if timer.active == 1:
+                    self._notify_wait(kind, False)
 
     def network_snapshot(self, now=None):
         now = self.clock() if now is None else now
         total = max(now - self.started, 0.0)
-        network = self.network_seconds + (now - self.network_started if self.network_active else 0)
-        external = self.external_seconds + (now - self.external_started if self.external_active else 0)
-        return {"runtime_network_wait_ms": network * 1000, "external_wait_ms": external * 1000,
-                "internal_ms": max(total - external, 0) * 1000}
+        external = self.external.elapsed(now)
+        return {"runtime_network_wait_ms": self.waits["network"].elapsed(now) * 1000,
+                "background_job_wait_ms": self.waits["background_job"].elapsed(now) * 1000,
+                "external_wait_ms": external * 1000, "internal_ms": max(total - external, 0) * 1000}
 
     def snapshot(self, now=None):
         now = self.clock() if now is None else now
         total = max(now - self.started, 0.0)
-        provider = self.provider_seconds
-        if self.active:
-            provider += now - self.provider_started
+        provider = self.waits["provider"].elapsed(now)
         provider = min(max(provider, 0.0), total)
         return {"total_ms": total * 1000, "provider_wait_ms": provider * 1000,
                 "application_ms": (total - provider) * 1000}

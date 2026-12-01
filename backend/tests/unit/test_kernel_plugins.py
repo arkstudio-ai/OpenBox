@@ -29,6 +29,47 @@ def test_main_and_the_tests_install_that_same_list(kernel_extensions):
     assert _plugin_names(kernel_extensions) == _plugin_names(production)
 
 
+async def test_behavior_eval_installs_the_production_tool_and_permission_surface(monkeypatch):
+    from agent.agent import get_agent
+    from agent.extensions import use
+    from agent.model.tool_payload import _parameters_schema
+    from agent.tools.resolution import resolve_step_tools
+    from permission.permission import Rule
+    from tests.manual.agent_behavior_eval import eval_extensions
+    from tool.framework import registry as tools
+
+    async def signature(registry):
+        with use(registry):
+            monkeypatch.setattr(tools, "_tools", {})
+            tools.register_builtin_tools(load_custom=False)
+            registered = [(tool.id, tool.description, _parameters_schema(tool), tool.source,
+                           tool.plane, tool.sandbox_required, tool.parallel_safe, tool.batch_serial_safe)
+                          for tool in tools.list_tools()]
+            profiles = {}
+            for agent in ("build", "plan", "assistant"):
+                for denied in (None, "read"):
+                    rules = [Rule(permission=denied, pattern="*", action="deny")] if denied else []
+                    step = await resolve_step_tools(get_agent(agent), None, rules)
+                    profiles[agent, denied] = list(step)
+            assert "read" in profiles["build", None] and "read" not in profiles["build", "read"]
+            return registered, profiles
+
+    production = kernel_plugins.production_extensions()
+    evaluation = eval_extensions()
+    assert _plugin_names(evaluation) == _plugin_names(production)
+    assert await signature(evaluation) == await signature(production)
+    for slot in ("tool_guards", "tool_restrictions", "tool_wrappers", "approval_interactions"):
+        assert [item.name for item in getattr(evaluation, slot)] == [item.name for item in getattr(production, slot)]
+    assert [item.name for item in evaluation.tool_admissions] == [
+        *(item.name for item in production.tool_admissions), "eval.external_actions"]
+
+
+def test_assistant_private_tools_have_a_declared_session_policy(kernel_extensions):
+    catalog = next(item for item in kernel_extensions.tool_catalogs if item.name == "assistant")
+    reserved = kernel_extensions.session_kinds["assistant"].reserved_tools
+    assert {tool.id for tool in catalog.tools()} == reserved
+
+
 def _without_plugin(dropped):
     registry = KernelExtensions()
     for plugin in kernel_plugins.production_extensions().plugins:
@@ -67,6 +108,7 @@ def test_a_registry_without_a_required_plugin_does_not_start(dropped, role):
     ("run_participants", "assistant.report_stop", "report stop"),
     ("run_participants", "notifications.runs", "notices of finished runs"),
     ("question_interactions", "assistant.requests", "part in durable questions"),
+    ("question_interactions", "video.review_quote", "server price"),
     ("question_interactions", "notifications.questions", "notices of waiting cards"),
     ("approval_interactions", "assistant.permission_requests", "durable permission requests"),
     ("approval_interactions", "notifications.approvals", "notices of waiting approvals"),
@@ -91,7 +133,7 @@ def test_a_role_a_plugin_stopped_registering_is_caught(slot, name, role):
         kernel_plugins.verify(registry)
 
 
-@pytest.mark.parametrize("kind", ["plan_exit", "memory_forget"])
+@pytest.mark.parametrize("kind", ["plan_exit", "memory_forget", "cron_create"])
 def test_the_continuations_the_products_tools_ask_for_are_required(kind):
     registry = kernel_plugins.production_extensions()
     registry.question_continuations = {key: value for key, value in registry.question_continuations.items()

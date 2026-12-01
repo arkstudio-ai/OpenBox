@@ -5,7 +5,8 @@ from functools import lru_cache
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from core.log import create_logger
-from light import commercial_plan, product_story_plan, production, remake_case, shortcut_plan, silk_road, wan_story
+from light import product_story_plan, production, remake_case, shortcut_plan, silk_road, wan_story
+from light.commercial import plan as commercial_plan
 from light.mode import LightError
 from tool.framework.tool import ToolContext, ToolResult, define_tool
 
@@ -96,7 +97,7 @@ async def execute_wan(args: wan_story.StoryRequest, ctx: ToolContext) -> ToolRes
             if form["template"] == wan_story.SODA_TEMPLATE:
                 from light.soda_story import render
             elif isinstance(plan, commercial_plan.Plan):
-                from light.commercial_film import render
+                from light.commercial.film import render
             elif isinstance(plan, (product_story_plan.BrandPlan, product_story_plan.Plan)):
                 from light.product_story import render
             elif isinstance(plan, shortcut_plan.ShortcutPlan):

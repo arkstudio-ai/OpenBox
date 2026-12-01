@@ -1,9 +1,9 @@
 from types import SimpleNamespace
 
 import pytest
-from light import commercial_film as film
-from light import commercial_plan as recipe
-from light import commercial_scene_recovery as recovery
+from light.commercial import film
+from light.commercial import plan as recipe
+from light.commercial import scene_recovery as recovery
 
 
 def archive(monkeypatch, target=9):

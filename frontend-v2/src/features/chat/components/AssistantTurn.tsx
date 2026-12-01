@@ -206,9 +206,26 @@ function PersonaTurn({ messages, sessionId, meta, streaming, awaitingInput = fal
   )
 }
 
+function liveStepStartedAt(messages: MessageWithParts[], streaming: boolean, awaitingInput: boolean) {
+  const step = messages.at(-1)
+  if (!streaming || awaitingInput || !step || step.finish) return undefined
+  return step.parts.some((part) => part.type === "step-finish") ? undefined : step.created_at
+}
+
+function traceActivity(content: ContentView, view: TurnView, streaming: boolean, optimizing: boolean) {
+  // Per-part activity flags (`thinkingStreaming` flips every time a tool part
+  // lands after reasoning; `toolsStreaming` drops in the gap between two
+  // calls). Feeding those raw into the trace rows made titles flicker between
+  // "正在思考" and "思考完成". Hold each trace live for its whole phase —
+  // until the turn starts answering — instead.
+  const preAnswer = streaming && !content.awaitingInput && !content.hasFinal
+  const thinkingLive = preAnswer && !optimizing && (view.thinkingStreaming || view.thinking.length > 0)
+  const toolsLive = streaming && !content.awaitingInput && !optimizing && (view.toolsStreaming || !content.hasFinal)
+  return { preAnswer, thinkingLive, toolsLive }
+}
+
 function WorkTurn({ messages, sessionId, meta, streaming, awaitingInput = false, retry, onStop, todoEditable }: Props) {
   const { t } = useTranslation("chat")
-  const mainAssistant = useMainAssistant(sessionId)
   const replyMessages = useMemo(() => messages.filter((message) => !isCompactionMessage(message)), [messages])
   const compactions = useMemo(() => buildCompactionViews(messages, streaming), [messages, streaming])
   const usage = useMemo(() => turnUsage(replyMessages), [replyMessages])
@@ -218,23 +235,14 @@ function WorkTurn({ messages, sessionId, meta, streaming, awaitingInput = false,
     () => buildAssistantContentView(messages, streaming, awaitingInput),
     [messages, streaming, awaitingInput],
   )
-  const answer = answerPresentation(replyMessages, content.finalMessageId, meta, { streaming, mainAssistant })
-  const timing = useReplyTiming(mainAssistant, replyMessages.find((message) => message.id === answer.meta.messageId), view.durationSec)
   // "Thinking" is the state of having nothing yet — not of having no prose
   // yet. Once reasoning or a tool call has arrived the turn is visibly
   // working, and each of those blocks carries its own live heading, so a
   // second "正在思考中" underneath is both redundant and wrong: it claims the
   // model has not responded when it plainly has.
   const hasActivity = hasTurnActivity(content, view) || compactions.length > 0
-  // Per-part activity flags (`thinkingStreaming` flips every time a tool part
-  // lands after reasoning; `toolsStreaming` drops in the gap between two
-  // calls). Feeding those raw into the trace rows made titles flicker between
-  // "正在思考" and "思考完成". Hold each trace live for its whole phase —
-  // until the turn starts answering — instead.
-  const preAnswer = streaming && !content.awaitingInput && !content.hasFinal
-  const optimizing = compactions.some((item) => item.status === "running")
-  const thinkingLive = preAnswer && !optimizing && (view.thinkingStreaming || view.thinking.length > 0)
-  const toolsLive = streaming && !content.awaitingInput && !optimizing && (view.toolsStreaming || !content.hasFinal)
+  const { preAnswer, thinkingLive, toolsLive } = traceActivity(content, view, streaming,
+    compactions.some((item) => item.status === "running"))
   const showFinalLabel = needsFinalLabel(content, view)
 
   // A compaction arriving before the first reply is already a process, even
@@ -254,7 +262,7 @@ function WorkTurn({ messages, sessionId, meta, streaming, awaitingInput = false,
       <section aria-label={t("trace.groupTitle")} className="w-full min-w-0">
         <ProcessTrace
           contextTokens={view.contextTokens}
-          durationSec={timing.process}
+          durationSec={view.durationSec}
           streaming={preAnswer}
         />
         <ThinkingTrace text={view.thinking} streaming={thinkingLive} />
@@ -295,7 +303,7 @@ function WorkTurn({ messages, sessionId, meta, streaming, awaitingInput = false,
             ) : null}
             <VisibleAssistantAnswer messageId={content.finalMessageId}>
               <Suspense fallback={<p className="whitespace-pre-wrap">{content.finalText}</p>}>
-                <Markdown key={content.finalMessageId} text={content.finalText} streaming={answer.streaming} />
+                <Markdown key={content.finalMessageId} text={content.finalText} streaming={streaming} />
               </Suspense>
             </VisibleAssistantAnswer>
           </section>
@@ -342,11 +350,11 @@ function WorkTurn({ messages, sessionId, meta, streaming, awaitingInput = false,
         messageId={content.finalMessageId ?? meta.messageId}
         content={content.finalText}
         usage={usage}
-        reaction={answer.meta.reaction}
-        createdAt={answer.meta.createdAt}
-        streaming={answer.streaming}
-        durationSec={timing.reply}
-        completedDurationLabel={timing.label}
+        liveStepStart={liveStepStartedAt(replyMessages, streaming, content.awaitingInput)}
+        reaction={meta.reaction}
+        createdAt={meta.createdAt}
+        streaming={streaming}
+        durationSec={view.durationSec}
       />
     </div>
   )

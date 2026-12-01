@@ -2,7 +2,10 @@
 import uuid
 from datetime import datetime, timezone
 
+import pytest
+
 from cron.delivery import dispatch_delivery
+from tests.unit.test_durable_questions import state  # noqa: F401
 
 
 async def test_dispatch_none_succeeds_quietly():
@@ -70,3 +73,47 @@ def test_tool_schedule_parsing():
     assert cron is not None and cron.expr == "0 9 * * *" and cron.tz == "Asia/Shanghai"
     assert _parse_schedule("every 10s") is None       # sub-minute refused at parse
     assert _parse_schedule("gibberish") is None
+
+
+@pytest.mark.parametrize("decision", ["approve", "change", "dismiss"])
+async def test_chat_schedule_requires_an_answer_and_applies_once(state, monkeypatch, decision):
+    from sqlalchemy import select
+    from cron import confirmation
+    from db.base import get_db_session
+    from db.models.cron import CronJob
+    from question import question
+    from question.continuation import apply_answers
+    from tests.unit.test_durable_questions import checkpoint
+    from tool.builtin.cron_tool import CronToolArgs, execute
+    from tool.framework.tool import ToolContext
+
+    async def ask_from_persisted_call(session_id, questions, *, tool, user_id, continuation, expires_at):
+        assert session_id == "s1" and user_id == "u1" and tool["callID"] == "p1"
+        request_id = await checkpoint(questions=questions, continuation=continuation, expires_at=expires_at, tool="cron")
+        raise question.QuestionSuspended(request_id)
+
+    monkeypatch.setattr(confirmation, "ask", ask_from_persisted_call)
+    args = CronToolArgs(action="add", name="Supplier reminder", task="Review the supplier order",
+                        schedule="0 15 * * 1-5", timezone="Asia/Shanghai")
+    ctx = ToolContext(session_id="s1", user_id="u1", project_id="p1", workspace_id="w1",
+                      message_id="m1", part_id="p1")
+    with pytest.raises(question.QuestionSuspended) as suspended:
+        await execute(args, ctx)
+    request_id = suspended.value.request_id
+    card = (await question.list_pending("u1"))[0].questions[0]
+    assert card.requires_confirmation and args.task in card.question and args.timezone in card.question
+    async with get_db_session() as db:
+        assert await db.scalar(select(CronJob)) is None
+    if decision == "dismiss":
+        await question.reject(request_id, "u1")
+    else:
+        await question.reply(request_id, [[card.options[0 if decision == "approve" else 1].label]], "u1")
+    await apply_answers("s1", "u1")
+    await apply_answers("s1", "u1")
+    async with get_db_session() as db:
+        jobs = list(await db.scalars(select(CronJob)))
+    if decision == "approve":
+        assert len(jobs) == 1 and jobs[0].schedule["expr"] == args.schedule
+        assert jobs[0].task_prompt == args.task and jobs[0].enabled
+    else:
+        assert not jobs

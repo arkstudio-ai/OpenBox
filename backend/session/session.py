@@ -168,6 +168,9 @@ async def create_session(
     light_entry: str | None = None,
     light_production: dict | None = None,
     on_created=None,
+    *,
+    video_model: str = "",
+    video_resolution: str = "",
 ) -> Session:
     """Create a new session."""
     if strict_project:
@@ -230,6 +233,8 @@ async def create_session(
             agent=agent,
             model=model,
             variant=variant,
+            video_model=video_model or None,
+            video_resolution=video_resolution or None,
             status="idle",
             slug=slug,
             kind=kind,
@@ -259,6 +264,8 @@ async def create_session(
         agent=agent,
         model=model,
         variant=variant,
+        video_model=video_model,
+        video_resolution=video_resolution,
         status=SessionStatus.IDLE,
         created_at=now_iso,
         updated_at=now_iso,
@@ -1530,10 +1537,25 @@ async def save_part(
         is_new: If True, publish PART_CREATED instead of PART_UPDATED.
         user_id: Whose update this is. Required.
     """
+    from session.agent_event_log import prepare_agent_event_write
+
+    async with get_db_session() as db:
+        session_row = await prepare_agent_event_write(db, session_id=part.session_id, user_id=user_id, run_fence=run_fence)
+        await save_part_locked(db, session_row, part, is_new=is_new, user_id=user_id, run_fence=run_fence)
+
+
+async def save_part_locked(db, session_row, part: MessagePart, *, is_new: bool, user_id: str,
+                           run_fence: RunFence | None) -> None:
+    """Persist under prepare_agent_event_write's owned fence and publish on commit."""
+    from question.runtime import _after_commit
+    from session.agent_event_log import (
+        append_part_event_locked, ensure_surface_seed_locked, json_safe_copy, sanitize_public_part_data,
+    )
     from session.tool_part_identity import tool_part_identity_values
 
+    if session_row.id != part.session_id or session_row.user_id != user_id:
+        raise LookupError("part does not belong to the locked session")
     identity_values = tool_part_identity_values(part)
-    from session.agent_event_log import json_safe_copy, sanitize_public_part_data
 
     part_dict = sanitize_public_part_data(public_part_data(part.model_dump()))
     msg_id = part_dict.get("message_id", "")
@@ -1543,107 +1565,93 @@ async def save_part(
     # a literal ``\\u0000`` code sample is ordinary user content and survives.
     part_dict = json_safe_copy(part_dict)
 
-    async with get_db_session() as db:
-        from session.agent_event_log import (
-            append_part_event_locked,
-            ensure_surface_seed_locked,
-            prepare_agent_event_write,
-        )
-
-        session_row = await prepare_agent_event_write(
+    await ensure_surface_seed_locked(db, session_row)
+    by_id = PartORM.id == part.id
+    retry_create = is_new and part.type == "retry"
+    part_match = by_id
+    if retry_create:
+        from sqlalchemy import JSON, String, cast, type_coerce
+        attempt = type_coerce(PartORM.data, JSON)["attempt"].as_string()
+        part_match = or_(by_id, and_(
+            PartORM.message_id == msg_id, PartORM.session_id == session_id,
+            PartORM.user_id == user_id, PartORM.type == "retry",
+            cast(attempt, String) == str(part.attempt),
+        ))
+    elif not is_new:
+        part_match = and_(by_id, PartORM.message_id == msg_id,
+                          PartORM.session_id == session_id, PartORM.user_id == user_id)
+    # The same locked transaction checks the global part ID and its owner.
+    lookup = select(MessageORM, PartORM).outerjoin(PartORM, part_match).where(
+        MessageORM.id == msg_id, MessageORM.session_id == session_id, MessageORM.user_id == user_id,
+    )
+    if retry_create:
+        # A replay may mint another timestamp-based ID for the same attempt.
+        # Prefer an explicit ID match so genuine collisions are still rejected.
+        lookup = lookup.order_by(by_id.desc(), PartORM.created_at, PartORM.id).limit(1)
+    found = (await db.execute(lookup)).one_or_none()
+    if found is None:
+        raise LookupError("message not found")
+    message_row, row = found
+    if retry_create and row is not None and row.id != part.id:
+        part.id = part_dict["id"] = row.id
+    if is_new:
+        created_now = False
+        if row is None:
+            row = PartORM(
+                id=part.id,
+                message_id=msg_id,
+                session_id=session_id,
+                user_id=user_id,
+                type=part_dict.get("type", "text"),
+                data=part_dict,
+                **identity_values,
+                created_at=datetime.now(timezone.utc),
+            )
+            db.add(row)
+            await db.flush()
+            created_now = True
+        else:
+            expected_identity = all(
+                getattr(row, key) == value
+                for key, value in identity_values.items()
+            )
+            if not (
+                row.message_id == msg_id
+                and row.session_id == session_id
+                and row.user_id == user_id
+                and row.type == part_dict.get("type", "text")
+                and row.data == part_dict
+                and expected_identity
+            ):
+                raise ValueError("Part create idempotency conflict")
+    else:
+        if row is None:
+            raise LookupError("part not found")
+        row.data = part_dict
+        for key, value in identity_values.items():
+            setattr(row, key, value)
+        await db.flush()
+    if is_new and created_now and part.type == "retry" and part.usage is not None:
+        # This attempt and its receipt commit together, even if backoff is interrupted.
+        totals = await _add_step_tokens_locked(db, session_id, user_id, session_row.token_usage,
+                                               session_row.model, part.usage, update_context=False)
+        _after_commit(db, lambda: _publish_session_tokens(session_id, user_id, totals, run_fence))
+    # A repeated create of the same stable Part is an idempotent retry,
+    # while a later update that returns A -> B -> A is three real events.
+    if not is_new or created_now:
+        await append_part_event_locked(
             db,
-            session_id=session_id,
-            user_id=user_id,
+            session_row,
+            row,
+            message_row,
+            operation="created" if is_new else "updated",
             run_fence=run_fence,
         )
-        await ensure_surface_seed_locked(db, session_row)
-        by_id = PartORM.id == part.id
-        retry_create = is_new and part.type == "retry"
-        part_match = by_id
-        if retry_create:
-            from sqlalchemy import JSON, String, cast, type_coerce
-            attempt = type_coerce(PartORM.data, JSON)["attempt"].as_string()
-            part_match = or_(by_id, and_(
-                PartORM.message_id == msg_id, PartORM.session_id == session_id,
-                PartORM.user_id == user_id, PartORM.type == "retry",
-                cast(attempt, String) == str(part.attempt),
-            ))
-        elif not is_new:
-            part_match = and_(by_id, PartORM.message_id == msg_id,
-                              PartORM.session_id == session_id, PartORM.user_id == user_id)
-        # The same locked transaction checks the global part ID and its owner.
-        lookup = select(MessageORM, PartORM).outerjoin(PartORM, part_match).where(
-            MessageORM.id == msg_id, MessageORM.session_id == session_id, MessageORM.user_id == user_id,
-        )
-        if retry_create:
-            # A replay may mint another timestamp-based ID for the same attempt.
-            # Prefer an explicit ID match so genuine collisions are still rejected.
-            lookup = lookup.order_by(by_id.desc(), PartORM.created_at, PartORM.id).limit(1)
-        found = (await db.execute(lookup)).one_or_none()
-        if found is None:
-            raise LookupError("message not found")
-        message_row, row = found
-        if retry_create and row is not None and row.id != part.id:
-            part.id = part_dict["id"] = row.id
-        if is_new:
-            created_now = False
-            if row is None:
-                row = PartORM(
-                    id=part.id,
-                    message_id=msg_id,
-                    session_id=session_id,
-                    user_id=user_id,
-                    type=part_dict.get("type", "text"),
-                    data=part_dict,
-                    **identity_values,
-                    created_at=datetime.now(timezone.utc),
-                )
-                db.add(row)
-                await db.flush()
-                created_now = True
-            else:
-                expected_identity = all(
-                    getattr(row, key) == value
-                    for key, value in identity_values.items()
-                )
-                if not (
-                    row.message_id == msg_id
-                    and row.session_id == session_id
-                    and row.user_id == user_id
-                    and row.type == part_dict.get("type", "text")
-                    and row.data == part_dict
-                    and expected_identity
-                ):
-                    raise ValueError("Part create idempotency conflict")
-        else:
-            if row is None:
-                raise LookupError("part not found")
-            row.data = part_dict
-            for key, value in identity_values.items():
-                setattr(row, key, value)
-            await db.flush()
-        if is_new and created_now and part.type == "retry" and part.usage is not None:
-            # This attempt and its receipt commit together, even if backoff is interrupted.
-            from question.runtime import _after_commit
-            totals = await _add_step_tokens_locked(db, session_id, user_id, session_row.token_usage,
-                                                   session_row.model, part.usage, update_context=False)
-            _after_commit(db, lambda: _publish_session_tokens(session_id, user_id, totals, run_fence))
-        # A repeated create of the same stable Part is an idempotent retry,
-        # while a later update that returns A -> B -> A is three real events.
-        if not is_new or created_now:
-            await append_part_event_locked(
-                db,
-                session_row,
-                row,
-                message_row,
-                operation="created" if is_new else "updated",
-                run_fence=run_fence,
-            )
-        await record_projection_in_tx(db, session_id, user_id, "part.committed",
-            {"part": part_dict, "operation": "created" if is_new else "updated"},
-            message_role=message_row.role, message_id=msg_id, part_id=part.id)
+    await record_projection_in_tx(db, session_id, user_id, "part.committed",
+        {"part": part_dict, "operation": "created" if is_new else "updated"},
+        message_role=message_row.role, message_id=msg_id, part_id=part.id)
 
-    _publish_part(part, is_new=is_new, user_id=user_id, run_fence=run_fence)
+    _after_commit(db, lambda: _publish_part(part, is_new=is_new, user_id=user_id, run_fence=run_fence))
 
 
 def _publish_part(part: MessagePart, *, is_new: bool, user_id: str, run_fence: RunFence | None) -> None:

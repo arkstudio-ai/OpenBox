@@ -17,6 +17,7 @@ from agent.prompts import system as S
 from agent.tool_resolution import strip_denied
 from core.config import AgentTuningConfig, OpenBoxConfig
 from light import persona
+from light.plugin import LightPromptPlugin
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_agent_tuning_prompts import FAMILY_MODEL, MODELS, referenced_tools
 from tool import registry
@@ -69,7 +70,7 @@ async def _system(agent: str, *, tools=None, kind="normal", user_id="user_1", wo
     from agent.loop import _build_system_prompt
     from assistant.plugin import AssistantPlugin
     # The assistant plugin owns the assistant agent and its prompt (assistant/session_kind.py).
-    with ext.use(ext.KernelExtensions().add(AssistantPlugin()).add(persona.LightPromptPlugin())):
+    with ext.use(ext.KernelExtensions().add(AssistantPlugin()).add(LightPromptPlugin())):
         return await _build_system_prompt(get_agent(agent), MODEL, user_id=user_id, workspace_id=workspace_id,
                                           session_kind=kind, prompt_tool_ids=tools)
 
@@ -308,12 +309,15 @@ def test_browser_section_routes_follow_the_eligible_tools():
                                           "desktop_takeover", "capability_search"}))
     assert "use `browser_action`, or load `skill(\"dev-browser\")`" in full
     assert "reveal it with `capability_search`" in full and 'action "open_browser"' in full
+    assert "or load the Skill" not in full and "either one starts it" not in S._INTERNET_AND_BROWSER
     action_only = SEC.browser_section(frozenset({"browser_action", "bash", "view_image"}))
     assert "use `browser_action`." in action_only and "dev-browser" not in action_only
+    assert "one named browser tab" in full and "one named browser tab" in action_only
     assert "`computer`" not in action_only and "desktop_takeover" not in action_only
     assert "ask the user to complete it themselves" in action_only
     desktop_only = SEC.browser_section(frozenset({"computer", "desktop_takeover"}))
     assert "dev-browser" not in desktop_only and "browser_action" not in desktop_only
+    assert "one named browser tab" not in desktop_only
     assert "call `desktop_takeover` so the user can finish it" in desktop_only
     # browser_action without the shell and image tools it needs is not a route
     assert SEC.browser_section(frozenset({"browser_action"})) == ""
@@ -336,7 +340,7 @@ def test_the_dev_browser_skill_carries_what_left_the_prompt():
     for topic in ('action: "open_browser"', "remote-debugging port", "hand off to `computer`",
                   "When a site challenges you (captcha / risk control): hand off to the user", "desktop_takeover",
                   "Two browsers, and why it matters", "not through\nscreenshots and coordinate clicks",
-                  "stop and ask whether\nto connect their own browser"):
+                  "separate login sessions", "ask the user which browser to use before switching"):
         assert topic in skill, topic
 
 
@@ -414,7 +418,7 @@ async def test_light_fragment_hands_the_guided_form_to_the_step_context(monkeypa
 
 async def test_operator_scene_labels_are_light_reference_data(monkeypatch):
     from light import prompt
-    session = SimpleNamespace(kind="normal", light_entry="menu", light_production=None, workspace_id="workspace")
+    session = SimpleNamespace(id="sess_1", kind="normal", light_entry="menu", light_production=None, workspace_id="workspace")
     scene = SimpleNamespace(id="custom", label="SCENE_LABEL_CANARY")
     monkeypatch.setattr(prompt, "_added_scenes", lambda _: [scene])
     monkeypatch.setattr(prompt, "examples_fragment", AsyncMock(return_value=""))
@@ -473,3 +477,57 @@ async def test_unified_system_prompt_is_identical_between_steps(tuning, offline_
     tuning(unified_base_prompt=True, browser_prompt_on_demand=True)
     offline_prompt("light")
     assert await _system("build", tools=eligible["build"]) == await _system("build", tools=eligible["build"])
+
+
+@pytest.mark.parametrize("consistent", [False, True])
+@pytest.mark.parametrize("unified", [False, True])
+@pytest.mark.parametrize("on_demand", [False, True])
+def test_browser_guidance_tracks_the_scoped_skill_across_model_families(consistent, unified, on_demand):
+    options = dict(tool_ids=S.SECTION_TOOLS, consistent=consistent, unified=unified, browser_on_demand=on_demand)
+    for model in MODELS:
+        available = S.compose_system_prompt(model, browser_skill_available=True, **options)
+        absent = S.compose_system_prompt(model, browser_skill_available=False, **options)
+        assert 'skill("dev-browser")' in available
+        assert "dev-browser" not in absent
+        # Trinity's family prompt has a single tool-first line and no browser manual.
+        if unified or MODELS[model] != "trinity":
+            assert "browser_action" in absent and "open_browser" in absent
+            assert "desktop_takeover" in absent
+        if unified:
+            assert "When a task matches a skill" in absent
+
+
+@pytest.mark.parametrize("state_of_skill", ["missing", "denied", "explicit_only", "installed"])
+async def test_browser_guidance_in_routed_requests(state_of_skill, state, monkeypatch, tmp_path):
+    from tests.replay import harness
+
+    flags = "disable-model-invocation: true\n" if state_of_skill == "explicit_only" else ""
+    body = f"---\nname: dev-browser\ndescription: A browser workflow\n{flags}---\nBrowser instructions."
+    case = {
+        "skills": {} if state_of_skill == "missing" else {"dev-browser": body},
+        "config": {"tool_exposure": "legacy_eager",
+                   "permission": {"skill": {"dev-browser": "deny" if state_of_skill == "denied" else "allow"}}},
+        "turns": [{"user": "Research the browser workflow.", "replies": [
+            {"tool_calls": [{"id": "browser_workflow", "name": "skill", "arguments": {"skill": "dev-browser"}}]},
+            {"text": "Finished."},
+        ]}],
+    }
+    observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+    assert len(observed["requests"]) == 2
+    for request in observed["requests"]:
+        system = [m for m in request["body"]["messages"] if m["role"] in {"system", "developer"}]
+        assert system
+        assert ('skill("dev-browser")' in str(system)) is (state_of_skill == "installed")
+
+async def test_deferred_browser_request_can_search_permitted_workflows_without_naming_an_unseen_one(
+    state, monkeypatch, tmp_path,
+):
+    from tests.replay import harness
+
+    observed = await harness.run_case({"turns": [{
+        "user": "Research whether a browser can read dynamic pages.", "replies": [{"text": "Done."}],
+    }]}, monkeypatch, tmp_path / "workdir")
+    request = observed["requests"][0]["body"]
+    definitions = {row["function"]["name"]: row["function"] for row in request["tools"]}
+    assert "skill_search" in definitions and "skill_search" in definitions["skill"]["description"]
+    assert 'skill("dev-browser")' not in str([m for m in request["messages"] if m["role"] == "system"])

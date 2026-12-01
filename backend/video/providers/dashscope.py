@@ -11,18 +11,31 @@ LIMITS = {"first_frame": 1, "last_frame": 1, "reference_image": 10,
           "reference_video": 5, "reference_audio": 5}
 
 
+MAX_PROMPT = 20_000
+RESOLUTIONS = ("480p", "720p", "1080p")
+RATIOS = ("adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16")
+DURATION = (2, 30)
+
+
+def model_guidance() -> str:
+    return ("first_frame plus optional last_frame OR reference_image/video/audio; never mix frame roles with "
+            "reference roles; last_frame requires first_frame; "
+            f"image<={LIMITS['reference_image']}, video<={LIMITS['reference_video']}, audio<={LIMITS['reference_audio']}; "
+            f"total reference video/audio duration each<=15s; input+output video duration<=30s; prompt<={MAX_PROMPT} characters; output=30fps")
+
+
 def validate(*, resolution: str, ratio: str, duration: int,
              input_mimes: list[str], roles: tuple[str, ...], prompt: str | None) -> None:
     from video.providers.router import VideoRequestError
 
-    if resolution not in {"480p", "720p", "1080p"}:
+    if resolution not in RESOLUTIONS:
         raise VideoRequestError("Wan 3.0 supports 480p/720p/1080p")
-    if ratio not in {"adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}:
+    if ratio not in RATIOS:
         raise VideoRequestError("unsupported Wan 3.0 aspect ratio")
-    if duration != -1 and not 2 <= duration <= 30:
+    if duration != -1 and not DURATION[0] <= duration <= DURATION[1]:
         raise VideoRequestError("Wan 3.0 duration must be -1 or 2-30 seconds")
-    if prompt is not None and (not prompt.strip() or len(prompt) > 20_000):
-        raise VideoRequestError("Wan 3.0 prompt must contain 1-20000 characters")
+    if prompt is not None and (not prompt.strip() or len(prompt) > MAX_PROMPT):
+        raise VideoRequestError(f"Wan 3.0 prompt must contain 1-{MAX_PROMPT} characters")
     if roles and len(roles) != len(input_mimes):
         raise VideoRequestError("each Wan 3.0 input needs its own reference role")
     effective = roles or tuple("reference_" + mime.split("/")[0] for mime in input_mimes)

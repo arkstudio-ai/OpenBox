@@ -2,12 +2,11 @@
 
 Two very different browsers sit behind the dev-browser skill:
 
-- ``local``  — Chrome on the cloud desktop. Always there, carries none of the
-  user's logins.
+- ``local``  — Chrome on the cloud desktop, with sessions signed into that profile.
 - ``remote`` — the user's OWN Chrome, reached through the browser extension.
-  Carries their real sessions, but only while the extension is connected.
+  Uses the sessions signed into the connected profile.
 
-``auto`` prefers the user's own browser and falls back to the cloud one the
+Both ``auto`` and ``remote`` prefer the user's own browser and fall back to the cloud one the
 moment the extension is gone, so a task does not die because someone closed a
 window.
 

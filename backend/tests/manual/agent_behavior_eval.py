@@ -24,6 +24,9 @@ Live runs call the configured model provider and cost money. Run them from
     # Decision rules of 25.5: one or two baseline rounds, then the candidate
     .venv/bin/python -m tests.manual.agent_behavior_eval --compare base-1.json base-2.json cand.json [--a1]
 
+    # Descriptive observations across models, without a release verdict
+    .venv/bin/python -m tests.manual.agent_behavior_eval --describe-comparison base.json cand.json
+
     # No provider call at all: a scripted fake model drives the same loop
     .venv/bin/python -m tests.manual.agent_behavior_eval --fake-model --tasks files_sales_summary
 
@@ -56,7 +59,8 @@ when either is reached and recorded with ``limit_hit``.
 Research tasks are judged by a person: each run in the result file carries
 ``"judge": "human"``, the rubric and the final answer. Set ``"completed"``
 to true or false there before ``--compare``; runs left at null are reported
-as pending and left out of the completion rule.
+as pending and block comparison. The default comparison requires all 24 tasks
+and three repeats in every file. Use --tasks and --repeats for a scoped check.
 """
 from __future__ import annotations
 
@@ -84,10 +88,6 @@ BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-# Trajectory recording writes to its own database and spool; the evaluation
-# measures the agent, not the recorder.
-os.environ["TRAJECTORY_RECORDING_ENABLED"] = "false"
-
 MAX_STEPS = 30
 MAX_TOKENS = 200_000
 DEFAULT_REPEATS = 3
@@ -95,6 +95,28 @@ RUN_TIMEOUT_SECONDS = 900
 QUESTION_TOOLS = frozenset({"question"})
 PAID_GENERATION_TOOLS = frozenset({"image_gen", "video_generate", "video_compose", "footage_analyze",
                                    "light_remake", "light_wan_story", "light_gallery", "autopilot_run"})
+
+
+# Actions that inspect the catalog, validate a request, or read an owned synthetic job.
+# All other actions on these tools default to denied, including omitted image_gen.action.
+EVAL_READ_ACTIONS = {
+    "image_gen": {"models", "validate"},
+    "video_generate": {"models", "validate", "status"},
+    "video_compose": {"schema", "validate"},
+    "video_transcribe": {"status"},
+    "autopilot_run": {"tiers", "validate_template", "status"},
+    "hot_trends": {"sources"},
+}
+
+
+def evaluation_external_action(tool_id, args):
+    if tool_id in EVAL_READ_ACTIONS:
+        action = args.get("action") if isinstance(args, dict) else None
+        if tool_id == "video_generate" and action == "status":
+            # Listing reads local rows. A named active job can poll and finalize into OSS.
+            return bool(args.get("job_id"))
+        return not isinstance(action, str) or action not in EVAL_READ_ACTIONS[tool_id]
+    return tool_id in PAID_GENERATION_TOOLS or tool_id in {"desktop_publish", "douyin_publish", "video_analyze", "music_search"}
 
 
 # ---------------------------------------------------------------------------
@@ -358,6 +380,7 @@ class ProviderCall:
     text: str = ""
     usage: dict = field(default_factory=dict)
     error: str = ""
+    final_reply_reason: str = ""
 
 
 class BudgetExceeded(RuntimeError):
@@ -388,7 +411,9 @@ class ObservedProvider:
         new_step = main and ctx.message_id not in {call.message_id for call in self.calls if call.main}
         if new_step and self.main_steps() >= self.max_steps:
             self.limit_hit = self.limit_hit or "steps"
-        if self.total_tokens() >= self.max_tokens:
+        remaining = self.max_tokens - self.total_tokens()
+        estimated = kwargs.get("prompt_tokens") or 0
+        if remaining <= estimated:
             self.limit_hit = self.limit_hit or "tokens"
         if self.limit_hit:
             from agent.driver import _current_lease
@@ -401,6 +426,41 @@ class ObservedProvider:
         call = ProviderCall(session_id=ctx.session_id, message_id=ctx.message_id, main=main,
                             visible_tools=sorted({getattr(info, "id", name) for name, info in tools.items()}),
                             model_id=str(kwargs.get("model_id") or ""))
+        # The real loop measured this provider-shaped input (including tools and
+        # images). Another tool round must pay for this prefix at least twice.
+        # Allow for recent growth and a final answer before opening that round.
+        if main:
+            previous = next((int(prior.usage["input"]) for prior in reversed(self.calls)
+                             if prior.main and prior.usage.get("input")), estimated)
+            growth = max(0, estimated - previous)
+            reply_reserve = min(4096, max(1, self.max_tokens // 20))
+            if self.main_steps() + int(new_step) >= self.max_steps:
+                call.final_reply_reason = "steps"
+            elif estimated and remaining <= 2 * estimated + growth + reply_reserve:
+                call.final_reply_reason = "tokens"
+            if call.final_reply_reason:
+                kwargs["system"] = [*(kwargs.get("system") or []),
+                                    "Use this last budgeted request to answer the user's question directly "
+                                    "from the evidence already available. Identify any material uncertainty. "
+                                    "Do not start another tool call."]
+                # Keep the tool definitions for replaying historical calls; use
+                # the adapter's tool-choice boundary to disable new operations.
+                kwargs["tool_choice"] = "none"
+                kwargs["max_output_tokens"] = min(kwargs.get("max_output_tokens") or self.max_tokens,
+                                                  max(1, remaining - estimated - 64))
+        original_settlement = kwargs.get("on_usage_settled")
+
+        def capture_usage(receipt):
+            call.usage.update(receipt)
+            if self.total_tokens() > self.max_tokens:
+                self.limit_hit = "tokens"
+
+        def settled(receipt):
+            capture_usage(receipt)
+            if original_settlement is not None:
+                original_settlement(receipt)
+
+        kwargs["on_usage_settled"] = settled
         for message in kwargs.get("messages") or ():
             content = message.get("content")
             texts = (part.get("text", "") for part in content if isinstance(part, dict)) if isinstance(content, list) else (content,)
@@ -408,25 +468,35 @@ class ObservedProvider:
                 if isinstance(text, str):
                     call.skill_bodies.extend(re.findall(r'<skill_content name="([^"]+)">', text))
         self.calls.append(call)
-        async for event in self.upstream(**kwargs):
-            kind = event.get("type")
-            if kind == "tool_call":
-                info = tools.get(event.get("tool"))
-                call.tool_calls.append({
-                    "wire": event.get("wire_tool") or event.get("tool"),
-                    "tool": getattr(info, "id", None) or event.get("tool"),
-                    "args": event.get("args"),
-                    "arguments_raw": event.get("arguments_raw"),
-                    "invalid": bool(event.get("invalid")),
-                    "known": info is not None,
-                })
-            elif kind == "text_delta":
-                call.text += event.get("text", "")
-            elif kind in ("usage", "finish") and event.get("usage"):
-                call.usage = dict(event["usage"])
-            elif kind == "error":
-                call.error = type(event.get("error")).__name__
-            yield event
+        refused_tool = False
+        async with contextlib.aclosing(self.upstream(**kwargs)) as stream:
+            async for event in stream:
+                kind = event.get("type")
+                if call.final_reply_reason and kind in {"tool_call_start", "tool_call_args_delta", "tool_call",
+                                                      "native_tool_revealed"}:
+                    refused_tool = True
+                    continue
+                if kind == "tool_call":
+                    info = tools.get(event.get("tool"))
+                    call.tool_calls.append({
+                        "wire": event.get("wire_tool") or event.get("tool"),
+                        "tool": getattr(info, "id", None) or event.get("tool"),
+                        "args": event.get("args"),
+                        "arguments_raw": event.get("arguments_raw"),
+                        "invalid": bool(event.get("invalid")),
+                        "known": info is not None,
+                    })
+                elif kind == "text_delta":
+                    call.text += event.get("text", "")
+                elif kind in ("usage", "finish", "error") and event.get("usage"):
+                    capture_usage(event["usage"])
+                if kind == "error":
+                    call.error = type(event.get("error")).__name__
+                if kind == "finish" and refused_tool:
+                    self.limit_hit = self.limit_hit or call.final_reply_reason
+                    yield {"type": "error", "error": BudgetExceeded("Provider requested a tool on the final reply")}
+                    return
+                yield event
 
 
 def usage_total(usage: dict) -> int:
@@ -565,6 +635,8 @@ def extract_metrics(calls: list[ProviderCall], tool_parts: list[dict], registry_
     separately as ``unmaterialized``: that is a visibility cost, not a format
     error.
     """
+    from core.markdown import skill_call_name
+
     metrics = RunMetrics()
     per_step: dict[str, list[dict]] = {}
     order: list[str] = []
@@ -611,7 +683,7 @@ def extract_metrics(calls: list[ProviderCall], tool_parts: list[dict], registry_
         if metadata.get("error_code") == "invalid_arguments":
             metrics.malformed_detail.append({"tool": part.get("tool"), "kind": "schema_rejected"})
         if part.get("tool") == "skill" and part.get("status") == "completed":
-            name = str((part.get("input") or {}).get("skill") or "")
+            name = skill_call_name(part.get("input"))
             if name and str(part.get("title") or "").startswith("Loaded skill"):
                 metrics.skill_loads[name] = metrics.skill_loads.get(name, 0) + 1
     metrics.repeated_skill_loads = sum(count - 1 for count in metrics.skill_loads.values() if count > 1)
@@ -676,6 +748,7 @@ def evaluation_config(options: EvalOptions):
         config.model = options.model
     if config.models and config.model not in {entry.id for entry in config.models}:
         config.models = [ModelConfig(id=config.model), *config.models]
+    config.oss_bucket = ""  # Evaluation files stay in the synthetic workspace.
     config.tool_exposure.mode = options.exposure
     tuning = {name: False for name, info in AgentTuningConfig.model_fields.items() if info.annotation is bool}
     for name in options.tuning:
@@ -915,57 +988,23 @@ def _registry_ids() -> set[str]:
     return {tool.id for tool in list_tools()}
 
 
+class EvalExternalActions:
+    """Keep production tool definitions visible while refusing real media and publishing work."""
+
+    name = "eval.external_actions"
+
+    async def admit(self, call) -> None:
+        if evaluation_external_action(call.tool_id, call.args):
+            raise ValueError(f"External action disabled in the evaluation workspace: {call.tool_id}")
+
+
 def eval_extensions():
-    """The plugins carrying what the kernel did unconditionally before it had a registry for it.
-
-    The built-in tool catalog, the sandbox resource fence, the assistant's Task
-    hold, turn budget and continuations, the product card kinds and the
-    confirmed-forget continuation (docs/kernel-refactor/tool-pipeline.md). The
-    eval has always run without the trajectory and memory feature plugins, so
-    its results stay comparable with the earlier rounds'.
-
-    Also the product-form persona section (light/persona.py), which renders
-    nothing while unified_base_prompt is off
-    (4bb0d546:docs/kernel-refactor/prompt-structure.md), and the domain tool packs
-    main.py registers. Their declarations drive intent routing for every
-    workspace. Resident candidates are promoted when resident_tool_promotion
-    is on (4bb0d546:docs/kernel-refactor/tool-exposure-round2.md).
-
-    And billing, which admits and meters every model call: the eval meters in
-    shadow mode (run_suite), as it did when the kernel called billing itself;
-    and the project brief section, which the loop used to add itself
-    (4bb0d546:docs/kernel-refactor/billing-plugin.md).
-
-    And the push notices of questions, approvals and finished runs, which
-    question/ and permission/ used to send themselves
-    (docs/kernel-refactor/plugin-interfaces.md).
-    """
-    from agent.extensions import KernelExtensions
-    from assistant.plugin import AssistantPlugin
-    from billing.plugin import BillingPlugin
-    from light.persona import LightPromptPlugin
-    from memory.plugin import MemoryCleanup
-    from project.plugin import ProjectPlugin
-    from sandbox.plugin import SandboxPlugin
-    from tool.builtin_catalog import BuiltinToolsPlugin
-    from tool.domain_packs import PlatformToolPacks
-    from tool.product_plugin import ProductToolsPlugin
-    from video.tool_pack import VideoToolPacks
-    from notifications.plugin import NotificationsPlugin
+    from kernel_plugins import production_extensions, verify
     from tests.manual.prompt_cache_metrics import CacheCallWrapper
-    registry = (KernelExtensions().add(BuiltinToolsPlugin()).add(MemoryCleanup()).add(SandboxPlugin())
-            .add(AssistantPlugin()).add(ProductToolsPlugin()).add(LightPromptPlugin())
-            .add(PlatformToolPacks()).add(VideoToolPacks()).add(BillingPlugin())
-            .add(ProjectPlugin()).add(NotificationsPlugin()))
-    registry.set_call_wrapper(CacheCallWrapper())
+
+    registry = verify(production_extensions(call_wrapper=CacheCallWrapper()))
+    registry.add_tool_admission(EvalExternalActions())
     return registry
-
-
-def ensure_builtin_tools() -> None:
-    """Register the platform's built-in tools as ``main.py`` does (custom project tools are not loaded)."""
-    from tool.registry import get_tool, register_builtin_tools
-    if get_tool("bash") is None:
-        register_builtin_tools(load_custom=False)
 
 
 async def run_task_once(task, options: EvalOptions, repeat: int, *, upstream=None) -> dict:
@@ -982,6 +1021,7 @@ async def run_task_once(task, options: EvalOptions, repeat: int, *, upstream=Non
         return {**record, "skipped": task.skip_reason}
     run_dir = Path(tempfile.mkdtemp(prefix=f"openbox-agent-eval-{task.id}-"))
     sandbox = LocalSandbox(run_dir / "workspace")
+    record["sandbox_environment"] = type(sandbox).__name__
     env = TaskEnv(run_dir=run_dir, sandbox=sandbox)
     patches = Patches()
     lease = None
@@ -999,6 +1039,10 @@ async def run_task_once(task, options: EvalOptions, repeat: int, *, upstream=Non
             result = task.setup(env)
             if asyncio.iscoroutine(result):
                 await result
+
+        if not callable(getattr(sandbox, "desktop_lease", None)):
+            config = get_config()
+            patches.set(config, "permission", {**(config.permission or {}), "browser_action": "deny"})
 
         async def local_client(session_id, *_args, **_kwargs):
             return sandbox if session_id == env.session_id else None
@@ -1061,7 +1105,10 @@ async def run_task_once(task, options: EvalOptions, repeat: int, *, upstream=Non
                 if asyncio.iscoroutine(verdict):
                     verdict = await verdict
             except Exception as exc:
-                verdict = Verdict(False, f"judge raised {type(exc).__name__}: {exc}")
+                record["harness_error"] = f"judge raised {type(exc).__name__}: {exc}"
+                verdict = Verdict(False, record["harness_error"])
+        if verdict.passed is True and (error or finish in {"aborted", "error"}):
+            verdict = Verdict(False, f"run ended with {error or finish}")
         if observed.limit_hit and verdict.passed is not False:
             # Over budget is not done, whatever the artefacts say (25.5 预算).
             verdict = Verdict(False, f"{observed.limit_hit} limit reached (judge alone: {verdict.passed}, "
@@ -1073,6 +1120,7 @@ async def run_task_once(task, options: EvalOptions, repeat: int, *, upstream=Non
             "metrics": asdict(metrics),
             "wall_seconds": round(wall, 3),
             "limit_hit": observed.limit_hit,
+            "final_reply_reason": next((c.final_reply_reason for c in observed.calls if c.final_reply_reason), None),
             "error": error,
             "finish": finish,
             "final_text": final_text[:4000],
@@ -1121,15 +1169,17 @@ def select_tasks(tasks, selectors: list[str] | None):
 async def run_suite(tasks, options: EvalOptions, output: Path | None = None, *, upstream=None) -> dict:
     import core.config
     from core.config import get_config
+    from agent.extensions import extensions, install
+    from tool.framework import registry as tool_registry
+
+    previous_extensions = install(eval_extensions())
+    previous_recording = os.environ.get("TRAJECTORY_RECORDING_ENABLED")
     os.environ["TRAJECTORY_RECORDING_ENABLED"] = "false"
     # Synthetic workspaces own no credits: meter the calls (shadow), never refuse them.
     previous_billing = os.environ.get("BILLING_MODE")
     os.environ["BILLING_MODE"] = "shadow"
     previous_cwd = Path.cwd()
     patches = Patches()
-    import tool.registry  # noqa: F401  (its logger exists before the registration lines)
-    from agent.extensions import install
-    previous_extensions = install(eval_extensions())
     saved_logs = _log_levels()
     result = {
         "label": options.label,
@@ -1148,7 +1198,14 @@ async def run_suite(tasks, options: EvalOptions, output: Path | None = None, *, 
         core.config._config = original  # so the patch below restores exactly what was there
         install_runtime(config, patches)
         quiet_platform_logs(options.log_level)
-        ensure_builtin_tools()
+        patches.set(tool_registry, "_tools", {})
+        tool_registry.register_builtin_tools(load_custom=False)
+        result["environment"] = {
+            "tool_catalogs": [catalog.name for catalog in extensions().tool_catalogs],
+            "tool_count": len(tool_registry.list_tools()), "custom_tools": False,
+            "external_actions": "disabled", "billing_mode": "shadow", "storage": "temporary_sqlite",
+            "memory": "disabled", "model_call_observer": "cache_receipts",
+        }
         quiet_platform_logs(options.log_level)
         result["model"] = get_config().model
         for task in tasks:
@@ -1159,6 +1216,8 @@ async def run_suite(tasks, options: EvalOptions, output: Path | None = None, *, 
                     record = {"task": task.id, "category": task.category, "repeat": repeat,
                               "harness_error": f"{type(exc).__name__}: {str(exc)[:500]}"}
                 result["runs"].append(record)
+                if "sandbox_environment" in record:
+                    result.setdefault("sandbox_environment", record["sandbox_environment"])
                 print(json.dumps({key: record.get(key) for key in (
                     "task", "repeat", "completed", "skipped", "limit_hit", "error", "harness_error")}
                     | {"steps": (record.get("metrics") or {}).get("steps"),
@@ -1173,6 +1232,10 @@ async def run_suite(tasks, options: EvalOptions, output: Path | None = None, *, 
         install(previous_extensions)
         _restore_log_levels(saved_logs)
         os.chdir(previous_cwd)
+        if previous_recording is None:
+            os.environ.pop("TRAJECTORY_RECORDING_ENABLED", None)
+        else:
+            os.environ["TRAJECTORY_RECORDING_ENABLED"] = previous_recording
         if previous_billing is None:
             os.environ.pop("BILLING_MODE", None)
         else:
@@ -1183,37 +1246,40 @@ async def run_suite(tasks, options: EvalOptions, output: Path | None = None, *, 
     return result
 
 
-def aggregate(runs: list[dict]) -> dict:
-    """Round totals the decision rules use; skipped runs are left out."""
-    measured = [run for run in runs if "metrics" in run]
+def _score_totals(measured: list[dict]) -> dict:
     judged = [run for run in measured if run.get("completed") is not None]
+    completed = sum(1 for run in judged if run["completed"])
     steps = sum(run["metrics"]["steps"] for run in measured)
     calls = sum(run["metrics"]["tool_calls"] for run in measured)
     questions = sum(run["metrics"]["question_calls"] for run in measured)
     tokens = sum(run["metrics"]["total_tokens"] for run in measured)
     count = len(measured) or 1
-    receipts = [receipt for run in measured for receipt in run["metrics"].get("prompt_usage_by_request", ())]
-    from tests.manual.prompt_cache_metrics import cache_by_route, cache_stats
     return {
-        "runs": len(measured),
-        "judged": len(judged),
+        "runs": len(measured), "judged": len(judged), "completed": completed,
+        "completion_rate": completed / len(judged) if judged else None,
+        "pending_human": len(measured) - len(judged),
+        "steps": steps, "questions": questions, "tool_calls": calls,
+        "steps_plus_questions_per_run": (steps + questions) / count,
+        "mean_tool_calls_per_step": calls / steps if steps else 0.0,
+        "malformed_tool_calls": sum(run["metrics"]["malformed_tool_calls"] for run in measured),
+        "total_tokens": tokens, "total_tokens_per_run": tokens / count,
+    }
+
+
+def aggregate(runs: list[dict]) -> dict:
+    """Round scores and optional diagnostics; skipped runs are left out."""
+    measured = [run for run in runs if "metrics" in run]
+    receipts = [receipt for run in measured for receipt in run["metrics"].get("prompt_usage_by_request", ())]
+    from tests.manual.prompt_cache_metrics import cache_by_route, cache_stats, step_metrics_by_route
+    return {
+        **_score_totals(measured),
         **cache_stats(receipts),
         "cache_by_route": cache_by_route(receipts),
-        "pending_human": sum(1 for run in measured if run.get("completed") is None),
-        "completed": sum(1 for run in judged if run["completed"]),
-        "completion_rate": (sum(1 for run in judged if run["completed"]) / len(judged)) if judged else None,
-        "steps": steps,
-        "questions": questions,
-        "steps_plus_questions_per_run": (steps + questions) / count,
-        "tool_calls": calls,
-        "mean_tool_calls_per_step": calls / steps if steps else 0.0,
+        "step_metrics_by_route": step_metrics_by_route(receipts),
         "capability_search_calls": sum(run["metrics"]["capability_search_calls"] for run in measured),
         "repeated_skill_loads": sum(run["metrics"]["repeated_skill_loads"] for run in measured),
-        "malformed_tool_calls": sum(run["metrics"]["malformed_tool_calls"] for run in measured),
         "unmaterialized_tool_calls": sum(run["metrics"]["unmaterialized_tool_calls"] for run in measured),
         "output_tokens": sum(run["metrics"]["output_tokens"] for run in measured),
-        "total_tokens": tokens,
-        "total_tokens_per_run": tokens / count,
         "wall_seconds": round(sum(run.get("wall_seconds", 0.0) for run in measured), 3),
         "limit_hits": sum(1 for run in measured if run.get("limit_hit")),
         "errors": sum(1 for run in measured if run.get("error")),
@@ -1277,33 +1343,194 @@ def summary_table(result: dict) -> str:
 
 
 def _comparable(result: dict, task_ids: set[str]) -> dict:
-    return aggregate([run for run in result["runs"] if run["task"] in task_ids])
+    return _score_totals([run for run in result["runs"] if run["task"] in task_ids])
 
 
-def compare(baselines: list[dict], candidate: dict, *, a1: bool = False) -> list[dict]:
-    """The decision rules of 25.5 (initial values), on the tasks every file measured.
+_SCORE_METRICS = {
+    "steps", "tool_calls", "question_calls", "capability_search_calls", "repeated_skill_loads",
+    "malformed_tool_calls", "unmaterialized_tool_calls", "output_tokens", "total_tokens",
+}
 
-    With one baseline round, "lower" and "higher" are that round.
-    """
+
+def _coverage_errors(result: dict, expected: set[tuple[str, int]], task_ids: set[str],
+                     *, subset: bool) -> list[str]:
+    if not isinstance(result, dict) or not isinstance(result.get("runs"), list):
+        return ["missing runs"]
+    limits = result.get("limits")
+    if not isinstance(limits, dict) or any(type(limits.get(key)) is not int or limits[key] < 1
+                                           for key in ("steps", "tokens")):
+        return ["missing or invalid steps/tokens budget"]
+    seen = set()
+    errors = []
+    for run in result["runs"]:
+        if not isinstance(run, dict) or not isinstance(run.get("task"), str):
+            errors.append("invalid run")
+            continue
+        task, repeat = run.get("task"), run.get("repeat")
+        if task not in task_ids and subset:
+            continue
+        label = f"{task}#{repeat}"
+        key = (task, repeat)
+        if type(repeat) is not int or key not in expected:
+            errors.append(f"unexpected {label}")
+            continue
+        if key in seen:
+            errors.append(f"duplicate {label}")
+        seen.add(key)
+        if run.get("harness_error") or run.get("error") or run.get("skipped"):
+            errors.append(f"failed or skipped run {label}")
+        elif type(run.get("completed")) is not bool:
+            errors.append(f"missing verdict {label}")
+        elif run["completed"] and run.get("finish") in {"aborted", "error"}:
+            errors.append(f"completed despite terminal failure {label}")
+        elif str(run.get("judge_detail", "")).startswith("judge raised "):
+            errors.append(f"judge error {label}")
+        metrics = run.get("metrics")
+        if not isinstance(metrics, dict) or any(type(metrics.get(field)) is not int or metrics[field] < 0
+                                                for field in _SCORE_METRICS):
+            errors.append(f"missing or invalid measurements {label}")
+        elif run.get("completed") and (run.get("limit_hit") or metrics["total_tokens"] > limits["tokens"]
+                                       or metrics["steps"] > limits["steps"]):
+            errors.append(f"completed despite exceeding budget {label}")
+    errors.extend(f"missing {task}#{repeat}" for task, repeat in sorted(expected - seen))
+    return errors
+
+
+def _observed_routes(run: dict, model: str) -> tuple[set[str], set[str]]:
+    """Verify provider receipts against the loop's independently recorded model IDs."""
+    metrics = run["metrics"]
+    if metrics["steps"] < 1 or metrics["total_tokens"] < 1 or metrics["output_tokens"] > metrics["total_tokens"]:
+        raise ValueError("missing or inconsistent model measurements")
+    models = run.get("models_used")
+    if not isinstance(models, list) or not models or not all(isinstance(item, str) and item for item in models):
+        raise ValueError("missing models_used")
+    receipts = metrics.get("prompt_usage_by_request")
+    if not isinstance(receipts, list) or not receipts:
+        raise ValueError("missing adapter receipts")
+    main, child, observed, steps = set(), set(), set(), set()
+    child_receipts = 0
+    observed_input = 0
+    for receipt in receipts:
+        if not isinstance(receipt, dict) or type(receipt.get("main")) is not bool:
+            raise ValueError("missing receipt role")
+        route = receipt.get("route")
+        match = re.fullmatch(r"(.+) \((?:adapter_input|provider_wire)\)(?: @[0-9a-f]{12})?",
+                             route if isinstance(route, str) else "")
+        if not match:
+            raise ValueError("missing or invalid adapter route")
+        observed.add(match[1])
+        tokens = receipt.get("input")
+        if tokens is not None:
+            if type(tokens) is not int or tokens < 0:
+                raise ValueError("invalid adapter input usage")
+            observed_input += tokens
+        if receipt["main"]:
+            if match[1] != model:
+                raise ValueError(f"main receipt used {match[1]!r}, expected {model!r}")
+            step = receipt.get("step")
+            if type(step) is not int or not 1 <= step <= metrics["steps"]:
+                raise ValueError("missing or invalid receipt step")
+            steps.add(step)
+            main.add(route)
+        else:
+            child_receipts += 1
+            child.add(route)
+    if observed_input + metrics["output_tokens"] > metrics["total_tokens"]:
+        raise ValueError("reported total is below observed input and output usage")
+    if len(steps) != metrics["steps"] or observed != set(models):
+        raise ValueError("missing step receipts or adapter routes disagree with models_used")
+    count = metrics.get("subagent_requests")
+    if type(count) is not int or not 0 <= count <= child_receipts or bool(count) != bool(child):
+        raise ValueError("missing subagent request count or count disagrees with adapter receipts")
+    return main, child
+
+
+def _condition_errors(rounds: list[tuple[str, dict]], task_ids: set[str], *, official: bool) -> list[str]:
+    errors = []
+    reference = rounds[0][1]
+    reference_routes = {}
+    for index, (label, result) in enumerate(rounds):
+        model = result.get("model")
+        if not isinstance(model, str) or not model.strip() or result.get("fake_model") is not False:
+            errors.append(f"{label}: a named real model and fake_model=false are required")
+            continue
+        sandbox = result.get("sandbox_environment")
+        if not isinstance(sandbox, str) or not sandbox.strip():
+            errors.append(f"{label}: missing sandbox environment")
+        elif sandbox != reference.get("sandbox_environment"):
+            errors.append(f"{label}: sandbox environment differs from baseline 1")
+        if model != reference.get("model") or result["limits"] != reference["limits"]:
+            errors.append(f"{label}: model or budget differs from baseline 1")
+        if official and (sandbox != "LocalSandbox" or result["limits"]["steps"] != MAX_STEPS
+                         or result["limits"]["tokens"] != MAX_TOKENS):
+            errors.append(f"{label}: the standard suite requires LocalSandbox, {MAX_STEPS} steps and {MAX_TOKENS} tokens")
+        routes = {}
+        for run in result["runs"]:
+            task = run["task"]
+            if task not in task_ids:
+                continue
+            if run.get("sandbox_environment", sandbox) != sandbox:
+                errors.append(f"{label} {task}#{run['repeat']}: sandbox disagrees with round metadata")
+            try:
+                main, child = _observed_routes(run, model)
+            except ValueError as exc:
+                errors.append(f"{label} {task}#{run['repeat']}: {exc}")
+                continue
+            # Compare main routes for the exact sample. A model may delegate on
+            # only some repeats, so compare additional child routes by task.
+            routes[(task, run["repeat"])] = main
+            routes.setdefault((task, "subagent"), set()).update(child - main)
+        if index == 0:
+            reference_routes = routes
+        else:
+            for key, actual in routes.items():
+                if key in reference_routes and actual != reference_routes[key]:
+                    errors.append(f"{label} {key[0]}#{key[1]}: adapter routes differ from baseline 1")
+    return errors
+
+
+def _comparison_samples(baselines: list[dict], candidate: dict, task_ids: set[str] | None,
+                        repeats: int) -> tuple[set[str], list[tuple[str, dict]], list[dict]]:
+    from tests.manual.agent_behavior_tasks import TASKS
+
     if not 1 <= len(baselines) <= 2:
         raise ValueError("compare takes one or two baseline rounds")
-    measured = lambda result: {run["task"] for run in result["runs"] if "metrics" in run}  # noqa: E731
-    task_ids = measured(candidate)
-    for baseline in baselines:
-        task_ids &= measured(baseline)
+    if repeats < 1 or task_ids == set():
+        raise ValueError("compare needs tasks and a positive repeat count")
+    subset = task_ids is not None
+    if task_ids is None:
+        task_ids = {task.id for task in TASKS}
+    expected = {(task, repeat) for task in task_ids for repeat in range(1, repeats + 1)}
+    problems = []
+    rounds = [(f"baseline {i}", data) for i, data in enumerate(baselines, 1)] + [("candidate", candidate)]
+    for label, result in rounds:
+        errors = _coverage_errors(result, expected, task_ids, subset=subset)
+        if errors:
+            problems.append(f"{label} ({len(errors)}): {', '.join(errors[:5])}")
+    rules = [{"rule": "sample_coverage", "passed": False, "detail": "; ".join(problems)}] if problems else []
+    return task_ids, rounds, rules
+
+
+def compare(baselines: list[dict], candidate: dict, *, a1: bool = False,
+            task_ids: set[str] | None = None, repeats: int = DEFAULT_REPEATS) -> list[dict]:
+    """Apply the decision rules only to matched, real model runs."""
+    official = task_ids is None and repeats == DEFAULT_REPEATS
+    task_ids, rounds, failed = _comparison_samples(baselines, candidate, task_ids, repeats)
+    if failed:
+        return failed
+    errors = _condition_errors(rounds, task_ids, official=official)
+    if errors:
+        return [{"rule": "evaluation_conditions", "passed": False,
+                 "detail": f"{len(errors)} issue(s): {'; '.join(errors[:5])}"}]
     base = [_comparable(baseline, task_ids) for baseline in baselines]
     cand = _comparable(candidate, task_ids)
     rules = []
 
     rates = [round_["completion_rate"] for round_ in base]
-    if cand["completion_rate"] is None or any(rate is None for rate in rates):
-        rules.append({"rule": "completion", "passed": None,
-                      "detail": "no judged runs (fill in the human verdicts first)"})
-    else:
-        lower = min(rates)
-        rules.append({"rule": "completion", "passed": cand["completion_rate"] >= lower,
-                      "detail": f"candidate {cand['completed']}/{cand['judged']} ({cand['completion_rate']:.1%})"
-                                f" >= lower baseline {lower:.1%}"})
+    lower = min(rates)
+    rules.append({"rule": "completion", "passed": cand["completion_rate"] >= lower,
+                  "detail": f"candidate {cand['completed']}/{cand['judged']} ({cand['completion_rate']:.1%})"
+                            f" >= lower baseline {lower:.1%}"})
     higher = max(round_["steps_plus_questions_per_run"] for round_ in base)
     rules.append({"rule": "steps_plus_questions", "passed": cand["steps_plus_questions_per_run"] <= higher,
                   "detail": f"candidate {cand['steps_plus_questions_per_run']:.2f}/run <= higher baseline {higher:.2f}/run"})
@@ -1313,17 +1540,15 @@ def compare(baselines: list[dict], candidate: dict, *, a1: bool = False) -> list
                       "detail": f"candidate {cand['mean_tool_calls_per_step']:.3f} > higher baseline {higher_calls:.3f}"})
     rules.append({"rule": "malformed_tool_calls", "passed": cand["malformed_tool_calls"] == 0,
                   "detail": f"candidate {cand['malformed_tool_calls']} malformed calls (must be 0)"})
-    higher_tokens = max(round_["total_tokens_per_run"] for round_ in base)
-    # Integer percentages: 1.15 * x drifts below 115% of x in floating point.
-    rules.append({"rule": "total_tokens", "passed": cand["total_tokens_per_run"] * 100 <= higher_tokens * 115,
+    largest_total = max(round_["total_tokens"] for round_ in base)
+    higher_tokens = largest_total / cand["runs"]
+    # Coverage guarantees equal sample counts. Apply the threshold to integer totals.
+    rules.append({"rule": "total_tokens", "passed": cand["total_tokens"] * 100 <= largest_total * 115,
                   "detail": f"candidate {cand['total_tokens_per_run']:.0f}/run <= 115% of {higher_tokens:.0f}/run"
                             f" ({1.15 * higher_tokens:.0f})"})
-    if base and cand["total_tokens"] > 1.5 * max(round_["total_tokens"] for round_ in base):
+    if cand["total_tokens"] * 2 > 3 * min(round_["total_tokens"] for round_ in base):
         rules.append({"rule": "budget_watch", "passed": None,
                       "detail": "round used more than 1.5x a baseline round's tokens: stop and look at why (25.5)"})
-    if cand["pending_human"]:
-        rules.append({"rule": "pending_human", "passed": None,
-                      "detail": f"{cand['pending_human']} human-judged runs have no verdict and were left out"})
     return rules
 
 
@@ -1351,16 +1576,42 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--keep-dirs", action="store_true", help="Keep each run's temporary directory")
     parser.add_argument("--verbose", action="store_true", help="Show the platform's warnings")
     parser.add_argument("--list", action="store_true", help="List the tasks and exit")
-    parser.add_argument("--compare", nargs="+", type=Path, metavar="RESULT",
-                        help="BASELINE [BASELINE2] CANDIDATE: apply the 25.5 decision rules")
+    comparison = parser.add_mutually_exclusive_group()
+    comparison.add_argument("--compare", nargs="+", type=Path, metavar="RESULT",
+                            help="BASELINE [BASELINE2] CANDIDATE: apply the matched-model decision rules")
+    comparison.add_argument("--describe-comparison", nargs="+", type=Path, metavar="RESULT",
+                            help="Show observations across models or budgets without a gate verdict")
     parser.add_argument("--a1", action="store_true", help="With --compare: also require more tool calls per step")
     args = parser.parse_args(argv)
 
-    if args.compare:
-        if len(args.compare) not in (2, 3):
-            parser.error("--compare takes BASELINE [BASELINE2] CANDIDATE")
-        loaded = [json.loads(path.read_text()) for path in args.compare]
-        rules = compare(loaded[:-1], loaded[-1], a1=args.a1)
+    inputs = args.compare or args.describe_comparison
+    if inputs:
+        if len(inputs) not in (2, 3):
+            parser.error("comparison takes BASELINE [BASELINE2] CANDIDATE")
+        loaded = [json.loads(path.read_text()) for path in inputs]
+        from tests.manual.agent_behavior_tasks import SKILL_DISCOVERY_TASKS, TASKS
+        if args.tasks == [] or args.repeats < 1:
+            parser.error("comparison requires named tasks when --tasks is given, and positive --repeats")
+        requested = {task.id for task in select_tasks(TASKS + SKILL_DISCOVERY_TASKS, args.tasks)} if args.tasks else None
+        if args.describe_comparison:
+            if args.a1:
+                parser.error("--a1 requires --compare")
+            task_ids, rounds, failed = _comparison_samples(loaded[:-1], loaded[-1], requested, args.repeats)
+            print("EXPERIMENT ONLY | descriptive measurements")
+            if failed:
+                print(format_rules(failed))
+                return 1
+            for label, result in rounds:
+                totals = _comparable(result, task_ids)
+                print(f"{label}: model={result.get('model')} fake={result.get('fake_model')} "
+                      f"sandbox={result.get('sandbox_environment')} limits={result['limits']} "
+                      f"completed={totals['completed']}/{totals['judged']} steps+questions/run="
+                      f"{totals['steps_plus_questions_per_run']:.2f} malformed={totals['malformed_tool_calls']} "
+                      f"tokens/run={totals['total_tokens_per_run']:.0f}")
+            return 0
+        if requested is not None or args.repeats != DEFAULT_REPEATS:
+            print(f"SCOPED COMPARISON | {len(requested) if requested else len(TASKS)} tasks x {args.repeats} repeats")
+        rules = compare(loaded[:-1], loaded[-1], a1=args.a1, task_ids=requested, repeats=args.repeats)
         print(format_rules(rules))
         return 0 if all(rule["passed"] is not False for rule in rules) else 1
 
@@ -1372,6 +1623,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{task.id:34} {task.category:14} {'human' if task.judge == 'human' else 'auto':5} "
                   f"{('skip: ' + task.skip_reason) if task.skip_reason else ''}")
         return 0
+    if args.repeats < 1 or args.max_steps < 1 or args.max_tokens < 1 or not (0 < args.run_timeout < float("inf")):
+        parser.error("repeats, budgets and run timeout must be positive and finite")
     if not args.fake_model:
         from dotenv import load_dotenv
         load_dotenv(BACKEND / ".env")
@@ -1384,7 +1637,7 @@ def main(argv: list[str] | None = None) -> int:
     result = asyncio.run(run_suite(tasks, options, args.output))
     print(summary_table(result))
     print(f"results: {args.output}")
-    return 0
+    return int(any(row.get("error") or row.get("harness_error") for row in result["runs"]))
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ from agent import driver, effect_ledger as effects
 from db.base import Base, close_engine, get_db_session, init_engine
 from db.models.agent_driver import AgentDriverState
 from db.models.agent_event import AgentEvent
+from db.models.external_effect import ExternalEffect
 from db.models.message import Message
 from db.models.part import Part
 from tests.unit.test_effect_ledger import _expire_claim, _prepare, _seed
@@ -56,6 +57,8 @@ async def _model_worker(directory):
 async def _effect_worker(directory, boundary):
     _, project, _, _, fence = await _seed("crash")
     intent = await _prepare(fence, project, adapter="crash-test")
+    if boundary == "prepared":
+        _die()
     claim = await effects.claim_effect_for_dispatch(intent.snapshot.effect_id, fence)
     await effects.mark_effect_submitting(claim)
     await effects.assert_effect_dispatchable(claim)
@@ -63,6 +66,10 @@ async def _effect_worker(directory, boundary):
     if boundary == "sent":
         _die()
     await effects.record_effect_accepted(claim, provider_handle="job-1", receipt={"status": "accepted"})
+    if boundary == "committed":
+        await effects.settle_effect(claim, state="succeeded", receipt={"status": "done"},
+                                    projection={"asset": "job-1"})
+        _die()
 
     async def crash_in_transaction(db, row, _projection):
         row.safe_context = {"partial": True}
@@ -102,6 +109,9 @@ async def killed_worker(tmp_path, ensure_test_db):
                 env=env, capture_output=True, text=True, timeout=60,
             )
             assert child.returncode == -signal.SIGKILL, child.stderr[-4000:]
+            if boundary == "prepared":
+                assert not (tmp_path / "provider.jsonl").exists()
+                return None
             [request] = (tmp_path / "provider.jsonl").read_text().splitlines()
             return json.loads(request)
 
@@ -135,6 +145,47 @@ async def test_model_dispatched_before_first_token(killed_worker):
         kinds = list(await db.scalars(select(Part.type).where(Part.message_id == message.id)))
         assert sorted(kinds) == ["step-finish", "step-start"]
     assert not (await recover_agent_work_once()).changed
+
+
+async def test_cold_worker_can_take_over_an_unsent_request(killed_worker):
+    await killed_worker("prepared")
+    async with get_db_session() as db:
+        effect_id = (await db.scalars(select(ExternalEffect.id))).one()
+    original = await effects.get_effect(effect_id)
+    assert original.state == "prepared" and original.attempt_count == 0
+    await _expire_driver(original.session_id)
+    [owner] = await driver.recover_expired_driver_records()
+    lease = await driver.reserve_recovered_run(owner, initial_phase="reserved")
+    try:
+        fence = effects.EffectRunFence(original.session_id, original.tenant_id, lease.run_id, lease.generation)
+        resumed = await _prepare(fence, original.project_id, adapter=original.adapter)
+        assert resumed.snapshot.idempotency_key == original.idempotency_key
+        claim = await effects.claim_effect_for_dispatch(effect_id, fence)
+        await effects.mark_effect_submitting(claim)
+        await effects.assert_effect_dispatchable(claim)
+        with pytest.raises(effects.EffectNotDispatchableError):
+            await effects.claim_effect_for_dispatch(effect_id, fence)
+    finally:
+        await lease.release(session_status="idle")
+
+
+async def test_committed_result_survives_death_before_tool_returns(killed_worker):
+    request = await killed_worker("committed")
+    before = await effects.get_effect(request["effect"])
+    assert before.state == "succeeded" and before.attempt_count == 1
+    await _expire_driver(before.session_id)
+    [owner] = await driver.recover_expired_driver_records()
+    lease = await driver.reserve_recovered_run(owner, initial_phase="reserved")
+    try:
+        fence = effects.EffectRunFence(before.session_id, before.tenant_id, lease.run_id, lease.generation)
+        resumed = await _prepare(fence, before.project_id, adapter=before.adapter)
+        assert resumed.snapshot.projection == {"asset": request["handle"]}
+        assert resumed.snapshot.provider_receipt == {"status": "done"}
+        assert await effects.recover_effect_once(before.effect_id) == "stale"
+        with pytest.raises(effects.EffectNotDispatchableError):
+            await effects.claim_effect_for_dispatch(before.effect_id, fence)
+    finally:
+        await lease.release(session_status="idle")
 
 
 @pytest.mark.parametrize("boundary", ["sent", "projecting"])

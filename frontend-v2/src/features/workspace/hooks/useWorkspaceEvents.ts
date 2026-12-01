@@ -2,6 +2,7 @@
 import { useEffect } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { wsClient } from "@/shared/ws/client"
+import type { Session } from "@/shared/types/api"
 import { useAuthStore } from "@/shared/api/auth-store"
 import { workspaceKeys } from "../api/keys"
 import { useWorkspaceStore } from "@/shared/api/workspace-store"
@@ -13,24 +14,50 @@ export function useWorkspaceEvents(surface: "assistant" | "workspace" = "workspa
 
   useEffect(() => {
     void wsClient.connect(surface)
-    const invalidate = () => {
-      void qc.invalidateQueries({ queryKey: workspaceKeys.sessions(userId, workspaceId) })
-      void qc.invalidateQueries({ queryKey: ["billing", userId, workspaceId] })
+    const sessions = workspaceKeys.sessions(userId, workspaceId)
+    const balance = ["billing", userId, workspaceId, "balance"] as const
+    // A create/send burst emits several distinct events. Reconcile the list
+    // once per burst, including metadata the status frames do not carry.
+    let pending: ReturnType<typeof setTimeout> | undefined
+    const refreshSessions = () => {
+      if (pending !== undefined) return
+      pending = setTimeout(() => {
+        pending = undefined
+        void qc.invalidateQueries({ queryKey: sessions })
+      }, 250)
     }
-    const invalidateTitles = () => {
-      invalidate()
-      void qc.invalidateQueries({ queryKey: ["session-search", userId, workspaceId] })
-    }
+    const refreshBalance = () => void qc.invalidateQueries({ queryKey: balance }, { cancelRefetch: false })
+    const refreshSearch = () => void qc.invalidateQueries({ queryKey: ["session-search", userId, workspaceId] })
     const subs = [
-      // __connected already refreshes these views. Hydrate stream status
-      // without refetching the whole list/balance once per historical chat.
-      wsClient.on("session.status", (data) => { if (!data.recovery) invalidate() }),
-      wsClient.on("session.title", invalidateTitles),
-      wsClient.on("session.deleted", (data) => { if (data.workspaceId === workspaceId) invalidateTitles() }),
-      wsClient.on("session.updated", invalidate),
-      wsClient.on("__connected", invalidate),
+      wsClient.on("session.status", (data) => {
+        if (data.recovery) return
+        refreshSessions()
+        if (["idle", "error", "waiting_input"].includes(data.status)) refreshBalance()
+      }),
+      wsClient.on("session.title", ({ sessionId, title }) => {
+        const rows = qc.getQueryData<Session[]>(sessions)
+        if (rows?.some((row) => row.id === sessionId)) {
+          qc.setQueryData(sessions, rows.map((row) => row.id === sessionId ? { ...row, title } : row))
+        } else {
+          refreshSessions()
+        }
+        refreshSearch()
+      }),
+      wsClient.on("session.deleted", (data) => {
+        if (data.workspaceId === workspaceId) { refreshSessions(); refreshSearch() }
+      }),
+      wsClient.on("session.updated", (data) => {
+        if (!data.token_usage || data.agent || data.planUpdated) refreshSessions()
+      }),
+      wsClient.on("__connected", () => {
+        refreshSessions()
+        refreshBalance()
+      }),
     ]
-    return () => subs.forEach((off) => off())
+    return () => {
+      clearTimeout(pending)
+      subs.forEach((off) => off())
+    }
   }, [qc, userId, workspaceId, surface])
 
   useEffect(() => {

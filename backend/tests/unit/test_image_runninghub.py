@@ -293,7 +293,17 @@ async def test_a_task_still_running_at_the_deadline_is_finished_by_its_task_id(r
         result = await execute(ImageGenArgs(prompt="a honey jar"), context("part-late"))
         assert result.metadata["failure_code"] == "image_task_pending"
         assert result.metadata["provider_task_id"] == "rh-task-1" and result.metadata["do_not_retry"] is True
-        assert "Do not resubmit" in result.output
+        reader = image_mod.image_gen_tool.interrupted_receipt
+        receipt = await reader({}, context("parent"), "part-late")
+        for key in ("provider_task_id", "error", "pending", "failure_code", "asset_ids", "outcome_unknown", "do_not_retry"):
+            assert receipt.metadata[key] == result.metadata[key]
+        from tool.framework.batch import batch_counts
+        for reply in (result, receipt):
+            assert batch_counts([reply], 1) == {"returned_count": 1, "completed_count": 0, "failed_count": 0,
+                "pending_count": 1, "unknown_count": 0, "remaining_count": 1}
+        assert receipt.metadata["do_not_retry"] and len(runninghub.submits) == 1
+        assert await reader({}, context("parent"), "unrelated") is None
+        assert "RunningHub accepted this task" in result.output and "Do not resubmit" in result.output
         [effect], assets = await _ledger(user, result.metadata["asset_ids"])
         assert (effect.state, effect.provider_handle) == ("outcome_unknown", "rh-task-1")
         assert {row.status for row in assets.values()} == {"generating"}

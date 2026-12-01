@@ -469,6 +469,7 @@ async def test_loop_keeps_prompt_tools_and_lists_what_a_narrowed_step_can_fetch(
         steps.append({
             "tools": frozenset(kwargs["tools"]),
             "messages": kwargs["llm_messages"],
+            "system": kwargs["system"],
             "visibility": next(part for part in kwargs["system"] if part.startswith("<tool_visibility>")),
         })
         return StepResult(outcome=StepOutcome.CONTINUE, finish_reason="tool_calls" if len(steps) == 1 else "stop",
@@ -534,7 +535,10 @@ async def test_loop_keeps_prompt_tools_and_lists_what_a_narrowed_step_can_fetch(
         assert "\n- cron\n" in first["visibility"] and "- cron: " not in first["visibility"]
     # The narrowed step can fetch web_search only (deferred in it); cron is outside its frontier.
     assert narrowed["visibility"] == first["visibility"]
-    assert V.STEP_LISTED_FETCHABLE + "web_search." in narrowed["messages"][-1]["content"]
+    narrowing = V.STEP_LISTED_FETCHABLE + "web_search."
+    assert narrowing in "\n".join(narrowed["system"])
+    assert narrowing not in "\n".join(first["system"])
+    assert narrowed["messages"][-1]["content"] == first["messages"][-1]["content"]
     # The listing is measured with the resident definitions, at the same size in every step.
     block = first["visibility"].split(V._LISTING_HEADER, 1)[1].removesuffix("\n</tool_visibility>")
     listing_chars = len(V._LISTING_HEADER + block) + 1

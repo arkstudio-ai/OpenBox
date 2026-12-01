@@ -131,6 +131,13 @@ async def test_batch_uses_the_frozen_alias_for_deadline_payment_limit_and_dispat
     assert tool_body_timeout(batch_tool, raw, ctx) == expected
     assert tool_body_timeout(batch_tool, {"invocations": [{"tool": "image_gen"}]}, ctx) == expected
     assert image_call_count("provider_batch", raw, lookup, aliases) == 1
+    query = {"action": "models"}
+    preview = {"action": "validate", "prompt": "check"}
+    image_name = raw["invocations"][0]["tool"]
+    assert image_call_count(image_name, query, lookup, aliases) == 0
+    mixed = {"invocations": [*raw["invocations"], {"tool": image_name, "parameters": query},
+                             {"tool": image_name, "parameters": preview}]}
+    assert image_call_count("provider_batch", mixed, lookup, aliases) == 1
 
     monkeypatch.setenv("IMAGE_BATCH_MAX_CALLS", "1")
     over_limit = BatchArgs(invocations=raw["invocations"] * 2)

@@ -118,7 +118,7 @@ def clear_caches() -> None:
     _session_cache.clear()
 
 
-async def tariff_for_workspace(workspace_id: str) -> tuple[dict, int | None]:
+async def tariff_for_workspace(workspace_id: str, *, db=None) -> tuple[dict, int | None]:
     """(tariff, revision); revision None = the built-in default applies."""
     hit = _tariff_cache.get(workspace_id)
     if hit and time.monotonic() - hit[0] < _TARIFF_TTL:
@@ -126,7 +126,10 @@ async def tariff_for_workspace(workspace_id: str) -> tuple[dict, int | None]:
     from db.base import get_db_session
     from db.models.partner import PartnerTariff
 
-    async with get_db_session() as db:
+    if db is None:
+        async with get_db_session() as conn:
+            row = await conn.get(PartnerTariff, workspace_id)
+    else:
         row = await db.get(PartnerTariff, workspace_id)
     tariff, revision = (row.tariff, row.revision) if row is not None else (default_tariff(), None)
     _tariff_cache[workspace_id] = (time.monotonic(), tariff, revision)
@@ -154,12 +157,17 @@ async def context_for_session(session_id: str | None) -> PartnerContext | None:
 
     async with get_db_session() as db:
         row = await db.get(Session, session_id)
-    context = None
-    if row is not None and getattr(row, "api_key_id", None):
-        tariff, revision = await tariff_for_workspace(row.workspace_id)
-        context = PartnerContext(row.workspace_id, row.api_key_id, getattr(row, "quality", None), tariff, revision)
+    context = await context_from_row(row)
     _session_cache[session_id] = (time.monotonic(), context)
     return context
+
+
+async def context_from_row(row, *, db=None) -> PartnerContext | None:
+    if row is None or not getattr(row, "api_key_id", None):
+        return None
+    tariff, revision = (await tariff_for_workspace(row.workspace_id, db=db) if db is not None
+                        else await tariff_for_workspace(row.workspace_id))
+    return PartnerContext(row.workspace_id, row.api_key_id, getattr(row, "quality", None), tariff, revision)
 
 
 # ─── Tier resolution ───
@@ -222,10 +230,14 @@ def quote_video(tariff: dict, quality: str, tier: dict, model: str, resolution: 
 async def quote_generation_for_session(session_id: str | None, model: str, resolution: str | None,
                                        duration_sec: float | None):
     """Partner-aware video quote: the tariff for ``/v1`` sessions, else the platform rate card."""
+    return generation_quote(await context_for_session(session_id), model, resolution, duration_sec)
+
+
+def generation_quote(context: PartnerContext | None, model: str, resolution: str | None,
+                     duration_sec: float | None):
     from billing.media import quote_generation
 
     platform = quote_generation(model, resolution, duration_sec)
-    context = await context_for_session(session_id)
     if context is None:
         return platform
     from core.config import get_config

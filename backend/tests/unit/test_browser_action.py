@@ -39,6 +39,17 @@ async def browser_run(gateway, monkeypatch):
                "upload_error": False,
                "lease_ttl": 360}
 
+    async def ready(client, session, mode):
+        assert client is ctx.sandbox
+        # Browser setup must run only after every child was permitted and
+        # while the compound action already owns its shared desktop lease.
+        async with client.desktop_lease(session_id=session, tool_call_id="readiness", operation="browser") as lease:
+            assert lease["nested"] and lease["token"] == "fixture-token"
+        control["prepared"] = control.get("prepared", 0) + 1
+        return {"mode": mode}
+
+    monkeypatch.setattr("sandbox.browser.ensure_browser", ready)
+
     async def respond(request):
         response = await transport(request)  # Real SQL admission before each send.
         if request.url.path == "/desktop/lease/acquire":
@@ -87,7 +98,7 @@ async def test_action_and_image_are_one_result_with_distinct_durable_children(br
     ctx, sent, control = browser_run
     hooks, prepared = await prepare_browser(ctx)
     result = await dispatch(hooks, prepared)
-    assert not result.metadata["error"]
+    assert not result.metadata["error"] and control["prepared"] == 1
     assert result.metadata["asset_id"] == "asset-browser-fixture"
     assert "button Submit" in result.output and "same result" in result.output
     assert [r.url.path for r in sent] == ["/desktop/lease/acquire", "/execute_stream",
@@ -197,6 +208,27 @@ async def test_failed_or_incomplete_script_never_attaches_or_repeats(browser_run
     assert "do not automatically replay" in result.output
 
 
+async def test_managed_start_failure_never_dispatches_script(browser_run, monkeypatch):
+    ctx, sent, control = browser_run
+
+    async def unavailable(client, *_args):
+        # An acknowledged setup command precedes the failure. Only the
+        # preparation may have partially completed, never the page script.
+        await client.execute("fixture browser preparation")
+        raise RuntimeError("browser offline")
+
+    monkeypatch.setattr("sandbox.browser.ensure_browser", unavailable)
+    hooks, prepared = await prepare_browser(ctx)
+    result = await dispatch(hooks, prepared)
+    assert result.metadata["failure_code"] == "browser_not_ready"
+    assert result.metadata["action_completed"] is False and "script did not run" in result.output
+    assert result.output.count("preparation may have partially completed") == 1
+    assert "This sandbox operation may have partially completed" not in result.output
+    assert result.metadata["resource_outcome"] == "outcome_unknown"
+    assert all(request.url.path != "/execute_stream" for request in sent)
+    assert not control["uploads"]
+
+
 async def test_upload_failure_reports_partial_completion_without_replay(browser_run):
     ctx, sent, control = browser_run
     control["upload_error"] = True
@@ -205,7 +237,24 @@ async def test_upload_failure_reports_partial_completion_without_replay(browser_
     assert result.metadata["error"] and result.metadata["action_completed"]
     assert not result.metadata["observation_complete"]
     assert sum(r.url.path == "/execute_stream" for r in sent) == 1
-    assert "fixture upload failed" in result.output
+    assert "Could not confirm the image attachment" in result.output
+    from agent.tools.result_metadata import persisted_tool_metadata
+    receipt = persisted_tool_metadata(result.metadata)
+    assert receipt["failure_code"] == "browser_observation_incomplete"
+    assert receipt["action_completed"] and receipt["execution_complete"]
+    assert not receipt["observation_complete"] and "asset_id" not in receipt
+    assert "The action completed." in result.output
+    async with get_db_session() as db:
+        children = (await db.scalars(select(Part).where(Part.session_id == ctx.session_id,
+            Part.canonical_tool_id.in_(["bash", "view_image"])))).all()
+        by_name = {child.canonical_tool_id: child.data for child in children}
+        assert by_name["bash"]["status"] == "completed"
+        assert by_name["view_image"]["status"] == "error"
+        assert by_name["view_image"]["metadata"]["failure_code"] == "image_attachment_failed"
+        assert by_name["view_image"]["metadata"]["observation_complete"] is False
+        states = await db.scalars(select(ExternalEffect.state).where(
+            ExternalEffect.session_id == ctx.session_id))
+        assert "outcome_unknown" not in states.all()
 
 
 async def test_caught_browser_timeout_keeps_observation_without_stranding_resource(browser_run):

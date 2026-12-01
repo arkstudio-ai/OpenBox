@@ -205,7 +205,10 @@ export class WsClient<M extends WsLifecycleEvents> {
     this.clearSilence()
     const socket = this.ws
     this.ws = null
-    this._connected = false
+    if (this._connected) {
+      this._connected = false
+      this.dispatch("__disconnected", {})
+    }
     socket?.close()
   }
 

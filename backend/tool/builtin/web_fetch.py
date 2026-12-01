@@ -4,6 +4,8 @@ Matches opencode's webfetch.ts: supports text/markdown/html formats,
 Cloudflare challenge retry, size limits, and proper HTML stripping.
 """
 import re
+from html.parser import HTMLParser
+from urllib.parse import quote, urljoin, urlsplit
 
 from pydantic import BaseModel, Field
 
@@ -36,25 +38,189 @@ class WebFetchArgs(BaseModel):
     timeout: int = Field(default=30, description="Timeout in seconds")
 
 
-def _html_to_text(html: str) -> str:
-    """Strip HTML to plain text."""
-    # Remove script and style blocks
-    text = re.sub(r"<script[^>]*>.*?</script>", "", html, flags=re.DOTALL)
-    text = re.sub(r"<style[^>]*>.*?</style>", "", text, flags=re.DOTALL)
-    # Remove HTML comments
-    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
-    # Replace block elements with newlines
-    text = re.sub(r"<(?:br|p|div|h[1-6]|li|tr|td|th|blockquote|pre|hr)[^>]*>", "\n", text, flags=re.IGNORECASE)
-    # Remove remaining tags
-    text = re.sub(r"<[^>]+>", " ", text)
-    # Decode common entities
-    text = text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
-    text = text.replace("&nbsp;", " ").replace("&quot;", '"').replace("&#39;", "'")
-    # Collapse whitespace
-    text = re.sub(r"[ \t]+", " ", text)
-    text = re.sub(r"\n[ \t]+", "\n", text)
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    return text.strip()
+class _PageText(HTMLParser):
+    """Extract static text and distinguish the document title from article content."""
+
+    blocks = {"br", "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "td", "th",
+              "blockquote", "pre", "hr"}
+
+    def __init__(self, *, markdown: bool = False, base_url: str = ""):
+        super().__init__(convert_charrefs=True)
+        self.markdown = markdown
+        self.base_url = base_url
+        self.has_base = False
+        self.in_table = False
+        self.link = ""
+        self.row_start = None
+        self.cells = []
+        self.header_row = False
+        self.parts = []
+        self.title = []
+        self.in_head = self.in_title = self.in_raw_text = False
+        self.has_script = self.has_body_text = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"head", "body"}:
+            self.in_head = tag == "head"
+        elif tag == "title":
+            self.in_title = True
+        elif tag in {"script", "style"}:
+            self.in_raw_text = True
+            self.has_script = self.has_script or tag == "script"
+            return
+        if not self.markdown:
+            self.parts.append("\n" if tag in self.blocks else " ")
+            return
+        if tag == "base" and not self.has_base:
+            target = self._target(attrs)
+            if target:
+                self.base_url = target
+                self.has_base = True
+        elif tag in {"p", "div", "br", "ul", "ol", "blockquote", "pre", "hr"}:
+            self.parts.append("\n\n")
+        elif tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+            self.parts.append("\n\n" + "#" * int(tag[1]) + " ")
+        elif tag == "li":
+            self.parts.append("\n- ")
+        elif tag == "a":
+            self.link = self._target(attrs)
+            if self.link:
+                self.parts.append("[")
+        elif tag == "table":
+            self.in_table = True
+        elif tag == "tr":
+            self.cells = []
+            self.row_start = None
+            self.header_row = False
+            self.parts.append("\n")
+        elif tag in {"td", "th"}:
+            self._end_cell()
+            self.row_start = len(self.parts)
+            self.header_row |= tag == "th"
+
+    def _target(self, attrs):
+        href = dict(attrs).get("href")
+        try:
+            target = urljoin(self.base_url, href) if href else ""
+            return target if urlsplit(target).scheme in {"http", "https"} else ""
+        except ValueError:
+            return ""
+
+    def _end_cell(self):
+        if self.row_start is not None:
+            cell = " ".join("".join(self.parts[self.row_start:]).split())
+            self.cells.append(cell.replace("|", "\\|"))
+            del self.parts[self.row_start:]
+            self.row_start = None
+
+    def handle_endtag(self, tag):
+        if tag == "head":
+            self.in_head = False
+        elif tag == "title":
+            self.in_title = False
+        elif tag in {"script", "style"}:
+            self.in_raw_text = False
+            return
+        if not self.markdown:
+            self.parts.append(" ")
+        elif tag == "a" and self.link:
+            self.parts.append("](" + quote(self.link, safe=":/?#[]@!$&'*+,;=%~") + ")")
+            self.link = ""
+        elif tag in {"td", "th"}:
+            self._end_cell()
+        elif tag == "tr" and (self.cells or self.row_start is not None):
+            self._end_cell()
+            self.parts.append("| " + " | ".join(self.cells) + " |")
+            if self.header_row:
+                self.parts.append("\n| " + " | ".join(["---"] * len(self.cells)) + " |")
+            self.cells = []
+        elif tag == "table":
+            self.in_table = False
+            self.parts.append("\n\n")
+        elif tag in {"title", "p", "div", "h1", "h2", "h3", "h4", "h5", "h6"}:
+            self.parts.append("\n\n")
+
+    def handle_data(self, data):
+        # HTMLParser decodes ordinary text once, while script/style data stays hidden.
+        if self.in_raw_text:
+            return
+        if self.markdown and self.in_table and self.row_start is None and not data.strip():
+            return
+        self.parts.append(data)
+        if self.in_title:
+            self.title.append(data)
+        elif not self.in_head and data.strip():
+            self.has_body_text = True
+
+    def extract(self) -> tuple[str, bool]:
+        title = " ".join("".join(self.title).split())
+        if self.has_script and not self.has_body_text:
+            return title, True
+        text = "".join(self.parts).replace("\xa0", " ")
+        text = re.sub(r"[ \t]+", " ", text)
+        text = re.sub(r"\n[ \t]+", "\n", text)
+        return re.sub(r"\n{3,}", "\n\n", text).strip(), False
+
+
+def _empty_body_hint(ctx: ToolContext) -> str:
+    fallback = "Try another readable source for the article."
+    if ctx.sandbox_error or not callable(getattr(ctx.sandbox, "desktop_lease", None)):
+        return fallback
+    visible = ctx.available_tools or frozenset()
+    if {"browser_action", "bash", "view_image"} <= visible:
+        route = "Try browser_action."
+    elif {"skill_search", "skill", "bash"} <= visible:
+        route = 'Try skill_search(name="dev-browser"). If found, load its instructions and use its browser operations.'
+    elif "capability_search" in visible:
+        route = 'Try capability_search(names=["browser_action"]) to look for a browser.'
+    else:
+        return fallback
+    return f"{route} If available, open the same URL and wait for visible article text. Otherwise try another readable source."
+
+
+def _directory(url: str) -> tuple[str, str, str] | None:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    return parts.scheme, parts.netloc, parts.path.rpartition("/")[0]
+
+
+def _static_history(ctx: ToolContext, url: str, format: str) -> tuple[bool, bool]:
+    """A known empty representation, and evidence of other shells in its directory."""
+    requested = url.partition("#")[0]
+    directory = _directory(requested)
+    view = ctx._history_view or ()
+    start = next((i for i in reversed(range(len(view))) if view[i].role == "user"), None)
+    if start is None:
+        return False, False
+    nearby = False
+    for message in reversed(view[start + 1:]):
+        if message.role != "assistant":
+            continue
+        for part in reversed(message.parts):
+            # Assistant projections can carry dictionaries; ordinary sessions
+            # retain typed parts, including the hidden canonical tool identity.
+            get = part.get if isinstance(part, dict) else lambda key: getattr(part, key, None)
+            if (get("type") != "tool" or get("status") not in {"completed", "error"}
+                    or (get("canonical_tool_id") or get("tool")) != "web_fetch"):
+                continue
+            args = get("input") or {}
+            meta = get("metadata") or {}
+            if not isinstance(args, dict) or not isinstance(meta, dict) or args.get("format", "text") != format:
+                continue
+            sent = args.get("url")
+            final = meta.get("final_url")
+            identities = {u.partition("#")[0] for u in (sent, final) if isinstance(u, str)}
+            empty = (get("status") == "completed" and meta.get("static_body_empty") is True
+                     and meta.get("http_status") == 200)
+            if requested in identities:
+                # A synthetic reminder (no HTTP status) allows one fresh read if
+                # the caller deliberately asks again. A later success wins too.
+                return empty, nearby
+            if empty and directory is not None and any(_directory(identity) == directory for identity in identities):
+                nearby = True
+    return False, nearby
 
 
 async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
@@ -66,6 +232,15 @@ async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
         return ToolResult(
             title="Invalid URL",
             output="URL must start with http:// or https://",
+            metadata={"error": True},
+        )
+
+    known_empty, nearby = _static_history(ctx, url, args.format) if args.format != "html" else (False, False)
+    if known_empty:
+        return ToolResult(
+            title="Previous static read had no body",
+            output=(f"No new HTTP request. The last static read of {url} in this turn had no body text. "
+                    f"{_empty_body_hint(ctx)} Retry the static read if the source has changed."),
         )
 
     headers = {
@@ -82,53 +257,68 @@ async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
 
     try:
         async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
-            resp = await client.get(url, headers=headers)
+            for attempt in range(2):
+                async with client.stream("GET", url, headers=headers) as resp:
+                    if (attempt == 0 and resp.status_code == 403
+                            and resp.headers.get("cf-mitigated") == "challenge"):
+                        headers["User-Agent"] = "openbox"
+                        continue
+                    resp.raise_for_status()
+                    final_url = str(resp.url)
+                    metadata = {"http_status": resp.status_code, "final_url": final_url}
+                    length = resp.headers.get("content-length", "")
+                    size_error = ToolResult(title="Response too large",
+                                            output=f"Response exceeds {MAX_RESPONSE_SIZE} byte limit",
+                                            metadata={**metadata, "error": True})
+                    if length.isascii() and length.isdecimal() and int(length) > MAX_RESPONSE_SIZE:
+                        return size_error
+                    body = bytearray()
+                    async for chunk in resp.aiter_bytes():
+                        if len(body) + len(chunk) > MAX_RESPONSE_SIZE:
+                            return size_error
+                        body.extend(chunk)
+                    content = body.decode(resp.encoding or "utf-8", errors="replace")
+                    content_type = resp.headers.get("content-type", "").partition(";")[0].strip().lower()
+                    redirected = bool(resp.history)
+                    break
 
-            # Cloudflare challenge retry (matching opencode's behavior)
-            if resp.status_code == 403 and "cf-mitigated" in resp.headers.get("", ""):
-                headers["User-Agent"] = "openbox"
-                resp = await client.get(url, headers=headers)
+        if content_type in {"text/html", "application/xhtml+xml"} and args.format != "html":
+            page = _PageText(markdown=args.format == "markdown", base_url=final_url)
+            page.feed(content)
+            page.close()
+            content, empty_body = page.extract()
+            if empty_body:
+                metadata["static_body_empty"] = True
+                if not nearby and final_url != url:
+                    same_page, same_directory = _static_history(ctx, final_url, args.format)
+                    nearby = same_page or same_directory
+                related = (" Static reads here have repeatedly returned empty shells this turn;"
+                           " use another route before trying more URL variants.") if nearby else ""
+                content += f"\n\nThis static HTML response contains no body text.{related} {_empty_body_hint(ctx)}"
 
-            resp.raise_for_status()
-
-            # Check size
-            content_length = int(resp.headers.get("content-length", "0"))
-            if content_length > MAX_RESPONSE_SIZE:
-                return ToolResult(
-                    title=f"Response too large: {content_length} bytes",
-                    output=f"Response exceeds {MAX_RESPONSE_SIZE} byte limit",
-                )
-
-            content = resp.text
-            content_type = resp.headers.get("content-type", "")
-
-        # Process based on format and content type
-        if "text/html" in content_type:
-            if args.format == "html":
-                pass  # Return raw HTML
-            else:
-                # Convert HTML to text
-                content = _html_to_text(content)
+        title = f"Fetched {final_url} (HTTP {resp.status_code})"
+        if redirected and args.format != "html":
+            content = f"{title}\n\n{content}"
 
         # Truncate to reasonable size
         from agent.recording import retain_full_output
         retain_full_output(ctx, content)
         content, cut = _bounded(content)
 
-        return ToolResult(
-            title=f"Fetched {url}",
-            output=content,
-            metadata={"truncated": True} if cut else {},
-        )
+        if cut:
+            metadata["truncated"] = True
+        return ToolResult(title=title, output=content, metadata=metadata)
     except httpx.HTTPStatusError as e:
         return ToolResult(
             title=f"HTTP {e.response.status_code}",
-            output=f"HTTP error {e.response.status_code} fetching {url}: {e}",
+            output=f"HTTP error {e.response.status_code} fetching {e.response.url}",
+            metadata={"http_status": e.response.status_code, "final_url": str(e.response.url), "error": True},
         )
     except Exception as e:
         return ToolResult(
             title=f"Error fetching {url}",
             output=str(e),
+            metadata={"error": True},
         )
 
 
@@ -142,11 +332,10 @@ Fetches content from a specified URL and returns it in the requested format.
 
 Usage notes:
   - The URL must be a fully-formed valid URL
-  - HTTP URLs will be automatically upgraded to HTTPS
   - Format options: "text" (default), "markdown", or "html"
   - This tool is read-only and does not modify any files
   - Results may be truncated if the content is very large (>50KB)
-  - When a redirect occurs, the tool will inform you — make a new request with the redirect URL"""
+  - Redirects are followed; use the final URL when citing the page."""
 
 web_fetch_tool = define_tool(
     "web_fetch",

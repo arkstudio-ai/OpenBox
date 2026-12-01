@@ -70,6 +70,35 @@ async def test_a_deliberate_prompt_change_shows_up_as_a_diff(switch, state, monk
     assert observed["messages"] == recorded["messages"]
 
 
+@pytest.mark.parametrize("mode", ["portable", "legacy_eager"])
+async def test_two_tool_kernel_calls_and_replays_without_product_catalogs(mode, state, monkeypatch, tmp_path):
+    from agent.extensions import KernelExtensions, use
+    from tool.builtin.read import read_tool
+    from tool.builtin.write import write_tool
+    from tool.framework.registry import list_tools
+
+    class Files:
+        name = "test.files"
+
+        def tools(self):
+            return [read_tool, write_tool]
+
+    registry = KernelExtensions()
+    registry.add_tool_catalog(Files())
+    case = harness.load_case("single_tool")
+    case["config"] = {"tool_exposure": mode}
+    with use(registry):
+        observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+        assert [tool.id for tool in list_tools()] == ["read", "write"]
+    first, followup = (step["body"] for step in observed["requests"])
+    assert {tool["function"]["name"] for tool in first["tools"]} == {"read", "write"}
+    result, = [message for message in followup["messages"] if message["role"] == "tool"]
+    assert "记得带幻灯片" in result["content"]
+    call, = next(message["tool_calls"] for message in followup["messages"] if message.get("tool_calls"))
+    assert call["function"]["name"] == "read"
+    assert result["tool_call_id"] == call["id"]
+
+
 async def test_each_step_builds_its_bound_tool_schemas_once(state, monkeypatch, tmp_path):
     from agent import loop
     from agent.model import tool_payload

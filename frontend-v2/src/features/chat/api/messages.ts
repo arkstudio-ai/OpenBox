@@ -4,10 +4,12 @@ import { useAuthStore } from "@/shared/api/auth-store"
 import { ApiError, http } from "@/shared/api/http"
 import { useWorkspaceStore } from "@/shared/api/workspace-store"
 import type { MessageWithParts, Session } from "@/shared/types/api"
+import { sessionListKey } from "@/shared/api/session-list"
 import { chatKeys } from "./keys"
 import { usePendingStore } from "../stores/pending"
 import { isOptimistic, useStreamStore } from "../stores/stream"
 import { pendingTaskStop } from "../lib/session-stop"
+import { useChatPollInterval } from "../hooks/useChatPollInterval"
 
 export function useUserId(): string {
   return useAuthStore((s) => s.user?.id ?? "anonymous")
@@ -78,11 +80,12 @@ export interface LiveHistory extends HistoryPage {
 }
 
 /** While a run is live, re-read the newest confirmed message and everything
- *  after it once a second. A reconnect replays only durable state, not the
+ *  after it to recover missed updates. A reconnect replays only durable state, not the
  *  frames missed while the page was away, so this is how a reopened page
  *  converges — without downloading the rest of the conversation each time. */
 export function useLiveHistory(sessionId: string, live: boolean) {
   const userId = useUserId()
+  const interval = useChatPollInterval(live && Boolean(sessionId))
   return useQuery({
     queryKey: chatKeys.liveHistory(userId, sessionId),
     queryFn: async ({ signal }): Promise<LiveHistory> => {
@@ -91,7 +94,7 @@ export function useLiveHistory(sessionId: string, live: boolean) {
       return { ...page, windowed: !after }
     },
     enabled: live && sessionId.length > 0,
-    refetchInterval: live ? 1_000 : false,
+    refetchInterval: interval,
     // The next tick is the retry; a vanished anchor is handled by the caller.
     retry: false,
     gcTime: 0,
@@ -214,6 +217,8 @@ export function useAbortSession(sessionId: string, session?: Session) {
 }
 
 export interface CreateSessionVars {
+  videoModel?: string
+  videoResolution?: string
   projectId?: string
   model?: string
   variant?: string | null
@@ -228,9 +233,19 @@ export function useCreateSession() {
       http.post<Session>("/api/agent/session", {
         project_id: vars.projectId,
         model: vars.model,
+        video_model: vars.videoModel,
+        video_resolution: vars.videoResolution,
         variant: vars.variant,
         agent: vars.agent,
       }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["sessions", userId] }),
+    onSuccess: (session) => {
+      qc.setQueryData(["session", userId, session.id], session)
+      if (session.workspace_id) {
+        const list = sessionListKey(userId, session.workspace_id)
+        qc.setQueryData<Session[]>(list, (rows) => rows && [session, ...rows.filter((row) => row.id !== session.id)])
+      } else {
+        void qc.invalidateQueries({ queryKey: ["sessions", userId] }, { cancelRefetch: false })
+      }
+    },
   })
 }

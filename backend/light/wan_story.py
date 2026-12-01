@@ -8,7 +8,8 @@ from urllib.parse import unquote, urlsplit
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from light import commercial_plan, product_story_plan, shortcut_plan, silk_road, video_language
+from light import product_story_plan, shortcut_plan, silk_road, video_language
+from light.commercial import plan as commercial_plan
 from light.reference_plan import ShotPlan
 from light.production_promotion import GUIDANCE as PROMOTION_GUIDANCE
 

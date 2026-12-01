@@ -37,7 +37,7 @@ from agent.extensions import (
 from bus import bus
 from bus.events import SESSION_STATUS
 from core.log import create_logger
-from db.base import get_db_session
+from db.base import get_db_session, get_engine
 from db.models.agent_driver import AgentDriverState
 from db.models.session import Session as SessionRow
 from session.status import clear_abort, register_run, trigger_abort
@@ -192,13 +192,27 @@ def _is_live(state: AgentDriverState, now: datetime) -> bool:
     )
 
 
-def _database_now(db):
+def _database_now(db=None):
     """Statement-time database clock used by strict ownership fences."""
-    if db.get_bind().dialect.name == "postgresql":
+    bind = db.get_bind() if db is not None else get_engine()
+    if bind.dialect.name == "postgresql":
         # PostgreSQL now() is transaction-start time and may be stale after a
         # row-lock wait. clock_timestamp() is evaluated at the statement.
         return func.clock_timestamp()
     return func.current_timestamp()
+
+
+async def _observe_lease(statement):
+    """Read current ownership with a single statement on an independent connection."""
+    engine = get_engine()
+    if engine.dialect.name == "postgresql":
+        # Nothing is written or locked. A fresh server-side SELECT has the same
+        # snapshot as a one-statement transaction, without its BEGIN/COMMIT.
+        async with engine.connect() as connection:
+            await connection.execution_options(isolation_level="AUTOCOMMIT")
+            return (await connection.execute(statement)).one_or_none()
+    async with get_db_session() as db:
+        return (await db.execute(statement)).one_or_none()
 
 
 def _database_lease_expiry(db):
@@ -543,23 +557,19 @@ class RunLease:
             return True
 
     async def abort_was_requested(self, *, observe_hold: bool = True) -> bool:
-        async with get_db_session() as db:
-            database_now = _database_now(db)
-            result = await db.execute(
-                select(
-                    AgentDriverState.run_id,
-                    AgentDriverState.generation,
-                    AgentDriverState.owner_id,
-                    AgentDriverState.abort_requested_at,
-                    AgentDriverState.phase,
-                ).where(
-                    AgentDriverState.session_id == self.session_id,
-                    AgentDriverState.lease_expires_at.is_not(None),
-                    AgentDriverState.lease_expires_at > database_now,
-                )
+        row = await _observe_lease(
+            select(
+                AgentDriverState.run_id,
+                AgentDriverState.generation,
+                AgentDriverState.owner_id,
+                AgentDriverState.abort_requested_at,
+                AgentDriverState.phase,
+            ).where(
+                AgentDriverState.session_id == self.session_id,
+                AgentDriverState.lease_expires_at.is_not(None),
+                AgentDriverState.lease_expires_at > _database_now(),
             )
-            row = result.one_or_none()
-            result.close()
+        )
         if row is None:
             self._lost = True
             return True
@@ -609,26 +619,25 @@ class RunLease:
             from question import runtime
             from db.models.question import SessionExecution
             moment = runtime.now()
-            async with get_db_session() as db:
-                statement = select(
-                    AgentDriverState.lease_expires_at, _database_now(db),
-                ).select_from(AgentDriverState).join(SessionRow, SessionRow.id == AgentDriverState.session_id).where(
-                    SessionRow.user_id == self.user_id,
-                    AgentDriverState.session_id == self.session_id,
-                    AgentDriverState.user_id == self.user_id,
-                    AgentDriverState.run_id == self.run_id,
-                    AgentDriverState.generation == self.generation,
-                    AgentDriverState.owner_id == self.owner_id,
-                    AgentDriverState.phase != "idle",
-                    AgentDriverState.lease_expires_at.is_not(None),
-                    AgentDriverState.lease_expires_at > _database_now(db),
-                )
-                if question_ticket is not None:
-                    statement = statement.add_columns(SessionExecution.session_id, SessionExecution.user_id,
-                        SessionExecution.generation, SessionExecution.run_id, SessionExecution.lease_until).outerjoin(SessionExecution,
-                        (SessionExecution.session_id == question_ticket.session_id)
-                        & (SessionExecution.user_id == question_ticket.user_id))
-                row = (await db.execute(statement)).one_or_none()
+            statement = select(
+                AgentDriverState.lease_expires_at, _database_now(),
+            ).select_from(AgentDriverState).join(SessionRow, SessionRow.id == AgentDriverState.session_id).where(
+                SessionRow.user_id == self.user_id,
+                AgentDriverState.session_id == self.session_id,
+                AgentDriverState.user_id == self.user_id,
+                AgentDriverState.run_id == self.run_id,
+                AgentDriverState.generation == self.generation,
+                AgentDriverState.owner_id == self.owner_id,
+                AgentDriverState.phase != "idle",
+                AgentDriverState.lease_expires_at.is_not(None),
+                AgentDriverState.lease_expires_at > _database_now(),
+            )
+            if question_ticket is not None:
+                statement = statement.add_columns(SessionExecution.session_id, SessionExecution.user_id,
+                    SessionExecution.generation, SessionExecution.run_id, SessionExecution.lease_until).outerjoin(SessionExecution,
+                    (SessionExecution.session_id == question_ticket.session_id)
+                    & (SessionExecution.user_id == question_ticket.user_id))
+            row = await _observe_lease(statement)
             if row is not None:
                 if question_ticket is not None:
                     runtime.assert_observed_run(question_ticket, row if row.session_id is not None else None, "tool", moment)

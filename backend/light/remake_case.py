@@ -9,7 +9,8 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
-from light import commercial_plan, product_story_plan, shortcut_plan, silk_road, video_language, wan_story
+from light import product_story_plan, shortcut_plan, silk_road, video_language, wan_story
+from light.commercial import plan as commercial_plan
 from light.production_promotion import GUIDANCE as PROMOTION_GUIDANCE
 from video.providers.runninghub import MODEL
 

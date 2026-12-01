@@ -94,10 +94,13 @@ def compose_base_prompt(
     tools: frozenset[str],
     *,
     legacy_browser: Callable[[frozenset[str]], str],
+    browser_tools: frozenset[str] | None = None,
     one_tool_per_message: bool = False,
     browser_on_demand: bool = False,
 ) -> str:
     """BASE_PROMPT, its model patch and the sections for the eligible ``tools``."""
     text = BASE_PROMPT.replace(PARALLEL_LINE, ONE_TOOL_LINE) if one_tool_per_message else BASE_PROMPT
-    sections = render_tool_sections(tools, browser_on_demand=browser_on_demand, legacy_browser=legacy_browser)
+    sections = render_tool_sections(
+        tools, browser_tools=browser_tools, browser_on_demand=browser_on_demand, legacy_browser=legacy_browser,
+    )
     return text + ("\n\n" + sections if sections else "")

@@ -5,17 +5,7 @@ import { workspaceKeys } from "./keys"
 import { useUserId } from "./projects"
 import { useWorkspaceStore } from "@/shared/api/workspace-store"
 
-export function useSessionsQuery() {
-  const userId = useUserId()
-  const workspaceId = useWorkspaceStore((state) => state.currentId)
-  return useQuery({
-    queryKey: workspaceKeys.sessions(userId, workspaceId),
-    // Fetch all sessions once; the sidebar groups by project client-side so
-    // switching projects never refetches.
-    queryFn: () => http.get<Session[]>("/api/agent/session"),
-    staleTime: 30_000,
-  })
-}
+export { useSessionsQuery } from "@/shared/api/session-list"
 
 /** A conversation the sidebar search found: by its title, or by what was said in it. */
 export interface SessionSearchHit {

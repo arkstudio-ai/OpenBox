@@ -461,11 +461,17 @@ async def _run_resource_scope(scope, operation):
             # and attached a fresh observation. An action error is a settled
             # failure, not a command still running on the desktop. Do not trust
             # the same claim from arbitrary dynamic tools or incomplete I/O.
+            browser_setup_failed = (scope.tool_id in {"bash", "browser_action"}
+                and metadata.get("failure_code") == "browser_not_ready")
             known_browser_result = (scope.tool_id == "browser_action"
-                and metadata.get("execution_complete") is True)
+                and (metadata.get("execution_complete") is True or browser_setup_failed))
+            # A failed image observation describes the missing model attachment.
+            # A lost desktop response or an in-flight request still wins below.
+            settled_observation = (scope.tool_id == "view_image"
+                and metadata.get("observation_complete") is False)
             failed = (scope.active_clients > 0 or scope.bound.request_failed
                 or bool(metadata.get("outcome_unknown"))
-                or (bool(metadata.get("error") or metadata.get("observation_error")) and not known_browser_result))
+                or (bool(metadata.get("error") or metadata.get("observation_error")) and not (known_browser_result or settled_observation)))
             if failed and scope.phase == "directory_instructions":
                 raise OSError("Could not finish reading workspace instructions")
             # Admission crossed the durable send boundary, but every request
@@ -490,8 +496,11 @@ async def _run_resource_scope(scope, operation):
                     error={"code": "sandbox_result_uncertain"})
                 if not isinstance(result, ToolResult):
                     raise effects.EffectNotDispatchableError("Sandbox preparation has an unknown outcome")
+                warning = ("Browser preparation may have partially completed. Check readiness before retrying."
+                           if browser_setup_failed else
+                           "This sandbox operation may have partially completed. Inspect current state before any retry.")
                 result = result.model_copy(update={
-                    "output": result.output + "\nThis sandbox operation may have partially completed. Inspect current state before any retry.",
+                    "output": result.output if result.output.endswith(warning) else result.output + "\n" + warning,
                     "metadata": {**result.metadata, "error": True, "resource_outcome": "outcome_unknown",
                         "resource_effect_id": scope.bound.claim.effect_id}})
             else:

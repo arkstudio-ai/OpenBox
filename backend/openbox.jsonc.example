@@ -17,6 +17,8 @@
   // Omit or leave empty to follow the user's selected chat model.
   // Uses the same provider/<model> routing and credentials as ordinary chat.
   "suggestion_model": "",
+  // Empty uses the lowest reasoning effort supported by the suggestion model.
+  "suggestion_variant": "",
 
   // Load workflow tools on demand; execution permissions remain unchanged.
   // Set mode to legacy_eager (or OPENBOX_TOOL_EXPOSURE_MODE=legacy_eager)

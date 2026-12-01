@@ -98,6 +98,7 @@ function responseFor(path: string): unknown {
       event_cursor: "event-start",
       high_water_mark: 0,
     }
+  if (path === "/api/assets") return { items: [], total: 0, hasMore: false }
   if (path === "/api/assistant/requests") return { items: [], next_cursor: null, receipts: [] }
   if (path === "/api/assistant/events")
     return {

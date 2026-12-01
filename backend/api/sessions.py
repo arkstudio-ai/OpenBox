@@ -30,6 +30,8 @@ ReasoningVariant = Annotated[
 
 class CreateSessionBody(BaseModel):
     model: str = ""
+    video_model: str = Field(default="", max_length=160)
+    video_resolution: str = Field(default="", max_length=16)
     agent: str = "build"
     variant: ReasoningVariant | None = None
     title: str | None = None
@@ -227,7 +229,7 @@ async def _remember_video_model(session, requested: str | None, user_id: str) ->
     if requested is None:
         return
     value = requested.strip() or None
-    if value != getattr(session, "video_model", None):
+    if value != (getattr(session, "video_model", None) or None):
         await session_mod.update_session(session.id, video_model=value, user_id=user_id)
 
 
@@ -241,7 +243,7 @@ async def _remember_video_resolution(session, requested: str | None, user_id: st
     if requested is None:
         return
     value = requested.strip() or None
-    if value != getattr(session, "video_resolution", None):
+    if value != (getattr(session, "video_resolution", None) or None):
         await session_mod.update_session(session.id, video_resolution=value, user_id=user_id)
 
 
@@ -474,7 +476,11 @@ async def _public_messages(session, messages, user_id):
     from assistant.policy import AssistantError
     from assistant.public_history import public_messages
     try:
-        return await public_messages(session, messages, actor_user_id=user_id)
+        page = await public_messages(session, messages, actor_user_id=user_id)
+        if session.kind != "assistant":
+            from billing.transcript import add_message_credit_usage
+            await add_message_credit_usage(session, page, user_id)
+        return page
     except AssistantError as exc:
         raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from exc
 
@@ -541,6 +547,8 @@ async def create_session(
         model=model,
         agent=body.agent,
         variant=variant,
+        video_model=body.video_model.strip(),
+        video_resolution=body.video_resolution.strip(),
         title=body.title,
         user_id=user_id,
         workspace_id=current_user["workspace_id"],

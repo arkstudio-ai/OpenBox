@@ -52,6 +52,21 @@ Future<void> _pump(WidgetTester tester, ToolPart part) async {
 }
 
 void main() {
+  for (final key in ['name', 'skill']) {
+    testWidgets('skill output reads its name from $key', (tester) async {
+      await _pump(
+        tester,
+        ToolPart(
+          id: 'p1',
+          tool: 'skill',
+          status: ToolStatus.completed,
+          input: {key: 'poster-maker'},
+        ),
+      );
+      expect(find.text('poster-maker'), findsOneWidget);
+    });
+  }
+
   test('a desktop takeover reads back as the question it filed', () {
     expect(resolveToolLayout('desktop_takeover'), 'question');
     expect(resolveToolLayout('question'), 'question');

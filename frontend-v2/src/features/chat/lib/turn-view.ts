@@ -414,7 +414,6 @@ export function buildTurnView(parts: MessagePart[]): TurnView {
       case "tool":
       case "subtask":
         view.tools.push(p)
-        view.durationSec += toolDuration(p) ?? 0
         break
       case "step-finish":
         // The context actually sent upstream for this step.

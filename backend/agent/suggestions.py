@@ -141,7 +141,8 @@ async def generate_suggestions(ticket: RunTicket, message_id: str, chat_model: s
             inherit_identity = not context_isolated(session)
             # The request reads the session's agent_tuning switches, as its chat turns do.
             workspace_id = session.workspace_id or ""
-            model = get_config().suggestion_model.strip() or chat_model
+            config = get_config()
+            model = config.suggestion_model.strip() or chat_model
             part = SuggestionsPart(
                 session_id=ticket.session_id, message_id=message_id, model=model, status="pending",
                 expires_at=(datetime.now(timezone.utc) + timedelta(seconds=TIMEOUT_SECONDS + 15)).isoformat(),
@@ -161,10 +162,10 @@ async def generate_suggestions(ticket: RunTicket, message_id: str, chat_model: s
         pending = part
         _publish(PART_CREATED, ticket, part)
         tool = create_structured_output_tool(SuggestionResult.model_json_schema(), lambda _: None)
-        # Forced tool output conflicts with thinking on routes such as Qwen.
-        # Use the model's supported off tier for this auxiliary request only.
         variants = reasoning_profile(model).variants
-        variant = next((value for value in ("none", "off") if value in variants), None)
+        requested = config.suggestion_variant.strip()
+        # Profiles list efforts in increasing order; some routes support only a fixed tier.
+        variant = requested if requested in variants else next(iter(variants), None)
         system = [SYSTEM]
         if inherit_identity:
             # The account's identity (the assistant's: agent.extensions.AuxiliaryContext).

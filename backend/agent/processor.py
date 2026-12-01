@@ -528,6 +528,8 @@ async def _open_step(s: _Step, attempt_parts: StreamAttemptParts | None) -> None
     executable_ids = s.binding.executable_ids
     s.response_executable = set(executable_ids)
     s.run_fence = getattr(s.ctx, "run_fence", None)
+    if s.ctx.message_id != s.assistant_info.id:
+        s.ctx._step_state = {}
     s.ctx._step_tool_binding = s.binding
     s.visible_wire_names = tuple(sorted(
         name

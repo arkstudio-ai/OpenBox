@@ -808,7 +808,8 @@ class ToolHooks(ToolPermissionPolicy):
                 patterns.append(f"{path.rstrip('/')}/**/*.{file_type}")
             return patterns
         elif tool_id == "skill":
-            return [args.get("skill", "")]
+            from core.markdown import skill_call_name
+            return [skill_call_name(args) or ""]
         elif tool_id == "mcp_read_resource":
             # Resource bodies are not catalogue data. Authorize the exact raw
             # server/URI tuple through a fixed-size, unambiguous subject before

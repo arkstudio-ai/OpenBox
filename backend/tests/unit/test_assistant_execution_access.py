@@ -149,7 +149,7 @@ async def test_access_status_does_not_equate_credits_with_execution_rights(monke
     async with get_db_session() as db:
         status = await sandbox_access_status(db, workspace)
         assert not status["allowed"] and status["code"] == SandboxSubscriptionRequired.code
-    from assistant.status_tools import resources
+    from assistant.tools.status import resources
     async def running(_):
         return {"status": "running", "updated_at": datetime.now(timezone.utc)}
     monkeypatch.setattr("db.repository.cloud_desktop_repo.cloud_desktop_repo.get_for_workspace", running)

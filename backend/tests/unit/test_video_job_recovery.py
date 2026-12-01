@@ -519,6 +519,29 @@ async def test_provider_still_running_only_refreshes(monkeypatch):
     assert (await _fetch_asset(job.output_asset_id)).status == "pending"
 
 
+async def test_unchanged_provider_poll_only_refreshes_a_due_heartbeat(monkeypatch):
+    from video.jobs import update_job
+
+    calls = []
+    _patch_provider(monkeypatch, {"status": "running"}, calls)
+    running = await _fetch(await _insert_job(age_seconds=1))
+    assert not await job_recovery._recover_job(running)
+    assert (await _fetch(running.id)).updated_at == running.updated_at
+
+    due = await _fetch(await _insert_job(age_seconds=job_recovery.STALE_AFTER_SECONDS - 1))
+    assert not await job_recovery._recover_job(due)
+    assert (await _fetch(due.id)).updated_at > due.updated_at
+
+    queued = await _fetch(await _insert_job(age_seconds=1, status="queued"))
+    assert not await job_recovery._recover_job(queued)
+    assert (await _fetch(queued.id)).status == "in_progress"
+    # A slow response from the same provider cannot undo another worker's settlement.
+    await update_job(queued.id, status="completed")
+    assert not await job_recovery._recover_job(queued)
+    assert (await _fetch(queued.id)).status == "completed"
+    assert len(calls) == 4
+
+
 async def test_provider_failed_settles_job(monkeypatch):
     _patch_provider(monkeypatch, {"status": "failed", "error": {"message": "boom"}})
     job_id = await _insert_job(age_seconds=600)
@@ -698,6 +721,95 @@ async def test_attaching_a_clip_by_asset_marks_its_job_shown_so_later_wakes_do_n
         assert (await db.get(VideoJob, job_id)).attached_message_id == "message_reply"
     listing = await vp.execute_generate(vp.VideoGenerateArgs(action="status"), ctx)
     assert "shown_in_chat=true" in listing.output
+
+
+@pytest.mark.parametrize("kind", ["segment", "compose"])
+async def test_explicit_media_wait_deadline_returns_pending_without_resubmitting(kind, monkeypatch):
+    import asyncio
+    from video import ready
+    from video.tools import compose, production
+    from tool.tool import ToolContext
+
+    ctx = ToolContext(session_id=f"media-deadline-{kind}", user_id="owner")
+    job_id = await _insert_job(age_seconds=1, kind=kind, session_id=ctx.session_id, user_id=ctx.user_id)
+    monkeypatch.setattr(ready, "watch", lambda job: None)
+    model, execute = ((production.VideoGenerateArgs, production.execute_generate) if kind == "segment"
+                      else (compose.VideoComposeArgs, compose.execute_compose))
+    args = model(action="await_ready", job_id=job_id, wait_seconds=0.01)
+    result = await asyncio.wait_for(execute(args, ctx), timeout=1)
+    assert result.metadata["still_running"]
+    assert result.metadata["pending_job_ids"] == [job_id]
+    assert (await _fetch(job_id)).status == "in_progress"
+
+
+async def test_await_ready_cancels_only_the_wait_and_accounts_for_suspended_time(monkeypatch):
+    import asyncio
+    from core.timing import current
+    from tool.tool import ToolContext
+    from trajectory.latency import RunTiming
+    from video import ready
+
+    ctx = ToolContext(session_id="cancel-media-wait", user_id="owner")
+    job_id = await _insert_job(age_seconds=1, session_id=ctx.session_id, user_id=ctx.user_id)
+    started = asyncio.Event()
+    monkeypatch.setattr(ready, "watch", lambda job: started.set())
+    timing = RunTiming()
+    token = current.set(timing)
+    try:
+        waiter = asyncio.create_task(ready.wait_for_ready("segment", [job_id], ctx))
+        await asyncio.wait_for(started.wait(), 1)
+        ctx.abort.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(waiter, 1)
+    finally:
+        current.reset(token)
+    assert timing.network_snapshot()["background_job_wait_ms"] > 0
+    assert not timing.external.active
+    assert (await _fetch(job_id)).status == "in_progress"
+
+
+async def test_settled_watcher_wakes_all_remaining_waiters(monkeypatch):
+    import asyncio
+    from tool.tool import ToolContext
+    from video import ready
+    from video.jobs import update_job
+
+    ctx = ToolContext(session_id="shared-segment", user_id="owner")
+    cancelled_ctx = ToolContext(session_id=ctx.session_id, user_id=ctx.user_id)
+    job_id = await _insert_job(age_seconds=1, session_id=ctx.session_id, user_id=ctx.user_id)
+    settle, both_waiting = asyncio.Event(), asyncio.Event()
+    watcher_tasks = []
+
+    async def settle_later(key):
+        await settle.wait()
+        await update_job(key, status="completed")
+
+    watch = ready.watch
+    def shared_watch(row):
+        watcher_tasks.append(watch(row))
+        if len(watcher_tasks) == 2:
+            both_waiting.set()
+        return watcher_tasks[-1]
+
+    monkeypatch.setattr(ready, "_watch_segment", settle_later)
+    monkeypatch.setattr(ready, "watch", shared_watch)
+    monkeypatch.setattr(ready, "POLL_SECONDS", 30)
+    cancelled = asyncio.create_task(ready.wait_for_ready("segment", [job_id], cancelled_ctx))
+    waiting = asyncio.create_task(ready.wait_for_ready("segment", [job_id], ctx))
+    try:
+        await asyncio.wait_for(both_waiting.wait(), 2)
+        assert watcher_tasks[0] is watcher_tasks[1]
+        cancelled_ctx.abort.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(cancelled, 1)
+        assert not watcher_tasks[0].done()
+        settle.set()
+        assert [row.id for row in await asyncio.wait_for(waiting, 2)] == [job_id]
+    finally:
+        settle.set()
+        for waiter in (cancelled, waiting):
+            waiter.cancel()
+        await asyncio.gather(cancelled, waiting, *watcher_tasks, return_exceptions=True)
 
 
 async def test_await_ready_returns_first_actionable_owned_shot(monkeypatch):

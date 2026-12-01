@@ -2,7 +2,8 @@
 from pathlib import Path
 
 from light.silk_road_world import CAMERA
-from light import commercial_plan, product_story_plan, remake_case, shortcut_plan, silk_road, wan_story
+from light import product_story_plan, remake_case, shortcut_plan, silk_road, wan_story
+from light.commercial import plan as commercial_plan
 
 TEMPLATES = frozenset({
     product_story_plan.TEMPLATE, shortcut_plan.TEMPLATE, silk_road.TEMPLATE,

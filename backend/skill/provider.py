@@ -239,8 +239,8 @@ class SkillCatalogSnapshot:
     _selections: tuple[_Selection, ...] = field(default=(), repr=False)
     _confirmed_fallbacks: tuple[_Selection, ...] = field(default=(), repr=False)
 
-    def for_explicit_input(self) -> SkillCatalogSnapshot:
-        """Only a currently proven winner may supply instructions without a tool call."""
+    def for_invocation(self) -> SkillCatalogSnapshot:
+        """Only proven winners can be advertised or loaded for a new invocation."""
         if not self.stale:
             return self
         verified = self._confirmed_fallbacks
@@ -1414,7 +1414,6 @@ class _RemoteState:
     complete: bool
     available: bool
     diagnostic: SkillDiagnostic | None = None
-    observed_at: float = 0.0
 
 
 def _remote_candidate_metadata(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -1496,6 +1495,8 @@ class SandboxCatalogueSkillProvider:
             else:
                 state = await get_state()
                 availability = getattr(state, "availability", "unavailable")
+                if getattr(state, "skills_confirmed", False) is True:
+                    availability = "available"
                 payload = getattr(state, "snapshot", None)
             if availability not in {"available", "stale"} or not isinstance(payload, dict):
                 previous = self._states.get(scope.user_scope())
@@ -1535,34 +1536,20 @@ class SandboxCatalogueSkillProvider:
                 or f"legacy:{_digest(safe_rows)}"
             )
             provider_revision = f"{generation}:{self._epoch}"
-            previous = self._states.get(scope.user_scope())
-            # One tool-resolution pass may ask revision/observe through both
-            # the remote and personal providers. SandboxClient deliberately
-            # labels its second TTL hit "stale"; preserve the immediately
-            # preceding authoritative read only for this small coalescing
-            # window. It is not a freshness TTL and cannot mask a later outage.
-            coalesced_complete = bool(
-                availability == "stale"
-                and previous is not None
-                and previous.complete
-                and previous.revision == provider_revision
-                and time.monotonic() - previous.observed_at < 0.25
-            )
             remote = _RemoteState(
                 revision=provider_revision,
                 skills=safe_rows,
-                complete=availability == "available" or coalesced_complete,
+                complete=availability == "available",
                 available=True,
                 diagnostic=(
                     None
-                    if availability == "available" or coalesced_complete
+                    if availability == "available"
                     else SkillDiagnostic(
                         code="sandbox_catalogue_stale",
                         provider_id=self.id,
                         message="Using the sandbox Skill catalogue last-known-good view",
                     )
                 ),
-                observed_at=previous.observed_at if coalesced_complete else time.monotonic(),
             )
             self._states[scope.user_scope()] = remote
             return remote
@@ -1583,7 +1570,6 @@ class SandboxCatalogueSkillProvider:
             # this provider's single Skill list is a complete observation.
             complete=True,
             available=True,
-            observed_at=time.monotonic(),
         )
         self._states[scope.user_scope()] = remote
         return remote
@@ -1645,7 +1631,8 @@ class SandboxCatalogueSkillProvider:
         revision: str,
     ) -> SkillDefinition | None:
         self._check_scope(scope)
-        if await self.revision(scope) != revision:
+        current = await self._read(scope)
+        if not current.complete or current.revision != revision:
             raise SkillSnapshotStale("Sandbox Skill catalogue changed after selection")
         locator = candidate.locator if isinstance(candidate.locator, Mapping) else {}
         requested = str(locator.get("install_dir") or locator.get("name") or candidate.name)
@@ -1657,7 +1644,8 @@ class SandboxCatalogueSkillProvider:
         expected_dir = str(locator.get("install_dir") or "")
         if loaded_name != candidate.name or (expected_dir and loaded_dir and loaded_dir != expected_dir):
             raise SkillSnapshotStale("Sandbox Skill identity changed after selection")
-        if await self.revision(scope) != revision:
+        current = await self._read(scope)
+        if not current.complete or current.revision != revision:
             raise SkillSnapshotStale("Sandbox Skill catalogue changed while loading")
         content = str(payload.get("content") or "")
         return SkillDefinition(

@@ -50,3 +50,13 @@ it("a workspace switch while creating the session cannot dispatch the old voice"
   expect(api.send).not.toHaveBeenCalled()
   expect(navigate).not.toHaveBeenCalled()
 })
+
+it("creates the conversation with its selected video tier before navigation", async () => {
+  const navigate = vi.fn()
+  api.create.mockResolvedValue({ id: "created" })
+  api.send.mockResolvedValue({ ok: true })
+  const { result } = renderHook(() => useStartChat(navigate))
+  await act(() => result.current("生成短片", { videoModel: "selected", videoResolution: "768p" }))
+  expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ videoModel: "selected", videoResolution: "768p" }))
+  expect(navigate).toHaveBeenCalledWith("created")
+})

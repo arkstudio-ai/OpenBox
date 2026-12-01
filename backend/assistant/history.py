@@ -163,7 +163,7 @@ async def read_history(*, user_id: str, workspace_id: str, main_id: str, session
                 await task_locked(db, user_id=user_id, workspace_id=workspace_id, main_id=main_id, task_id=task_id)
             else:
                 # V2: any top-level conversation the user owns, read on demand.
-                from assistant.session_tools import owned_session
+                from assistant.tools.sessions import owned_session
                 try:
                     await owned_session(db, user_id=user_id, workspace_id=workspace_id, session_id=session_id)
                 except AssistantError:

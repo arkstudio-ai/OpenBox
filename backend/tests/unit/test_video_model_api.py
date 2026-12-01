@@ -105,3 +105,20 @@ async def test_the_pick_is_recorded_and_clearable():
     # An empty string is an explicit reset to the deployment default.
     await _remember_video_model(session, "", user_id)
     assert await stored() is None
+
+
+@pytest.mark.asyncio
+async def test_create_response_and_first_reload_include_the_composer_video_pick():
+    from uuid import uuid4
+
+    from api.sessions import CreateSessionBody, create_session
+    from db.repository.user_repo import PgUserRepo
+    from session.session import get_session
+
+    uid = uuid4().hex
+    user = await PgUserRepo().create(id=uid, username="picker-" + uid[:10], password_hash=None)
+    identity = {"user_id": uid, "workspace_id": user["default_workspace_id"]}
+    created = await create_session(CreateSessionBody(video_model=" wan3.0-video ", video_resolution="768p"), identity)
+    assert (created["video_model"], created["video_resolution"]) == ("wan3.0-video", "768p")
+    saved = await get_session(created["id"], **identity)
+    assert (saved.video_model, saved.video_resolution) == ("wan3.0-video", "768p")

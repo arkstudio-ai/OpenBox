@@ -1,11 +1,8 @@
 """browser_mode: read or change which browser the agent drives.
 
-The two browsers behind the dev-browser skill are not interchangeable — one is
-the cloud desktop's Chrome, the other is the user's own, and only the latter
-has their logins. When a task turns out to need an identity the current
-browser does not have, the agent should ask the user (with the `question`
-tool) and then record the answer here, so the choice sticks for next time
-instead of being re-litigated every session.
+The cloud desktop and the user's own Chrome have independent login sessions.
+If the current profile lacks a required account, ask the user which browser
+to use and save their preference here.
 """
 from typing import Literal
 
@@ -24,8 +21,8 @@ log = create_logger("tool.browser_mode")
 
 _DESCRIBE = {
     "auto": "prefer the user's own browser, fall back to the cloud desktop's when it is not connected",
-    "local": "always the cloud desktop's Chrome (no user logins); the default",
-    "remote": "always the user's own Chrome via the extension (carries their logins)",
+    "local": "the cloud desktop's Chrome with its own login sessions (default)",
+    "remote": "prefer the user's own Chrome via the extension, falling back to cloud Chrome if disconnected",
 }
 
 
@@ -46,11 +43,12 @@ async def execute(args: BrowserModeArgs, ctx: ToolContext) -> ToolResult:
             return ToolResult(
                 title="browser_mode: missing mode",
                 output="action=set needs mode: auto, local or remote.",
+                metadata={"error": "missing_mode"},
             )
         try:
             stored = await set_browser_mode(ctx.user_id, args.mode)
         except InvalidBrowserMode as e:
-            return ToolResult(title="browser_mode: invalid", output=str(e))
+            return ToolResult(title="browser_mode: invalid", output=str(e), metadata={"error": "invalid_mode"})
         # The relay is restarted lazily on the next dev-browser use rather than
         # here: restarting it now would kill any page state the current task is
         # still holding.
@@ -66,34 +64,46 @@ async def execute(args: BrowserModeArgs, ctx: ToolContext) -> ToolResult:
         )
 
     mode = await get_browser_mode(ctx.user_id)
-    live = ""
+    live = " The effective browser is unknown."
+    effective = None
     try:
         status = await browser_status(ctx.sandbox)
         relay = (status or {}).get("relay") or {}
         if relay:
-            live = f" Relay is running in '{relay.get('mode', '?')}' mode."
+            reported = relay.get("mode")
+            effective = {"launch": "local", "local": "local", "extension": "extension"}.get(reported)
+            if effective == "extension" and relay.get("extensionConnected") is False:
+                effective = None
+                live = " The personal browser extension is disconnected."
+            elif effective:
+                live = f" Effective browser is '{effective}'."
+                if effective == "local" and status.get("presentation") == "headless":
+                    live += " Headless cloud Chrome uses an isolated profile, separate from the graphical desktop's logins."
+            else:
+                live = " The relay did not report its effective mode."
         elif (status or {}).get("chrome"):
             live = " Cloud Chrome is up; the relay is not started yet."
         else:
             problem = ((status or {}).get("problems") or {}).get("chrome")
-            live = f" Cloud Chrome is not reachable ({problem})." if problem else ""
+            if problem:
+                live = f" Cloud Chrome is not reachable ({problem})."
     except Exception as e:
         log.info(f"browser status probe failed: {e}")
 
     return ToolResult(
         title=f"browser mode: {mode}",
         output=f"Setting is '{mode}' — {_DESCRIBE[mode]}.{live}",
-        metadata={"mode": mode, "relay_mode": relay_mode(mode)},
+        metadata={"mode": mode, "relay_mode": relay_mode(mode), "effective_mode": effective},
     )
 
 
 BROWSER_MODE_DESCRIPTION = """\
 Read or change which browser the dev-browser skill drives.
 
-`local` is Chrome on the cloud desktop — always available, but it has none of \
-the user's logins. `remote` is the user's own Chrome through the browser \
-extension — it carries their real sessions. `auto` prefers their own browser \
-and falls back to the cloud one when the extension is not connected.
+`local` (default) uses the cloud desktop Chrome profile and its login sessions.
+`remote` uses the connected personal Chrome profile and its login sessions.
+Both `remote` and `auto` fall back to the cloud desktop when the extension is disconnected.
+Read the effective mode before using account-specific sessions.
 
 Use `get` when a task's outcome depends on being logged in as the user. If the \
 current browser cannot reach what the task needs, ask the user which they want \

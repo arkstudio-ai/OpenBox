@@ -63,19 +63,27 @@ async def test_checkpoint_storage(state, monkeypatch, interval):
               sum(len(t.encode()) for t in texts), durations(times))
 
 
+def _screenshots():
+    images = [Path(p).read_bytes() for p in os.environ["OPENBOX_BENCH_SCREENSHOTS"].split(os.pathsep)]
+    assert len(images) == 3 and all(p.startswith(b"\x89PNG") for p in images)
+    return ["data:image/png;base64," + base64.b64encode(data).decode() for data in images]
+
+
+def _long_history():
+    return [{"role": "user" if i % 2 == 0 else "assistant",
+                "content": f"Exchange {i} " + "Review the tool result and compare the previous step. " * 3}
+               for i in range(500)]
+
+
 def test_request_measurement(monkeypatch):
     from core.config import OpenBoxConfig, ProviderConfig
     config = OpenBoxConfig(provider={"openai": ProviderConfig()})
     monkeypatch.setattr("core.config.get_config", lambda: config)
-    images = [Path(p).read_bytes() for p in os.environ["OPENBOX_BENCH_SCREENSHOTS"].split(os.pathsep)]
-    assert len(images) == 3 and all(p.startswith(b"\x89PNG") for p in images)
-    urls = ["data:image/png;base64," + base64.b64encode(data).decode() for data in images]
+    urls = _screenshots()
     register_builtin_tools(load_custom=False)
     tools = {tool.id: tool for tool in list_tools()}
     assert tools
-    history = [{"role": "user" if i % 2 == 0 else "assistant",
-                "content": f"Exchange {i} " + "Review the tool result and compare the previous step. " * 3}
-               for i in range(500)]
+    history = _long_history()
     for model, dialect in (("openai/gpt-4o", "litellm"), ("openai/gpt-5.1", "responses")):
         frozen = FrozenProviderTools.freeze(tools, dialect)
         for label, selected, shots in (("text", {}, []), ("screenshots", {}, urls),
@@ -101,3 +109,46 @@ def test_request_measurement(monkeypatch):
             schema_bytes = len(json.dumps(payload["tools"], ensure_ascii=False, separators=(",", ":")).encode())
             print(model, label, len(messages), len(shots), len(selected), schema_bytes,
                   value.input_tokens, value.estimator, durations(cold), durations(hits))
+
+
+def test_resident_tool_cost(monkeypatch):
+    """Use the same long multimodal request and two consecutive steps for every profile."""
+    from agent.agent import get_agent
+    from agent.extensions import admit_pack_tools
+    from agent.tools.exposure import preferred_editor_id
+    from agent.tools.runtime import assemble_tool_runtime
+    from core.config import OpenBoxConfig, ProviderConfig
+    from memory.tools import MEMORY_TOOL_IDS, MEMORY_WRITE_TOOL_IDS
+    from tests.manual.prompt_cache_metrics import CacheRun
+    from tool.framework.registry import get_tools_for_agent
+
+    config = OpenBoxConfig(provider={"openai": ProviderConfig()})
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    register_builtin_tools(load_custom=False)
+    all_tools = {tool.id: tool for tool in list_tools()}
+    build = get_tools_for_agent(get_agent("build").tools)
+    history = [*_long_history(), {"role": "user", "content": "Review the result", "_images": _screenshots()}]
+    followup = [*history, {"role": "assistant", "content": "I reviewed the result."},
+                {"role": "user", "content": "Summarize the differences."}]
+
+    for model, dialect in (("openai/gpt-4o", "litellm"), ("openai/gpt-5.1", "responses")):
+        profiles = {"full_catalogue": all_tools}
+        for enabled in (False, True):
+            config.memory.retrieval_v2 = config.memory.semantic_recall = config.memory.lazy_read_planning = enabled
+            eligible = admit_pack_tools(build, user_id="bench")
+            runtime = assemble_tool_runtime(eligible, mode="portable", agent_name="build",
+                                            editor_id=preferred_editor_id(model, eligible))
+            included = set(runtime.provider_tools) & (MEMORY_TOOL_IDS | MEMORY_WRITE_TOOL_IDS)
+            assert included == (MEMORY_TOOL_IDS | MEMORY_WRITE_TOOL_IDS if enabled else set())
+            profiles["memory_on" if enabled else "memory_off"] = runtime.provider_tools
+        for profile, tools in profiles.items():
+            prefix = RequestPrefix(system=["Workspace instructions"], tools=FrozenProviderTools.freeze(tools, dialect))
+            run = CacheRun("bench")
+            for step, messages in enumerate((history, followup), 1):
+                budget = measure_request(model, messages, prefix)
+                payload = request_payload(model, messages, prefix)
+                run.open("bench", model, payload, dialect, message_id=str(step))
+                receipt = run.receipts[-1]
+                assert receipt["visible_tool_count"] == len(tools)
+                print(json.dumps({"profile": profile, "messages": len(messages), "input_estimate": budget.input_tokens,
+                                  **receipt}, sort_keys=True))

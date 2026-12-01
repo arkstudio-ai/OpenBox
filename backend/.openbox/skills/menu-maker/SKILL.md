@@ -35,14 +35,12 @@ The Light page shows these steps; put the matching `step_id` on every
 | `layout` | size and extras: A4 打印 / 手机竖图 / 桌贴, shop name on top, a space for the ordering QR code |
 | `deliver` | the image, checked, plus the PDF for printing, with "再做一版" options |
 
-Outside Light mode the same order applies; just skip the step ids.
+In ordinary chat use the chosen style and continue to the dishes.
 
 ## 0. The look (`style`, `example`)
 
 The style is known when the opening card named one; otherwise ask once on
-`style` with the four as options. As soon as it is known — on your first turn
-when the opening card named it, even if the owner's first message already
-carries the menu photo — call `example_pick` once with the style as `scene`:
+`style` with the four as options. Only when the guided page lists the `example` step, call `example_pick` once with the chosen style as `scene`:
 简约黑白 → `menu_mono`, 烟火红 → `menu_red`, 手写粉笔 → `menu_chalk`,
 深色高级 → `menu_dark`. The tool shows the owner up to three finished menus
 and waits for the pick; write nothing about them yourself.
@@ -116,14 +114,13 @@ artwork language.
 
 | choice | `size` | notes |
 |---|---|---|
-| A4 打印 | `1712x2416` | portrait A4 ratio; about 200 dpi on A4, and inside the image model's size limit (a larger A4 such as 2048x2896 is refused) |
+| A4 打印 | `1712x2416` | portrait A4 ratio, about 200 dpi on A4 |
 | 手机竖图 | `1152x2048` | 9:16 |
 | 桌贴 | `1536x1024` | landscape; keep to the signature dishes if the list is long |
 
 ## 4. Make the image (`deliver`)
 
-Call `image_gen` once, `quality: "high"` (dense text needs it), with the size
-above. Prompt shape:
+Use the chosen layout size. Check `image_gen(action="models")` for size and quality controls; use high quality for dense text when supported. Validate an uncertain size before generating the approved menu once. Prompt shape:
 
 ```text
 Use case: productivity-visual

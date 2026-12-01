@@ -18,7 +18,7 @@ def _shape(registry):
 
 def test_the_entry_point_the_tests_and_the_eval_register_the_same_interactions(kernel_extensions):
     from tests.manual.agent_behavior_eval import eval_extensions
-    expected = (["assistant.requests", "notifications.questions"], ["placement_project_name"],
+    expected = (["assistant.requests", "video.review_quote", "notifications.questions"], ["placement_project_name"],
                 # One RunParticipant interface: the driver's reservation hooks (outcomes) come first.
                 ["assistant.control", "assistant.report_stop", "notifications.runs"],
                 ["assistant.permission_requests", "notifications.approvals"])

@@ -639,6 +639,20 @@ def fixed_x(command: str) -> str:
     return x(f"sh -c {shlex.quote(program)}")
 
 
+async def capture_size(client, path: str, geometry: dict) -> int:
+    size = geometry.get("bytes")
+    if size is None:
+        # Older obx-shot receipts have dimensions but omit the byte count.
+        probe = await client.execute(f"stat -c %s -- {shlex.quote(path)}", timeout=10)
+        if probe.exit_code != 0:
+            raise RuntimeError("Could not measure the captured screenshot")
+        size = probe.stdout.strip()
+    size = int(size)
+    if size <= 0:
+        raise RuntimeError("The captured screenshot is empty")
+    return size
+
+
 async def take_screenshot(client, dest: str = SHOT_PATH) -> dict:
     """Capture + downscale on the desktop. Returns geometry metadata."""
     result = await client.execute(

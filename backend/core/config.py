@@ -1079,6 +1079,7 @@ class OpenBoxConfig(BaseModel):
     # Next-step chips: empty inherits the model used by the current chat turn,
     # not the deployment default or the MCP filtering model.
     suggestion_model: str = ""
+    suggestion_variant: str = ""  # Empty selects the lowest supported effort for auxiliary calls.
     models: list[ModelConfig] = []
     provider: dict[str, ProviderConfig] = {}
     agent: dict[str, AgentOverride] = {}

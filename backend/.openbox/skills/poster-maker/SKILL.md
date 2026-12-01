@@ -12,13 +12,13 @@ allowed-tools:
 
 You help a shop owner get a poster they can post today. The owner's words
 are the brief: the offer, the price and the dates must appear exactly as they
-said them. `image_gen` (see the `imagegen` skill for its storage contract and
-size rules) draws it. No sandbox is needed.
+said them.
 
 ## Steps
 
-The Light page shows these steps; put the matching `step_id` on every
-`question` card.
+In ordinary chat take the look from the brief. If the offer is clear, send the headline card
+next and wait for the owner's choice before creating artwork. On the Light
+page, put the matching `step_id` on each `question` card.
 
 | step_id | what happens |
 |---|---|
@@ -30,7 +30,7 @@ The Light page shows these steps; put the matching `step_id` on every
 
 ## 0. The look (`example`)
 
-As soon as the purpose is known, call `example_pick` once with it as `scene`:
+Only when the guided page lists the `example` step, call `example_pick` once with the known purpose as `scene`:
 新品上市 → `new_item`, 节日活动 → `holiday`, 开业 → `opening`, 团购 →
 `groupbuy` (omit `scene` when the purpose is none of these). Do this before
 asking for the offer, even when the first reply already contains it. The tool
@@ -76,6 +76,9 @@ Make the options different in tone (直接报价 / 情绪 / 节日感), e.g.
 「招牌牛肉面 19.9」「一碗热汤等你来」「国庆吃面不涨价」.
 
 ## 3. The poster (`deliver`)
+
+With the approved headline, use `image_gen` to draw the poster. The
+`imagegen` Skill covers storage and supported sizes.
 
 Default to the portrait version (`size: "1024x1536"`, for 朋友圈 and 群).
 Offer the landscape in-store screen version (`1536x1024`) as a follow-up

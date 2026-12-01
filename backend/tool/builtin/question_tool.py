@@ -1,53 +1,40 @@
 """Question tool: LLM asks user structured questions."""
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
 from tool.framework.tool import ToolResult, ToolContext, define_tool
 
 QUESTION_DESCRIPTION = """\
-Use this tool when you need to ask the user questions during execution. This allows you to:
-1. Gather user preferences or requirements
-2. Clarify ambiguous instructions
-3. Get decisions on implementation choices as you work
-4. Offer choices to the user about what direction to take.
-
-Usage notes:
-- When `custom` is enabled (default), a "Type your own answer" option is added automatically; don't include "Other" or catch-all options
-- Answers are returned as arrays of labels; set `multiple: true` to allow selecting more than one
-- Set `allow_attachments: true` on questions asking for pictures, video, audio or documents. The card then offers resource-library selection and local upload; attached assets arrive with the answer. A file-only answer is valid. Do not ask the user to paste file paths instead.
-- Ask related independent questions together in one call (1-4 questions); do not put this tool inside batch
-- Recommendations are suggestions, not user answers. Never label an option as already selected or treat a default as submitted
-- If you recommend a specific option, make that the first option in the list and add "(Recommended)" at the end of the label
-- When asking the user to approve or review a draft, script or plan, set purpose="review" and put the complete current proposal in review_content. The card must show what is being reviewed; "confirm this version" is not a proposal. After a revision, show the newly revised content, never assume an older draft is the new version.
-- For a revision, change only the requested parts of the exact previous proposal. Preserve all unaffected wording, timing, materials and constraints. The server checks revised cards before displaying them; correct any reported mismatch instead of asking the user to accept an unintended change.
-- Use purpose="clarification" only to collect missing information before a proposal can be written. Reviewing a script does not authorize generating media or spending; classify consequential approval separately with requires_confirmation.\
+Ask 1–4 related questions together, outside batch. Answers contain the selected labels; recommendations are never answers. \
+Put any recommendation first with "(Recommended)". Free text is offered by default; omit "Other". \
+For files, enable attachments; a file alone can answer. For a review, show the complete revised proposal and preserve \
+unaffected terms. Reviewing content alone does not authorize generation or spending. Mark consequential approvals explicitly.\
 """
 
 
 class QuestionOption(BaseModel):
     label: str
     description: str = ""
+    video_seconds: list[Annotated[int, Field(gt=0, le=3600)]] | None = Field(default=None, min_length=1, max_length=200,
+        description="On paid video generation review: seconds per proposed shot, for the server price.")
 
 
 class QuestionItem(BaseModel):
     purpose: Literal["clarification", "review"] = Field(default="clarification",
-        description="clarification collects missing information; review asks the user to assess the proposal supplied in review_content")
+        description="Use review for a proposal, clarification for missing information.")
     review_content: str | None = Field(default=None, max_length=24000,
-        description="For purpose=review, the full current draft/script/plan shown in this card, including its conditions. Do not refer to an unseen or superseded version.")
+        description="Full current proposal and conditions for a review.")
     requires_confirmation: bool = Field(default=False, description=(
-        "True when answering authorizes a consequential action such as payment, publication, account access or deletion. "
-        "An assistant answering on the user's behalf must then obtain confirmation of the exact answer. "
-        "Classify the consequence, not keywords in the question."))
+        "True if this answer authorizes payment, publication, account access, deletion or another consequential action."))
     question: str
     header: str = ""
     options: list[QuestionOption] = []
     multiple: bool = False
-    custom: bool = Field(default=True, description="Allow free-text answers; set false to require one of the offered options")
-    allow_attachments: bool = Field(default=False, description="Offer resource-library selection and local upload for this question")
+    custom: bool = Field(default=True, description="Allow free text.")
+    allow_attachments: bool = Field(default=False, description="Allow uploads and resource-library selection.")
     step_id: str | None = Field(default=None, max_length=32, pattern=r"^[a-z][a-z0-9_]*$", description=(
-        "Light mode only: the id of the guided page step this card belongs to, from the step list in the system prompt; "
-        "the interface lights that step up. Omit outside Light mode."))
+        "Guided Light page step from the session step list."))
 
     @model_validator(mode="after")
     def review_is_visible(self):
@@ -55,24 +42,15 @@ class QuestionItem(BaseModel):
             raise ValueError("A review must include the complete current proposal in review_content")
         if self.purpose != "review" and self.review_content is not None:
             raise ValueError("Set purpose=review when supplying review_content")
+        paid = [option for option in self.options if option.video_seconds]
+        if paid and (self.purpose != "review" or self.multiple or len(paid) != 1 or not paid[0].label.strip()
+                     or sum(option.label == paid[0].label for option in self.options) != 1):
+            raise ValueError("Put video_seconds on one distinct approval option of a single-choice video review")
         return self
 
 
 class QuestionArgs(BaseModel):
-    questions: list[QuestionItem] = Field(min_length=1, max_length=4, description="1-4 questions to ask the user together in one card")
-
-
-async def _interaction_timeout(session_id: str) -> int | None:
-    if not session_id:
-        return None
-    try:
-        from auth.api_key import interaction_timeout_for_session
-
-        return await interaction_timeout_for_session(session_id)
-    except Exception:
-        # Desktop mode has no api_keys table; a card without a deadline is
-        # the historical behaviour there.
-        return None
+    questions: list[QuestionItem] = Field(min_length=1, max_length=4)
 
 
 def to_questions(args: QuestionArgs) -> list:
@@ -87,8 +65,10 @@ def to_questions(args: QuestionArgs) -> list:
             multiple=q.multiple,
             custom=q.custom,
             allow_attachments=q.allow_attachments,
-            requires_confirmation=q.requires_confirmation,
+            requires_confirmation=q.requires_confirmation or any(o.video_seconds for o in q.options),
             detail=({**({"light": {"step_id": q.step_id}} if q.step_id else {}),
+                     **next(({"video_seconds": o.video_seconds, "approve": o.label}
+                             for o in q.options if o.video_seconds), {}),
                      **({"purpose": "review"} if q.purpose == "review" else {})} or None),
         )
         for q in args.questions
@@ -114,12 +94,8 @@ async def execute(args: QuestionArgs, ctx: ToolContext) -> ToolResult:
 
     # Unattended callers (API keys) get a deadline from their key policy;
     # an expired card counts as rejected and the run carries on.
-    expires_at = None
-    timeout = await _interaction_timeout(ctx.session_id)
-    if timeout:
-        from datetime import datetime, timedelta, timezone
-
-        expires_at = datetime.now(timezone.utc) + timedelta(seconds=timeout)
+    from auth.api_key import interaction_deadline_for_session
+    expires_at = await interaction_deadline_for_session(ctx.session_id)
 
     answers = await ask(
         session_id=ctx.session_id,

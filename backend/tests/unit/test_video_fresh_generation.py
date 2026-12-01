@@ -184,13 +184,22 @@ async def test_new_take_with_identical_content_reaches_provider(generation, scop
 
 @pytest.mark.parametrize("completed", [False, True])
 async def test_retry_same_key_never_submits_or_copies_again(generation, completed):
-    ctx = await _context()
+    ctx = replace(await _context(), message_id="original-assistant-step")
     first = await vp.execute_generate(generation.args, ctx)
     if completed:
         await _complete(first, ctx)
+    reader = vp.video_generate_tool.interrupted_receipt
+    receipt = await reader(generation.args.model_dump(), ctx, "original")
+    assert receipt.metadata["job_id"] == first.metadata["job_id"] and receipt.metadata["do_not_retry"]
+    assert bool(receipt.metadata.get("pending")) is not completed
+    assert receipt.metadata["status"] == ("completed" if completed else "queued")
+    assert await reader(generation.args.model_dump(), replace(ctx, session_id="unrelated"), "original") is None
     # Even an explicit second-take flag cannot defeat same-key idempotency.
     retry = await vp.execute_generate(generation.args.model_copy(update={"allow_duplicate": True}),
-                                      replace(ctx, session_id="new-" + ctx.session_id))
+                                      replace(ctx, session_id="new-" + ctx.session_id, message_id="retry-step"))
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, first.metadata["job_id"])
+        assert job.request_data["submit_message_id"] == ctx.message_id
     assert retry.metadata["idempotent_reuse"] is True
     assert retry.metadata["job_id"] == first.metadata["job_id"]
     assert len(generation.calls) == 1
@@ -332,3 +341,15 @@ async def test_same_input_under_new_lease_recovers_paid_shot_with_new_key(genera
         if second is not None:
             await second.release(session_status="idle")
         await first.release(session_status="idle")
+
+
+async def test_final_clip_is_a_durable_delivery_choice_outside_the_paid_request(generation):
+    ctx = await _context()
+    final_args = generation.args.model_copy(update={"final_clip": True})
+    first = await vp.execute_generate(final_args, ctx)
+    assert first.metadata["status"] == "queued", first.output
+    job = await vp._owned_job(first.metadata["job_id"], ctx, "segment")
+    assert job.request_data["final_clip"] is True
+    retry = await vp.execute_generate(generation.args, ctx)
+    assert retry.metadata["job_id"] == job.id and retry.metadata["idempotent_reuse"]
+    assert len(generation.calls) == 1 and b"final_clip" not in generation.calls[0].content

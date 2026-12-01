@@ -187,7 +187,7 @@ async def test_core_memories_say_each_fact_once_and_leave_style_to_the_users_sec
 
 
 async def test_the_assistant_files_how_to_talk_as_style(monkeypatch):
-    from assistant import memory_tools
+    from assistant.tools import memory as memory_tools
     from assistant.service import ensure_main_session
     from tests.unit.test_assistant_foundation import accounts
     from tests.unit.test_assistant_sessions_v2 import main_turn

@@ -155,7 +155,9 @@ class _QuestionDockState extends ConsumerState<QuestionDock> {
           await pending.refreshQuestions();
         } else {
           final message = i18n.t(
-            apiErrorOf(error)?.code == 'ASSISTANT_SEND_UNCERTAIN'
+            apiErrorOf(error)?.code == 'VIDEO_REVIEW_PRICE_CHANGED'
+                ? 'chat:question.videoPriceChanged'
+                : apiErrorOf(error)?.code == 'ASSISTANT_SEND_UNCERTAIN'
                 ? 'chat:assistant.requests.replyUncertain'
                 : code == 409
                 ? 'chat:question.conflict'

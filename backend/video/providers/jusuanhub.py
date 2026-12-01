@@ -15,14 +15,31 @@ SIZE_LIMITS_MIB = {"first_frame": 16, "last_frame": 16, "reference_image": 30,
                    "reference_video": 50, "reference_audio": 15}
 
 
+MAX_IMAGES = 9
+MAX_VIDEOS = 1
+MAX_AUDIO = 3
+MAX_INPUTS = 12
+MAX_PROMPT = 7000
+DURATION = (5, 15)
+MAX_TOTAL_MIB = 128
+
+
+def model_guidance() -> str:
+    sizes = ", ".join(f"{role}={limit}" for role, limit in SIZE_LIMITS_MIB.items())
+    return ("first_frame plus optional last_frame OR visual/audio references; no mixing; "
+            f"image<={MAX_IMAGES} ({MAX_IMAGES - 1} with video), video<={MAX_VIDEOS}, audio<={MAX_AUDIO}, total<={MAX_INPUTS}; "
+            f"audio requires a visual reference; prompt<={MAX_PROMPT}; native audio and no watermark; "
+            f"file limits in MiB: {sizes}; combined<={MAX_TOTAL_MIB} MiB")
+
+
 def validate(*, resolution, ratio, duration, generate_audio, watermark, input_mimes,
              roles, prompt):
-    if resolution not in RESOLUTIONS or ratio not in RATIOS or not 5 <= duration <= 15:
+    if resolution not in RESOLUTIONS or ratio not in RATIOS or not DURATION[0] <= duration <= DURATION[1]:
         raise VideoRequestError("星海云 H3 V2 支持 544p、768p、1080p，固定画幅和 5–15 秒时长。")
     if watermark or not generate_audio:
         raise VideoRequestError("星海云 H3 V2 生成带原生音轨的无水印视频，暂不支持静音或水印开关。")
-    if prompt is not None and (not prompt.strip() or len(prompt) > 7000):
-        raise VideoRequestError("星海云 H3 提示词需要 1–7000 个字符。")
+    if prompt is not None and (not prompt.strip() or len(prompt) > MAX_PROMPT):
+        raise VideoRequestError(f"星海云 H3 提示词需要 1–{MAX_PROMPT} 个字符。")
     if len(roles) != len(input_mimes):
         raise VideoRequestError("每份星海云 H3 参考素材都需要指定角色。")
     counts = Counter(roles)
@@ -33,9 +50,9 @@ def validate(*, resolution, ratio, duration, generate_audio, watermark, input_mi
     if FRAME_ROLES & counts.keys():
         if counts.keys() - FRAME_ROLES or counts["first_frame"] != 1 or counts["last_frame"] > 1:
             raise VideoRequestError("星海云 H3 首尾帧模式需要一张首帧和至多一张尾帧，不能混用全能参考。")
-    elif (counts["reference_video"] > 1 or counts["reference_audio"] > 3
-          or counts["reference_image"] > 9 - counts["reference_video"] or len(roles) > 12):
-        raise VideoRequestError("星海云 H3 全能参考最多 1 段视频、3 段音频和 12 份素材。图片最多 9 张，有视频时最多 8 张。")
+    elif (counts["reference_video"] > MAX_VIDEOS or counts["reference_audio"] > MAX_AUDIO
+          or counts["reference_image"] > MAX_IMAGES - counts["reference_video"] or len(roles) > MAX_INPUTS):
+        raise VideoRequestError(f"星海云 H3 全能参考最多 {MAX_VIDEOS} 段视频、{MAX_AUDIO} 段音频和 {MAX_INPUTS} 份素材。图片最多 {MAX_IMAGES} 张，有视频时最多 {MAX_IMAGES - 1} 张。")
     elif counts["reference_audio"] and not (counts["reference_image"] or counts["reference_video"]):
         raise VideoRequestError("星海云 H3 的参考音频需要搭配参考图或参考视频。")
 
@@ -43,7 +60,7 @@ def validate(*, resolution, ratio, duration, generate_audio, watermark, input_mi
 def validate_sizes(inputs, roles):
     sizes = [row.size for row in inputs]
     if any(not 0 < size <= SIZE_LIMITS_MIB[role] * 1024**2
-           for size, role in zip(sizes, roles, strict=True)) or sum(sizes) > 128 * 1024**2:
+           for size, role in zip(sizes, roles, strict=True)) or sum(sizes) > MAX_TOTAL_MIB * 1024**2:
         raise VideoRequestError("参考素材超出星海云 H3 的单文件大小限制或 128 MiB 总大小限制。")
 
 

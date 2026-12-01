@@ -146,15 +146,10 @@ VideoRefRole = Literal[
 class VideoInputRef(BaseModel):
     """One input asset, optionally with the role it plays in the shot."""
 
-    asset_id: str = Field(max_length=512, description=(
-        "Copy the exact asset ID from the tool result, or use its exact filename when "
-        "unique in this conversation. If validation suggests matches, verify the frame by name."
-    ))
-    #: Omitted: inferred from the mime type. Audio must say its role.
+    asset_id: str = Field(max_length=512, description="Exact owned ID or unique conversation filename; verify suggested matches.")
     role: VideoRefRole | None = Field(default=None, description=(
-        "Use the person's intent, never upload count/order: first_frame animates the starting "
-        "image; last_frame pins the ending; reference_image supplies subject/style, not an endpoint. "
-        "RunningHub Turbo requires explicit frame roles, even for one image."
+        "Follow intent: first/last frames pin endpoints; references supply subject or style. "
+        "Always specify frame roles for RunningHub Turbo."
     ))
 
 
@@ -165,8 +160,9 @@ class VideoGenerateArgs(BaseModel):
     job_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=96)]] = Field(
         default_factory=list, max_length=200, description="await_ready: outstanding shots in this conversation.")
     idempotency_key: str | None = Field(default=None, min_length=3, max_length=180, description=(
-        "Stable per take: reuse on retry; change only for a requested fresh take."
+        "Reuse on retry; change only for a requested fresh take."
     ))
+    model_scope: Literal["selected", "available"] = Field(default="available", description="models only: selected narrows to this conversation.")
     # ── describe the shot directly ──
     #: Describe the shot. Supplying it means an open generation.
     prompt: str | None = Field(default=None, min_length=1, max_length=32_000)
@@ -175,29 +171,26 @@ class VideoGenerateArgs(BaseModel):
         default=None,
         max_length=160,
         description=(
-            "The conversation's video model decides by default. Never pick a different model yourself. "
-            "If the user requests a change, submit their selection to show the switch card."
+            "Defaults to the selected model. Request a switch only at the user’s direction."
         ),
     )
     resolution: Literal["480p", "512p", "544p", "720p", "768p", "1080p", "2k"] | None = Field(
         default=None,
         description=(
-            "Use the composer selection and a resolution supported by models."
+            "Use the selected resolution supported by models."
         ),
     )
     ratio: str | None = Field(default=None, max_length=16, description=(
-        "Output aspect ratio. RunningHub Turbo uses adaptive with images and explicit ratio without images."
+        "RunningHub Turbo: adaptive with images, explicit ratio otherwise."
     ))
     #: Seconds, or -1 to let the model choose.
     duration: int | None = Field(default=None, ge=-1, le=300)
     generate_audio: bool | None = None
     h3_profile: Literal["standard", "poster"] | None = Field(default=None, description=(
-        "ComfyUI H3 per shot. Use poster for an animated promotional image with approved lettering. "
-        "Omit for standard action or dialogue."
+        "Direct H3: poster animates approved lettering artwork; omit for ordinary shots."
     ))
     poster_motion_region: list[float] | None = Field(default=None, min_length=4, max_length=4, description=(
-        "Direct H3 poster only, with identical first and last artwork. Normalized [left, top, width, height] "
-        "selects the part to animate. Keep approved text outside this rectangle. Omit for full-frame movement."
+        "Direct H3 poster, identical endpoints: normalized [left, top, width, height] to animate; keep text outside."
     ))
     #: The words heard in this shot. Without them a model that generates audio
     #: improvises: wrong words, a closed mouth, lips no dub can match.
@@ -205,7 +198,7 @@ class VideoGenerateArgs(BaseModel):
         "Verbatim dialogue for a speaking shot. On ComfyUI H3 use native <d> tags in prompt. Avoid @."
     ))
     no_speech: bool = Field(default=False, description=(
-        "The shot has no spoken words."
+        "True for a silent or ambience-only shot."
     ))
     watermark: bool | None = None
     #: Reuse one seed to hold a look steady across separate shots. 0 means
@@ -217,8 +210,9 @@ class VideoGenerateArgs(BaseModel):
     #: attach order is completion order; without this the chat labels whichever
     #: finished second "第 2 段" no matter which shot it actually is.
     shot: int | None = Field(default=None, ge=1, le=200)
+    final_clip: bool = Field(default=False, description="Submit: true for a finished single clip. Omit for editing, overlay or assembly.")
     input_assets: list[VideoInputRef] = Field(default_factory=list, max_length=8, description=(
-        "Owned asset IDs with explicit roles. Check models for supported combinations of frames and references."
+        "Owned references and frames; models lists supported combinations."
     ))
     allow_duplicate: bool = Field(default=False, description=(
         "Allow a requested new take before identical work finishes. Requires a new key."
@@ -226,7 +220,7 @@ class VideoGenerateArgs(BaseModel):
     #: For action="fetch": the owned asset to deliver to the workspace.
     #: For action="attach": the owned asset to show again on this reply.
     asset_id: str | None = Field(default=None, max_length=512)
-    wait_seconds: float = Field(default=25.0, ge=0.0, le=25.0)
+    wait_seconds: video_ready.WaitLimit = None
     after_version: int = Field(default=0, ge=0)
     #: Increment on every wait call, so repeated bounded waits are explicit
     #: rather than an accidental loop. On polling_paused=true, end the run and
@@ -727,9 +721,7 @@ async def _resolve_open_submission(
         model = selected_model or requested_model
         resolution = selected_resolution or requested_resolution
     else:
-        locked = (video_model_card.VideoChoice(
-                      selected_model, selected_resolution or video_model_card.default_resolution(config, selected_model))
-                  if selected_model else video_model_card.default_choice(config))
+        locked = video_model_card.session_choice(config, selected_model, selected_resolution)
         wanted_model = requested_model or locked.model
         wanted = video_model_card.VideoChoice(
             wanted_model,
@@ -804,6 +796,8 @@ async def _resolve_open_submission(
             prompt = prompt.replace(marker, marker + " " + direction, 1)
         else:
             prompt = direction + prompt
+    if args.final_clip and (args.shot is not None or getattr(ctx, "guided_video_render", False)):
+        raise _RequestError("A production shot is source material. Omit final_clip and continue with the approved edit.")
     if run.get("perfect_film") is False and args.action == "submit" and run.get("job_prefix"):
         # One stable slot per shot makes concurrent/resumed direct submissions idempotent.
         suffix = (args.idempotency_key or "").removeprefix(run["job_prefix"] + ":")
@@ -1016,7 +1010,7 @@ def _availability_text(mark: dict[str, Any]) -> str:
     return f"暂不可用（{when}服务商未受理：{reason}）; do not pick it without asking the person"
 
 
-def _model_capability_lines(config, unavailable: dict[str, dict[str, Any]] | None = None) -> list[str]:
+def _model_capability_lines(config, unavailable: dict[str, dict[str, Any]] | None = None, *, only_model: str | None = None) -> list[str]:
     """The declared registry, rendered for the agent.
 
     The relay publishes no model or pricing endpoint, so this registry is the
@@ -1026,6 +1020,7 @@ def _model_capability_lines(config, unavailable: dict[str, dict[str, Any]] | Non
     settings = config.video_generation
     lines = [f"default_model={settings.model}", ""]
     from core.model_tiers import VIDEO_QUALITY_LABELS, video_quality
+    from video.catalog import model_specs
     from video.providers.router import effective_reference_support, selectable_video_models
 
     presets = product_presets(config)
@@ -1033,6 +1028,8 @@ def _model_capability_lines(config, unavailable: dict[str, dict[str, Any]] | Non
     if product_tiers:
         lines.append("Use the tier and quality labels in user-facing text. IDs and resolution values are tool inputs.")
     for entry in selectable_video_models(settings):
+        if only_model is not None and entry.id != only_model:
+            continue
         preset = product_tiers.get(entry.id)
         if presets is not None and preset is None:
             continue
@@ -1044,17 +1041,22 @@ def _model_capability_lines(config, unavailable: dict[str, dict[str, Any]] | Non
             parts.append(f"name={entry.name}")
         if entry.tier and not preset:
             parts.append(f"tier={entry.tier}")
-        resolutions = preset.resolutions if preset else entry.resolutions
+        specs = model_specs(entry, config, preset)
+        if not specs["available"]:
+            continue
+        resolutions = specs["resolutions"]
         if resolutions:
             parts.append(f"resolutions={'/'.join(resolutions)}")
         if preset:
             parts.append("qualities=" + "/".join(VIDEO_QUALITY_LABELS[video_quality(res)] for res in resolutions))
-        if entry.ratios:
-            parts.append(f"ratios={'/'.join(entry.ratios)}")
-        if entry.duration_range:
-            low, high = entry.duration_range
+        if specs["ratios"]:
+            parts.append("ratios=" + "/".join(specs["ratios"]))
+        if specs["duration"]:
+            low, high = specs["duration"]
             parts.append(f"duration={low}-{high}s")
-        if entry.supports_smart_duration:
+        elif specs["max_duration"]:
+            parts.append(f"max_duration={specs['max_duration']}s")
+        if specs["smart_duration"]:
             parts.append("duration=-1 ok")
         capabilities = [
             name
@@ -1069,38 +1071,9 @@ def _model_capability_lines(config, unavailable: dict[str, dict[str, Any]] | Non
         ]
         if capabilities:
             parts.append(f"supports={', '.join(capabilities)}")
-        if entry.channel == "runninghub":
-            parts.append(
-                "routing=resolve conversation intent first; no assets: text-to-video; explicit first_frame plus optional "
-                "last_frame: image-to-video; generic/multi-image references unsupported; never infer frame roles from "
-                "count/order; frames inherit their picture ratio, and the backend pads or compresses a provider-only "
-                "copy when needed; prompt<=2048 characters"
-            )
-        if entry.channel == "comfyui":
-            from video.providers.comfyui import direct_endpoint
-
-            provider = config.provider.get(entry.provider or (settings.channel_providers or {}).get("comfyui", ""))
-            if provider and provider.options.get("workers"):
-                parts.append("routing=Short Drama Workbench Hybrid, 10 steps or poster 12; supports first/last frames, visual/audio references and poster_motion_region")
-            elif provider and direct_endpoint(provider.base_url):
-                parts.append("routing=Turbo FL2VA 8 steps for text or optional first_frame/last_frame; "
-                             "Ref2VA 4 steps for reference_image/video/audio, optionally combined with first_frame "
-                             "and last_frame in the same shot; anchors do not consume R2V Picture slots. "
-                             "Gallery templates use Hybrid B25-49 throughout: 10 steps for action, 12 for poster. "
-                             "For identical poster endpoints, poster_motion_region selects the rectangle to animate.")
-            else:
-                parts.append("routing=workbench 10 steps; first_frame plus optional last_frame OR "
-                             "R2V reference_image/video/audio")
-            parts.append("audio needs a visual input, max 3 audio clips; h3_profile=poster for locked artwork "
-                         "(12 steps); load comfyui-h3 for prompt format")
-        if entry.channel == "dashscope":
-            parts.append("routing=first_frame plus optional last_frame OR reference_image/video/audio; never mix frame roles with reference roles; last_frame requires first_frame; image<=10, video<=5, audio<=5; total reference video/audio duration each<=15s; input+output video duration<=30s; prompt<=20000 characters; output=30fps")
-        if entry.channel == "jusuanhub":
-            parts.append("routing=first_frame plus optional last_frame OR visual/audio references; no mixing; "
-                         "image<=9 (8 with video), video<=1, audio<=3, total<=12; "
-                         "audio requires a visual reference; prompt<=7000; native audio and no watermark")
-        if entry.channel == "sd2" and not reference_support["video"] and entry.supports_reference_video:
-            parts.append("routing=this configured adapter cannot carry video references; do not infer native vendor capabilities or silently extract/rebuild frames")
+        guidance = specs["guidance"]
+        if guidance:
+            parts.append("routing=" + guidance)
         if unavailable and entry.id in unavailable:
             parts.append(f"availability={_availability_text(unavailable[entry.id])}")
         lines.append("  " + "  ".join(parts))
@@ -1109,22 +1082,47 @@ def _model_capability_lines(config, unavailable: dict[str, dict[str, Any]] | Non
     return lines
 
 
-async def _execute_models(ctx: ToolContext) -> ToolResult:
+async def _execute_models(ctx: ToolContext, scope: str) -> ToolResult:
     from core.config import get_config
 
     config = get_config()
     unavailable = await _recently_unavailable_models(config)
-    lines = _model_capability_lines(config, unavailable)
+    from video.tools.model_card import default_choice
     chosen = await _session_video_model_id(ctx)
+    default = None if chosen else default_choice(config)
+    only_model = (chosen or default.model) if scope == "selected" else None
+    lines = _model_capability_lines(config, unavailable, only_model=only_model)
     if chosen:
         lines.insert(1, f"person_selected_model={chosen}")
     else:
-        from video.tools.model_card import default_choice
-        default = default_choice(config)
         lines.insert(1, f"conversation_video_model={default.model} {default.resolution} (default; the first "
                         "submit keeps it for this conversation. Omit model and resolution to use it.)")
     from video.catalog import business_video_tiers, model_options
     models = model_options(config)
+    if only_model is not None:
+        models = [row for row in models if row["id"] == only_model]
+        if not models:
+            lines.append("Selected model is unavailable for new requests.")
+        unavailable = {k: v for k, v in unavailable.items() if k == only_model}
+    from video.providers.router import resolve_route
+    unconfigured = []
+    for model in models:
+        try:
+            route = resolve_route(model["id"], config)
+            if route.allow_submit:
+                continue
+        except (ValueError, RuntimeError, OSError):
+            pass
+        unconfigured.append(model["id"])
+    if unconfigured:
+        lines.append("Routes unavailable for new submissions in this deployment: " + ", ".join(unconfigured))
+    conversation_model = chosen or default.model
+    if len(unconfigured) == len(models):
+        lines.append("No route in this result can generate the requested video. For generation, tell the user "
+                     "the route is unavailable. Do not substitute local rendering or web assets.")
+    elif conversation_model not in {model["id"] for model in models} or conversation_model in unconfigured:
+        lines.append("The conversation's route cannot submit. For generation, tell the user and ask before "
+                     "switching to an available tier. Do not substitute local rendering or web assets.")
     tiers = business_video_tiers(config, models)
     lines.append("business_video_tiers=" + json.dumps(tiers, ensure_ascii=False))
     lines.append("Use business tier names in conversation; preserve exact models internally. Compare supported specifications and materials only; do not quote credits or add a pricing confirmation.")
@@ -1132,7 +1130,7 @@ async def _execute_models(ctx: ToolContext) -> ToolResult:
         title="Video models",
         output="\n".join(lines),
         metadata={"models": [entry["id"] for entry in models],
-                  "unavailable_models": sorted(unavailable)},
+                  "unavailable_models": sorted(unavailable), "unconfigured_models": unconfigured},
     )
 
 
@@ -1299,6 +1297,21 @@ async def _execute_attach(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResu
             output="No ready asset owned by this user matches that id.",
             metadata={"error": True},
         )
+    # A model can retry attachment on the next step even after await_ready
+    # already delivered this clip. Reuse the job's atomic per-turn delivery.
+    from db.base import get_db_session
+    from db.models.video_job import VideoJob
+    if job is None and getattr(asset, "session_id", None) == ctx.session_id:
+        from sqlalchemy import JSON, type_coerce
+        async with get_db_session() as db:
+            job = await db.scalar(select(VideoJob).where(
+                VideoJob.output_asset_id == asset.id, VideoJob.user_id == ctx.user_id, VideoJob.session_id == ctx.session_id,
+                VideoJob.kind == "segment", type_coerce(VideoJob.request_data, JSON)["final_clip"].as_boolean().is_(True)))
+    if job and (job.request_data or {}).get("final_clip") and job.session_id == ctx.session_id:
+        shown = job.status == "completed" and await video_jobs.attach_completed(job, ctx, redeliver=True)
+        receipt = "final_card_shown" if shown else "final_card_pending"
+        return ToolResult(title=asset.name, output=f"delivery={receipt}\nasset_id={asset.id}\nnew_generation=false",
+                          metadata={"asset_id": asset.id, "attached": shown, "delivery": receipt, "error": not shown})
     result = await attach_owned_asset(
         asset,
         ctx,
@@ -1312,8 +1325,6 @@ async def _execute_attach(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResu
         # The job's output is now shown: the conversation listing says so and
         # the completion sweep stops offering it (recovery attached the same
         # three clips once per wake before, 2026-10-26).
-        from db.base import get_db_session
-        from db.models.video_job import VideoJob
         async with get_db_session() as db:
             await db.execute(update(VideoJob).where(
                 VideoJob.output_asset_id == asset.id, VideoJob.user_id == ctx.user_id,
@@ -1507,7 +1518,10 @@ async def _execute_list(ctx: ToolContext) -> ToolResult:
                    if request.get(key) not in (None, "")]
         if ready:
             fields.append(f"asset_id={asset.id}")
-        fields.append(f"shown_in_chat={'true' if job.attached_message_id else 'false'}")
+        shown = bool(job.attached_message_id and job.attached_message_id != video_jobs.DIRECT_CLAIM)
+        fields.append(f"shown_in_chat={'true' if shown else 'false'}")
+        if ready and request.get("final_clip"):
+            fields.append("delivery=final_card_shown" if shown else "delivery=final_card_pending")
         lines.append(" ".join(fields))
         lines.extend(_reuse_origin_lines(job))
         prompt = " ".join(str(job.prompt or "").split())
@@ -1550,7 +1564,7 @@ def _job_flags(job):
 
 async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResult:
     if args.action == "models":
-        return await _execute_models(ctx)
+        return await _execute_models(ctx, args.model_scope)
     if args.action == "prepare_template":
         from video.storyboard_template import prepare
 
@@ -1569,7 +1583,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         return await _execute_list(ctx)
     if args.action == "await_ready":
         ids = list(dict.fromkeys(args.job_ids + ([args.job_id] if args.job_id else [])))
-        jobs = await video_ready.wait_for_ready("segment", ids, ctx)
+        jobs = await video_ready.wait_for_ready("segment", ids, ctx, wait_seconds=args.wait_seconds)
         if isinstance(jobs, ToolResult):
             return jobs
         from video import shot_review
@@ -1579,7 +1593,10 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         for job in jobs:
             receipt = {"job_id": job.id, "shot": (job.request_data or {}).get("shot"), "status": job.status}
             if job.status == "completed":
-                await video_jobs.attach_completed(job, ctx)
+                shown = await video_jobs.attach_completed(job, ctx)
+                receipt["shown_in_chat"] = shown
+                if (job.request_data or {}).get("final_clip"):
+                    receipt["delivery"] = "final_card_shown" if shown else "final_card_pending"
                 receipt["asset_id"] = job.output_asset_id
                 if job.id in reviews:
                     review = reviews[job.id]
@@ -1721,6 +1738,10 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     "request_data": logical_request_data,
                 }
             )
+            # Delivery intent is local job metadata. Retrying a paid request reuses
+            # its original receipt, including its originally agreed presentation.
+            if args.final_clip:
+                request_data["final_clip"] = True
             prompt_hash = None
             if getattr(settings, "dedupe", False):
                 input_digests = await _input_content_digests(inputs, get_oss())
@@ -1804,9 +1825,8 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     transient=ctx.transient_output,
                 )
             if not created:
-                if job.status == "completed":
-                    await video_jobs.attach_completed(job, ctx)
-                lines = _job_lines(job, asset)
+                attached = await video_jobs.attach_completed(job, ctx) if job.status == "completed" else False
+                lines = _job_lines(job, asset, attached=attached)
                 ambiguous_submit = job.status == "submitting" and not job.provider_task_id
                 if ambiguous_submit:
                     lines.extend(
@@ -1925,19 +1945,23 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 log.info("video generation turn interrupted; waiting to persist provider task identity")
                 response, state = await critical_submit
             job = await video_jobs.owned_job(job.id, ctx, "segment")
+            attached = False
             if state == "completed":
                 await ctx.update_output("Provider completed; copying the video to OSS…")
                 job = await video_jobs.finalize_segment(job, response, ctx, settings, target)
                 asset = await video_jobs.job_asset(job)
-                await video_jobs.attach_completed(job, ctx)
+                attached = await video_jobs.attach_completed(job, ctx)
             elif state in {"failed", "cancelled"}:
                 await video_jobs.mark_asset(job.output_asset_id, status="failed")
                 job = await video_jobs.owned_job(job.id, ctx, "segment")
-            lines = _job_lines(job, asset)
+            lines = _job_lines(job, asset, attached=attached)
             if video_ready.managed(job) and job.status not in _SEGMENT_TERMINAL:
                 video_ready.watch(job)
                 if not (job.request_data or {}).get("background_review"):
-                    lines.append("background=true; submit other ready shots and check completed assets. When blocked use await_ready(job_ids=[outstanding IDs]) once.")
+                    if (job.request_data or {}).get("final_clip"):
+                        lines.append("background=true; await_ready(job_id) delivers the final playable card.")
+                    else:
+                        lines.append("background=true; submit other ready shots and check completed assets. When blocked use await_ready(job_ids=[outstanding IDs]) once.")
             if approved.get("dropped"):
                 # Degrading must stay visible: a caller who asked for a seed
                 # deserves to know it was not honoured, even though the shot
@@ -2127,7 +2151,8 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         return ToolResult(title="Video generation cancelled", output="\n".join(_job_lines(job)))
 
     is_wait = args.action == "wait"
-    deadline = asyncio.get_running_loop().time() + (args.wait_seconds if is_wait else 0)
+    wait_seconds = video_ready.SHORT_WAIT_SECONDS if args.wait_seconds is None else args.wait_seconds
+    deadline = asyncio.get_running_loop().time() + (wait_seconds if is_wait else 0)
     version = video_jobs.job_snapshot_version(job)
     timed_out = False
     while job.status not in _SEGMENT_TERMINAL:
@@ -2266,7 +2291,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         )
     transfer_delay = transfer.retry_after(job)
     retry_delay = transfer_delay or round(poll_interval_seconds)
-    lines = _job_lines(job, asset, retry_after=retry_delay)
+    lines = _job_lines(job, asset, retry_after=retry_delay, attached=attached)
     if workspace_path:
         lines.append(f"workspace_path={workspace_path}")
     version = video_jobs.job_snapshot_version(job)
@@ -2565,13 +2590,11 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
 # Keep shared rules here and parameter-specific rules on their fields: both
 # are sent on every request, so repeating the workflow inflates the schema.
 VIDEO_GENERATE_DESCRIPTION = """\
-Generate video. models lists capabilities; validate checks the shot and owned inputs without rendering. \
-prepare_template loads a reusable storyboard and its reference frames. Submit a confirmed shot with a stable idempotency_key. \
-Use exact spoken_line or native H3 <d>[Chinese] …</d>; set no_speech=true for shots without speech. \
-Honor the selected model and asset roles. Clarify ambiguous asset intent; do not add a separate fee confirmation. \
-status without job_id recovers chat jobs. Submit each shot as soon as its frames are ready. When blocked, \
-await_ready(job_ids=[all outstanding IDs]) returns background_review shots together with picture, transcript and timings; ordinary shots return as ready. \
-Use a new key for a requested fresh take. fetch materializes an owned video; attach shows its playable card."""
+models lists capabilities; validate checks a shot without rendering. prepare_template loads a storyboard and frames. \
+Submit each confirmed shot once with an idempotency_key. Clarify ambiguous asset roles. \
+Use spoken_line or native H3 <d>[Chinese] …</d> for dialogue. \
+status without job_id lists chat jobs; await_ready returns receipts for outstanding IDs, including requested reviews. \
+fetch materializes an owned video; attach delivers its playable card."""
 
 VIDEO_TRANSCRIBE_DESCRIPTION = """\
 Transcribe owned audio/video directly using asset_id and idempotency_key. \

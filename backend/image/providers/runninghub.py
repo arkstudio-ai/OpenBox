@@ -30,6 +30,9 @@ from image.providers.failures import (
 
 log = create_logger("tool.image_runninghub")
 
+PIXEL_FORMATS = ("png", "jpeg")
+MAX_VARIANTS = 1
+EDGE_RANGE = (240, 8192)
 _BASE_RATIOS = ("1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "5:4", "4:5", "21:9")
 _TALL_RATIOS = ("1:4", "4:1", "1:8", "8:1")
 _G2_RATIOS = ("empty", "3:2", "1:1", "2:3", "5:4", "4:5", "16:9", "9:16", "21:9", "3:4", "4:3",
@@ -105,7 +108,7 @@ class PlannedRequest:
 def unsupported(model: ImageModel, *, n: int, mask: bool, background: str | None,
                 input_count: int, prompt: str) -> str | None:
     """A request this model cannot take at all, decided before anything is paid."""
-    if n != 1:
+    if n != MAX_VARIANTS:
         return (f"{model.name} makes one image per request; call image_gen once per variant "
                 "(each call is billed separately)")
     if mask:
@@ -160,7 +163,7 @@ def plan_request(model: ImageModel, *, prompt: str, size: str, image_urls: list[
             width, height = (max(240, round(side * scale)) for side in input_size)
         else:
             width, height = 2048, 2048
-        if not (240 <= width <= 8192 and 240 <= height <= 8192):
+        if not (EDGE_RANGE[0] <= min(width, height) and max(width, height) <= EDGE_RANGE[1]):
             raise ImageRequestRefused(f"{model.name} accepts width and height from 240 to 8192 pixels")
         if model.max_pixels and width * height > model.max_pixels:
             # Same shape, the largest that fits: a refused task makes nothing, a slightly smaller image does.
@@ -283,6 +286,8 @@ async def submit_task(route: Any, planned: PlannedRequest) -> str:
     accepted = task_id(raw) if isinstance(raw, dict) else ""
     if not accepted:
         raise RuntimeError("RunningHub accepted the request but returned no taskId")
+    log.info("RunningHub image task accepted task_id=%s model=%s endpoint=%s",
+             accepted, getattr(route, "model", None), planned.endpoint)
     return accepted
 
 

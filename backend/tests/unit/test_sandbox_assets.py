@@ -132,6 +132,13 @@ async def test_attach_runs_end_to_end_and_carries_the_relation(monkeypatch):
     assert saved["part"].relation.ordinal == 7
     assert saved["part"].relation.kind == "video_segment"
 
+    # An acknowledged PUT may still be followed by an empty/truncated object.
+    # Never pin such a card or create a ready asset.
+    saved.clear()
+    with pytest.raises(RuntimeError, match="size does not match"):
+        await module.attach_sandbox_image(ctx, "/workspace/shot1.mp4", "video/mp4", 2000)
+    assert "part" not in saved and "asset" not in saved
+
 
 async def _noop():
     return None

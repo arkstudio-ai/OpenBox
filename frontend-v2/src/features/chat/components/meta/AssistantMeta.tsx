@@ -30,6 +30,7 @@ interface Props {
   messageId: string
   content: string
   usage?: TurnUsage
+  liveStepStart?: string
   reaction?: MessageReaction
   createdAt: string
   streaming: boolean
@@ -44,6 +45,7 @@ export function AssistantMeta({
   messageId,
   content,
   usage,
+  liveStepStart,
   reaction,
   createdAt,
   streaming,
@@ -106,7 +108,7 @@ export function AssistantMeta({
           {!minimal && <div className="flex max-w-full min-w-0 flex-wrap items-center gap-1">
             <ModelBadge sessionId={sessionId} />
             {usage ? <TokenBadge usage={usage} /> : null}
-            <LatencyBadge createdAt={createdAt} streaming={streaming} durationSec={durationSec}
+            <LatencyBadge key={liveStepStart} liveStepStart={liveStepStart} streaming={streaming} durationSec={durationSec}
               completedLabel={completedDurationLabel} />
           </div>}
           <div className="flex max-w-full min-w-0 flex-wrap items-center gap-1">

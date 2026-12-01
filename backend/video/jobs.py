@@ -19,6 +19,7 @@ from video import ready as video_ready, transfer
 from video.providers import generation
 
 log = create_logger("video.jobs")
+DIRECT_CLAIM = "direct-delivery"
 
 
 def _safe_filename(requested: str | None, job_id: str, *, rendered: bool = False) -> str:
@@ -148,6 +149,8 @@ async def create_pending_job(
             return existing, asset, False
 
     job_id = ascending("video")
+    if ctx.message_id:
+        request_data = {**request_data, "submit_message_id": ctx.message_id}
     if not reserve_output:
         # Nothing is produced: transcription of an existing audio asset writes
         # its result into the job row, and reserving an empty asset would leave
@@ -200,15 +203,20 @@ async def create_pending_job(
     name = (
         _safe_audio_filename(filename, job_id)
         if output_mime == "audio/mpeg"
-        else _safe_filename(filename, job_id, rendered=kind == "render")
+        else _safe_filename(filename, job_id, rendered=kind == "render" or bool(request_data.get("final_clip")))
     )
     key = f"assets/{ctx.user_id}/{asset_id}/{name}"
     now = datetime.now(timezone.utc)
     async with get_db_session() as db:
         project_id = ctx.project_id or await _session_project(db, ctx.session_id, ctx.user_id)
         if kind == "segment":
+            from video.review_quote import admit_shot
+            await admit_shot(db, ctx, key=idempotency_key, model=model, request=request_data)
             from video import shot_review
             review = await shot_review.policy(db, ctx, idempotency_key)
+            if request_data.get("final_clip") and (review or production_id or segment_id or request_data.get("shot")):
+                from video.providers.router import VideoRequestError
+                raise VideoRequestError("A production shot cannot be delivered before review and assembly.")
             if review:
                 request_data = {**request_data, "background_review": review}
         asset = FileAsset(
@@ -434,7 +442,7 @@ async def mark_asset(asset_id: str | None, *, status: str, size: int | None = No
             await capture_asset_in_tx(db, trace, asset)
 
 
-async def attach_completed(job, ctx: ToolContext, *, claimed_as: str | None = None) -> bool:
+async def attach_completed(job, ctx: ToolContext, *, claimed_as: str | None = None, redeliver: bool = False) -> bool:
     """``claimed_as``: the placeholder a direct delivery put in ``attached_message_id`` before it wrote its
     messages (video/job_recovery.py), so two sweeps never post the same video twice."""
     from light import remake_case, wan_story
@@ -448,109 +456,113 @@ async def attach_completed(job, ctx: ToolContext, *, claimed_as: str | None = No
             run = ((session.light_production or {}).get("run") or {}) if session else {}
         if not wan_story.is_complete_cut(run, job):
             return False
-    if not job.output_asset_id or not ctx.message_id or job.attached_message_id:
-        return bool(job.attached_message_id)
+    if not job.output_asset_id or not ctx.message_id:
+        return False
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
     from db.models.video_production import VideoProduction, VideoSegment
     from db.models.video_job import VideoJob
     from models.message import FilePart, FileRelation
-    from session.session import save_part
+    from session.agent_event_log import prepare_agent_event_write
+    from session.session import save_part_locked
 
-    claimed = False
-    async with get_db_session() as db:
-        result = await db.execute(
-            update(VideoJob)
-            .where(VideoJob.id == job.id, VideoJob.attached_message_id.is_(None) if claimed_as is None
-                   else VideoJob.attached_message_id == claimed_as)
-            .values(attached_message_id=ctx.message_id, updated_at=datetime.now(timezone.utc))
-        )
-        claimed = result.rowcount == 1
-        asset = await db.get(FileAsset, job.output_asset_id)
-        production = (
-            await db.get(VideoProduction, job.production_id)
-            if job.production_id
-            else None
-        )
-        segment = (
-            await db.get(VideoSegment, job.segment_id)
-            if job.segment_id
-            else None
-        )
-    if not claimed:
-        return True
-    if not asset:
-        await update_job(job.id, attached_message_id=None)
-        return False
+    final = job.kind != "segment" or bool((job.request_data or {}).get("final_clip"))
     try:
-        await save_part(
-            FilePart(
-                path=f"/workspace/generated_videos/{asset.name}",
-                mime_type=asset.mime,
-                asset_id=asset.id,
-                oss_key=asset.oss_key,
-                size=asset.size,
-                transient=False,
-                relation=FileRelation(
-                    source_part_id=ctx.part_id or None,
-                    group_id=(
-                        f"video:{job.production_id}:segment:{job.segment_id}"
-                        if job.kind == "segment" and job.segment_id
-                        else f"video:{job.production_id or job.id}:final"
-                    ),
-                    role="intermediate" if job.kind == "segment" else "final",
-                    kind="video_segment" if job.kind == "segment" else "video_final",
-                    label=(production.title if production else asset.name),
-                    caption=(
-                        segment.script_text
-                        if segment
-                        else ((production.brief or production.title) if production else None)
-                    ),
-                    ordinal=(
-                        segment.ordinal
-                        if segment
-                        else (job.request_data or {}).get("shot")
-                    ),
-                    revision=segment.revision if segment else None,
-                    metadata={
-                        "production_id": job.production_id,
-                        "segment_id": job.segment_id,
-                        "job_id": job.id,
-                        "transcript": segment.transcript_text if segment else None,
-                        "stt_verdict": segment.stt_verdict if segment else None,
-                        "stt_similarity": segment.stt_similarity if segment else None,
-                        "subtitles": (
-                            bool((job.request_data or {}).get("subtitles"))
-                            if job.kind == "render"
-                            else None
+        async with get_db_session() as db:
+            session = await prepare_agent_event_write(db, session_id=ctx.session_id, user_id=ctx.user_id, run_fence=ctx.run_fence)
+            stored = await db.scalar(select(VideoJob).where(VideoJob.id == job.id, VideoJob.user_id == ctx.user_id,
+                VideoJob.session_id == ctx.session_id).with_for_update())
+            if stored is None:
+                return False
+            if claimed_as is not None and stored.attached_message_id != claimed_as:
+                return False
+            if stored.attached_message_id and claimed_as is None:
+                if stored.attached_message_id == DIRECT_CLAIM:
+                    return False
+                if not redeliver or await _delivered_in_turn(db, ctx, stored.output_asset_id):
+                    return True
+            asset = await db.get(FileAsset, job.output_asset_id)
+            if not asset or asset.is_deleted:
+                return False
+            production = await db.get(VideoProduction, job.production_id) if job.production_id else None
+            segment = await db.get(VideoSegment, job.segment_id) if job.segment_id else None
+            if not stored.attached_message_id or claimed_as:
+                stored.attached_message_id = ctx.message_id
+                stored.updated_at = datetime.now(timezone.utc)
+            await save_part_locked(db, session,
+                FilePart(
+                    path=f"/workspace/generated_videos/{asset.name}",
+                    mime_type=asset.mime,
+                    asset_id=asset.id,
+                    oss_key=asset.oss_key,
+                    size=asset.size,
+                    transient=False,
+                    relation=FileRelation(
+                        source_part_id=ctx.part_id or None,
+                        group_id=(
+                            f"video:{job.production_id}:segment:{job.segment_id}"
+                            if job.kind == "segment" and job.segment_id
+                            else f"video:{job.production_id or job.id}:final"
                         ),
-                        "render_engine": (
-                            (job.request_data or {}).get("render_engine")
-                            if job.kind == "render"
-                            else None
+                        role="final" if final else "intermediate",
+                        kind="video_final" if final else "video_segment",
+                        label=(production.title if production else asset.name),
+                        caption=(
+                            segment.script_text
+                            if segment
+                            else ((production.brief or production.title) if production else None)
                         ),
-                    },
+                        ordinal=(
+                            segment.ordinal
+                            if segment
+                            else (job.request_data or {}).get("shot")
+                        ),
+                        revision=segment.revision if segment else None,
+                        metadata={
+                            "production_id": job.production_id,
+                            "segment_id": job.segment_id,
+                            "job_id": job.id,
+                            "transcript": segment.transcript_text if segment else None,
+                            "stt_verdict": segment.stt_verdict if segment else None,
+                            "stt_similarity": segment.stt_similarity if segment else None,
+                            "subtitles": (
+                                bool((job.request_data or {}).get("subtitles"))
+                                if job.kind == "render"
+                                else None
+                            ),
+                            "render_engine": (
+                                (job.request_data or {}).get("render_engine")
+                                if job.kind == "render"
+                                else None
+                            ),
+                        },
+                    ),
+                    session_id=ctx.session_id,
+                    message_id=ctx.message_id,
                 ),
-                session_id=ctx.session_id,
-                message_id=ctx.message_id,
-            ),
-            is_new=True,
-            user_id=ctx.user_id,
-            run_fence=ctx.run_fence,
-        )
+                is_new=True, user_id=ctx.user_id, run_fence=ctx.run_fence,
+            )
         return True
     except (RunRevoked, LeaseLostError):
-        # No part was saved. Release the claim so the run that owns the
-        # conversation can still attach this finished video to its reply.
-        try:
-            await update_job(job.id, attached_message_id=None)
-        except Exception:
-            log.warning("could not release the chat attachment claim of %s", job.id, exc_info=True)
         raise
     except Exception:
-        await update_job(job.id, attached_message_id=None)
         log.warning("video asset saved but chat attachment failed", exc_info=True)
         return False
+
+
+async def _delivered_in_turn(db, ctx, asset_id: str) -> bool:
+    """A later human request may re-deliver the same asset to a new turn."""
+    from sqlalchemy import JSON, func, type_coerce
+    from db.models.message import Message
+    from db.models.part import Part
+    turn = select(func.coalesce(Message.parent_id, Message.id)).where(Message.id == ctx.message_id,
+        Message.session_id == ctx.session_id, Message.user_id == ctx.user_id).scalar_subquery()
+    data = type_coerce(Part.data, JSON)
+    delivered = select(Part.id).join(Message, Part.message_id == Message.id).where(
+        Part.session_id == ctx.session_id, Part.user_id == ctx.user_id, Part.type == "file",
+        data["asset_id"].as_string() == asset_id, data["relation"]["role"].as_string() == "final",
+        func.coalesce(Message.parent_id, Message.id) == turn)
+    return bool(await db.scalar(select(delivered.exists())))
 
 
 def content_hash(value: Any) -> str:

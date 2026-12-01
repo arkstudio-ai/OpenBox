@@ -10,6 +10,8 @@ import shlex
 
 from pydantic import BaseModel, Field, model_validator
 
+from agent.driver import LeaseLostError
+from agent.extensions import stops_tool_call
 from question.runtime import RunRevoked
 from core.log import create_logger
 from tool.framework.tool import ToolResult, ToolContext, define_tool
@@ -93,7 +95,10 @@ async def execute(args: ShareFileArgs, ctx: ToolContext) -> ToolResult:
             metadata={"error": True},
         )
     lines = probe.stdout.strip().splitlines()
-    size = int(lines[0]) if lines and lines[0].isdigit() else 0
+    if not lines or not lines[0].isascii() or not lines[0].isdigit():
+        return ToolResult(title=f"Cannot read {path}", output="The desktop did not report the file size.",
+                          metadata={"error": True, "failure_code": "file_probe_incomplete"})
+    size = int(lines[0])
     mime = (lines[1].strip() if len(lines) > 1 else "") or "application/octet-stream"
     if size > _MAX_BYTES:
         return ToolResult(
@@ -114,10 +119,11 @@ async def execute(args: ShareFileArgs, ctx: ToolContext) -> ToolResult:
             relation_label=name,
             pin_part=args.attach,
         )
-    except RunRevoked:
-        raise
-    except Exception as e:
-        return ToolResult(title=f"Upload failed: {path}", output=str(e)[:300], metadata={"error": True})
+    except Exception as exc:
+        if isinstance(exc, (RunRevoked, LeaseLostError)) or stops_tool_call(exc):
+            raise
+        return ToolResult(title=f"Upload failed: {path}", output="Could not confirm the file attachment.",
+                          metadata={"error": True, "failure_code": "file_attachment_failed"})
 
     from sandbox.managed_cache import enabled as managed_cache_enabled
     if managed_cache_enabled():

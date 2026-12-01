@@ -164,7 +164,7 @@ class PlacementProjectName:
 
     def prepare(self, row, answers, value):
         from assistant.placement import KIND, new_project_option
-        from assistant.project_tools import MAX_NAME, _clean
+        from assistant.tools.projects import MAX_NAME, _clean
         placement = (row.continuation or {}).get(KIND)
         name = _clean(value)
         if (not placement or new_project_option(placement) is None

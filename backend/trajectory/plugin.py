@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import os
 
+from agent.extensions import CallWrapper
 from core.log import create_logger
 
 # These lifecycle lines kept the logger they had in main.py.
@@ -268,13 +269,14 @@ class TrajectoryCalls:
 class TrajectoryPlugin:
     name = "trajectory"
 
-    def __init__(self) -> None:
+    def __init__(self, *, call_wrapper: CallWrapper | None = None) -> None:
+        self._call_wrapper = call_wrapper
         self._mode: str | None = None
 
     def register(self, registry) -> None:
         from trajectory.latency import TrajectoryTiming
         registry.set_recorder(TrajectoryRecorder())
-        registry.set_call_wrapper(TrajectoryCalls())
+        registry.set_call_wrapper(TrajectoryCalls() if self._call_wrapper is None else self._call_wrapper)
         registry.set_timing(TrajectoryTiming())
 
     def mount(self, app) -> None:

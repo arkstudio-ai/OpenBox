@@ -473,3 +473,23 @@ def test_suggestions_are_never_replayed_into_main_model():
     ])
     replay = json.dumps(_to_llm_messages([msg]))
     assert "Final answer" in replay and "context_summary" not in replay and "精简开头" not in replay
+
+
+@pytest.mark.parametrize(("choice", "expected"), [("", "low"), ("medium", "medium"), ("off", "low")])
+async def test_auxiliary_effort_is_supported_and_independent_of_deep_chat(chat, monkeypatch, choice, expected):
+    monkeypatch.setattr(suggestions, "get_config", lambda: OpenBoxConfig(suggestion_variant=choice))
+    await suggestions.generate_suggestions(chat[2], await completed(chat), "openai/gpt-6.2-sol")
+    assert chat[4][0]["variant"] == expected
+
+
+def test_only_unadorned_human_greetings_are_eligible():
+    from agent.input_origin import is_plain_greeting
+    msg = MessageWithParts(id="m", session_id="s", role="user", parts=[
+        TextPart(text="您好！", origin="human", origin_ref={"entrypoint": "session_prompt"})])
+    assert is_plain_greeting(msg)
+    for text in ("好的", "你好，查一下天气", "你好！帮我写个脚本"):
+        assert not is_plain_greeting(msg.model_copy(update={"parts": [msg.parts[0].model_copy(update={"text": text})]}))
+    for update in ({"origin_ref": {"entrypoint": "session_prompt", "selected_skills": ["hello"]}},
+                   {"synthetic": True}, {"origin": "assistant_delegation"}):
+        assert not is_plain_greeting(msg.model_copy(update={"parts": [msg.parts[0].model_copy(update=update)]}))
+    assert not is_plain_greeting(msg.model_copy(update={"parts": msg.parts * 2}))

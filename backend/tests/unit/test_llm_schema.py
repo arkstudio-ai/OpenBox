@@ -127,7 +127,6 @@ def test_permanent_media_tool_schemas_fit_the_request_budget():
 
         assert schema["type"] == "object", name
         assert schema["properties"], name
-        assert schema["required"], name
         assert "$ref" not in json.dumps(schema), name
 
     assert sum(sizes.values()) <= 10_000, sizes
@@ -143,7 +142,12 @@ def test_permanent_media_tool_schemas_fit_the_request_budget():
         assert schemas[name]["required"] == ["action"]
         assert set(schemas[name]["properties"]["action"]["enum"]) == actions
 
-    assert schemas["image_gen"]["required"] == ["prompt"]
+    image = get_tool("image_gen").parameters
+    assert set(schemas["image_gen"]["properties"]["action"]["enum"]) == {"models", "validate", "generate"}
+    assert image.model_validate({"action": "models"}).prompt is None
+    for action in ("validate", "generate"):
+        with pytest.raises(ValueError, match="require a prompt"):
+            image.model_validate({"action": action})
     assert schemas["image_gen"]["properties"]["n"]["minimum"] == 1
     assert schemas["image_gen"]["properties"]["n"]["maximum"] == 4
     assert schemas["image_gen"]["properties"]["input_images"]["maxItems"] == 16

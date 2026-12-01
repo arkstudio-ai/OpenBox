@@ -34,19 +34,24 @@ SAME_RESPONSE_SAFE_TOOL_IDS_V1 = frozenset({
     "todo_read",
 })
 
-BUILD_RESIDENT_IDS = frozenset({
+# Explicit memory reads and discovery slots must also work for custom presets
+# without a searchable catalogue. The caller's admission still filters them.
+MEMORY_READ_IDS = frozenset({
+    "memory_prepare", "memory_search", "memory_read_sources", "memory_read_more", "current_task_state",
+})
+ALWAYS_DIRECT_IDS = MEMORY_READ_IDS | {"capability_search", "skill_search"}
+
+BUILD_RESIDENT_IDS = ALWAYS_DIRECT_IDS | {
     "bash",
     "read",
     "write",
     "glob",
     "grep",
     "skill",
-    "skill_search",
     "question",
     "task",
-    "capability_search",
-    "memory_prepare", "memory_search", "memory_read_sources", "memory_read_more", "current_task_state", "memory_forget",
-})
+    "memory_forget",
+}
 
 _TURN_RESEARCH_TOOLS = frozenset({
     "web_search", "web_fetch", "view_image", "browser_action", "todo_write", "todo_read", "share_file",
@@ -59,9 +64,9 @@ class RevealBudgetExceeded(ValueError):
 
 AGENT_RESIDENT_IDS: Mapping[str, frozenset[str]] = MappingProxyType({
     "build": BUILD_RESIDENT_IDS,
-    "plan": frozenset({"bash", "read", "glob", "grep", "question", "plan_exit", "memory_prepare", "memory_search", "memory_read_sources", "memory_read_more", "current_task_state"}),
+    "plan": MEMORY_READ_IDS | {"bash", "read", "glob", "grep", "question", "plan_exit"},
     "explore": frozenset({"bash", "read", "glob", "grep"}),
-    "general": frozenset({"bash", "read", "glob", "grep", "skill", "skill_search", "memory_prepare", "memory_search", "memory_read_sources", "memory_read_more", "current_task_state"}),
+    "general": MEMORY_READ_IDS | {"bash", "read", "glob", "grep", "skill", "skill_search"},
 })
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -157,6 +162,8 @@ class ExposureSignals:
     signal_errors: tuple[str, ...] = ()
     # Selects the workspace rollout of resident_tool_promotion.
     workspace_id: str = ""
+    only_standalone_video_jobs: bool = False
+    opening_greeting: bool = False
 
 
 def _normalized_schema(tool: ToolInfo) -> dict:
@@ -419,6 +426,11 @@ def portable_plan(
     """Plan direct/deferred definitions without performing any I/O."""
     eligible = set(catalog.entries)
     direct: set[str] = set(AGENT_RESIDENT_IDS.get(agent_name, frozenset())) & eligible
+    # A new text-only greeting needs no file or delegation schemas. Discovery and
+    # active product packs below still expose tools if this workspace requires them.
+    greeting = signals.opening_greeting and "capability_search" in eligible and agent_name == "build"
+    if greeting:
+        direct.clear()
     reasons: dict[str, str] = {tool_id: "resident" for tool_id in direct}
 
     # A workflow can keep its sole eligible tool available without a discovery step.
@@ -431,12 +443,11 @@ def portable_plan(
     # permission pass allowed them.  Keep them resident for config-defined
     # agents too: a name-based resident table must not make an explicitly
     # allowlisted custom agent unable to discover its own deferred tools.
-    for tool_id in ("capability_search", "skill_search", "memory_prepare", "memory_search", "memory_read_sources", "memory_read_more", "current_task_state"):
-        if tool_id in eligible:
-            direct.add(tool_id)
-            reasons[tool_id] = "resident"
+    always_direct = ALWAYS_DIRECT_IDS & eligible
+    direct.update(always_direct)
+    reasons.update(dict.fromkeys(always_direct, "resident"))
 
-    if editor_id and editor_id in eligible:
+    if not greeting and editor_id and editor_id in eligible:
         direct.add(editor_id)
         reasons[editor_id] = "model_editor"
 
@@ -505,7 +516,7 @@ def portable_plan(
     # resident definitions, the A3 listing and they fit resident_hard_chars,
     # and never in place of another selection. Only an agent that could fetch
     # them through discovery anyway gets them.
-    if "capability_search" in direct and _promotion_enabled(signals):
+    if not greeting and "capability_search" in direct and _promotion_enabled(signals):
         for position, tool_id in enumerate(registered_resident_candidates(), start=1):
             entry = catalog.entries.get(tool_id)
             if entry and entry.source == "builtin" and entry.plane == "platform" and tool_id not in direct:

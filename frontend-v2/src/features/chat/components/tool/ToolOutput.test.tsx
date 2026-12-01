@@ -85,3 +85,8 @@ describe("a memory read's detail", () => {
     expect(screen.getByText('{"status":"ok"}')).toBeTruthy()
   })
 })
+
+it.each(["name", "skill"])("shows the selected workflow from %s on an in-flight Skill call", (field) => {
+  render(<ToolOutput part={takeover({tool: "skill", status: "running", input: {[field]: "poster-maker"}})} />)
+  expect(screen.getByText("poster-maker")).toBeTruthy()
+})

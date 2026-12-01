@@ -63,8 +63,8 @@ run just hangs. When two script attempts in a row time out, take a screenshot wi
 dev-browser; the page kept its state. This works only when the browser is the cloud
 desktop's own — see the skill for the details.
 
-**No browser on the screen at all?** Call `computer` with `action: "open_browser"`, or
-load `skill("dev-browser")` — either one starts it properly. Do NOT go looking for a
+**No browser on the screen at all?** Call `computer` with `action: "open_browser"`
+to open the managed browser explicitly. Do NOT go looking for a
 browser icon in the dock, the launcher or an application menu. That search usually
 fails, and when it succeeds it is worse: a Chrome started from its icon has no
 remote-debugging port, so dev-browser cannot drive it and the real failure surfaces
@@ -73,18 +73,13 @@ time; reopening it is one call, never a hunt.
 
 ## Which browser you are driving
 dev-browser runs in one of two modes, and the user chooses in Settings:
-- **local** — Chrome on this cloud desktop. Always available, but it is not the user's
-  browser: it has none of their logins.
-- **remote** — the user's OWN Chrome, through a browser extension. It carries their real
-  sessions, so it is the only way to reach anything they are logged into.
-`auto` prefers the user's own browser and falls back to the cloud one when the extension
-is not connected. The skill reports the mode it resolved to; check it when the outcome
-depends on identity.
+- **local** (default) — Chrome on this cloud desktop, using the sessions signed into its profile.
+- **remote** — the user's own Chrome, using the sessions signed into the connected profile.
+Both `remote` and `auto` prefer the user's own browser and fall back to the cloud one when the extension
+is not connected. Check the effective mode before account-dependent actions using the relay status command in the skill.
 
-If a task needs the user's own logged-in session (their email, their bank, an account
-only they can reach) and you are running on the cloud browser, stop and ask the user
-whether to connect their own browser or to log in on the cloud one — do not silently
-attempt it and hit a login wall.
+Use an authorized account already signed into the current profile. If a different profile
+or a new login is needed, ask the user which browser to use before switching or signing in.
 
 ## Captcha / risk control: hand off to the user
 Sites stop automation on purpose, and you are not allowed to fight that. Recognise it:
@@ -108,7 +103,7 @@ _TOOL_FIRST = """\
 CRITICAL: Before writing ANY code, check if a built-in tool can solve the task directly:
 - Scheduled/periodic tasks → use `cron` tool (NOT crontab/systemd/code)
 - Web research → use `web_search` / `web_fetch` (NOT writing a scraper)
-- Browser interaction → use `skill("dev-browser")` (NOT writing Puppeteer/Selenium code, NOT clicking pixels with `computer`, NOT launching your own headless browser — the desktop's is already open and the user may be watching it)
+- Browser interaction → use `skill("dev-browser")` (NOT writing Puppeteer/Selenium code, NOT clicking pixels with `computer`, NOT launching your own headless browser — the managed browser uses the configured profile)
 - Desktop GUI outside a browser → use `computer` (NOT xdotool/scrot through bash)
 - File operations → use Read/Edit/Write/Glob/Grep (NOT bash cat/sed/awk)
 Only write code when no built-in tool can accomplish the task."""
@@ -1255,6 +1250,11 @@ def _without_browser_manual(text: str, tools: frozenset[str], *, gate_tool_lines
     return text
 
 
+def _browser_without_skill(tools: frozenset[str]) -> str:
+    # Preserve independent browser/desktop routes and the human-verification rule.
+    return on_demand_internet_and_browser(tools) if has_browser_tools(tools) else _internet_and_browser(tools)
+
+
 def compose_system_prompt(
     model_id: str,
     *,
@@ -1263,6 +1263,7 @@ def compose_system_prompt(
     tool_ids: frozenset[str] | None = None,
     unified: bool = False,
     browser_on_demand: bool = False,
+    browser_skill_available: bool | None = None,
 ) -> str:
     """Base system prompt for ``model_id`` with the given rollout changes.
 
@@ -1270,19 +1271,25 @@ def compose_system_prompt(
     ``tool_ids`` is the agent's eligible tool set (visible or fetchable). It
     must come from the static whitelist after permission filtering, never
     from one step's narrowing, so the text stays stable across steps. When it
-    is None the tool-specific text is left as it is.
+    is None the tool-specific text is left as it is. The runtime supplies
+    ``browser_skill_available`` from the current loader before listing truncation.
 
     ``unified`` (B1) replaces the variant with the one base prompt of
     agent/prompts/base.py; it is always relaxed and consistent, so
     ``relaxed`` and ``consistent`` do not apply to it. ``browser_on_demand``
     (B2) swaps the browser manual for the short browser section in either.
     """
+    tools = SECTION_TOOLS if tool_ids is None else frozenset(tool_ids)
+    # Generic Skill search/load stays eligible when this particular workflow is absent.
+    browser_tools = tools - {"skill"} if browser_skill_available is False else tools
+    legacy_browser = _browser_without_skill if browser_skill_available is False else _internet_and_browser
     if unified:
         return compose_base_prompt(
-            SECTION_TOOLS if tool_ids is None else frozenset(tool_ids),
+            tools,
+            browser_tools=browser_tools,
             one_tool_per_message=_keeps_one_tool(model_id),
             browser_on_demand=browser_on_demand,
-            legacy_browser=_internet_and_browser,
+            legacy_browser=legacy_browser,
         )
     family = prompt_family(model_id)
     text = _FAMILY_PROMPTS[family]
@@ -1291,20 +1298,24 @@ def compose_system_prompt(
     elif relaxed and family == "gemini":
         text = PROMPT_GEMINI_RELAXED
     if browser_on_demand:
-        text = _without_browser_manual(text, SECTION_TOOLS if tool_ids is None else frozenset(tool_ids),
-                                       gate_tool_lines=not (consistent and tool_ids is not None))
+        text = _without_browser_manual(text, browser_tools, gate_tool_lines=not (consistent and tool_ids is not None))
+    elif browser_skill_available is False:
+        text = text.replace(_INTERNET_AND_BROWSER, legacy_browser(browser_tools))
+    if browser_skill_available is False and (not consistent or tool_ids is None):
+        text = text.replace(_TF_PIECES[3], "")
+        text = text.replace(_TRINITY_TOOL_LINE, _trinity_tool_line(SECTION_TOOLS - {"skill"}))
     if not consistent:
         return text
     for old, new in _PATH_EDITS.get(family, ()):
         text = text.replace(old, new)
     if tool_ids is None:
         return text
-    tools = frozenset(tool_ids)
-    text = text.replace(_INTERNET_AND_BROWSER, _internet_and_browser(tools))
-    text = text.replace(_TOOL_FIRST, _tool_first(tools))
+    text = text.replace(_INTERNET_AND_BROWSER, legacy_browser(browser_tools))
+    text = text.replace(_TOOL_FIRST, _tool_first(browser_tools))
     for old, needs, new in _TOOL_GATES.get(family, ()):
-        if not needs <= tools:
-            text = text.replace(old, new(tools) if callable(new) else new)
+        eligible = browser_tools if old == _TRINITY_TOOL_LINE else tools
+        if not needs <= eligible:
+            text = text.replace(old, new(eligible) if callable(new) else new)
     return text
 
 
@@ -1313,6 +1324,7 @@ def get_system_prompt(
     *,
     workspace_id: str | None = None,
     tool_ids: Iterable[str] | None = None,
+    model_invocable_skills: frozenset[str] | None = None,
 ) -> str:
     """Select the model-specific system prompt, honouring the rollout switches.
 
@@ -1329,5 +1341,6 @@ def get_system_prompt(
         consistent=agent_tuning_enabled("consistent_prompt_rules", workspace_id),
         tool_ids=None if tool_ids is None else frozenset(tool_ids),
         unified=agent_tuning_enabled("unified_base_prompt", workspace_id),
+        browser_skill_available=None if model_invocable_skills is None else "dev-browser" in model_invocable_skills,
         browser_on_demand=agent_tuning_enabled("browser_prompt_on_demand", workspace_id),
     )

@@ -11,6 +11,7 @@ from agent.tools.exposure import ExposureSignals, build_eligible_catalog, portab
 from agent.tools.exposure_budget import ExposureBudgets, apply_exposure_budget
 from core.config import AgentTuningConfig, OpenBoxConfig
 from tool.framework.tool import ToolInfo, ToolResult
+from tests.unit.test_durable_questions import state  # noqa: F401
 
 
 class _Args(BaseModel):
@@ -40,7 +41,7 @@ def test_delivery_can_be_requested_after_the_final_card(text, expected):
 def test_production_declarations_keep_the_pack_order_and_recovery_priority():
     table = registered_intent_packs()
     assert table.names == ("planning", "efficiency", "research", "browser", "vision", "delivery",
-                           "automation", "image", "video", "skill_admin")
+                           "automation", "image", "video_clip", "video", "skill_admin")
     assert table.precedence_order[:4] == ("video", "delivery", "browser", "planning")
     assert table.members("video")[:3] == ("video_generate", "share_file", "video_compose")
 
@@ -48,8 +49,32 @@ def test_production_declarations_keep_the_pack_order_and_recovery_priority():
 @pytest.mark.parametrize("signals,expected", [
     (ExposureSignals(user_task_text="修复这个 Python 函数"), ()),
     (ExposureSignals(user_task_text="只加载并总结 video-production skill，不要制作视频"), ()),
-    (ExposureSignals(user_task_text="do not load a skill. Create a video"), ("video",)),
+    (ExposureSignals(user_task_text="do not load a skill. Create a video"), ("video_clip",)),
+    (ExposureSignals(user_task_text="解释一下视频编码是什么"), ()),
+    (ExposureSignals(user_task_text="How does video editing work?"), ()),
+    (ExposureSignals(user_task_text="把刚才的视频再发我"), ("delivery",)),
+    (ExposureSignals(user_task_text="Please resend that video"), ("delivery",)),
+    (ExposureSignals(user_task_text="Explain image compression"), ()),
+    (ExposureSignals(user_task_text="Send that image again"), ("delivery",)),
+    (ExposureSignals(user_task_text="What video models are available to me?"), ("video_clip",)),
+    (ExposureSignals(user_task_text="现在有哪些可用的图片模型"), ("image",)),
+    (ExposureSignals(user_task_text="帮我做一条15秒短视频"), ("video_clip",)),
+    (ExposureSignals(user_task_text="先解释视频编码，再帮我做一个短视频"), ("video_clip",)),
+    (ExposureSignals(user_task_text="帮我做个不要字幕的视频"), ("video_clip",)),
+    (ExposureSignals(user_task_text="禁止生成视频"), ()),
+    (ExposureSignals(user_task_text="刚才的视频为什么那么模糊？"), ()),
+    (ExposureSignals(user_task_text="不要重发刚才的视频，只解释编码是什么"), ()),
+    (ExposureSignals(user_task_text="不要把刚才的视频再发我"), ()),
+    (ExposureSignals(user_task_text="Do not resend the video. Explain how encoding works."), ()),
+    (ExposureSignals(user_task_text="重新生成刚才的视频"), ("video_clip",)),
+    (ExposureSignals(user_task_text="帮我发一下刚才那条视频"), ("delivery",)),
+    (ExposureSignals(user_task_text="给我做一个，15秒短视频"), ("video_clip",)),
+    (ExposureSignals(user_task_text="重发这个视频", attachment_kinds=("video",)), ("delivery",)),
+    (ExposureSignals(user_task_text="重发这张图片", attachment_kinds=("image",)), ("delivery",)),
+    (ExposureSignals(user_task_text="Tạo video 15 giây về chú chó"), ("video_clip",)),
     (ExposureSignals(user_task_text="就这么剪"), ("video",)),
+    (ExposureSignals(user_task_text="帮我做一个15秒多镜头小狗视频"), ("video",)),
+    (ExposureSignals(user_task_text="Make a multi-shot video of a puppy"), ("video",)),
     (ExposureSignals(user_task_text="每天上午 9 点提醒我提交日报"), ("automation",)),
     (ExposureSignals(user_task_text="打开浏览器点击登录"), ("browser",)),
     (ExposureSignals(urls=("https://example.com/docs",)), ("research",)),
@@ -62,6 +87,45 @@ def test_requests_match_the_declared_packs_in_order(signals, expected):
     assert route_explicit_intent_packs(signals) == expected
 
 
+async def test_information_creation_and_redelivery_on_the_model_wire(state, monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    from sqlalchemy import func, select
+
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from db.models.video_job import VideoJob
+    from tests.replay import harness
+
+    asset_id = "asset_original_clip"
+    async with get_db_session() as db:
+        db.add(FileAsset(id=asset_id, user_id=harness.USER, workspace_id="w1", session_id=harness.SESSION,
+                         name="original.mp4", mime="video/mp4", oss_key="owned/original", status="ready",
+                         source="agent", size=16, created_at=datetime.now(timezone.utc)))
+
+    monkeypatch.setattr(harness, "REAL_TOOLS", harness.REAL_TOOLS | {"share_file", "video_generate"})
+    case = {"turns": [
+        {"user": "解释一下视频编码是什么", "replies": [{"text": "视频编码是把画面压缩成可传输的数据。"}]},
+        {"user": "帮我做一条15秒短视频", "replies": [
+            {"tool_calls": [{"id": "models", "name": "video_generate", "arguments": {"action": "models"}}]},
+            {"text": "请确认你想用的档位。"}]},
+        {"user": "把刚才的视频再发我", "replies": [
+            {"tool_calls": [{"id": "deliver", "name": "share_file", "arguments": {"asset_id": asset_id}}]},
+            {"text": "已发送。"}]},
+    ]}
+    run = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+    first_tools = {}
+    for req in run["requests"]:
+        first_tools.setdefault(req["turn"], {tool["function"]["name"] for tool in req["body"]["tools"]})
+    assert "video_generate" not in first_tools[1]
+    assert "video_generate" in first_tools[2]
+    assert "share_file" in first_tools[3] and "video_generate" not in first_tools[3]
+    parts = [part for message in run["messages"] for part in message["parts"]]
+    assert [part["tool"] for part in parts if part["type"] == "tool"] == ["video_generate", "share_file"]
+    assert [part["asset_id"] for part in parts if part["type"] == "file"] == [asset_id]
+    async with get_db_session() as db:
+        assert await db.scalar(select(func.count()).select_from(VideoJob)) == 0
+
+
 def _build_catalog(monkeypatch):
     from agent.agent import AGENTS
     from tool.framework import registry
@@ -71,9 +135,33 @@ def _build_catalog(monkeypatch):
     return build_eligible_catalog(registry.get_tools_for_agent(AGENTS["build"].tools))
 
 
+@pytest.mark.parametrize("request_text", [
+    "我现在是什么视频档位", "帮我生成小狗玩球的视频", "帮我做一个15秒竖屏小狗玩球视频",
+    "Make a 15-second vertical video of a puppy", "Make a video of a puppy playing for 15 seconds",
+])
+def test_simple_video_turn_only_preloads_the_generation_control(monkeypatch, request_text):
+    catalog = _build_catalog(monkeypatch)
+    plan = portable_plan(catalog, agent_name="build", editor_id="edit",
+                         signals=ExposureSignals(user_task_text=request_text))
+    assert "video_generate" in plan.direct_ids
+    assert {"video_compose", "video_analyze", "video_transcribe", "desktop_publish"} <= set(plan.discovery_ids)
+    assert catalog.entries["question"].schema_chars <= ExposureBudgets().single_tool_soft_chars
+
+
+@pytest.mark.parametrize("production, broad", [(False, False), (True, True)])
+def test_standalone_clip_recovery_uses_only_its_control_unless_processing_a_production(monkeypatch, production, broad):
+    catalog = _build_catalog(monkeypatch)
+    signals = ExposureSignals(has_active_video_job=True, only_standalone_video_jobs=True,
+                              has_active_video_production=production)
+    plan = portable_plan(catalog, agent_name="build", signals=signals)
+    assert "video_generate" in plan.direct_ids
+    assert ("video_compose" in plan.direct_ids) is broad
+    assert ("desktop_publish" in plan.direct_ids) is broad
+
+
 def test_production_budget_keeps_the_lead_control_for_a_paid_job(monkeypatch):
     catalog = _build_catalog(monkeypatch)
-    signals = ExposureSignals(user_task_text="每天提醒我", has_active_video_job=True)
+    signals = ExposureSignals(user_task_text="每天提醒我继续制作15秒小狗视频", has_active_video_job=True)
     plan = portable_plan(catalog, agent_name="build", editor_id="edit", signals=signals)
     budget = apply_exposure_budget(catalog, plan)
     assert plan.reasons["cron"] == "intent:automation"

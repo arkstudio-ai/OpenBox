@@ -51,7 +51,7 @@ async def _resolve(session_id: str, question_id: str, identity: dict, answers: l
     except KeyError:
         raise ApiError(404, "NOT_FOUND", "Question not found")
     except (q_mod.QuestionGone, q_mod.QuestionConflict) as exc:
-        raise ApiError(409, "INTERACTION_RESOLVED", str(exc)) from exc
+        raise ApiError(409, getattr(exc, "code", "INTERACTION_RESOLVED"), str(exc)) from exc
     except PlanInsufficientCredits as exc:
         # Confirming the shots + price card commits to the whole plan: the
         # balance must cover it now, not just be above zero.

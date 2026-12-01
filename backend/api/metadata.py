@@ -199,14 +199,7 @@ async def list_agents():
 async def list_skills(current_user: dict = Depends(get_current_user),
                       surface: Literal["workspace", "assistant", "mention"] = "workspace",
                       session_id: str | None = None):
-    """List available skills — container and host merged, container winning.
-
-    The same union the agent's skill tool advertises: showing only the
-    container's list hid host-side skills that the loop could in fact load.
-    Personal skills also have a durable owner snapshot.  Restore missing live
-    copies when possible, but keep the library row visible when the sandbox is
-    offline or restoration fails so downloads do not disappear with compute.
-    """
+    """Resolve callable Skills for the composer or all managed packages for the workspace."""
     from light.video_templates import legacy_skill_names
     from skill.invocation import catalogue_policy
     from skill.precedence import merge_listing, precedence_for
@@ -222,44 +215,41 @@ async def list_skills(current_user: dict = Depends(get_current_user),
     def app_skill(item: dict) -> bool:
         return not any(item.get(key) in template_names for key in ("id", "name", "install_dir", "library_id"))
 
-    def directory(items):
-        if surface == "workspace":
-            return items
-        # Only the winning invocation name belongs in the composer. Management
-        # still needs every installed package, including hidden and shadowed rows.
-        return [{"name": item["name"], "description": item.get("description", ""),
-                 "model_invocable": item.get("model_invocable", True)}
-                for item in items if not item.get("shadowed_by") and item.get("user_invocable", True)]
+    from sandbox.manager import sandbox_manager
 
-    if surface == "assistant":
-        # The fixed entry is passive: desktop discovery/restoration below can
-        # provision compute and upload packages. Its mention menu needs only
-        # durable catalogue metadata, never a live container scan.
-        from skill.skill import list_skills as host_skills
-        from skill.user_library import list_owned_skills
-        owned = [item for item in await list_owned_skills(user_id, workspace_id) if app_skill(item)]
-        host = await host_skills()
-        entries = {skill.name: {"name": skill.name, "description": skill.description,
-                                "model_invocable": getattr(skill, "model_invocable", True),
-                                "user_invocable": getattr(skill, "user_invocable", True)} for skill in host}
-        # Preserve host order. Checkout names win over personal installations;
-        # other operator entries can be replaced by the user's own package.
-        reserved = {skill.name for skill in host if getattr(skill, "source", "") == "project"}
-        entries.update({item["name"]: {**item, **catalogue_policy(item)} for item in owned if item["name"] not in reserved})
-        return directory(entries.values())
-
-    session_host = None
-    if surface == "mention" and session_id:
+    if surface != "workspace":
+        from agent.extensions import session_kind
         from api.sessions import _require_session_owned
         from project.workspace import workdir_for_session
+        from sandbox.entitlement import require_sandbox_subscription, subscription_sandbox_enabled
         from skill.provider import ScopeKey, skill_registry_for
         from skill.skill_tool import workspace_snapshot
 
-        session = await _require_session_owned(session_id, current_user)
-        scope = ScopeKey(user_id=user_id, project_id=session.project_id or "", workdir=await workdir_for_session(session))
-        session_host = (await workspace_snapshot(skill_registry_for(None), scope, workspace_id)).skills
+        session = None
+        if surface == "assistant" and workspace_id:
+            # Read the existing fixed session without provisioning a project or desktop.
+            from assistant.service import get_main_session
+            session = await get_main_session(user_id=user_id, workspace_id=workspace_id)
+        elif session_id:
+            session = await _require_session_owned(session_id, current_user)
 
-    from sandbox.manager import sandbox_manager
+        scope = ScopeKey(user_id=user_id, project_id=getattr(session, "project_id", "") or "",
+                         workdir=await workdir_for_session(session) if session else "")
+        client = None
+        if surface == "mention" and session_kind(session).uses_sandbox:
+            try:
+                if subscription_sandbox_enabled():
+                    await require_sandbox_subscription(workspace_id)
+                if session_id:
+                    client = await sandbox_manager.get_client(session_id, user_id=user_id, prepare=False)
+                else:
+                    client = await sandbox_manager.get_client_any(user_id=user_id, **_sandbox_scope(current_user))
+            except Exception as exc:
+                log.debug("Skill picker using host directory error_type=%s", type(exc).__name__)
+        snapshot = await workspace_snapshot(skill_registry_for(client), scope, workspace_id)
+        return [{"name": row.name, "description": row.description, "model_invocable": row.model_invocable}
+                for row in snapshot.skills if row.user_invocable and row.name not in template_names]
+
     library_available = False
     owned_skills: list[dict] = []
     try:
@@ -345,20 +335,17 @@ async def list_skills(current_user: dict = Depends(get_current_user),
 
     try:
         from skill.skill import list_skills
-        # During invocation, the host checkout's name outranks an installed package.
-        precedence = "unified" if surface == "mention" else precedence_for(workspace_id)
-        host = session_host if session_host is not None else await list_skills()
-        merged = merge_listing(merged, host, precedence=precedence)
+        merged = merge_listing(merged, await list_skills(), precedence=precedence_for(workspace_id))
     except ImportError:
         pass
 
     if not library_available:
-        return directory(merged)
+        return merged
 
     try:
         annotated = await annotate_installed_skills(user_id, merged, workspace_id)
     except RuntimeError:
-        return directory(merged)
+        return merged
 
     live_library_ids = {
         item.get("library_id")
@@ -383,10 +370,7 @@ async def list_skills(current_user: dict = Depends(get_current_user),
             item["install_dir"] = item["id"]
         library_only.append(item)
 
-    if surface == "mention":
-        live_names = {row["name"] for row in annotated}
-        library_only = [item for item in library_only if item["name"] not in live_names]
-    return directory(library_only + annotated)
+    return library_only + annotated
 
 
 @router.get("/skill/{name}")

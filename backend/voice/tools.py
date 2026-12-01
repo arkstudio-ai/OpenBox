@@ -226,7 +226,7 @@ async def cards_pending(scope: CallScope, arguments: dict) -> dict:
 
 
 async def models_available(scope: CallScope, arguments: dict) -> dict:
-    from assistant.status_tools import models
+    from assistant.tools.status import models
     value = await models(user_id=scope.user_id, workspace_id=scope.workspace_id, main_id=scope.main_session_id)
     from core.config import get_config
     from voice.model_names import labels
@@ -236,7 +236,7 @@ async def models_available(scope: CallScope, arguments: dict) -> dict:
 
 
 async def platforms_status(scope: CallScope, arguments: dict) -> dict:
-    from assistant.status_tools import platforms, spoken_platforms
+    from assistant.tools.status import platforms, spoken_platforms
     return spoken_platforms(await platforms(user_id=scope.user_id, workspace_id=scope.workspace_id,
                                             main_id=scope.main_session_id))
 
@@ -290,7 +290,7 @@ async def room_leave(scope: CallScope, arguments: dict) -> dict:
 
 async def credits(scope: CallScope, arguments: dict) -> dict:
     """What ``status.credits`` reads: the workspace balance and the user's own use this month."""
-    from assistant.status_tools import credits as read_credits
+    from assistant.tools.status import credits as read_credits
     value = await read_credits(user_id=scope.user_id, workspace_id=scope.workspace_id, main_id=scope.main_session_id)
     month = value.get("this_month") or {}
     return {"status": "ok", "balance": value.get("workspace_balance"),

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import asyncio
 import re
 import shlex
@@ -154,8 +155,17 @@ async def _load_inputs(
         raise RuntimeError(
             f"combined image inputs are too large ({total} bytes; max {_MAX_TOTAL_INPUT_BYTES})"
         )
-    if mask and mask.mime != "image/png":
-        raise RuntimeError("mask_image must be a PNG with an alpha channel")
+    if mask:
+        from io import BytesIO
+        from PIL import Image
+        try:
+            with Image.open(BytesIO(mask.data)) as decoded:
+                alpha = "A" in decoded.getbands() or "transparency" in decoded.info
+                valid = mask.mime == "image/png" and decoded.format == "PNG" and alpha
+        except OSError:
+            valid = False
+        if not valid:
+            raise ValueError("mask_image must be a PNG with an alpha channel")
     return images, mask
 
 
@@ -853,12 +863,37 @@ def _rejected_result(mode: str, failure: _ProviderFailure, *, operation_key: str
     )
 
 
+async def _models(ctx: ToolContext, scope: str, channel: str | None) -> ToolResult:
+    from core.config import get_config
+    from image.preferences import options, selected
+
+    chosen = channel or await selected(ctx.user_id)
+    channels = [chosen]
+    if scope == "available":
+        channels.extend(row["id"] for row in options(get_config()) if row["available"] and row["id"] != chosen)
+    models = []
+    for name in channels:
+        try:
+            target, settings = _configured_target() if name == "default" else _configured_target(name)
+        except RuntimeError:
+            if name == chosen:
+                models.append({"channel": name, "available": False})
+            continue
+        models.append({"channel": name, "model": target.model, "available": True,
+                       "capabilities": adapter_for(target).capabilities(target.model),
+                       "defaults": {"size": settings.default_size, "quality": settings.default_quality,
+                                    "output_format": settings.output_format}})
+    inventory = {"selected_channel": chosen, "models": models}
+    return ToolResult(title="Image models", output=json.dumps(inventory, ensure_ascii=False), metadata=inventory)
+
+
 async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = None) -> ToolResult:
     from core.oss import OssNotConfigured, get_oss
 
-    from trajectory.capture import set_call_state
-    set_call_state(ctx, "image_request_id", None)
-    set_call_state(ctx, "image_capture", None)
+    if args.action == "generate":
+        from trajectory.capture import set_call_state
+        set_call_state(ctx, "image_request_id", None)
+        set_call_state(ctx, "image_capture", None)
 
     try:
         from image.preferences import selected
@@ -867,13 +902,18 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
     except Exception as exc:
         return ToolResult(title="image_gen is not configured", output=_public_error(exc))
 
+    if args.expected_model is not None and target.model != args.expected_model:
+        return ToolResult(title="Image model selection changed",
+                          output=f"The selected model is now {target.model}. Read action=models before continuing.",
+                          metadata={"error": True, "failure_code": "image_model_changed", "model": target.model})
     requested_size = args.size or settings.default_size
     size, size_note = _align_size(target.model, requested_size)
     notes = [f"Note: {size_note}."] if size_note else []
     quality = args.quality or settings.default_quality
     output_format = args.output_format or settings.output_format
     try:
-        adapter = adapter_for(target, args, size=size, quality=quality, output_format=output_format)
+        adapter_type = adapter_for(target)
+        adapter = adapter_type(target, args, size=size, quality=quality, output_format=output_format)
         error = adapter.check()
     except UnsupportedRequest as exc:
         return ToolResult(title="Image request not supported", output=str(exc),
@@ -886,21 +926,13 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
         return ToolResult(title="Invalid image quality", output="quality must be low, medium, high, or auto")
     if output_format not in _OUTPUT_FORMATS:
         return ToolResult(title="Invalid output format", output="output_format must be png, jpeg, or webp")
-    if args.background == "transparent" and target.model.lower() == "gpt-image-2":
-        return ToolResult(
-            title="Transparent output is unavailable",
-            output=(
-                "The configured gpt-image-2 API does not support background=transparent. "
-                "Use an opaque/chroma-key background, or explicitly configure another model that supports native alpha."
-            ),
-        )
     if args.background == "transparent" and output_format == "jpeg":
         return ToolResult(title="Invalid transparent output", output="Use png or webp for transparent output")
     if ctx.abort.is_set():
         return ToolResult(title="Image generation cancelled", output="Cancelled before contacting the image provider.")
 
     try:
-        oss = get_oss()
+        oss = get_oss() if args.action == "generate" or args.input_images else None
     except OssNotConfigured as exc:
         return ToolResult(
             title="image_gen unavailable",
@@ -908,17 +940,17 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
         )
 
     mode = "edit" if args.input_images else "generate"
-    try:
-        from billing.media import precheck_compose as _precheck_media
-
-        await _precheck_media(ctx.session_id)
-    except Exception as exc:
-        return ToolResult(title="Image generation refused", output=f"{getattr(exc, 'code', 'BILLING')}: {exc}")
     source = "RunningHub" if target.channel == "runninghub" else "The image provider"
+    if args.action == "generate":
+        try:
+            from billing.media import precheck_compose as _precheck_media
+            await _precheck_media(ctx.session_id)
+        except Exception as exc:
+            return ToolResult(title="Image generation refused", output=f"{getattr(exc, 'code', 'BILLING')}: {exc}")
     try:
         if args.input_images:
             await ctx.update_output("Loading source images from OSS…")
-        images, mask = await _load_inputs(args.input_images, args.mask_image, ctx, oss)
+        images, mask = await _load_inputs(args.input_images, args.mask_image, ctx, oss) if oss is not None else ([], None)
         import hashlib as _hashlib
 
         try:
@@ -929,6 +961,12 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
         size, quality = request.size, request.quality
         if request.note:
             notes.append(f"Note: {request.note}.")
+        if args.action == "validate":
+            checked = {"valid": True, "model": target.model, "channel": channel, "size": size,
+                       "provider_options": request.provider_options, "variants": args.n, "input_count": len(images), "notes": notes}
+            if request.tier:
+                checked["tier"] = request.tier
+            return ToolResult(title="Image request validated", output=json.dumps(checked, ensure_ascii=False), metadata=checked)
         fingerprint = _fingerprint(
             op=mode,
             model=target.model,
@@ -1616,6 +1654,14 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
 
 
 async def execute(args: ImageGenArgs, ctx: ToolContext, *, channel: str | None = None) -> ToolResult:
+    if args.action == "models":
+        return await _models(ctx, args.model_scope, channel)
+    if args.action == "validate":
+        result = await _execute(args, ctx, channel)
+        if not result.metadata.get("valid"):
+            result.metadata.update(valid=False, error=True)
+            result.output = _redact_provider_text(result.output, limit=800)
+        return result
     # A guided Light page shows its example card before anything is drawn (light/example_gate.py).
     from light import example_gate
     held = await example_gate.before(ctx, tool="image_gen")
@@ -1635,7 +1681,7 @@ async def execute(args: ImageGenArgs, ctx: ToolContext, *, channel: str | None =
         raise
     if not result.metadata.get("asset_ids") and not result.metadata.get("asset_id"):
         result.metadata.setdefault("error", True)
-    if result.metadata.get("error") and result.metadata.get("failure_code") != "image_task_pending":
+    if result.metadata.get("error") and result.metadata.get("failure_code") not in {"image_task_pending", "image_model_changed"}:
         await _notify_image_failure(ctx)
     return result
 
@@ -1647,7 +1693,8 @@ def _image_body_timeout(_args: dict, _ctx: ToolContext) -> float:
 
 
 IMAGE_GEN_DESCRIPTION = """\
-Generate raster images from text, or edit OSS assets and uploads. An optional PNG
+Generate raster images from text, or edit OSS assets and uploads. Use action=models for the selected model and its limits,
+model_scope=available to compare channels. validate checks a proposed request and owned inputs without generating. An optional PNG
 mask targets the first input. Results are stored, indexed, and attached
 automatically. Submit independent frames together (up to 10 calls); wait for the
 source asset ID when a frame uses a newly generated image."""

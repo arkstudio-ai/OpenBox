@@ -197,6 +197,12 @@ async def test_partner_session_video_quote_and_settlement(partner_config):
     session = await partner_session(uid, wid, quality="medium")
     quote = await partner.quote_generation_for_session(session.id, "wan3.0-video", "1080p", 10)
     assert quote.credits == Decimal("28") and quote.snapshot["partner"]["quality"] == "medium"
+    async with get_db_session() as db:
+        from db.models.session import Session
+        row = await db.get(Session, session.id)
+        card_price = partner.generation_quote(await partner.context_from_row(row, db=db),
+                                              "wan3.0-video", "1080p", 10)
+    assert card_price == quote
     from billing.media import settle_generation
     job = SimpleNamespace(id=ascending("vjob"), user_id=uid, session_id=session.id, request_data={})
     asset = SimpleNamespace(workspace_id=wid)

@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from assistant.status_tools import platforms
+from assistant.tools.status import platforms
 from assistant.policy import AssistantError
 from assistant.service import ensure_main_session
 from db.base import get_db_session
@@ -87,7 +87,7 @@ async def test_authorization_snapshot_is_scoped_redacted_and_not_a_live_probe(mo
     raw = json.dumps(value, ensure_ascii=False)
     assert "本店" in raw
     assert all(secret not in raw for secret in ("别人的店", "已解绑", "NEVER_RETURN_THIS", "SECRET"))
-    from assistant.status_tools import spoken_platforms
+    from assistant.tools.status import spoken_platforms
     spoken = spoken_platforms(value)
     assert len(spoken["historical_records"]) == 1 and spoken["historical_records"][0]["nickname"] == "本店"
     assert spoken["current_login_state"] == "unknown" and spoken["live_verified"] is False
@@ -118,7 +118,7 @@ async def test_platform_snapshot_is_exposed_through_the_authorized_assistant_too
         value, _ = await tool_call(ctx, "status.platforms", {})
         assert value["status"] == "ok" and value["live_verified"] is False
         assert all(row["current_connection"] == "unverified" for row in value["platforms"])
-        from assistant.status_tools import spoken_platforms
+        from assistant.tools.status import spoken_platforms
         spoken = spoken_platforms(value)
         assert "historical_records" not in spoken and spoken["status"] == "login_not_verified"
         assert spoken["current_login_state"] == "unknown"
@@ -133,7 +133,7 @@ async def test_failed_context_reads_do_not_invent_first_contact_or_logout(monkey
                         ("voice.prompt.recent_summary", ""), ("voice.prompt.since_last_call", ("", ""))):
         monkeypatch.setattr(name, AsyncMock(return_value=value))
     monkeypatch.setattr("voice.calls.first_call", AsyncMock(side_effect=RuntimeError("database unavailable")))
-    monkeypatch.setattr("assistant.status_tools.platforms", AsyncMock(side_effect=TimeoutError()))
+    monkeypatch.setattr("assistant.tools.status.platforms", AsyncMock(side_effect=TimeoutError()))
     facts = await front_context(user_id="u", workspace_id="w", main_session_id="m")
     assert facts.first_call is False and facts.platforms is None
 

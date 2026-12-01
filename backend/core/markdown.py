@@ -16,6 +16,16 @@ def valid_skill_name(name: object) -> bool:
     return isinstance(name, str) and name not in {".", ".."} and _SKILL_NAME.fullmatch(name) is not None
 
 
+def skill_call_name(arguments: object) -> str | None:
+    """Resolve a tool target for current calls and stored `skill` arguments."""
+    if not isinstance(arguments, dict):
+        return None
+    name = arguments.get("name", arguments.get("skill"))
+    if "skill" in arguments and arguments["skill"] != name:
+        return None
+    return name if isinstance(name, str) and name else None
+
+
 def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     """Parse a markdown file with YAML frontmatter.
 

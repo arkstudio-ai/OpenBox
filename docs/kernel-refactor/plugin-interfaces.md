@@ -2,6 +2,8 @@
 
 ## 当前生产契约
 
+生产与行为评测都通过 `production_extensions()` 构建注册表，启动校验使用 `verify`。评测替换模型调用观测器并额外注册外部动作准入检查，单步定义和实际调度仍经产品目录。新增产品时，在生产入口声明一次即可参加同配置的装配对照。[装配实现](../../backend/kernel_plugins.py) · [行为评测入口](../../backend/tests/manual/agent_behavior_eval.py)
+
 [公开协议和值类型](../../backend/agent/extensions/contracts.py)、[唯一注册表](../../backend/agent/extensions/registry.py)和[注册校验](../../backend/agent/extensions/validation.py)分别维护。`from agent.extensions import …` 仍导出同一类型与同一注册状态。工具、上下文、运行、输入等分发函数按调用点放在[扩展包](../../backend/agent/extensions/)。应用与独立 worker 先安装生产注册表，缺少必需能力时在启动阶段报错。生产装配按方法检查内置目录的补丁授权对象、MCP 的发现与资源授权、Skill 的作用域与目录说明，以及 Light 的专属和默认工作流、旧标题投影。只提供工具的第三方目录实现 `name` 和 `tools()` 即可。[生产装配](../../backend/kernel_plugins.py)
 
 | 场景 | 注册与调用契约 |
@@ -34,7 +36,7 @@ Assistant 的计划选择器可在请求构造时通过 `validate_request` 复�
 | `agent/extensions.py` | 内核 | 全部 `Protocol`、空实现、注册表 `KernelExtensions`、访问器 `extensions()` / `install()` / `use()`、`ToolContext` 上插件私有状态的读写 |
 | `agent/recording.py` | 内核 | 调用点用的薄门面：`record`、`bind`、`current`、`begin_model_call` 等，转给已注册的实现 |
 | `agent/timing.py` | 内核 | 计时的薄门面：`phase`、`span`、`measured_run`、`create_dependency_task` 等 |
-| `core/timing.py` | 底座 | 当前运行计时器的 `ContextVar`、`RunTimer` 协议、`span`/`provider_wait`/`network_wait` 和 SQL 计时监听。放底座是因为 `db/base.py` 也要读它，底座不能 import 内核 |
+| `core/timing.py` | 底座 | 当前运行计时器的 `ContextVar`、`RunTimer` 协议、`span`、模型与运行时网络等待、后台作业等待及 SQL 计时监听。放底座是因为 `db/base.py` 也要读它，底座不能 import 内核 |
 | `trajectory/plugin.py` | 平台服务 | `TrajectoryPlugin`：录制端口、调用包装、计时端口的实现，启动和关闭钩子，管理路由挂载 |
 | `memory/plugin.py` | 记忆 | `MemoryCleanup` 和 `MemoryPlugin`，见文末“记忆第一段” |
 

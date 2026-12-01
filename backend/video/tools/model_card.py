@@ -54,6 +54,12 @@ def default_choice(config) -> VideoChoice:
     return VideoChoice(default, default_resolution(config, default))
 
 
+def session_choice(config, model: str, resolution: str) -> VideoChoice:
+    if model:
+        return VideoChoice(model, resolution or default_resolution(config, model))
+    return default_choice(config)
+
+
 def describe(config, choice: VideoChoice) -> dict[str, Any]:
     """Display fields for one option: tier name, description, price per second."""
     from billing.media import quote_generation

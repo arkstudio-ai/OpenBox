@@ -193,6 +193,45 @@ async def test_lease_check_is_one_statement_and_classifies_refusals(state, state
     assert not await runtime.still_current(second)
 
 
+async def test_driver_poll_observes_committed_abort_without_writing(state, statements):
+    from agent.driver import reserve_run
+    from db.models.agent_driver import AgentDriverState
+
+    lease = await reserve_run("s1", "u1")
+    await lease.stop_monitor()  # This test drives each polling tick itself.
+    engine = database.get_engine().sync_engine
+    commits = []
+
+    def count_commit(_conn):
+        commits.append(True)
+
+    event.listen(engine, "commit", count_commit)
+    try:
+        statements.clear()
+        for _ in range(2):
+            assert not await lease.abort_was_requested(observe_hold=False)
+        assert len(statements) == 2 and all(sql.startswith("SELECT") for sql in statements)
+        if engine.dialect.name == "postgresql":
+            assert not commits
+    finally:
+        event.remove(engine, "commit", count_commit)
+
+    request_abort = update(AgentDriverState).where(AgentDriverState.session_id == "s1").values(
+        abort_requested_at=runtime.now())
+    try:
+        # An observation must not change transaction isolation for the next borrower.
+        with pytest.raises(RuntimeError, match="roll back abort"):
+            async with database.get_db_session() as db:
+                await db.execute(request_abort)
+                raise RuntimeError("roll back abort")
+        assert not await lease.abort_was_requested(observe_hold=False)
+        async with database.get_db_session() as db:
+            await db.execute(request_abort)
+        assert await lease.abort_was_requested(observe_hold=False)
+    finally:
+        await lease.release(session_status="idle")
+
+
 async def test_transaction_applies_the_write_rule_to_the_bound_session_only(state):
     from session.session import create_user_message
     ticket = await runtime.start_run("s1", "u1")

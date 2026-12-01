@@ -96,7 +96,6 @@ async def test_cron_tool_defaults_to_shanghai(monkeypatch):
     """Since 7fbdc87f an omitted zone is the person's local time, resolved when
     the job is created: the turn's zone, then the saved one, then Shanghai."""
     from core.device_locale import DeviceLocale
-    from cron.service import cron_service
     from tool import cron_tool
     from tool.cron_tool import CronToolArgs
     from tool.tool import ToolContext
@@ -111,16 +110,17 @@ async def test_cron_tool_defaults_to_shanghai(monkeypatch):
     async def nothing_saved(_user_id, captured=None):
         return captured or DeviceLocale()
 
-    async def add(_user_id, create, **_kwargs):
+    async def propose(ctx, create):
         created.append(create)
-        return {"id": "job", "next_run_at": None}
+        raise QuestionSuspended("q")
 
     monkeypatch.setattr("cron.validation.ensure_not_cron_session", allowed)
     monkeypatch.setattr("core.device_locale.for_user", nothing_saved)
-    monkeypatch.setattr(cron_service, "add", add)
-    await cron_tool.execute(args, ToolContext(session_id="s", user_id="u", project_id="p"))
-    await cron_tool.execute(args, ToolContext(session_id="s", user_id="u", project_id="p",
-                                              timezone="Asia/Ho_Chi_Minh"))
+    from question.question import QuestionSuspended
+    monkeypatch.setattr("cron.confirmation.request_creation", propose)
+    for zone in (None, "Asia/Ho_Chi_Minh"):
+        with pytest.raises(QuestionSuspended):
+            await cron_tool.execute(args, ToolContext(session_id="s", user_id="u", project_id="p", timezone=zone))
     assert [create.schedule.tz for create in created] == ["Asia/Shanghai", "Asia/Ho_Chi_Minh"]
 
 

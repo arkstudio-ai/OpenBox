@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from light import commercial_calibration as calibration, commercial_plan, production
+from light import production
+from light.commercial import calibration, plan as commercial_plan
 from tests.unit.test_commercial_plan import treatment
 from tool.tool import ToolContext
 

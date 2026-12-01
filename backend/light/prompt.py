@@ -47,18 +47,20 @@ def _added_scenes(entry_id: str) -> list:
     return [scene for scene in (entry.scenes if entry else []) if scene.id not in shipped]
 
 
-def entry_fragment(entry_id: str | None, lang: str | None = None, *, reference_parts: list[str] | None = None) -> str:
+def entry_fragment(entry_id: str | None, lang: str | None = None, *, reference_parts: list[str] | None = None,
+                   interactive: bool = True) -> str:
     """The entry named in the interface language, so step labels and the title match what the person sees."""
     entry = light_entries(lang).entry(entry_id or "") if entry_id else None
     if entry is None:
         return ""
-    steps = " → ".join(f"{step.id}({step.label})" for step in entry.steps)
+    steps = " → ".join(f"{step.id}({step.label})" for step in entry.steps
+                       if interactive or step.id != EXAMPLE_STEP)
     lines = [
         f"专题页：{entry.title}（entry_id={entry.id}），对应技能 `{entry.skill}`，开始前先读取它。",
         f"步骤条：{steps}。每次调用 question 都填 step_id（取其中一个 id），界面据此点亮步骤。",
         "开场卡已经发出，对方的第一句话是对它的回答；开场卡里点选的样子就是这次的风格，不要再问一遍。",
     ]
-    if any(step.id == EXAMPLE_STEP for step in entry.steps):
+    if interactive and EXAMPLE_STEP in entry.step_ids():
         lines.append("步骤条里的 example（挑样例）不用你发 question：类型一确定就调用一次 example_pick，"
                      "样例卡由它发出并等对方选；选中的那条会在工具结果里给你，这次就照它做。"
                      "工具列表里暂时没有 example_pick 时，先调用 capability_search（names 填 example_pick）取到它，"
@@ -126,7 +128,9 @@ async def light_mode_fragment(user_id: str | None, session, *, lang: str | None 
             return instructions
         return "\n".join(filter(None, [instructions, *guided]))
     parts = [LIGHT_MODE_TEXT, output_language_line(lang)]
-    fragment = entry_fragment(entry_id, lang, reference_parts=step_parts)
+    from light.example_gate import can_answer_card
+    fragment = entry_fragment(entry_id, lang, reference_parts=step_parts,
+                              interactive=bool(entry_id and can_answer_card(session)))
     if fragment:
         parts.append(fragment)
     shop = await shop_fragment(user_id, getattr(session, "workspace_id", None))

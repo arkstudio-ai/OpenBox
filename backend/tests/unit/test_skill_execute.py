@@ -220,3 +220,22 @@ async def test_a_user_skill_still_advertises_the_symlink(host_skill):
     user = {"content": "b", "base_dir": "/data/skills/mine", "files": ["a.py"]}
     out = (await execute(SkillArgs(skill="mine"), ctx(LiveSandbox(user)))).output
     assert "/workspace/skills" in out
+
+
+@pytest.mark.parametrize("arguments", [{"name": "demo"}, {"skill": "demo"}, {"name": "demo", "skill": "demo"}])
+async def test_loader_schema_permissions_and_body_share_one_target(host_skill, arguments):
+    from agent.hooks import ToolHooks
+    from tool.skill_tool import skill_tool
+
+    schema = SkillArgs.model_json_schema()
+    assert schema["required"] == ["name"] and set(schema["properties"]) == {"name", "args"}
+    assert ToolHooks._extract_patterns(None, "skill", arguments) == ["demo"]
+    result = await skill_tool.execute(arguments, ctx())
+    assert result.title == "Loaded skill: demo" and "Run scripts/setup.sh" in result.output
+
+
+async def test_conflicting_skill_targets_are_rejected_before_read(host_skill):
+    from tool.skill_tool import skill_tool
+
+    result = await skill_tool.execute({"name": "demo", "skill": "other"}, ctx())
+    assert result.metadata["error_code"] == "invalid_arguments" and "Run scripts/setup.sh" not in result.output

@@ -8,16 +8,13 @@ tool part so the next LLM call carries the image as real multimodal content
 (see loop._to_llm_messages).
 """
 import shlex
-from datetime import datetime, timezone
 
 from pydantic import BaseModel, Field
 
-from core.identifier import ascending
+from agent.driver import LeaseLostError
+from agent.extensions import stops_tool_call
 from question.runtime import RunRevoked
-from core.log import create_logger
 from tool.framework.tool import ToolResult, ToolContext, define_tool
-
-log = create_logger("tool.view_image")
 
 _MAX_BYTES = 10 * 1024 * 1024
 _IMAGE_MIMES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
@@ -29,6 +26,11 @@ class ViewImageArgs(BaseModel):
         description="True for an ephemeral browser/desktop checkpoint. Keep false for reference images and deliverables.")
 
 
+def _failure(code: str, title: str, output: str) -> ToolResult:
+    return ToolResult(title=title, output=output,
+                      metadata={"error": True, "failure_code": code, "observation_complete": False})
+
+
 async def execute(args: ViewImageArgs, ctx: ToolContext) -> ToolResult:
     from core.oss import OssNotConfigured, get_oss
     from sandbox.assets import attach_sandbox_image
@@ -36,12 +38,12 @@ async def execute(args: ViewImageArgs, ctx: ToolContext) -> ToolResult:
     try:
         path = ctx.resolve_file_path(args.file_path, allow_user_scope=True)
     except ValueError as exc:
-        return ToolResult(title=f"Cannot read {args.file_path}", output=str(exc))
+        return _failure("image_path_invalid", "Invalid image path", str(exc))
 
     try:
-        oss = get_oss()
-    except OssNotConfigured as e:
-        return ToolResult(title="view_image unavailable", output=f"OSS transfer is not configured: {e}")
+        get_oss()
+    except OssNotConfigured:
+        return _failure("image_storage_unavailable", "view_image unavailable", "Image storage is not configured.")
 
     probe = await ctx.sandbox.execute(
         f"stat -c %s {shlex.quote(path)} && file --brief --mime-type {shlex.quote(path)}",
@@ -49,22 +51,23 @@ async def execute(args: ViewImageArgs, ctx: ToolContext) -> ToolResult:
         workdir=ctx.workdir,
     )
     if probe.exit_code != 0:
-        return ToolResult(
-            title=f"Cannot read {args.file_path}",
-            output=probe.stderr.strip() or "No such file",
-        )
+        return _failure("image_unreadable", f"Cannot read {args.file_path}",
+                        probe.stderr.strip() or "The image file could not be read.")
     lines = probe.stdout.strip().splitlines()
-    size = int(lines[0]) if lines and lines[0].isdigit() else 0
-    mime = lines[1].strip() if len(lines) > 1 else ""
+    if len(lines) != 2 or not lines[0].isascii() or not lines[0].isdigit():
+        return _failure("image_probe_incomplete", "Incomplete file information",
+                        "The desktop did not return both the image size and its media type.")
+    size = int(lines[0])
+    mime = lines[1].strip()
     if mime not in _IMAGE_MIMES:
-        return ToolResult(
-            title=f"Not a viewable image: {args.file_path}",
-            output=f"Detected type {mime or 'unknown'}; supported: {', '.join(sorted(_IMAGE_MIMES))}",
+        return _failure(
+            "image_format_unsupported", f"Not a viewable image: {args.file_path}",
+            f"Detected type {mime or 'unknown'}; supported: {', '.join(sorted(_IMAGE_MIMES))}",
         )
     if size > _MAX_BYTES:
-        return ToolResult(
-            title=f"Image too large: {args.file_path}",
-            output=f"{size} bytes (max {_MAX_BYTES})",
+        return _failure(
+            "image_too_large", f"Image too large: {args.file_path}",
+            f"{size} bytes (max {_MAX_BYTES})",
         )
 
     name = path.split("/")[-1]
@@ -80,10 +83,12 @@ async def execute(args: ViewImageArgs, ctx: ToolContext) -> ToolResult:
             relation_role="evidence",
             relation_label=name,
         )
-    except RunRevoked:
-        raise
-    except Exception as e:
-        return ToolResult(title=f"Upload failed: {args.file_path}", output=str(e)[:300])
+    except Exception as exc:
+        if isinstance(exc, (RunRevoked, LeaseLostError)) or stops_tool_call(exc):
+            raise
+        # Transport exceptions may contain the signed upload URL.
+        return _failure("image_attachment_failed", f"Upload failed: {args.file_path}",
+                        "Could not confirm the image attachment. The image is unavailable for viewing.")
 
     return ToolResult(
         title=name,

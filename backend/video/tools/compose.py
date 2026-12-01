@@ -54,7 +54,7 @@ class VideoComposeArgs(BaseModel):
     #: Name for the finished file; sanitised, ``.mp4`` enforced.
     filename: str | None = Field(default=None, max_length=200)
     job_id: str | None = Field(default=None, max_length=96)
-    wait_seconds: float = Field(default=25.0, ge=0.0, le=25.0)
+    wait_seconds: video_ready.WaitLimit = None
     after_version: int = Field(default=0, ge=0)
     #: Increment on every wait call. On polling_paused=true end the run and
     #: resume this job_id in a later turn; never resubmit.
@@ -544,7 +544,8 @@ async def _execute_job_action(args: VideoComposeArgs, ctx: ToolContext) -> ToolR
     from core.config import get_config
 
     interval = float(get_config().video_compose.poll_interval_seconds)
-    deadline = asyncio.get_running_loop().time() + (args.wait_seconds if is_wait else 0)
+    wait_seconds = video_ready.SHORT_WAIT_SECONDS if args.wait_seconds is None else args.wait_seconds
+    deadline = asyncio.get_running_loop().time() + (wait_seconds if is_wait else 0)
     version = video_jobs.job_snapshot_version(job)
     while job.status not in _TERMINAL:
         if is_wait and args.after_version and version > args.after_version:
@@ -753,7 +754,7 @@ async def execute_compose(args: VideoComposeArgs, ctx: ToolContext, *, inherited
     if args.action in {"submit", "replace_music"}:
         return await _execute_submit(args, ctx, inherited_music=inherited_music)
     if args.action == "await_ready":
-        jobs = await video_ready.wait_for_ready(KIND, [args.job_id], ctx)
+        jobs = await video_ready.wait_for_ready(KIND, [args.job_id], ctx, wait_seconds=args.wait_seconds)
         if isinstance(jobs, ToolResult):
             return jobs
         job = jobs[0]

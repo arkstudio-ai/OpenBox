@@ -9,8 +9,8 @@ from typing import Any
 
 from image.providers import runninghub, volcengine
 from image.providers.failures import mark_not_sent
-from image.providers.sizes import validate_size
-from image.request import ImageGenArgs, InputImage, ProviderTarget
+from image.providers.sizes import size_options, validate_size
+from image.request import MAX_INPUTS, MAX_PROMPT, MAX_VARIANTS, ImageGenArgs, InputImage, ProviderTarget
 from tool.framework.tool import ToolContext
 
 
@@ -35,6 +35,7 @@ class PreparedImages:
     note: str | None = None
     tier: str | None = None
     effect_context: dict[str, Any] = field(default_factory=dict)
+    provider_options: dict[str, Any] = field(default_factory=dict)
 
 
 def _signed_inputs(images: list[InputImage], oss, *, ttl: int, limit_mb: int, label: str) -> dict[str, str]:
@@ -54,6 +55,11 @@ class ImageAdapter(ABC):
     quality: str
     output_format: str
 
+    @staticmethod
+    @abstractmethod
+    def capabilities(model: str) -> dict:
+        """Public limits for a resolved route; excludes credentials and network addresses."""
+
     @abstractmethod
     def check(self) -> str | None:
         """Return a size error or raise UnsupportedRequest for an unsupported capability."""
@@ -64,7 +70,16 @@ class ImageAdapter(ABC):
 
 
 class ImagesAPI(ImageAdapter):
+    @staticmethod
+    def capabilities(model: str) -> dict:
+        return {"max_variants": MAX_VARIANTS, "max_input_images": MAX_INPUTS, "max_prompt": MAX_PROMPT,
+                "mask": True, "transparent": False if model.lower() == "gpt-image-2" else "provider-dependent",
+                "formats": ["png", "jpeg", "webp"], "quality": ["auto", "low", "medium", "high"],
+                "size": size_options(model), "compression": "jpeg/webp"}
+
     def check(self) -> str | None:
+        if self.args.background == "transparent" and self.capabilities(self.target.model)["transparent"] is False:
+            raise UnsupportedRequest(f"The configured {self.target.model} API does not support background=transparent.")
         return validate_size(self.target.model, self.size)
 
     def prepare(self, images, mask, oss, *, send_images, download) -> PreparedImages:
@@ -78,10 +93,20 @@ class ImagesAPI(ImageAdapter):
                                          size=size, quality=quality, output_format=self.output_format,
                                          images=images, mask=mask, **({"image_urls": urls} if urls is not None else {}))
 
-        return PreparedImages(submit, size, quality, self.target.model, note=note, tier=tier)
+        return PreparedImages(submit, size, quality, self.target.model, note=note, tier=tier,
+                              provider_options={"size": size, "format": self.output_format,
+                                                "quality": "provider-managed" if urls is not None else quality})
 
 
 class Seedream(ImagesAPI):
+    @staticmethod
+    def capabilities(model: str) -> dict:
+        return {"max_variants": volcengine.MAX_VARIANTS, "max_input_images": volcengine.MAX_INPUTS,
+                "max_input_mib": volcengine.MAX_INPUT_MB, "max_prompt": MAX_PROMPT,
+                "mask": False, "transparent": {"requires_input_count": volcengine.TRANSPARENT_INPUTS, "format": "png"},
+                "formats": volcengine.OUTPUT_FORMATS, "quality": "provider-managed", "compression": False,
+                "size": {"input": "auto or WIDTHxHEIGHT", "fit_to_pixel_range": [volcengine.MIN_PIXELS, volcengine.MAX_PIXELS]}}
+
     def check(self) -> str | None:
         why = volcengine.unsupported(n=self.args.n, mask=bool(self.args.mask_image),
                                      background=self.args.background, input_count=len(self.args.input_images),
@@ -103,6 +128,17 @@ class Seedream(ImagesAPI):
 
 
 class RunningHub(ImageAdapter):
+    @staticmethod
+    def capabilities(model: str) -> dict:
+        entry = runninghub.MODELS[model]
+        size = ({"edge_range": runninghub.EDGE_RANGE, "max_pixels": entry.max_pixels} if entry.shape == "size"
+                else {"generate_ratios": entry.text_ratios, "edit_ratios": entry.image_ratios, "tiers": entry.resolutions})
+        return {"max_variants": runninghub.MAX_VARIANTS, "max_input_images": entry.max_inputs,
+                "max_input_mib": entry.max_input_mb, "max_prompt": entry.max_prompt,
+                "mask": False, "transparent": False, "quality": "provider-managed", "compression": False,
+                "formats": runninghub.PIXEL_FORMATS if entry.shape == "size" else "provider-managed",
+                "size": {"input": "auto or WIDTHxHEIGHT", **size}}
+
     def check(self) -> str | None:
         model = runninghub.MODELS[self.target.model]
         why = runninghub.unsupported(model, n=self.args.n, mask=bool(self.args.mask_image),
@@ -110,6 +146,8 @@ class RunningHub(ImageAdapter):
                                      prompt=self.args.prompt)
         if why:
             raise UnsupportedRequest(why)
+        if model.shape == "size" and self.output_format not in runninghub.PIXEL_FORMATS:
+            raise UnsupportedRequest(f"{model.name} outputs png or jpeg only")
         try:
             runninghub.plan_request(model, prompt=self.args.prompt, size=self.size,
                                     image_urls=["https://check.invalid"] * len(self.args.input_images),
@@ -155,21 +193,20 @@ class RunningHub(ImageAdapter):
             return SubmittedImages(handle, {"task_id": handle, "endpoint": plan.endpoint}, collect)
 
         return PreparedImages(submit, self.size, self.quality, f"{model.name} ({self.target.model})",
-                              note=plan.note, tier=plan.tier, effect_context={
+                              note=plan.note, tier=plan.tier,
+                              provider_options={key: plan.body[key] for key in ("width", "height", "aspectRatio", "resolution", "outputFormat")
+                                                if key in plan.body}, effect_context={
                                   "channel": "runninghub", "endpoint": plan.endpoint, "billing_tier": plan.tier,
                                   "provider_route_fingerprint": provider_route_fingerprint(route),
                               })
 
 
-def adapter_for(target: ProviderTarget, args: ImageGenArgs, *, size: str, quality: str,
-                output_format: str) -> ImageAdapter:
+def adapter_for(target: ProviderTarget) -> type[ImageAdapter]:
     if target.channel == "runninghub":
-        adapter = RunningHub
-    elif target.channel == "openai":
-        adapter = Seedream if volcengine.is_model(target.model) else ImagesAPI
-    else:
-        raise ValueError(f"Unknown image provider channel: {target.channel}")
-    return adapter(target, args, size, quality, output_format)
+        return RunningHub
+    if target.channel == "openai":
+        return Seedream if volcengine.is_model(target.model) else ImagesAPI
+    raise ValueError(f"Unknown image provider channel: {target.channel}")
 
 
 def configured_target(channel: str = "default") -> tuple[ProviderTarget, object]:
@@ -197,6 +234,10 @@ def configured_target(channel: str = "default") -> tuple[ProviderTarget, object]
     model = settings.model.rsplit("/", 1)[-1].strip()
     if not model:
         raise RuntimeError("image_generation.model is empty in openbox.json")
+    if channel == "runninghub" and model not in runninghub.MODELS:
+        raise RuntimeError("Configured RunningHub image model has no adapter")
+    if model in runninghub.MODELS and not provider.base_url:
+        raise RuntimeError("RunningHub images require a configured base URL")
     target = ProviderTarget(
         provider=provider_name,
         model=model,

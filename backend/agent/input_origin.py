@@ -2,13 +2,29 @@
 from __future__ import annotations
 
 import json
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from core.device_locale import ORIGIN_KEY, mobile_request_locale
+
+if TYPE_CHECKING:
+    from models.message import MessageWithParts
 
 InputOrigin = Literal["human", "assistant_delegation", "task_result", "system_recovery", "unknown"]
 ORIGINS = {"human", "assistant_delegation", "task_result", "system_recovery", "unknown"}
 NON_HUMAN_ORIGINS = ORIGINS - {"human", "unknown"}
+
+
+def is_plain_greeting(message: MessageWithParts | None) -> bool:
+    """An ordinary, text-only human greeting, without a task, attachment or selected Skill."""
+    if message is None or message.role != "user" or message.format or len(message.parts) != 1:
+        return False
+    part = message.parts[0]
+    if part.type != "text" or part.ignored or part.synthetic or part.origin != "human":
+        return False
+    reference = part.origin_ref or {}
+    return (reference.get("entrypoint") == "session_prompt" and not reference.get("selected_skills")
+            and part.text.strip().casefold().rstrip("!?.,！？。，～~").strip()
+            in {"你好", "您好", "嗨", "哈喽", "哈啰", "早上好", "晚上好", "hi", "hello", "hey", "xin chào"})
 
 
 def checked_origin(origin: InputOrigin, reference: dict | None, *, user_id: str) -> dict:

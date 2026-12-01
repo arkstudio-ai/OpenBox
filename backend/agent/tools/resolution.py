@@ -38,7 +38,8 @@ class ResolvedStepTools:
 class _CatalogueSnapshotSandbox:
     """Freeze all directory reads to one aggregate catalogue generation."""
 
-    def __init__(self, sandbox, snapshot: dict):
+    def __init__(self, sandbox, snapshot: dict, *, skills_confirmed: bool):
+        self.skills_confirmed = skills_confirmed
         self._sandbox = sandbox
         self._snapshot = snapshot
 
@@ -79,7 +80,7 @@ async def _catalogue_view(sandbox) -> tuple[object | None, CatalogueAvailability
             return None, "unavailable"
         if not all(isinstance(snapshot[key], list) for key in snapshot):
             return None, "unavailable"
-        return _CatalogueSnapshotSandbox(sandbox, snapshot), "stale"
+        return _CatalogueSnapshotSandbox(sandbox, snapshot, skills_confirmed=True), "stale"
     try:
         state = await get_state()
     except Exception as exc:
@@ -97,7 +98,8 @@ async def _catalogue_view(sandbox) -> tuple[object | None, CatalogueAvailability
         or not all(isinstance(snapshot.get(key), list) for key in required_lists)
     ):
         return None, "unavailable"
-    return _CatalogueSnapshotSandbox(sandbox, snapshot), availability
+    skills_confirmed = availability == "available" or getattr(state, "skills_confirmed", False) is True
+    return _CatalogueSnapshotSandbox(sandbox, snapshot, skills_confirmed=skills_confirmed), availability
 
 
 def agent_ruleset(agent_def) -> list[Rule]:

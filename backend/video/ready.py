@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
-from typing import Literal
+from typing import Annotated, Literal
 
+from pydantic import Field
 from sqlalchemy import select
 
 from core.log import create_logger
+from core.timing import background_job_wait
 from db.base import get_db_session
 from db.models.video_job import VideoJob
 from tool.framework.tool import ToolContext, ToolResult
@@ -15,6 +17,11 @@ from tool.framework.tool import ToolContext, ToolResult
 log = create_logger("video.ready")
 POLL_SECONDS = 4
 WAIT_SECONDS = 15 * 60
+SHORT_WAIT_SECONDS = 25.0
+WaitLimit = Annotated[float | None, Field(
+    ge=0, le=SHORT_WAIT_SECONDS,
+    description="wait defaults to 25s. For await_ready omit to wait for a result, or set a shorter limit.",
+)]
 TERMINAL = {"completed", "failed", "cancelled"}
 _segments: dict[str, asyncio.Task] = {}
 
@@ -32,16 +39,18 @@ def managed(job: VideoJob) -> bool:
                 or (job.idempotency_key or "").startswith(SELF_DELIVERED_PREFIXES))
 
 
-def watch(job: VideoJob) -> None:
+def watch(job: VideoJob) -> asyncio.Task | None:
     if not job.provider_task_id or job.status in TERMINAL:
         return
     if job.kind == "compose":
         from video.compose_recovery import watch as watch_compose
         watch_compose(job.id)
-    elif job.id not in _segments or _segments[job.id].done():
+        return None
+    if job.id not in _segments or _segments[job.id].done():
         task = asyncio.create_task(_watch_segment(job.id), name=f"video-ready:{job.id}")
         _segments[job.id] = task
         task.add_done_callback(lambda done: _segments.pop(job.id, None) if _segments.get(job.id) is done else None)
+    return _segments[job.id]
 
 
 async def _watch_segment(job_id: str) -> None:
@@ -61,12 +70,13 @@ async def _watch_segment(job_id: str) -> None:
 
 
 async def wait_for_ready(kind: Literal["segment", "compose"], ids: Sequence[str],
-                         ctx: ToolContext) -> list[VideoJob] | ToolResult:
+                         ctx: ToolContext, *, wait_seconds: float | None = None) -> list[VideoJob] | ToolResult:
     """Return all currently actionable receipts as soon as any requested job settles."""
     ids = list(dict.fromkeys(ids))
     query = select(VideoJob).where(VideoJob.user_id == ctx.user_id, VideoJob.session_id == ctx.session_id,
                                    VideoJob.kind == kind, VideoJob.id.in_(ids))
-    deadline = asyncio.get_running_loop().time() + WAIT_SECONDS
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + (WAIT_SECONDS if wait_seconds is None else wait_seconds)
     while True:
         await ctx.assert_run_current()
         if ctx.abort.is_set():
@@ -77,12 +87,15 @@ async def wait_for_ready(kind: Literal["segment", "compose"], ids: Sequence[str]
             return ToolResult(title="Video job not found", output="Use job IDs from this conversation.",
                               metadata={"error": True})
         ready = []
+        watchers = []
         for key in ids:
             job = rows[key]
             if job.status in TERMINAL or (job.status == "submitting" and not job.provider_task_id):
                 ready.append(job)
             else:
-                watch(job)
+                watcher = watch(job)
+                if watcher is not None:
+                    watchers.append(watcher)
         if ready:
             from video import shot_review
             reviewed_ids = [job.id for job in ready if job.status == "completed"
@@ -93,16 +106,32 @@ async def wait_for_ready(kind: Literal["segment", "compose"], ids: Sequence[str]
             if len(states) != len(reviewed_ids):
                 return ToolResult(title="Reviewed shot unavailable", output="A requested shot is no longer available in this conversation.",
                                   metadata={"error": True})
-            actionable = [job for job in ready if states.get(job.id) not in shot_review.PENDING]
+            ready = [job for job in ready if states.get(job.id) not in shot_review.PENDING]
             # A failed render or review is actionable right away. On the happy path
             # one tool return carries all requested reviews while the worker reads them as they land.
-            if len(actionable) == len(ids) or any(states.get(job.id) != "ready" for job in actionable):
-                return actionable
-        if asyncio.get_running_loop().time() >= deadline:
+            if len(ready) == len(ids) or any(states.get(job.id) != "ready" for job in ready):
+                return ready
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            if ready:
+                return ready
             return ToolResult(title="Background rendering continues",
                               output="The jobs are still running. End this turn; completion recovery will notify this conversation.",
-                              metadata={"polling_paused": True, "still_running": True})
-        await asyncio.sleep(POLL_SECONDS)
+                              metadata={"polling_paused": True, "still_running": True, "pending_job_ids": ids})
+        # A local segment watcher already reads the durable state on every
+        # provider poll. Wake on settlement; a slower reread still covers
+        # another worker settling a job while this watcher is stuck in I/O.
+        interval = 4 * POLL_SECONDS if len(watchers) == len(ids) else POLL_SECONDS
+        with background_job_wait():
+            stopped = asyncio.create_task(ctx.abort.wait())
+            try:
+                await asyncio.wait([stopped, *watchers], timeout=min(interval, remaining),
+                                   return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                stopped.cancel()
+                await asyncio.gather(stopped, return_exceptions=True)
+        if ctx.abort.is_set():
+            raise asyncio.CancelledError()
 
 
 def body_timeout(args: dict, ctx: ToolContext) -> float:

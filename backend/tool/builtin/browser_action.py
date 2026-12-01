@@ -181,10 +181,18 @@ async def execute(args: BrowserActionArgs, ctx: ToolContext) -> ToolResult:
     ], continue_after=lambda result: _completed(result) and _script_result(result).get("screenshot_saved") is True,
         dispatch_scope=leased)
     action, observation = results
+    if action.metadata.get("failure_code") == "browser_not_ready":
+        return ToolResult(title="Browser command not sent", output=action.output,
+            metadata={"error": True, "failure_code": "browser_not_ready",
+                      "action_completed": False, "observation_complete": False, "execution_complete": False,
+                      **({"resource_outcome": action.metadata["resource_outcome"]}
+                         if "resource_outcome" in action.metadata else {})})
     details = _script_result(action)
     action_completed = _completed(action) and details.get("action_completed") is True
     complete = (_completed(action) and details.get("observation_complete") is True
                 and _completed(observation) and bool(observation.metadata.get("asset_id")))
+    # A verified script receipt settles execution even if attaching its image fails.
+    execution_complete = _completed(action) and isinstance(details.get("action_completed"), bool)
     output = action.output
     if complete:
         output += "\n\nThe current browser viewport is attached in this same result. " \
@@ -193,25 +201,28 @@ async def execute(args: BrowserActionArgs, ctx: ToolContext) -> ToolResult:
             output += "\nThe action reported an error and may have partially changed the page. " \
                       "Inspect this observation before deciding the next step; do not replay the whole script."
     else:
-        output += "\n\n" + observation.output + "\nThe action may have completed. " \
-                  "Inspect current page state before another action; do not automatically replay the script."
+        action_state = "The action completed." if action_completed else "The action may have partially completed."
+        output += (f"\n\n{observation.output}\n{action_state} The full observation is unavailable. "
+                   "Inspect current page state before another action; do not automatically replay the script.")
     return ToolResult(title=f"Browser: {args.page}", output=output,
         metadata={"error": not (complete and action_completed), "page": args.page, "path": path,
-                  "execution_complete": complete,
+                  "execution_complete": execution_complete,
                   "action_completed": action_completed, "observation_complete": complete,
+                  **({"failure_code": "browser_observation_incomplete"} if action_completed and not complete else {}),
                   **({"action_error": details["action_error"]} if details.get("action_error") else {}),
                   **({"asset_id": observation.metadata["asset_id"]} if complete else {})})
 
 
 BROWSER_ACTION_DESCRIPTION = """Run a focused dev-browser script and receive current page state AND its screenshot
 in one result. Prefer this to separate bash and view_image calls for browser interactions.
-Load dev-browser once to start the managed browser. page is a persistent page name;
+Use the managed browser. If it is closed and computer is available, use its open_browser action.
+page is a persistent page name;
 script is an async TypeScript function body with page (Playwright), client and pageName supplied.
 For a file already on the desktop, use await uploadFile('input[type=file]', '/absolute/file.mp4');
 this avoids streaming the same file through a remote-browser connection. A failed action still
 returns a fresh observation when available; inspect it and do not blindly repeat the action.
 Example: page='search', script='await page.goto("https://example.com", {waitUntil:"domcontentloaded"});'.
-Use an empty script to inspect the current page. Use known locators/ARIA refs and targeted
+For a screenshot of one named browser tab, set page to its name and use an empty script. Use known locators/ARIA refs and targeted
 waits; group dependent actions whose targets are already known. No connect/disconnect,
 imports, browser launch, manual screenshots, or blanket network-idle wait is needed.
 Requires bash and view_image in the current tool list and checks their permissions.

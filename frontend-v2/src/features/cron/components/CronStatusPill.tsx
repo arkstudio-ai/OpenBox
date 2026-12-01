@@ -6,7 +6,7 @@ import { paths } from "@/shared/router/paths"
 import { formatRelative } from "@/shared/lib/format"
 import { useCronJobs } from "@/features/cron/api/cron"
 import { useCronLiveEvents } from "@/features/cron/hooks/useCronLiveEvents"
-import { useCurrentProjectId } from "@/features/cron/hooks/useCurrentProjectId"
+import { useSessionProject } from "@/shared/api/session-list"
 import type { CronJob } from "@/features/cron/types"
 
 /** Aggregate view of one session's jobs for the pill. Exported for tests. */
@@ -34,7 +34,7 @@ export function CronStatusPill({ sessionId }: { sessionId: string | null }) {
   const navigate = useNavigate()
   useCronLiveEvents()
   const jobs = useCronJobs()
-  const projectId = useCurrentProjectId(sessionId)
+  const projectId = useSessionProject(sessionId)
 
   if (!sessionId || !projectId) return null
   const mine = (jobs.data ?? []).filter((j) => j.project_id === projectId)

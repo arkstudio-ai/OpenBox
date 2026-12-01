@@ -309,6 +309,7 @@ async def test_no_card_without_examples_outside_a_guided_chat_or_with_nobody_the
     monkeypatch.setattr("tool.video_model_card.unattended", lambda session, session_id: True)
     result, waiting = await _call(session, owner, scene="holiday")
     assert waiting is None and "nobody is here" in result.output
+    assert "example_pick" not in await light_mode_fragment(owner, await get_session(session.id, user_id=owner))
     assert (await _row(session.id)).light_scene == "holiday"  # the scene still steers the automatic pick
     monkeypatch.undo()
     monkeypatch.setattr("agent.inbox.schedule_inbox_wake", lambda *_: None)
@@ -351,6 +352,22 @@ async def test_card_speaks_the_interface_language():
 
 # --- wiring ------------------------------------------------------------------------------------
 
+@pytest.mark.parametrize("entry,form,can_pick", [
+    (None, None, False), ("shopkeeper", None, False), ("video", {"template": "wok"}, False),
+    ("video", None, True), ("poster", None, True), ("menu", None, True), ("footage_edit", None, True),
+])
+def test_example_step_controls_both_prompt_and_capability_discovery(entry, form, can_pick):
+    from agent.tools.exposure import build_eligible_catalog
+    from agent.tools.step_catalogue import StepToolScope
+    session = SimpleNamespace(id="test-example-scope", kind="normal", parent_id=None,
+                              light_entry=entry, light_production=form)
+    scope = StepToolScope.for_step(session, None, None, None, ())
+    definitions = {"alias": ep.example_pick_tool}
+    assert ("alias" in scope.tools(definitions, for_prompt=True)) == can_pick
+    catalog = build_eligible_catalog(scope.tools(definitions))
+    assert ("example_pick" in catalog.entries) == can_pick
+
+
 def test_entries_skills_and_the_registry_carry_the_example_step():
     from pathlib import Path
     from tool.registry import get_tool, register_builtin_tools
@@ -377,6 +394,7 @@ def test_entries_skills_and_the_registry_carry_the_example_step():
                          ("light-video", clip_scenes)):
         text = (skills / name / "SKILL.md").read_text(encoding="utf-8")
         assert "  - example_pick\n" in text.split("---")[1] and "| `example` |" in text
+        assert "only when the guided page lists the `example` step" in text.lower()
         assert all(f"`{scene}`" in text for scene in scenes), name
     register_builtin_tools(load_custom=False)
     assert get_tool("example_pick") is not None
@@ -714,7 +732,7 @@ async def test_cards_and_production_wait_for_the_entrys_skill():
     # The agent went straight to a card without loading menu-maker: the card is not shown.
     result, request_id = await _call(session, owner, _tool="question", _run=_ask("review"))
     assert request_id is None and result.metadata == {"blocked": True, "gate": "light_skill", "skill": "menu-maker"}
-    assert 'skill="menu-maker"' in result.output and "`question` call again" in result.output
+    assert 'name="menu-maker"' in result.output and "`question` call again" in result.output
     assert (await _row(session.id)).light_example_id is None  # and no example card was filed in its place
 
     async def draw(ctx):
@@ -755,7 +773,8 @@ async def test_the_skill_gate_leaves_ordinary_and_unattended_conversations_alone
     assert await example_gate.before(ctx, tool="image_gen") is None
 
 
-async def test_skill_loaded_reads_the_conversations_own_completed_skill_calls():
+@pytest.mark.parametrize("argument", ["name", "skill"])
+async def test_skill_loaded_reads_the_conversations_own_completed_skill_calls(argument):
     from session.session import create_user_message
     owner, session = await _guided("menu")
     assert await _real_skill_loaded(session.id, "menu-maker") is False
@@ -768,7 +787,7 @@ async def test_skill_loaded_reads_the_conversations_own_completed_skill_calls():
                         is_new=True, user_id=owner)
     assert await _real_skill_loaded(session.id, "menu-maker") is False  # another skill, and a failed load
     await save_part(ToolPartData(tool="skill", call_id="c" + uuid4().hex[:6], status="completed",
-                                 title="Loaded skill: menu-maker", input={"skill": "menu-maker"},
+                                 title="Loaded skill: menu-maker", input={argument: "menu-maker"},
                                  session_id=session.id, message_id=am.id), is_new=True, user_id=owner)
     assert await _real_skill_loaded(session.id, "menu-maker") is True
 

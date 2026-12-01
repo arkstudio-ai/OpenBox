@@ -3,7 +3,7 @@
 // themselves stubbed — that the workspace sidebar and the workbench panel step
 // aside there, and that ordinary centre pages keep both.
 import { Suspense } from "react"
-import { cleanup, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryRouter, RouterProvider } from "react-router"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -33,7 +33,7 @@ vi.hoisted(() => {
   )
 })
 
-import "@/shared/i18n"
+import i18n from "@/shared/i18n"
 import WorkspaceLayout from "@/app/layouts/WorkspaceLayout"
 import { usePanelStore } from "@/features/workbench"
 import { initialCall } from "@/features/voice/lib/reducer"
@@ -213,7 +213,7 @@ describe("the voice call window", () => {
     })
     const { sidebar } = await shell(mount(entry))
     const window = await screen.findByRole("region", { name: "Personal assistant" })
-    expect(window.textContent).toContain("Listening")
+    expect(within(window).getByRole("status").textContent).toContain(i18n.t("state.listening", { ns: "voice" }))
     if (entry !== paths.chat("s1")) expect(sidebar).toBeNull()
   })
 

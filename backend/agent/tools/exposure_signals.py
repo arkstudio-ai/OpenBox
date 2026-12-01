@@ -280,6 +280,7 @@ async def collect_exposure_signals(
             "deliverable_asset_state_unavailable",
             _deliverable_asset_ids(user_id, session_id),
         ),
+        ("standalone_video_state_unavailable", _has_video_state("standalone", user_id, session_id)),
     )
     activity_reader = getattr(tool_catalog("video"), "activity_reader", None)
     factory = activity_reader(user_id, session_id) if activity_reader else nullcontext(None)
@@ -295,7 +296,7 @@ async def collect_exposure_signals(
     _prune_product_state_lkg(now)
     resolved: list[object] = []
     errors: list[str] = []
-    defaults: tuple[object, ...] = (False, False, False, False, False, ())
+    defaults: tuple[object, ...] = (False, False, False, False, False, (), False)
     for (error_code, _probe), value, default in zip(probes, values, defaults):
         if isinstance(value, asyncio.CancelledError):
             raise value
@@ -314,14 +315,15 @@ async def collect_exposure_signals(
 
     _prune_product_state_lkg(now)
 
-    open_todos, production, job, approval, recovery, assets = resolved
+    open_todos, production, job, approval, recovery, assets, standalone = resolved
     return ExposureSignals(
         user_task_text=task_text,
         urls=urls,
         attachment_kinds=attachment_kinds,
         has_open_todos=bool(open_todos),
         has_active_video_production=bool(production or approval),
-        has_active_video_job=bool(job or recovery),
+        has_active_video_job=bool(job or recovery or standalone),
+        only_standalone_video_jobs=bool(standalone and not (job or recovery)),
         browser_workflow_active=_browser_workflow_active(),
         deliverable_asset_ids=tuple(assets) if isinstance(assets, tuple) else (),
         signal_errors=tuple(errors),

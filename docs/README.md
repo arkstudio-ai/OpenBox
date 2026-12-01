@@ -2,7 +2,7 @@
 
 | 工作 | 从这里开始 |
 |---|---|
-| 理解或修改 Agent 执行链 | [v2 内核架构](architecture.md) · [开发约定](../backend/AGENTS.md) · [重构进度](#计划状态) |
+| 理解或修改 Agent 执行链 | [v2 内核架构](architecture.md) · [开发约定](../backend/AGENTS.md) · [历次重构文档与交付状态](plans/agent-step-context-refactor.md#重构文档与交付状态) |
 | 扩展插件与工具 | [插件接口](kernel-refactor/plugin-interfaces.md) · [工具流水线](kernel-refactor/tool-pipeline.md) · [技能 Provider](SKILL_PROVIDER_LIFECYCLE.md) · [行为评测](kernel-refactor/eval-set.md) |
 | 修改个人助理、记忆和语音 | [助理与子会话](PERSONAL_ASSISTANT_DESIGN_V2.md) · [会话类型策略](kernel-refactor/assistant-session-kind.md) · [记忆提供者](kernel-refactor/memory-stage2-3.md) · [用户知识库](CONSUMER_KNOWLEDGE_IMPLEMENTATION.md) · [语音通话](VOICE_CALL_SPEC.md) |
 | 修改 Light、消息或移动端 | [Light 接口与术语](LIGHT_MODE_BACKEND.md) · [消息中心](MESSAGE_CENTER.md) · [移动通知](MOBILE_NOTIFICATIONS.md) · [Web / App 对齐清单](MOBILE_WEB_PARITY.md) |
@@ -25,7 +25,7 @@
 
 | 状态 | 主题与原稿 | 判断依据 | 下一步或收尾去向 |
 |---|---|---|---|
-| 待验收 | [Agent 重构计划 4 · Skill、上下文与单步执行](plans/agent-step-context-refactor.md) | 首轮四批、六项补充及本轮 P1 至 P3 已在 v2 实施。断流预算、工具调度、上下文与大目录 Skill 均有分支验收记录。[七项优先级与结果](plans/agent-step-context-refactor.md#dsh-对照后的七项优化) | [P3 目录实测](plans/agent-step-context-refactor.md#p3-跨步目录指纹实测)已完成。发布后核对真实目录准备耗时，并按模型路由核对压缩、溢出、费用及首文本延迟。[缓存对照样本](plans/agent-step-context-refactor.md#动态上下文的路由测量) |
+| 发布待验收 | [Agent 重构计划 4 · Skill、上下文与单步执行](plans/agent-step-context-refactor.md) | [六项长期维护与验证](plans/agent-step-context-refactor.md#长期维护实施与验证)已在 v2 实施。标准 24 题三轮共 68/72 通过，先前同模型为 61/72，研究题已按委托逐题复核。 | [日志复核与无影验收](plans/agent-step-context-refactor.md#测试日志复核与无影验收2026-12-01)已完成开发桌面定向验证，生产入口待核实。发布后按路由核对缓存、费用和首文本延迟。[P3 目录实测](plans/agent-step-context-refactor.md#p3-跨步目录指纹实测) · [缓存对照](plans/agent-step-context-refactor.md#动态上下文的路由测量) |
 | 实施中 | [自动营销定时任务](plans/AUTO_MARKETING_AUTOPILOT_PLAN.md) | 热点采集等已有实施记录，定时模板已有[实现](../backend/autopilot/template.py)。第 7 节 F1–F4 仍列为后续阶段。 | 先核对 F1 连续五天观察的成本、发布成功率和降级次数，再判断放量条件。 |
 | 实施中 | [Light 挑样例](plans/LIGHT_EXAMPLE_PICK_PLAN.md) | M1–M3 有发版记录，后续视频参考卡含剪辑清单（`56c516c8`）。M4 补库是独立的内容交付。 | 按入口和类型复核启用样例数量，补齐缺口后用真机验证选择流程。 |
 | 实施中 | [视频复刻与模板中心 · HTML 设计稿](plans/LIGHT_VIDEO_AGENT_REMAKE_PROPOSAL_20261125.html) | `b39556a2` 已接入草稿、试用和审核；[模板测试](../backend/tests/unit/test_media_template_library.py)覆盖复用。HTML 的跨账号成片是拟议验收。 | 用相同 App 构建核对作者发布、另一账号换商品制作及成片回执；把剩余差距回写本稿。 |
@@ -34,7 +34,7 @@
 | 待核实 | [聊天容量与轨迹隔离](plans/CHAT_CAPACITY_PLAN.md) | 第 8 节记录旧 trace 压测已完成，P0–P3 缺少对应验收；v2 已有[持久化 Inbox](../backend/agent/inbox.py)。 | 按现实现重核四阶段缺口，分开记录同时提交且可排队的容量、实际并行执行的容量。 |
 | 待核实 | [餐饮门店运营案例](plans/OPS_CASE_PLAN.md) | 餐饮、日报和周报的取舍已记录；[门店接口](../backend/api/stores.py)可定位，M0 商家案例到 M3 周报的证据仍需串联。 | 先找一份 M0 商家案例，核对绑定、九数云授权和首份周报的实际交付。 |
 | 待核实 | [10 月用户反馈七项修复](plans/USER_FEEDBACK_FIX_PLAN_20261010.md) | 语音保活已有 `3fa1f4e1`，后续反馈修复合入 `12a5e507`。七项建议横跨 App、后端和舰队。 | 按原编号对照发布与验收，优先确认存量卡片处置和舰队版本，再结项。 |
-| 已完成 | [Agent 重构计划 3 · 工具执行、产品插件与内核结构](plans/agent-media-refactor.md) | v2 分支验收通过。上层导入 41 → 37，顶层 31 个实现均已归层。 | [分批提交与验证](plans/agent-media-refactor.md#实施与验收记录)。新版对[所有工作区统一使用插件声明](plans/agent-media-refactor.md#全部工作区统一使用插件声明)。 |
+| 已完成 | [Agent 重构计划 3 · 工具执行、产品插件与内核结构](plans/agent-media-refactor.md) | v2 分支验收通过。上层导入 41 → 37，顶层 31 个实现均已归层。 | [分批提交与验证](plans/agent-media-refactor.md#实施与验收记录)。[所有工作区统一使用插件声明](plans/agent-media-refactor.md#全部工作区统一使用插件声明)。[媒体模型查询与预检验收](plans/agent-media-refactor.md#媒体模型能力查询与预检验收)。 |
 | 已完成 | [Agent 内核重构计划 2](plans/agent-kernel-refactor.md) | v2 九批完成，上层导入 88 → 41，默认与内部两组模型回放通过。 | [内核架构](architecture.md) · [兼容决定](decisions/0002-kernel-module-compatibility.md) · [实施与验收](plans/agent-kernel-refactor.md#实施与验收记录) |
 | 已完成 | [原任务续跑绑定](plans/run-continuation-binding.md) | v2 三处读取已改走运行参与者。154 项定向测试和 25 项内核检查全部通过。 | 接口与事务约定见[插件契约](kernel-refactor/plugin-interfaces.md)。 |
 | 已完成 | [退役 Kubernetes 沙箱](plans/retire-kubernetes.md) | v2 工作树已移除旧部署入口、沙箱实现和专用工作区备份接口，已验证配置拒绝旧值。 | 环境升级前按[部署说明](DEPLOY.md)核对 provider 和存量数据。 |

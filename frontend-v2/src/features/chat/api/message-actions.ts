@@ -6,21 +6,38 @@ import type { MessageReaction, ReactionReason, Session } from "@/shared/types/ap
 import { isBusyStatus, useStreamStore } from "../stores/stream"
 import { chatKeys } from "./keys"
 import { useUserId } from "./messages"
+import { useChatPollInterval } from "../hooks/useChatPollInterval"
 
 /** One session by id. Shares the ["session", userId, id] cache with the
  *  workspace layer, so both read the same fetched entry. Only the conversation
  *  view owns the live timer; each historical badge is a passive subscriber. */
 export function useSessionQuery(sessionId: string, { poll = false }: { poll?: boolean } = {}) {
   const userId = useUserId()
+  const interval = useChatPollInterval(poll && Boolean(sessionId))
+  const qc = useQueryClient()
   return useQuery({
     queryKey: ["session", userId, sessionId],
     queryFn: async () => {
-      const statusAtStart = useStreamStore.getState().status.get(sessionId)
+      const before = useStreamStore.getState()
       const session = await http.get<Session>(`/api/agent/session/${sessionId}`)
-      // Reconnect/HTTP-only replies must replace a stale waiting status, but
-      // never overwrite a newer WebSocket transition received during this read.
-      if (useStreamStore.getState().status.get(sessionId) === statusAtStart) {
-        useStreamStore.getState().setStatus(sessionId, session.status)
+      const after = useStreamStore.getState()
+      const latest = after.status.get(sessionId)
+      // An in-flight fallback read must not restart a settled run's timer
+      // or overwrite a newer generation's status in either cache.
+      if (latest && after.statusRevision.get(sessionId) !== before.statusRevision.get(sessionId)) {
+        return { ...session, status: latest }
+      }
+      after.setStatus(sessionId, session.status)
+      // The live delta timer stops with the run. Repair the final transcript
+      // even when HTTP saw the terminal edge before the socket did.
+      if ((isBusyStatus(latest) || latest === "queued") && latest !== session.status && !isBusyStatus(session.status)) {
+        void qc.invalidateQueries({ queryKey: chatKeys.messages(userId, sessionId) }, { cancelRefetch: false })
+        void qc.invalidateQueries({ queryKey: chatKeys.permissions(userId) })
+      }
+      if (session.status === "waiting_input" && latest !== "waiting_input") {
+        // The first list read may still hold a pre-card snapshot on a cold mount.
+        // Start a fresh read even if that initial query has no cached data yet.
+        void qc.resetQueries({ queryKey: chatKeys.questions(userId) })
       }
       return session
     },
@@ -30,7 +47,7 @@ export function useSessionQuery(sessionId: string, { poll = false }: { poll?: bo
     // The DB status is the recovery source when WebSocket events were missed.
     // Keep polling only while it says work is live; the idle response stops
     // the timer, so completed conversations stay quiet.
-    refetchInterval: (query) => (poll && (isBusyStatus(query.state.data?.status) || query.state.data?.status === "queued") ? 1_000 : false),
+    refetchInterval: (query) => (isBusyStatus(query.state.data?.status) || query.state.data?.status === "queued") && interval,
   })
 }
 

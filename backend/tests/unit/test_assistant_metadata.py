@@ -5,28 +5,47 @@ from unittest.mock import AsyncMock
 from api.metadata import list_skills
 
 
-async def test_passive_skill_catalogue_never_discovers_or_restores_container(monkeypatch):
+def write_workflow(root, name, description, policy=""):
+    directory = root / name
+    directory.mkdir(parents=True)
+    (directory / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: {description}\n{policy}---\nINSTRUCTIONS:{name}")
+
+
+async def test_passive_skill_catalogue_only_lists_workflows_its_loader_can_read(tmp_path, monkeypatch):
+    from assistant import service
     from sandbox.manager import sandbox_manager
     from skill import skill, user_library
-    desktop = AsyncMock(side_effect=AssertionError("A passive catalogue must not touch the desktop"))
+    from skill.provider import ScopeKey, skill_registry_for
+    from skill.skill_tool import load_selected_skill, workspace_snapshot
+    from tool.framework.tool import ToolContext
+
+    session = SimpleNamespace(project_id="fixed-project")
+    monkeypatch.setattr(service, "get_main_session", AsyncMock(return_value=session))
+    monkeypatch.setattr("project.workspace.workdir_for_session", AsyncMock(return_value=str(tmp_path)))
+    desktop = AsyncMock(side_effect=AssertionError("Passive picker must not acquire a desktop"))
+    monkeypatch.setattr(sandbox_manager, "get_client", desktop)
     monkeypatch.setattr(sandbox_manager, "get_client_any", desktop)
-    owned = AsyncMock(return_value=[{"name": "private", "description": "Owner summary", "archive_data": b"private bytes",
-                                     "install_dir": "/private/path", "restore_available": True, "model_invocable": False},
-                                    {"name": "background", "user_invocable": False}])
-    monkeypatch.setattr(user_library, "list_owned_skills", owned)
-    monkeypatch.setattr(skill, "list_skills", AsyncMock(return_value=[
-        SimpleNamespace(name="host", description="Platform summary"),
-        SimpleNamespace(name="private", description="Overridden by owner"),
-        SimpleNamespace(name="background", description="Shadowed operator copy"),
-    ]))
-    result = await list_skills({"user_id": "owner", "workspace_id": "workspace"}, surface="assistant")
-    assert result == [{"name": "host", "description": "Platform summary", "model_invocable": True},
-                      {"name": "private", "description": "Owner summary", "model_invocable": False}]
-    owned.assert_awaited_once_with("owner", "workspace")
+    library = AsyncMock(return_value=[{"name": "desktop-only", "restore_available": True}])
+    monkeypatch.setattr(user_library, "list_owned_skills", library)
+    monkeypatch.setattr(skill, "_skill_dirs", lambda: [])
+    roots = tmp_path / ".agents" / "skills"
+    write_workflow(roots, "guide", "Manual workflow", "disable-model-invocation: true\n")
+    write_workflow(roots, "background", "Autonomous workflow", "user-invocable: false\n")
+    rows = await list_skills({"user_id": "owner", "workspace_id": "workspace"}, surface="assistant")
+    assert rows == [{"name": "guide", "description": "Manual workflow", "model_invocable": False}]
+    ctx = ToolContext(user_id="owner", project_id=session.project_id, workdir=str(tmp_path))
+    registry = skill_registry_for(None)
+    snapshot = await workspace_snapshot(registry, ScopeKey(user_id=ctx.user_id, project_id=ctx.project_id,
+                                                          workdir=ctx.workdir), "workspace")
+    body = await load_selected_skill(rows[0]["name"], ctx, registry, snapshot, surface="user")
+    assert "INSTRUCTIONS:guide" in body.content
+    assert snapshot.selection("desktop-only") is None
+    library.assert_not_awaited()
     desktop.assert_not_awaited()
 
 
-async def test_workspace_mention_excludes_disabled_winners_and_keeps_management_rows(monkeypatch):
+async def test_workspace_mention_excludes_disabled_winners_and_keeps_management_rows(tmp_path, monkeypatch):
     from sandbox.manager import sandbox_manager
     from skill import skill, user_library
 
@@ -39,9 +58,15 @@ async def test_workspace_mention_excludes_disabled_winners_and_keeps_management_
     monkeypatch.setattr(sandbox_manager, "get_client_any", AsyncMock(return_value=desktop))
     monkeypatch.setattr(user_library, "list_owned_skills", AsyncMock(return_value=[]))
     monkeypatch.setattr(user_library, "annotate_installed_skills", AsyncMock(side_effect=lambda _, rows, __: rows))
-    monkeypatch.setattr(skill, "list_skills", AsyncMock(return_value=[
-        SimpleNamespace(name="reserved", description="Host winner", source="project", user_invocable=False)
-    ]))
+    # The workspace management view still owns a process-local host scan cache.
+    # Keep this temporary checkout out of subsequent real-checkout tests.
+    monkeypatch.setattr(skill, "_skills", {})
+    monkeypatch.setattr(skill, "_loaded", False)
+    monkeypatch.setattr(skill, "_fingerprint", ())
+    monkeypatch.setattr(skill, "_last_check", 0)
+    root = tmp_path / "builtin"
+    write_workflow(root, "reserved", "Host winner", "user-invocable: false\n")
+    monkeypatch.setattr(skill, "_skill_dirs", lambda: [tmp_path/"global1", tmp_path/"global2", root])
     user = {"user_id": "owner"}
     assert await list_skills(user, surface="mention") == [
         {"name": "manual", "description": "Private workflow", "model_invocable": False}]
@@ -62,10 +87,12 @@ async def test_session_picker_uses_the_authenticated_session_project_directory(t
     owned = AsyncMock(return_value=session)
     monkeypatch.setattr(sessions, "_require_session_owned", owned)
     monkeypatch.setattr(workspace, "workdir_for_session", AsyncMock(return_value=str(tmp_path)))
-    monkeypatch.setattr(sandbox_manager, "get_client_any", AsyncMock(return_value=None))
+    session_client = AsyncMock(side_effect=RuntimeError("offline"))
+    monkeypatch.setattr(sandbox_manager, "get_client", session_client)
     monkeypatch.setattr(user_library, "list_owned_skills", AsyncMock(return_value=[]))
     monkeypatch.setattr(user_library, "annotate_installed_skills", AsyncMock(side_effect=lambda _, rows, __: rows))
     monkeypatch.setattr(skill, "_skill_dirs", lambda: [])
     assert await list_skills(user, surface="mention", session_id="chat") == [
         {"name": "only-in-project", "description": "select me", "model_invocable": False}]
     owned.assert_awaited_once_with("chat", user)
+    session_client.assert_awaited_once_with("chat", user_id="owner", prepare=False)

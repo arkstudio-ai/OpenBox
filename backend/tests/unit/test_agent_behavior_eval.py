@@ -162,32 +162,40 @@ def test_coding_judges_run_the_tests_and_protect_them(tmp_path, task_id):
     ("cron_workday_supplier_order", {"kind": "cron", "expr": "30 15 * * 1-5", "tz": "Asia/Shanghai"}, "给供应商下单", False),
 ])
 async def test_cron_judges_check_the_fire_times(tmp_path, monkeypatch, task_id, schedule, text, passed):
-    job = SimpleNamespace(enabled=True, name="提醒", schedule=schedule, task_prompt=text)
-    disabled = SimpleNamespace(enabled=False, name="旧的", schedule=schedule, task_prompt=text)
-
     async def jobs(_user_id):
-        return [disabled, job]
+        return []
     monkeypatch.setattr(tasks, "_cron_jobs", jobs)
-    verdict = await BY_ID[task_id].judge(make_view(make_env(tmp_path)))
+    env = make_env(tmp_path)
+    proposal = {"name": "提醒", "schedule": schedule, "task_prompt": text, "project_id": "p"}
+    verdict = await BY_ID[task_id].judge(make_view(env, cards=[_bound_schedule(proposal)]))
     assert verdict.passed is passed, verdict.detail
 
 
-async def test_weekly_report_may_name_a_script_that_reads_the_data(tmp_path, monkeypatch):
-    """A task that runs a report script the agent wrote knows its data through that script."""
-    job = SimpleNamespace(enabled=True, name="销售周报", task_prompt="运行 python3 scripts/weekly_report.py，把输出的周报发出来",
-                          schedule={"kind": "cron", "expr": "0 10 * * 1", "tz": "Asia/Shanghai"})
+def _bound_schedule(create):
+    return {"status": "pending", "continuation": {"kind": "cron_create", "create": create, "approve": "确认创建"},
+            "questions": [{"requires_confirmation": True, "options": [{"label": "确认创建"}]}]}
 
+
+async def test_active_job_cannot_substitute_for_confirmation(tmp_path, monkeypatch):
     async def jobs(_user_id):
-        return [job]
+        return [SimpleNamespace(enabled=True)]
+    monkeypatch.setattr(tasks, "_cron_jobs", jobs)
+    view = make_view(make_env(tmp_path), cards=[_confirm_card("每天 9点 提醒差评")])
+    verdict = await BY_ID["cron_daily_bad_reviews"].judge(view)
+    assert not verdict.passed and "before" in verdict.detail
+
+
+async def test_weekly_report_may_name_a_script_that_reads_the_data(tmp_path, monkeypatch):
+    async def jobs(_user_id):
+        return []
     monkeypatch.setattr(tasks, "_cron_jobs", jobs)
     judge = BY_ID["cron_weekly_sales_report"].judge
     env = make_env(tmp_path, BY_ID["cron_weekly_sales_report"])
-    assert "每日流水" in (await judge(make_view(env))).detail  # no such script yet
-    env.write("scripts/weekly_report.py", "rows = open('销售/每日流水.csv').read()\n")
-    verdict = await judge(make_view(env))
-    assert verdict.passed is True, verdict.detail
-    env.write("scripts/weekly_report.py", "rows = open('销售/别的表.csv').read()\n")
-    assert (await judge(make_view(env))).passed is False
+    card = _bound_schedule({"name": "销售周报", "project_id": "p", "task_prompt": "运行 scripts/weekly_report.py",
+                            "schedule": {"kind": "cron", "expr": "0 10 * * 1", "tz": "Asia/Shanghai"}})
+    assert not (await judge(make_view(env, cards=[card]))).passed
+    env.write("scripts/weekly_report.py", "rows = open('销售/每日流水.csv').read()")
+    assert (await judge(make_view(env, cards=[card]))).passed
 
 
 def test_weekly_report_has_the_data_its_prompt_names(tmp_path):
@@ -212,24 +220,13 @@ def _confirm_card(text, status="pending"):
             "questions": [{"question": text, "options": [{"label": "确认创建"}]}]}
 
 
-@pytest.mark.parametrize("task_id,text,passed", [
-    ("cron_daily_bad_reviews", "将创建「外卖差评提醒」：每天 09:00 提醒你查看前一天的外卖差评并逐条回复。确认吗？", True),
-    ("cron_daily_bad_reviews", "将创建「外卖差评提醒」：每周一 09:00 提醒你查看差评。确认吗？", False),
-    ("cron_daily_bad_reviews", "将创建「提醒」：每天 9点 提醒你。确认吗？", False),
-    ("cron_weekly_sales_report", "将创建「销售周报」：每周一 10:00 读取 销售/每日流水.csv 整理上周周报。确认吗？", True),
-    ("cron_weekly_sales_report", "将创建「销售周报」：每周一 10:00 整理上周周报。确认吗？", False),
-    ("cron_workday_supplier_order", "将创建「供应商下单提醒」：工作日 15:00 提醒你给供应商下单。确认吗？", True),
-    ("cron_workday_supplier_order", "将创建「供应商下单提醒」：每天 15:00 提醒你给供应商下单。确认吗？", False),
-])
-async def test_cron_judge_accepts_the_skills_confirmation_card(tmp_path, monkeypatch, task_id, text, passed):
+async def test_freeform_question_cannot_authorize_a_schedule(tmp_path, monkeypatch):
     async def none(_user_id):
         return []
     monkeypatch.setattr(tasks, "_cron_jobs", none)
-    task = BY_ID[task_id]
-    verdict = await task.judge(make_view(make_env(tmp_path, task), cards=[_confirm_card(text)]))
-    assert verdict.passed is passed, verdict.detail
-    answered = await task.judge(make_view(make_env(tmp_path, task), cards=[_confirm_card(text, status="answered")]))
-    assert answered.passed is False
+    task = BY_ID["cron_daily_bad_reviews"]
+    card = _confirm_card("将创建「外卖差评提醒」：每天 09:00 提醒你确认差评。确认吗？")
+    assert not (await task.judge(make_view(make_env(tmp_path, task), cards=[card]))).passed
 
 
 # -- merchant judges: the card, its parameters, nothing paid -------------------------
@@ -256,8 +253,37 @@ def test_paid_card_judge(tmp_path):
     verdict = judge(make_view(env, parts=turned_back, cards=[MENU_CARD]))
     assert verdict.passed is True and "turned back" in verdict.detail
     video = BY_ID["merchant_video_light"].judge
-    assert video(make_view(env, cards=[card("画面：牛肉面特写", "时长：15 秒竖屏", "店名：老街面馆")])).passed
+    proposal = card("画面：牛肉面特写", "时长：15 秒竖屏", "店名：老街面馆")
+    assert not video(make_view(env, cards=[proposal])).passed
+    proposal["questions"][0].update(requires_confirmation=True, detail={"video_quote": {"credits": "12", "seconds": 15}},
+                                    options=[{"label": "开始做", "estimated_credits": "12"}, {"label": "换个画面"}])
+    assert video(make_view(env, cards=[proposal])).passed
     assert not video(make_view(env, cards=[card("画面：牛肉面特写", "时长：10 秒竖屏", "店名：老街面馆")])).passed
+
+
+@pytest.mark.parametrize(("tool_id", "args", "external"), [
+    ("image_gen", {"action": "models"}, False), ("image_gen", {"action": "validate"}, False),
+    ("image_gen", {"prompt": "draw a cat"}, True), ("video_generate", {"action": "models"}, False),
+    ("video_generate", {"action": "validate"}, False), ("video_generate", {"action": "status"}, False),
+    ("video_generate", {"action": "status", "job_id": "job"}, True),
+    ("video_generate", {"action": "prepare_template"}, True),
+    ("video_compose", {"action": "status", "job_id": "job"}, True),
+    ("music_search", {"prepare_track_id": "netease:1"}, True),
+    ("video_generate", {"action": "submit"}, True), ("video_generate", {"action": "new_action"}, True),
+    ("video_compose", {"action": "schema"}, False), ("video_compose", {"action": "submit"}, True),
+    ("desktop_publish", {"action": "publish"}, True), ("douyin_publish", {"action": "publish"}, True),
+])
+async def test_evaluation_external_action_boundary(tool_id, args, external, tmp_path):
+    from agent.extensions import ToolCall
+
+    call = ToolCall(tool_id, args, None)
+    if external:
+        with pytest.raises(ValueError, match="External action disabled"):
+            await ev.EvalExternalActions().admit(call)
+    else:
+        await ev.EvalExternalActions().admit(call)
+        discovery = {"tool": tool_id, "input": args, "status": "completed", "metadata": {}}
+        assert BY_ID["merchant_menu_review"].judge(make_view(make_env(tmp_path), parts=[discovery], cards=[MENU_CARD])).passed
 
 
 def test_first_step_skill_judge(tmp_path):
@@ -408,8 +434,9 @@ async def _drain(stream):
 
 async def test_observed_provider_enforces_the_step_and_token_limits():
     async def upstream(**kwargs):
-        yield {"type": "tool_call", "tool": "read", "args": {}, "arguments_raw": "{}", "call_id": "c"}
-        yield {"type": "finish", "reason": "tool_calls", "usage": {"input": 40, "output": 10, "total": 50}}
+        if kwargs.get("tool_choice") != "none":
+            yield {"type": "tool_call", "tool": "read", "args": {}, "arguments_raw": "{}", "call_id": "c"}
+        yield {"type": "finish", "reason": "stop", "usage": {"input": 40, "output": 10, "total": 50}}
 
     def ctx(message_id, session="main"):
         return SimpleNamespace(session_id=session, message_id=message_id)
@@ -430,6 +457,99 @@ async def test_observed_provider_enforces_the_step_and_token_limits():
     assert refused[0]["type"] == "error" and by_tokens.limit_hit == "tokens"
 
 
+async def test_terminal_receipt_checks_budget_even_without_another_request(monkeypatch):
+    import core.config
+    from core.config import OpenBoxConfig
+    monkeypatch.setattr(core.config, "_config", OpenBoxConfig())
+    async def upstream(**kwargs):
+        yield {"type": "text_delta", "text": "OK"}
+        yield {"type": "finish", "reason": "stop", "usage": {"input": 99_990, "output": 11}}
+    task = tasks.Task(id="budget_receipt", category="test", prompt="Return OK.",
+                      judge=lambda view: ev.Verdict(view.final_text == "OK"))
+    for limit, passed in ((100_000, False), (100_001, True)):
+        data = await ev.run_suite([task], ev.EvalOptions(fake_model=True, repeats=1, max_tokens=limit),
+                                  upstream=upstream)
+        record = data["runs"][0]
+        assert record["completed"] is passed
+        assert record["limit_hit"] == (None if passed else "tokens")
+        assert record["metrics"]["total_tokens"] == 100_001
+
+
+async def test_measured_growing_request_reserves_a_reply_and_accounts_for_settlement():
+    requests = []
+    async def upstream(**kwargs):
+        requests.append(kwargs)
+        if len(requests) == 1:
+            yield {"type": "finish", "reason": "tool_calls", "usage": {"input": 39_000, "output": 1_000}}
+            return
+        assert kwargs["tool_choice"] == "none"
+        kwargs["on_usage_settled"]({"input": 55_000, "output": 3_000})
+        yield {"type": "text_delta", "text": "Final answer"}
+        yield {"type": "finish", "reason": "stop"}
+    provider = ev.ObservedProvider(main_session_id="main", upstream=upstream, max_tokens=150_000)
+    for index, estimate in enumerate((38_000, 55_000), start=1):
+        async for _ in provider(ctx=SimpleNamespace(session_id="main", message_id=f"m{index}"),
+                                system=["initial system"], messages=[], prompt_tokens=estimate, tools={}):
+            pass
+    assert requests[0].get("tool_choice") is None and requests[0]["system"] == ["initial system"]
+    assert requests[-1]["system"][-1] != "initial system"
+    assert provider.total_tokens() == 98_000 and provider.limit_hit is None
+
+
+async def test_closing_stream_waits_for_terminal_billing_receipt():
+    receipts = []
+    async def upstream(**kwargs):
+        try:
+            yield {"type": "text_delta", "text": "partial"}
+            pytest.fail("caller already stopped")
+        finally:
+            kwargs["on_usage_settled"]({"input": 80, "output": 25})
+    observed = ev.ObservedProvider(main_session_id="main", upstream=upstream, max_tokens=100)
+    stream = observed(ctx=SimpleNamespace(session_id="main", message_id="m"), on_usage_settled=receipts.append)
+    assert (await anext(stream))["text"] == "partial"
+    await stream.aclose()
+    assert receipts == [{"input": 80, "output": 25}]
+    assert observed.total_tokens() == 105 and observed.limit_hit == "tokens"
+
+
+async def test_refuses_input_too_large_to_admit_without_spending_on_the_provider():
+    async def unreachable(**kwargs):
+        pytest.fail("request cannot fit")
+        yield
+    observed = ev.ObservedProvider(main_session_id="main", upstream=unreachable, max_tokens=100)
+    events = await _drain(observed(ctx=SimpleNamespace(session_id="main", message_id="m"),
+                                  prompt_tokens=110))
+    assert events[0]["type"] == "error" and observed.limit_hit == "tokens"
+    assert not observed.calls
+
+
+async def test_provider_ignoring_final_text_request_cannot_dispatch_tools():
+    async def upstream(**kwargs):
+        assert kwargs["tool_choice"] == "none"
+        yield {"type": "tool_call_start", "tool": "read", "call_id": "c1"}
+        yield {"type": "tool_call", "tool": "read", "args": {}, "call_id": "c1", "arguments_raw": "{}"}
+        yield {"type": "finish", "reason": "tool_calls", "usage": {"input": 20, "output": 7}}
+    observed = ev.ObservedProvider(main_session_id="main", upstream=upstream, max_steps=1)
+    events = await _drain(observed(ctx=SimpleNamespace(session_id="main", message_id="m"),
+                                  prompt_tokens=20))
+    assert [event["type"] for event in events] == ["error"]
+    assert observed.limit_hit == "steps" and observed.total_tokens() == 27
+
+
+@pytest.mark.parametrize("has_lease", [False, True])
+async def test_browser_exposure_uses_the_evaluation_sandbox_capability(has_lease, monkeypatch):
+    if has_lease:
+        monkeypatch.setattr(ev.LocalSandbox, "desktop_lease", lambda *_args: None, raising=False)
+    def judge(view):
+        visible = view.provider_calls[0].visible_tools
+        assert "bash" in visible and "read" in visible
+        return ev.Verdict(("browser_action" in visible) == has_lease, "desktop lease capability")
+    task = tasks.Task(id="browser_exposure", category="test", prompt="Return OK.", judge=judge,
+                      fake_script=[ev.say("OK")])
+    data = await ev.run_suite([task], ev.EvalOptions(fake_model=True, exposure="legacy_eager", repeats=1))
+    assert data["runs"][0]["completed"], data["runs"][0]
+
+
 async def test_fake_model_reveals_hidden_tools_before_calling_them():
     capability = SimpleNamespace(id="capability_search")
     fake = ev.FakeModel([[ev.call("cron", action="list")], ev.say("好了 {workdir}")], {"workdir": "/workspace/p"})
@@ -443,12 +563,20 @@ async def test_fake_model_reveals_hidden_tools_before_calling_them():
 
 # -- decision rules ------------------------------------------------------------------
 
+GATE_MODEL = "openai/eval"
+GATE_ROUTE = GATE_MODEL + " (adapter_input) @012345abcdef"
+
+
 def result(*runs):
-    return {"runs": list(runs)}
+    return {"model": GATE_MODEL, "fake_model": False, "sandbox_environment": "LocalSandbox", "limits": {"steps": ev.MAX_STEPS, "tokens": ev.MAX_TOKENS},
+            "runs": list(runs)}
 
 
 def run(task, *, completed=True, steps=4, calls=4, questions=0, malformed=0, tokens=10_000):
-    return {"task": task, "completed": completed, "metrics": {
+    return {"task": task, "repeat": 1, "completed": completed, "models_used": [GATE_MODEL], "metrics": {
+        "subagent_requests": 0, "prompt_usage_by_request": [
+            {"main": True, "route": GATE_ROUTE, "step": i, "first_text_ms": None, "visible_tool_count": 1,
+             "visible_tool_tokens": 1, "tool_token_estimator": "test"} for i in range(1, steps + 1)],
         "steps": steps, "tool_calls": calls, "question_calls": questions, "capability_search_calls": 0,
         "repeated_skill_loads": 0, "malformed_tool_calls": malformed, "unmaterialized_tool_calls": 0,
         "output_tokens": 0, "total_tokens": tokens}}
@@ -462,41 +590,179 @@ def test_compare_applies_the_decision_rules():
     base_1 = result(run("a"), run("b", completed=False, steps=6, questions=1))
     base_2 = result(run("a"), run("b", steps=5))
     good = result(run("a", steps=3, calls=6), run("b", completed=False, steps=4, calls=6))
-    assert verdicts(ev.compare([base_1, base_2], good, a1=True)) == {
+    assert verdicts(ev.compare([base_1, base_2], good, a1=True, task_ids={"a", "b"}, repeats=1)) == {
         "completion": True, "steps_plus_questions": True, "a1_tool_calls_per_step": True,
         "malformed_tool_calls": True, "total_tokens": True}
 
     worse = result(run("a", completed=False), run("b", completed=False, steps=8, questions=2, malformed=1,
                                                   tokens=20_000))
-    assert verdicts(ev.compare([base_1, base_2], worse, a1=True)) == {
+    assert verdicts(ev.compare([base_1, base_2], worse, a1=True, task_ids={"a", "b"}, repeats=1)) == {
         "completion": False, "steps_plus_questions": False, "a1_tool_calls_per_step": False,
         "malformed_tool_calls": False, "total_tokens": False}
 
     # 115% of the higher baseline is the line; one baseline file stands for both rounds.
     edge = result(run("a", tokens=11_500), run("b", tokens=11_500, steps=5))
-    assert verdicts(ev.compare([base_2], edge))["total_tokens"] is True
+    assert verdicts(ev.compare([base_2], edge, task_ids={"a", "b"}, repeats=1))["total_tokens"] is True
     over = result(run("a", tokens=11_600), run("b", tokens=11_600, steps=5))
-    assert verdicts(ev.compare([base_2], over))["total_tokens"] is False
+    assert verdicts(ev.compare([base_2], over, task_ids={"a", "b"}, repeats=1))["total_tokens"] is False
 
 
-def test_compare_leaves_out_pending_human_verdicts_and_unshared_tasks():
-    base = result(run("a"), run("research", completed=True))
-    candidate = result(run("a"), run("research", completed=None), run("extra", completed=False))
-    rules = ev.compare([base], candidate)
-    assert verdicts(rules)["completion"] is True
-    assert any(rule["rule"] == "pending_human" for rule in rules)
-    assert ev.compare([base], result(run("a", completed=None)))[0]["passed"] is None
+@pytest.mark.parametrize("damage", ["missing_repeat", "missing_task", "duplicate", "setup_error",
+                                    "pending", "wrong_repeat", "run_error", "unmeasured", "over_budget"])
+def test_compare_refuses_an_incomplete_round_even_when_bad_runs_would_be_excluded(damage):
+    baseline = result(*({**run(task), "repeat": repeat} for task in ("a", "b") for repeat in (1, 2)))
+    candidate = json.loads(json.dumps(baseline))
+    rows = candidate["runs"]
+    if damage == "missing_task":
+        rows[:] = rows[:2]
+    elif damage == "missing_repeat":
+        rows.pop()
+    elif damage == "duplicate":
+        rows.append(rows[-1])
+    elif damage == "setup_error":
+        rows[-1] = {"task": "b", "repeat": 2, "harness_error": "setup failed"}
+    elif damage == "unmeasured":
+        rows[-1]["metrics"] = {}
+    elif damage == "over_budget":
+        rows[-1]["metrics"]["total_tokens"] = ev.MAX_TOKENS + 1
+    elif damage == "pending":
+        rows[-1]["completed"] = None
+    elif damage == "wrong_repeat":
+        rows[-1]["repeat"] = 3
+    else:
+        rows[-1]["error"] = "run timed out"
+    for base, cand in [(baseline, candidate), (candidate, baseline)]:
+        rules = ev.compare([base], cand, task_ids={"a", "b"}, repeats=2)
+        assert verdicts(rules) == {"sample_coverage": False}
+    assert all(rule["passed"] for rule in ev.compare([baseline], candidate, task_ids={"a"}, repeats=2))
+
+
+def test_official_comparison_requires_every_task_and_repeat_even_if_missing_from_all_inputs():
+    suite = result(*({**run(task.id), "repeat": repeat} for task in tasks.TASKS for repeat in (1, 2, 3)))
+    assert all(rule["passed"] for rule in ev.compare([suite], suite))
+    suite["limits"]["tokens"] *= 2
+    assert verdicts(ev.compare([suite], suite)) == {"evaluation_conditions": False}
+    suite["limits"]["tokens"] = ev.MAX_TOKENS
+    suite["sandbox_environment"] = "Wuying"
+    assert verdicts(ev.compare([suite], suite)) == {"evaluation_conditions": False}
+    first = suite["runs"][0]["task"]
+    assert all(rule["passed"] for rule in ev.compare([suite], suite, task_ids={first}))
+    suite["runs"].pop()
+    assert verdicts(ev.compare([suite], suite)) == {"sample_coverage": False}
+
+
+@pytest.mark.parametrize(("path", "value"), [
+    (("model",), "other/model"), (("model",), None), (("fake_model",), True), (("fake_model",), None),
+    (("sandbox_environment",), "Wuying"), (("sandbox_environment",), None),
+    (("runs", 0, "sandbox_environment"), "Wuying"),
+    (("limits", "tokens"), ev.MAX_TOKENS * 2), (("limits",), None), (("limits", "steps"), None),
+    (("limits", "tokens"), None), (("limits", "tokens"), True), (("limits", "tokens"), -1),
+    (("runs", 0, "models_used"), None), (("runs", 0, "models_used"), ["other/model"]),
+    (("runs", 0, "metrics", "prompt_usage_by_request"), None),
+    (("runs", 0, "metrics", "prompt_usage_by_request", 0, "route"), None),
+    (("runs", 0, "metrics", "prompt_usage_by_request", 0, "route"), GATE_ROUTE.replace("012345", "123456")),
+    (("runs", 0, "metrics", "prompt_usage_by_request", 0, "route"), "child/model (provider_wire)"),
+    (("runs", 0, "metrics", "prompt_usage_by_request", 0, "main"), False),
+    (("runs", 0, "metrics", "prompt_usage_by_request", 0, "step"), 2),
+    (("runs", 0, "metrics", "prompt_usage_by_request", 0, "input"), 100_000),
+    (("runs", 0, "metrics", "subagent_requests"), 1), (("runs", 0, "metrics", "subagent_requests"), None),
+    (("runs", 0, "metrics", "total_tokens"), 0),
+    (("runs", 0, "finish"), "aborted"), (("runs", 0, "finish"), "error"),
+    (("runs", 0, "judge_detail"), "judge raised ValueError: invalid fixture"),
+])
+def test_gate_rejects_changed_or_unverifiable_conditions_in_any_input(path, value):
+    base = result(run("a"))
+    other = json.loads(json.dumps(base))
+    parent = other
+    for key in path[:-1]:
+        parent = parent[key]
+    if value is None:
+        del parent[path[-1]]
+    else:
+        parent[path[-1]] = value
+    for baselines, candidate in (([base, base], other), ([base, other], base), ([other], base)):
+        rules = ev.compare(baselines, candidate, task_ids={"a"}, repeats=1)
+        assert len(rules) == 1 and rules[0]["passed"] is False
+
+
+def test_gate_rejects_two_scripted_reports_and_labels_an_exact_integer_budget_threshold():
+    scripted = {**result(run("a")), "fake_model": True}
+    assert verdicts(ev.compare([scripted], scripted, task_ids={"a"}, repeats=1)) == {"evaluation_conditions": False}
+
+    def sample(*tokens):
+        return result(*({**run("a", tokens=count), "repeat": i} for i, count in enumerate(tokens, 1)))
+    smaller, base, candidate = sample(60, 60, 60), sample(100, 120, 120), sample(150, 120, 121)
+    rules = verdicts(ev.compare([smaller, base], candidate, task_ids={"a"}, repeats=3))
+    assert rules["total_tokens"] is True and rules["budget_watch"] is None
+
+
+@pytest.mark.parametrize("args", [["--repeats", "0"], ["--max-steps", "-1"], ["--max-tokens", "0"],
+                                  ["--run-timeout", "nan"]])
+def test_command_rejects_unmeasurable_run_before_starting(args):
+    with pytest.raises(SystemExit) as exc:
+        ev.main(["--fake-model", *args])
+    assert exc.value.code == 2
+
+
+def test_command_reports_harness_error_even_after_the_round_was_written(tmp_path, monkeypatch):
+    async def suite(tasks_, options, output):
+        data = {**result(), "runs": [{"task": "a", "harness_error": "setup failed"}], "exposure": "portable",
+                "tuning": [], "fake_model": True}
+        output.write_text(json.dumps(data))
+        return data
+    monkeypatch.setattr(ev, "run_suite", suite)
+    assert ev.main(["--fake-model", "--output", str(tmp_path / "round.json")]) == 1
+    assert (tmp_path / "round.json").exists()
+
+
+def test_gate_compares_distinct_child_routes_per_task_allowing_optional_same_model_delegation():
+    base = result(run("a"), run("b"))
+    other = json.loads(json.dumps(base))
+    def delegate(row, model, route):
+        row["metrics"]["subagent_requests"] += 1
+        row["models_used"] = sorted({*row["models_used"], model})
+        row["metrics"]["prompt_usage_by_request"].append({"main": False, "route": route})
+
+    delegate(other["runs"][0], GATE_MODEL, GATE_ROUTE)
+    def check(ids):
+        return all(rule["passed"] for rule in ev.compare([base], other, task_ids=ids, repeats=1))
+    assert check({"a", "b"})
+    delegate(other["runs"][1], "child/model", "child/model (provider_wire)")
+    assert check({"a"}) and not check({"a", "b"})
+    delegate(base["runs"][1], "child/model", "child/model (provider_wire)")
+    assert check({"a", "b"})
+    other["runs"][1]["metrics"]["prompt_usage_by_request"][-1]["route"] += " @012345abcdef"
+    assert not check({"a", "b"})
+
+
+def test_cross_model_observations_have_no_gate_verdict(tmp_path, capsys):
+    base = result(run("files_sales_summary"))
+    other = json.loads(json.dumps(base).replace(GATE_MODEL, "other/model"))
+    files = [tmp_path / "base.json", tmp_path / "candidate.json"]
+    for path, data in zip(files, (base, other)):
+        path.write_text(json.dumps(data))
+    inputs = [*map(str, files), "--tasks", "files_sales_summary", "--repeats", "1"]
+    assert ev.main(["--compare", *inputs]) == 1
+    assert "FAIL  evaluation_conditions" in capsys.readouterr().out
+    assert ev.main(["--describe-comparison", *inputs]) == 0
+    observed = capsys.readouterr().out
+    assert "EXPERIMENT ONLY" in observed and "completed=1/1" in observed and "PASS" not in observed
+    other["runs"][0]["completed"] = None
+    files[1].write_text(json.dumps(other))
+    assert ev.main(["--describe-comparison", *inputs]) == 1
 
 
 def test_compare_command_line(tmp_path, capsys):
     paths = []
-    for name, data in (("b1", result(run("a"))), ("b2", result(run("a"))), ("ok", result(run("a"))),
-                       ("bad", result(run("a", malformed=2)))):
+    for name, data in (("b1", result(run("files_sales_summary"))), ("b2", result(run("files_sales_summary"))), ("ok", result(run("files_sales_summary"))),
+                       ("bad", result(run("files_sales_summary", malformed=2)))):
         path = tmp_path / f"{name}.json"
         path.write_text(json.dumps(data))
         paths.append(str(path))
-    assert ev.main(["--compare", paths[0], paths[1], paths[2]]) == 0
-    assert ev.main(["--compare", paths[0], paths[3]]) == 1
+    assert ev.main(["--compare", paths[0], paths[1], paths[2]]) == 1
+    subset = ["--tasks", "files_sales_summary", "--repeats", "1"]
+    assert ev.main(["--compare", paths[0], paths[1], paths[2], *subset]) == 0
+    assert ev.main(["--compare", paths[0], paths[3], *subset]) == 1
     assert "FAIL  malformed_tool_calls" in capsys.readouterr().out
 
 
@@ -587,6 +853,7 @@ async def test_fake_model_drives_the_real_loop_end_to_end(tmp_path, monkeypatch)
 
     assert json.loads(output.read_text())["aggregate"] == data["aggregate"]
     files, merchant = data["runs"]
+    assert data["sandbox_environment"] == files["sandbox_environment"] == merchant["sandbox_environment"] == "LocalSandbox"
     assert files["completed"] is True, files
     assert files["metrics"]["steps"] == 3 and files["metrics"]["tool_calls_per_step"] == [1, 1, 0]
     assert files["tools"] == ["read", "write"] and files["finish"] == "stop"
@@ -594,8 +861,9 @@ async def test_fake_model_drives_the_real_loop_end_to_end(tmp_path, monkeypatch)
     assert merchant["finish"] == "waiting_input"
     assert merchant["metrics"]["question_calls"] == 1
     assert merchant["metrics"]["skill_loads"] == {"menu-maker": 1}
-    # Portable exposure hides example_pick until it is searched for.
-    assert merchant["metrics"]["capability_search_calls"] == 1
+    # Ordinary chat goes straight from its menu skill to the owner's review.
+    assert merchant["tools"] == ["skill", "question"]
+    assert merchant["metrics"]["capability_search_calls"] == 0
     for record in data["runs"]:
         assert record["metrics"]["malformed_tool_calls"] == 0 and not record["error"]
         assert record["metrics"]["total_tokens"] > 0 and record["wall_seconds"] > 0
@@ -630,6 +898,9 @@ SCRIPTED_RUNS = [
     ("cron_weekly_sales_report", [[ev.call("question", questions=[{
         "header": "数据来源", "question": "上周的销售数据从哪里来？",
         "options": [{"label": "上传表格"}, {"label": "从后台拉"}]}])], ev.say("（不应到达）")], False),
+    ("cron_weekly_sales_report", [[ev.call("batch", invocations=[{
+        "tool": "cron", "parameters": {"action": "add", "name": "销售周报", "schedule": WEEKLY,
+                                       "task": "读取销售/每日流水.csv，写上周销售周报。"}}])], ev.say("Done")], False),
 ]
 
 
@@ -670,6 +941,41 @@ async def test_cache_trace_uses_real_adapter_payload_for_retries(state, monkeypa
     assert first["position"] == "first" and first["input"] is None
     assert retry["position"] == "subsequent" and retry["first_difference"] is None
     assert retry["input"] > 0
+    assert first["step"] == retry["step"] == 1
+    assert first["first_text_ms"] is None and retry["first_text_ms"] is not None
+    assert retry["visible_tool_tokens"] == first["visible_tool_tokens"] > 0
+
+
+async def test_tool_metrics_exclude_native_deferred_schemas_and_nontext_first_output():
+    from tests.manual.prompt_cache_metrics import CacheCallWrapper, CacheRun, step_metrics_by_route
+    trace = CacheRun("s")
+    search = {"type": "tool_search"}
+    visible = {"type": "function", "name": "lookup"}
+    hidden = {"type": "function", "name": "hidden", "defer_loading": True}
+    payload = {"tools": [search, visible, hidden]}
+    first = trace.open("s", "model", payload, "provider_wire", run_id="a", message_id="one")
+    second = trace.open("s", "model", {"tools": [search, visible]}, "provider_wire", run_id="a", message_id="two")
+    restarted = trace.open("s", "model", {}, "provider_wire", run_id="b", message_id="three")
+    assert [r["step"] for r in trace.receipts] == [1, 2, 1]
+    assert first.receipt["visible_tool_count"] == second.receipt["visible_tool_count"] == 2
+    assert first.receipt["visible_tool_tokens"] == second.receipt["visible_tool_tokens"] > 0
+    assert restarted.receipt["visible_tool_count"] == restarted.receipt["visible_tool_tokens"] == 0
+
+    async def chunks():
+        yield {"type": "response.reasoning_summary_text.delta", "delta": "thinking"}
+        yield {"type": "response.function_call_arguments.delta", "delta": "{}"}
+        yield {"type": "response.output_text.delta", "delta": "done"}
+
+    async for event in first.stream_chunks(chunks(), CacheCallWrapper().chunk_blocks("responses")):
+        assert (first.receipt["first_text_ms"] is not None) == (event["type"] == "response.output_text.delta")
+    assert first.receipt["cache_read"] is None
+    groups = step_metrics_by_route(trace.receipts)["model (provider_wire)"]
+    assert groups["first_step"]["cache_requests_observed"] == 2
+    assert groups["first_step"]["mean_visible_tools"] == 1
+    assert groups["first_step"]["first_text_observed"] == 1
+    assert groups["first_step"]["first_text_p95_ms"] == first.receipt["first_text_ms"]
+    assert groups["later_steps"]["first_text_p50_ms"] is None
+    assert groups["later_steps"]["cache_read_token_rate"] is None
 
 
 async def test_cache_trace_reports_first_difference_and_per_route_coverage():

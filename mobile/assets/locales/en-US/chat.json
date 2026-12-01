@@ -128,6 +128,7 @@
     "cancelWaiting": "Cancel waiting",
     "queued": "Answer received — waiting to continue",
     "submitting": "Submitting…",
+    "videoPriceChanged": "The video tier or price changed. Revise the plan or send a new message for an updated estimate.",
     "submitFailed": "Submission failed. Your answers are preserved; please retry.",
     "gone": "This question is no longer active. The latest state has been requested.",
     "conflict": "This question was answered elsewhere. Syncing the latest state.",
@@ -147,6 +148,7 @@
     "draftConflict": "The draft changed elsewhere. Reopen to view it, or retry saving your local answers.",
     "retrySave": "Retry saving",
     "videoApproval": {
+      "generationQuote": "Estimated shot generation: {{credits}} credits ({{seconds}} s, {{quality}})",
       "fullScript": "Full script",
       "segment": "Segment {{number}}",
       "role": "Role: {{role}}",

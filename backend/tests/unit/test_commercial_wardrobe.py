@@ -3,8 +3,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from light import commercial_film as film
-from light import commercial_wardrobe as wardrobe
+from light.commercial import film
+from light.commercial import wardrobe
 
 
 def plan():

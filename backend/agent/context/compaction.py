@@ -1354,7 +1354,11 @@ class _PrunePolicies:
         if not isinstance(arguments, dict):
             state = value.get("state")
             arguments = state.get("input") if isinstance(state, dict) else None
-        key = arguments.get(argument) if isinstance(arguments, dict) else None
+        if tool_name == "skill":
+            from core.markdown import skill_call_name
+            key = skill_call_name(arguments)
+        else:
+            key = arguments.get(argument) if isinstance(arguments, dict) else None
         if not isinstance(key, str) or not key:
             return None
         return tool_name, key

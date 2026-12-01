@@ -8,7 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from light import commercial_plan
+from light.commercial import plan as commercial_plan
 from light.reference_plan import Direction, Short, Shot
 from light.video_language import END_CARD, Language
 

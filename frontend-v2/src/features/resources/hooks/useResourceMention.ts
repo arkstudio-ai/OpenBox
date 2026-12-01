@@ -6,9 +6,7 @@
 // someone is about to reference almost always lives — and the switcher lets
 // them step out to another project or to everything.
 import { useCallback, useMemo, useState } from "react"
-import { useQuery } from "@tanstack/react-query"
-import { http } from "@/shared/api/http"
-import { useAuthStore } from "@/shared/api/auth-store"
+import { useSessionProject } from "@/shared/api/session-list"
 import { useWorkspaceStore } from "@/shared/api/workspace-store"
 import { fetchResources, useResourceProjects, useResourcesQuery } from "@/features/resources/api/resources"
 import { ALL_PROJECTS } from "@/features/resources/constants"
@@ -25,23 +23,6 @@ export interface ResourceMention {
   items: Resource[]
   loading: boolean
   search: (query: string, signal?: AbortSignal) => Promise<Resource[]>
-}
-
-interface SessionRow {
-  id: string
-  project_id?: string | null
-}
-
-/** The conversation's project, read off the shared "sessions" cache (§7.2). */
-function useSessionProject(sessionId: string | null): string | null {
-  const userId = useAuthStore((s) => s.user?.id ?? "anonymous")
-  const sessions = useQuery({
-    queryKey: ["sessions", userId],
-    queryFn: () => http.get<SessionRow[]>("/api/agent/session"),
-    staleTime: 30_000,
-  })
-  if (!sessionId) return null
-  return (sessions.data ?? []).find((s) => s.id === sessionId)?.project_id ?? null
 }
 
 /**

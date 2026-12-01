@@ -435,3 +435,22 @@ def test_chinese_partial_phrases_rank_specific_workflows_and_ignore_generic_ques
     assert _rank_skill_search(index, SkillSearchArgs(query="请帮我盘点门店库存")) == [index[1]]
     assert _rank_skill_search(index, SkillSearchArgs(query="正方形的宽高比是多少")) == []
     assert _rank_skill_search(index, SkillSearchArgs(query="盘点")) == [index[1]]
+
+
+@pytest.mark.parametrize("size", [100, 500])
+async def test_browser_guidance_uses_full_local_sandbox_snapshot_without_a_second_listing(
+    no_host_skills, monkeypatch, tmp_path, size,
+):
+    from unittest.mock import AsyncMock
+    from skill.skill_tool import build_skill_tools_with_listing
+    from tests.manual.agent_behavior_eval import LocalSandbox
+
+    box = LocalSandbox(tmp_path / "workspace")
+    box.installed_skills = {row["name"]: row for row in _catalogue(size - 1, prefix="a")}
+    box.installed_skills["dev-browser"] = {"description": "Managed browser", "content": "Use the browser"}
+    listing = AsyncMock(wraps=box.list_skills)
+    monkeypatch.setattr(box, "list_skills", listing)
+    loader, search = await build_skill_tools_with_listing(box)
+    assert search is not None and "dev-browser" not in loader.description
+    assert "dev-browser" in loader.model_invocable_names
+    listing.assert_awaited_once()

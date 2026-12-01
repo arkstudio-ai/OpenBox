@@ -7,7 +7,7 @@ empty and every helper here is a no-op. Only provider awaits belong in
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any, ContextManager, Protocol
 
@@ -21,6 +21,7 @@ class RunTimer(Protocol):
     def clock(self) -> float: ...
     def provider_wait(self) -> ContextManager: ...
     def network_wait(self) -> ContextManager: ...
+    def background_job_wait(self) -> ContextManager: ...
     def span(self, name: str) -> ContextManager: ...
     def switch_phase(self, name: str) -> None: ...
     def record_sql(self, phase: str, started: float) -> None: ...
@@ -49,6 +50,12 @@ def network_wait():
     else:
         with timing.network_wait():
             yield
+
+
+def background_job_wait():
+    """Time suspended waiting for an external job, separately from active job checks."""
+    # An external timing plugin may collect only model and runtime-network waits.
+    return getattr(current.get(), "background_job_wait", nullcontext)()
 
 
 @contextmanager

@@ -6,7 +6,7 @@ payloads and are stripped by the public projector.
 """
 from datetime import datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, String, UniqueConstraint
+from sqlalchemy import BigInteger, CheckConstraint, FetchedValue, ForeignKey, Index, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from db.base import Base, JSONType
@@ -26,7 +26,9 @@ class AgentEvent(Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
     )
-    sequence: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # Appends compute the sequence inside INSERT while holding the Session lock.
+    # FetchedValue requests RETURNING sequence; it does not change the schema.
+    sequence: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=FetchedValue())
     # SHA-256 of the event occurrence, or of a caller-supplied stable operation
     # identity for explicitly idempotent writes. History is never UPDATEd.
     event_key: Mapped[str] = mapped_column(String(64), nullable=False)

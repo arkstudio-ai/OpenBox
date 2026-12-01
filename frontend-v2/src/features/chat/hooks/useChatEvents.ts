@@ -137,15 +137,22 @@ export function useChatEvents(sessionId: string, surface?: "assistant" | "worksp
           toast("error", message)
           stream.setRunError(d.sessionId, message)
         }),
-        wsClient.on("session.title", () => void qc.invalidateQueries({ queryKey: ["sessions", userId] })),
+        wsClient.on("session.title", (d) => {
+          qc.setQueryData(["session", userId, d.sessionId], (old: object | undefined) =>
+            old ? { ...old, title: d.title } : old)
+        }),
         // Also the single session, not just the sidebar list: the composer's
         // mode picker reads that record, and the agent changes underneath it
         // whenever the model enters or leaves plan mode. Without this the
         // picker kept claiming the old mode until something else refetched.
         wsClient.on("session.updated", (d) => {
           if (!accept(d)) return
-          void qc.invalidateQueries({ queryKey: ["sessions", userId] })
-          if (d.sessionId) void qc.invalidateQueries({ queryKey: ["session", userId, d.sessionId] })
+          const key = ["session", userId, d.sessionId]
+          if (d.token_usage && !d.planUpdated && !d.agent) {
+            qc.setQueryData(key, (old: object | undefined) => old ? { ...old, token_usage: d.token_usage } : old)
+          } else {
+            void qc.invalidateQueries({ queryKey: key })
+          }
         }),
         wsClient.on(
           "todo.updated",

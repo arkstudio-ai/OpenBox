@@ -15,7 +15,7 @@ class ToolDispatchOutcome:
 
 PERSISTED_TOOL_METADATA_KEYS = frozenset({
     "guided_action_finished",
-    "exit_code", "blocked", "truncated", "count", "duration",
+    "exit_code", "blocked", "truncated", "count", "duration", "tool_output_archive",
     "batch_size", "timings", "lease",
     "child_session_id", "subagent_type", "task_handoff_id",
     "task_outbox_completed", "questions", "answers", "takeover",
@@ -26,7 +26,8 @@ PERSISTED_TOOL_METADATA_KEYS = frozenset({
     "assistant_memory",
     # Validation tools use these to stop an unchanged retry immediately while
     # still replaying the original, structured result in full to the model.
-    "validation_failed", "retry_requires_changed_args", "failure_code",
+    "validation_failed", "retry_requires_changed_args", "failure_code", "error_code",
+    "action_completed", "execution_complete", "observation_complete", "resource_outcome", "http_status", "final_url", "static_body_empty",
     "do_not_retry", "outcome_unknown", "manual_review", "operation_key", "interrupted_batch",
     "job_id", "provider_task_id", "pending",
     "asset_id", "asset_ids", "requested_count", "received_count", "missing_count",

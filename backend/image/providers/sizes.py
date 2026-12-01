@@ -5,6 +5,19 @@ _OLDER_GPT_IMAGE_SIZES = {"auto", "1024x1024", "1536x1024", "1024x1536"}
 _FLEXIBLE_GPT_IMAGE_MODELS = {"gpt-image-2", "gpt-image-2.6"}
 
 
+GRID = 16
+MAX_EDGE = 3840
+MAX_ASPECT = 3
+PIXEL_RANGE = (655_360, 8_294_400)
+
+
+def size_options(model: str) -> dict:
+    if model.lower() in _FLEXIBLE_GPT_IMAGE_MODELS:
+        return {"input": "auto or WIDTHxHEIGHT", "grid": GRID, "max_edge": MAX_EDGE,
+                "max_aspect_ratio": MAX_ASPECT, "pixel_range": PIXEL_RANGE}
+    return {"choices": sorted(_OLDER_GPT_IMAGE_SIZES)}
+
+
 def validate_size(model: str, size: str) -> str | None:
     """Return an actionable validation error, or None when the size is valid."""
     if size == "auto":
@@ -17,14 +30,14 @@ def validate_size(model: str, size: str) -> str | None:
             return f"{model} supports only {', '.join(sorted(_OLDER_GPT_IMAGE_SIZES))}"
         return None
     width, height = (int(match.group(1)), int(match.group(2)))
-    if width % 16 or height % 16:
+    if width % GRID or height % GRID:
         return f"{model} width and height must both be multiples of 16"
-    if max(width, height) > 3840:
+    if max(width, height) > MAX_EDGE:
         return f"{model} maximum edge is 3840px"
-    if max(width, height) > 3 * min(width, height):
+    if max(width, height) > MAX_ASPECT * min(width, height):
         return f"{model} aspect ratio cannot exceed 3:1"
     pixels = width * height
-    if not 655_360 <= pixels <= 8_294_400:
+    if not PIXEL_RANGE[0] <= pixels <= PIXEL_RANGE[1]:
         return f"{model} total pixels must be between 655,360 and 8,294,400"
     return None
 

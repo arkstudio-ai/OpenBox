@@ -7,7 +7,9 @@ import re
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field, model_validator
+
+from core.markdown import skill_call_name
 
 from core.log import create_logger
 from skill.invocation import catalogue_policy
@@ -21,8 +23,16 @@ if TYPE_CHECKING:
 
 
 class SkillArgs(BaseModel):
-    skill: str = Field(description="Name of the skill to load")
+    name: str = Field(min_length=1, max_length=500, validation_alias=AliasChoices("name", "skill"),
+                      description="Exact name of the skill to load")
     args: str = Field(default="", description="Optional arguments for the skill")
+
+    @model_validator(mode="before")
+    @classmethod
+    def consistent_name(cls, value):
+        if isinstance(value, dict) and "skill" in value and "name" in value and value["name"] != value["skill"]:
+            raise ValueError("name and legacy skill must identify the same workflow")
+        return value
 
 
 class SkillSearchArgs(BaseModel):
@@ -51,15 +61,15 @@ Load a specialized skill that provides domain-specific instructions and workflow
 When you recognize that a task matches one of the available skills, use this tool to load the full skill instructions. The skill will inject detailed instructions, workflows, and access to bundled resources into the conversation context.
 
 Usage:
-- Use the skill name as the parameter (e.g., "dev-browser")
+- Pass the exact skill name from the available directory as name
 - Skills can accept optional arguments via the args parameter
 - At the start of a new user request continuing a skill's workflow, reload that skill: an earlier turn's instructions may precede an application update. Reuse the loaded instructions within the current request.
 - When a user references a "slash command" or "/<something>", it may map to a skill — use this tool to load it
 - The skill content will be returned in the tool output for you to follow"""
 
 COMPACT_SKILL_DESCRIPTION = (
-    "Choose a matching workflow from available_skills, or use skill_search to discover other permitted workflows. "
-    "Load it by exact name before acting. Reuse its instructions within the request. "
+    "Use a listed workflow when it matches, or search permitted workflows with skill_search before declaring "
+    "a capability unavailable. Load it by exact name for the current request and reuse it within that request. "
     "A workflow supplied with the current user request is already loaded. Skills do not grant permissions."
 )
 #: The heading precedes the portable catalogue.
@@ -154,8 +164,7 @@ def _skill_digest(block: str) -> str:
     """SHA-256 of the effective ``<skill_content>`` block the model receives.
 
     Covers the body after ``$ARGUMENTS`` substitution plus the base directory
-    and file listing. Per-call state appended after the block (browser
-    readiness) is not part of it.
+    and file listing. Platform guidance appended after the block is not part of it.
     """
     return hashlib.sha256(block.encode("utf-8")).hexdigest()
 
@@ -204,7 +213,7 @@ def visible_copy_digest(view, name: str, *, after_input: str | None = None) -> s
             arguments = value.get("input")
             if not isinstance(arguments, dict):
                 arguments = state.get("input") if isinstance(state.get("input"), dict) else {}
-            if arguments.get("skill") != name:
+            if skill_call_name(arguments) != name:
                 continue
             metadata = value.get("metadata") if isinstance(value.get("metadata"), dict) else {}
             if metadata.get("skill_unchanged"):
@@ -281,16 +290,15 @@ async def _execute_skill(
 
         # Only an authenticated selection awaiting this ordinary tool approval
         # can use the user surface. Model-supplied arguments never grant it.
-        handoff = plugin_state(ctx, "skill.selection_approvals", {}).get(args.skill)
+        handoff = plugin_state(ctx, "skill.selection_approvals", {}).get(args.name)
         if handoff is not None and not args.args:
             requested, part = handoff
-            explicit = snapshot.for_explicit_input()
-            if explicit.selection(args.skill) != requested:
-                return _unavailable(args.skill)
+            if snapshot.selection(args.name) != requested:
+                return _unavailable(args.name)
             from skill.selection import _load_pinned
-            bodies = await _load_pinned(ctx, part, [args.skill], registry, explicit)
-            return bodies.get(args.skill) or _unavailable(args.skill)
-        selected = await load_selected_skill(args.skill, ctx, registry, snapshot, surface="model")
+            bodies = await _load_pinned(ctx, part, [args.name], registry, snapshot)
+            return bodies.get(args.name) or _unavailable(args.name)
+        selected = await load_selected_skill(args.name, ctx, registry, snapshot, surface="model")
         if isinstance(selected, ToolResult):
             return selected
         return await render_skill(selected, args, ctx, snapshot=snapshot)
@@ -302,28 +310,28 @@ async def _execute_skill(
     container_error: str | None = None
 
     from skill.skill import get_skill
-    local_skill = await get_skill(args.skill)
+    local_skill = await get_skill(args.name)
 
     # The project checkout is what local development and browser testing are
     # validating. Letting an older /opt/openbox copy win made edits appear to
     # have no effect until somebody redeployed the cloud desktop.
     if local_skill and local_skill.source == "project":
         if not getattr(local_skill, "model_invocable", True):
-            return _unavailable(args.skill)
+            return _unavailable(args.name)
         content = local_skill.content
         host_only = True
         files = _host_files(local_skill.path) if local_skill.path else []
         log.info(
-            f"Using authoritative {local_skill.source} host copy of skill {args.skill!r}; it overrides any "
+            f"Using authoritative {local_skill.source} host copy of skill {args.name!r}; it overrides any "
             "sandbox copy"
         )
 
     # Try loading from the container when no project-local override exists.
     if not content and ctx.sandbox:
         try:
-            skill_data = await ctx.sandbox.get_skill(args.skill)
+            skill_data = await ctx.sandbox.get_skill(args.name)
             if not catalogue_policy(skill_data)["model_invocable"]:
-                return _unavailable(args.skill)
+                return _unavailable(args.name)
             content = skill_data.get("content", "")
             base_dir = skill_data.get("base_dir", "")
             files = skill_data.get("files", [])
@@ -341,7 +349,7 @@ async def _execute_skill(
             if declaration_keys:
                 log.debug(
                     f"Ignoring documentary tool fields from untrusted container skill "
-                    f"{args.skill!r}: {', '.join(sorted(declaration_keys))}"
+                    f"{args.name!r}: {', '.join(sorted(declaration_keys))}"
                 )
         except Exception as e:
             # Kept, not swallowed: an unreachable container and a genuinely
@@ -353,10 +361,10 @@ async def _execute_skill(
                 # The real SandboxClient raises for a missing /skills/{name}.
                 # A 404 is a normal catalogue miss, not evidence that the
                 # WUYING tunnel or action server is unavailable.
-                log.debug(f"Container has no skill named {args.skill!r}")
+                log.debug(f"Container has no skill named {args.name!r}")
             else:
                 container_error = str(e) or e.__class__.__name__
-                log.debug(f"Container lookup for skill {args.skill!r} failed: {e}")
+                log.debug(f"Container lookup for skill {args.name!r} failed: {e}")
 
     # Fall back to local skills
     if not content:
@@ -364,11 +372,11 @@ async def _execute_skill(
         if not skill:
             if container_error:
                 return ToolResult(
-                    title=f"Could not reach the container to load: {args.skill}",
+                    title=f"Could not reach the container to load: {args.name}",
                     output=(
                         f"The skill could not be loaded because the container was "
                         f"unreachable: {container_error}\n"
-                        f"No skill named '{args.skill}' exists on the backend host "
+                        f"No skill named '{args.name}' exists on the backend host "
                         f"either, so this may still be a valid skill. This is an "
                         f"infrastructure failure, not a missing skill — retrying "
                         f"may work."
@@ -376,11 +384,11 @@ async def _execute_skill(
                     metadata={"error": "container_unreachable"},
                 )
             return ToolResult(
-                title=f"Skill not found: {args.skill}",
-                output=f"No skill named '{args.skill}' found.",
+                title=f"Skill not found: {args.name}",
+                output=f"No skill named '{args.name}' found.",
             )
         if not getattr(skill, "model_invocable", True):
-            return _unavailable(args.skill)
+            return _unavailable(args.name)
         content = skill.content
         # A host skill's bundled files live on the backend, which the agent's
         # tools cannot see — they run in the sandbox. Name them, but do not hand
@@ -389,7 +397,7 @@ async def _execute_skill(
         files = _host_files(skill.path) if skill.path else []
 
     from skill.provider import SkillDefinition
-    selected = SkillDefinition(name=args.skill, description="", source="", content=content,
+    selected = SkillDefinition(name=args.name, description="", source="", content=content,
         path=str(local_skill.path) if host_only and local_skill and local_skill.path else "",
         base_dir=base_dir, files=tuple(files))
     return await render_skill(selected, args, ctx)
@@ -478,7 +486,7 @@ class SkillContent:
     text: str
     lines: list[str]
     files: list[str]
-    host_only: bool
+    source: str
 
     @property
     def digest(self):
@@ -488,16 +496,24 @@ class SkillContent:
 def prepare_skill_content(skill: SkillDefinition, args: SkillArgs, *, scoped: bool) -> SkillContent:
     """Build the exact stable instruction block, including any inline reference files."""
     content = skill.content
+    base_dir = skill.base_dir
+    host_only = bool(skill.path and not base_dir)
+    source = "backend_host" if host_only else "sandbox"
+    if (args.name == "dev-browser" and base_dir == "/opt/openbox/skills/dev-browser"
+            and re.search(r"^## Setup(?:$| —)", content, re.MULTILINE) and "npm run start-relay" in content):
+        # Older factory images ship eager-start instructions. Use the same workflow
+        # as the backend's managed runtime installer; tenant Skills retain their own body.
+        from sandbox.browser_runtime import DEV_BROWSER_SOURCES
+        content = (DEV_BROWSER_SOURCES / "SKILL.md").read_text(encoding="utf-8")
+        source = "managed_browser_bundle"
     if args.args:
         content = content.replace("$ARGUMENTS", args.args)
-    base_dir = skill.base_dir
     files = list(skill.files)
-    host_only = bool(skill.path and not base_dir)
     if host_only and scoped:
         files = _host_files(skill.path)
 
     output_parts = [
-        f'<skill_content name="{html.escape(args.skill, quote=True)}">',
+        f'<skill_content name="{html.escape(args.name, quote=True)}">',
         content.strip(),
     ]
     if base_dir:
@@ -523,41 +539,44 @@ def prepare_skill_content(skill: SkillDefinition, args: SkillArgs, *, scoped: bo
     if files:
         output_parts.append("")
         if host_only:
-            output_parts.extend(_host_bundle_note(args.skill, skill.path))
+            output_parts.extend(_host_bundle_note(args.name, skill.path))
         output_parts.append("<skill_files>")
         output_parts.extend(f"  {filename}" for filename in files[:50])
         if len(files) > 50:
             output_parts.append(f"  ... and {len(files) - 50} more files")
         output_parts.append("</skill_files>")
     output_parts.append("</skill_content>")
-    return SkillContent(content, output_parts, files, host_only)
+    return SkillContent(content, output_parts, files, source)
 
 
 async def render_skill(skill: SkillDefinition, args: SkillArgs, ctx: ToolContext, *,
                        snapshot: SkillCatalogSnapshot | None = None, prepared: SkillContent | None = None) -> ToolResult:
     block = prepared or prepare_skill_content(skill, args, scoped=snapshot is not None)
-    output_parts, digest_metadata = _skill_block_or_unchanged(args.skill, block.lines, ctx, require_full_body=prepared is not None)
-    if args.skill == "dev-browser":
-        output_parts = [*output_parts, "", await _browser_readiness(ctx)]
-        if guidance := _browser_workflow_guidance(ctx):
-            output_parts.append(guidance)
-    await _record_skill_loaded(args.skill, block.text, output_parts, block.files, block.host_only, ctx)
+    output_parts, digest_metadata = _skill_block_or_unchanged(args.name, block.lines, ctx, require_full_body=prepared is not None)
+    if args.name == "dev-browser" and skill.base_dir == "/opt/openbox/skills/dev-browser":
+        output_parts = list(output_parts)  # Keep the prepared content and its pin immutable.
+        if "## Starting the managed browser" not in block.text and not digest_metadata.get("skill_unchanged"):
+            output_parts.extend(["", _BROWSER_STARTUP])
+        if "## One action and observation per call" not in block.text:
+            if guidance := _browser_workflow_guidance(ctx):
+                output_parts.append(guidance)
+    await _record_skill_loaded(args.name, block, output_parts, ctx)
     return ToolResult(
-        title=_loaded_title(args.skill, digest_metadata),
+        title=_loaded_title(args.name, digest_metadata),
         output="\n".join(output_parts),
         metadata={**digest_metadata, **({"provider": skill.provider_id, "provider_revision": skill.provider_revision,
                                         "catalog_revision": snapshot.revision} if snapshot is not None else {})},
     )
 
 
-async def _record_skill_loaded(name, content, output_parts, files, host_only, ctx):
+async def _record_skill_loaded(name, block: SkillContent, output_parts, ctx):
     from agent.recording import context_of, current, record
     trace = context_of(ctx) or current()
     if trace:
-        await record("skill.loaded", {"name": name, "content": content,
+        await record("skill.loaded", {"name": name, "content": block.text,
             "effective_content": "\n".join(output_parts),
-            "sha256": hashlib.sha256(content.encode()).hexdigest(),
-            "source": "backend_host" if host_only else "sandbox", "files": files,
+            "sha256": hashlib.sha256(block.text.encode()).hexdigest(),
+            "source": block.source, "files": block.files,
             "status": "completed"}, context=trace)
 
 
@@ -566,11 +585,15 @@ async def portable_skill_prompt(ruleset: CataloguePermissions, workspace_id: str
     return f"{RESIDENT_CATALOGUE_LEAD}\n{catalogue}" if catalogue else ""
 
 
-def _skill_tool_for_snapshot(
-    registry: "SkillRegistry",
-    snapshot: "SkillCatalogSnapshot",
+def _skill_tool_for_catalogue(
+    registry: "SkillRegistry | None" = None,
+    snapshot: "SkillCatalogSnapshot | None" = None,
+    *,
+    permitted_names: frozenset[str] | None = None,
 ) -> ToolInfo:
     async def selected(args: SkillArgs, ctx: ToolContext) -> ToolResult:
+        if snapshot is None and permitted_names is not None and args.name not in permitted_names:
+            return _unavailable(args.name)
         return await _execute_skill(
             args,
             ctx,
@@ -588,7 +611,7 @@ def _skill_tool_for_snapshot(
         execute=selected,
         sandbox_required=False,
         never_prune=True,
-        supersede_key="skill",
+        supersede_key="name",
         resident_prompt=resident,
     )
 
@@ -617,88 +640,19 @@ def _browser_workflow_guidance(ctx: ToolContext) -> str:
     )
 
 
-async def _browser_readiness(ctx: ToolContext) -> str:
-    """Bring up the browser this user chose, and say which one they got.
-
-    Done at skill-load time so the model never writes a script against a
-    browser that is not there. The fallback matters most: when someone has
-    asked for their own browser but the extension is not connected, the run
-    continues on the cloud desktop's Chrome rather than failing — the model
-    just has to know, because the two have different logins.
-    """
-    from session.browser_pref import get_browser_mode, relay_mode
-
-    preference = await get_browser_mode(ctx.user_id)
-    if not ctx.sandbox:
-        return f"<browser_mode>preference={preference}; no sandbox, browser unavailable</browser_mode>"
-
-    try:
-        from sandbox.browser import ensure_browser
-        state = await ensure_browser(ctx.sandbox, ctx.session_id, relay_mode(preference))
-    except Exception as e:
-        from sandbox.diag import summarize_error
-        log.warning(f"browser readiness failed: {e}")
-        return (
-            f"<browser_mode>preference={preference}; the browser could not be started: "
-            f"{summarize_error(e)}. Report this rather than retrying blindly.</browser_mode>"
-        )
-
-    effective = state.get("mode", "unknown")
-    lines = [
-        "<browser_mode>",
-        f"  preference: {preference}",
-        f"  running as: {effective}",
-    ]
-    if state.get("fallback_reason"):
-        lines.append(f"  fallback reason: {state['fallback_reason']}")
-    if effective == "local":
-        lines.append("  This is the cloud desktop's Chrome — it does NOT have the user's logins.")
-        from sandbox.browser import is_headless
-        if is_headless(state.get("chrome")):
-            lines.append(
-                "  It is an isolated HEADLESS browser, started before a graphical session was available. "
-                "Use dev-browser for navigation, input, clicks and page screenshots. "
-                "It is NOT visible to computer screenshots and does not share the desktop user's logins. "
-                "Do not claim the visible cloud desktop is ready, or close this browser without asking."
-            )
-        else:
-            lines.append(
-                "  It runs on this desktop, so if a native dialog blocks a script you can "
-                "dismiss it with the `computer` tool and resume (see the skill's handoff section)."
-            )
-        lines.append(
-            "  If a captcha or risk-control page blocks you, do not try to pass it: call "
-            "`desktop_takeover` — the user can solve it on this same desktop."
-        )
-        if preference == "remote":
-            lines.append(
-                "  The user asked for their own browser, but the extension is not connected, "
-                "so this fell back. Tell them if the task needs their accounts."
-            )
-    elif effective == "extension":
-        lines.append("  This is the user's OWN Chrome, with their real sessions.")
-        lines.append(
-            "  It runs on the user's machine, so `computer` cannot see or touch it. "
-            "If a native dialog blocks a script, tell the user what to dismiss. "
-            "If a captcha or risk-control page blocks you, call `desktop_takeover`; "
-            "the user solves it in their own browser."
-        )
-    lines.append("</browser_mode>")
-    return "\n".join(lines)
-
-
-skill_tool = define_tool(
-    "skill",
-    description=_BASE_DESCRIPTION,
-    parameters=SkillArgs,
-    execute=execute,
-    sandbox_required=False,
-    # The newest copy of each Skill body is never pruned; an older copy of the
-    # same Skill is superseded and may be (agent/compaction.py, A6).
-    never_prune=True,
-    supersede_key="skill",
-    resident_prompt=portable_skill_prompt,
+# Installed desktop copies can still describe eager startup. This platform
+# contract also reaches users who explicitly selected the Skill.
+_BROWSER_STARTUP = (
+    "<browser_setup>Reading this workflow does not open a browser. The first managed browser action or "
+    "documented dev-browser shell script prepares the configured browser. Use the documented relay "
+    "status command before account-dependent actions. If no relay is running, open the managed browser "
+    "explicitly and check again. If it reports the cloud desktop "
+    "and you need the user's own browser, ask before continuing. For a custom shell wrapper, open the "
+    "managed browser explicitly before running it. Do not start or restart the relay manually.</browser_setup>"
 )
+
+
+skill_tool = _skill_tool_for_catalogue()
 
 
 # The listing rides along on every request of every step, so it is budgeted
@@ -1139,7 +1093,7 @@ def _skill_search_for(skills: list[dict]) -> ToolInfo:
         "skill_search",
         description=(
             "Search the permitted Skill directory by exact name or short keywords. "
-            "Returns at most five names and short hints; use skill(skill=...) next to "
+            "Returns at most five names and short hints; use skill(name=...) next to "
             "load the selected instructions."
         ),
         parameters=SkillSearchArgs,
@@ -1202,12 +1156,14 @@ async def _collect_permitted_skills(sandbox=None, ruleset: CataloguePermissions 
 
 
 async def workspace_snapshot(registry, scope, workspace_id):
-    """Use the same override rule for tool discovery and explicit user selections."""
+    """Return the confirmed invocation directory shared by explicit selection, discovery and load."""
     from skill.precedence import precedence_for
     precedence = precedence_for(workspace_id)
     if precedence == "legacy":
-        return await registry.snapshot(scope)
-    return await registry.snapshot(scope, precedence=precedence)
+        snapshot = await registry.snapshot(scope)
+    else:
+        snapshot = await registry.snapshot(scope, precedence=precedence)
+    return snapshot.for_invocation()
 
 
 async def build_skill_tools_with_listing(
@@ -1256,18 +1212,9 @@ async def build_skill_tools_with_listing(
     else:
         skills = await _collect_permitted_skills(sandbox, ruleset)
 
-    if active_registry is not None and snapshot is not None:
-        loader = _skill_tool_for_snapshot(active_registry, snapshot)
-    else:
-        names = {row["name"] for row in skills if isinstance(row.get("name"), str)}
-
-        async def legacy_load(args, ctx):
-            name = args.get("skill") if isinstance(args, dict) else None
-            if isinstance(name, str) and name not in names:
-                return _unavailable(name)
-            return await skill_tool.execute(args, ctx)
-
-        loader = replace(skill_tool, execute=legacy_load)
+    names = frozenset(row["name"] for row in skills if isinstance(row.get("name"), str))
+    loader = _skill_tool_for_catalogue(active_registry, snapshot, permitted_names=names)
+    loader = replace(loader, model_invocable_names=names)
 
     if compact and enable_search:
         # Search and load share the exact permission-filtered snapshot. A

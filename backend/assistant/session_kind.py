@@ -118,11 +118,9 @@ class AssistantSessionKind(PlainSessionKind):
 
     def agent_definition(self):
         from agent.agent import AgentDef
-        from assistant.continuation import COORDINATION_TOOLS
-        from assistant.reporting import ASSISTANT_TOOLS
         from assistant.runtime import ASSISTANT_PROMPT
         return AgentDef(name=AGENT, description="Private personal assistant", hidden=True,
-                        tools=sorted(ASSISTANT_TOOLS | COORDINATION_TOOLS), prompt=ASSISTANT_PROMPT, mode="primary")
+                        tools=sorted(self.reserved_tools), prompt=ASSISTANT_PROMPT, mode="primary")
 
     async def system_prompt(self, request) -> list[str]:
         """``[ASSISTANT_PROMPT, "This user"?, the interface section?, the calendar line]``."""

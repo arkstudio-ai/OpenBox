@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Iterable, Mapping
 
 from agent.tools.exposure import (
     AGENT_RESIDENT_IDS,
+    ALWAYS_DIRECT_IDS,
     _infer_identity,
     build_eligible_catalog,
     portable_plan,
@@ -72,12 +73,6 @@ _LISTING_HEADER = (
     "once its definition is supplied. Never call a tool whose definition is not supplied."
 )
 
-#: Logical slots portable_plan always materializes when eligible
-#: (agent/tool_exposure.py). A test keeps this in step with the planner.
-_ALWAYS_DIRECT_IDS = frozenset({
-    "capability_search", "skill_search", "memory_prepare", "memory_search",
-    "memory_read_sources", "memory_read_more", "current_task_state",
-})
 #: Never listed: the discovery tool itself, and the Skill loaders, whose
 #: descriptions can carry sandbox Skill names.
 _NEVER_LISTED_IDS = frozenset({"capability_search", "skill", "skill_search"})
@@ -115,7 +110,7 @@ def _one_line(tool) -> str:
 
 def _direct_ids(agent_name: str, editor_id: str | None) -> frozenset[str]:
     """Ids portable_plan always materializes for ``agent_name``: its residents, the slots, the editor."""
-    direct = AGENT_RESIDENT_IDS.get(agent_name, frozenset()) | _ALWAYS_DIRECT_IDS
+    direct = AGENT_RESIDENT_IDS.get(agent_name, frozenset()) | ALWAYS_DIRECT_IDS
     return direct | {editor_id} if editor_id else direct
 
 

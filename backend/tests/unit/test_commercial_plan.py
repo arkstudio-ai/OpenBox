@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from light import commercial_film, commercial_plan as recipe, production, reference_quality, remake, remake_case, wan_story
+from light import production, reference_quality, remake, remake_case, wan_story
+from light.commercial import film as commercial_film, plan as recipe
 from light.mode import LightError
 from light.production_form import initial_form
 from tool.light_remake import wan_tool_for_action
@@ -312,8 +313,8 @@ def test_only_shortcut_requires_separate_preview_on_generate():
 
 
 def test_delivery_recovers_an_existing_receipt_and_rejects_a_mismatched_subtitle_or_duplicate_take():
-    from light import commercial_frame_audit as pixels
-    from light.commercial_post import SCORE, score_for
+    from light.commercial import frame_audit as pixels
+    from light.commercial.post import SCORE, score_for
 
     plan = recipe.Plan(**treatment())
     cuts = [dict(shot=i, source=f"film-{i}", review_board=f"review-{i}", review_version=recipe.REVIEW,

@@ -2,13 +2,11 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from core.config import ChatTier
-from core.markdown import parse_frontmatter
 from light import product_story_plan, remake_case, shortcut_plan, silk_road, video_language, wan_story
 from light.production_music import MusicStyle, preference as music_preference
 from light.production_promotion import GUIDANCE as PROMOTION_GUIDANCE, PromotionBrief
@@ -95,7 +93,14 @@ TEMPLATES = {
 
 RETIRED_VIDEO_TEMPLATES = {wan_story.TEMPLATE, wan_story.SODA_TEMPLATE, "wok"}
 VIDEO_TIER_TEMPLATES = {"", silk_road.TEMPLATE, wan_story.SODA_TEMPLATE}
-_H3_SKILL = Path(__file__).resolve().parents[1] / ".openbox/skills/comfyui-h3/SKILL.md"
+# The gallery button dispatches a single bound product tool. Its shot format
+# is independent of which workflows the tenant has installed or can read.
+_GALLERY_SHOT_FORMAT = (
+    "Use subject_definitions: to identify the actors, product and references for this shot. "
+    "Use retention_analysis: to specify which source motion, framing and audio to preserve. "
+    "Describe the camera and timed actions in English, and place each speaker's exact dialogue "
+    "in <d> tags with the selected spoken language."
+)
 
 
 class Dish(BaseModel):
@@ -181,7 +186,7 @@ def template_duration(form: dict, *, has_reference: bool = False) -> float | Non
     if isinstance(seconds := timing.get("seconds"), (int, float)) and seconds > 0:
         return seconds
     if template := form.get("template"):
-        from light import commercial_plan
+        from light.commercial import plan as commercial_plan
 
         if template == GALLERY_WISHES:
             return gallery_recipe()["reference"]["duration_sec"]
@@ -283,7 +288,11 @@ def turn_action(session, user_message) -> str | None:
 
 
 def restrict_guided_tools(tools, session, action):
+    from light.example_gate import can_answer_card, example_entry
+
     bound = {"light_remake", "light_wan_story", "light_gallery"}
+    if not example_entry(session) or not can_answer_card(session):
+        bound.add("example_pick")
     if not getattr(session, "light_production", None):
         return {name: tool for name, tool in tools.items() if tool.id not in bound | {"light_production_form"}}
     if action == "render" and session.light_entry == "video" and session.light_production.get("template") == GALLERY_WISHES and not session.light_production.get("agent_recipe"):
@@ -435,14 +444,13 @@ def turn_instruction(session, action: str) -> str:
         return remake_case.planning_instruction(form, action)
     run = form.get("run") or {}
     if form["template"] == GALLERY_WISHES and action == "render":
-        _, h3_guidance = parse_frontmatter(_H3_SKILL.read_text(encoding="utf-8"))
         recipe = gallery_recipe()
         saved = run.get("gallery_plan")
         if saved:
             return ("用户已在 App 确认恢复制作。直接调用 light_gallery，原样提交已保存的五段分镜。\n"
                     + json.dumps(saved, ensure_ascii=False))
         return (
-            "用户已在 App 确认制作。按下方 H3 Skill 写五段英文画面调度和原生对白提示词，"
+            "用户已在 App 确认制作。按下方画廊镜头格式写五段英文画面调度和原生对白提示词，"
             "立即调用 light_gallery 提交整套分镜，由同一个作业完成生成、等待和阿里云 IMS 剪辑。"
             "按五个分镜节拍编排，把当次确认的剧情和台词作为最高优先级。原片解析提供框内外调度、"
             "动作因果和节奏。商品、口号、报价都从本次表单取得。商品首帧可用于展示用户提供的真实商品。"
@@ -464,7 +472,7 @@ def turn_instruction(session, action: str) -> str:
             f"当前输入 {prompt_data(form)}\n"
             f"参考样片解析 {json.dumps(recipe['reference']['analysis'], ensure_ascii=False)}\n"
             f"分镜节拍 {json.dumps(recipe['shots'], ensure_ascii=False)}\n"
-            f"美术方向 {recipe['art_direction']}\n\n{h3_guidance}"
+            f"美术方向 {recipe['art_direction']}\n\n{_GALLERY_SHOT_FORMAT}"
         )
     instruction = (prepare_prompt(session.light_entry, form) if action == "prepare" else
                    render_prompt(session.light_entry, form, run.get("job_prefix", f"light:{session.id}:{form['revision']}"),

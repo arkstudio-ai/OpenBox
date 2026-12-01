@@ -19,7 +19,7 @@ vi.mock("@/features/chat", async () => {
   const assistant = await import("@/features/chat/api/assistant")
   const sessions = await import("@/features/chat/api/message-actions")
   return { useAssistantSidebarUnread: assistant.useAssistantSidebarUnread, useSessionQuery: sessions.useSessionQuery,
-    AssistantTopbarActions: () => <p>my tasks</p> }
+    openAssistantTour: vi.fn(), AssistantTopbarActions: () => <p>my tasks</p> }
 })
 vi.mock("@/features/workspace", () => ({
   Sidebar: ({ assistantUnread, ...rest }: { assistantUnread?: { count: number; lowerBound: boolean } }) =>

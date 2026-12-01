@@ -3,7 +3,7 @@ LEGACY_MODULES = {
     "apply_patch": "tool.builtin.apply_patch",
     "argument_repair": "tool.framework.argument_repair",
     "asset_delivery": "assets.agent_tools.delivery",
-    "assistant_tools": "assistant.tools",
+    "assistant_tools": "assistant.tools.catalog",
     "autopilot_run": "autopilot.run_tool",
     "bash": "tool.builtin.bash",
     "batch": "tool.framework.batch",

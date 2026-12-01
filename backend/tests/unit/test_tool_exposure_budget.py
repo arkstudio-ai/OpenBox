@@ -125,7 +125,7 @@ def test_video_primary_tool_survives_real_catalogue_budget_after_discovery(monke
              if not name.startswith("memory_") and name != "current_task_state"}
     catalog = build_eligible_catalog(tools)
     plan = portable_plan(catalog, agent_name="build", editor_id="edit",
-        signals=ExposureSignals(user_task_text="制作40秒双人短视频，先估价再确认"),
+        signals=ExposureSignals(user_task_text="制作40秒双人多镜头短视频，先估价再确认"),
         revealed_ids=revealed)
 
     result = apply_exposure_budget(catalog, plan)

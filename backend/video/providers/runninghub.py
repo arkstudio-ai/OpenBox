@@ -139,6 +139,17 @@ def task_id(data: dict[str, Any]) -> str:
     return value if value not in ("", "0", "-1") else ""
 
 
+MAX_PROMPT = 2048
+RESOLUTIONS = ("480p", "768p")
+DURATION = (5, 15)
+
+
+def model_guidance() -> str:
+    return ("no assets: text-to-video; explicit first_frame plus optional last_frame: image-to-video; "
+            "generic/multi-image references unsupported; never infer frame roles from count/order; "
+            f"frames inherit their picture ratio; prompt<={MAX_PROMPT} characters")
+
+
 def validate(
     model: str, *, resolution: str, ratio: str, duration: int,
     input_mimes: list[str], roles: tuple[str, ...], generate_audio: bool,
@@ -146,10 +157,10 @@ def validate(
 ) -> None:
     if model != MODEL:
         raise VideoRequestError(f"RunningHub model {model} has no configured adapter" + CAPABILITY_HINT)
-    if resolution not in {"480p", "768p"} or not 5 <= duration <= 15:
+    if resolution not in RESOLUTIONS or not DURATION[0] <= duration <= DURATION[1]:
         raise VideoRequestError("RunningHub Turbo supports 480p/768p and an explicit 5–15 seconds" + CAPABILITY_HINT)
-    if prompt is not None and not 1 <= len(prompt) <= 2048:
-        raise VideoRequestError("RunningHub Turbo prompt must contain 1–2048 characters")
+    if prompt is not None and not 1 <= len(prompt) <= MAX_PROMPT:
+        raise VideoRequestError(f"RunningHub Turbo prompt must contain 1–{MAX_PROMPT} characters")
     if watermark or not generate_audio:
         raise VideoRequestError("RunningHub Turbo has no watermark or mute parameter; use watermark=false and generate_audio=true")
     if any(not mime.startswith("image/") for mime in input_mimes):

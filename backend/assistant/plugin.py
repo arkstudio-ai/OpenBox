@@ -380,7 +380,7 @@ class AssistantPlugin:
         from assistant.recovery_hooks import register_recovery
         register_inbox(registry)
         register_recovery(registry)
-        from assistant.tool_catalog import AssistantToolCatalog
+        from assistant.tools import AssistantToolCatalog
         registry.add_tool_catalog(AssistantToolCatalog())
         _register_session_kind(registry)
 

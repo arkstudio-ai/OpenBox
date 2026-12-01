@@ -14,6 +14,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
+
 
 TASK_ID = "mock-provider-task-1"
 RESULT_PREFIX = "RESTART_E2E_RESULT="
@@ -82,7 +84,7 @@ class _MockProviderHandler(BaseHTTPRequestHandler):
 
 
 def _run_phase(backend: Path, phase: str, database: Path, provider_url: str) -> dict:
-    helper = backend / "tests" / "support" / "video_restart_worker.py"
+    helper = Path(__file__).resolve().parents[1] / "support" / "video_restart_worker.py"
     env = os.environ.copy()
     # The helper patches provider resolution, but also scrub the conventional
     # direct-provider variables as defense in depth against future refactors.
@@ -101,6 +103,9 @@ def _run_phase(backend: Path, phase: str, database: Path, provider_url: str) -> 
     env["no_proxy"] = "127.0.0.1,localhost"
     env["DATABASE_URL"] = f"sqlite+aiosqlite:///{database}"
     env["OSS_BUCKET"] = ""
+    env["PYTHONPATH"] = str(backend)
+    env["OPENBOX_CONFIG_DISCOVERY"] = "off"
+    env["PYTHON_DOTENV_DISABLED"] = "1"
     completed = subprocess.run(
         [
             sys.executable,
@@ -134,9 +139,19 @@ def _run_phase(backend: Path, phase: str, database: Path, provider_url: str) -> 
     return json.loads(result_line)
 
 
-def test_direct_video_recovers_across_process_restart_without_resubmit(tmp_path: Path):
+CURRENT = Path(__file__).resolve().parents[2]
+# Point this at an unpacked release to exercise both rolling deploy directions.
+_previous = os.environ.get("OPENBOX_RESTART_PEER_BACKEND")
+_versions = [pytest.param(CURRENT, CURRENT, id="same-version")]
+if _previous:
+    previous = Path(_previous).resolve(strict=True)
+    _versions.extend([pytest.param(previous, CURRENT, id="upgrade"),
+                      pytest.param(CURRENT, previous, id="rollback")])
+
+
+@pytest.mark.parametrize(("writer", "reader"), _versions)
+def test_direct_video_recovers_across_process_restart_without_resubmit(tmp_path: Path, writer: Path, reader: Path):
     """Persisted provider identity, not process memory, owns recovery."""
-    backend = Path(__file__).resolve().parents[2]
     database = tmp_path / "video-restart-e2e.sqlite3"
     server = _MockProvider(("127.0.0.1", 0), _MockProviderHandler)
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -144,7 +159,7 @@ def test_direct_video_recovers_across_process_restart_without_resubmit(tmp_path:
     provider_url = f"http://127.0.0.1:{server.server_port}"
 
     try:
-        submitted = _run_phase(backend, "submit", database, provider_url)
+        submitted = _run_phase(writer, "submit", database, provider_url)
         with server.state.lock:
             assert server.state.submit_count == 1
             assert server.state.status_count == 0
@@ -156,7 +171,7 @@ def test_direct_video_recovers_across_process_restart_without_resubmit(tmp_path:
         assert submitted["attempt"] == 1
         assert submitted["route_fingerprint"].startswith("v1:")
 
-        recovered = _run_phase(backend, "recover", database, provider_url)
+        recovered = _run_phase(reader, "recover", database, provider_url)
         with server.state.lock:
             assert server.state.submit_count == 1
             assert server.state.status_count == 1

@@ -43,6 +43,7 @@ async def share(ctx, *, attach=True):
     ("unconfigured", "share_file unavailable"),
     ("unreadable", "Cannot read /workspace/report.txt"),
     ("oversized", "File too large: /workspace/report.txt"),
+    ("missing_size", "Cannot read /workspace/report.txt"),
     ("upload", "Upload failed: /workspace/report.txt"),
 ])
 async def test_delivery_failure_is_recorded_as_failed(delivery, recording_spool, failure, title):
@@ -50,10 +51,12 @@ async def test_delivery_failure_is_recorded_as_failed(delivery, recording_spool,
         delivery.oss.side_effect = OssNotConfigured("OSS_BUCKET is not set")
     elif failure == "unreadable":
         delivery.probe.return_value = SimpleNamespace(exit_code=1, stdout="", stderr="Permission denied")
+    elif failure == "missing_size":
+        delivery.probe.return_value.stdout = "unknown\ntext/plain"
     elif failure == "oversized":
         delivery.probe.return_value.stdout = f"{512 * 1024 * 1024 + 1}\ntext/plain\n"
     else:
-        delivery.upload.side_effect = RuntimeError("OSS returned 503")
+        delivery.upload.side_effect = RuntimeError("OSS returned 503 at https://storage.test/?signature=private")
 
     result = await share(delivery.ctx)
 
@@ -64,6 +67,7 @@ async def test_delivery_failure_is_recorded_as_failed(delivery, recording_spool,
     assert finished["data"]["model_output"] == result.output
     if failure == "upload":
         delivery.upload.assert_awaited_once()
+        assert "signature" not in result.output
     else:
         delivery.upload.assert_not_awaited()
 

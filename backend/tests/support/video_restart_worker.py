@@ -14,7 +14,6 @@ import os
 import socket
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 
@@ -62,51 +61,22 @@ def _install_loopback_network_guard() -> None:
 
 
 def _patch_runtime(provider_url: str):
-    from tool import video_production as video
-    from tool.video_providers import VideoRoute
+    from core import config
+    from video.tools import production
 
     _assert_loopback(provider_url)
-    target = VideoRoute(
-        provider="restart-e2e-mock",
-        model=MODEL,
-        api_key="restart-e2e-secret",
-        base_url=provider_url.rstrip("/"),
-        submit_timeout_seconds=5,
-        status_timeout_seconds=5,
-        channel="ark",
-        model_type="seedance",
-        auth_scheme="bearer",
-        wire_format="tokenspace_contents",
-    )
-    settings = SimpleNamespace(
-        dedupe=False,
-        max_provider_output_bytes=1024 * 1024,
-        poll_interval_seconds=0.01,
-        provider_input_url_ttl_seconds=60,
-    )
-    video._configured_target = lambda model_override=None: (target, settings)
-
-    # A minimal local config: the declared-model list plus the defaults an
-    # open request falls back to. Supplying it here also keeps this E2E from
-    # consulting a developer's real provider configuration.
-    import core.config
-
-    core.config.get_config = lambda: SimpleNamespace(
-        video_generation=SimpleNamespace(
-            models=[],
+    provider = "restart-e2e-mock"
+    config._config = config.OpenBoxConfig(
+        provider={provider: config.ProviderConfig(base_url=provider_url, api_key="restart-e2e-secret")},
+        video_generation=config.VideoGenerationConfig(
             model=MODEL,
+            models=[config.VideoModelConfig(id=MODEL, provider=provider, channel="ark", resolutions=["720p"])],
             default_resolution="720p",
-            default_ratio="9:16",
-            default_duration=-1,
-            default_generate_audio=True,
-            default_watermark=False,
             daily_job_limit=0,
-            refuse_duplicate_in_flight=False,
             dedupe=False,
-            provider_input_url_ttl_seconds=60,
-        )
+        ),
     )
-    return video, target
+    return production
 
 
 async def _open_database(path: Path, *, create: bool) -> None:
@@ -156,7 +126,7 @@ async def _snapshot() -> dict:
 
 async def _submit(database: Path, provider_url: str) -> dict:
     await _open_database(database, create=True)
-    video, _target = _patch_runtime(provider_url)
+    video = _patch_runtime(provider_url)
 
     from tool.tool import ToolContext
 
@@ -169,6 +139,7 @@ async def _submit(database: Path, provider_url: str) -> dict:
         ),
         ToolContext(user_id=USER_ID),
     )
+    assert result.metadata.get("job_id"), (result.title, result.output)
     snapshot = await _snapshot()
     snapshot.update(
         {
@@ -181,7 +152,7 @@ async def _submit(database: Path, provider_url: str) -> dict:
 
 async def _recover(database: Path, provider_url: str) -> dict:
     await _open_database(database, create=False)
-    video, _target = _patch_runtime(provider_url)
+    video = _patch_runtime(provider_url)
 
     # Model a reconnect racing startup recovery: the persisted in-progress row
     # must win before the sweep has had a chance to poll the provider.
@@ -199,12 +170,13 @@ async def _recover(database: Path, provider_url: str) -> dict:
 
     # The integration boundary under test is provider polling plus durable DB
     # finalization. OSS byte transfer is orthogonal and must not leave loopback.
-    async def local_copy(url, _oss, _key, _max_bytes):
+    async def local_copy(url, _oss, _key, _max_bytes, *, route=None):
         if url != "https://mock.invalid/recovered.mp4":
             raise AssertionError(f"unexpected mock result URL: {url}")
         return 777
 
-    video._copy_provider_video_to_oss = local_copy
+    from video import jobs
+    jobs.copy_provider_video_to_oss = local_copy
     import core.oss
 
     core.oss.get_oss = lambda: object()

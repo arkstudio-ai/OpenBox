@@ -494,6 +494,28 @@ async def test_partial_catalog_selects_only_provable_host_winners(precedence, wa
     assert "body:global:custom" not in text and "body:personal:" not in text
     assert "custom" in text and "unavailable" in text
 
+    # Autonomous discovery, a guessed name and an explicit selection all use
+    # the same confirmed winners when one source is offline.
+    from skill.tool_catalog import attach_skill_listing
+    from skill.skill_tool import skill_tool, skill_search_tool
+    tools = await attach_skill_listing(
+        {"skill": skill_tool, "skill_search": skill_search_tool}, None,
+        scope_key=ScopeKey(user_id=ctx.user_id, project_id=project, workdir=ctx.workdir),
+        skill_registry=registry, compact=True,
+    )
+    if precedence == "unified" or project:
+        ctx = ToolContext(session_id="autonomous", user_id="owner", project_id=project)
+        results = await tools["skill_search"].execute({"query": "guide"}, ctx)
+        assert "guide" in results.output
+        found = await tools["skill"].execute({"skill": "guide"}, ctx)
+        assert "body:builtin:guide" in found.output
+        hidden = await tools["skill_search"].execute({"query": "custom"}, ctx)
+        assert hidden.metadata["count"] == 0
+        denied = await tools["skill"].execute({"skill": "custom"}, ctx)
+        assert "body:" not in denied.output
+    else:
+        assert tools == {}
+
 
 async def test_explicit_selection_cannot_expand_delegated_tool_authority():
     from agent.hooks import ToolHooks

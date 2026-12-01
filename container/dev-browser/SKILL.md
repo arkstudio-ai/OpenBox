@@ -1,6 +1,6 @@
 ---
 name: dev-browser
-description: Browser automation with persistent page state via user's Chrome extension. Use when users ask to navigate websites, fill forms, take screenshots, extract web data, test web apps, or automate browser workflows. Trigger phrases include "go to [url]", "click on", "fill out the form", "take a screenshot", "scrape", "automate", "test the website", "log into", or any browser interaction request.
+description: Browser automation with persistent pages in cloud desktop Chrome or the user's Chrome extension. Use when users ask to navigate websites, fill forms, take screenshots, extract web data, test web apps, or automate browser workflows. Trigger phrases include "go to [url]", "click on", "fill out the form", "take a screenshot", "scrape", "automate", "test the website", "log into", or any browser interaction request.
 ---
 
 # Dev Browser Skill
@@ -54,12 +54,12 @@ structure cannot express, like a canvas drawing.
 
 This skill drives one of two browsers. They are not interchangeable:
 
-| Mode | Which browser | Has the user's logins |
+| Effective mode | Browser | Available sessions |
 |---|---|---|
 | `local` | Chrome on this cloud desktop | Only the sites logged into in this Chrome profile |
-| `extension` | The user's OWN Chrome, via the Dev Browser extension | **Yes** |
+| `extension` | The user's own Chrome, via the Dev Browser extension | Only the sites logged into in the connected profile |
 
-`auto` (the default) prefers the user's own browser and **falls back to the cloud
+The default is `local`. Both `remote` and `auto` prefer the user's own browser and **fall back to the cloud
 desktop's Chrome whenever the extension is not connected**, so automation keeps working
 when the user closes their browser.
 
@@ -72,12 +72,12 @@ fewer hops. Prefer it for anything that does not need the user's identity.
 curl -s http://localhost:9222/ | head -c 300
 ```
 
-`mode` is the effective mode, `configuredMode` is what was requested.
+`mode` is the effective mode, `configuredMode` is what was requested. This check is read-only.
+If the relay is stopped, open the managed browser explicitly and check its mode again.
 
-If the task needs the user's own logged-in session (their email, their shop backend, an
-account only they can reach) and you got the cloud desktop's Chrome, stop and ask whether
-to connect their own browser or to log in on the cloud one. Do not attempt it silently and
-run into a login wall.
+If the account is available in the current profile, use it. If the task needs a
+different profile or a new login, ask the user which browser to use before switching
+modes or requesting a login.
 
 ## Login sessions on the cloud desktop (`local` mode)
 
@@ -97,22 +97,15 @@ Choose the login and verification steps that fit the user's request and the site
 current page. In `extension` mode, work with the login session in the person's own
 browser.
 
-## Setup — there isn't any
+## Starting the managed browser
 
-**The browser and the relay are already running.** Loading this skill started both and
-waited for them; the `<browser_mode>` block at the end of the skill output tells you
-which browser you got. Go straight to writing a script.
-
-Do **not** run `npm run start-relay` first. It is not harmless: it kills the running
-relay and starts another, costing a wasted step and several seconds, and the relay it
-replaces was the one already wired to the browser you were told about.
-
-Only start it by hand if the `<browser_mode>` block reported a failure — and then say
-what it reported, rather than retrying blindly:
-
-```bash
-cd /opt/openbox/skills/dev-browser && npm run start-relay &
-```
+Reading this workflow leaves the desktop idle. The first `browser_action` or
+a documented shell script starting with
+`cd /opt/openbox/skills/dev-browser && npx tsx` prepares the configured
+browser before running. The result identifies the browser used. For a custom
+shell wrapper or an explicit request to open the browser, use
+`computer(action="open_browser")` first. If setup fails, report the diagnostic.
+The platform manages the relay and its browser mode.
 
 **If you need the user's own browser and the extension is not connected**, tell them to:
 1. Open the Browser tab in the OpenBox frontend
@@ -187,8 +180,9 @@ const browser = await chromium.launch(); // ❌ silently headless, and invisible
 - has none of the profile, policy, or extension setup this browser has
 - is a *second* browser, so its pages are invisible to `client.page()`
 
-The browser `connect()` gives you is already running, visible, and configured.
-Use it. Only launch a separate headless browser when the user explicitly asks
+Use `connect()` to attach to the configured browser. If cloud Chrome reports
+`headless`, it uses an isolated service profile. Desktop GUI screenshots cannot
+show it, and logins in the graphical desktop profile do not carry over. Only launch a separate headless browser when the user explicitly asks
 for headless — and say so in your answer when you do, because it means they
 cannot watch and you cannot recover from a native dialog.
 
@@ -308,8 +302,7 @@ browser icon**. Call:
 computer  action: "open_browser"
 ```
 
-That starts the managed browser and re-attaches to one already running. Loading this
-skill does the same thing, so either route works.
+That starts the managed browser or re-attaches to one already running.
 
 Clicking a Chrome icon is not an equivalent fallback, even if you can see one. Chrome
 started that way has **no remote-debugging port**, so `connect()` cannot reach it — the

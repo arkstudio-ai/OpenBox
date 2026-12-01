@@ -1,4 +1,5 @@
 """Canonical reads reuse one locked prefix without hiding recovery or corruption."""
+import asyncio
 from contextlib import contextmanager
 
 import pytest
@@ -31,7 +32,7 @@ def history_reads():
         sql = " ".join(statement.lower().split())
         if ("from agent_events" in sql and "agent_events.payload" in sql
                 and "order by agent_events.sequence" in sql
-                and not sql.startswith("select agent_events.payload ")):
+                and not ("agent_events.kind in" in sql and "limit" in sql)):
             queries.append(sql)
 
     engine = database._engine.sync_engine
@@ -52,6 +53,38 @@ async def closed_turn(text):
     return answer
 
 
+async def test_concurrent_appends_return_their_committed_sequence(state):
+    from session.agent_event_log import append_agent_event_locked, prepare_agent_event_write
+
+    async def append(key):
+        async with database.get_db_session() as db:
+            owner = await prepare_agent_event_write(db, session_id="s1", user_id="u1", run_fence=None)
+            row = await append_agent_event_locked(db, owner, kind="tool.exposed",
+                                                 payload={"key": key}, idempotency_key=key)
+            return row.sequence
+
+    sequences = await asyncio.gather(*(append(key) for key in ["one", "two", "one", "three"]))
+    assert set(sequences) == {1, 2, 3}
+    assert sequences[0] == sequences[2]
+    assert await append("four") == 4
+
+
+@pytest.mark.parametrize("legacy_model", [None, {"version": "1"}])
+async def test_legacy_surface_adds_model_seed_exactly_once(state, legacy_model):
+    from session.agent_event_log import append_agent_event_locked, bootstrap_agent_event_log, prepare_agent_event_write
+
+    async with database.get_db_session() as db:
+        owner = await prepare_agent_event_write(db, session_id="s1", user_id="u1", run_fence=None)
+        await append_agent_event_locked(db, owner, kind="surface.seed", payload={"model": legacy_model})
+    # The public seed already exists, even on the call that adds the private seed.
+    for _ in range(2):
+        assert await bootstrap_agent_event_log("s1", user_id="u1") is None
+    async with database.get_db_session() as db:
+        kinds = (await db.scalars(select(AgentEvent.kind).where(
+            AgentEvent.session_id == "s1").order_by(AgentEvent.sequence))).all()
+    assert kinds == ["surface.seed", "surface.model_seed"]
+
+
 async def test_existing_model_seed_uses_one_bounded_fresh_read(state):
     await closed_turn("Seed already exists")
     async with database.get_db_session() as db:
@@ -68,7 +101,9 @@ async def test_existing_model_seed_uses_one_bounded_fresh_read(state):
         finally:
             event.remove(engine, "before_cursor_execute", count)
         assert len(statements) == 1
-        assert "agent_events.payload" in statements[0] and " limit " in statements[0]
+        probe = statements[0]
+        assert "agent_events.kind in" in probe and " limit " in probe
+        assert ("json_extract(" in probe or "#>" in probe) and "agent_events.payload" in probe
 
 
 async def test_closed_history_is_fetched_once_and_later_commits_are_visible(state):

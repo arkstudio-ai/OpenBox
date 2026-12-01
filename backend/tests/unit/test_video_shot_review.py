@@ -124,6 +124,20 @@ async def concurrent_review_db(monkeypatch, tmp_path):
         await engine.dispose()
 
 
+async def test_short_wait_delivers_already_reviewed_shots_and_preserves_outstanding_ids(monkeypatch):
+    ctx, key = await production()
+    a, b = [await reserve(ctx, key, i) for i in (1, 2)]
+    now = datetime.now(timezone.utc)
+    await finish(a, now)
+    ((claimed, _),) = await review._claim(now + review.WINDOW, 1)
+    assert await review._finish(claimed, ctx, report(claimed.asset_id, 5), None)
+    monkeypatch.setattr(ready, "watch", lambda job: None)
+    result = await video.execute_generate(
+        video.VideoGenerateArgs(action="await_ready", job_ids=[a.id, b.id], wait_seconds=0), ctx)
+    assert [item["job_id"] for item in result.metadata["jobs"]] == [a.id]
+    assert result.metadata["pending_job_ids"] == [b.id]
+
+
 async def test_worker_reads_while_agent_is_busy_and_one_wait_receives_all_evidence(monkeypatch, concurrent_review_db):
     ctx, key = await production()
     a, b = [await reserve(ctx, key, i) for i in (1, 2)]

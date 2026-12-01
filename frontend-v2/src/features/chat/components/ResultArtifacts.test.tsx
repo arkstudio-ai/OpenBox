@@ -172,6 +172,15 @@ describe("video result layout", () => {
     expect(toggle()).toBeNull()
   })
 
+  it("shows a legacy standalone asset only once while preserving numbered source shots", () => {
+    const legacy = group("legacy", "video_segment", { parts: final.parts })
+    const { rerender } = render(<ResultArtifacts groups={[legacy, final]} verification={null} />)
+    expect(toggle()).toBeNull()
+    expect(screen.getAllByText("final.mp4")).toHaveLength(1)
+    rerender(<ResultArtifacts groups={[{ ...legacy, ordinal: 1 }, final]} verification={null} />)
+    expect(toggle()).toBeTruthy()
+  })
+
   it("has no empty collection for a final-only response", () => {
     render(<ResultArtifacts groups={[final]} verification={null} />)
     expect(screen.queryByText(/Segments/)).toBeNull()

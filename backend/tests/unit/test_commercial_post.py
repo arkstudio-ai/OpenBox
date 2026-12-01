@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from light import commercial_plan, commercial_post as post, soda_story
+from light import soda_story
+from light.commercial import plan as commercial_plan, post
 from light.remake import RemakeStopped
 
 

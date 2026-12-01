@@ -12,7 +12,7 @@ from sqlalchemy import select
 from assistant.commands import _authority, _project, _tool_source_locked, command_digest, tool_command_key
 from assistant.confirmations import ANSWER_VALID_FOR, CANCEL
 from assistant.policy import AssistantError
-from assistant.project_tools import _clean, existing_project
+from assistant.tools.projects import _clean, existing_project
 from core.identifier import generate_id
 from db.base import get_db_session
 from db.models.assistant import AssistantCommand
@@ -118,7 +118,7 @@ async def _arrange(ctx, source, values: dict) -> None:
         raise AssistantError(400, "ASSISTANT_PROJECT_INVALID", "Propose a project name of 1 to 128 characters")
     # By name, so a retry of this call finds its project instead of making another; the task command that
     # follows is the one durable record (the tool call is a tasks.submit, not a projects.create).
-    from assistant.project_tools import _create, existing_project
+    from assistant.tools.projects import _create, existing_project
     async with get_db_session() as db:
         found = await existing_project(db, user_id=ctx.user_id, workspace_id=ctx.workspace_id, name=name)
     if found is not None:

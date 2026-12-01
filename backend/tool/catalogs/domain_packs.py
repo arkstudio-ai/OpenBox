@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 from agent.tools.intent_packs import IntentPack, IntentRequest, IntentToolPack, ResidentCandidate
+from assets.media_intent import requests_media_work, requests_redelivery
 
 _IMAGE_ATTACHMENTS = frozenset({"image", "photo", "screenshot", "png", "jpg", "jpeg", "webp"})
 
@@ -28,9 +29,16 @@ def _research(request: IntentRequest) -> bool:
         r"\b(search|research|verify|latest|docs?)\b|搜索|查证|最新|文档|查找|检索|溯源|原片|出处", request.text))
 
 
+_IMAGE_SUBJECT = re.compile(r"图片|图像|海报|画一|改图|\b(?:image|photo|picture|poster)s?\b|ảnh")
+_IMAGE_ACTION = re.compile(
+    r"生成|制作|画|改图|做|修图|\b(?:draw|make|create|generate|edit|paint|retouch)\b|tạo|vẽ|chỉnh sửa"
+)
+
+
 def _image(request: IntentRequest) -> bool:
-    return bool(request.attachment_kinds & _IMAGE_ATTACHMENTS) or bool(
-        re.search(r"生成.{0,8}(图片|图像)|画一|改图|image", request.text))
+    return requests_media_work(request.text, _IMAGE_SUBJECT, _IMAGE_ACTION) or (
+        bool(request.attachment_kinds & _IMAGE_ATTACHMENTS) and not requests_redelivery(request.text)
+    )
 
 
 PLANNING = IntentPack(
@@ -54,13 +62,8 @@ BROWSER = IntentPack(
 VISION = IntentPack("vision", ("view_image",), order=50)
 DELIVERY = IntentPack(
     "delivery", ("share_file", "image_to_pdf"),
-    when_requested=_mentions(
-        r"下载|导出|交付|^(?:请|麻烦)?(?:重发|再发)(?:一[次遍份]|给我)?[吧。！! ]*$|"
-        r"(?:重发|再发).{0,8}(?:视频|成片|图片|文件|成品)|"
-        r"(?:上一[个条份张部段]|刚才的|之前的)(?:视频|成片|成品|图片|文件)|"
-        r"\b(?:share file|resend|(?:send|show|share) (?:it|that (?:clip|video|file|image)) again)\b",
-        re.IGNORECASE,
-    ),
+    when_requested=lambda request: requests_redelivery(request.text) or bool(
+        re.search(r"下载|导出|交付|\bshare file\b", request.text)),
     when_active=lambda signals: bool(signals.deliverable_asset_ids),
     order=60, precedence=1,
 )

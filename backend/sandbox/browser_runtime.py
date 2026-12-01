@@ -18,6 +18,8 @@ from sandbox.browser_runtime_repair import RUNTIME_VERSION
 
 log = create_logger("sandbox.browser_runtime")
 
+DEV_BROWSER_SOURCES = Path(__file__).resolve().parents[2] / "container" / "dev-browser"
+
 
 class BrowserRuntimeUnavailable(RuntimeError):
     """The desktop's browser runtime is not usable.
@@ -36,7 +38,7 @@ class BrowserRuntimeUnavailable(RuntimeError):
 def runtime_files() -> dict[str, str]:
     """Pinned repair code and relay sources shipped in the production image."""
     root = Path(__file__).resolve().parent
-    dev_browser = root.parents[1] / "container" / "dev-browser"
+    dev_browser = DEV_BROWSER_SOURCES
     if not (dev_browser / "SKILL.md").exists():
         raise BrowserRuntimeUnavailable(
             f"browser runtime sources are not available at {dev_browser}; "

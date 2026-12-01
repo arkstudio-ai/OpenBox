@@ -236,6 +236,14 @@ def submission_retry_delay(exc: Exception, *, channel: str | None = None) -> flo
     return max(1.0, delay) if delay <= RATE_LIMIT_MAX_WAIT_SECONDS else None
 
 
+def retryable_safety_refusal(job) -> bool:
+    error = (job.result_data or {}).get("submit_error") or {}
+    return (job.kind == "segment" and job.status == "failed" and not job.provider_task_id
+            and error.get("code") == "jusuanhub_content_safety_unavailable"
+            and error.get("http_status") == 503 and error.get("submission_outcome") == "rejected"
+            and error.get("retryable") is True)
+
+
 def _wire_shape(route: Any, declared: Any | None) -> str | None:
     shape = getattr(declared, "wire_shape", None) if declared else None
     if shape is None and str(route.model).lower() == "minimax-h3":

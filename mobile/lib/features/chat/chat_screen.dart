@@ -226,6 +226,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               sessionId: sessionId,
               immutableHistory: protected,
               onActions: turnActions(row),
+              canRetryAnalysis: !busy && !readOnly,
               streaming: busy && index == rows.length - 1,
               awaitingInput:
                   index == rows.length - 1 &&

@@ -4,7 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/appearance/type_scale.dart';
 import '../../../shared/i18n/i18n.dart';
+import '../../../shared/models/json.dart';
+import '../../../shared/models/message_part.dart';
 import '../../../shared/models/session.dart';
+import '../api/chat_api.dart';
 import '../utils/compaction_view.dart';
 import '../utils/content_view.dart';
 import '../utils/turn_view.dart';
@@ -44,6 +47,7 @@ class AssistantTurn extends ConsumerWidget {
     this.todoEditable = false,
     this.awaitingInput = false,
     this.immutableHistory = false,
+    this.canRetryAnalysis = false,
   });
 
   final AssistantTurnData turn;
@@ -53,6 +57,7 @@ class AssistantTurn extends ConsumerWidget {
   final bool streaming;
   final bool awaitingInput;
   final bool immutableHistory;
+  final bool canRetryAnalysis;
 
   /// Set while a stalled run is retrying, so the wait can say which try.
   final RetryProgress? retry;
@@ -138,6 +143,17 @@ class AssistantTurn extends ConsumerWidget {
         for (final item in compactions)
           CompactionTrace(key: ValueKey(item.id), item: item),
         SkillJobReceipts(parts: [for (final m in turn.messages) ...m.parts]),
+        for (final m in turn.messages)
+          for (final part in m.parts.whereType<ToolPart>())
+            if (part.tool == 'video_analyze' &&
+                (part.metadata['retryable'] == true ||
+                    part.metadata['analysis_retried'] == true))
+              _VideoAnalysisReceipt(
+                key: ValueKey(part.id),
+                sessionId: sessionId,
+                part: part,
+                enabled: canRetryAnalysis && !awaitingInput,
+              ),
         if (streaming ||
             content.hasFinal ||
             content.workEvents.isNotEmpty ||
@@ -210,6 +226,87 @@ class AssistantTurn extends ConsumerWidget {
     final message = error['message'];
     if (message is String && message.isNotEmpty) return message;
     return i18n.t('errors:fallback');
+  }
+}
+
+class _VideoAnalysisReceipt extends ConsumerStatefulWidget {
+  const _VideoAnalysisReceipt({
+    super.key,
+    required this.sessionId,
+    required this.part,
+    required this.enabled,
+  });
+
+  final String sessionId;
+  final ToolPart part;
+  final bool enabled;
+
+  @override
+  ConsumerState<_VideoAnalysisReceipt> createState() =>
+      _VideoAnalysisReceiptState();
+}
+
+class _VideoAnalysisReceiptState extends ConsumerState<_VideoAnalysisReceipt> {
+  bool pending = false;
+  bool done = false;
+  bool failed = false;
+
+  Future<void> _retry() async {
+    setState(() {
+      pending = true;
+      failed = false;
+    });
+    try {
+      final complete = await ref
+          .read(chatApiProvider)
+          .retryVideoAnalysis(widget.sessionId, widget.part.id);
+      if (mounted) {
+        setState(() {
+          done = complete;
+          failed = !complete;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => failed = true);
+    } finally {
+      if (mounted) setState(() => pending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final i18n = ref.watch(i18nProvider);
+    String text(String key) => i18n.t('chat:videoAnalysis.$key');
+    final complete = done || widget.part.metadata['status'] == 'completed';
+    final topic = asString(asMap(widget.part.metadata['analysis'])['topic']);
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+      decoration: BoxDecoration(
+        color: complete ? t.card : t.dangerSoft,
+        border: Border.all(color: t.hair),
+        borderRadius: BorderRadius.circular(17),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            text(complete ? 'completed' : 'failed'),
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+          if (complete && topic?.isNotEmpty == true) Text(topic!),
+          if (!complete) Text(text(failed ? 'retryFailed' : 'kept')),
+          if (!complete &&
+              widget.enabled &&
+              widget.part.metadata['retryable'] == true)
+            OutlinedButton(
+              onPressed: pending ? null : _retry,
+              child: Text(text(pending ? 'running' : 'retry')),
+            ),
+        ],
+      ),
+    );
   }
 }
 

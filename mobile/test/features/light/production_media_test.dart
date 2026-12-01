@@ -219,6 +219,158 @@ void main() {
     },
   );
 
+  for (final keep in [false, true]) {
+    testWidgets(
+      'video opens with templates and handles a saved duration (keep=$keep)',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(430, 900);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        final draft = <String, dynamic>{
+          'session_id': 'video-template-first',
+          'entry_id': 'video',
+          'revision': 1,
+          'status': 'draft',
+          'page': 'style',
+          'template_first': true,
+          'template_selected': false,
+        };
+        final patches = <Map<String, dynamic>>[];
+        final dio = Dio(BaseOptions(baseUrl: 'https://test.invalid'))
+          ..interceptors.add(
+            InterceptorsWrapper(
+              onRequest: (request, handler) {
+                if (request.path == '/api/media-templates') {
+                  handler.resolve(
+                    Response(
+                      requestOptions: request,
+                      data: {
+                        'items': [
+                          for (final (id, seconds) in [
+                            ('first', 30),
+                            ('second', 20),
+                          ])
+                            {
+                              'example_id': id,
+                              'title': id,
+                              'scene': 'story',
+                              'scene_label': '剧情广告',
+                              'mime': 'video/mp4',
+                              'duration_sec': seconds,
+                            },
+                        ],
+                      },
+                    ),
+                  );
+                  return;
+                }
+                if (request.method == 'PATCH') {
+                  final patch = request.data as Map<String, dynamic>;
+                  patches.add(Map.of(patch));
+                  final picking = patch['reference_example_id'];
+                  final choice = patch['template_duration_choice'];
+                  if (picking == 'second' && choice == null) {
+                    handler.reject(
+                      DioException(
+                        requestOptions: request,
+                        type: DioExceptionType.badResponse,
+                        response: Response(
+                          requestOptions: request,
+                          statusCode: 409,
+                          data: {
+                            'detail': {
+                              'code': 'LIGHT_TEMPLATE_DURATION_CONFLICT',
+                              'message': 'choose',
+                              'template_duration': 20,
+                              'current_duration': 15,
+                              'can_keep': true,
+                            },
+                          },
+                        ),
+                      ),
+                    );
+                    return;
+                  }
+                  draft.addAll(patch);
+                  draft['revision'] = (patch['revision'] as int) + 1;
+                  if (picking != null) {
+                    draft.addAll({
+                      'template_selected': true,
+                      'reference_example_title': picking,
+                      'template_duration': picking == 'first' ? 30 : 20,
+                      'video_duration': choice == 'keep' ? 15 : 0,
+                    });
+                  }
+                }
+                handler.resolve(
+                  Response(requestOptions: request, data: Map.of(draft)),
+                );
+              },
+            ),
+          );
+        await tester.pumpWidget(
+          host(
+            ProductionPage(
+              sessionId: 'video-template-first',
+              initial: LightProduction.fromJson(draft),
+            ),
+            overrides: [
+              lightProductionApiProvider.overrideWithValue(
+                LightProductionApi(dio),
+              ),
+              lightApiProvider.overrideWithValue(LightApi(dio)),
+              appConfigProvider.overrideWith(
+                (ref) async => AppConfig.fromJson({}),
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        final settings = find.byKey(const Key('production-settings'));
+        final shop = find.byKey(const Key('production-shop'));
+        expect(settings, findsNothing);
+        expect(shop, findsNothing);
+        Future<void> use(String id) async {
+          await tester.tap(
+            find.byKey(const Key('production-video-category-story')),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(Key('production-example-$id')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('使用这个模板').last);
+          await tester.pumpAndSettle();
+        }
+
+        await use('first');
+        expect(patches.single['page'], 'materials');
+        expect(shop, findsOneWidget);
+        await tester.tap(settings);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('production-duration-15')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('继续更改'));
+        await tester.pumpAndSettle(const Duration(milliseconds: 520));
+        await tester.tap(find.text('完成'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('production-change-example')));
+        await tester.pumpAndSettle();
+        await use('second');
+        expect(find.text('这套模板默认 20 秒'), findsOneWidget);
+        expect(draft['reference_example_id'], 'first');
+        await tester.tap(find.text(keep ? '保留 15 秒' : '使用模板 20 秒'));
+        await tester.pumpAndSettle();
+        expect(
+          patches.last['template_duration_choice'],
+          keep ? 'keep' : 'template',
+        );
+        expect(draft['reference_example_id'], 'second');
+        expect(draft['video_duration'], keep ? 15 : 0);
+        expect(shop, findsOneWidget);
+      },
+    );
+  }
+
   for (final (kind, page) in [('video', 'review'), ('footage_edit', 'style')]) {
     testWidgets('$kind saves its promotion brief from the bottom sheet', (
       tester,

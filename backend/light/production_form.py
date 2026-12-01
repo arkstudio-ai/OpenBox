@@ -123,8 +123,10 @@ class EditForm(FormFields):
     video_tier: VideoTier | None = None
     video_resolution: str | None = Field(default=None, max_length=16)
     video_duration: int | None = Field(default=None, ge=0, le=180)
+    template_duration_choice: Literal["template", "keep"] | None = None
     replace_same_dishes: bool | None = None
-    chat_tier: ChatTier | None = None
+    chat_tier: ChatTier | Literal["inherit"] | None = None
+    chat_model: str | None = Field(default=None, max_length=128)
     music_style: MusicStyle | None = None
     reference_example_id: str | None = Field(default=None, max_length=64)
     voice_id: str | None = Field(default=None, max_length=64)
@@ -136,6 +138,7 @@ class StartForm(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     entry_id: EntryId
     brief: str = Field(default="", max_length=300)
+    template_first: bool = False
 
 
 class FormAction(BaseModel):
@@ -162,6 +165,22 @@ def initial_form(entry: EntryId, shop: str, brief: str) -> dict:
     }
 
 
+def with_template_first(form: dict, body: StartForm) -> dict:
+    if body.entry_id == "video" and body.template_first:
+        return {**form, "page": "style", "template_first": True, "template_selected": False}
+    return form
+
+
+def duration_source(form: dict, *, has_template: bool) -> str:
+    if form.get("video_duration", 0):
+        return "custom"
+    return "template" if has_template else "default"
+
+
+def duration_locked(form: dict) -> bool:
+    return bool(form.get("media_template_trial") or (form.get("template_recipe") or {}).get("duration_locked") is True)
+
+
 def template_duration(form: dict, *, has_reference: bool = False) -> float | None:
     recipe = form.get("template_recipe") or {}
     timing = recipe.get("rhythm") or recipe
@@ -177,6 +196,7 @@ def template_duration(form: dict, *, has_reference: bool = False) -> float | Non
             product_story_plan.TEMPLATE: sum(beat.frames for beat in commercial_plan.BEATS) / commercial_plan.FPS,
             shortcut_plan.TEMPLATE: sum(shortcut_plan.DURATIONS),
             wan_story.TEMPLATE: sum(wan_story.DURATIONS),
+            wan_story.SODA_TEMPLATE: 30,
             remake_case.TEMPLATE: 30,
             "wok": 15,
         }.get(template)
@@ -189,6 +209,9 @@ def target_duration(form: dict, *, has_reference: bool = False) -> int | None:
         return form["video_duration"]
     if not form.get("template") and not has_reference:
         return 15
+    if form.get("template_first") and not form.get("template") and not duration_locked(form):
+        if seconds := template_duration(form, has_reference=has_reference):
+            return round(seconds)
     return None
 
 
@@ -384,6 +407,8 @@ def edition_instruction(form: dict, action: str) -> str:
         )
     if action == "render" and form.get("builtin_h3") and not form.get("script", "").strip():
         operation += "用户已从本模板入口确认制作。按模板切点和这次表单的素材、文案直接编排镜头。"
+    if action == "render":
+        operation += retry_direction(run)
     if action == "render" and (music := run.get("music_style")):
         operation += (f" 本次表单配乐选择为 {music}。选 off 时使用镜头原声。"
                       "选 auto 或指定风格时 IMS 会按设置添加背景音乐并保留原生对白和环境声。"
@@ -459,7 +484,7 @@ def turn_instruction(session, action: str) -> str:
     if session.light_entry == "video":
         instruction += "\n" + video_language.task_direction(form)
         if action == "render":
-            instruction += "\n" + review_instruction(run)
+            instruction += "\n" + review_instruction(run) + retry_direction(run)
     elif session.light_entry == "footage_edit" and (language := run.get("video_language")):
         instruction += "\n" + video_language.direction(language)
     if session.light_entry in IMAGE_ENTRIES:
@@ -540,6 +565,16 @@ def prepare_prompt(entry: str, form: dict) -> str:
         "Do not generate or render media, "
         "ask for confirmation, or place the draft only in your reply. "
         f"Template recipe: {TEMPLATES[entry][form['template']]}\nForm: {prompt_data(form)}"
+    )
+
+
+def retry_direction(run: dict) -> str:
+    if not (jobs := run.get("retry_rejected_jobs")):
+        return ""
+    return (
+        f"\nThe owner pressed Retry. These shots were definitively rejected before generation: {json.dumps(jobs)}. "
+        "Call video_generate(action=retry_rejected, job_id=...) for each listed shot, using the stored original request. "
+        "Wait for those jobs, reuse completed segments and submit the final IMS timeline. Do not create replacement keys."
     )
 
 

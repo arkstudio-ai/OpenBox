@@ -228,6 +228,37 @@ def _shown_output(row) -> dict | None:
     return None
 
 
+def video_duration(row) -> float | None:
+    if row is None or row.entry_id != "video":
+        return None
+    output = _shown_output(row) or {}
+    for source in (output, output.get("meta") or {}, getattr(row, "card_meta", None) or {}, getattr(row, "source", None) or {}):
+        for field in ("duration_sec", "duration", "seconds"):
+            value = source.get(field) if isinstance(source, dict) else None
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= 180:
+                return value
+    return None
+
+
+async def selected_video_duration(row) -> float | None:
+    if duration := video_duration(row):
+        return duration
+    output = _shown_output(row) if row is not None and row.entry_id == "video" else None
+    if not output:
+        return None
+    import asyncio
+    from video.media_probe import probe_object
+
+    try:
+        async with asyncio.timeout(4):
+            data = await probe_object(output["oss_key"])
+        value = data.get("duration_sec")
+        return value if isinstance(value, (int, float)) and 0 < value <= 180 else None
+    except Exception as exc:
+        log.info("light example duration unavailable id=%s kind=%s", row.id, type(exc).__name__)
+        return None
+
+
 def fits_entry(row) -> bool:
     """False for an example whose pieces are all the wrong kind for its entry (pictures under a video entry)."""
     return not row.outputs or _shown_output(row) is not None
@@ -263,6 +294,7 @@ def preview(row) -> dict | None:
         log.warning("light examples: preview not signed example=%s error=%s", row.id, type(exc).__name__)
         return None
     return {"example_id": row.id, "title": row.title, "mime": mime, "media_url": media, "poster_url": poster,
+            **({"duration_sec": duration} if (duration := video_duration(row)) else {}),
             **({"title_translations": titles} if (titles := title_translations(row)) else {})}
 
 

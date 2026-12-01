@@ -58,8 +58,9 @@
     }
   },
   "models": {
-    "defaultModel": "Default model",
-    "defaultModelHint": "Used for new chats.",
+    "platformDefault": "Platform default",
+    "defaultModel": "Default chat model",
+    "defaultModelHint": "Used for new chats and productions that follow your default.",
     "defaultAgent": "Default agent",
     "defaultAgentHint": "Agent preset for new chats.",
     "imageProvider": "Image generation provider",

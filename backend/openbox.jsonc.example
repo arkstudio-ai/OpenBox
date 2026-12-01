@@ -13,11 +13,6 @@
   // Leave empty to use the default model.
   "mcp_filter_model": "openai/qwen3.8-flash",
 
-  // Optional model for next-step suggestions above the composer.
-  // Omit or leave empty to follow the user's selected chat model.
-  // Uses the same provider/<model> routing and credentials as ordinary chat.
-  "suggestion_model": "",
-
   // Load workflow tools on demand; execution permissions remain unchanged.
   // Set mode to legacy_eager (or OPENBOX_TOOL_EXPOSURE_MODE=legacy_eager)
   // to roll back exposure without migrating data.
@@ -328,15 +323,10 @@
     "daily_job_limit": 100
   },
 
-  // Automatic upload descriptions are independent of the long video-analysis route.
-  // The model must be available and accept images; captioning uses its lowest reasoning setting.
-  "asset_description": { "model": "openai/qwen3.8-flash" },
-
   // video_analyze: sampled frames (ffmpeg in the sandbox) + transcript → structured
-  // analysis by a vision-capable chat model. min_frames is a hard floor: with no
+  // analysis by the selected chat model. min_frames is a hard floor: with no
   // frames the model invents the picture.
   "video_analysis": {
-    "model": "openai/gemini-3.7-flash",
     "frames": 8,
     "min_frames": 4,
     "frame_width": 720,
@@ -381,8 +371,6 @@
   // Main-assistant coordination turns. Long work belongs in Task Sessions.
   // Limits freeze per input; provider retries and compaction share the count.
   "assistant": {
-    // Multimodal comparison for revised proposals only; ordinary recall keeps its router model.
-    "revision_review_model": "openai/qwen3.8-max",
     "ordinary": { "wall_time_seconds": 180, "model_requests": 12, "tool_calls": 24 },
     "report_only": { "wall_time_seconds": 120, "model_requests": 8, "tool_calls": 16 }
   },

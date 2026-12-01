@@ -607,6 +607,7 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
             voiceAssetId: voiceMessage?['asset_id'] as String?,
             agent: agent,
             model: model,
+            modelSelected: picked != null,
             variant: variant,
             videoModel: video?.modelId,
             videoResolution: video?.resolution,

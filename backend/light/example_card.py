@@ -155,12 +155,8 @@ def frame_times(duration: float, marks: list[float] | tuple[float, ...] = ()) ->
 
 
 def card_model(config) -> str:
-    """The deployment's default chat model when it reads pictures, else the one the captions use."""
-    from agent.model_resolve import is_available
-    from agent.vision import supports_vision
+    """Use the global chat model for shared library cards."""
     from assets.descriptions import caption_model
-    if config.model and is_available(config.model, config) and supports_vision(config.model):
-        return config.model
     return caption_model(config)
 
 

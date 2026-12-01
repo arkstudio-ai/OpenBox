@@ -461,12 +461,14 @@ async def test_a_rate_limit_that_clears_on_the_retry_submits_one_task(monkeypatc
 
 @pytest.mark.parametrize("recovers", [True, False])
 async def test_jusuanhub_safety_outage_retries_the_original_submission(monkeypatch, recovers):
+    from dataclasses import replace
+    from datetime import datetime, timezone
     calls = []
     request_id = "req_01a22f7d-63a6-7b34-a8a5-7448240c0bdc"
 
     def handler(request):
         calls.append(request)
-        if recovers and len(calls) == 2:
+        if len(calls) == (2 if recovers else 3):
             return httpx.Response(202, json={"task_id": "job-after-wait"})
         return httpx.Response(503, json={"request_id": request_id, "error": {
             "code": "request_failed", "message": "内容安全检查暂不可用，请稍后重试。",
@@ -496,6 +498,25 @@ async def test_jusuanhub_safety_outage_retries_the_original_submission(monkeypat
         assert result.metadata["submission_outcome"] == "rejected"
         assert result.metadata["provider_request_id"] == request_id
         assert "未受理、未扣费" in result.output
+        retry_args = vp.VideoGenerateArgs(action="retry_rejected", job_id=job.id)
+        denied = await vp.execute_generate(retry_args, ctx)
+        assert denied.title == "Video retry unavailable" and len(calls) == 2
+
+        from db.base import get_db_session
+        from db.models.session import Session
+        async with get_db_session() as db:
+            now = datetime.now(timezone.utc)
+            db.add(Session(id=ctx.session_id, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
+                           project_id=ctx.project_id, status="idle", light_entry="video", model=config.model,
+                           light_production={"run": {"retry_rejected_jobs": [job.id]}},
+                           created_at=now, updated_at=now))
+        new_run = replace(ctx, run_id="explicit-retry", guided_video_render=True)
+        resumed = await vp.execute_generate(retry_args, new_run)
+        assert resumed.metadata["job_id"] == job.id and len(calls) == 3
+        assert calls[0].content == calls[2].content
+        assert calls[2].headers["Idempotency-Key"] == job.id
+        recovered = await vp._owned_job(job.id, ctx, "segment")
+        assert recovered.provider_task_id == "job-after-wait"
 
 
 def test_jusuanhub_only_retries_an_explicit_safety_outage_without_a_task():

@@ -75,6 +75,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
   Object? _error;
   int _snapshot = 0;
   ({String action, String id, int revision})? _request;
+  ({List<String> assets, String id})? _menuRequest;
 
   LightProductionApi get _api => ref.read(lightProductionApiProvider);
   I18nState get _i18n => ref.read(i18nProvider);
@@ -338,14 +339,16 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
         if (!mounted) return false;
         final saved = await _edit(task, changes);
         if (!mounted) return false;
-        if (changes.containsKey('chat_tier')) {
+        final chatChanged =
+            changes.containsKey('chat_tier') ||
+            changes.containsKey('chat_model');
+        if (chatChanged) {
           ref.invalidate(pickedModelProvider(task.sessionId));
         }
         if (changes.containsKey('video_tier')) {
           ref.invalidate(pickedVideoProvider(task.sessionId));
         }
-        if (changes.containsKey('chat_tier') ||
-            changes.containsKey('video_tier')) {
+        if (chatChanged || changes.containsKey('video_tier')) {
           ref.invalidate(chatSessionProvider(task.sessionId));
         }
         final videoSelectionChanged =
@@ -446,16 +449,77 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     await _perform(() async {
       final task = _task!;
       final advance = task.kind == ProductionKind.video && !task.templateTrial;
-      _receive(
-        await _edit(task, {
-          'reference_example_id': id,
-          if (advance) 'page': 'review',
-        }),
-      );
+      final changes = <String, Object?>{
+        'reference_example_id': id,
+        if (advance) 'page': task.templateFirst ? 'materials' : 'review',
+      };
+      try {
+        _receive(await _edit(task, changes));
+      } catch (error) {
+        final api = apiErrorOf(error);
+        if (api?.code != 'LIGHT_TEMPLATE_DURATION_CONFLICT') rethrow;
+        if (!mounted) return;
+        final choice = await _resolveDurationConflict(api!);
+        if (choice == null || !mounted) return;
+        _receive(
+          await _edit(_task!, {...changes, 'template_duration_choice': choice}),
+        );
+      }
       saved = true;
-      if (advance) await _prepareReview();
+      if (advance && !task.templateFirst) await _prepareReview();
     });
     return saved;
+  }
+
+  Future<String?> _resolveDurationConflict(ApiError error) {
+    final next = error.meta['template_duration'];
+    final current = error.meta['current_duration'];
+    final canKeep = error.meta['can_keep'] == true;
+    final vars = {'current': current, 'seconds': next};
+    return showAppDialog<String>(
+      context,
+      (dialog) => AppDialogFrame(
+        title: _text(
+          next == null
+              ? 'settingControls.templateChangeUnknown'
+              : 'settingControls.templateChangeTitle',
+          vars: vars,
+        ),
+        body: Text(
+          _text(
+            canKeep
+                ? 'settingControls.templateChangeBody'
+                : 'settingControls.templateChangeLocked',
+            vars: vars,
+          ),
+        ),
+        actions: [
+          OutlinedButton(
+            onPressed: () => Navigator.pop(dialog, canKeep ? 'keep' : null),
+            child: Text(
+              _text(
+                canKeep
+                    ? 'settingControls.templateKeepCurrent'
+                    : 'settingControls.templateChooseAnother',
+                vars: vars,
+              ),
+            ),
+          ),
+          FilledButton(
+            key: const Key('production-follow-template-duration'),
+            onPressed: () => Navigator.pop(dialog, 'template'),
+            child: Text(
+              _text(
+                next == null
+                    ? 'settingControls.templateDuration'
+                    : 'settingControls.templateUseDuration',
+                vars: vars,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _next({bool skip = false}) => _perform(() async {
@@ -463,7 +527,8 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     FocusManager.instance.primaryFocus?.unfocus();
     switch (task.page) {
       case 'materials':
-        await _goTo('style');
+        await _goTo(task.templateFirst ? 'review' : 'style');
+        if (task.templateFirst) await _prepareReview();
       case 'style' when task.kind == ProductionKind.footage:
         if (task.redoNarration) {
           await _reviewNarration(task);
@@ -473,11 +538,11 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
       case 'style':
         _receive(
           await _edit(task, {
-            'page': 'review',
+            'page': task.templateFirst ? 'materials' : 'review',
             if (skip) ...{'template': '', 'reference_example_id': ''},
           }),
         );
-        await _prepareReview();
+        if (!task.templateFirst) await _prepareReview();
       default:
         await _send(
           task.requiresStoryboardPreview && !task.remakePrepared
@@ -615,6 +680,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
   }
 
   Future<void> _importDishes({bool images = false}) => _perform(() async {
+    _menuRequest = null;
     final revision = _task!;
     final merged = await showAppSheet<List<ProductionDish>>(
       context,
@@ -630,7 +696,11 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
         ),
         existing: revision.dishes,
         hasMaterials: revision.assets.isNotEmpty && revision.assets.length <= 3,
-        recognize: (source) => _recognizeDishes(source, revision),
+        recognize: _recognizeDishes,
+        retry: _retryRecognition,
+        modelLabel: () => _chatSettingValue(_task!),
+        resultLabel: (result) =>
+            _chatModelLabel(result.model, result.source, overrideTier: null),
       ),
     );
     if (merged == null || !mounted || !await _flush() || !mounted) return;
@@ -642,10 +712,19 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     );
   });
 
-  Future<List<ProductionDish>?> _recognizeDishes(
+  Future<ProductionDishRecognition?> _recognizeDishes(
     DishImageSource source,
-    LightProduction revision,
   ) async {
+    if (!await _flush() || !mounted) return null;
+    final revision = await _ensureDraft();
+    if (!mounted) return null;
+    if (!revision.chatVisionSupported) {
+      throw ApiError(
+        status: 422,
+        code: 'LIGHT_CHAT_MODEL_VISION_REQUIRED',
+        message: _text('dishImport.visionRequired'),
+      );
+    }
     const limit = 3;
     List<String>? assets;
     if (source == DishImageSource.materials) {
@@ -695,8 +774,15 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     }
     if (assets == null || assets.isEmpty || !mounted) return null;
     if (assets.length > limit) throw StateError(_text('dishImport.photoHint'));
-    final saved = revision.sessionId.isEmpty ? await _ensureDraft() : revision;
-    return _api.recognizeDishes(saved, assets);
+    final id = productionRequestId();
+    _menuRequest = (assets: assets, id: id);
+    return _api.recognizeDishes(revision, assets, requestId: id);
+  }
+
+  Future<ProductionDishRecognition?> _retryRecognition() async {
+    final pending = _menuRequest;
+    if (pending == null || !await _flush() || !mounted) return null;
+    return _api.recognizeDishes(_task!, pending.assets, requestId: pending.id);
   }
 
   Widget _dishImportButton() => Align(
@@ -954,7 +1040,9 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
                             mainAxisSize: MainAxisSize.min,
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              if (task.status == 'draft') ...[
+                              if (task.status == 'draft' &&
+                                  !(task.templateFirst &&
+                                      task.page == 'style')) ...[
                                 _settingsBar(task),
                                 const SizedBox(height: 5),
                               ],
@@ -975,14 +1063,18 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
     children: [
-      if (task.page != 'materials')
+      if (task.templateFirst ? task.page != 'style' : task.page != 'materials')
         Align(
           alignment: AlignmentDirectional.centerStart,
           child: TextButton(
             onPressed: _busy
                 ? null
                 : () => _perform(
-                    () => _goTo(task.page == 'review' ? 'style' : 'materials'),
+                    () => _goTo(
+                      task.templateFirst
+                          ? (task.page == 'review' ? 'materials' : 'style')
+                          : (task.page == 'review' ? 'style' : 'materials'),
+                    ),
                   ),
             child: Text(_text('draftExit.previousStep')),
           ),
@@ -1059,6 +1151,14 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
         _text('materials.${task.kind.id}'),
         description: _text('materialsBody.${task.kind.id}'),
       ),
+      if (task.templateFirst && task.referenceExampleId != null)
+        Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: ProductionExampleSummary(
+            task: task,
+            onChange: _busy ? null : () => _perform(() => _goTo('style')),
+          ),
+        ),
       if (task.brief.isNotEmpty && task.kind != ProductionKind.poster) ...[
         const SizedBox(height: 12),
         Text(task.brief),
@@ -1235,6 +1335,49 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
   bool _replaceSameDishes(LightProduction task) =>
       _pending['replace_same_dishes'] as bool? ?? task.replaceSameDishes;
 
+  String _chatSettingValue(LightProduction task) {
+    final raw = _pending['chat_model'] as String?;
+    if (raw != null) {
+      return _chatModelLabel(
+        raw.isEmpty ? task.chatModel : raw,
+        raw.isEmpty ? 'user' : 'current',
+      );
+    }
+    final pending = _pending['chat_tier'] as String?;
+    final tier = pending == 'inherit'
+        ? task.chatTier
+        : pending ?? task.chatTier;
+    final source = pending == 'inherit'
+        ? 'user'
+        : pending != null
+        ? 'current'
+        : task.chatModelSource;
+    return _chatModelLabel(task.chatModel, source, overrideTier: tier);
+  }
+
+  String _chatModelLabel(
+    String? model,
+    String? source, {
+    String? overrideTier,
+  }) {
+    final config = ref.read(appConfigProvider).valueOrNull;
+    final tier =
+        overrideTier ??
+        config?.modelTiers.chat
+            .where((row) => row.model == model)
+            .firstOrNull
+            ?.tier;
+    final label = tier == null
+        ? config?.byId(model ?? '')?.name ?? model ?? ''
+        : tierLabel(_i18n, 'chat', tier);
+    final sourceLabel = _text(switch (source) {
+      'current' => 'settingControls.currentChatModel',
+      'platform' => 'settingControls.platformChatDefault',
+      _ => 'settingControls.followChatDefault',
+    });
+    return label.isEmpty ? sourceLabel : '$label · $sourceLabel';
+  }
+
   Widget _settingsBar(LightProduction task, {VoidCallback? onTap}) {
     final selected = _selectedVideoTier(task);
     final video = task.productVideo
@@ -1257,6 +1400,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
           _pending['video_duration'] as int? ?? task.videoDuration,
           hasTemplate: _hasVideoTemplate(task),
           templateDuration: task.templateDuration,
+          showCustom: _hasVideoTemplate(task),
         ),
         ?video,
         _text(
@@ -1289,10 +1433,10 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
         ),
         if (effects && video != null) video,
       ],
-      if (task.kind != ProductionKind.video && chat != null)
+      if (chat != null || task.chatModel != null)
         _text(
           'settingControls.textSummary',
-          vars: {'tier': tierLabel(_i18n, 'chat', chat)},
+          vars: {'tier': _chatSettingValue(task)},
         ),
       if (task.kind == ProductionKind.menu)
         _text(
@@ -1360,7 +1504,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
       redraw();
     }
 
-    final chat = config?.modelTiers.productChat == true && task.chatTier != null
+    final chat = config?.modelTiers.productChat == true
         ? config!.modelTiers.chat
         : null;
     final current = _pending['chat_tier'] as String? ?? task.chatTier;
@@ -1381,6 +1525,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
           seconds: _pending['video_duration'] as int? ?? task.videoDuration,
           hasTemplate: _hasVideoTemplate(task),
           templateDuration: task.templateDuration,
+          locked: task.templateDurationLocked,
           onChanged: (value) => change('video_duration', value),
         ),
       if (isFootage) ...[
@@ -1461,20 +1606,56 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
             }
           },
         ),
-      if (chat != null)
+      if (chat?.isNotEmpty == true || config?.models.isNotEmpty == true)
         ProductionSettingRow(
           key: const Key('production-chat-tier-picker'),
           icon: Icons.text_fields_rounded,
           label: _text('settingControls.textTier'),
-          value: tierLabel(_i18n, 'chat', current),
+          value: _chatSettingValue(task),
           onTap: () async {
+            if (chat == null || chat.isEmpty) {
+              final choice = await showAppSheet<String>(
+                sheet,
+                (dialog) => AppDialogFrame(
+                  sheet: true,
+                  title: _text('settingControls.textTier'),
+                  body: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ListTile(
+                        title: Text(_text('settingControls.followChatDefault')),
+                        onTap: () => Navigator.pop(dialog, ''),
+                      ),
+                      for (final model in config!.models)
+                        ListTile(
+                          title: Text(model.name),
+                          subtitle: Text(
+                            _text(
+                              model.vision
+                                  ? 'settingControls.modelReadImages'
+                                  : 'settingControls.modelTextOnly',
+                            ),
+                          ),
+                          onTap: () => Navigator.pop(dialog, model.id),
+                        ),
+                    ],
+                  ),
+                ),
+              );
+              if (choice != null) change('chat_model', choice);
+              return;
+            }
             final choice = await chooseProductChatTier(
               sheet,
               _i18n,
               chat,
-              current,
+              task.chatModelSource == 'current' ||
+                      _pending.containsKey('chat_tier')
+                  ? current
+                  : 'inherit',
+              onInherit: () => change('chat_tier', 'inherit'),
             );
-            if (choice != null && choice.tier != current) {
+            if (choice != null) {
               change('chat_tier', choice.tier);
             }
           },
@@ -1935,9 +2116,16 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
           children: [
             primary(
               task.templateTrial ? 'examples.useVideoTemplate' : 'next',
-              task.referenceExampleId != null ? _next : null,
+              task.referenceExampleId != null ||
+                      (task.templateFirst && task.templateSelected)
+                  ? _next
+                  : null,
             ),
-            if (!task.templateTrial) secondary('skip', () => _next(skip: true)),
+            if (!task.templateTrial)
+              secondary(
+                task.templateFirst ? 'settingControls.withoutTemplate' : 'skip',
+                () => _next(skip: true),
+              ),
           ],
         ),
         'style' when task.kind == ProductionKind.footage => primary(
@@ -1991,6 +2179,9 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     ProductionKind.menu => _dishes.isNotEmpty || task.materials.isNotEmpty,
     ProductionKind.poster => _posterTitle.text.trim().isNotEmpty,
     ProductionKind.footage => task.materials.isNotEmpty,
+    ProductionKind.video
+        when task.templateFirst && (task.remake || task.communityTemplate) =>
+      task.materials.isNotEmpty,
     ProductionKind.video =>
       task.materials.isNotEmpty ||
           _shop.text.trim().isNotEmpty ||

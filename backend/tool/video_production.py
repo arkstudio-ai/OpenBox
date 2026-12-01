@@ -117,7 +117,7 @@ class VideoInputRef(BaseModel):
 
 
 class VideoGenerateArgs(BaseModel):
-    action: Literal["models", "prepare_template", "validate", "submit", "status", "await_ready", "wait", "cancel", "fetch", "attach"]
+    action: Literal["models", "prepare_template", "validate", "submit", "retry_rejected", "status", "await_ready", "wait", "cancel", "fetch", "attach"]
     template_id: str | None = Field(default=None, min_length=1, max_length=64)
     job_id: str | None = Field(default=None, max_length=96)
     job_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=96)]] = Field(
@@ -831,6 +831,45 @@ async def _owned_job(job_id: str, ctx: ToolContext, kind: str):
                 )
             )
         ).scalar_one_or_none()
+
+
+async def _guided_retry_source(job_id: str, ctx: ToolContext):
+    from db.base import get_db_session
+    from db.models.session import Session
+    from tool.video_providers import retryable_safety_refusal
+
+    if not ctx.guided_video_render:
+        return None
+    job = await _owned_job(job_id, ctx, "segment")
+    if not job or job.session_id != ctx.session_id or not retryable_safety_refusal(job):
+        return None
+    async with get_db_session() as db:
+        session = await db.get(Session, ctx.session_id)
+    run = ((session.light_production or {}).get("run") or {}) if session and session.user_id == ctx.user_id else {}
+    return job if job.id in (run.get("retry_rejected_jobs") or ()) else None
+
+
+async def _claim_guided_retry(job, ctx: ToolContext) -> bool:
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from db.models.video_job import VideoJob
+    from sqlalchemy import update
+
+    async with get_db_session() as db:
+        result = await db.execute(update(VideoJob).where(
+            VideoJob.id == job.id, VideoJob.user_id == ctx.user_id,
+            VideoJob.session_id == ctx.session_id, VideoJob.status == "failed",
+            VideoJob.provider_task_id.is_(None), VideoJob.updated_at == job.updated_at,
+        ).values(status="submitting", completed_at=None, error=None, result_data={},
+                 request_data={**job.request_data, "submit_run_id": ctx.run_id}, updated_at=datetime.now(timezone.utc)))
+        if not result.rowcount:
+            return False
+        if job.output_asset_id:
+            await db.execute(update(FileAsset).where(FileAsset.id == job.output_asset_id,
+                FileAsset.user_id == ctx.user_id, FileAsset.status == "failed").values(status="pending"))
+        from trajectory.jobs import record_job_in_tx
+        await record_job_in_tx(db, await db.get(VideoJob, job.id))
+        return True
 
 
 async def _update_job(job_id: str, *, expected_statuses=None, **values) -> bool:
@@ -1562,6 +1601,10 @@ def _job_lines(
     retry_after: int | None = 5,
 ) -> list[str]:
     lines = [f"job_id={job.id}", f"status={job.status}", *_reuse_origin_lines(job)]
+    roles = (getattr(job, "request_data", None) or {}).get("roles")
+    if getattr(job, "kind", None) == "segment" and isinstance(roles, list):
+        roles = [role for role in roles if isinstance(role, str)]
+        lines.append(f"reference_roles={','.join(roles) if roles else 'none'}")
     if (getattr(job, "request_data", None) or {}).get("background_review"):
         lines.append("background_review=true; use await_ready with all outstanding IDs for picture, speech and timings.")
     production_id = getattr(job, "production_id", None)
@@ -2880,6 +2923,24 @@ async def _execute_list(ctx: ToolContext) -> ToolResult:
 
 
 async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResult:
+    retry_source = None
+    if args.action == "retry_rejected":
+        retry_source = await _guided_retry_source(args.job_id or "", ctx)
+        if retry_source is None:
+            return ToolResult(title="Video retry unavailable",
+                              output="Only an explicitly retried production can resume a confirmed unaccepted shot.")
+        saved = retry_source.request_data or {}
+        try:
+            args = VideoGenerateArgs(
+                action="submit", idempotency_key=retry_source.idempotency_key, model=retry_source.model,
+                prompt=retry_source.prompt, duration=saved["duration"], ratio=saved["ratio"],
+                resolution=saved["resolution"], generate_audio=saved["generate_audio"],
+                watermark=saved["watermark"], seed=saved.get("seed"), shot=saved.get("shot"),
+                input_assets=[VideoInputRef(asset_id=asset, role=role)
+                              for asset, role in zip(saved["input_asset_ids"], saved["roles"], strict=True)],
+            )
+        except (ValueError, TypeError, KeyError):
+            return ToolResult(title="Video retry unavailable", output="The stored shot request is incomplete.")
     if args.action == "models":
         return await _execute_models(ctx)
     if args.action == "prepare_template":
@@ -2948,6 +3009,9 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             )
         try:
             approved = await _resolve_open_submission(args, ctx)
+            if retry_source:
+                approved.update(prompt=retry_source.prompt, spoken_line=saved.get("spoken_line"),
+                                output_language=saved.get("output_language"), model=retry_source.model)
             await _check_submit_budget(ctx)
             prompt = approved["prompt"]
             resolution = approved["resolution"]
@@ -3080,6 +3144,12 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             # Same-key reconciliation takes precedence over a different take
             # still running with identical content (possibly in another chat).
             admitted = await _existing_job_for_key(ctx, "segment", args.idempotency_key or "")
+            if retry_source and (
+                admitted is None or admitted.id != retry_source.id or retry_source.request_hash != request_hash
+                or getattr(target, "channel", None) != "jusuanhub"
+                or saved.get("provider_route_fingerprint") != request_data["provider_route_fingerprint"]
+            ):
+                raise _RequestError("This shot's original request or provider route no longer matches. No video was submitted.")
             if (
                 prompt_hash
                 and admitted is None
@@ -3116,10 +3186,10 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             # job finishes, so concurrent shots are admitted one at a time
             # against balance minus what is already in flight.
             async with hold_for_submit(ctx.session_id, credits=_quote.credits, step="视频生成",
-                                       already_admitted=admitted is not None), \
+                                       already_admitted=admitted is not None and retry_source is None), \
                     _credit_cap.reserve(ctx.session_id, step="generation", credits=_quote.credits,
                                         note=f"{target.model} {resolution} {duration}s",
-                                        already_admitted=admitted is not None):
+                                        already_admitted=admitted is not None and retry_source is None):
                 job, asset, created = await _create_pending_job(
                     ctx=ctx,
                     kind="segment",
@@ -3132,6 +3202,10 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     prompt_hash=prompt_hash,
                     transient=ctx.transient_output,
                 )
+                if retry_source and not created:
+                    created = await _claim_guided_retry(retry_source, ctx)
+                    job = await _owned_job(job.id, ctx, "segment")
+                    asset = await _job_asset(job)
             if not created:
                 if job.status == "completed":
                     await _attach_completed(job, ctx)
@@ -3953,6 +4027,7 @@ Use exact spoken_line or native H3 <d>[Chinese] …</d>; set no_speech=true for 
 Honor the selected model and asset roles. Clarify ambiguous asset intent; do not add a separate fee confirmation. \
 status without job_id recovers chat jobs. Submit each shot as soon as its frames are ready. When blocked, \
 await_ready(job_ids=[all outstanding IDs]) returns background_review shots together with picture, transcript and timings; ordinary shots return as ready. \
+retry_rejected(job_id) replays an unaccepted shot only when the App explicitly authorizes its retry. \
 Use a new key for a requested fresh take. fetch materializes an owned video; attach shows its playable card."""
 
 VIDEO_TRANSCRIBE_DESCRIPTION = """\

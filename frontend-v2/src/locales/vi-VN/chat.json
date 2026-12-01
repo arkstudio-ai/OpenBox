@@ -1,4 +1,12 @@
 {
+  "videoAnalysis": {
+    "failed": "Phân tích hình ảnh chưa hoàn tất",
+    "completed": "Đã phân tích xong hình ảnh",
+    "kept": "Các đoạn video đã hoàn thành vẫn được giữ.",
+    "retry": "Thử lại phân tích",
+    "running": "Đang phân tích hình ảnh…",
+    "retryFailed": "Phân tích chưa trả kết quả. Hãy thử lại sau."
+  },
   "aigc": {
     "label": "AI tạo",
     "notice": "Nội dung do AI tạo, bạn nhớ kiểm tra lại những chi tiết quan trọng.",

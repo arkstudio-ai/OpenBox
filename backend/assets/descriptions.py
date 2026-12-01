@@ -37,6 +37,33 @@ def queue(row, *, retry=False):
             row.description_state = "unsupported"
         return
     row.description_state, row.description_attempts, row.description_lease_until = "pending", 0, None
+    return True
+
+
+async def queue_for_user(db, row, *, retry=False):
+    if not queue(row, retry=retry):
+        return
+    model = await upload_chat_model(db, row)
+    row.meta = {**(row.meta or {}), "description_chat_model": model}
+
+
+async def upload_chat_model(db, row):
+    from agent.model_resolve import resolve, user_preference
+    from core.config import get_config
+    from db.models.session import Session
+
+    config = get_config()
+    session = await db.get(Session, row.session_id) if row.session_id else None
+    if session and (session.user_id != row.user_id or session.workspace_id != row.workspace_id or session.is_deleted):
+        session = None
+    if session and session.light_production:
+        from light.production import production_chat_choice
+
+        model, _, _ = await production_chat_choice(db, session, config)
+        return model
+    model, _ = resolve((session.model if session else None) or await user_preference(db, row.user_id),
+                       config, context="image description")
+    return model
 
 
 def _eligible(at):
@@ -64,18 +91,14 @@ async def claim():
         return row
 
 
-def caption_model(config):
-    from agent.model_resolve import configured_models, is_available
+def caption_model(config, requested=None):
+    from agent.model_resolve import is_available
     from agent.vision import supports_vision
 
-    preferred = config.asset_description.model
-    candidates = [preferred, config.model, *configured_models(config)]
-    for model in dict.fromkeys(candidates):
-        if model and is_available(model, config) and supports_vision(model):
-            if model != preferred:
-                log.warning("Image description model unavailable; using configured vision model=%s", model)
-            return model
-    raise ValueError("image description requires an available vision model")
+    model = requested or config.model
+    if not is_available(model, config) or not supports_vision(model):
+        raise ValueError("image description requires the selected chat model to support images")
+    return model
 
 
 async def image_input(row) -> str:
@@ -99,17 +122,17 @@ async def caption(row):
     from db.models.session import Session
     from tool.tool import ToolContext
 
-    model = caption_model(get_config())
     if row.mime not in MIMES or row.size > MAX_BYTES:
         raise ValueError("image description unavailable")
-    # A short caption must not inherit the main agent's deep-reasoning budget.
-    variants = reasoning_profile(model).variants
-    variant = next((value for value in ("none", "off", "low") if value in variants), None)
     async with get_db_session() as db:
         await require_membership(db, row.user_id, row.workspace_id)
         session = await db.get(Session, row.session_id) if row.session_id else None
         if session and (session.user_id != row.user_id or session.workspace_id != row.workspace_id or session.is_deleted):
             raise ValueError("image session unavailable")
+        chosen = (getattr(row, "meta", None) or {}).get("description_chat_model") or await upload_chat_model(db, row)
+    model = caption_model(get_config(), chosen)
+    variants = reasoning_profile(model).variants
+    variant = next((value for value in ("none", "off", "low") if value in variants), None)
     # The existing assistant scope is the billing destination for unfiled uploads.
     if session is None:
         session = await ensure_main_session(user_id=row.user_id, workspace_id=row.workspace_id)

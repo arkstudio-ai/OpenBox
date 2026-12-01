@@ -92,10 +92,6 @@ def _config_items(config) -> dict[str, dict]:
         llm(row.id, row.name or row.id)
     llm(getattr(config, "model", None))
     llm(getattr(config, "mcp_filter_model", None))
-    # Side uses (video analysis, call summaries) are the same billable model;
-    # they add the item, never rename it.
-    analysis = getattr(config, "video_analysis", None)
-    llm(getattr(analysis, "model", None))
     voice = getattr(config, "voice", None)
     if voice is not None:
         llm(getattr(voice, "summary_model", None))

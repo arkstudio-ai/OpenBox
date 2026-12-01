@@ -58,8 +58,9 @@
     }
   },
   "models": {
-    "defaultModel": "Mô hình mặc định",
-    "defaultModelHint": "Dùng cho cuộc trò chuyện mới.",
+    "platformDefault": "Mặc định hệ thống",
+    "defaultModel": "Mô hình trò chuyện mặc định",
+    "defaultModelHint": "Dùng cho cuộc trò chuyện mới và các tác vụ theo mặc định tài khoản.",
     "defaultAgent": "Agent mặc định",
     "defaultAgentHint": "Cấu hình agent dùng cho cuộc trò chuyện mới.",
     "imageProvider": "Nguồn tạo ảnh",

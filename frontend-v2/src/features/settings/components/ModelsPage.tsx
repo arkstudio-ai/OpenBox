@@ -60,9 +60,9 @@ export function ModelsPage() {
 
   const models = config.data?.models ?? []
   const agentList = agents.data ?? []
-  const curModelId = prefs.data?.default_model ?? config.data?.default_model
+  const curModelId = prefs.data?.default_model
   const curAgentName = prefs.data?.default_agent ?? config.data?.default_agent
-  const modelName = models.find((m) => m.id === curModelId)?.name ?? curModelId ?? DASH
+  const modelName = models.find((m) => m.id === curModelId)?.name ?? curModelId ?? t("models.platformDefault")
   const agentName = agentList.find((a) => a.name === curAgentName)?.name ?? curAgentName ?? DASH
   const imageProviders = config.data?.image_providers ?? []
   const imageProvider = prefs.data?.image_generation_provider ?? "default"
@@ -88,8 +88,8 @@ export function ModelsPage() {
         right={
           <MenuPicker
             value={modelName}
-            options={models.map((m) => ({ id: m.id, label: m.name }))}
-            onPick={(id) => update.mutate({ default_model: id })}
+            options={[{ id: "", label: t("models.platformDefault") }, ...models.map((m) => ({ id: m.id, label: m.name }))]}
+            onPick={(id) => update.mutate({ default_model: id || null })}
           />
         }
       />

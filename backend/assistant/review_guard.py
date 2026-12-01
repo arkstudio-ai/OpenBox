@@ -257,9 +257,13 @@ async def bound_revision(ctx) -> RevisionEvidence | None:
                                 observed, options, tuple(images), tuple(human_requests))
 
 
-async def check_revision(evidence, questions, *, adapter=None):
+async def check_revision(evidence, questions, *, model=None, adapter=None):
+    from agent.vision import supports_vision
     from core.config import get_config
     config = get_config()
+    model = model or config.model
+    if evidence.images and not supports_vision(model):
+        raise ReviewUnavailable("revision_chat_model_cannot_read_images")
     # A short description is not a complete image inventory. Giving it to a
     # text-only scope reviewer caused false "object absent" assertions. Keep
     # it in the draft's context, but bind only asset identity for this check.
@@ -272,7 +276,7 @@ async def check_revision(evidence, questions, *, adapter=None):
     adapter = adapter or ConfiguredWikiModel(config.memory)
     async with asyncio.timeout(CHECK_TIMEOUT_SECONDS):
         value, usage = await adapter.generate_data(
-            model=config.assistant.revision_review_model,
+            model=model,
             data=data, sources=(), system=SYSTEM, schema=Verdict.model_json_schema(),
             schema_name="revision_review", images=evidence.images)
     try:
@@ -302,7 +306,7 @@ async def guard_review(args, ctx):
             raise ReviewUnavailable("revision_image_not_in_request")
         await ctx.assert_run_current()
         verdict, usage = await check_revision(evidence,
-            [question.model_dump(mode="json") for question in args.questions])
+            [question.model_dump(mode="json") for question in args.questions], model=ctx.model_id)
         await ctx.assert_run_current()
         # No SQL transaction is held across provider IO. Rebind the evidence
         # after the await so another device's correction cannot use this verdict.

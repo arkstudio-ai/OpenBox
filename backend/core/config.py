@@ -63,9 +63,6 @@ class AssistantTurnLimits(BaseModel):
 
 
 class AssistantConfig(BaseModel):
-    # Proposal comparison includes edits, preserved constraints and actual
-    # image pixels. It is not the lightweight memory-intent classification.
-    revision_review_model: str = "openai/qwen3.8-max"
     ordinary: AssistantTurnLimits = Field(default_factory=AssistantTurnLimits)
     report_only: AssistantTurnLimits = Field(default_factory=lambda: AssistantTurnLimits(
         wall_time_seconds=120, model_requests=8, tool_calls=16))
@@ -433,7 +430,8 @@ class VoiceConfig(BaseModel):
     # follows the model the user picked for the personal assistant.
     turn_model: str | None = None
     turn_variant: str | None = None
-    # Summarizes long calls and the finished call (the next greeting reads it).
+    # Low-latency verification inside the realtime voice routing loop. Ordinary call
+    # summaries use the user's chat preference and do not read this field.
     summary_model: str = "openai/qwen3.8-flash"
     # QA only: log each turn's transcript to check the front desk invents nothing.
     debug_transcripts: bool = False
@@ -501,12 +499,6 @@ class HotTrendsConfig(BaseModel):
     media_link_ttl_hours: int = Field(default=6, ge=1, le=72)
 
 
-class AssetDescriptionConfig(BaseModel):
-    """Short upload captions use an independent, currently offered vision model."""
-
-    model: str = "openai/qwen3.8-flash"
-
-
 class VideoAnalysisConfig(BaseModel):
     """`video_analyze`: sampled frames + transcript → structured analysis.
 
@@ -516,7 +508,6 @@ class VideoAnalysisConfig(BaseModel):
     `min_frames` is a hard floor, not a preference.
     """
 
-    model: str = "openai/gemini-3.7-flash"
     frames: int = Field(default=8, ge=4, le=16)
     min_frames: int = Field(default=4, ge=1, le=16)
     frame_width: int = Field(default=720, ge=240, le=1920)
@@ -949,7 +940,6 @@ class OpenBoxConfig(BaseModel):
     cron_timeout_seconds_max: int = 7200
     cron_auto_disable_after: int = 10              # consecutive failures before auto-disable
     cron_missed_run_max_age_seconds: int = 6 * 3600  # older missed runs reschedule instead of replay
-    cron_summary_model: str = ""                   # "" = job model > session model > default model
     cron_transcript_keep_per_job: int = 20         # newest run transcripts kept per job (30d cap on top)
 
     cron_default_locale: str = "zh-CN"             # injected-text language when the user never chose one
@@ -964,9 +954,6 @@ class OpenBoxConfig(BaseModel):
     # -- Agent --
     model: str = "anthropic/claude-sonnet-4-20250514"
     mcp_filter_model: str = ""
-    # Next-step chips: empty inherits the model used by the current chat turn,
-    # not the deployment default or the MCP filtering model.
-    suggestion_model: str = ""
     models: list[ModelConfig] = []
     provider: dict[str, ProviderConfig] = {}
     agent: dict[str, AgentOverride] = {}
@@ -980,7 +967,6 @@ class OpenBoxConfig(BaseModel):
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     tool_exposure: ToolExposureConfig = ToolExposureConfig()
     image_generation: ImageGenerationConfig = ImageGenerationConfig()
-    asset_description: AssetDescriptionConfig = Field(default_factory=AssetDescriptionConfig)
     video_generation: VideoGenerationConfig = VideoGenerationConfig()
     video_transcription: VideoTranscriptionConfig = VideoTranscriptionConfig()
     voice_input: VoiceInputConfig = VoiceInputConfig()

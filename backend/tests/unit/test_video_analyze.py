@@ -380,6 +380,39 @@ async def test_visual_only_review_of_owned_take_skips_desktop_and_second_transcr
     assert _kv(result)["credits"] == "0.09" and env[1]["transcript"] == ""
 
 
+@pytest.mark.parametrize("action", ["analyze", "screen_text"])
+async def test_owned_visual_analysis_uses_selected_model_and_retries_original_selection(text_env, monkeypatch, action):
+    from video import media_probe
+    from tool import footage_analyze
+    from tool.tool import ToolContext
+
+    ctx, asset = await _ctx(None)
+    ctx.model_id = "openai/first-user-model"
+    complete = va._complete
+    calls = []
+
+    async def meta(*_args, **_kwargs):
+        return {"duration_sec": 7.1}
+
+    async def transient(target: ToolContext, **kwargs):
+        calls.append(kwargs["model"])
+        if len(calls) == 1:
+            raise TimeoutError
+        if action == "analyze":
+            return GOOD_JSON, {}, Decimal("0.09")
+        return await complete(target, **kwargs)
+
+    monkeypatch.setattr(media_probe, "ensure_meta", meta)
+    monkeypatch.setattr(footage_analyze, "snapshot_url", lambda _oss, _key, t, **kw: f"https://example.org/{t}.jpg")
+    monkeypatch.setattr(va, "_complete", transient)
+    failed = await execute(VideoAnalyzeArgs(action=action, source=f"asset:{asset}", transcribe=False), ctx)
+    assert failed.metadata["status"] == "failed" and failed.metadata["retryable"]
+    ctx.model_id = "openai/second-user-model"
+    retried = await execute(VideoAnalyzeArgs(action="retry", job_id=failed.metadata["job_id"]), ctx)
+    assert retried.metadata["status"] == "completed" and retried.metadata["job_id"] == failed.metadata["job_id"]
+    assert calls == ["openai/first-user-model", "openai/first-user-model"]
+
+
 async def test_screen_text_samples_about_one_frame_per_second_without_audio(text_env):
     oss, calls, _ = text_env
     sb = FrameCountingSandbox(duration=12.4)

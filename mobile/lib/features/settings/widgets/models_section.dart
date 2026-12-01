@@ -21,8 +21,7 @@ class ModelsSection extends ConsumerWidget {
     final config = ref.watch(settingsConfigProvider).valueOrNull;
     final agents = ref.watch(settingsAgentsProvider).valueOrNull ?? const [];
 
-    final defaultModel =
-        asString(prefs['default_model']) ?? config?.defaultModel ?? '';
+    final defaultModel = asString(prefs['default_model']) ?? '';
     final defaultAgent =
         asString(prefs['default_agent']) ?? config?.defaultAgent ?? 'build';
     final imageProvider =
@@ -61,13 +60,17 @@ class ModelsSection extends ConsumerWidget {
           t,
           title: i18n.t('settings:models.defaultModel'),
           hint: i18n.t('settings:models.defaultModelHint'),
-          value: config?.byId(defaultModel)?.name ?? defaultModel,
+          value: defaultModel.isEmpty
+              ? i18n.t('settings:models.platformDefault')
+              : config?.byId(defaultModel)?.name ?? defaultModel,
           options: [
+            ('', i18n.t('settings:models.platformDefault')),
             for (final m in config?.models ?? const <ModelInfo>[])
               (m.id, m.name),
           ],
           selected: defaultModel,
-          onPick: (id) => _update(context, ref, {'default_model': id}),
+          onPick: (id) =>
+              _update(context, ref, {'default_model': id.isEmpty ? null : id}),
         ),
         const SizedBox(height: 10),
         _pickerRow(

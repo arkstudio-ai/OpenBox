@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../shared/api/api_error.dart';
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/i18n/i18n.dart';
 import '../../../shared/utils/error_text.dart';
@@ -60,15 +61,21 @@ class DishImportSheet extends ConsumerStatefulWidget {
     required this.hasMaterials,
     this.replaceSame,
     this.settings,
+    this.modelLabel,
+    this.resultLabel,
+    this.retry,
     this.showImages = false,
   });
 
   final List<ProductionDish> existing;
-  final Future<List<ProductionDish>?> Function(DishImageSource) recognize;
+  final Future<ProductionDishRecognition?> Function(DishImageSource) recognize;
+  final Future<ProductionDishRecognition?> Function()? retry;
   final bool hasMaterials;
   final bool showImages;
   final bool Function()? replaceSame;
   final Widget Function(VoidCallback refresh)? settings;
+  final String Function()? modelLabel;
+  final String Function(ProductionDishRecognition)? resultLabel;
 
   @override
   ConsumerState<DishImportSheet> createState() => _DishImportSheetState();
@@ -83,6 +90,7 @@ class _DishImportSheetState extends ConsumerState<DishImportSheet> {
   final _selected = <_DishRow>{};
   int _priceRevision = 0;
   Object? _error;
+  String? _usedModel;
 
   bool get _replaceSame => widget.replaceSame?.call() ?? false;
 
@@ -119,14 +127,19 @@ class _DishImportSheetState extends ConsumerState<DishImportSheet> {
     });
   }
 
-  Future<void> _recognize(DishImageSource source) async {
+  Future<void> _recognize(DishImageSource? source) async {
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final dishes = await widget.recognize(source);
-      if (mounted && dishes != null) _preview(dishes);
+      final result = source == null
+          ? await widget.retry?.call()
+          : await widget.recognize(source);
+      if (mounted && result != null) {
+        _usedModel = widget.resultLabel?.call(result);
+        _preview(result.dishes);
+      }
     } catch (error) {
       if (mounted) setState(() => _error = error);
     } finally {
@@ -269,6 +282,14 @@ class _DishImportSheetState extends ConsumerState<DishImportSheet> {
                 label: Text(text('paste')),
               ),
             ] else ...[
+              if (widget.modelLabel != null)
+                Text(
+                  '${i18n.t('light:production.settingControls.textTier')} · ${widget.modelLabel!()}',
+                ),
+              if (widget.settings != null)
+                widget.settings!(() {
+                  if (mounted) setState(() => _error = null);
+                }),
               Text(text('photoHint')),
               if (widget.hasMaterials)
                 OutlinedButton(
@@ -291,12 +312,28 @@ class _DishImportSheetState extends ConsumerState<DishImportSheet> {
               ),
               if (_busy) const LinearProgressIndicator(),
               if (_error != null)
-                Text(
-                  errorText(i18n, _error!),
-                  style: TextStyle(color: t.dangerInk),
+                Text(switch (apiErrorOf(_error!)?.code) {
+                  'LIGHT_CHAT_MODEL_VISION_REQUIRED' => text('visionRequired'),
+                  'LIGHT_MENU_IMPORT_TIMEOUT' => text('recognitionTimeout'),
+                  _ => errorText(i18n, _error!),
+                }, style: TextStyle(color: t.dangerInk)),
+              if (widget.retry != null &&
+                  _error != null &&
+                  const {
+                    'LIGHT_MENU_IMPORT_TIMEOUT',
+                    'LIGHT_MENU_IMPORT_FAILED',
+                    'LIGHT_MENU_IMPORT_RUNNING',
+                  }.contains(apiErrorOf(_error!)?.code))
+                OutlinedButton(
+                  onPressed: _busy ? null : () => _recognize(null),
+                  child: Text(i18n.t('common:action.retry')),
                 ),
             ],
           ] else ...[
+            if (_usedModel != null && _images)
+              Text(
+                '${i18n.t('light:production.settingControls.textTier')} · ${_usedModel!}',
+              ),
             Text(
               text(
                 rows.isEmpty ? 'empty' : 'count',

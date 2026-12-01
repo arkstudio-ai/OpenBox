@@ -334,6 +334,7 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
           awaitingInput={isAwaitingInput(recoveredStatus)}
           footer={footer} onStop={stop} retry={retry}
           allowTodoEdits={allowsTodoEdits(session.data, readOnly, assistant)}
+          allowAnalysisRetry={!readOnly && !assistant}
           hasMore={chatHistory.hasMore}
           loadingOlder={chatHistory.loadingOlder}
           onLoadOlder={chatHistory.loadOlder} />

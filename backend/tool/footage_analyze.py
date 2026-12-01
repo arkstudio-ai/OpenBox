@@ -254,6 +254,9 @@ async def _prepare(asset_id: str, user_id: str, model: str) -> dict | None:
 def prepare_in_background(asset_id: str, user_id: str, model_id: str | None = None) -> None:
     """Upload hook on a 你拍我剪 page: read the clip now, while the owner uploads the rest."""
     model = selected_model(model_id)
+    from agent.vision import supports_vision
+    if not supports_vision(model):
+        return
     key = (asset_id, model)
     if key in _readings and not _readings[key].done():
         return
@@ -315,6 +318,11 @@ async def _one(index: int, asset_id: str, ctx: ToolContext, oss, transcribe: boo
 async def execute(args: FootageAnalyzeArgs, ctx: ToolContext) -> ToolResult:
     if args.frames is not None:
         return await _capture_frames(args.frames, ctx)
+    from agent.vision import supports_vision
+    if not supports_vision(selected_model(ctx.model_id)):
+        return ToolResult(title="Vision unavailable",
+                          output="当前聊天模型不支持读图，请切换支持图片输入的聊天模型后再试。",
+                          metadata={"status": "failed", "error": "CHAT_MODEL_VISION_REQUIRED"})
     # A guided Light page shows its example card before the clips are read and charged (light/example_gate.py).
     from light import example_gate
     held = await example_gate.before(ctx, tool="footage_analyze")

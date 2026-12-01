@@ -168,3 +168,26 @@ def test_proxy_tokenizer_failure_falls_back_without_blocking(monkeypatch):
     _schema, tools = _tools()
     metrics = measure_tool_definitions(tools, "responses")
     assert metrics.catalogue_wire_proxy_tokens > 0
+
+
+@pytest.mark.parametrize(("model", "dialect"), [("openai/gpt-4o", "litellm"), ("openai/gpt-5.1", "responses")])
+def test_frozen_schemas_decode_once_on_budget_hit_and_reprice_new_binding(monkeypatch, model, dialect):
+    from agent.context.budget import AttemptMeasurement, RequestPrefix, measure_request
+
+    schema, tools = _tools()
+    frozen = payload.FrozenProviderTools.freeze(tools, dialect)
+    original = payload.FrozenProviderTools.definitions
+    reads = []
+    def observed(self, target):
+        reads.append(target)
+        return original(self, target)
+    monkeypatch.setattr(payload.FrozenProviderTools, "definitions", observed)
+    memo = AttemptMeasurement()
+    messages = [{"role": "user", "content": "review"}]
+    def measure(binding):
+        return measure_request(model, messages, RequestPrefix(tools=binding), memo=memo)
+    initial = measure(frozen)
+    schema["description"] = "long field " * 500
+    assert measure(frozen) is initial and reads == [dialect]
+    assert measure(payload.FrozenProviderTools.freeze(tools, dialect)).input_tokens > initial.input_tokens
+    assert reads == [dialect, dialect]

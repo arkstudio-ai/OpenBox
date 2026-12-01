@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from agent.model.image_tokens import route_image_profile
-from agent.model.tool_payload import measure_wire_input, request_tool_definitions
+from agent.model.tool_payload import FrozenProviderTools, ToolDialect, measure_wire_input, request_tool_definitions
 from models.message import TokenUsage
 
 
@@ -73,18 +73,27 @@ def count_payload(value: Any, *, model_id: str = "") -> int:
     return measure_wire_input(value, image_profile=route_image_profile(model_id))[0]
 
 
-def request_payload(model_id: str, messages: list[dict], prefix: RequestPrefix) -> dict:
-    from agent.model.llm import (_needs_responses_api, build_litellm_messages,
-                           build_responses_input, history_has_tool_calls)
+def _wire_messages(model_id: str, messages: list[dict], prefix: RequestPrefix) -> tuple[ToolDialect, dict]:
+    from agent.model.llm import _needs_responses_api, build_litellm_messages, build_responses_input
 
     if _needs_responses_api(model_id):
-        definitions = (list(prefix.native_plan.tools) if prefix.native_plan is not None
-                       else request_tool_definitions(prefix.tools, "responses"))
-        return {"input": build_responses_input(messages, prefix.system), "tools": definitions}
-    prepared = build_litellm_messages(prefix.system, messages, model_id)
-    return {"messages": prepared, "tools": request_tool_definitions(
-        prefix.tools, "litellm", include_noop=not prefix.tools and history_has_tool_calls(prepared),
-    )}
+        return "responses", {"input": build_responses_input(messages, prefix.system)}
+    return "litellm", {"messages": build_litellm_messages(prefix.system, messages, model_id)}
+
+
+def _wire_tools(dialect: ToolDialect, payload: dict, prefix: RequestPrefix) -> list[dict]:
+    from agent.model.llm import history_has_tool_calls
+
+    if dialect == "responses" and prefix.native_plan is not None:
+        return list(prefix.native_plan.tools)
+    noop = dialect == "litellm" and not prefix.tools and history_has_tool_calls(payload["messages"])
+    return request_tool_definitions(prefix.tools, dialect, include_noop=noop)
+
+
+def request_payload(model_id: str, messages: list[dict], prefix: RequestPrefix) -> dict:
+    dialect, payload = _wire_messages(model_id, messages, prefix)
+    payload["tools"] = _wire_tools(dialect, payload, prefix)
+    return payload
 
 
 def threshold_tokens(model_id: str, *, output_tokens: int = 0) -> int:
@@ -126,7 +135,15 @@ def measure_request(model_id: str, messages: list[dict], prefix: RequestPrefix,
     output = request_output_tokens(model_id, prefix.variant, max_output_tokens)
     limit = get_model_context_limit(model_id)
     threshold = threshold_tokens(model_id, output_tokens=output)
-    payload = request_payload(model_id, messages, prefix)
+    dialect, payload = _wire_messages(model_id, messages, prefix)
+    # A non-empty frozen binding owns immutable wire bytes. A hit never needs
+    # to decode its schemas. Live tools, native plans and history-dependent
+    # noop tools still compare the full definitions that would be sent.
+    frozen = (memo is not None and prefix.native_plan is None
+              and isinstance(prefix.tools, FrozenProviderTools) and bool(prefix.tools)
+              and prefix.tools.dialect == dialect)
+    if not frozen:
+        payload["tools"] = _wire_tools(dialect, payload, prefix)
     image_profile = route_image_profile(model_id)
     if memo is not None:
         # Compare the wire bytes, not the identity of mutable message/schema lists.
@@ -137,12 +154,15 @@ def measure_request(model_id: str, messages: list[dict], prefix: RequestPrefix,
             if anchor is not None and prefix.native_plan is None else None
         )
         inputs = (model_id, prefix.binding_digest, prefix.variant, prefix.tool_choice, prefix.cache_key,
-                  prefix.native_plan is not None, output, limit, threshold, image_profile, payload, calibration)
+                  prefix.native_plan is not None, output, limit, threshold, image_profile, payload,
+                  prefix.tools.wire_json if frozen else None, calibration)
         key = _measurement_key(inputs)
         if memo.last is not None and memo.last[0] == key:
             return memo.last[1]
 
     with span("request.measure_context"):
+        if frozen:
+            payload["tools"] = _wire_tools(dialect, payload, prefix)
         estimated, estimator = measure_wire_input(payload, image_profile=image_profile)
         budget = ContextBudget(
             input_tokens=_calibrated_input(estimated, estimator, model_id, messages, prefix, payload["tools"], previous_usage),

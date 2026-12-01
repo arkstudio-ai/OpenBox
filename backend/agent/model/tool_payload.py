@@ -172,7 +172,7 @@ class FrozenProviderTools(Mapping[str, ToolInfo]):
 
     _tools: Mapping[str, ToolInfo]
     dialect: ToolDialect
-    _wire: str = field(repr=False)
+    wire_json: str = field(repr=False)
 
     @classmethod
     def freeze(cls, tools: Mapping[str, ToolInfo], dialect: ToolDialect) -> FrozenProviderTools:
@@ -200,7 +200,7 @@ class FrozenProviderTools(Mapping[str, ToolInfo]):
         return len(self._tools)
 
     def definitions(self, dialect: ToolDialect) -> list[dict]:
-        definitions = json.loads(self._wire)
+        definitions = json.loads(self.wire_json)
         if dialect == self.dialect:
             return definitions
         # A different route still uses the captured schema, including for

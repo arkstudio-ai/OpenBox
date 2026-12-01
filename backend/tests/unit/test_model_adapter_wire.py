@@ -215,8 +215,8 @@ def _tool_reply():
         _chunk({"role": "assistant", "content": "Calling."}),
         call(0, id="call_1", function={"name": "READ", "arguments": '{"pa'}),
         call(0, function={"arguments": 'th":"x"}'}),
-        call(1, id="call_2", function={"name": "missing", "arguments": "{not json"}),
-        call(2, id="call_3", function={"name": "write", "arguments": ""}),
+        call(1, id="call_2", function={"name": "missing", "arguments": "{}"}),
+        call(2, id="call_3", function={"name": "write", "arguments": "{}"}),
         _chunk({}, "tool_calls"),
         _chunk(None, usage=USAGE),
     ]
@@ -373,7 +373,7 @@ def _streamed_calls():
                                                         "call_id": "call_1", "name": "READ",
                                                         "arguments": '{"path":"x"}'}},
         {"type": "response.function_call_arguments.delta", "item_id": "fc_2", "call_id": "call_2",
-         "name": "missing", "delta": "{bad"},
+         "name": "missing", "delta": "{}"},
         {"type": "response.output_item.done", "item": {"type": "message", "content": []}},
         {"type": "response.completed", "response": {"id": "resp_1", "usage": R_USAGE, "output": [
             {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "READ",
@@ -516,9 +516,11 @@ def _native_success(native_plan):
 NATIVE_CASES = ("native_success", "native_unsupported_fallback", "native_protocol_violation")
 
 
-async def _run_native(name: str, monkeypatch) -> dict:
+async def _run_native(name: str, monkeypatch, *, lines=None) -> dict:
     tools, native_plan, budget = _native()
-    if name == "native_success":
+    if lines is not None:
+        responses = [_Response(200, lines)]
+    elif name == "native_success":
         responses = [_Response(200, _native_success(native_plan))]
     elif name == "native_unsupported_fallback":
         responses = [_Response(400, body=b'{"error":{"param":"tools[1].defer_loading","code":"unknown_parameter"}}'),
@@ -684,3 +686,111 @@ async def test_stream_llm_facade_is_unchanged(name, monkeypatch):
     if "responses" in case:
         case["responses"] = [_Response(r.status_code, r._lines, r._body, r.headers) for r in case["responses"]]
     _check(f"stream_llm/{name}", await _run_facade(case, monkeypatch))
+
+def _end(output, usage=None):
+    return {"type": "response.completed", "response": {
+        "id": "resp_1", "output": output, "usage": R_USAGE if usage is None else usage}}
+
+
+def _message(item_id, *parts):
+    return {"type": "message", "id": item_id,
+            "content": [{"type": "output_text", "text": text} for text in parts]}
+
+
+async def _play(monkeypatch, *events):
+    return await _run_responses({"model": GPT, "tools": True, "messages": HISTORY,
+                                 "responses": [_Response(200, _sse(CREATED, *events))]}, monkeypatch)
+
+
+def _assert_failed_before_dispatch(result):
+    assert result["events"][-1]["type"] == "error"
+    assert not any(e["type"] in {"tool_call", "finish"} for e in result["events"])
+    assert [entry["finish"] for entry in result["wrapper"] if "finish" in entry] == ["failed"]
+
+
+@pytest.mark.parametrize("raw", ["", "{", "null", "[]", '"text"', '{"value":NaN}'])
+@pytest.mark.parametrize("route", ["chat", "responses", "native"])
+async def test_invalid_final_batch_never_dispatches_its_valid_first_call(monkeypatch, route, raw):
+    args = ["{}", raw]
+    if route == "chat":
+        reply = [_chunk({"tool_calls": [{"index": i, "id": f"c{i}", "type": "function",
+                                          "function": {"name": "read", "arguments": value}}]})
+                 for i, value in enumerate(args)]
+        result = await _run_litellm({**LITELLM_CASES["qwen_reasoning_text"],
+                                     "reply": [*reply, _chunk({}, "tool_calls")]}, monkeypatch)
+    else:
+        calls = [{"type": "function_call", "id": f"fc_{i}", "call_id": f"c{i}",
+                  "name": "bash", "arguments": value} for i, value in enumerate(args)]
+        if route == "native":
+            result = await _run_native("native_success", monkeypatch, lines=_sse(CREATED, _end(calls)))
+            assert ["supported", "request_completed"] not in result["recorded"]
+        else:
+            result = await _play(monkeypatch, _end(calls))
+    _assert_failed_before_dispatch(result)
+
+
+async def test_terminal_tool_arguments_complete_a_prefix_once(monkeypatch):
+    call = {"type": "function_call", "id": "fc_x", "name": "read", "call_id": "c"}
+    completed = {**call, "arguments": '{"path":"abc"}'}
+    result = await _play(monkeypatch,
+        {"type": "response.output_item.added", "item": call},
+        {"type": "response.function_call_arguments.delta", "item_id": "fc_x", "delta": '{"path":'},
+        {"type": "response.output_item.done", "item": completed}, _end([completed]))
+    assert [e["args"] for e in result["events"] if e["type"] == "tool_call"] == [{"path": "abc"}]
+    assert len([e for e in result["events"] if e["type"] == "tool_call_args_delta"]) == 2
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+async def test_recover_only_unseen_text_and_reasoning_in_terminal_order(monkeypatch, damaged):
+    reason = {"type": "reasoning", "id": "r", "summary": [{"text": "plan"}, {"text": " more"}]}
+    final = _end([reason, _message("a", "Hello", " world"), _message("b", "!")])
+    result = await _play(monkeypatch,
+        {"type": "response.reasoning_summary_text.delta", "item_id": "r", "summary_index": 0, "delta": "pl"},
+        {"type": "response.output_text.delta", "output_index": 1, "content_index": 0, "delta": "He"},
+        *(["data:{broken"] if damaged else []), final, final)
+    assert [e["text"] for e in result["events"] if e["type"] == "text_delta"] == ["He", "llo", " world", "!"]
+    assert [e["text"] for e in result["events"] if e["type"] == "reasoning_delta"] == ["pl", "an", " more"]
+    assert result["events"][-1]["type"] == "finish"
+
+
+@pytest.mark.parametrize(("seen_id", "seen_part", "output"), [
+    ("a", 0, []), ("a", 0, [_message("a", "other")]),
+    ("wrong", 0, [_message("a", "ok")]), ("a", 1, [_message("a", "ok")]),
+])
+async def test_damaged_or_conflicting_text_has_no_successful_finish(monkeypatch, seen_id, seen_part, output):
+    result = await _play(monkeypatch, {"type": "response.output_text.delta", "item_id": seen_id,
+                                       "content_index": seen_part, "delta": "ok"}, "data: {bad", _end(output))
+    _assert_failed_before_dispatch(result)
+
+
+@pytest.mark.parametrize("reported", [False, True])
+async def test_usage_keeps_missing_and_measured_zero_distinct_on_wire(monkeypatch, reported):
+    usage = {"input_tokens": 50, "output_tokens": 9}
+    if reported:
+        usage["input_tokens_details"] = {"cached_tokens": 0, "cache_write_tokens": 0}
+    result = await _play(monkeypatch, _end([_message("a", "ok")], usage))
+    readings = [result["events"][-1]["usage"], *(r["usage"] for r in result["wrapper"] if "usage" in r)]
+    assert len(readings) >= 2
+    for reading in readings:
+        for key in ("cache_read", "cache_write"):
+            if reported:
+                assert reading[key] == 0
+            else:
+                assert key not in reading
+
+
+async def test_damaged_stream_requires_terminal_confirmation_of_every_tool(monkeypatch):
+    call = {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "read", "arguments": "{}"}
+    observed = {"type": "response.output_item.done", "item": call}
+    missing = await _play(monkeypatch, observed, "data: [broken", _end([_message("a", "ok")]))
+    _assert_failed_before_dispatch(missing)
+    confirmed = await _play(monkeypatch, observed, "data: [broken", _end([call]))
+    assert [e["call_id"] for e in confirmed["events"] if e["type"] == "tool_call"] == ["c1"]
+
+
+@pytest.mark.parametrize(("field", "value"), [("name", "write"), ("call_id", "new"), ("id", "fc_new")])
+async def test_terminal_call_identity_cannot_change(monkeypatch, field, value):
+    call = {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "read", "arguments": "{}"}
+    result = await _play(monkeypatch, {"type": "response.output_item.done", "item": call},
+                         _end([{**call, field: value}]))
+    _assert_failed_before_dispatch(result)

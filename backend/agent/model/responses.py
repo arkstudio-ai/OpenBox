@@ -65,6 +65,43 @@ RESPONSES_API_VERSION = "2025-03-01-preview"
 _FC_ID_OK = re.compile(r"fc_[A-Za-z0-9_-]{0,60}[A-Za-z0-9]")
 
 
+class _StreamedText:
+    """Match the already-visible prefix against the terminal items in wire order."""
+
+    def __init__(self):
+        self.chunks = []
+
+    def append(self, event, part_field):
+        self.chunks.append((event.get("item_id"), event.get("output_index"),
+                            event.get(part_field), event["delta"]))
+
+    def suffixes(self, blocks, *, damaged):
+        if not blocks and not damaged:
+            return {}  # Some gateways send only deltas and an empty summary.
+        chunk = consumed = 0
+        missing = {}
+        for item_id, index, part, text in blocks:
+            offset = 0
+            while chunk < len(self.chunks) and offset < len(text):
+                seen_id, seen_index, seen_part, delta = self.chunks[chunk]
+                size = min(len(delta) - consumed, len(text) - offset)
+                if ((seen_id and item_id and seen_id != item_id)
+                        or (seen_index is not None and seen_index != index)
+                        or (seen_part is not None and seen_part != part)
+                        or not text.startswith(delta[consumed:consumed + size], offset)):
+                    raise incomplete_reply(None)
+                offset += size
+                consumed += size
+                if consumed == len(delta):
+                    chunk += 1
+                    consumed = 0
+            if offset < len(text):
+                missing[index, part] = text[offset:]
+        if chunk < len(self.chunks):
+            raise incomplete_reply(None)
+        return missing
+
+
 def ensure_fc_id(raw_id: str) -> str:
     """A stable, Responses-API-legal id for a function call.
 
@@ -392,12 +429,13 @@ class ResponsesAdapter:
                 wire = self.build_request(request, run)
             tool_calls: list[dict] = []
             stream_usage: dict = {}
-            response_completed = False
+            completed_response = None
             incomplete_reason: str | None = None
             truncated = False
             received_text = False
-            had_streaming_text = False
-            had_streaming_reasoning = False
+            streamed_text = _StreamedText()
+            streamed_reasoning = _StreamedText()
+            damaged = False
             response_chain_id = ""
             native_call_decisions: dict[str, Any] = {}
             native_normalizer = None
@@ -430,7 +468,7 @@ class ResponsesAdapter:
                 for index, candidate in enumerate(tool_calls):
                     if (
                         (item_id and candidate.get("item_id") == item_id)
-                        or (not item_id and call_id and candidate.get("call_id") == call_id)
+                        or (call_id and candidate.get("call_id") == call_id)
                     ):
                         existing = candidate
                         tc_index = index
@@ -450,7 +488,7 @@ class ResponsesAdapter:
                 def conflict(field: str) -> None:
                     raise protocol_error(f"Responses function call {field} changed before completion")
 
-                for field, final_value in (("call_id", call_id), ("name", name)):
+                for field, final_value in (("item_id", item_id), ("call_id", call_id), ("name", name)):
                     previous = str(existing.get(field) or "")
                     if previous and final_value and previous != final_value:
                         conflict(field)
@@ -463,10 +501,11 @@ class ResponsesAdapter:
                     if not isinstance(final_args, str):
                         conflict("arguments")
                     previous_args = str(existing.get("args") or "")
-                    if previous_args and previous_args != final_args:
+                    if not final_args.startswith(previous_args) or (
+                        existing.get("finalized") and final_args != previous_args
+                    ):
                         conflict("arguments")
-                    if not previous_args and final_args:
-                        emitted_delta = final_args
+                    emitted_delta = final_args[len(previous_args):]
                     existing["args"] = final_args
                     existing["finalized"] = True
                 return tc_index, is_new, emitted_delta
@@ -487,25 +526,39 @@ class ResponsesAdapter:
             def output_events(response: Mapping[str, Any]):
                 """What a final response carries that was not streamed (GPT-5.4 batches everything)."""
                 nonlocal received_text
-                for output_item in response.get("output", []):
-                    item_type = output_item.get("type", "")
-
-                    if item_type == "reasoning" and not had_streaming_reasoning:
-                        for summary in output_item.get("summary", []):
-                            text = summary.get("text", "")
-                            if text:
+                output = response.get("output") or []
+                text_blocks, reasoning_blocks = [], []
+                final_calls = set()
+                for index, item in enumerate(output):
+                    kind, item_id = item.get("type"), item.get("id")
+                    if kind == "message":
+                        text_blocks.extend((item_id, index, part, block["text"])
+                                           for part, block in enumerate(item.get("content", []))
+                                           if block.get("type") == "output_text")
+                    elif kind == "reasoning":
+                        reasoning_blocks.extend((item_id, index, part, block["text"])
+                                                for part, block in enumerate(item.get("summary", []))
+                                                if "text" in block)
+                    elif kind == "function_call" and isinstance(item.get("arguments"), str):
+                        final_calls.add((item_id, item.get("call_id")))
+                if damaged and (not (text_blocks or reasoning_blocks or final_calls) or any(
+                    (tc.get("item_id"), tc.get("call_id")) not in final_calls for tc in tool_calls
+                )):
+                    raise incomplete_reply(None)
+                tails = streamed_text.suffixes(text_blocks, damaged=damaged)
+                summaries = streamed_reasoning.suffixes(reasoning_blocks, damaged=damaged)
+                for index, item in enumerate(output):
+                    if item.get("type") == "function_call":
+                        yield from final_call_events(item)
+                    elif item.get("type") == "message":
+                        for part in range(len(item.get("content", []))):
+                            if text := tails.get((index, part)):
+                                received_text = True
+                                yield {"type": "text_delta", "text": text}
+                    elif item.get("type") == "reasoning":
+                        for part in range(len(item.get("summary", []))):
+                            if text := summaries.get((index, part)):
                                 yield {"type": "reasoning_delta", "text": text}
-
-                    elif item_type == "function_call":
-                        yield from final_call_events(output_item)
-
-                    elif item_type == "message" and not had_streaming_text:
-                        for content_part in output_item.get("content", []):
-                            if content_part.get("type") == "output_text":
-                                text = content_part.get("text", "")
-                                if text:
-                                    received_text = True
-                                    yield {"type": "text_delta", "text": text}
 
             def native_events(data: Mapping[str, Any]):
                 """The native Tool Search events one SSE object carries, in stream order."""
@@ -614,17 +667,21 @@ class ResponsesAdapter:
 
                     async def decoded_events():
                         async for line in resp.aiter_lines():
-                            if not line.startswith("data: "):
+                            if not line.startswith("data:"):
                                 continue
-                            data_str = line[6:]
+                            data_str = line[5:].lstrip(" ")
                             if data_str == "[DONE]":
                                 break
                             try:
-                                yield json.loads(data_str)
-                            except json.JSONDecodeError as exc:
+                                event = json.loads(data_str)
+                                if not isinstance(event, dict):
+                                    raise ValueError("Expected a Responses event object")
+                            except ValueError as exc:
                                 if native is not None:
                                     raise NativeProtocolError("native Responses stream emitted malformed JSON") from exc
-                                yield {"type": "malformed_sse", "message": data_str}
+                                yield {"type": "malformed_sse"}
+                            else:
+                                yield event
 
                     observed = decoded_events()
                     if observation is not None:
@@ -633,6 +690,14 @@ class ResponsesAdapter:
                             aclosing(run.chunks(observed)) as chunks:
                         async for data in chunks:
                             etype = data.get("type", "")
+
+                            if completed_response is not None:
+                                if etype == "response.completed" and data.get("response") == completed_response:
+                                    continue
+                                raise protocol_error("Unexpected Responses event after completion")
+                            if etype == "malformed_sse":
+                                damaged = True
+                                continue
 
                             # Capture provider usage before protocol/content handling can
                             # fail. Incomplete Responses may still contain billable usage.
@@ -689,14 +754,15 @@ class ResponsesAdapter:
                             if etype == "response.reasoning_summary_text.delta":
                                 delta = data.get("delta", "")
                                 if delta:
-                                    had_streaming_reasoning = True
+                                    streamed_reasoning.append(data, "summary_index")
                                     yield {"type": "reasoning_delta", "text": delta}
 
                             # Output text
                             elif etype == "response.output_text.delta":
                                 delta = data.get("delta", "")
                                 if delta:
-                                    had_streaming_text = received_text = True
+                                    streamed_text.append(data, "content_index")
+                                    received_text = True
                                     yield {"type": "text_delta", "text": delta}
 
                             # Function call: output_item.added creates the entry,
@@ -775,16 +841,15 @@ class ResponsesAdapter:
                             # GPT-5.4 does NOT stream tool calls or reasoning; everything
                             # arrives in response.completed.output as a batch.
                             elif etype == "response.completed":
-                                response_completed = True
-                                resp_data = data.get("response", {})
+                                completed_response = data.get("response", {})
 
                                 # Extract content from response.output for models
                                 # that don't stream individual events (e.g. GPT-5.4).
                                 # Only extract items that weren't already streamed.
-                                for event in output_events(resp_data):
+                                for event in output_events(completed_response):
                                     yield event
 
-            if unified and not response_completed:
+            if unified and completed_response is None:
                 # Raises unless this is a chat reply cut at the output limit
                 # with text and no tool calls, which is kept as truncated.
                 truncated = settle_finish(request.purpose, incomplete_reason,
@@ -793,12 +858,36 @@ class ResponsesAdapter:
                     # Cut during a native Tool Search, like cut tool arguments:
                     # not a usable answer, and not the route's protocol failure.
                     raise incomplete_reply(incomplete_reason)
-            elif request.purpose in COMPACTION_PURPOSES and not response_completed:
+            elif request.purpose in COMPACTION_PURPOSES and completed_response is None:
                 raise RuntimeError("Compaction response ended before response.completed")
             if native_normalizer is not None:
                 native_normalizer.finalize()
-            if not response_completed and not truncated:
+            if completed_response is None and not truncated:
                 raise incomplete_reply(None)
+            calls = []
+            for tc in tool_calls:
+                call_id = tc.get("call_id") or tc.get("item_id", "")
+                if native is None:
+                    calls.append(tool_call_event(tc["name"], tc["args"], call_id, tools))
+                    continue
+                decision = native_call_decisions.get(str(call_id or ""))
+                if decision is None:
+                    raise NativeProtocolError(
+                        "native function call lacks an ordered authorization decision"
+                    )
+                calls.append({
+                    "type": "tool_call",
+                    "tool": tc["name"],
+                    "wire_tool": tc["name"],
+                    "args": parse_tool_arguments(tc["args"]),
+                    "arguments_raw": tc["args"],
+                    "call_id": call_id,
+                    "stream_seq": decision.stream_seq,
+                    "native_same_response_executable": (
+                        decision.same_response_executable
+                    ),
+                    "native_error_code": decision.error_code,
+                })
             if native is not None and native.record_capability is not None:
                 try:
                     await native.record_capability("supported", "request_completed")
@@ -814,30 +903,9 @@ class ResponsesAdapter:
             await run.complete(incomplete_reason if truncated else "tool_calls" if tool_calls else "stop")
             outcome = "completed"
 
-            if tool_calls:
-                for tc in tool_calls:
-                    call_id = tc.get("call_id") or tc.get("item_id", "")
-                    if native is None:
-                        yield tool_call_event(tc["name"], tc["args"], call_id, tools)
-                        continue
-                    decision = native_call_decisions.get(str(call_id or ""))
-                    if decision is None:
-                        raise NativeProtocolError(
-                            "native function call lacks an ordered authorization decision"
-                        )
-                    yield {
-                        "type": "tool_call",
-                        "tool": tc["name"],
-                        "wire_tool": tc["name"],
-                        "args": parse_tool_arguments(tc["args"]),
-                        "arguments_raw": tc["args"],
-                        "call_id": call_id,
-                        "stream_seq": decision.stream_seq,
-                        "native_same_response_executable": (
-                            decision.same_response_executable
-                        ),
-                        "native_error_code": decision.error_code,
-                    }
+            if calls:
+                for event in calls:
+                    yield event
                 yield finish_event("tool_calls", stream_usage)
             elif truncated:
                 log.warning("Reply for %s stopped at the output limit; kept as truncated", model_id)

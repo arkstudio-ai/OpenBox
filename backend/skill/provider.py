@@ -691,14 +691,18 @@ class SkillRegistry:
                 self._collect(scope, revisions, revision_diagnostics, epoch, precedence)
             )
             self._inflight[key] = task
-        try:
-            result = await asyncio.shield(task)
-            if result.complete:
-                prepared.update(key=key, snapshot=result)
-            return result
-        finally:
-            if self._inflight.get(key) is task and task.done():
-                self._inflight.pop(key, None)
+
+            def collected(done: asyncio.Task) -> None:
+                if self._inflight.get(key) is done:
+                    del self._inflight[key]
+                if not done.cancelled():
+                    done.exception()  # The last waiter may already have left.
+
+            task.add_done_callback(collected)
+        result = await asyncio.shield(task)
+        if result.complete:
+            prepared.update(key=key, snapshot=result)
+        return result
 
     async def list(self, scope: ScopeKey, *, precedence: str = "legacy") -> list[SkillDefinition]:
         snapshot = await self.snapshot(scope, precedence=precedence)

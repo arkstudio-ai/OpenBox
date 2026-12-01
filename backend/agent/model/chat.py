@@ -288,13 +288,15 @@ class ChatCompletionsAdapter:
                 provider_finish_reason = response.received_finish_reason
             truncated = settle_finish(request.purpose, provider_finish_reason,
                                       received_text=received_text, has_tool_calls=bool(tool_calls))
+            calls = [tool_call_event(tc["name"], tc["args"], tc["id"], request.tools)
+                     for tc in tool_calls]
             await run.complete(provider_finish_reason)
             outcome = "completed"
 
             # Yield tool calls for the caller to execute
             if tool_calls:
-                for tc in tool_calls:
-                    yield tool_call_event(tc["name"], tc["args"], tc["id"], request.tools)
+                for event in calls:
+                    yield event
                 yield finish_event("tool_calls", stream_usage)
             elif truncated:
                 log.warning("Reply for %s stopped at the output limit; kept as truncated", model_id)

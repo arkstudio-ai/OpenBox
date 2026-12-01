@@ -794,3 +794,30 @@ async def test_remote_personal_and_legacy_provider_policies_filter_search_and_gu
     # An older provider may reveal a restrictive manifest only at load time.
     sandbox.get_skill.side_effect = lambda name: {"name": name, "content": "---\ndisable-model-invocation: true\n---\nSECRET"}
     assert "SECRET" not in (await loader.execute({"skill": "older"}, ctx)).output
+
+
+@pytest.mark.parametrize("keep_reader", [False, True])
+async def test_cancelled_waiters_release_completed_collections(keep_reader):
+    registry = SkillRegistry()
+    provider = MemoryProvider("memory", 10)
+    provider.gate = asyncio.Event()
+    registry.register(provider)
+    scopes = [ScopeKey(user_id=str(i)) for i in range(8)]
+    readers = [asyncio.create_task(registry.snapshot(scope)) for scope in scopes]
+    survivor = asyncio.create_task(registry.snapshot(scopes[0])) if keep_reader else None
+    async with asyncio.timeout(5):
+        while provider.observe_calls < len(scopes):
+            await asyncio.sleep(0)
+    collectors = list(registry._inflight.values())
+    for reader in readers:
+        reader.cancel()
+    assert all(isinstance(r, asyncio.CancelledError)
+               for r in await asyncio.gather(*readers, return_exceptions=True))
+    assert all(not t.done() for t in collectors)
+    provider.gate.set()
+    await asyncio.gather(*collectors)
+    if survivor:
+        assert (await survivor).complete
+    assert not registry._inflight
+    assert provider.observe_calls == len(scopes)
+    await registry.dispose()

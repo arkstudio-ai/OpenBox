@@ -274,12 +274,18 @@ def repair_tool_name(tool_name: str, available_tools: Mapping[str, Any]) -> str 
     return None
 
 
-def parse_tool_arguments(arguments_raw: str) -> Any:
-    """Streamed arguments as JSON; unparseable text becomes ``{}`` (the raw text travels beside it)."""
+def parse_tool_arguments(arguments_raw: str) -> dict:
+    """A completed tool invocation requires a JSON object, including for no arguments."""
+    def invalid_constant(_value: str):
+        raise ValueError("Non-finite JSON number")
+
     try:
-        return json.loads(arguments_raw) if arguments_raw else {}
-    except json.JSONDecodeError:
-        return {}
+        args = json.loads(arguments_raw, parse_constant=invalid_constant)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Model tool arguments must be a JSON object") from exc
+    if not isinstance(args, dict):
+        raise ValueError("Model tool arguments must be a JSON object")
+    return args
 
 
 def tool_call_event(tool_name: str, arguments_raw: str, call_id: str,

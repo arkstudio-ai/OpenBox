@@ -218,8 +218,8 @@ def test_tool_call_event_repairs_case_and_marks_unknown_names():
     assert tool_call_event("READ", '{"path":"a"}', "c1", tools) == {
         "type": "tool_call", "tool": "read", "wire_tool": "READ", "args": {"path": "a"},
         "arguments_raw": '{"path":"a"}', "call_id": "c1"}
-    unknown = tool_call_event("nope", "{bad", "c2", tools)
-    assert unknown["invalid"] is True and unknown["args"] == {} and unknown["arguments_raw"] == "{bad"
+    unknown = tool_call_event("nope", "{}", "c2", tools)
+    assert unknown["invalid"] is True and unknown["args"] == {} and unknown["arguments_raw"] == "{}"
 
 
 def test_error_codes_follow_the_retry_classification():

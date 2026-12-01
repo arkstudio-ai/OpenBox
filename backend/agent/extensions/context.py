@@ -186,8 +186,15 @@ async def project_history(messages: list, *, ctx=None, session_id: str | None = 
     return messages
 
 
-def history_needs_refresh(messages: Sequence[Any]) -> bool:
-    return any(projection.needs_refresh(messages) for projection in extensions().history_projections)
+def history_needs_refresh(messages: Sequence[Any], *, ctx=None) -> bool:
+    for projection in extensions().history_projections:
+        check = getattr(projection, "request_needs_refresh", None)
+        if ctx is not None and check is not None:
+            if check(ctx):
+                return True
+        elif projection.needs_refresh(messages):
+            return True
+    return False
 
 
 async def settle_participants_locked(db, settlement: Settlement) -> None:

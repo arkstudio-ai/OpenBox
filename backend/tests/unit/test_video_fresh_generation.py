@@ -13,6 +13,7 @@ from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from db.models.project import Project
 from db.models.user import User
+from db.models.video_job import VideoJob
 from db.models.workspace import Workspace
 from tool import video_production as vp, video_providers as providers
 from tool.tool import ToolContext
@@ -251,3 +252,83 @@ async def test_attach_returns_owned_existing_asset_without_generating(generation
     assert len(generation.calls) == 1
     async with get_db_session() as db:
         assert (await db.get(FileAsset, old.output_asset_id)).status == "ready"
+
+
+async def test_new_key_after_interrupted_batch_returns_completed_shot_without_submitting(generation):
+    from db.models.message import Message
+    from db.models.part import Part
+    from db.models.session import Session
+
+    ctx = await _context()
+    ctx.run_id = "interrupted"
+    first = await vp.execute_generate(generation.args, ctx)
+    await _complete(first, ctx)
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        db.add(Session(id=ctx.session_id, workspace_id=ctx.workspace_id, project_id=ctx.project_id,
+                       user_id=ctx.user_id, created_at=now, updated_at=now))
+        await db.flush()
+        db.add(Message(id="shot-step", session_id=ctx.session_id, user_id=ctx.user_id, role="assistant", created_at=now))
+        await db.flush()
+        db.add(Part(id="shot-part", message_id="shot-step", session_id=ctx.session_id, user_id=ctx.user_id,
+                    type="tool", canonical_tool_id="video_generate", data={"input": generation.args.model_dump(),
+                    "metadata": {"interrupted_batch": True}}, created_at=now))
+    revised = generation.args.model_copy(update={"idempotency_key": "new-model-retry-key", "allow_duplicate": True})
+    same_turn = await vp.execute_generate(revised, ctx)
+    assert same_turn.metadata["job_id"] == first.metadata["job_id"] and same_turn.metadata["do_not_retry"]
+    assert len(generation.calls) == 1
+    fresh_turn = await vp.execute_generate(revised, replace(ctx, run_id="new-user-turn"))
+    assert fresh_turn.metadata["job_id"] != first.metadata["job_id"] and len(generation.calls) == 2
+
+
+async def test_same_input_under_new_lease_recovers_paid_shot_with_new_key(generation, monkeypatch):
+    from agent.driver import LeaseLostError, reserve_run
+    from agent.hooks import ToolHooks
+    from agent.tools.nested_runtime import NestedToolRuntime
+    from db.models.session import Session
+    from session.session import create_assistant_message, create_user_message
+
+    ctx = await _context()
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        db.add(Session(id=ctx.session_id, workspace_id=ctx.workspace_id, project_id=ctx.project_id,
+                       user_id=ctx.user_id, created_at=now, updated_at=now))
+    first = await reserve_run(ctx.session_id, ctx.user_id)
+    owner = replace(ctx, part_id="batch", run_id=first.run_id, run_generation=first.generation,
+                    _assert_current=first.assert_current, _tool_execution_lookup={"video_generate": vp.video_generate_tool})
+    trigger = await create_user_message(ctx.session_id, "Film a park", user_id=ctx.user_id,
+                                        run_fence=owner.run_fence, bind_trigger=True)
+    answer = await create_assistant_message(ctx.session_id, trigger.id, user_id=ctx.user_id, run_fence=owner.run_fence)
+    owner.message_id = answer.id
+    hooks = ToolHooks(ctx.session_id, ctx.user_id)
+    hooks.authorize_tool = AsyncMock(return_value=None)
+    dispatch = hooks.dispatch_execute
+    second = None
+    job_id = None
+
+    async def revoke(prepared):
+        nonlocal second, job_id
+        outcome = await dispatch(prepared)
+        assert outcome.result.metadata["pending"]
+        job = await _complete(outcome.result, owner)
+        job_id = job.id
+        await first.release(session_status="idle")
+        second = await reserve_run(ctx.session_id, ctx.user_id, trigger_message_id=trigger.id)
+        await first.assert_current()
+
+    monkeypatch.setattr(hooks, "dispatch_execute", revoke)
+    try:
+        with pytest.raises(LeaseLostError):
+            await NestedToolRuntime(hooks, owner).execute_batch([("video_generate", generation.args.model_dump())])
+        resumed = replace(owner, part_id="retry", run_id=second.run_id, run_generation=second.generation,
+                          _assert_current=second.assert_current)
+        resumed.message_id = (await create_assistant_message(ctx.session_id, trigger.id, user_id=ctx.user_id,
+                                                              run_fence=resumed.run_fence)).id
+        revised = generation.args.model_copy(update={"idempotency_key": "after-takeover", "allow_duplicate": True})
+        result = await vp.execute_generate(revised, resumed)
+        assert result.metadata["job_id"] == job_id and not result.metadata.get("pending")
+        assert len(generation.calls) == 1
+    finally:
+        if second is not None:
+            await second.release(session_status="idle")
+        await first.release(session_status="idle")

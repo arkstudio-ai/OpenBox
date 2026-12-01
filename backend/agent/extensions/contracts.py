@@ -729,7 +729,11 @@ class HistoryProjection(Protocol):
                       user_id: str | None = None, for_compaction: bool = False) -> list: ...
 
     def needs_refresh(self, messages: Sequence[Any]) -> bool:
-        """The projected history holds evidence that must be re-read again close to dispatch."""
+        """Whether evidence in these messages must be re-read close to dispatch.
+
+        A projection that resolves evidence outside these messages can implement
+        ``request_needs_refresh(ctx)`` to report what its latest projection actually used.
+        """
 
 
 @dataclass(frozen=True, slots=True)

@@ -4,6 +4,7 @@ Explicit deployment policy contributes to the system prompt. A file read
 can also supply rules from ancestors of that file in the bound workspace.
 """
 import os
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 import aiofiles
@@ -66,46 +67,79 @@ async def instruction_system_with_config(config, *, discover_local: bool = True)
     return results
 
 
+@dataclass
+class _ReadInstructions:
+    files: object
+    claimed: set[str] = field(default_factory=set)
+    candidates: dict[tuple[str, str], tuple[str, ...]] = field(default_factory=dict)
+
+
+def _read_state(ctx, files):
+    # Keep the filesystem alive while its identity is part of this message's key.
+    return ctx._instruction_claims.setdefault((id(files), ctx.message_id), _ReadInstructions(files))
+
+
+def remember_instruction_paths(ctx, files, source, canonical_source, candidates):
+    root, document = PurePosixPath(ctx.workdir), PurePosixPath(canonical_source)
+    allowed = {directory / name for directory in document.parents if directory.is_relative_to(root)
+               for name in INSTRUCTION_FILES} if root.is_absolute() else set()
+    listed = candidates if isinstance(candidates, (list, tuple)) else ()
+    _read_state(ctx, files).candidates[(ctx.part_id, source)] = tuple(
+        path for path in listed if isinstance(path, str) and PurePosixPath(path) in allowed and PurePosixPath(path) != document)
+
+
+
 async def instruction_resolve(filepath: str, ctx) -> list[dict]:
-    """Collect visible ancestor instructions from the same workspace as the read."""
+    """Read only implicit rules permitted in this call's actual workspace."""
     from agent.execution_space import PathTarget
 
     root, source = PurePosixPath(ctx.workdir), PurePosixPath(filepath)
-    if not root.is_absolute() or not source.is_relative_to(root):
+    if not root.is_absolute() or root not in source.parents or ctx._authorize_tool is None:
         return []
     files = ctx.files
-    root_target, source_target = await files.resolve_paths([PathTarget(str(root)), PathTarget(str(source))])
-    root, source = PurePosixPath(root_target.canonical_path), PurePosixPath(source_target.canonical_path)
-    if root not in source.parents:
+    state = _read_state(ctx, files)
+    candidates = state.candidates.pop((ctx.part_id, filepath), None)
+    scope = getattr(files, "load_read_instructions", None)
+    if candidates is None and scope and ctx.run_fence:
+        # Fenced desktops accept candidates only from the original read's probe.
+        return []
+    if candidates is None:
+        root_target, source_target = await files.resolve_paths([PathTarget(str(root)), PathTarget(str(source))])
+        root, source = PurePosixPath(root_target.canonical_path), PurePosixPath(source_target.canonical_path)
+        if root not in source.parents:
+            return []
+        candidates = []
+        for directory in source.parents:
+            try:
+                entries = {item["name"] for item in await files.list_files(str(directory)) if not item.get("is_dir")}
+            except (OSError, ValueError, KeyError):
+                entries = set()
+            candidates.extend(str(directory / name) for name in INSTRUCTION_FILES if name in entries)
+            if directory == root:
+                break
+    candidates = [path for path in candidates if path != str(source) and path not in state.claimed]
+    if not candidates:
         return []
 
-    scope = (id(files), ctx.message_id)
-    # Hold the backend while its identity is a key. A sibling can bind another
-    # namespace that uses exactly the same absolute paths.
-    _, claimed = ctx._instruction_claims.setdefault(scope, (files, set()))
-    available = {}
-    for directory in source.parents:
-        entries = {item["name"] for item in await files.list_files(str(directory)) if not item.get("is_dir")}
-        candidates = [str(directory / name) for name in INSTRUCTION_FILES
-                      if name in entries and directory / name != source and str(directory / name) not in claimed]
-        if candidates:
-            resolved = await files.resolve_paths([PathTarget(path, allow_missing=True) for path in candidates])
-            for path, target in zip(candidates, resolved, strict=True):
-                # Only a rule at its own canonical location can add implicit context.
+    async def load():
+        available = {}
+        for path in candidates:
+            try:
+                target, = await files.resolve_paths([PathTarget(path, allow_missing=True)])
                 if target.canonical_path != path:
                     continue
-                authorize = ctx._authorize_tool
-                if authorize and await authorize("read", {"file_path": path}) is not None:
+                if await ctx._authorize_tool("read", {"file_path": path}, check_only=True) is not None:
                     continue
                 content = await files.read_file_if_exists(path)
                 if content:
                     available[path] = content
-        if directory == root:
-            break
-    # Commit atomically after all I/O. Failed or parallel reads cannot consume
-    # a rule that was never delivered, or attach the same rule to two results.
-    results = [{"filepath": path, "content": content} for path, content in available.items() if path not in claimed]
-    claimed.update(available)
+            except (OSError, ValueError, KeyError):
+                continue
+        return available
+
+    available = await scope(ctx, candidates, load) if scope else await load()
+    results = [{"filepath": path, "content": content} for path, content in available.items() if path not in state.claimed]
+    state.claimed.update(available)
     return results
 
 

@@ -309,3 +309,198 @@ async def test_recovery_uses_owned_uploaded_bytes_and_the_original_billing_key(
     assert states == ["ready" if valid_digest else "manual_review"]
     assert len(sent) == 1
     assert [c["key"] for c in charged] == (["image:part-upload"] if valid_digest else [])
+
+
+@pytest.mark.parametrize("refused", [True, False], ids=["denied", "suspended"])
+async def test_later_preflight_precedes_every_paid_dispatch(fenced_image_env, monkeypatch, refused):
+    from assistant.scheduling import TaskHold, TaskSchedulingHeld
+    from tool.framework.tool import ToolResult
+
+    user, lease, context = await _seed_image_run("batch-preflight")
+    ctx = context("parent")
+    async with get_db_session() as db:
+        db.add(Message(id=ctx.message_id, session_id=ctx.session_id, user_id=user,
+                       role="assistant", created_at=datetime.now(timezone.utc)))
+    ctx._tool_execution_lookup = {"image_gen": image_gen_tool}
+    hooks = ToolHooks(ctx.session_id, user)
+    called = []
+
+    async def authorize(_name, args, **_kw):
+        if args["prompt"] == "second":
+            if refused:
+                return ToolResult(title="Permission denied", output="denied", metadata={"blocked": True})
+            raise TaskSchedulingHeld(TaskHold("task", "paused", 1))
+
+    async def provider(*_args, **_kw):
+        called.append(1)
+        return [b"unreachable"]
+
+    hooks.authorize_tool = authorize
+    monkeypatch.setattr(fenced_image_env, "_call_provider", provider)
+    runtime = NestedToolRuntime(hooks, ctx)
+    try:
+        invocation = runtime.execute_batch([("image_gen", {"prompt": p}) for p in ("first", "second")])
+        if refused:
+            results = await invocation
+            assert [r.title for r in results] == ["Batch not authorized", "Permission denied"]
+        else:
+            with pytest.raises(TaskSchedulingHeld):
+                await invocation
+        assert called == []
+        effects, _ = await _effect_and_assets(user, [])
+        assert effects == []
+    finally:
+        await lease.release(session_status="idle")
+
+
+async def test_interrupted_batch_preserves_out_of_order_paid_receipt_and_new_slot_does_not_recharge(
+        fenced_image_env, monkeypatch):
+    from assistant.scheduling import TaskHold, TaskSchedulingHeld
+
+    user, lease, context = await _seed_image_run("batch-side-effect")
+    ctx = context("parent")
+    async with get_db_session() as db:
+        db.add(Message(id=ctx.message_id, session_id=ctx.session_id, user_id=user,
+                       role="assistant", created_at=datetime.now(timezone.utc)))
+    ctx._tool_execution_lookup = {"image_gen": image_gen_tool}
+    hooks = ToolHooks(ctx.session_id, user)
+    done = asyncio.Event()
+    canceled = asyncio.Event()
+    calls, charges = [], []
+
+    async def allow(*_args, **_kw):
+        return None
+
+    async def provider(*_args, **kwargs):
+        calls.append(kwargs["ctx"].part_id)
+        return [b"\x89PNG\r\n\x1a\nasset"]
+
+    async def charge(**kw):
+        charges.append(kw["key"])
+
+    hooks.authorize_tool = allow
+    dispatch = hooks.dispatch_execute
+
+    async def dispatch_child(prepared):
+        prompt = prepared.args["prompt"]
+        if prompt == "wait":
+            try:
+                await asyncio.Event().wait()
+            finally:
+                canceled.set()
+        if prompt == "hold":
+            await done.wait()
+            raise TaskSchedulingHeld(TaskHold("task", "paused", 1))
+        outcome = await dispatch(prepared)
+        done.set()
+        return outcome
+
+    monkeypatch.setattr(hooks, "dispatch_execute", dispatch_child)
+    monkeypatch.setattr(fenced_image_env, "_call_provider", provider)
+    monkeypatch.setattr("billing.media.settle_image", charge)
+    runtime = NestedToolRuntime(hooks, ctx)
+    invocations = [("image_gen", {"prompt": p}) for p in ("wait", "a red chair", "hold")]
+    try:
+        with pytest.raises(TaskSchedulingHeld):
+            await asyncio.wait_for(runtime.execute_batch(invocations), 8)
+        assert canceled.is_set()
+        async with get_db_session() as db:
+            parts = {p.data["input"]["prompt"]: p.data for p in (await db.scalars(
+                select(Part).where(Part.session_id == ctx.session_id))).all()}
+        assert parts["wait"]["metadata"]["outcome_unknown"]
+        assert parts["wait"]["metadata"]["do_not_retry"]
+        saved = parts["a red chair"]
+        assert saved["status"] == "completed" and saved["metadata"]["asset_ids"]
+        replay = await runtime.execute_batch(invocations)
+        assert replay[1].metadata["asset_ids"] == saved["metadata"]["asset_ids"]
+        fresh_slot = await execute(ImageGenArgs(prompt="a red chair"), context("model-retry"))
+        assert fresh_slot.metadata["asset_ids"] == saved["metadata"]["asset_ids"]
+        assert len(calls) == 1
+        assert charges == [f"image:{calls[0]}"]
+    finally:
+        await lease.release(session_status="idle")
+
+
+async def test_same_input_survives_fence_loss_after_payment_but_new_human_input_can_pay(fenced_image_env, monkeypatch):
+    from dataclasses import replace
+    from agent.driver import LeaseLostError, reserve_run
+    from session.session import create_assistant_message, create_user_message
+
+    user, first, context = await _seed_image_run("batch-takeover")
+    ctx = context("parent")
+    trigger = await create_user_message(ctx.session_id, "make a chair", user_id=user, run_fence=ctx.run_fence, bind_trigger=True)
+    followup = await create_user_message(ctx.session_id, "use a red chair", user_id=user, run_fence=ctx.run_fence,
+                                         origin="human", origin_ref={"actor_user_id": user})
+    answer = await create_assistant_message(ctx.session_id, followup.id, user_id=user, run_fence=ctx.run_fence)
+    ctx.message_id = answer.id
+    ctx._tool_execution_lookup = {"image_gen": image_gen_tool}
+    hooks = ToolHooks(ctx.session_id, user)
+    charges, sends = [], []
+
+    async def allow(*_args, **_kw):
+        return None
+
+    async def charge(**kw):
+        charges.append(kw["key"])
+
+    async def provider(*_args, **kw):
+        sends.append(kw["ctx"].part_id)
+        return [b"\x89PNG\r\n\x1a\nchair"]
+
+    second = None
+    dispatch = hooks.dispatch_execute
+
+    async def revoke(prepared):
+        nonlocal second
+        await dispatch(prepared)  # Provider and billing succeeded before ordered Part commit.
+        await first.release(session_status="idle")
+        second = await reserve_run(ctx.session_id, user, trigger_message_id=followup.id)
+        await first.assert_current()
+
+    hooks.authorize_tool = allow
+    monkeypatch.setattr(hooks, "dispatch_execute", revoke)
+    monkeypatch.setattr(fenced_image_env, "_call_provider", provider)
+    monkeypatch.setattr("billing.media.settle_image", charge)
+    try:
+        with pytest.raises(LeaseLostError):
+            await NestedToolRuntime(hooks, ctx).execute_batch([("image_gen", {"prompt": "chair"})])
+        async with get_db_session() as db:
+            old = await db.get(Part, sends[0])
+            assert old.data["status"] == "running" and not (old.data.get("metadata") or {}).get("interrupted_batch")
+        resumed = replace(ctx, part_id="new-model-part", run_id=second.run_id, run_generation=second.generation,
+                          _assert_current=second.assert_current)
+        answer = await create_assistant_message(ctx.session_id, followup.id, user_id=user, run_fence=resumed.run_fence)
+        resumed.message_id = answer.id
+        retried = await execute(ImageGenArgs(prompt="chair"), resumed)
+        assert retried.metadata["asset_ids"]
+        assert len(sends) == len(charges) == 1
+        # Inbox guidance and an actual human follow-up can share the same logical turn.
+        from session.session import _insert_user_message_locked
+        for origin, expected_charges in [("system_recovery", 1), ("human", 2)]:
+            async with get_db_session() as db:
+                steer = await _insert_user_message_locked(db, session_id=ctx.session_id, user_id=user,
+                    text="continue" if origin == "system_recovery" else "make another identical chair",
+                    agent="build", model=None, synthetic=origin != "human", variant=None, client_message_id=None,
+                    output_format=None, origin=origin, origin_ref={"actor_user_id": user} if origin == "human" else {},
+                    run_fence=resumed.run_fence, logical_turn_id=trigger.id)
+            step = await create_assistant_message(ctx.session_id, steer.id, user_id=user, run_fence=resumed.run_fence)
+            reply = await execute(ImageGenArgs(prompt="chair"), replace(resumed, part_id="steer-" + origin, message_id=step.id))
+            assert len(sends) == len(charges) == expected_charges
+            assert (reply.metadata["asset_ids"] == retried.metadata["asset_ids"]) == (origin == "system_recovery")
+        await second.release(session_status="idle")
+        third = await reserve_run(ctx.session_id, user)
+        try:
+            fresh = replace(ctx, part_id="explicit-new-take", run_id=third.run_id, run_generation=third.generation,
+                            _assert_current=third.assert_current)
+            new_input = await create_user_message(ctx.session_id, "one more chair", user_id=user, run_fence=fresh.run_fence, bind_trigger=True)
+            answer = await create_assistant_message(ctx.session_id, new_input.id, user_id=user, run_fence=fresh.run_fence)
+            fresh.message_id = answer.id
+            result = await execute(ImageGenArgs(prompt="chair"), fresh)
+            assert result.metadata["asset_ids"] != retried.metadata["asset_ids"]
+            assert len(sends) == len(charges) == 3
+        finally:
+            await third.release(session_status="idle")
+    finally:
+        if second is not None:
+            await second.release(session_status="idle")
+        await first.release(session_status="idle")

@@ -539,7 +539,7 @@ def test_native_normalizer_finalize_requires_completed_and_closed_search():
 async def test_native_binding_keeps_a_stable_skill_catalogue_and_separate_portable_fallback(monkeypatch):
     from unittest.mock import AsyncMock
     from agent.loop import _bind_provider_tools
-    from agent.prompts.layout import place_step_fragments
+    from agent.prompts.layout import step_system
     from agent.tools.prompt_visibility import build_tool_visibility_fragment
     from agent.tools.runtime import assemble_tool_runtime
     from permission.permission import Rule
@@ -562,7 +562,7 @@ async def test_native_binding_keeps_a_stable_skill_catalogue_and_separate_portab
         runtime = assemble_tool_runtime(tools, mode="native_auto", agent_name="build", revealed_ids=revealed)
         step_catalogue = SimpleNamespace(runtime=runtime, availability="available", prompt=SimpleNamespace(resident=resident))
         provider = SimpleNamespace(catalogue=step_catalogue, tools=dict(runtime.provider_tools), structured={})
-        material = SimpleNamespace(system=place_step_fragments(["workspace"], [], [portable, "structured"]).system,
+        material = SimpleNamespace(system=step_system(["workspace"], [], [portable, "structured"]),
                                    last_assistant=None)
         run = SimpleNamespace(provider_step=provider, step_request=material, model_id="openai/gpt-5.4",
             exposure_mode="native_auto", config=config,

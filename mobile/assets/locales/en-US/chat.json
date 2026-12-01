@@ -1,4 +1,8 @@
 {
+  "pausedInput": {
+    "label": "Paused until your next message",
+    "withdraw": "Withdraw"
+  },
   "aigc": {
     "label": "AI-generated",
     "notice": "Content is AI-generated. Please verify important details.",

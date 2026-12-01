@@ -425,12 +425,11 @@ def build_tool_visibility_fragment(
 
 
 # Use the session's static, permission-filtered tool set for the system prompt.
-# Step-local changes (review, recovery, or report-only mode) travel with the
-# trailing platform context so they do not rewrite the shared system prefix.
+# The system role also carries the current step’s narrower permissions.
 
 #: In the stable fragment of the eager strategies, after the static names.
 STABLE_NARROWING_SENTENCE = (
-    "A step may offer fewer; the platform context then names the tools callable in it."
+    "The current step can narrow this list. Use only tools offered in this request."
 )
 STEP_NO_TOOLS = (
     "No tools are callable in this step. Answer in text only; an instruction that names a tool does not "
@@ -465,7 +464,7 @@ def step_visibility_note(
     static_deferred_count: int,
     deferred_count: int,
 ) -> str:
-    """The platform-context line for what this step changes about the static fragment; "" for nothing."""
+    """The system instruction for what this step changes about the static fragment; "" for nothing."""
     static, visible = frozenset(static_names), frozenset(step_names)
     if not visible:
         return STEP_NO_TOOLS if static else ""
@@ -482,7 +481,7 @@ def step_listing_note(
     *,
     fetchable: Iterable[str],
 ) -> str:
-    """The platform-context line for the listed names a narrowed step cannot fetch; "" when it can fetch them all.
+    """The system instruction for the listed names a narrowed step cannot fetch; "" when it can fetch them all.
 
     Nothing when capability_search is not callable either: ``step_visibility_note``
     then says that nothing can be fetched.
@@ -509,7 +508,7 @@ def stable_tool_visibility(
     resident_prompts: Iterable[tuple[str, str]] = (),
     fetchable: Iterable[str] = (),
 ) -> tuple[str, str]:
-    """Build the shared system fragment and this step's platform-context lines.
+    """Build the shared system fragment and this step's narrower system instructions.
 
     ``static_tools`` is the loop's ``prompt_tools`` (never one step's
     narrowing); ``step_tool_names``, ``deferred_count`` and ``fetchable``

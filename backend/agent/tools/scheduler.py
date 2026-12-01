@@ -88,6 +88,7 @@ async def run_ordered_tool_calls(
     *,
     max_parallel: int = DEFAULT_MAX_PARALLEL_TOOL_CALLS,
     body_timeout_seconds: float | None = None,
+    cancel_on_failure: bool = False,
 ) -> ToolScheduleResult:
     """Run model-ordered calls with bounded parallel bodies and barriers.
 
@@ -119,6 +120,7 @@ async def run_ordered_tool_calls(
             parallel_group=parallel_group,
             max_parallel=max_parallel,
             body_timeout_seconds=body_timeout_seconds,
+            cancel_on_failure=cancel_on_failure,
         )
         next_index += outcome.consumed
         started += outcome.started
@@ -147,6 +149,7 @@ async def _run_group(
     parallel_group: bool,
     max_parallel: int,
     body_timeout_seconds: float | None,
+    cancel_on_failure: bool,
 ) -> _GroupResult:
     """Run one exclusive barrier or one reclassifiable parallel suffix."""
     slots: list[Any] = [_EMPTY for _ in group]
@@ -254,10 +257,9 @@ async def _run_group(
             await fill_pool()
     except BaseException as error:
         remember_failure(error)
-        # External cancellation is not a tool timeout. Cancel every child now
-        # so body/request-context cleanup runs, then propagate CancelledError.
-        # Ordinary failures retain the historical drain-before-raise contract.
-        if isinstance(error, asyncio.CancelledError):
+        # Composite calls settle interrupted children against their durable slots.
+        # Ordinary top-level failures drain bodies before handing off to recovery.
+        if cancel_on_failure or isinstance(error, asyncio.CancelledError):
             for task in in_flight.values():
                 task.cancel()
         # Quiescence before failure: never leave a started body orphaned.

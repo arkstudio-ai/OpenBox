@@ -57,6 +57,7 @@ async def run_provider_attempts(
         try:
             if before_attempt is not None:
                 await before_attempt()
+            attempt_started = time.monotonic()
             result = await attempt()
         except Exception as exc:
             stopped = stop_for(exc) if stop_for is not None else None
@@ -67,6 +68,9 @@ async def run_provider_attempts(
             return replace(result, outcome=StepOutcome.ERROR), retries
         if result.outcome is not StepOutcome.RETRY or retries >= max_retries:
             return result, retries
+        if result.interrupted:
+            # A productive stream is eligible for bounded replay even when it ran longer than the outage budget.
+            started += time.monotonic() - attempt_started
         delay = delay_for(retries + 1, getattr(result, "retry_error", None))
         # An unreachable gateway must not keep a step retrying for many
         # minutes. Preserve its failure and completed tools for a later retry.

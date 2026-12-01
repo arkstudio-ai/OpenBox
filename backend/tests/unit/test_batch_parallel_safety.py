@@ -138,3 +138,32 @@ async def test_batch_uses_the_frozen_alias_for_deadline_payment_limit_and_dispat
     assert dispatched == []
     await execute_batch(BatchArgs(**raw), ctx)
     assert dispatched == [("image_gen", {"prompt": "sunset"})]
+
+
+@pytest.mark.parametrize("nested", [False, True])
+async def test_batch_counts_returned_receipts_separately_from_provider_outcomes(nested):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from pydantic import BaseModel
+
+    class Item(BaseModel):
+        index: int
+
+    replies = [ToolResult(title=str(i), metadata=state) for i, state in enumerate([
+        {"error": True, "pending": True, "do_not_retry": True}, {"pending": True},
+        {"error": True, "outcome_unknown": True}, {"error": True}, {},
+    ])]
+
+    async def body(params, _ctx):
+        return replies[Item.model_validate(params).index]
+
+    job = define_tool("job", description="Read job", parameters=Item, execute=body, sandbox_required=False)
+    dispatcher = SimpleNamespace(execute_batch=AsyncMock(return_value=replies)) if nested else None
+    ctx = ToolContext(_nested_tool_runtime=dispatcher, _tool_execution_lookup={"job": job},
+                      _authorize_tool=AsyncMock(return_value=None))
+    result = await execute_batch(BatchArgs(invocations=[
+        Invocation(tool="job", parameters={"index": index}) for index in range(len(replies))]), ctx)
+    assert result.metadata == {"returned_count": 5, "completed_count": 1, "failed_count": 1, "pending_count": 2,
+        "unknown_count": 1, "remaining_count": 3, "pending": True, "error": True,
+        "outcome_unknown": True, "do_not_retry": True}
+    assert "1 completed, 1 failed, 3 remaining (2 pending, 1 outcome unknown, 5 calls returned)" in result.title

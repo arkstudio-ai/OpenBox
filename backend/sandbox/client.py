@@ -45,6 +45,7 @@ class PathResolveTarget:
 class ResolvedPath:
     canonical_path: str
     workspace_relative: str | None = None
+    instruction_paths: tuple[str, ...] = ()
 
 
 def user_scope_for(user_id: str) -> str:
@@ -567,13 +568,17 @@ class SandboxClient:
         from sandbox.resource_operation import resolve_permission_paths
         return await resolve_permission_paths(ctx, tool_id, args, targets, files=self)
 
+    async def load_read_instructions(self, ctx, candidates, load):
+        from sandbox.resource_operation import load_read_instructions
+        return await load_read_instructions(ctx, self, candidates, load)
+
     async def modification_time(self, path: str, *, workdir: str = "/workspace") -> float | None:
         return await shell_modification_time(self, path, workdir=workdir)
 
     async def remove_file(self, path: str) -> None:
         await shell_remove_file(self, path)
 
-    async def resolve_paths(self, targets: list[PathResolveTarget]) -> list[ResolvedPath]:
+    async def resolve_paths(self, targets: list[PathResolveTarget], *, instruction_root=None) -> list[ResolvedPath]:
         """Resolve permission targets on existing per-user Action Servers.
 
         This read-only probe uses the shipped execute API, so upgrading the
@@ -583,8 +588,9 @@ class SandboxClient:
             return []
         if len(targets) > 256:
             raise ValueError("Too many filesystem targets")
+        from session.instruction import INSTRUCTION_FILES
         encoded = base64.b64encode(json.dumps([
-            {"path": target.path, "allow_missing": target.allow_missing,
+            {"path": target.path, **({"instruction_root": instruction_root, "names": INSTRUCTION_FILES} if instruction_root else {}), "allow_missing": target.allow_missing,
              "allow_scoped_skills": target.allow_scoped_skills} for target in targets
         ]).encode()).decode()
         probe = """import base64,json,sys
@@ -595,7 +601,25 @@ for item in json.loads(base64.b64decode(sys.argv[1])):
     if not path.is_absolute(): raise ValueError('absolute path required')
     canonical=path.resolve(strict=not item['allow_missing'])
     relative=str(canonical.relative_to('/workspace')) if canonical.is_relative_to('/workspace') else None
-    out.append({'canonical_path':str(canonical),'workspace_relative':relative})
+    row={'canonical_path':str(canonical),'workspace_relative':relative}
+    if 'instruction_root' in item:
+        found=[]
+        try:
+            root=Path(item['instruction_root']).resolve(strict=True)
+            if root in canonical.parents:
+                for parent in canonical.parents:
+                    for name in item['names']:
+                        candidate=parent/name
+                        try:
+                            if candidate!=canonical and not candidate.is_symlink() and candidate.is_file():
+                                found.append(str(candidate))
+                        except OSError:
+                            pass
+                    if parent==root: break
+        except (OSError,RuntimeError):
+            pass
+        row['instruction_paths']=found
+    out.append(row)
 print(json.dumps(out))
 """
         # Every target is absolute. The probe must also work before the project

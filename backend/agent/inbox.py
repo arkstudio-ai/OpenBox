@@ -17,7 +17,7 @@ from typing import Any, Callable, Literal, Sequence
 import uuid
 import weakref
 
-from sqlalchemy import JSON, func, or_, select, type_coerce
+from sqlalchemy import JSON, func, or_, select, type_coerce, update
 
 from agent.extensions.inbox import (
     BindInput, ClaimBoundary, NewInput, SubmissionChanged, TurnResult, apply_inbox_locked, bind_voice_locked,
@@ -510,10 +510,15 @@ async def accept_inbox_item_locked(
             attachment_ids=normalized_attachments,
             workspace_id=owner.workspace_id,
         )
+        if origin not in NON_HUMAN_ORIGINS and not system and delivery != "inject":
+            # A fresh human send explicitly starts work again after Stop. An
+            # idempotent retry or a background recovery wake must not do so.
+            await db.execute(update(AgentInboxItem).where(
+                AgentInboxItem.session_id == session_id, AgentInboxItem.user_id == user_id,
+                AgentInboxItem.state == "accepted", AgentInboxItem.outcome == "paused",
+            ).values(outcome=None))
         if origin == "human" and origin_ref.get("prompt_delivery") == "replace":
             from agent.driver import mark_run_abort_locked
-            await _cancel_accepted_locked(db, owner, _replacement_prompt(),
-                reason="Superseded by newer user input", error_code="PROMPT_SUPERSEDED")
             previous_run = await mark_run_abort_locked(db, session_id, user_id, include_expired=True)
             if previous_run is not None:
                 origin_ref = {**origin_ref, "replaces_run_id": previous_run.run_id,
@@ -604,11 +609,23 @@ async def get_inbox_item(
         return _receipt(row) if row is not None else None
 
 
+async def paused_human_inputs(session_id: str, user_id: str) -> list[dict]:
+    """Owner-only pending receipts, separate from the paginated conversation."""
+    async with get_db_session() as db:
+        alias = type_coerce(AgentInboxItem.origin_ref, JSON)["client_message_id"].as_string()
+        rows = (await db.execute(select(AgentInboxItem.id, func.coalesce(alias, AgentInboxItem.client_id), AgentInboxItem.prompt)
+            .where(AgentInboxItem.session_id == session_id, AgentInboxItem.user_id == user_id,
+                   AgentInboxItem.state == "accepted", AgentInboxItem.outcome == "paused")
+            .order_by(AgentInboxItem.created_at, AgentInboxItem.id))).all()
+    return [{"id": item_id, "client_message_id": client_id, "text": prompt} for item_id, client_id, prompt in rows]
+
+
 async def wait_for_inbox_terminal(
     item_id: str,
     *,
     user_id: str,
     timeout: float | None = None,
+    return_when_paused: bool = False,
 ) -> InboxReceipt:
     """Wait for this exact item, polling so another worker can settle it."""
     loop = asyncio.get_running_loop()
@@ -622,7 +639,7 @@ async def wait_for_inbox_terminal(
             receipt = await get_inbox_item(item_id, user_id=user_id)
             if receipt is None:
                 raise LookupError("inbox item not found")
-            if receipt.state in {"canceled", "settled"}:
+            if receipt.state in {"canceled", "settled"} or (return_when_paused and receipt.outcome == "paused"):
                 return receipt
             remaining = None if deadline is None else deadline - loop.time()
             if remaining is not None and remaining <= 0:
@@ -665,7 +682,7 @@ async def first_superseding_input_locked(db, *, session_id: str, user_id: str) -
     """
     return await db.scalar(select(AgentInboxItem).where(
         AgentInboxItem.session_id == session_id, AgentInboxItem.user_id == user_id,
-        AgentInboxItem.state == "accepted", AgentInboxItem.delivery == "followup",
+        AgentInboxItem.state == "accepted", AgentInboxItem.outcome.is_(None), AgentInboxItem.delivery == "followup",
         AgentInboxItem.target == "next-turn", human_input(),
     ).order_by(*_turn_order()).limit(1).with_for_update())
 
@@ -686,51 +703,33 @@ async def _selected_boundary_rows(
     if active_report:
         return []
     from question.runtime import admission_blocked_locked
-    if await admission_blocked_locked(db, session_id):
-        # A pending card owns the next turn: claiming platform input here would
-        # bind a generation that start_run refuses (and strand the claim).
-        if not include_next_turn:
-            return []
-        human = await first_superseding_input_locked(db, session_id=session_id, user_id=user_id)
-        return [] if human is None else [human]
-    next_step = list(
-        (
-            await db.execute(
-                select(AgentInboxItem)
-                .where(
-                    AgentInboxItem.session_id == session_id,
-                    AgentInboxItem.user_id == user_id,
-                    AgentInboxItem.state == "accepted",
-                    AgentInboxItem.target == "next-step",
-                )
-                .order_by(AgentInboxItem.created_at, AgentInboxItem.id)
-                .limit(MAX_STEP_BATCH)
-                .with_for_update()
-            )
-        )
-        .scalars()
-        .all()
+    blocked = await admission_blocked_locked(db, session_id)
+    # A pending card only allows a person to start a superseding turn.
+    if blocked and not include_next_turn:
+        return []
+    next_step = []
+    pending = select(AgentInboxItem).where(
+        AgentInboxItem.session_id == session_id, AgentInboxItem.user_id == user_id,
+        AgentInboxItem.state == "accepted", AgentInboxItem.outcome.is_(None),
     )
+    if not blocked:
+        next_step = list(await db.scalars(pending.where(AgentInboxItem.target == "next-step")
+            .order_by(AgentInboxItem.created_at, AgentInboxItem.id).limit(MAX_STEP_BATCH).with_for_update()))
     if not include_next_turn:
         return next_step
-    next_turn = (
-        await db.execute(
-            select(AgentInboxItem)
-            .where(
-                AgentInboxItem.session_id == session_id,
-                AgentInboxItem.user_id == user_id,
-                AgentInboxItem.state == "accepted",
-                AgentInboxItem.target == "next-turn",
-            )
-            .order_by(*_turn_order())
-            .limit(1)
-            .with_for_update()
-        )
-    ).scalar_one_or_none()
-    if next_turn is not None and next_turn.origin == "task_result":
-        # Already-queued explicit next-step input takes its own generation.
-        return next_step or [next_turn]
-    return [*next_step, *(() if next_turn is None else (next_turn,))]
+    turns = pending.where(AgentInboxItem.target == "next-turn")
+    if blocked:
+        turns = turns.where(human_input())
+    queued = list(await db.scalars(turns.order_by(*_turn_order()).limit(MAX_STEP_BATCH).with_for_update()))
+    if not queued:
+        return next_step
+    if (queued[0].origin_ref or {}).get("prompt_delivery") == "replace":
+        # Multiple ordinary messages preempt the same generation. The new
+        # generation sees each intent and attachment in original send order.
+        return next_step + [row for row in queued if (row.origin_ref or {}).get("prompt_delivery") == "replace"]
+    if queued[0].origin == "task_result":
+        return next_step or queued[:1]
+    return next_step + queued[:1]
 
 
 async def _claim_inbox_boundary_once(
@@ -1094,7 +1093,7 @@ async def has_pending_next_step(session_id: str, *, user_id: str) -> bool:
                 .where(
                     AgentInboxItem.session_id == session_id,
                     AgentInboxItem.user_id == user_id,
-                    AgentInboxItem.state == "accepted",
+                    AgentInboxItem.state == "accepted", AgentInboxItem.outcome.is_(None),
                     AgentInboxItem.target == "next-step",
                 )
                 .limit(1)
@@ -1215,8 +1214,9 @@ async def cancel_inbox_items(
     item_ids: Sequence[str] | None = None,
     reason: str = "canceled",
     error_code: str | None = None,
+    pause_human: bool = False,
 ) -> tuple[str, ...]:
-    """Cancel accepted input only; a claimed item belongs to its exact run."""
+    """Stop may park human input; an explicit cancellation always targets pending work."""
     from session.agent_event_log import prepare_agent_event_write
 
     if item_ids is not None and not item_ids:
@@ -1224,6 +1224,16 @@ async def cancel_inbox_items(
     async with get_db_session() as db:
         owner = await prepare_agent_event_write(db, session_id=session_id, user_id=user_id, run_fence=None)
         filters = () if item_ids is None else (AgentInboxItem.id.in_(item_ids),)
+        if item_ids is None and pause_human:
+            # Park unclaimed human input until the next fresh send. Keep the
+            # receipt and the ability to cancel a specific pending item.
+            from question.runtime import _after_commit
+            paused = tuple(await db.scalars(update(AgentInboxItem).where(
+                AgentInboxItem.session_id == session_id, AgentInboxItem.user_id == user_id,
+                AgentInboxItem.state == "accepted", human_input(),
+            ).values(outcome="paused").returning(AgentInboxItem.id)))
+            _after_commit(db, lambda: _notify(paused))
+            filters = (~human_input(),)
         return await _cancel_accepted_locked(db, owner, *filters, reason=reason, error_code=error_code)
 
 
@@ -1261,7 +1271,7 @@ async def _has_waking_input(session_id: str, user_id: str) -> bool:
         .where(
             AgentInboxItem.session_id == session_id,
             AgentInboxItem.user_id == user_id,
-            AgentInboxItem.state == "accepted",
+            AgentInboxItem.state == "accepted", AgentInboxItem.outcome.is_(None),
             AgentInboxItem.delivery.in_(("followup", "steer")),
         )
         .limit(1)
@@ -1629,23 +1639,18 @@ async def latest_turn_input_locked(db, *, session_id, user_id, trigger_message_i
 
 
 async def current_run_input_texts(session_id: str, user_id: str, run_id: str, generation: int):
-    """Original text parts at the driver's latest consumed boundary, including after compaction."""
+    """Text parts from the fenced logical turn, including its trigger and every consumed steer."""
     from db.models.part import Part
     from models.message import TextPart
 
     trigger = select(AgentDriverState.trigger_message_id).where(
         AgentDriverState.session_id == session_id, AgentDriverState.user_id == user_id,
         AgentDriverState.run_id == run_id, AgentDriverState.generation == generation).scalar_subquery()
+    inputs = _consumed_inputs(session_id, user_id, trigger)
     async with get_db_session() as db:
-        latest = await latest_turn_input_locked(db, session_id=session_id, user_id=user_id, trigger_message_id=trigger)
-        if not latest:
-            return []
-        inputs = _consumed_inputs(session_id, user_id, trigger)
-        step = inputs.with_only_columns(AgentInboxItem.step_id).where(AgentInboxItem.message_id == latest).scalar_subquery()
-        siblings = inputs.where(AgentInboxItem.step_id == step)
         rows = await db.scalars(select(Part).where(
             Part.session_id == session_id, Part.user_id == user_id, Part.type == "text",
-            or_(Part.message_id == latest, Part.message_id.in_(siblings))).order_by(Part.created_at, Part.id))
+            or_(Part.message_id == trigger, Part.message_id.in_(inputs))).order_by(Part.created_at, Part.id))
         return [TextPart.model_validate({**row.data, "id": row.id, "message_id": row.message_id}) for row in rows]
 
 
@@ -2128,7 +2133,7 @@ async def claimable_inbox_sessions() -> list[tuple[str, str]]:
                     func.min(AgentInboxItem.created_at).label("oldest"),
                 )
                 .where(
-                    AgentInboxItem.state == "accepted",
+                    AgentInboxItem.state == "accepted", AgentInboxItem.outcome.is_(None),
                     AgentInboxItem.delivery.in_(("followup", "steer")),
                 )
                 .group_by(

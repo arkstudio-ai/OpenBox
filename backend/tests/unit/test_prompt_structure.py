@@ -17,6 +17,7 @@ from agent.prompts import system as S
 from agent.tool_resolution import strip_denied
 from core.config import AgentTuningConfig, OpenBoxConfig
 from light import persona
+from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_agent_tuning_prompts import FAMILY_MODEL, MODELS, referenced_tools
 from tool import registry
 
@@ -347,27 +348,9 @@ def _report_only(result_id: str) -> str:
             "the task facts and the task session's final reply. Report directly and concisely.")
 
 
-def _guided_steps():
-    from light import production_form as forms
-    from light.prompt import output_language_line
-    form = forms.initial_form("menu", "Bếp Nhà", "")
-    form.update(template="bilingual_table")
-    form["run"] = {"artwork_language": forms.artwork_language(form, "zh-CN")}
-    first = SimpleNamespace(light_entry="menu", light_production=form, id="sess_1")
-    saved = {**form, "revision": form["revision"] + 1, "dishes": [{"name": "Bánh mì", "price": "32.000 ₫"}]}
-    second = SimpleNamespace(light_entry="menu", light_production=saved, id="sess_1")
-    # light_mode_fragment(step_parts=...) keeps the language line and hands over the form part.
-    return output_language_line("zh-CN"), (
-        [forms.system_fragment(first), forms.turn_instruction(first, "prepare")],
-        [forms.system_fragment(second), forms.turn_instruction(second, "render")],
-    )
-
-
 def _states():
     from assistant import review_repair, task_recovery
-    language, guided = _guided_steps()
     return {
-        "guided_production": ("build", [language], guided),
         "review_repair": ("build", [], ([], [review_repair.instruction("correct")])),
         "repair_exhausted": ("build", [], ([review_repair.instruction("correct")], [review_repair.instruction("reply")])),
         "task_recovery": ("build", [], (
@@ -391,46 +374,24 @@ async def _requests(state, *, eligible):
     tail = [build_tool_visibility_fragment(["read", "capability_search"], strategy="portable", deferred_count=3)]
     requests = []
     for history, fragments in ((HISTORY, first), (HISTORY + STEP, second)):
-        layout = L.place_step_fragments([*stable, *light_parts], fragments, tail)
-        requests.append((layout, build_litellm_messages(
-            layout.system, L.StepContext(layout.step_context).project(list(history), input_id="m1", replacement=0, previous=None), MODEL)))
+        system = L.step_system([*stable, *light_parts], fragments, tail)
+        requests.append((fragments, build_litellm_messages(system, list(history), MODEL)))
     return requests
 
 
 @pytest.mark.parametrize("state", sorted(_states()))
-async def test_system_prompt_and_history_stay_byte_stable_across_steps(tuning, offline_prompt, eligible, state):
+async def test_platform_instructions_use_the_system_role(tuning, offline_prompt, eligible, state):
     tuning(unified_base_prompt=True, browser_prompt_on_demand=True)
     offline_prompt("light")
-    (first, sent_first), (second, sent_second) = await _requests(state, eligible=eligible)
-    assert first.system == second.system
-    assert sent_first[0] == sent_second[0] and sent_first[0]["role"] == "system"
-    # Everything the first step sent, except its own platform context, is a prefix of the second step.
-    head = sent_first[:-1] if first.step_context else sent_first
-    assert sent_second[:len(head)] == head
-    for layout, sent in ((first, sent_first), (second, sent_second)):
-        if layout.step_context:
-            assert sent[-1] == {"role": "user", "content": layout.step_context}
-            assert layout.step_context.startswith(L.STEP_CONTEXT_OPEN)
-            assert layout.step_context not in sent[0]["content"]
-        else:
-            assert sent[-1]["role"] != "user" or sent[-1]["content"] == HISTORY[-1]["content"]
+    for fragments, sent in await _requests(state, eligible=eligible):
+        assert sent[0]["role"] == "system"
+        assert all(fragment in sent[0]["content"] for fragment in fragments)
+        assert [m["content"] for m in sent if m["role"] == "user"] == [HISTORY[0]["content"]]
 
 
 def test_layout_keeps_the_visibility_fragment_in_the_system_tail():
-    on = L.place_step_fragments(["base", "env"], ["guided", "", "repair"], ["visibility", "structured"])
-    # The block's rules go in front of the tail; the visibility fragment stays at -2/-1.
-    assert on.system == ["base", "env", L.STEP_CONTEXT_RULES, "visibility", "structured"]
-    assert on.step_context == "\n".join([L.STEP_CONTEXT_OPEN, L.STEP_CONTEXT_HEADER, "", "guided\n\nrepair",
-                                         L.STEP_CONTEXT_CLOSE])
-
-
-def test_step_context_message_needs_a_fragment_and_a_user_message():
-    assert L.render_step_context(["", "  "]) == ""
-    assert L.StepContext("").project(HISTORY, input_id="m1", replacement=0, previous=None) == HISTORY
-    assistant_only = [{"role": "assistant", "content": "hi"}]
-    assert L.StepContext("x").project(assistant_only, input_id="m1", replacement=0, previous=None) == assistant_only
-    extended = L.StepContext("ctx").project(HISTORY, input_id="m1", replacement=0, previous=None)
-    assert extended[:-1] == HISTORY and extended[-1] == {"role": "user", "content": "ctx"}
+    assert L.step_system(["base", "env"], ["guided", "", "repair"], ["visibility", "structured"]) == [
+        "base", "env", "guided", "repair", "visibility", "structured"]
 
 
 async def test_light_fragment_hands_the_guided_form_to_the_step_context(monkeypatch):
@@ -444,9 +405,68 @@ async def test_light_fragment_hands_the_guided_form_to_the_step_context(monkeypa
     whole = await light_prompt.light_mode_fragment("user_1", session, lang="zh-CN")
     parts: list[str] = []
     stable = await light_prompt.light_mode_fragment("user_1", session, lang="zh-CN", step_parts=parts)
-    assert stable == light_prompt.output_language_line("zh-CN")
-    assert parts == [forms.system_fragment(session)]
+    assert stable == light_prompt.output_language_line("zh-CN") + "\n" + forms.production_instructions(session)
+    assert "Start paid generation only" in stable and "Never publish it" in stable
+    assert "Bếp Nhà" not in stable
+    assert parts == ["Current form: " + forms.prompt_data(form)]
     assert whole == stable + "\n" + parts[0]
+
+
+async def test_operator_scene_labels_are_light_reference_data(monkeypatch):
+    from light import prompt
+    session = SimpleNamespace(kind="normal", light_entry="menu", light_production=None, workspace_id="workspace")
+    scene = SimpleNamespace(id="custom", label="SCENE_LABEL_CANARY")
+    monkeypatch.setattr(prompt, "_added_scenes", lambda _: [scene])
+    monkeypatch.setattr(prompt, "examples_fragment", AsyncMock(return_value=""))
+    references = []
+    rules = await prompt.light_mode_fragment(None, session, lang="zh-CN", step_parts=references)
+    assert "SCENE_LABEL_CANARY" not in rules and "example_pick" in rules
+    assert "SCENE_LABEL_CANARY" in "\n".join(references)
+
+
+async def test_light_form_stays_on_its_request_after_an_image_tool_result(state, monkeypatch, tmp_path):
+    from agent.context import image_window
+    from light.production_form import initial_form
+    from models.message import FilePart
+    from session.session import save_part, update_session
+    from tests.replay import harness
+
+    form = initial_form("menu", "FORM_INPUT_CANARY", "")
+    await update_session(harness.SESSION, user_id=harness.USER, light_entry="menu", light_production=form)
+    original = harness.ScriptedTools.body
+
+    def body(self, tool_id):
+        run = original(self, tool_id)
+        if tool_id != "view_image":
+            return run
+        async def view(args, ctx):
+            result = await run(args, ctx)
+            await save_part(FilePart(path="/workspace/menu.png", mime_type="image/png", asset_id="fixture-image",
+                                     message_id=ctx.message_id, session_id=ctx.session_id),
+                            is_new=True, user_id=ctx.user_id, run_fence=ctx.run_fence)
+            return result
+        return view
+
+    monkeypatch.setattr(harness.ScriptedTools, "body", body)
+    # Keep the real message projection and image carrier. Replace only OSS image bytes.
+    monkeypatch.setitem(image_window._IMAGE_CACHE, "fixture-image", "data:image/png;base64,aGVsbG8=")
+    args = {"file_path": "/workspace/menu.png"}
+    case = {"config": {"tool_exposure": "legacy_eager"}, "turns": [{
+        "user": "Compare the menu draft with my example.",
+        "replies": [{"tool_calls": [{"id": "view", "name": "view_image", "arguments": args}]}, {"text": "Done."}],
+        "tools": [{"tool": "view_image", "args": args, "result": {"output": "Menu image attached."}}],
+    }]}
+    observation = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+    for request in observation["requests"]:
+        wire = request["body"]["messages"]
+        policy = next(m["content"] for m in wire if m["role"] == "system")
+        assert "Start paid generation only" in policy and "Never publish it" in policy
+        assert "FORM_INPUT_CANARY" not in policy
+        owner_input, = [m for m in wire if "Compare the menu draft" in str(m.get("content"))]
+        assert "FORM_INPUT_CANARY" in owner_input["content"]
+        assert sum("FORM_INPUT_CANARY" in str(m.get("content")) for m in wire) == 1
+    second = observation["requests"][1]["body"]["messages"]
+    assert any(m["role"] == "user" and "[view_image]" in str(m["content"]) for m in second)
 
 
 async def test_unified_system_prompt_is_identical_between_steps(tuning, offline_prompt, eligible):

@@ -1,4 +1,8 @@
 {
+  "pausedInput": {
+    "label": "已暂停，下次发送时一并处理",
+    "withdraw": "撤回"
+  },
   "aigc": {
     "label": "人工智能生成",
     "notice": "内容由人工智能生成，请注意核实。",

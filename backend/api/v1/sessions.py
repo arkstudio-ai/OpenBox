@@ -207,7 +207,7 @@ async def abort_session(
     from session.abort import abort_session_turn
 
     row = await load_session_row(session_id, identity, write=True)
-    canceled = await cancel_inbox_items(session_id=row.id, user_id=row.user_id, reason="user_stop")
+    canceled = await cancel_inbox_items(session_id=row.id, user_id=row.user_id, reason="user_stop", pause_human=True)
     state = await get_driver_state(row.id)
     if state is not None and state.phase != "idle" and state.run_id:
         marked = await abort_session_turn(

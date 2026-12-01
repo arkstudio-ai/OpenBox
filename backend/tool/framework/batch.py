@@ -1,5 +1,4 @@
 """Batch tool: parallel tool execution."""
-import asyncio
 from pydantic import BaseModel, Field
 
 from tool.framework.tool import ToolResult, ToolContext, define_tool
@@ -64,6 +63,50 @@ def image_batch_rejection(count: int) -> ToolResult | None:
                   "max_batch_calls": limit, "requested_calls": count})
 
 
+def batch_counts(results: list[ToolResult], total: int) -> dict[str, int]:
+    """Count provider outcomes independently of the return of each tool call."""
+    completed = failed = pending = unknown = 0
+    for result in results:
+        state = result.metadata
+        if state.get("outcome_unknown"):
+            unknown += 1
+        elif state.get("pending"):
+            pending += 1
+        elif state.get("error") or state.get("blocked"):
+            failed += 1
+        else:
+            completed += 1
+    return {"returned_count": len(results), "completed_count": completed, "failed_count": failed,
+            "pending_count": pending, "unknown_count": unknown, "remaining_count": total - completed - failed}
+
+
+def batch_progress(counts: dict[str, int]) -> str:
+    line = (f"{counts['completed_count']} completed, {counts['failed_count']} failed, "
+            f"{counts['remaining_count']} remaining")
+    if counts["pending_count"] or counts["unknown_count"]:
+        line += (f" ({counts['pending_count']} pending, {counts['unknown_count']} outcome unknown, "
+                 f"{counts['returned_count']} calls returned)")
+    return "Batch: " + line
+
+
+def _batch_result(invocations, results):
+    counts = batch_counts(results, len(invocations))
+    title = (batch_progress(counts) if counts["remaining_count"] or counts["failed_count"] else
+             f"Batch: {len(invocations)} tools executed")
+    do_not_retry = counts["remaining_count"] > 0 or any(r.metadata.get("do_not_retry") for r in results)
+    return ToolResult(title=title, output="\n\n---\n\n".join(
+        f"[{inv.tool}] {result.title}" + (f"\n{result.output}" if result.output else "")
+        for inv, result in zip(invocations, results, strict=True)),
+        metadata={**counts, "error": bool(counts["failed_count"] or counts["unknown_count"]),
+                  **({"pending": True} if counts["pending_count"] else {}),
+                  **({"outcome_unknown": True} if counts["unknown_count"] else {}),
+                  **({"do_not_retry": True} if do_not_retry else {})})
+
+
+def _blocked_child(reason):
+    return ToolResult(title="Error: " + reason, output="", metadata={"blocked": True, "error": True})
+
+
 async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
     """Execute multiple tool calls in parallel."""
     if len(args.invocations) > 25:
@@ -84,18 +127,7 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
         results = await ctx._nested_tool_runtime.execute_batch([
             (inv.tool, inv.parameters) for inv in args.invocations
         ])
-        return ToolResult(
-            title=f"Batch: {len(args.invocations)} tools executed",
-            output="\n\n---\n\n".join(
-                f"[{inv.tool}] {result.title}\n{result.output}"
-                for inv, result in zip(args.invocations, results)
-            ),
-            metadata={"error": any(result.metadata.get("error") or result.metadata.get("blocked")
-                for result in results),
-                "completed_count": sum(not (r.metadata.get("error") or r.metadata.get("blocked")) for r in results),
-                "failed_count": sum(bool(r.metadata.get("error") or r.metadata.get("blocked")) for r in results),
-                "remaining_count": 0},
-        )
+        return _batch_result(args.invocations, results)
     if ctx.run_fence is not None:
         return ToolResult(title="Batch unavailable",
             output="The current run has no durable nested tool dispatcher.",
@@ -107,7 +139,12 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
     def get_tool(tool_id):
         return lookup.get(tool_id) if lookup is not None else registry_tool(tool_id)
 
-    async def run_one(inv: Invocation) -> str:
+    from agent.tools.scheduler import ScheduledToolCall, ToolCallPreparation, run_ordered_tool_calls
+    from tool.framework.tool import tool_body_timeout
+
+    prepared_hooks = []
+
+    async def prepare_one(inv: Invocation):
         import copy
         from agent.hooks import ToolHooks
         from agent import recording
@@ -145,47 +182,40 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
                     rejection += " Use computer(action='batch', actions=[...]) for ordered desktop actions."
             if rejection:
                 await record("tool.finished", {"tool": inv.tool, "status": "denied", "reason": rejection}, context=trace)
-                return f"[{inv.tool}] Error: {rejection}"
+                return ToolCallPreparation.ready(_blocked_child(rejection))
             hooks = getattr(ctx._authorize_tool, "__self__", None)
             if not isinstance(hooks, ToolHooks):
                 hooks = ToolHooks(session_id=ctx.session_id, user_id=ctx.user_id)
                 if ctx._authorize_tool is not None:
                     hooks.authorize_tool = ctx._authorize_tool
-            try:
-                result = await hooks.wrap_execute(inv.tool, tool.execute, inv.parameters, child,
-                    part_id=child.part_id, tool_info=tool, requested_recorded=True)
-                return f"[{inv.tool}] {result.title}\n{result.output}"
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                from agent.driver import LeaseLostError
-                from agent.extensions import stops_tool_call
-                from question.runtime import RunRevoked
-                # A refusal that stops the call (a Task hold, an exhausted turn
-                # budget) stops the run; it is not this child's error text.
-                if isinstance(e, (RunRevoked, LeaseLostError)) or stops_tool_call(e):
-                    raise
-                return f"[{inv.tool}] Error: {e}"
+            child._requested_part_id = child.part_id
+            prepared = await hooks.prepare_execute(inv.tool, tool.execute, inv.parameters, child, part_id=child.part_id)
+            prepared_hooks.append((hooks, prepared))
+            if prepared.blocked_result is not None:
+                return ToolCallPreparation.ready(prepared.blocked_result)
 
-    # Unfenced, direct callers share the same rolling pool and serial barriers.
-    from functools import partial
-    from agent.tools.scheduler import ScheduledToolCall, ToolCallPreparation, run_ordered_tool_calls
-    from tool.framework.tool import tool_body_timeout
+        async def dispatch():
+            with bind(trace):
+                outcome = await hooks.dispatch_execute(prepared)
+                return await hooks.finalize_execute(prepared, outcome)
+
+        return ToolCallPreparation.dispatch(dispatch)
 
     results = []
 
     async def commit(result):
         results.append(result)
 
-    def scheduled(inv):
+    def scheduled(inv, admission):
         async def prepare():
-            return ToolCallPreparation.dispatch(partial(run_one, inv))
+            return admission
 
         async def aborted():
-            return f"[{inv.tool}] Error: Tool call aborted before dispatch."
+            return _blocked_child("Tool call aborted before dispatch.")
 
         async def timed_out(seconds):
-            return f"[{inv.tool}] Error: Tool execution exceeded {seconds:g} seconds."
+            return ToolResult(title=f"Error: Tool execution exceeded {seconds:g} seconds.", output="",
+                              metadata={"error": True, "outcome_unknown": True, "do_not_retry": True})
 
         return ScheduledToolCall(
             prepare, commit, aborted, timed_out,
@@ -193,13 +223,31 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
             body_timeout=lambda: tool_body_timeout(get_tool(inv.tool), inv.parameters, ctx),
         )
 
-    await run_ordered_tool_calls([scheduled(inv) for inv in args.invocations], ctx.abort)
-    return ToolResult(title=f"Batch: {len(args.invocations)} tools executed", output="\n\n---\n\n".join(results))
+    try:
+        admissions = []
+        for inv in args.invocations:
+            if ctx.abort.is_set():
+                admissions.append(ToolCallPreparation.ready(_blocked_child("Tool call aborted before dispatch.")))
+            else:
+                admissions.append(await prepare_one(inv))
+        if any(admission.body is None for admission in admissions):
+            admissions = [
+                admission if admission.body is None else ToolCallPreparation.ready(
+                    _blocked_child("A child failed preflight. No new batch tool was dispatched."))
+                for admission in admissions
+            ]
+        await run_ordered_tool_calls(
+            [scheduled(inv, admission) for inv, admission in zip(args.invocations, admissions)],
+            ctx.abort, cancel_on_failure=True)
+    finally:
+        for hooks, prepared in prepared_hooks:
+            await hooks.abandon_execute(prepared)
+    return _batch_result(args.invocations, results)
 
 
 BATCH_DESCRIPTION = """\
-Run 1-25 independent tool calls concurrently. Ordering is not guaranteed;
-failures are independent. Unmarked tools run serially.
+Authorize all 1-25 independent tool calls before dispatch. If any child is denied,
+none start. Approved tool bodies can overlap; unmarked tools run serially.
 Independent image generations/edits run concurrently (up to 10 calls per response);
 use returned asset IDs in subsequent calls when a frame depends on another.
 Call memory/task reads directly. No nesting, dependent calls or overlapping mutations.

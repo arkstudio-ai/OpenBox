@@ -94,7 +94,7 @@ class ToolContext:
     _step_tool_binding: Any = None
     # Sibling reads share claims for this context's assistant message. A new step
     # or independent turn gets its own set, including when turns run concurrently.
-    _instruction_claims: dict[tuple[int, str], tuple[Any, set[str]]] = field(default_factory=dict, repr=False, kw_only=True)
+    _instruction_claims: dict[tuple[int, str], Any] = field(default_factory=dict, repr=False, kw_only=True)
     _assistant_context: InitVar[dict[str, Any] | None] = _UNSET  # PLUGIN_FIELDS
     memory_turn: InitVar[Any] = _UNSET  # PLUGIN_FIELDS
     memory_read_budget: InitVar[Any] = _UNSET  # PLUGIN_FIELDS
@@ -324,8 +324,12 @@ class ToolInfo:
     # tool's note only says what was omitted, since a second call would
     # repeat its side effects (another bash command, a new paid Task child).
     narrowable_output: bool = False
+    # Optional plugin-supplied description while discovery is deferred.
+    deferred_description: Callable[[CataloguePermissions, str | None], Awaitable[str | None]] | None = None
     # A scoped workflow may require its sole permitted tool on this step.
     resident_when_sole: bool = False
+    # Read the owner-scoped receipt after an interrupted dispatch, without submitting work.
+    interrupted_receipt: Callable[[dict, ToolContext, str], Awaitable[ToolResult | None]] | None = None
 
 
 def define_tool(
@@ -338,10 +342,12 @@ def define_tool(
     execution_service: Literal["files", "processes"] | None = None,
     never_prune: bool = False,
     supersede_key: str | None = None,
+    deferred_description: Callable[[CataloguePermissions, str | None], Awaitable[str | None]] | None = None,
     resident_prompt: Callable[[CataloguePermissions, str | None], Awaitable[str]] | None = None,
     parallel_safe: bool | None = None,
     batch_serial_safe: bool = False,
     body_timeout: Callable[[dict, ToolContext], float] | None = None,
+    interrupted_receipt: Callable[[dict, ToolContext, str], Awaitable[ToolResult | None]] | None = None,
     raw_schema: dict | None = None,
     source: str = "builtin",
     plane: str = "platform",
@@ -449,10 +455,12 @@ def define_tool(
         sandbox_required=sandbox_required,
         never_prune=never_prune,
         supersede_key=supersede_key,
+        deferred_description=deferred_description,
         resident_prompt=resident_prompt,
         parallel_safe=parallel_safe,
         batch_serial_safe=batch_serial_safe,
         body_timeout=body_timeout,
+        interrupted_receipt=interrupted_receipt,
         raw_schema=raw_schema,
         source=source,
         plane=plane,

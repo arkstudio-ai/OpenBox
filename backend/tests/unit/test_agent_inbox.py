@@ -563,11 +563,11 @@ async def test_boundary_fifo_drains_step_before_one_turn():
         )
         assert [item.id for item in second_boundary.receipts] == [late_steer.id]
         texts = await inbox.current_run_input_texts(session_id, user_id, lease.run_id, lease.generation)
-        assert [part.text for part in texts] == ["late step"]
+        assert [part.text for part in texts] == ["s1", "s2", "f1", "late step"]
         assert second_boundary.receipts[0].turn_id == batch.receipts[0].turn_id
         assert second_boundary.receipts[0].step_id.endswith(":2")
         surface = await load_canonical_model_surface(session_id, user_id=user_id)
-        assert not projection.needs_refresh(surface.messages)
+        assert projection.needs_refresh(surface.messages)
         await inbox.settle_claimed_inbox_items(
             lease,
             result_message_id=None,

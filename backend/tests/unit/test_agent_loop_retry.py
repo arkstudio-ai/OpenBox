@@ -98,6 +98,25 @@ async def test_pre_stream_retries_reuse_one_logical_step_until_success():
 
 
 @pytest.mark.asyncio
+async def test_productive_long_streams_keep_bounded_replays(monkeypatch):
+    from agent.model import provider_retry
+    from types import SimpleNamespace
+
+    elapsed = [0]
+    monkeypatch.setattr(provider_retry, "time", SimpleNamespace(monotonic=lambda: elapsed[0]))
+    async def attempt():
+        elapsed[0] += 200
+        return StepResult(outcome=StepOutcome.RETRY, interrupted=True)
+    async def checkpoint(*args):
+        pass
+    async def sleep(delay):
+        elapsed[0] += delay
+    result, retries = await _run_provider_attempts(attempt, checkpoint, max_retries=5, sleep=sleep,
+                                                  delay_for=lambda *_: 2)
+    assert retries == 2 and result.outcome is StepOutcome.ERROR
+
+
+@pytest.mark.asyncio
 async def test_exhaustion_returns_the_final_failure_for_terminal_closure():
     calls = 0
     checkpoints = []

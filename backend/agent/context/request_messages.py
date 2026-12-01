@@ -50,9 +50,8 @@ async def _accepted_time_prefixes(
 
     A user request shows when it was accepted. Every other input (a
     scheduled run, a task result, a recovery or continuation, a Task
-    prompt) shows when it was received: with the switch on the system
-    prompt carries no time at all, so a turn no person started would
-    otherwise not know the time of day.
+    prompt) shows when it was received. The system prompt carries no
+    per-message timestamp.
 
     Rendered into the request only, never stored, and only from stored
     values, so an earlier message renders the same bytes on every turn.
@@ -70,13 +69,16 @@ async def _accepted_time_prefixes(
         if role != "user":
             continue
         texts = []
+        attachment = None
         for part in message.parts or ():
             get = part.get if isinstance(part, dict) else lambda key, part=part: getattr(part, key, None)
             if get("type") == "text" and not get("ignored"):
                 texts.append(get)
+            elif get("type") == "file" and not get("ignored"):
+                attachment = get
         # The person's own text when there is one (it carries the Inbox id and
         # the frozen device locale), else the input's first text.
-        get = next((get for get in texts if get("origin") in _REQUEST_ORIGINS), texts[0] if texts else None)
+        get = next((get for get in texts if get("origin") in _REQUEST_ORIGINS), texts[0] if texts else attachment)
         if get is None:
             continue
         reference = get("origin_ref") or {}
@@ -85,7 +87,7 @@ async def _accepted_time_prefixes(
         if zone:
             inbox_id = reference.get("inbox_id")
             requests.append((message.id, zone, inbox_id if isinstance(inbox_id, str) else None,
-                             message.created_at or "", get("origin") in _REQUEST_ORIGINS))
+                             message.created_at or "", get is attachment or get("origin") in _REQUEST_ORIGINS))
     missing = sorted({inbox_id for _, _, inbox_id, _, _ in requests if inbox_id and inbox_id not in accepted_at})
     if missing:
         from sqlalchemy import select

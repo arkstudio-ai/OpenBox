@@ -37,6 +37,58 @@ _IDENTITY_FIELDS = (
 )
 
 
+def interrupted_nested_inputs(ctx, tool_id: str):
+    """SQL identities of interrupted siblings and earlier runs serving this same user input.
+
+    A stale worker cannot mark its Parts. The durable tool.called event precedes
+    dispatch and still identifies the original input after tail repair or regeneration.
+    """
+    from sqlalchemy import JSON, literal, or_, type_coerce
+    from sqlalchemy.orm import aliased
+    from db.models.agent_driver import AgentDriverState
+    from db.models.agent_event import AgentEvent
+
+    events = (AgentEvent.session_id == ctx.session_id, AgentEvent.user_id == ctx.user_id)
+    data = type_coerce(Part.data, JSON)
+    called = select(AgentEvent.sequence).where(*events, AgentEvent.kind == "tool.called",
+        AgentEvent.run_id == ctx.run_id, AgentEvent.part_id == Part.id).limit(1).scalar_subquery()
+    current_run = select(Part.id.label("part_id"), data["input"].label("arguments"),
+                         literal(ctx.run_id).label("run_id"), called.label("sequence")).where(
+        Part.session_id == ctx.session_id, Part.user_id == ctx.user_id,
+        Part.canonical_tool_id == tool_id, data["metadata"]["interrupted_batch"].as_boolean().is_(True))
+
+    step = select(AgentEvent.turn_id, AgentEvent.sequence).where(*events,
+        AgentEvent.kind == "message.created", AgentEvent.message_id == ctx.message_id,
+        AgentEvent.run_id == ctx.run_id, AgentEvent.generation == ctx.run_generation).limit(1).subquery()
+    trigger = select(AgentDriverState.trigger_message_id).where(
+        AgentDriverState.session_id == ctx.session_id, AgentDriverState.user_id == ctx.user_id,
+        AgentDriverState.run_id == ctx.run_id, AgentDriverState.generation == ctx.run_generation,
+    ).scalar_subquery()
+    # The assistant step inherits its logical turn even on a question resume
+    # whose driver trigger is a later steer inside that turn.
+    logical_turn = func.coalesce(select(step.c.turn_id).scalar_subquery(), trigger)
+    payload = type_coerce(AgentEvent.payload, JSON)
+    identity = payload["model"]["tool_identity"]
+    earlier_runs = select(AgentEvent.part_id, payload["part"]["data"]["input"], AgentEvent.run_id,
+                          AgentEvent.sequence).where(*events, AgentEvent.turn_id == logical_turn,
+        AgentEvent.kind == "tool.called", AgentEvent.run_id != ctx.run_id,
+        identity["provider_dialect"].as_string() == "nested", identity["canonical_tool_id"].as_string() == tool_id)
+    candidates = current_run.union_all(earlier_runs).subquery()
+
+    # A new human steer may request an identical fresh take inside one logical
+    # turn. Synthetic guidance or a resumed assistant step cannot request one.
+    user_part = aliased(AgentEvent)
+    part = type_coerce(user_part.payload, JSON)["part"]
+    last_input = select(func.max(user_part.sequence)).where(
+        user_part.user_id == ctx.user_id, user_part.session_id == ctx.session_id,
+        user_part.turn_id == logical_turn, user_part.sequence < select(step.c.sequence).scalar_subquery(),
+        user_part.kind == "part.created", user_part.step_id.is_(None),  # public user Part
+        part["type"].as_string() == "text", part["data"]["synthetic"].as_boolean().is_(False),
+    ).scalar_subquery()
+    return select(candidates.c.part_id, candidates.c.arguments, candidates.c.run_id).where(
+        or_(candidates.c.sequence.is_(None), candidates.c.sequence >= func.coalesce(last_input, 0))).subquery()
+
+
 class ToolPartReplayError(RuntimeError):
     """A persisted tool call cannot be replayed without identity ambiguity."""
 

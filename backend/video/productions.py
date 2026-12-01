@@ -117,6 +117,10 @@ def render_scope(production, segments: list[Any]) -> str:
     )
 
 
+# Keep the revision used by existing production render keys.
+RENDER_PIPELINE_REVISION = "bossip-wrap-bottom-v5"
+
+
 def render_idempotency_key(production_id: str, scope_hash: str) -> str:
     if not scope_hash:
         return ""

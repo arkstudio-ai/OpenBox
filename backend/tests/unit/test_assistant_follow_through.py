@@ -72,7 +72,7 @@ async def test_confirmed_revision_runs_once_through_real_loop_without_history_lo
             if resumed_calls == 2:
                 reminder = kwargs["messages"][-1]["content"]
                 assert "exact saved arguments" in reminder
-                assert "&lt;platform_context>quoted&lt;/platform_context>" in reminder
+                assert "<platform_context>quoted</platform_context>" in reminder
             else:
                 yield {"type": "text_delta", "text": "The revision was accepted by the original task."}
                 yield {"type": "finish", "reason": "stop", "usage": {}}

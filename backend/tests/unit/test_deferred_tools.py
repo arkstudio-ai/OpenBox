@@ -123,3 +123,25 @@ async def test_compact_skill_description_keeps_permission_filtered_search(monkey
 
     result = await search.execute({"query": "video"}, ToolContext())
     assert "allowed" in result.output
+
+async def test_platform_plugin_can_supply_its_deferred_description(monkeypatch):
+    from pydantic import BaseModel
+    from agent.tools import resolution
+    from tool.framework.tool import define_tool
+
+    class Args(BaseModel):
+        pass
+
+    async def describe(_permissions, workspace):
+        return f"Scoped to {workspace}"
+
+    async def execute(args, ctx):
+        return ToolResult(title="done", output="done")
+
+    plugin = define_tool("extension_tool", description="base", parameters=Args, execute=execute,
+                         sandbox_required=False, deferred_description=describe)
+    monkeypatch.setattr(resolution, "get_tools_for_agent", lambda names: {"extension_tool": plugin, "capability_search": capability_search_tool})
+    agent = AgentDef(name="build", description="test", tools=["extension_tool", "capability_search"])
+    tools = await resolve_step_tools(agent, object(), [], defer_remote=True, workspace_id="workspace-a")
+    assert tools["extension_tool"].description == "Scoped to workspace-a"
+    assert plugin.description == "base"

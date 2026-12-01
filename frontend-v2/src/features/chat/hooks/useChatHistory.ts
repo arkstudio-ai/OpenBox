@@ -10,7 +10,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import { useApiErrorMessage } from "@/shared/hooks/useApiErrorMessage"
 import { toast } from "@/shared/ui/Toast"
 import { chatKeys } from "../api/keys"
-import { isHistoryCursorGone, loadOlderHistory, useLiveHistory, useMessagesQuery, useUserId } from "../api/messages"
+import { type PausedInput, cancelPendingInput, isHistoryCursorGone, loadOlderHistory, useLiveHistory, useMessagesQuery, useUserId } from "../api/messages"
 import { useStreamStore } from "../stores/stream"
 
 export function useChatHistory(sessionId: string, live: boolean) {
@@ -51,9 +51,28 @@ export function useChatHistory(sessionId: string, live: boolean) {
     })
   }, [sessionId, reset, errorMessage])
 
+  // An Inbox receipt never serves as a transcript cursor. Show the newest
+  // pending snapshot even when the last fetch was a live catch-up.
+  const latest = liveQ.dataUpdatedAt > messagesQ.dataUpdatedAt ? liveQ.data : messagesQ.data
+  const pausedInputs = latest?.paused_inputs
+  useEffect(() => {
+    for (const item of pausedInputs ?? []) {
+      if (item.client_message_id) useStreamStore.getState().dropOptimistic(sessionId, item.client_message_id)
+    }
+  }, [pausedInputs, sessionId])
+  const withdraw = async (item: PausedInput) => {
+    try {
+      await cancelPendingInput(sessionId, item.id)
+    } catch (error) {
+      toast("error", errorMessage(error))
+    } finally {
+      await qc.invalidateQueries({ queryKey: chatKeys.messages(userId, sessionId) })
+    }
+  }
+
   const paging = useStreamStore((s) => s.history.get(sessionId))
   return {
-    messagesQ,
+    messagesQ, pausedInputs, withdraw,
     hasMore: paging?.hasMore ?? false,
     loadingOlder: paging?.loadingOlder ?? false,
     loadOlder,

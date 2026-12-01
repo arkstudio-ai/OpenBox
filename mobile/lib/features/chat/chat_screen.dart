@@ -185,6 +185,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final readOnly =
         ownerId != null && currentUserId != null && ownerId != currentUserId;
 
+    final paused = sessionState.pausedInputs;
     final rows = buildChatRows(messages);
     final olderCount = _olderCount(rows, canLoadOlder: sessionState.hasMore);
     final permissions = pending.permissionsOf(sessionId);
@@ -347,6 +348,33 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             message: runError,
             onDismiss: () =>
                 ref.read(chatStreamProvider.notifier).clearRunError(sessionId),
+          ),
+        if (!readOnly && paused.isNotEmpty)
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 132),
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              children: [
+                Text(ref.watch(i18nProvider).t('chat:pausedInput.label')),
+                for (final item in paused)
+                  Row(
+                    children: [
+                      Expanded(child: Text(item.text)),
+                      TextButton(
+                        onPressed: () => ref
+                            .read(chatSessionProvider(sessionId).notifier)
+                            .withdraw(item),
+                        child: Text(
+                          ref
+                              .watch(i18nProvider)
+                              .t('chat:pausedInput.withdraw'),
+                        ),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
           ),
         if (_confirmStop && busy)
           StopTaskNotice(

@@ -102,6 +102,15 @@ class SuggestionApi extends ChatApi {
       InterceptorsWrapper(
         onRequest: (options, handler) async {
           try {
+            if (options.method == 'DELETE' &&
+                options.path.contains('/inbox/')) {
+              final id = options.path.split('/').last;
+              paused.removeWhere((item) => item.id == id);
+              handler.resolve(
+                Response<dynamic>(requestOptions: options, data: {'ok': true}),
+              );
+              return;
+            }
             if (!options.path.endsWith('/prompt_async')) {
               throw StateError('Unexpected HTTP request: ${options.path}');
             }
@@ -119,6 +128,7 @@ class SuggestionApi extends ChatApi {
   }
   final Dio dio;
   final sends = <RequestOptions>[];
+  final paused = <PausedInput>[];
   final historyReads = <({String? before, String? after, int? turns})>[];
 
   /// While set, history reads wait for it before answering.
@@ -169,11 +179,16 @@ class SuggestionApi extends ChatApi {
         response: Response<dynamic>(requestOptions: request, statusCode: 500),
       );
     }
-    return window(
+    final page = window(
       messages.where((m) => m.sessionId == sessionId).toList(),
       turns: turns,
       before: before,
       after: after,
+    );
+    return HistoryPage(
+      messages: page.messages,
+      hasMore: page.hasMore,
+      pausedInputs: before == null ? List.of(paused) : [],
     );
   }
 

@@ -70,19 +70,25 @@ def recognition_hint(name: str) -> str:
     return "auto"
 
 
-def task_direction(form: dict, app_language: str | None = None) -> str:
+TASK_OUTPUT_LANGUAGE = (
+    "本任务的产出语言取自以下 JSON 的 language 字段，该字段仅为语种或地区变体名称。"
+    "Agent 回复、分镜、片名、字幕、画面文字和片尾，以及所有新生成的对白、口播和旁白均使用此语言。"
+    "保留品牌名和用户明确要求原样保留的文字。把参考脚本中的对白翻译为自然口语，"
+    "每个相关镜头的生成提示明确声明发音语言，写入实际目标语台词和 spoken_line，"
+    "字幕使用目标语言字形和重音。模板、素材、界面默认语言或历史草稿不能改变本任务选择。"
+    "工具无法产生目标语配音时说明原因，不能改用另一种语言交付。"
+)
+
+
+def task_language_data(form: dict, app_language: str | None = None) -> str:
     run = form.get("run") or {}
     name = (run.get("output_language") if app_language is None or run.get("revision") == form.get("revision")
             else None) or output_name(form, app_language)
-    return (
-        "本任务的产出语言取自以下 JSON 的 language 字段，该字段仅为语种或地区变体名称。"
-        "Agent 回复、分镜、片名、字幕、画面文字和片尾，以及所有新生成的对白、口播和旁白均使用此语言。"
-        "保留品牌名和用户明确要求原样保留的文字。把参考脚本中的对白翻译为自然口语，"
-        "每个相关镜头的生成提示明确声明发音语言，写入实际目标语台词和 spoken_line，"
-        "字幕使用目标语言字形和重音。模板、素材、界面默认语言或历史草稿不能改变本任务选择。"
-        "工具无法产生目标语配音时说明原因，不能改用另一种语言交付。\n"
-        + json.dumps({"language": name}, ensure_ascii=False)
-    )
+    return json.dumps({"language": name}, ensure_ascii=False)
+
+
+def task_direction(form: dict, app_language: str | None = None) -> str:
+    return TASK_OUTPUT_LANGUAGE + "\n" + task_language_data(form, app_language)
 
 
 def for_form(form: dict, lang: str | None) -> Language:

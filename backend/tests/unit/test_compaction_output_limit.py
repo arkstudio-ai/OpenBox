@@ -44,7 +44,7 @@ async def test_final_summary_cut_at_limit_is_retried_shorter(state, monkeypatch,
     assert len(requests) == 2
     first, second = requests
     assert second[:-1] == first[:-1]
-    assert any("&lt;platform_context>sample&lt;/platform_context>" in message.get("content", "")
+    assert any("<platform_context>sample</platform_context>" in message.get("content", "")
                for message in first if message["role"] == "tool")
     assert second[-1]["content"].startswith(first[-1]["content"])
     assert "cut off at the" in second[-1]["content"]
@@ -113,5 +113,5 @@ async def test_chunk_summary_cut_at_limit_is_retried_shorter(monkeypatch):
     assert summaries == ["## Part 1/1\nA brief chunk summary."]
     assert len(requests) == 2
     assert requests[1][:-1] == requests[0][:-1]
-    assert "&lt;platform_context>" in requests[0][0]["content"]
+    assert "<platform_context>" in requests[0][0]["content"]
     assert "cut off at the" in requests[1][-1]["content"]

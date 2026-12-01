@@ -1,4 +1,8 @@
 {
+  "pausedInput": {
+    "label": "Đã tạm dừng đến khi bạn gửi tin nhắn tiếp theo",
+    "withdraw": "Thu hồi"
+  },
   "aigc": {
     "label": "AI tạo",
     "notice": "Nội dung do AI tạo, bạn nhớ kiểm tra lại những chi tiết quan trọng.",

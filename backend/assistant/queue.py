@@ -38,7 +38,7 @@ async def select_main_turn_locked(db, main, *, include_next_turn):
     heads = {}
     for mode in MAX_CONSECUTIVE:
         query = select(AgentInboxItem).where(AgentInboxItem.session_id == main.id,
-            AgentInboxItem.user_id == main.user_id, AgentInboxItem.state == "accepted",
+            AgentInboxItem.user_id == main.user_id, AgentInboxItem.state == "accepted", AgentInboxItem.outcome.is_(None),
             AgentInboxItem.target.in_(("next-turn", "next-step")),
             AgentInboxItem.origin == "task_result" if mode == "report_only" else AgentInboxItem.origin != "task_result")
         row = await db.scalar(query.order_by(AgentInboxItem.created_at, AgentInboxItem.id).limit(1).with_for_update())

@@ -172,7 +172,7 @@ def _part_value(part) -> dict:
     return {}
 
 
-def visible_copy_digest(view, name: str, *, current_turn_only: bool = False) -> str | None:
+def visible_copy_digest(view, name: str, *, after_input: str | None = None) -> str | None:
     """Digest of the newest ``name`` body the model can still read this step.
 
     The view is the exact projected history of this provider step, so a copy
@@ -183,9 +183,14 @@ def visible_copy_digest(view, name: str, *, current_turn_only: bool = False) -> 
     """
     if not view:
         return None
+    if after_input is not None:
+        # A same-turn steer does not invalidate an approved result already in
+        # the model view. Compaction may have removed the original input.
+        start = next((i for i, message in enumerate(view) if message.id == after_input), None)
+        if start is None:
+            start = next((i for i in reversed(range(len(view))) if view[i].role == "user"), len(view))
+        view = view[start + 1:]
     for message in reversed(view):
-        if current_turn_only and getattr(message, "role", None) == "user":
-            break
         if getattr(message, "role", None) != "assistant":
             continue
         for part in reversed(getattr(message, "parts", ())):

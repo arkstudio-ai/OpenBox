@@ -104,9 +104,46 @@ async def test_probe_and_actual_body_keep_distinct_effects(probes, tool):
     result = await dispatch(hooks, prepared)
     assert not result.metadata.get("error")
     rows = await effects_for(ctx)
+    if tool is read_tool:
+        assert [r.url.path for r in sent] == ["/execute", "/read_file", "/execute"]
     assert {row.adapter for row in rows} == {"sandbox_preparation", "sandbox_tool"}
     assert len(rows) == 2 and all(row.state == "succeeded" for row in rows)
     assert sent[0].headers["X-OpenBox-Resource-Operation"] != sent[-1].headers["X-OpenBox-Resource-Operation"]
+
+
+@pytest.mark.parametrize("instruction_status", [200, 403])
+async def test_directory_rules_have_an_independent_read_only_desktop_scope(probes, instruction_status):
+    ctx, sent, permissions, respond = probes
+    args = {"file_path": "/workspace/fixture.txt"}
+    await new_tool_call(ctx, "read", args)
+    hooks = ToolHooks(ctx.session_id, ctx.user_id)
+    ctx._authorize_tool = hooks.authorize_tool
+
+    async def desktop(request):
+        response = await respond(request)
+        payload = json.loads(request.content)
+        if request.url.path == "/execute" and payload["command"].startswith("python3 -c "):
+            targets = json.loads(base64.b64decode(shlex.split(payload["command"])[-1]))
+            rows = json.loads(response.json()["stdout"])
+            for row, target in zip(rows, targets):
+                if target.get("instruction_root"):
+                    assert target["path"] == args["file_path"] and target["instruction_root"] == "/workspace"
+                    row["instruction_paths"] = ["/workspace/AGENTS.md"]
+            return httpx.Response(200, json={"exit_code": 0, "stderr": "", "stdout": json.dumps(rows)})
+        if request.url.path == "/read_file" and payload["path"] == "/workspace/AGENTS.md":
+            return httpx.Response(instruction_status, json={"content": "use the project palette"})
+        return response
+
+    ctx.sandbox._transport = httpx.MockTransport(desktop)
+    prepared = await hooks.prepare_execute("read", read_tool.execute, args, ctx, part_id=ctx.part_id, isolate_context=True)
+    result = await dispatch(hooks, prepared)
+    assert not result.metadata.get("error") and "fixture" in result.output
+    assert ("use the project palette" in result.output) == (instruction_status == 200)
+    assert any(call.get("allow_prompt") is False for call, _ in permissions)
+    rows = {r.operation: r for r in await effects_for(ctx)}
+    assert rows["permission_paths"].state == rows["tool_execute"].state == "succeeded"
+    assert rows["directory_instructions"].state == ("succeeded" if instruction_status == 200 else "failed")
+    assert all(r.url.path != "/list_files" for r in sent)
 
 
 @pytest.mark.parametrize("change", ["hold", "epoch", "journal"])

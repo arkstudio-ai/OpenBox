@@ -91,3 +91,19 @@ async def test_owner_list_and_detail_remain_available_only_in_the_current_worksp
     async with get_db_session() as db:
         (await db.get(WorkspaceMember, (w.workspace, w.owner))).status = "removed"
     assert (await w.client.get("/api/video-productions", headers=headers)).status_code == 403
+
+
+async def test_owner_can_open_production_detail_with_active_segments(production_world):
+    from db.models.video_production import VideoSegment
+
+    w = production_world
+    async with get_db_session() as db:
+        db.add(VideoSegment(id="segment-" + uuid4().hex, production_id=w.private.id, ordinal=1,
+                            script_text="hello", prompt="a restaurant", content_hash="sample",
+                            created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc)))
+    response = await w.client.get(f"/api/video-productions/{w.private.id}", headers=w.headers(w.owner))
+    assert response.status_code == 200
+    snapshot = response.json()
+    assert len(snapshot["segments"]) == 1
+    key = snapshot["render_idempotency_key"]
+    assert key.startswith(w.private.id + ":render:") and key.endswith(":bossip-wrap-bottom-v5")

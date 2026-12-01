@@ -42,6 +42,7 @@ class ChatSessionState {
     this.failed = false,
     this.hasMore = false,
     this.loadingOlder = false,
+    this.pausedInputs = const [],
   });
 
   final bool loading;
@@ -56,6 +57,7 @@ class ChatSessionState {
 
   /// The page before the oldest loaded message is being fetched.
   final bool loadingOlder;
+  final List<PausedInput> pausedInputs;
 
   ChatSessionState copyWith({
     bool? loading,
@@ -63,12 +65,14 @@ class ChatSessionState {
     bool? failed,
     bool? hasMore,
     bool? loadingOlder,
+    List<PausedInput>? pausedInputs,
   }) => ChatSessionState(
     loading: loading ?? this.loading,
     session: session ?? this.session,
     failed: failed ?? this.failed,
     hasMore: hasMore ?? this.hasMore,
     loadingOlder: loadingOlder ?? this.loadingOlder,
+    pausedInputs: pausedInputs ?? this.pausedInputs,
   );
 }
 
@@ -401,9 +405,11 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
         if (withSession) _readSession(),
       ]);
       if (_disposed || sequence != _fetchSequence) return;
+      final page = results[0] as HistoryPage;
       ref
           .read(chatStreamProvider.notifier)
-          .mergeHistory(_sessionId, (results[0] as HistoryPage).messages);
+          .mergeHistory(_sessionId, page.messages);
+      _showPausedInputs(page.pausedInputs);
       if (sessionRead != null &&
           _applySession(results[1] as Session, statusAtStart, sessionRead)) {
         // The run ended and no frame said so: reload once, as it would have.
@@ -472,7 +478,21 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
       takeHasMore = true;
     }
     store.mergeHistory(_sessionId, page.messages);
-    if (takeHasMore) state = state.copyWith(hasMore: page.hasMore);
+    _showPausedInputs(
+      page.pausedInputs,
+      hasMore: takeHasMore ? page.hasMore : state.hasMore,
+    );
+  }
+
+  void _showPausedInputs(List<PausedInput> inputs, {bool? hasMore}) {
+    for (final item in inputs) {
+      final clientId = item.clientMessageId;
+      if (clientId != null)
+        ref
+            .read(chatStreamProvider.notifier)
+            .dropOptimistic(_sessionId, clientId);
+    }
+    state = state.copyWith(pausedInputs: inputs, hasMore: hasMore);
   }
 
   /// A session read landed. One that started before a read already applied
@@ -676,6 +696,19 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
   Future<void> reload() async {
     state = state.copyWith(loading: true, failed: false);
     await _refetch();
+  }
+
+  Future<void> withdraw(PausedInput item) async {
+    try {
+      await ref.read(chatApiProvider).withdraw(_sessionId, item.id);
+    } catch (error) {
+      if (!_disposed)
+        ref
+            .read(toastProvider.notifier)
+            .error(errorText(ref.read(i18nProvider), error));
+    } finally {
+      if (!_disposed) await _refetch();
+    }
   }
 
   /// Cancel running/queued/waiting work only after the server accepts it.

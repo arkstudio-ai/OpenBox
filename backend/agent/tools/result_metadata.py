@@ -27,9 +27,10 @@ PERSISTED_TOOL_METADATA_KEYS = frozenset({
     # Validation tools use these to stop an unchanged retry immediately while
     # still replaying the original, structured result in full to the model.
     "validation_failed", "retry_requires_changed_args", "failure_code",
-    "do_not_retry", "outcome_unknown", "manual_review", "operation_key",
+    "do_not_retry", "outcome_unknown", "manual_review", "operation_key", "interrupted_batch",
+    "job_id", "provider_task_id", "pending",
     "asset_id", "asset_ids", "requested_count", "received_count", "missing_count",
-    "completed_count", "failed_count", "remaining_count",
+    "completed_count", "failed_count", "remaining_count", "pending_count", "unknown_count", "returned_count",
     "max_batch_calls", "requested_calls",
     # Skill body digest and the unchanged-reload marker: later steps decide
     # from these whether a body is still in context (tool/skill_tool.py, A5/A6).

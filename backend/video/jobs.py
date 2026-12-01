@@ -312,6 +312,24 @@ async def existing_job_for_key(ctx: ToolContext, kind: str, idempotency_key: str
         ).scalar_one_or_none()
 
 
+async def interrupted_batch_generations(ctx: ToolContext, request_hash: str):
+    """Paid shots from an interrupted batch or a prior run serving this same user input."""
+    from sqlalchemy import JSON, type_coerce
+    from db.base import get_db_session
+    from db.models.video_job import VideoJob
+    from session.tool_part_identity import interrupted_nested_inputs
+
+    sources = interrupted_nested_inputs(ctx, "video_generate").c
+    query = select(VideoJob).where(
+        VideoJob.user_id == ctx.user_id, VideoJob.session_id == ctx.session_id,
+        VideoJob.project_id == (ctx.project_id or None), VideoJob.kind == "segment",
+        VideoJob.request_hash == request_hash, sources.arguments["idempotency_key"].as_string() == VideoJob.idempotency_key,
+        type_coerce(VideoJob.request_data, JSON)["submit_run_id"].as_string() == sources.run_id,
+    ).order_by(VideoJob.created_at)
+    async with get_db_session() as db:
+        return (await db.scalars(query)).unique().all()
+
+
 async def owned_job(job_id: str, ctx: ToolContext, kind: str):
     from db.base import get_db_session
     from db.models.video_job import VideoJob

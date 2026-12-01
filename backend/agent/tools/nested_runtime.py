@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Callable, Sequence
@@ -24,6 +25,8 @@ from agent.tools.scheduler import ScheduledToolCall, ToolCallPreparation, run_or
 from models.message import ToolPartData, ToolStatus
 from tool.framework.tool import ToolContext, ToolResult
 
+
+log = logging.getLogger(__name__)
 
 _NESTED_BINDING_DIGEST = hashlib.sha256(
     b"openbox:nested-tool-runtime:v1"
@@ -115,13 +118,28 @@ class NestedToolRuntime:
                         metadata={**(previous.data.get("metadata") or {}),
                             "error": previous.data.get("status") == ToolStatus.ERROR})
                     call.persisted = call.committed = True
-                    return
+                    metadata = call.direct_result.metadata
+                    if not (metadata.get("outcome_unknown") or metadata.get("pending")
+                            or metadata.get("recovery_code") == "tool_outcome_unknown"):
+                        return
                 if previous.data.get("status") == ToolStatus.RUNNING:
                     # The original attempt may already have submitted an external
                     # effect. Leave its durable status intact during readmission.
                     call.part.status = ToolStatus.RUNNING
                     call.persisted = True
-                    return
+        if call.committed or call.part.status == ToolStatus.RUNNING:
+            receipt = await self._interrupted_receipt(call)
+            if receipt is not None:
+                if call.direct_result and call.direct_result.metadata.get("interrupted_batch"):
+                    receipt.metadata["interrupted_batch"] = True
+                await self._save_result(call, receipt)
+            elif call.direct_result is None:
+                call.direct_result = _blocked("Earlier dispatch pending reconciliation",
+                    "This call already started. Its outcome is unknown. Do not retry automatically.",
+                    "nested_outcome_unknown")
+                call.direct_result.metadata.update(outcome_unknown=True, do_not_retry=True)
+                call.committed = True  # Fenced recovery still owns the running slot.
+            return
         await self._save(call, is_new=previous is None)
         call.persisted = True
 
@@ -207,23 +225,16 @@ class NestedToolRuntime:
     async def _aborted_before_dispatch(self, call):
         if not call.persisted:
             await self._claim_slot(call)
-        if not call.committed:
+        if not call.committed and call.direct_result is None:
             if call.hook_prepared is not None:
                 await self.hooks.abandon_execute(call.hook_prepared)
                 call.hook_prepared = None
-            if call.part.status == ToolStatus.RUNNING:
-                call.direct_result = _blocked("Earlier dispatch pending reconciliation",
-                    "The earlier dispatch has no terminal receipt.", "nested_outcome_unknown")
-                call.direct_result.metadata["outcome_unknown"] = True
-                call.committed = True  # Leave the existing slot for fenced recovery.
-                return call
             call.direct_result = _blocked("Tool call aborted before dispatch",
                                           "Tool call aborted before dispatch.", "aborted_before_dispatch")
         return call
 
     def _scheduled_call(self, call, commit):
         async def prepare():
-            await self._prepare(call)
             if call.direct_result is not None:
                 return ToolCallPreparation.ready(call)
             return ToolCallPreparation.dispatch(partial(self._dispatch, call))
@@ -264,6 +275,10 @@ class NestedToolRuntime:
                 metadata={"error": True, "failure_code": "nested_missing_result"},
             )
 
+        await self._save_result(call, result)
+        return result
+
+    async def _save_result(self, call: _NestedCall, result: ToolResult) -> None:
         from agent.tools.result_metadata import persisted_tool_metadata
 
         failed = bool(result.metadata.get("error") or result.metadata.get("blocked"))
@@ -273,30 +288,44 @@ class NestedToolRuntime:
         call.part.error = result.output if failed else None
         call.part.metadata = persisted_tool_metadata(result.metadata)
         await self._save(call, is_new=False)
+        call.direct_result = result
         call.committed = True
-        return result
 
-    async def _close_canceled(self, calls: Sequence[_NestedCall]) -> None:
+    async def _interrupted_receipt(self, call):
+        read_receipt = getattr(self._tool(call), "interrupted_receipt", None)
+        if read_receipt is None:
+            return None
+        try:
+            return await read_receipt(call.args, self.ctx, call.part.id)
+        except Exception as exc:
+            log.warning("Interrupted %s receipt unavailable: %s", call.tool_id, type(exc).__name__)
+            return None
+
+    async def _close_interrupted(self, calls: Sequence[_NestedCall], *, batch: bool = False) -> None:
+        from session.agent_event_log import RECOVERY_ERRORS, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN
+
         for call in calls:
             if call.hook_prepared is not None:
                 await self.hooks.abandon_execute(call.hook_prepared)
-            if call.committed:
+            if not call.persisted or (call.committed and call.hook_outcome is None):
                 continue
-            if not call.persisted:
-                continue
-            call.part.status = ToolStatus.ERROR
-            call.part.title = "Nested tool canceled"
-            call.part.error = "Nested tool execution was canceled before commit."
-            call.part.metadata = {
-                "blocked": True,
-                "failure_code": "nested_tool_canceled",
-            }
             try:
-                await self._save(call, is_new=False)
-            except Exception:
-                # A stale generation cannot close its Part; run-scoped tail
-                # repair owns that exact recovery transition.
-                pass
+                result = call.direct_result or (call.hook_outcome.result if call.hook_outcome else None)
+                started = call.part.status == ToolStatus.RUNNING
+                if result is None and started:
+                    result = await self._interrupted_receipt(call)
+                if result is None:
+                    code = TOOL_OUTCOME_UNKNOWN if started else TOOL_NOT_STARTED
+                    result = ToolResult(title="Tool outcome unknown" if started else "Tool call not started",
+                        output=RECOVERY_ERRORS[code], metadata={"error": True, "failure_code": code,
+                            "outcome_unknown": started, "do_not_retry": started})
+                # Paid adapters can correlate a later model call with this interrupted batch.
+                if batch:
+                    result.metadata["interrupted_batch"] = True
+                await self._save_result(call, result)
+            except Exception as exc:
+                # An expired fence leaves the slot with run-scoped tail repair.
+                log.warning("Interrupted child %s deferred to recovery: %s", call.part.id, type(exc).__name__)
 
     async def execute_sequence(
         self,
@@ -358,7 +387,7 @@ class NestedToolRuntime:
                     results.append(await self._commit(call))
             return results
         except BaseException:
-            await self._close_canceled(calls)
+            await self._close_interrupted(calls)
             raise
 
     async def execute_batch(
@@ -366,28 +395,36 @@ class NestedToolRuntime:
         invocations: Sequence[tuple[str, dict[str, Any]]],
     ) -> list[ToolResult]:
         """Prepare in order, run safe bodies concurrently, commit in order."""
-        from tool.framework.batch import image_batch_rejection, image_call_count
+        from tool.framework.batch import batch_counts, batch_progress, image_batch_rejection, image_call_count
         rejected = image_batch_rejection(sum(image_call_count(tool_id, args, self.ctx._tool_execution_lookup)
                                               for tool_id, args in invocations))
         if rejected is not None:
             return [rejected for _ in invocations]
         calls = [self._new_call(index, tool_id, args) for index, (tool_id, args) in enumerate(invocations)]
         results = []
-        failed = 0
 
         async def commit(call):
-            nonlocal failed
             result = await self._commit(call)
             results.append(result)
-            failed += bool(result.metadata.get("error") or result.metadata.get("blocked"))
-            await self.ctx.update_output(
-                f"Batch: {len(results) - failed} completed, {failed} failed, "
-                f"{len(calls) - len(results)} remaining.\n{result.title}\n{result.output[-1000:]}"
-            )
+            progress = batch_progress(batch_counts(results, len(calls)))
+            await self.ctx.update_output(f"{progress}.\n{result.title}\n{result.output[-1000:]}")
 
         try:
-            await run_ordered_tool_calls([self._scheduled_call(call, commit) for call in calls], self.ctx.abort)
+            # Complete ordered authorization before sending any child's side effect.
+            for call in calls:
+                if self.ctx.abort.is_set():
+                    break
+                await self._prepare(call)
+            if any(not call.committed and call.direct_result is not None for call in calls):
+                for call in calls:
+                    if call.direct_result is None and call.hook_prepared is not None:
+                        await self.hooks.abandon_execute(call.hook_prepared)
+                        call.hook_prepared = None
+                        call.direct_result = _blocked("Batch not authorized",
+                            "A child failed preflight. No new batch tool was dispatched.", "batch_not_authorized")
+            await run_ordered_tool_calls([self._scheduled_call(call, commit) for call in calls], self.ctx.abort,
+                                         cancel_on_failure=True)
             return results
         except BaseException:
-            await self._close_canceled(calls)
+            await self._close_interrupted(calls, batch=True)
             raise

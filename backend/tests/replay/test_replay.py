@@ -111,9 +111,8 @@ async def test_each_step_builds_its_bound_tool_schemas_once(state, monkeypatch, 
 REPAIR_TEXT = "Replay test: the review repair mode is active from the second step on."
 
 
-async def test_stable_prompt_prefix_moves_run_state_out_of_the_system_prompt(state, monkeypatch, tmp_path):
+async def test_review_policy_stays_in_the_system_role(state, monkeypatch, tmp_path):
     """Repair instructions change at step two while the history remains a stable prefix."""
-    from agent.prompts.layout import STEP_CONTEXT_OPEN
     monkeypatch.setattr("assistant.review_repair.repair_mode", lambda parts: "replay" if parts else None)
     monkeypatch.setattr("assistant.review_repair.permits_tool", lambda mode, tool_id: True)
     monkeypatch.setattr("assistant.review_repair.instruction", lambda mode: REPAIR_TEXT)
@@ -124,13 +123,10 @@ async def test_stable_prompt_prefix_moves_run_state_out_of_the_system_prompt(sta
     systems = [messages[0] for messages in requests]
     assert all(system["role"] == "system" for system in systems)
     assert REPAIR_TEXT not in systems[0]["content"]
-    assert all(system == systems[0] for system in systems)
-    assert not any(STEP_CONTEXT_OPEN in str(message.get("content")) for message in requests[0])
+    assert all(REPAIR_TEXT in system["content"] for system in systems[1:])
     for before, after in zip(requests, requests[1:]):
-        blocks = [message for message in after if STEP_CONTEXT_OPEN in str(message.get("content"))]
-        assert len(blocks) == 1 and blocks[0]["role"] == "user"
-        assert REPAIR_TEXT in blocks[0]["content"]
-        assert after[:len(before)] == before
+        assert after[1:len(before)] == before[1:]
+        assert all(REPAIR_TEXT not in str(message.get("content")) for message in after[1:])
 
 
 async def test_the_loop_scopes_resident_tool_promotion_to_the_sessions_workspace(state, monkeypatch, tmp_path):

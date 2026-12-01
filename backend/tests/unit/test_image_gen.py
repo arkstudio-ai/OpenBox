@@ -468,20 +468,26 @@ async def _seed_image_run(prefix: str):
     from db.models.project import Project
     from db.models.session import Session
     from db.models.user import User
+    from db.models.workspace import Workspace
 
     suffix = uuid4().hex[:12]
     user, project, session = (f"{prefix}-{kind}-{suffix}" for kind in ("user", "project", "session"))
+    workspace = f"{prefix}-workspace-{suffix}"
     now = datetime.now(timezone.utc)
     async with get_db_session() as db:
         db.add(User(id=user, username=user, created_at=now, updated_at=now))
-        db.add(Project(id=project, user_id=user, name="Image errors", slug=f"image-{suffix}",
+        await db.flush()
+        db.add(Workspace(id=workspace, owner_user_id=user, name="Images", created_at=now, updated_at=now))
+        await db.flush()
+        db.add(Project(id=project, workspace_id=workspace, user_id=user, name="Image errors", slug=f"image-{suffix}",
                        created_at=now, updated_at=now))
-        db.add(Session(id=session, user_id=user, project_id=project, status="idle",
+        await db.flush()
+        db.add(Session(id=session, workspace_id=workspace, user_id=user, project_id=project, status="idle",
                        created_at=now, updated_at=now))
     lease = await driver.reserve_run(session, user)
 
     def context(part_id: str) -> ToolContext:
-        return ToolContext(user_id=user, project_id=project, session_id=session,
+        return ToolContext(user_id=user, workspace_id=workspace, project_id=project, session_id=session,
                            message_id="message-image", part_id=part_id, run_id=lease.run_id,
                            run_generation=lease.generation, _assert_current=lease.assert_current)
 

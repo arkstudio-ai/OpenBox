@@ -33,6 +33,19 @@ def _compaction_resume(user):
         for part in user.parts)
 
 
+def _needs_turn_inputs(messages, latest):
+    if _compaction_resume(latest):
+        return True
+    if latest is None or not any(isinstance(part, TextPart) and (part.synthetic or part.origin_ref.get("inbox_id"))
+                                 for part in latest.parts):
+        return False
+    # A steer or system continuation may follow a selection in this turn. The
+    # fenced Driver, not the user-role message sequence, identifies the turn.
+    return any(message.role == "user" and message is not latest
+               and (_compaction_resume(message) or any(_selected(part) for part in message.parts))
+               for message in messages)
+
+
 def _selected_parts(messages):
     """The latest user input may contain several messages claimed at the same Inbox boundary."""
     tail = next((i for i in reversed(range(len(messages))) if getattr(messages[i], "role", None) == "user"), None)
@@ -161,7 +174,7 @@ async def _instructions(ctx, part, loaded, messages):
             refusal = await ctx._authorize_tool("skill", {"skill": name}, ctx=ctx, check_only=True, input_reference=True)
             if refusal is not None and not refusal.metadata.get("approval_required"):
                 continue
-            if visible_copy_digest(messages, name, current_turn_only=True):
+            if visible_copy_digest(messages, name, after_input=part.message_id or ""):
                 already_approved.add(name)
             elif refusal is None:
                 allowed.append(name)
@@ -224,14 +237,13 @@ async def _check_body_budget(ctx, bodies):
 
     # The callback can project the same authorized bytes more than once while
     # freezing a request. Only reuse the count for those exact rendered strings.
-    from agent.prompts.layout import quote_platform_tags
     texts = tuple(body.output for body in bodies.values())
     previous = plugin_state(ctx, "skill.selection_measurement")
     if previous is not None and previous[0] == texts:
         tokens = previous[1]
     else:
         def count():
-            content = quote_platform_tags("\n\n".join(texts))
+            content = "\n\n".join(texts)
             return proxy_token_count(json.dumps(content, ensure_ascii=False)[1:-1])
 
         tokens = await asyncio.to_thread(count)
@@ -247,27 +259,37 @@ class SelectedSkillProjection:
 
     def needs_refresh(self, messages):
         latest = next((m for m in reversed(messages) if getattr(m, "role", None) == "user"), None)
-        return _compaction_resume(latest) or bool(_selected_parts(messages))
+        return _needs_turn_inputs(messages, latest) or bool(_selected_parts(messages))
+
+    def request_needs_refresh(self, ctx):
+        return plugin_state(ctx, "skill.selection_present", False)
 
     async def project(self, messages, *, ctx=None, session_id=None, user_id=None, for_compaction=False):
-        if ctx is not None and plugin_state(ctx, "skill.selection_approvals"):
+        if ctx is None:
+            return messages
+        if plugin_state(ctx, "skill.selection_approvals"):
             set_plugin_state(ctx, "skill.selection_approvals", {})
-        if ctx is None or for_compaction:
+        if for_compaction:
+            set_plugin_state(ctx, "skill.selection_present", False)
             return messages
         if plugin_state(ctx, "skill.selected"):
             set_plugin_state(ctx, "skill.selected", {})
         loaded = {}
         additions = {}
         latest = next((m for m in reversed(messages) if getattr(m, "role", None) == "user"), None)
-        if _compaction_resume(latest) and latest.session_id == ctx.session_id:
+        if (_needs_turn_inputs(messages, latest) and latest.session_id == ctx.session_id
+                and ctx.run_id and ctx.run_generation):
             from agent.inbox import current_run_input_texts
             inputs = await current_run_input_texts(ctx.session_id, ctx.user_id, ctx.run_id, ctx.run_generation)
             selected = [(latest, part) for part in inputs if _selected(part)]
         else:
             selected = _selected_parts(messages)
+        selected = [(user, part) for user, part in selected
+                    if part.origin_ref.get("actor_user_id") == ctx.user_id and user.session_id == ctx.session_id]
+        # A continuation can recover selected input from its fenced turn. The
+        # continuation marker alone carries no evidence to recheck at dispatch.
+        set_plugin_state(ctx, "skill.selection_present", bool(selected))
         for user, part in selected:
-            if part.origin_ref.get("actor_user_id") != ctx.user_id or user.session_id != ctx.session_id:
-                continue
             text = await _instructions(ctx, part, loaded, messages)
             if text:
                 additions.setdefault(user.id, []).append(TextPart(text=text))

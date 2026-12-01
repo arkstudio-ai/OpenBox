@@ -182,6 +182,10 @@ REQUIRED = (
     ("the assistant tool catalogue", "assistant", _has("tool_catalogs", "assistant")),
     ("the image tool catalogue", "image", _has("tool_catalogs", "image")),
     ("the paid image effect reconciler", "image", lambda r: "image_gen" in r.effect_reconcilers),
+    *_catalog_roles("trends", "trends", "the trends tools"),
+    *_catalog_roles("publish", "publish", "the publishing tools"),
+    *_catalog_roles("publish.douyin", "publish", "the Douyin publishing tools"),
+    *_catalog_roles("autopilot", "autopilot", "the marketing automation tools"),
     *_catalog_roles("video", "video", "the video tool catalogue", "activity_reader"),
     ("the owned deliverable asset lookup", "platform.tool_packs",
      lambda r: any(item.name == "platform.delivery" and callable(getattr(item, "deliverable_asset_ids", None))

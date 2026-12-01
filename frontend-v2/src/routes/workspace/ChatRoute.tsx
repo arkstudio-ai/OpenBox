@@ -197,6 +197,7 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
   onSend?: (context: { empty: boolean }) => void
 }) {
   const { t: templateText } = useTranslation("skills")
+  const { t } = useTranslation("chat")
   const currentUserId = useAuthStore((state) => state.user?.id)
   useChatEvents(sessionId, chatEventSurface(assistant, realtimeSurface))
   // A voice call's words land here before the assistant gets to them.
@@ -240,6 +241,7 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
   }, [messagesQ.error, errorMessage])
 
   const messages = useStreamStore((s) => s.messages.get(sessionId) ?? EMPTY_MESSAGES)
+  const paused = chatHistory.pausedInputs
   const turns = useMemo(() => mergeTurns(messages), [messages])
   const historyScrollRef = useRef<HTMLDivElement>(null)
   // A tool part left as "running" is the fallback signal for busy, but only
@@ -364,6 +366,15 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
           }}>{templateText(searchParams.has("reviseTemplate") ? "mediaTemplates.revise" : "mediaTemplates.make")}</button>
         </div>}
       {aside?.({ fill: extras.fill, quiet: extras.quiet })}
+      {!readOnly && paused && paused.length > 0 && (
+        <section className="mx-auto max-h-36 w-full max-w-3xl overflow-y-auto px-4 text-sm">
+          <p className="text-muted-foreground">{t("pausedInput.label")}</p>
+          {paused.map((item) => <div key={item.id} className="flex items-center justify-between gap-3 py-1">
+            <span className="min-w-0 whitespace-pre-wrap break-words">{item.text}</span>
+            <button type="button" className="shrink-0 underline" onClick={() => void chatHistory.withdraw(item)}>{t("pausedInput.withdraw")}</button>
+          </div>)}
+        </section>
+      )}
       <ComposerAccess readOnly={readOnly}>
         <Composer
           key={sessionId}

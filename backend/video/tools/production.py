@@ -1469,7 +1469,7 @@ def _rejected_submission_result(job_id: str, detail: dict, *, blocked: bool = Fa
                "Video submission blocked after rejection" if blocked else
                "Video model unavailable" if unavailable else "Video generation request rejected"),
         output="\n".join(lines),
-        metadata={**detail, "job_id": job_id, "status": "failed", "error": True,
+        metadata={**detail, **_submission_flags("failed", ambiguous=ambiguous), "job_id": job_id, "status": "failed",
                   "do_not_resubmit": True, "submission_blocked": blocked},
     )
 
@@ -1528,6 +1528,24 @@ async def _execute_list(ctx: ToolContext) -> ToolResult:
         "The prompts and shot numbers are the confirmed storyboard; do not ask the person for it again.")
     return ToolResult(title=f"{len(jobs)} video job(s) in this conversation", output="\n".join(lines),
                       metadata={"jobs": rows})
+
+
+def _submission_flags(status: str, *, ambiguous: bool) -> dict:
+    if ambiguous:
+        return {"outcome_unknown": True, "error": True, "do_not_retry": True}
+    if status in _IN_FLIGHT_STATUSES:
+        return {"pending": True, "do_not_retry": True}
+    if status in {"failed", "cancelled"}:
+        return {"error": True}
+    return {}
+
+
+def _job_flags(job):
+    rejected = (job.result_data or {}).get("submit_error") or {}
+    ambiguous = (job.status == "submitting" and not job.provider_task_id
+                 or rejected.get("submission_outcome") == "ambiguous"
+                 or (job.error or "").startswith("Submission outcome may be ambiguous;"))
+    return _submission_flags(job.status, ambiguous=ambiguous)
 
 
 async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResult:
@@ -1729,6 +1747,10 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             # Same-key reconciliation takes precedence over a different take
             # still running with identical content (possibly in another chat).
             admitted = await video_jobs.existing_job_for_key(ctx, "segment", args.idempotency_key or "")
+            if admitted is None and ctx.run_id:
+                earlier = await video_jobs.interrupted_batch_generations(ctx, request_hash)
+                if earlier:
+                    return _existing_video_receipt(earlier)
             if (
                 prompt_hash
                 and admitted is None
@@ -1750,7 +1772,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                         ),
                         metadata={
                             "job_id": running.id,
-                            "status": running.status,
+                            "status": running.status, **_job_flags(running),
                             "duplicate_in_flight": True,
                         },
                     )
@@ -1803,7 +1825,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     metadata={
                         "job_id": job.id,
                         "status": job.status,
-                        "idempotent_reuse": True,
+                        "idempotent_reuse": True, **_job_flags(job),
                         "ambiguous_submit": ambiguous_submit,
                     },
                 )
@@ -1931,7 +1953,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     "job_id": job.id,
                     "status": job.status,
                     "asset_id": asset.id if asset and asset.status == "ready" else None,
-                    "workspace_path": workspace_path,
+                    **_job_flags(job), "workspace_path": workspace_path,
                     "retry_after_seconds": 5,
                 },
             )
@@ -1992,7 +2014,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                             output="\n".join(_job_lines(current, current_asset)),
                             metadata={
                                 "job_id": current.id,
-                                "status": current.status,
+                                "status": current.status, **_job_flags(current),
                                 "retry_after_seconds": 5,
                             },
                         )
@@ -2042,7 +2064,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                             "resubmit or switch to another model without asking the person."
                         ),
                         metadata={"job_id": job.id, "status": "failed", "error": True,
-                                  "failure_code": "video_submit_outcome_unknown",
+                                  "failure_code": "video_submit_outcome_unknown", "outcome_unknown": True, "do_not_retry": True,
                                   "submission_outcome": "ambiguous", "do_not_resubmit": True},
                     )
             return ToolResult(title="Video generation submit failed", output=generation.public_error(exc))
@@ -2556,6 +2578,27 @@ Transcribe owned audio/video directly using asset_id and idempotency_key. \
 Returns speech and measured sentence/word times (seconds) for cuts and captions. \
 The recogniser expects the user's interface language; pass language (zh, en, vi) when the recording is in another."""
 
+
+def _existing_video_receipt(jobs):
+    flags = [_job_flags(job) for job in jobs]
+    job = jobs[0]
+    return ToolResult(title="Existing video submission", output="\n".join([
+        *(line for row in jobs for line in _job_lines(row)), "Do not resubmit; use the existing job IDs to check the outcome."]),
+        metadata={"job_id": job.id, "status": job.status, "do_not_retry": True,
+                  **{key: True for key in ("pending", "outcome_unknown", "error") if any(f.get(key) for f in flags)},
+                  **({"provider_task_id": job.provider_task_id} if job.provider_task_id else {})})
+
+
+async def _interrupted_generation_receipt(args, ctx, _part_id):
+    key = args.get("idempotency_key")
+    if args.get("action") != "submit" or not isinstance(key, str):
+        return None
+    job = await video_jobs.existing_job_for_key(ctx, "segment", key)
+    if job is None or job.session_id != ctx.session_id or job.project_id != (ctx.project_id or None):
+        return None
+    return _existing_video_receipt([job])
+
+
 video_generate_tool = define_tool(
     "video_generate",
     description=VIDEO_GENERATE_DESCRIPTION,
@@ -2564,6 +2607,7 @@ video_generate_tool = define_tool(
     sandbox_required=False,
     parallel_safe=True,
     body_timeout=video_ready.body_timeout,
+    interrupted_receipt=_interrupted_generation_receipt,
 )
 
 

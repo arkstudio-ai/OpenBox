@@ -52,6 +52,13 @@ async def test_prefixes_use_inbox_acceptance_frozen_zone_and_time_other_inputs()
         [_user("m2")], user_id="u1", timezone_name=None, accepted_at={}) == {}
 
 
+async def test_image_only_user_input_carries_its_local_time():
+    message = _user("photo")
+    message.parts = [{"type": "file", "mime_type": "image/png", "url": "asset-id"}]
+    prefixes = await loop_module._accepted_time_prefixes([message], user_id="u1", timezone_name=ZONE, accepted_at={})
+    assert prefixes == {"photo": f"[{MARKER}: 2026-11-28T11:00+08:00]"}
+
+
 async def test_prefixes_read_accepted_at_from_the_inbox_not_created_at():
     from zoneinfo import ZoneInfo
     from agent import inbox

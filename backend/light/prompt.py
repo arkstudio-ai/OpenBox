@@ -47,7 +47,7 @@ def _added_scenes(entry_id: str) -> list:
     return [scene for scene in (entry.scenes if entry else []) if scene.id not in shipped]
 
 
-def entry_fragment(entry_id: str | None, lang: str | None = None) -> str:
+def entry_fragment(entry_id: str | None, lang: str | None = None, *, reference_parts: list[str] | None = None) -> str:
     """The entry named in the interface language, so step labels and the title match what the person sees."""
     entry = light_entries(lang).entry(entry_id or "") if entry_id else None
     if entry is None:
@@ -65,7 +65,8 @@ def entry_fragment(entry_id: str | None, lang: str | None = None) -> str:
                      "下一步再调用，不要因此跳过这一步。")
         added = _added_scenes(entry.id)
         if added:
-            lines.append("这个入口的类型除了技能里列的，运营还加了：" + "、".join(f"{s.label}（scene={s.id}）" for s in added)
+            references = reference_parts if reference_parts is not None else lines
+            references.append("这个入口的类型除了技能里列的，运营还加了：" + "、".join(f"{s.label}（scene={s.id}）" for s in added)
                          + "。对方说的用途更像其中一个时，example_pick 的 scene 就填它的 id。")
     return " ".join(lines)
 
@@ -93,11 +94,11 @@ async def light_mode_fragment(user_id: str | None, session, *, lang: str | None 
                               step_parts: list[str] | None = None) -> str:
     """Empty for ordinary chats; the Light rules (and the entry's steps) for guided ones.
 
-    The provider path supplies ``step_parts`` for the trailing step context:
+    The provider path supplies ``step_parts`` for reference data on the current input:
     when a list is passed, a guided production's form, selected example and
     current result, which change as the form is saved and results arrive,
     are appended to it as one fragment instead of being returned; the
-    returned text keeps only the stable output-language line.
+    returned instructions carry the language and the rules for the guided entry.
     """
     if session is None or getattr(session, "kind", "normal") != "normal":
         return ""
@@ -108,26 +109,31 @@ async def light_mode_fragment(user_id: str | None, session, *, lang: str | None 
     lang = lang or await ui_language_for(user_id)
     if getattr(session, "light_production", None):
         from light.examples import production_fragment
-        from light.production_form import system_fragment
+        from light.production_form import production_instructions, prompt_data
         from light.production_outputs import current_result_context
         result_context = await current_result_context(session)
         reference = await production_fragment(session, look_context=look_context)
         from light import video_language
-        language = (video_language.task_direction(session.light_production, lang)
-                    if session.light_entry == "video" else output_language_line(lang))
-        guided = [system_fragment(session), reference, result_context]
+        guided = ["Current form: " + prompt_data(session.light_production), reference, result_context]
+        if session.light_entry == "video":
+            language = video_language.TASK_OUTPUT_LANGUAGE
+            guided.insert(0, video_language.task_language_data(session.light_production, lang))
+        else:
+            language = output_language_line(lang)
+        instructions = language + "\n" + production_instructions(session)
         if step_parts is not None:
             step_parts.append("\n".join(filter(None, guided)))
-            return language
-        return "\n".join(filter(None, [language, *guided]))
+            return instructions
+        return "\n".join(filter(None, [instructions, *guided]))
     parts = [LIGHT_MODE_TEXT, output_language_line(lang)]
-    fragment = entry_fragment(entry_id, lang)
+    fragment = entry_fragment(entry_id, lang, reference_parts=step_parts)
     if fragment:
         parts.append(fragment)
     shop = await shop_fragment(user_id, getattr(session, "workspace_id", None))
+    references = step_parts if step_parts is not None else parts
     if shop:
-        parts.append(shop)
-    parts.extend(filter(None, [await examples_fragment(user_id, session)]))  # 参考样例 (light/examples.py)
+        references.append(shop)
+    references.extend(filter(None, [await examples_fragment(user_id, session)]))  # 参考样例 (light/examples.py)
     return "\n".join(parts)
 
 

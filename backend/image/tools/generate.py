@@ -27,6 +27,7 @@ from image.assets import (
 )
 from image.providers.sizes import align_size as _align_size, validate_size as _validate_size
 from image.request import ImageGenArgs, InputImage, ProviderTarget
+from image.recovery import interrupted_image_receipt, pending_image_result, previous_batch_image
 from image.providers.failures import (
     ImageTaskFailed, ImageTaskPending, ProviderFailure as _ProviderFailure,
     classify_provider_failure as _classify_provider_failure, redact_provider_text as _redact_provider_text,
@@ -201,22 +202,6 @@ async def _call_provider(target: ProviderTarget, args: ImageGenArgs, *, size: st
     return await generate(target, args, size=size, quality=quality, output_format=output_format,
                           images=images, mask=mask, ctx=ctx, operation_key=operation_key, image_urls=image_urls,
                           decode=_response_images)
-
-
-def _image_task_pending_result(mode: str, task_id: str, reason: str, *, operation_key: str,
-                               asset_ids: list[str], notes: list[str]) -> ToolResult:
-    return ToolResult(
-        title=f"Image {mode} still in progress",
-        output="\n".join([
-            f"The image provider accepted this task (provider_task_id={task_id}), but {reason}.",
-            "It keeps running; the image is saved to the resource centre automatically when it "
-            "finishes. Do not resubmit; tell the person it is still being generated.",
-            *notes,
-        ]),
-        metadata={"error": True, "failure_code": "image_task_pending", "provider_task_id": task_id,
-                  "operation_key": operation_key, "asset_ids": asset_ids, "pending": True,
-                  "do_not_retry": True, "outcome_unknown": False, "manual_review": False},
-    )
 
 
 def _safe_filename(requested: str | None, asset_id: str, index: int, total: int, ext: str) -> str:
@@ -929,6 +914,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
         await _precheck_media(ctx.session_id)
     except Exception as exc:
         return ToolResult(title="Image generation refused", output=f"{getattr(exc, 'code', 'BILLING')}: {exc}")
+    source = "RunningHub" if target.channel == "runninghub" else "The image provider"
     try:
         if args.input_images:
             await ctx.update_output("Loading source images from OSS…")
@@ -956,6 +942,11 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
             source_digests=[_hashlib.sha256(img.data).hexdigest() for img in images],
             mask_digest=_hashlib.sha256(mask.data).hexdigest() if mask else None,
         )
+        if ctx.run_fence is not None:
+            prior = await previous_batch_image(ctx, args, fingerprint=fingerprint, provider=target.provider,
+                                               route=request.effect_context)
+            if prior is not None:
+                return prior
         if getattr(settings, "dedupe", False) and args.n == 1:
             cached = await _find_reusable_image(fingerprint)
             if cached:
@@ -1113,8 +1104,8 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
             ):
                 # A replay of an accepted image task that is still being
                 # finished: reconciliation owns it through its taskId.
-                return _image_task_pending_result(
-                    mode, effect_prepared.snapshot.provider_handle, "it is still being finished",
+                return pending_image_result(
+                    mode, effect_prepared.snapshot.provider_handle, "it is still being finished", source=source,
                     operation_key=operation_key, asset_ids=[row.id for row in reservations], notes=notes,
                 )
             else:
@@ -1236,7 +1227,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                         except EffectLeaseLostError:
                             pass
                     log.warning("Image provider task pending task_id=%s reason=%s", exc.task_id, exc.reason)
-                    return _image_task_pending_result(mode, exc.task_id, exc.reason,
+                    return pending_image_result(mode, exc.task_id, exc.reason, source=source,
                                                       operation_key=operation_key,
                                                       asset_ids=asset_ids, notes=notes)
                 if isinstance(exc, ImageTaskFailed):
@@ -1248,7 +1239,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                     return ToolResult(
                         title=f"Image {mode} failed",
                         output="\n".join([
-                            f"The image provider ran this {mode} task (provider_task_id={exc.task_id}) but it failed: "
+                            f"{source} ran this {mode} task (provider_task_id={exc.task_id}) but it failed: "
                             f"{exc.message}.",
                             "No image was produced and nothing was charged to the person's credits; "
                             "a corrected retry is allowed.",
@@ -1670,4 +1661,5 @@ image_gen_tool = define_tool(
     sandbox_required=False,
     parallel_safe=True,
     body_timeout=_image_body_timeout,
+    interrupted_receipt=interrupted_image_receipt,
 )

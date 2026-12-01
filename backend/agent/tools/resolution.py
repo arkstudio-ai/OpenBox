@@ -261,6 +261,12 @@ async def resolve_step_tools(
             )
         tools = strip_denied(tools, config_rules, agent_def)
         tools = deferred_tools(tools, load, scope_key=scope_key)
+        for tool_id, tool in tools.items():
+            if tool.deferred_description is not None:
+                description = await tool.deferred_description(
+                    catalogue_permissions or list(config_rules) + agent_ruleset(agent_def), workspace_id)
+                if description is not None:
+                    tools[tool_id] = replace(tool, description=description)
         resolved = ResolvedStepTools(tools, "unavailable", deferred=True)
         return resolved if return_catalogue_state else resolved.tools
     ruleset = list(config_rules) + agent_ruleset(agent_def)

@@ -49,13 +49,6 @@ class ToolStatus(str, Enum):
 
 
 # ─── Token Usage ───
-class StepContextPosition(BaseModel):
-    """Where a verified platform snapshot was placed in the preceding request."""
-
-    index: int = Field(gt=0)
-    digest: str
-
-
 class InputTokenAnchor(BaseModel):
     """The exact request whose provider input count calibrated a local estimate."""
 
@@ -78,7 +71,6 @@ class TokenUsage(BaseModel):
     context: int = 0  # Current context window usage (last step's input tokens)
     # Private proof for future context sizing. Session totals and public replies expose counts only.
     input_anchor: InputTokenAnchor | None = Field(default=None, exclude=True)
-    context_position: StepContextPosition | None = Field(default=None, exclude=True)
     context_progress: str | None = Field(default=None, exclude=True)  # Private evidence for resumed runs.
 
 

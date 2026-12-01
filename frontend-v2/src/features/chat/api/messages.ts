@@ -17,7 +17,10 @@ export function useUserId(): string {
  *  run of tool steps never straddles two pages. */
 export const HISTORY_TURNS = 8
 
+export interface PausedInput { id: string; client_message_id: string | null; text: string }
+
 export interface HistoryPage {
+  paused_inputs?: PausedInput[]
   messages: MessageWithParts[]
   /** Older messages exist before the first one returned (never after a cursor). */
   has_more: boolean
@@ -153,6 +156,10 @@ export function useSendMessage(sessionId: string, submit?: SendRequest) {
     // when the user comes back to this conversation.
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["session", userId, sessionId] }),
   })
+}
+
+export function cancelPendingInput(sessionId: string, itemId: string) {
+  return http.delete(`/api/agent/session/${sessionId}/inbox/${itemId}`)
 }
 
 export async function stopSession(sessionId: string, session?: Session) {

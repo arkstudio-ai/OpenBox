@@ -4,12 +4,109 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from sqlalchemy import JSON, literal, select, type_coerce
+
 from agent.effect_ledger import EffectRunFence, EffectSnapshot, OwnedEffectPoll, poll_owned_effect
 from core.log import create_logger
 from image import assets
-from tool.framework.tool import ToolContext
+from tool.framework.tool import ToolContext, ToolResult
 
 log = create_logger("image.recovery")
+
+
+def _owned_image_effects(ctx):
+    from db.models.external_effect import ExternalEffect
+
+    return select(ExternalEffect).where(
+        ExternalEffect.tenant_id == ctx.user_id, ExternalEffect.session_id == ctx.session_id,
+        ExternalEffect.project_id == (ctx.project_id or None), ExternalEffect.adapter == "image_gen")
+
+
+def pending_image_result(mode: str, task_id: str, reason: str, *, source: str, operation_key: str,
+                               asset_ids: list[str], notes: list[str]) -> ToolResult:
+    return ToolResult(
+        title=f"Image {mode} still in progress",
+        output="\n".join([
+            f"{source} accepted this task (provider_task_id={task_id}), but {reason}.",
+            "It keeps running; the image is saved to the resource centre automatically when it "
+            "finishes. Do not resubmit; tell the person it is still being generated.",
+            *notes,
+        ]),
+        metadata={"error": True, "failure_code": "image_task_pending", "provider_task_id": task_id,
+                  "operation_key": operation_key, "asset_ids": asset_ids, "pending": True,
+                  "do_not_retry": True, "outcome_unknown": False, "manual_review": False},
+    )
+
+
+def _image_receipt(effect) -> ToolResult | None:
+    ids = (effect.projection or {}).get("asset_ids") or []
+    metadata = {"operation_key": effect.idempotency_key, "do_not_retry": True}
+    if ids:
+        return ToolResult(title="Existing image result", output="Existing image asset_ids: " + ", ".join(ids),
+                          metadata={**metadata, "asset_ids": ids, "error": effect.state == "failed"})
+    if effect.provider_handle:
+        source = "RunningHub" if effect.safe_context.get("channel") == "runninghub" else "The image provider"
+        if effect.state in {"accepted", "outcome_unknown"}:
+            return pending_image_result(effect.operation, effect.provider_handle, "the result is still being reconciled",
+                source=source, operation_key=effect.idempotency_key, asset_ids=effect.safe_context.get("asset_ids", []),
+                notes=[])
+        if effect.state == "manual_review":
+            metadata.update(manual_review=True, outcome_unknown=True)
+        return ToolResult(title="Existing image submission",
+            output=f"{source} accepted task provider_task_id={effect.provider_handle}\nrecorded_status={effect.state}\n"
+                   "Do not resubmit. Check the existing operation.",
+            metadata={**metadata, "provider_task_id": effect.provider_handle, "pending": False,
+                      "error": effect.state in {"failed", "manual_review"}})
+    if effect.state in {"submitting", "accepted", "manual_review", "outcome_unknown"}:
+        return ToolResult(title="Image submission awaiting reconciliation",
+            output="This image request may have reached its provider. Do not resubmit; inspect the existing operation.",
+            metadata={**metadata, "error": True, "outcome_unknown": True, "manual_review": effect.state == "manual_review",
+                      "failure_code": "image_outcome_unknown"})
+    return None
+
+
+async def interrupted_image_receipt(_args, ctx, part_id):
+    from db.base import get_db_session
+    from db.models.external_effect import ExternalEffect
+
+    async with get_db_session() as db:
+        effect = (await db.scalars(_owned_image_effects(ctx).where(
+            type_coerce(ExternalEffect.safe_context, JSON)["billing_key"].as_string() == f"image:{part_id}"))).one_or_none()
+    return _image_receipt(effect) if effect else None
+
+
+async def previous_batch_image(ctx, args, *, fingerprint, provider, route):
+    """Read prior paid receipts for a model retry serving the same user input."""
+    from db.base import get_db_session
+    from db.models.external_effect import ExternalEffect
+    from image.request import ImageGenArgs
+    from session.tool_part_identity import interrupted_nested_inputs
+
+    sources = interrupted_nested_inputs(ctx, "image_gen").c
+    billing_key = type_coerce(ExternalEffect.safe_context, JSON)["billing_key"].as_string()
+    query = _owned_image_effects(ctx).add_columns(sources.arguments).where(
+        billing_key == literal("image:") + sources.part_id, ExternalEffect.run_id == sources.run_id,
+        sources.part_id != ctx.part_id, ExternalEffect.provider == provider,
+        ExternalEffect.request_hash == fingerprint,
+    ).order_by(ExternalEffect.created_at.desc())
+    async with get_db_session() as db:
+        rows = (await db.execute(query)).all()
+    receipts = []
+    for effect, arguments in rows:
+        if ImageGenArgs.model_validate(arguments) != args:
+            continue
+        if all(effect.safe_context.get(key) == value for key, value in route.items()):
+            receipt = _image_receipt(effect)
+            if receipt is not None:
+                receipts.append(receipt)
+    if len(receipts) < 2:
+        return receipts[0] if receipts else None
+    return ToolResult(title="Existing image submissions",
+        output="\n".join([*(r.output for r in receipts), "Check these existing operations before a new submission."]),
+        metadata={"do_not_retry": True, "asset_ids": [asset for r in receipts for asset in r.metadata.get("asset_ids", [])],
+                  "error": any(r.metadata.get("error") for r in receipts),
+                  "pending": any(r.metadata.get("pending") for r in receipts),
+                  "outcome_unknown": any(r.metadata.get("outcome_unknown") for r in receipts)})
 
 
 async def poll_owned_runninghub_image(fence: EffectRunFence, *, operation: str, key: str,

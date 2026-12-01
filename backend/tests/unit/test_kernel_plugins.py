@@ -53,6 +53,9 @@ def _without_plugin(dropped):
     ("platform.tool_packs", "general tool packs"),
     ("video", "video tool pack"),
     ("image", "paid image effect reconciler"),
+    ("trends", "the trends tools"),
+    ("publish", "the publishing tools"),
+    ("autopilot", "the marketing automation tools"),
 ])
 def test_a_registry_without_a_required_plugin_does_not_start(dropped, role):
     with pytest.raises(RuntimeError, match=role):

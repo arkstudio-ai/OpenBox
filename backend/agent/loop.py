@@ -272,7 +272,7 @@ class _StepRequest:
 
     __slots__ = (
         "model_surface", "msgs", "scan", "compaction_pending", "last_assistant",
-        "contributions", "read_scope_logged", "system", "step_context",
+        "contributions", "read_scope_logged", "system", "workflow_context",
         "transient_context_present", "plan_review_context_present", "single_candidate",
         "todo_notice_snapshot", "llm_messages",
     )
@@ -1282,13 +1282,15 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
         device_locale=r.device_locale,
         prompt_tool_ids=frozenset(catalogue.prompt.tools),
     )
-    from agent.prompts.layout import StepContext, place_step_fragments
-    workflow_fragment, step_fragments = await catalogue.scope.workflow.prompt(
+    from agent.prompts.layout import step_system
+    workflow_fragment, workflow_data = await catalogue.scope.workflow.prompt(
         user_id=r.user_id, language=r.device_locale.language, ctx=r.ctx, first_step=r.step == 1,
         stable=True, include_language=agent_session_kind(r.agent_def.name) is None,
     )
     if workflow_fragment:
         request_material.system.append(workflow_fragment)
+    request_material.workflow_context = "\n\n".join(filter(None, workflow_data))
+    step_fragments = []
     for restriction, state in catalogue.scope.restrictions:
         step_fragments.append(restriction.instruction(state))
     if r.continuation is not None:
@@ -1319,9 +1321,7 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
     system_tail = [visibility]
     if provider_step.structured is not None:
         system_tail.append(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
-    prompt_layout = place_step_fragments(request_material.system, step_fragments, system_tail)
-    request_material.system = prompt_layout.system
-    request_material.step_context = StepContext(prompt_layout.step_context)
+    request_material.system = step_system(request_material.system, step_fragments, system_tail)
 
 
 async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
@@ -1453,10 +1453,9 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
                 key=provider_step.capability_key, ttl_seconds=r.config.tool_exposure.reveal_ttl_seconds,
             )
             visibility_index = -2 if provider_step.structured is not None else -1
-            from agent.prompts.layout import quote_platform_tags
-            request_material.system[visibility_index] = quote_platform_tags(build_tool_visibility_fragment(
+            request_material.system[visibility_index] = build_tool_visibility_fragment(
                 strategy="native_openai", resident_prompts=provider_step.catalogue.prompt.resident,
-            ))
+            )
         else:
             log.info(
                 "native_tool_search_fallback reason=%s",
@@ -1521,6 +1520,7 @@ async def _build_projected_llm_messages(
         request_material.plan_review_context_present = await validate_request_context(projected_messages, r.ctx)
     from agent.extensions import history_needs_refresh, project_history
     projected_messages = await project_history(projected_messages, ctx=r.ctx, for_compaction=for_compaction)
+    request_material.transient_context_present = history_needs_refresh(projected_messages, ctx=r.ctx)
     if r.assistant_view is not None:
         projected_messages = await r.kind_policy.project_history(
             r.assistant_view, projected_messages, ctx=r.ctx, for_compaction=for_compaction)
@@ -1536,7 +1536,6 @@ async def _build_projected_llm_messages(
                 break
     if not for_compaction:
         r.ctx._history_view = tuple(projected_messages)
-    request_material.transient_context_present = history_needs_refresh(projected_messages)
     history_tool_names = await _resolve_history_tool_names(
         projected_messages,
         session_id=r.session_id,
@@ -1560,11 +1559,17 @@ async def _build_projected_llm_messages(
             message_id: build_openai_native_replay_sequence(records)
             for message_id, records in grouped_replay.items()
         }
-    accepted_times = None
+    user_prefixes = None
     if not for_compaction:
-        accepted_times = await _accepted_time_prefixes(
+        user_prefixes = await _accepted_time_prefixes(
             projected_messages, user_id=r.user_id,
             timezone_name=r.device_locale.timezone, accepted_at=r.inbox_accepted_at)
+        if request_material.workflow_context:
+            # A tool's screenshot becomes a user-role message on the wire. Attach
+            # the form to the canonical input before those image carriers exist.
+            input_id = r.last_user.id
+            user_prefixes[input_id] = "\n\n".join(filter(None, (
+                request_material.workflow_context, user_prefixes.get(input_id))))
     user_positions = {}
     result = _to_llm_messages(
         projected_messages,
@@ -1573,7 +1578,7 @@ async def _build_projected_llm_messages(
         provider_replay_by_message=provider_replay_by_message,
         memory_projection_verified=True,
         projected_kind=r.kind_policy.kind if r.assistant_view is not None else None,
-        user_prefixes=accepted_times, user_positions=user_positions,
+        user_prefixes=user_prefixes, user_positions=user_positions,
     )
     if not for_compaction:
         r.context_stall.capture_projection(result)
@@ -1594,21 +1599,15 @@ async def _build_projected_llm_messages(
         )
     result = _insert_todo_notice_snapshot(result, todo_notices)
     if not for_compaction:
-        from agent.prompts.layout import quote_platform_tags
         result = await _insert_todo_pacing(result, r.session_id)
-        previous_usage = getattr(r.last_finished, "tokens", None)
-        result = request_material.step_context.project(
-            result, input_id=r.last_user.id, replacement=frozen_surface.replacement_generation,
-            previous=previous_usage.context_position if previous_usage is not None else None,
-        )
         if r.follow_through_nudge is not None and r.step == r.follow_through_nudge[0] + 1:
             # A follow-up can quote free text from previously confirmed tool arguments.
-            result.append({"role": "user", "content": quote_platform_tags(r.follow_through_nudge[1])})
+            result.append({"role": "user", "content": r.follow_through_nudge[1]})
         if r.step >= r.agent_def.max_steps:
             result.append({"role": "user", "content": MAX_STEPS_PROMPT})
         elif r.main_budget is not None and r.main_budget.needs_reply(r.step):
             prompt = getattr(r.main_budget, "final_reply_prompt", MAX_STEPS_PROMPT)
-            result.append({"role": "user", "content": quote_platform_tags(prompt)})
+            result.append({"role": "user", "content": prompt})
     # Fetch image bytes only for the actual provider-shaped path.
     media_sources, inline_media = recording.media_capture(r.ctx, recording.enabled(r.user_id))
     r.ctx._resource_image_inputs = {} if isinstance(getattr(r.sandbox, "desktop_id", None), str) else None
@@ -2455,8 +2454,6 @@ async def _record_step_reply(r: _Run) -> "_StepFlow | None":
             reply.finish_reason, r.failed = "error", True
     r.assistant_info.finish = reply.finish_reason
     last_finished_tokens = step_token_usage(r.provider_step.result.usage, input_anchor=r.provider_step.result.input_anchor)
-    if r.provider_step.frozen is not None and r.provider_step.result.outcome is StepOutcome.CONTINUE:
-        last_finished_tokens.context_position = r.step_request.step_context.position
     last_finished_tokens.context_progress = r.context_stall.dispatched_progress(
         continuing=reply.finish_reason in {"tool_calls", "tool-calls", "waiting_input"},
         portable=r.provider_step.result.portable_fallback,

@@ -183,6 +183,15 @@ async def test_final_projection_rechecks_the_actual_skill_and_authority(monkeypa
     assert not plugin_state(ctx, "skill.selected")
 
 
+async def test_compaction_without_a_selected_workflow_checkpoints_the_resumed_request_once(state, monkeypatch, tmp_path):
+    monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
+    observed = await harness.run_case(harness.load_case("compaction"), monkeypatch, tmp_path / "workdir")
+    resumed = observed["messages"][-1]["id"]
+    assert "Context was compacted" in str(observed["requests"][-1]["body"]["messages"])
+    checkpoints = [e for e in observed["events"] if e["kind"] == "model.requested" and e["message"] == resumed]
+    assert len(checkpoints) == 1
+
+
 async def test_compaction_resumes_only_its_original_selected_workflow(state, monkeypatch, tmp_path):
     monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
     case = {
@@ -337,8 +346,8 @@ async def test_oversize_selected_bodies_end_turn_before_any_model_or_summary(age
     names = ["counts", "locations", "suppliers"]
     skills = {name: f"---\nname: {name}\ndescription: Inventory\n---\n" + "盘点" * 5_500 for name in names}
     observed = await harness.run_case({"skills": skills, "turns": [
-        {"user": "Apply these workflows", "selected_skills": names},
-        {"user": "Use just one", "selected_skills": [names[0]], "replies": [{"text": "Done."}]},
+        {"user": "Apply these workflows", "agent": agent, "selected_skills": names},
+        {"user": "Use just one", "agent": agent, "selected_skills": [names[0]], "replies": [{"text": "Done."}]},
     ]}, monkeypatch, tmp_path / "workdir")
     assert [request["turn"] for request in observed["requests"]] == [2]
     assert "盘点" in str(observed["requests"][0]["body"]["messages"])
@@ -378,6 +387,66 @@ async def test_assistant_turn_reads_selected_skill_without_exposing_loader(rule,
     assert all(tool["function"]["name"] != "skill" for tool in request["tools"])
     if rule == "ask":
         assert "require approval" in str(request["messages"])
+
+
+@pytest.mark.parametrize(("revoke", "compact"), [(False, False), (True, False), (False, True)])
+async def test_steer_revalidates_selected_body_until_next_turn(revoke, compact, state, monkeypatch, tmp_path):
+    from agent.inbox import accept_inbox_item
+
+    original = harness.ScriptedModel.__call__
+    steered = False
+
+    async def steer(self, **kwargs):
+        nonlocal steered
+        if compact:
+            from agent.context.compaction import CHUNK_SUMMARY_PROMPT
+            if any(CHUNK_SUMMARY_PROMPT in str(m.get("content")) for m in kwargs.get("messages", ())):
+                self.replies.insert(0, {"text": "Appendix chunk reviewed."})
+        if kwargs.get("stream") and not steered:
+            steered = True
+            if revoke:
+                from core.config import get_config
+                get_config().permission = {"skill": {"guide": "deny"}}
+            await accept_inbox_item(session_id=harness.SESSION, user_id=harness.USER, delivery="steer",
+                                    prompt="Also review the appendix.", origin="human",
+                                    origin_ref={"actor_user_id": harness.USER})
+        return await original(self, **kwargs)
+
+    monkeypatch.setattr(harness.ScriptedModel, "__call__", steer)
+    report = {"file_path": "/workspace/report.txt"}
+    turn = {"user": "Review the report.", "selected_skills": ["guide"],
+            "replies": [{"tool_calls": [{"id": "report", "name": "read", "arguments": report}]}, {"text": "Done."}],
+            "tools": [{"tool": "read", "args": report, "result": {"output": "Report ready."}}]}
+    case = {"skills": {"guide": "---\nname: guide\ndescription: Guide\n---\nSTEER_SELECTED_BODY"},
+            "turns": [turn, {"user": "A new topic.", "replies": [{"text": "OK."}]}]}
+    if compact:
+        from core.config import ModelConfig
+        build_config = harness.build_config
+        def small_window(case):
+            config = build_config(case)
+            config.models = [ModelConfig(id=harness.MODEL, context_limit=22_000, max_tokens=2_000)]
+            config.compaction.prune = False
+            return config
+        monkeypatch.setattr(harness, "build_config", small_window)
+        appendix = {"file_path": "/workspace/appendix.txt"}
+        turn["replies"][1:1] = [
+            {"tool_calls": [{"id": "appendix", "name": "read", "arguments": appendix}]},
+            {"text": "Report and appendix reviewed."},
+        ]
+        turn["tools"].append({"tool": "read", "args": appendix, "result": {"output": "Appendix data. " * 3_100}})
+    observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+    first, steered_request, *continuations, next_turn = [str(req["body"]["messages"]) for req in observed["requests"]]
+    if compact:
+        *summaries, resumed = continuations
+        assert summaries and all("STEER_SELECTED_BODY" not in chunk for chunk in summaries)
+        assert resumed.count("STEER_SELECTED_BODY") == 1 and "Context was compacted" in resumed
+    else:
+        assert not continuations
+    assert "Also review the appendix" in steered_request
+    assert first.count("STEER_SELECTED_BODY") == 1
+    assert steered_request.count("STEER_SELECTED_BODY") == int(not revoke)
+    assert "STEER_SELECTED_BODY" not in next_turn
+    assert "STEER_SELECTED_BODY" not in json.dumps(observed["messages"])
 
 
 @pytest.mark.parametrize("precedence", ["unified", "legacy"])

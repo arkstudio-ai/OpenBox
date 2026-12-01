@@ -11,7 +11,6 @@ from core.token import token_estimate
 from agent.context.history import to_llm_messages
 from agent.model.stream import iter_until_abort
 from agent.context.budget import RequestPrefix, count_payload, measure_request, summary_output_tokens
-from agent.prompts.layout import quote_platform_tags, quote_platform_tags_in_messages
 
 log = create_logger("compaction")
 
@@ -384,7 +383,7 @@ def _chunk_requests(messages: list[dict], budget: int, *, measure=None, instruct
     if measure(request("")) >= budget:
         raise CompactionPreparationError("Summary model has no usable input budget")
     # The entire serialized fragment is data, including keys and partial JSON.
-    source = quote_platform_tags(json.dumps(messages, ensure_ascii=False, sort_keys=True, default=str))
+    source = json.dumps(messages, ensure_ascii=False, sort_keys=True, default=str)
     requests, start = [], 0
     while start < len(source):
         # Start with a bounded character slice, then price the complete
@@ -666,7 +665,6 @@ async def process_compaction(
                                else to_llm_messages(messages, user_id=user_id, memory_projection_verified=True))
     # The shared system prefix carries the platform rules. History, including
     # tool output, has no platform-owned step block in a summary request.
-    compaction_messages = quote_platform_tags_in_messages(compaction_messages)
 
     mark("messages_built")
     # Estimate total tokens
@@ -712,7 +710,7 @@ async def process_compaction(
         # Replace messages with the combined chunk summaries
         compaction_messages = [
             {"role": "user", "content": "Here are summaries of the conversation so far:\n\n"
-             + quote_platform_tags("\n\n---\n\n".join(chunk_summaries))},
+             + "\n\n---\n\n".join(chunk_summaries)},
         ]
 
     # Append the compaction prompt as the final user message

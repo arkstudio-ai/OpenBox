@@ -10,9 +10,22 @@ import '../../../shared/models/message.dart';
 import '../../../shared/models/session.dart';
 import '../utils/reasoning.dart';
 
+class PausedInput {
+  const PausedInput(this.id, this.clientMessageId, this.text);
+  final String id;
+  final String? clientMessageId;
+  final String text;
+}
+
 /// One slice of a conversation from `GET …/history`, oldest message first.
 class HistoryPage {
-  const HistoryPage({this.messages = const [], this.hasMore = false});
+  const HistoryPage({
+    this.messages = const [],
+    this.hasMore = false,
+    this.pausedInputs = const [],
+  });
+
+  final List<PausedInput> pausedInputs;
 
   final List<ChatMessage> messages;
 
@@ -57,7 +70,22 @@ class ChatApi {
         data['messages'],
       ).whereType<Map<String, dynamic>>().map(ChatMessage.fromJson).toList(),
       hasMore: asBool(data['has_more']) ?? false,
+      pausedInputs: [
+        for (final item in asList(
+          data['paused_inputs'],
+        ).whereType<Map<String, dynamic>>())
+          if (item['id'] is String && item['text'] is String)
+            PausedInput(
+              item['id'] as String,
+              asString(item['client_message_id']),
+              item['text'] as String,
+            ),
+      ],
     );
+  }
+
+  Future<void> withdraw(String sessionId, String itemId) async {
+    await _dio.delete<void>('/api/agent/session/$sessionId/inbox/$itemId');
   }
 
   Future<Session> getSession(String sessionId) async {

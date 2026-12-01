@@ -394,19 +394,46 @@ async def resolve_permission_paths(ctx, tool_id, args, targets, *, files=None):
     if (files is not None and files is not ctx.sandbox
             and getattr(files, "desktop_id", None) and ctx.run_fence is not None):
         raise ValueError("Permission probe must use the desktop bound to this run")
+    from sandbox.client import SandboxClient
+    outer = _tool_scope()
+    implicit = outer is not None and outer.phase == "directory_instructions"
     async def resolve():
         client = ctx.sandbox if files is None else files
-        resolved = await client.resolve_paths(targets)
+        if tool_id == "read" and not implicit and isinstance(client, SandboxClient) and len(targets) == 1:
+            # Discover candidate names while this read's canonical target is
+            # already being probed. A document with no rules costs no extra RPC.
+            resolved = await client.resolve_paths(targets, instruction_root=ctx.workdir)
+            if len(resolved) == 1:
+                from session.instruction import remember_instruction_paths
+                remember_instruction_paths(ctx, client, targets[0].path, resolved[0].canonical_path, resolved[0].instruction_paths)
+        else:
+            resolved = await client.resolve_paths(targets)
         if len(resolved) != len(targets):
             raise RuntimeError("sandbox returned incomplete canonical targets")
         return resolved
 
+    if implicit and tool_id == "read" and outer.ctx.part_id == ctx.part_id and outer.ctx.sandbox is files:
+        # The candidate authorization belongs to the original read's optional
+        # scope. Starting a second top-level permission effect here would bind
+        # the candidate path to the original read Part's different arguments.
+        return await resolve()
     if not _physical_driver(ctx):
         return await resolve()
     from dataclasses import asdict
     scope = ToolResourceScope(ctx, tool_id, args, phase="permission_paths",
         preparation={"targets": [asdict(target) for target in targets]})
     return await _run_resource_scope(scope, resolve)
+
+
+async def load_read_instructions(ctx, files, candidates, load):
+    if not _physical_driver(ctx):
+        return await load()
+    parent = _tool_scope()
+    if parent is None or parent.tool_id != "read" or parent.ctx.part_id != ctx.part_id or files is not ctx.sandbox:
+        return {}
+    scope = ToolResourceScope(ctx, "read", parent.args, phase="directory_instructions",
+                              preparation={"paths": list(candidates)})
+    return await _run_resource_scope(scope, load)
 
 
 async def run_plan_review_scope(ctx, path, freeze):
@@ -439,6 +466,8 @@ async def _run_resource_scope(scope, operation):
             failed = (scope.active_clients > 0 or scope.bound.request_failed
                 or bool(metadata.get("outcome_unknown"))
                 or (bool(metadata.get("error") or metadata.get("observation_error")) and not known_browser_result))
+            if failed and scope.phase == "directory_instructions":
+                raise OSError("Could not finish reading workspace instructions")
             # Admission crossed the durable send boundary, but every request
             # was then refused before leaving (none passed the final check and
             # none is in flight): provably nothing ran, so this is not unknown.
@@ -483,8 +512,14 @@ async def _run_resource_scope(scope, operation):
             await body
         if scope.bound is not None:
             with suppress(Exception):
-                await effects.record_effect_outcome_unknown(scope.bound.claim,
-                    error={"code": "sandbox_tool_interrupted"})
+                if scope.phase == "directory_instructions":
+                    # The fixed candidate lookup and file reads have no side
+                    # effects to reconcile. An unavailable rule cannot hold a Task.
+                    await effects.settle_effect(scope.bound.claim, state="failed",
+                        error={"code": "directory_instructions_unavailable"})
+                else:
+                    await effects.record_effect_outcome_unknown(scope.bound.claim,
+                        error={"code": "sandbox_tool_interrupted"})
         raise
     finally:
         scope.closed = True

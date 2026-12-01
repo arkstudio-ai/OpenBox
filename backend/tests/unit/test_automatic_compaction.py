@@ -198,7 +198,6 @@ def test_oversized_tool_message_is_split_without_losing_arguments_or_results():
 
 async def test_all_chunks_and_final_summary_use_the_same_model(state, monkeypatch):
     from agent.context.budget import RequestPrefix
-    from agent.prompts.layout import STEP_CONTEXT_RULES
     from core.config import get_config
 
     config = get_config().model_copy(deep=True)
@@ -208,14 +207,14 @@ async def test_all_chunks_and_final_summary_use_the_same_model(state, monkeypatc
     await compaction.create_compaction("s1", auto=False, user_id="u1", model_id="test/main")
     monkeypatch.setattr(compaction, "get_model_context_limit", lambda _model: 6000)
     calls = []
-    prefix = RequestPrefix(system=[STEP_CONTEXT_RULES], cache_key="session-affinity")
+    prefix = RequestPrefix(system=["Summarize the supplied conversation."], cache_key="session-affinity")
 
     async def provider(**kwargs):
         calls.append((kwargs["billing_kind"], kwargs["model_id"]))
         assert kwargs["system"] == prefix.system and kwargs["cache_key"] == prefix.cache_key
         if kwargs["billing_kind"] == "compaction":
             merged = kwargs["messages"][0]["content"]
-            assert "&lt;platform_context>" in merged and "<platform_context>" not in merged
+            assert "<platform_context>" in merged
         yield {"type": "text_delta", "text": "Earlier work used the <platform_context> marker."}
         yield {"type": "finish", "reason": "stop", "usage": {"input": 500, "output": 10}}
 

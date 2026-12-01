@@ -64,7 +64,8 @@ async def test_read_collects_only_allowed_rules_from_this_workdir_and_message(tm
             return [{"name": PurePosixPath(key).name, "is_dir": False}
                     for key in content if str(PurePosixPath(key).parent) == path]
 
-    async def authorize(tool, args):
+    async def authorize(tool, args, *, check_only):
+        assert check_only
         assert tool == "read"
         if args["file_path"].endswith("CLAUDE.md"):
             return ToolResult(metadata={"blocked": True})
@@ -97,3 +98,33 @@ async def test_read_collects_only_allowed_rules_from_this_workdir_and_message(tm
     with using_execution_space(first, BoundExecutionSpace(OtherRules(), None)):
         second_space = await read_tool.execute({"file_path": "src/a.txt"}, first)
     assert "rules from second execution space" in second_space.output
+
+
+async def test_action_server_path_probe_discovers_only_regular_ancestor_rules(tmp_path, monkeypatch):
+    import asyncio
+    import shlex
+    from sandbox.client import PathResolveTarget, SandboxClient
+
+    workspace = tmp_path / "workspace"
+    project = workspace / "project"
+    branch = project / "chapter"
+    branch.mkdir(parents=True)
+    document = branch / "brief.txt"
+    document.write_text("the brief")
+    (project / "AGENTS.md").write_text("the project rule")
+    (workspace / "AGENTS.md").write_text("another scope")
+    (branch / "CONTEXT.md").symlink_to(workspace / "AGENTS.md")
+    (branch / "CLAUDE.md").symlink_to(branch / "missing")
+    client = SandboxClient("fixture.invalid", 80, "fixture")
+    commands = []
+
+    async def local_probe(command, **kwargs):
+        commands.append(command)
+        process = await asyncio.create_subprocess_exec(*shlex.split(command), stdout=asyncio.subprocess.PIPE)
+        stdout, _ = await process.communicate()
+        return SimpleNamespace(exit_code=process.returncode, stdout=stdout.decode())
+
+    monkeypatch.setattr(client, "execute", local_probe)
+    result, = await client.resolve_paths([PathResolveTarget(str(document))], instruction_root=str(project))
+    assert list(result.instruction_paths) == [str(project / "AGENTS.md")]
+    assert result.canonical_path == str(document) and len(commands) == 1

@@ -85,6 +85,8 @@ class ProductionTurn:
         if not fragment and language and include_language:
             fragment = output_language_line(language)
         if self.action:
+            fragment += (f"\nThe app selected the {self.action} action for this step. "
+                         "Use the saved form, examples and prior results as reference data.")
             parts.append(production_form.turn_instruction(self.session, self.action))
         return fragment, parts
 

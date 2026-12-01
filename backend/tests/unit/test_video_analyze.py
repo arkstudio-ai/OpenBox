@@ -380,6 +380,40 @@ async def test_visual_only_review_of_owned_take_skips_desktop_and_second_transcr
     assert _kv(result)["credits"] == "0.09" and env[1]["transcript"] == ""
 
 
+@pytest.mark.parametrize("action", ["analyze", "screen_text"])
+@pytest.mark.parametrize("force", [False, True])
+async def test_owned_visual_analysis_uses_selected_model_and_retries_original_selection(text_env, monkeypatch, action, force):
+    from video import media_probe
+    from tool import footage_analyze
+    from tool.tool import ToolContext
+
+    ctx, asset = await _ctx(None)
+    ctx.model_id = "openai/first-user-model"
+    complete = va._complete
+    calls = []
+
+    async def meta(*_args, **_kwargs):
+        return {"duration_sec": 7.1}
+
+    async def transient(target: ToolContext, **kwargs):
+        calls.append(kwargs["model"])
+        if len(calls) == 1:
+            raise TimeoutError
+        if action == "analyze":
+            return GOOD_JSON, {}, Decimal("0.09")
+        return await complete(target, **kwargs)
+
+    monkeypatch.setattr(media_probe, "ensure_meta", meta)
+    monkeypatch.setattr(footage_analyze, "snapshot_url", lambda _oss, _key, t, **kw: f"https://example.org/{t}.jpg")
+    monkeypatch.setattr(va, "_complete", transient)
+    failed = await execute(VideoAnalyzeArgs(action=action, source=f"asset:{asset}", transcribe=False, force=force), ctx)
+    assert failed.metadata["status"] == "failed" and failed.metadata["retryable"]
+    ctx.model_id = "openai/second-user-model"
+    retried = await execute(VideoAnalyzeArgs(action="retry", job_id=failed.metadata["job_id"]), ctx)
+    assert retried.metadata["status"] == "completed" and retried.metadata["job_id"] == failed.metadata["job_id"]
+    assert calls == ["openai/first-user-model", "openai/first-user-model"]
+
+
 async def test_screen_text_samples_about_one_frame_per_second_without_audio(text_env):
     oss, calls, _ = text_env
     sb = FrameCountingSandbox(duration=12.4)
@@ -452,3 +486,68 @@ async def test_screen_text_too_few_frames_is_a_failure_not_a_pass(text_env):
     result = await execute(VideoAnalyzeArgs(action="screen_text", source="/workspace/shot.mp4"), ctx)
     assert result.metadata["status"] == "failed" and "NOT checked" in result.output
     assert "prompt_text" not in calls
+
+
+async def test_chat_retry_of_owned_video_reuses_transcription_after_vision_timeout(env, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from video import media_probe
+    from video.tools import footage_analyze
+
+    ctx, aid = await _ctx(FakeSandbox())
+    ctx.model_id = "openai/first-vision-model"
+    monkeypatch.setattr("video.jobs.materialize_asset", AsyncMock(return_value="/workspace/owned.mp4"))
+    monkeypatch.setattr(media_probe, "ensure_meta", AsyncMock(return_value={"duration_sec": 25.3, "has_audio": True}))
+    monkeypatch.setattr(footage_analyze, "snapshot_url", lambda *_a, **_kw: "https://example.test/frame.jpg")
+    read_audio = AsyncMock(wraps=va._transcribe)
+    monkeypatch.setattr(va, "_transcribe", read_audio)
+    started, release = asyncio.Event(), asyncio.Event()
+    async def vision(*_, **__):
+        if complete.await_count == 1:
+            raise TimeoutError
+        started.set()
+        await release.wait()
+        return GOOD_JSON, {}, Decimal("0.09")
+
+    complete = AsyncMock(side_effect=vision)
+    monkeypatch.setattr(va, "_complete", complete)
+    failed = await execute(VideoAnalyzeArgs(source=aid, transcribe=True, force=True), ctx)
+    assert failed.metadata["retryable"]
+    job_id = failed.metadata["job_id"]
+
+    ctx.sandbox = None
+    ctx.model_id = "openai/another-model"
+    args = VideoAnalyzeArgs(action="retry", job_id=job_id)
+    running = asyncio.create_task(execute(args, ctx))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        duplicate = await execute(args, ctx)
+        assert duplicate.metadata["status"] == "in_progress" and duplicate.metadata["job_id"] == job_id
+    finally:
+        release.set()
+        done = await running
+    assert done.metadata["status"] == "completed" and done.metadata["job_id"] == job_id
+    assert complete.await_args.kwargs["transcript"] == complete.await_args_list[0].kwargs["transcript"] != ""
+    assert complete.await_args.kwargs["model"] == "openai/first-vision-model"
+    read_audio.assert_awaited_once()
+    replay = await execute(VideoAnalyzeArgs(action="retry", job_id=job_id), ctx)
+    assert replay.metadata["status"] == "completed" and complete.await_count == 2
+
+
+async def test_visual_provider_call_reaches_transport_and_preserves_report(monkeypatch):
+    import litellm
+    from unittest.mock import AsyncMock
+    from billing.service import UsageMeter
+    from trajectory.capture import RequestCapture
+
+    response = SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop",
+        message=SimpleNamespace(content=GOOD_JSON, tool_calls=[]))], usage=None)
+    send = AsyncMock(return_value=response)
+    monkeypatch.setattr(litellm, "acompletion", send)
+    monkeypatch.setattr("agent.model.llm._get_provider_kwargs", lambda _: {})
+    monkeypatch.setattr(RequestCapture, "start", AsyncMock(return_value=AsyncMock()))
+    monkeypatch.setattr(UsageMeter, "start", AsyncMock(return_value=None))
+    report, _, _ = await va._complete(ToolContext(), model="openai/vision", frames=["https://example.test/frame"],
+                                       duration=1, transcript="", timeout=2)
+    assert report == GOOD_JSON
+    send.assert_awaited_once()

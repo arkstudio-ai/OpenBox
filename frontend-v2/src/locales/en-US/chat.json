@@ -3,6 +3,14 @@
     "label": "Paused until your next message",
     "withdraw": "Withdraw"
   },
+  "videoAnalysis": {
+    "failed": "Video analysis did not finish",
+    "completed": "Video analysis complete",
+    "kept": "Completed clips are kept.",
+    "retry": "Retry analysis",
+    "running": "Analyzing video…",
+    "retryFailed": "Video analysis has not returned a result. Try again shortly."
+  },
   "aigc": {
     "label": "AI-generated",
     "notice": "Content is AI-generated. Please verify important details.",

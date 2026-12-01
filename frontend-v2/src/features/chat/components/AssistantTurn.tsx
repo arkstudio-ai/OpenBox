@@ -5,9 +5,10 @@
 // semantically grouped artifacts. Tool-step prose stays in the work log rather
 // than being concatenated into the answer, but the log is open rather than
 // folded: it is the turn's only account of itself.
-import { lazy, Suspense, useContext, useMemo } from "react"
+import { lazy, Suspense, useContext, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
-import type { MessageWithParts } from "@/shared/types/api"
+import type { MessageWithParts, ToolPart } from "@/shared/types/api"
+import { retryVideoAnalysis } from "../api/messages"
 import { buildAssistantContentView } from "../lib/content-view"
 import { buildCompactionViews, isCompactionMessage } from "../lib/compaction-view"
 import { assistantMessageMeta, buildTurnView, turnUsage, type AssistantTurnMeta, type AssistantTurnOrigin } from "../lib/turn-view"
@@ -50,6 +51,7 @@ interface Props {
   awaitingInput?: boolean
   /** Set while a stalled run is retrying, so the wait can say which try. */
   retry?: { attempt: number; maxAttempts: number }
+  canRetryAnalysis?: boolean
   /** Abort the run — offered by the task card while one is in flight. */
   onStop?: () => void
   /** This turn holds the conversation's newest task card, so its card is the
@@ -224,7 +226,50 @@ function traceActivity(content: ContentView, view: TurnView, streaming: boolean,
   return { preAnswer, thinkingLive, toolsLive }
 }
 
-function WorkTurn({ messages, sessionId, meta, streaming, awaitingInput = false, retry, onStop, todoEditable }: Props) {
+function VideoAnalysisReceipts({ parts, sessionId, canRetry }: { parts: ToolPart[]; sessionId: string; canRetry: boolean }) {
+  return parts.map((part) => <VideoAnalysisReceipt key={part.id} part={part} sessionId={sessionId} canRetry={canRetry} />)
+}
+
+function VideoAnalysisReceipt({ part, sessionId, canRetry }: { part: ToolPart; sessionId: string; canRetry: boolean }) {
+  const { t } = useTranslation("chat")
+  const [pending, setPending] = useState(false)
+  const [reply, setReply] = useState<{ source: ToolPart["metadata"]; metadata: Awaited<ReturnType<typeof retryVideoAnalysis>>["metadata"] }>()
+  const [failed, setFailed] = useState(false)
+  const metadata = reply && reply.source === part.metadata ? reply.metadata : part.metadata
+  const status = pending ? "in_progress" : metadata?.status
+  const complete = status === "completed"
+  const running = status === "in_progress" || status === "queued"
+  const showFailure = !complete && !running
+  const topic = (metadata?.analysis as { topic?: unknown } | undefined)?.topic
+  async function retryAnalysis() {
+    setPending(true)
+    setFailed(false)
+    try {
+      const result = await retryVideoAnalysis(sessionId, part.id)
+      setReply({ source: part.metadata, metadata: result.metadata })
+      setFailed(!result.metadata.status || result.metadata.status === "failed")
+    } catch {
+      setFailed(true)
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <div className={cn("my-2 rounded-2xl border border-hair px-4 py-3", showFailure ? "bg-danger-soft" : "bg-card")} role="status">
+      <p className="text-sm font-medium">{t(complete ? "videoAnalysis.completed" : running ? "videoAnalysis.running" : "videoAnalysis.failed")}</p>
+      {complete && typeof topic === "string" && <p className="mt-1 text-xs text-n700">{topic}</p>}
+      {showFailure && <p className="mt-1 text-xs text-n700">{t(failed ? "videoAnalysis.retryFailed" : "videoAnalysis.kept")}</p>}
+      {showFailure && canRetry && metadata?.retryable === true && (
+        <button type="button" onClick={() => void retryAnalysis()}
+          className="mt-2 min-h-8 rounded-full border border-hair bg-card px-3 text-xs font-medium">
+          {t("videoAnalysis.retry")}
+        </button>
+      )}
+    </div>
+  )
+}
+
+function WorkTurn({ messages, sessionId, meta, streaming, awaitingInput = false, retry, onStop, todoEditable, canRetryAnalysis }: Props) {
   const { t } = useTranslation("chat")
   const replyMessages = useMemo(() => messages.filter((message) => !isCompactionMessage(message)), [messages])
   const compactions = useMemo(() => buildCompactionViews(messages, streaming), [messages, streaming])
@@ -283,6 +328,9 @@ function WorkTurn({ messages, sessionId, meta, streaming, awaitingInput = false,
       </section>
       <SkillJobReceipts parts={parts} />
       <AssistantTaskReceipts parts={parts} />
+      <VideoAnalysisReceipts parts={parts.filter((part): part is ToolPart => part.type === "tool" &&
+        part.tool === "video_analyze" && (part.metadata?.retryable === true || part.metadata?.analysis_retried === true))}
+        sessionId={sessionId} canRetry={!!canRetryAnalysis && !awaitingInput} />
 
       <AiGeneratedLabel visible={showAiLabel(content, streaming)} className="mt-2 mb-1.5" />
 

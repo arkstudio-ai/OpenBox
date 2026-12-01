@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:bossip_mobile/features/chat/api/assets_api.dart';
+import 'package:bossip_mobile/features/chat/api/chat_api.dart';
 import 'package:bossip_mobile/features/chat/utils/content_view.dart';
 import 'package:bossip_mobile/features/chat/utils/turn_view.dart';
 import 'package:bossip_mobile/features/chat/widgets/assistant_turn.dart';
@@ -9,6 +10,7 @@ import 'package:bossip_mobile/shared/appearance/tokens.dart';
 import 'package:bossip_mobile/shared/i18n/i18n.dart';
 import 'package:bossip_mobile/shared/models/message.dart';
 import 'package:bossip_mobile/shared/models/message_part.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -51,6 +53,13 @@ void main() {
           'segment': 'Segment {{number}}',
         },
         'toolDetail': {'expand': 'Expand', 'collapse': 'Collapse'},
+        'videoAnalysis': {
+          'failed': 'Failed analysis',
+          'completed': 'Analysis complete',
+          'retry': 'Retry analysis',
+          'running': 'Analysis running',
+          'kept': 'Existing clips kept',
+        },
       },
     },
   });
@@ -60,6 +69,98 @@ void main() {
     SharedPreferences.setMockInitialValues({'bossip.language': 'en-US'});
     prefs = await SharedPreferences.getInstance();
   });
+
+  for (final status in ['completed', 'in_progress']) {
+    testWidgets('chat shows the original analysis retry receipt ($status)', (
+      tester,
+    ) async {
+      final calls = <String>[];
+      final dio = Dio(BaseOptions(baseUrl: 'http://localhost'));
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            calls.add('${options.method} ${options.path}');
+            handler.resolve(
+              Response(
+                requestOptions: options,
+                data: {
+                  'metadata': {
+                    'status': status,
+                    'analysis': {'topic': 'Menu'},
+                  },
+                },
+              ),
+            );
+          },
+        ),
+      );
+      final turn = buildChatRows([
+        ChatMessage.fromJson({
+          'id': 'reply',
+          'session_id': 'task',
+          'role': 'assistant',
+          'finish': 'stop',
+          'parts': [
+            {
+              'type': 'tool',
+              'id': 'failed-analysis',
+              'tool': 'video_analyze',
+              'status': 'completed',
+              'metadata': {
+                'job_id': 'original',
+                'retryable': true,
+                'status': 'failed',
+              },
+            },
+          ],
+        }),
+      ]).whereType<AssistantTurnData>().single;
+      Widget chat({required bool editable}) => ProviderScope(
+        overrides: [
+          chatApiProvider.overrideWithValue(ChatApi(dio)),
+          i18nProvider.overrideWith(() => I18nController(bundle, prefs)),
+        ],
+        child: MaterialApp(
+          theme: ThemeData(
+            extensions: [
+              BossipTokens.resolve(BossipThemeName.default_, Brightness.light),
+            ],
+          ),
+          home: Scaffold(
+            body: AssistantTurn(
+              turn: turn,
+              sessionId: 'task',
+              streaming: false,
+              canRetryAnalysis: editable,
+              onActions: () {},
+              onReview: () {},
+              onRegenerate: (_) {},
+              onDismiss: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpWidget(chat(editable: false));
+      expect(find.text('Retry analysis'), findsNothing);
+      await tester.pumpWidget(chat(editable: true));
+      await tester.tap(find.text('Retry analysis'));
+      await tester.pumpAndSettle();
+      expect(calls, [
+        'POST /api/agent/session/task/video-analysis/failed-analysis/retry',
+      ]);
+      expect(
+        find.text(
+          status == 'completed' ? 'Analysis complete' : 'Analysis running',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Menu'),
+        status == 'completed' ? findsOneWidget : findsNothing,
+      );
+      expect(find.text('Retry analysis'), findsNothing);
+    });
+  }
 
   testWidgets('a completed reply can copy a selected word', (tester) async {
     String? copied;

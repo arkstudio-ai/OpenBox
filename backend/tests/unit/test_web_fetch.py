@@ -289,3 +289,26 @@ async def test_related_shells_guide_without_blocking_another_page_or_turn(monkey
 async def test_invalid_fetch_url_is_a_tool_failure():
     result = await _fetch(url="not a URL")
     assert result.metadata["error"] is True and "http_status" not in result.metadata
+
+
+@pytest.mark.parametrize("declaration", [
+    '<meta charset="gbk">',
+    '<meta content="text/html; charset=gb2312" http-equiv="Content-Type">',
+])
+@pytest.mark.parametrize("format", ["text", "markdown", "html"])
+async def test_chinese_html_charset_without_http_charset(monkeypatch, declaration, format):
+    import httpx
+
+    article = "浙江省政务信息"
+    body = f"<html><head>{declaration}</head><body><p>{article}</p></body></html>".encode("gbk")
+    _transport(monkeypatch, lambda _: httpx.Response(200, content=body, headers={"Content-Type": "text/html"}))
+    assert article in (await _fetch(format=format)).output
+
+
+async def test_http_charset_takes_precedence_over_html_meta(monkeypatch):
+    import httpx
+
+    article = "浙江省政务信息"
+    body = f"<meta charset=gbk><p>{article}</p>".encode()
+    _transport(monkeypatch, lambda _: httpx.Response(200, content=body, headers={"Content-Type": "text/html; charset=utf-8"}))
+    assert article in (await _fetch()).output

@@ -136,9 +136,11 @@ async def production_history(
 
 @router.get("/productions/preview")
 async def production_preview(entry_id: production_form.EntryId, brief: str = Query("", max_length=300),
+                             template_first: bool = False,
                              current_user: dict = Depends(get_current_user)):
     try:
-        return await production.preview(*_scope(current_user), production_form.StartForm(entry_id=entry_id, brief=brief),
+        return await production.preview(*_scope(current_user), production_form.StartForm(entry_id=entry_id, brief=brief,
+                                                                                           template_first=template_first),
                                         current_user.get("ui_language"))
     except light_mode.LightError as exc:
         _raise(exc)

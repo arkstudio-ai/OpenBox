@@ -119,6 +119,7 @@ export interface SendMessageVars {
   voiceMessage?: RecordedVoice
   text: string
   model?: string
+  modelSelected?: boolean
   /** null explicitly clears the conversation override. */
   variant?: string | null
   /** Video model for this turn; the backend records it on the session. */
@@ -133,12 +134,19 @@ export interface SendMessageVars {
 
 export type SendRequest = (vars: SendMessageVars) => Promise<unknown>
 
+export function retryVideoAnalysis(sessionId: string, partId: string) {
+  return http.post<{ metadata: { status?: string; retryable?: boolean; analysis?: { topic?: string } } }>(
+    `/api/agent/session/${encodeURIComponent(sessionId)}/video-analysis/${encodeURIComponent(partId)}/retry`, {},
+  )
+}
+
 /** One wire path for both a new conversation's first prompt and later turns. */
 export function sendPromptAsync(sessionId: string, vars: SendMessageVars) {
   return http.post<{ ok: boolean }>(`/api/agent/session/${sessionId}/prompt_async`, {
     text: vars.text,
     agent: vars.agent,
     model: vars.model,
+    model_selected: vars.modelSelected,
     video_model: vars.videoModel,
     video_resolution: vars.videoResolution,
     variant: vars.variant,

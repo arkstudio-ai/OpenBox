@@ -313,6 +313,7 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
   // the list is `flex-1 min-h-0`, so it was free to shrink to 0px and the
   // conversation could not be scrolled at all while the run waited. Inside the
   // scroller a card of any height costs nothing but scrolling.
+  const editableChat = !readOnly && !assistant
   const footer = (
     <>
       {permissions.map((p) => (
@@ -329,7 +330,7 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
     <div className="flex h-full min-h-0 flex-col">
       <TaskRoomBanner session={session.data} />
       <TranscriptArea loading={loading} welcome={extras.welcomeView}>
-        <MediaTemplateComposer.Provider value={assistant || readOnly ? null : (assetId) => {
+        <MediaTemplateComposer.Provider value={!editableChat ? null : (assetId) => {
           extras.fill(templateText("mediaTemplates.makePrompt", { assetId }))
         }}>
         <ChatFlow key={sessionId} turns={turns} sessionId={sessionId} busy={busy} compact={compact}
@@ -337,6 +338,7 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
           awaitingInput={isAwaitingInput(recoveredStatus)}
           footer={footer} onStop={stop} retry={retry}
           allowTodoEdits={allowsTodoEdits(session.data, readOnly, assistant)}
+          allowAnalysisRetry={editableChat}
           hasMore={chatHistory.hasMore}
           loadingOlder={chatHistory.loadingOlder}
           onLoadOlder={chatHistory.loadOlder} />

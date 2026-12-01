@@ -125,6 +125,7 @@ class ChatApi {
     String? voiceAssetId,
     String? agent,
     String? model,
+    bool? modelSelected,
     Variant? variant,
     String? videoModel,
     String? videoResolution,
@@ -139,6 +140,7 @@ class ChatApi {
         'voice_asset_id': ?voiceAssetId,
         'agent': ?agent,
         if (model != null && model.isNotEmpty) 'model': model,
+        'model_selected': ?modelSelected,
         if (variant != null) 'variant': variant.level,
         // Only an actual pick travels: sending the resolved default would pin
         // every turn to a model the person never chose, and video pins cost.
@@ -154,6 +156,17 @@ class ChatApi {
 
   Future<void> abort(String sessionId) async {
     await _dio.post<dynamic>('/api/agent/session/$sessionId/abort');
+  }
+
+  Future<Map<String, dynamic>> retryVideoAnalysis(
+    String sessionId,
+    String partId,
+  ) async {
+    final result = await _dio.post<Map<String, dynamic>>(
+      '/api/agent/session/$sessionId/video-analysis/$partId/retry',
+      options: Options(receiveTimeout: const Duration(minutes: 4)),
+    );
+    return asMap(result.data?['metadata']);
   }
 
   Future<void> regenerate(

@@ -140,6 +140,22 @@
 
 最终合跑 17 个直接相关测试文件，458 项通过；`make check-kernel` 另有 189 项通过。核对 24 份回放中的 66 次模型请求，仅系统提示文本变化，工具执行与落库消息、事件一致。本地验收报告及逐页复核记录位于工作树下 `test-results/kernel-eval/wuying-dev-repair-20261201/`。正式 24 题 × 3 轮的新版候选与生产桌面未在本次定向验收中重测。
 
+### 付费视频重试、Light 产品行为与网页工具（2026-12-01）
+
+本轮以 `v2@10164316` 为基线，对照 `main@be990e06` 的用户可见行为。下表列出七个复现场景，以及重试、用户选择和工具输出各自由哪一层负责。
+
+| 复现场景 | v2 的处理与验收 |
+|---|---|
+| 1. 视频提交返回 HTTP 429，响应含 `task.id` | 视频插件先把可用任务号写入原任务，再向同一路由查状态。第一次查询也失败时保留任务号，交给对账继续。测试分别覆盖首个 POST 和最后一次允许的 POST 收到任务号，核对后续只有 GET。[提交回归](../../backend/tests/unit/test_video_submit_regression.py) |
+| 2. 星海云在创建任务前返回内容安全检查暂不可用 | 路由层识别该通道约定的 503 拒绝回执。供应商允许短时重试时沿用原请求体与幂等键，最多再提交一次。未知 503、已有任务标识或供应商禁止重试时均停止自动提交。[判定实现](../../backend/video/providers/router.py) · [供应商回归](../../backend/tests/unit/test_video_submit_regression.py) |
+| 3. Light 视频草稿换模板，模板时长与自定义时长冲突 | 模板优先入口从选模板开始。冲突返回两个时长，用户确认前草稿及其版本保持原值。确认后按“保留我的时长”或“使用模板时长”保存，渲染任务冻结本次选择。[表单回归](../../backend/tests/unit/test_light_production.py) · [移动端回归](../../mobile/test/features/light/production_media_test.dart) |
+| 4. 菜单识图超时后切换模型，再点重试 | 新请求先取当前制作会话的显式选择，其次取个人偏好，再用平台默认值。同一识图请求绑定图片和原模型，进行中返回状态，成功后重放已保存的菜品结果。聊天入口在 v2 的消息受理事务里记录显式选择，重复投递不会覆盖后来的选择。[识图实现](../../backend/light/dish_import.py) · [受理与识图回归](../../backend/tests/unit/test_light_production.py) |
+| 5. 从聊天记录重试已有视频的分析 | Web 和 Flutter 都提交原工具结果的 ID。服务端核对用户、会话、原结果和任务，只恢复可重试的分析，沿用原模型与素材。并发点击由数据库决定哪个请求执行，已完成的转录可复用。结果写回原消息，生成和合成均不再触发。[分析回归](../../backend/tests/unit/test_video_analyze.py) · [Web 回归](../../frontend-v2/src/features/chat/components/AssistantTurn.timing.test.tsx) · [Flutter 回归](../../mobile/test/features/chat/result_artifacts_test.dart) |
+| 6. 中文网页只在 HTML 内声明 GBK，抓取出现乱码 | 抓取器依次读取 BOM、有效 HTTP charset 和 HTML 开头的 meta 声明，最后回退到 UTF-8。正文、Markdown 和 HTML 三种输出共用同一次解码。[抓取回归](../../backend/tests/unit/test_web_fetch.py) |
+| 7. 搜索结果开头的坏记录挤掉唯一可引用来源 | Tavily 和自定义搜索都先筛掉非对象、缺链接的记录，再按本次结果数取前几条。测试用一条有效来源跟在坏记录之后，检查链接确实进入模型回执。[搜索回归](../../backend/tests/unit/test_web_search.py) |
+
+以 `v2@10164316` 单独组装上述七项修复后，在隔离副本通过后端 18 个文件的 337 项定向测试、Web 46 项、按锁文件安装依赖的 Flutter 57 项及 `make check-kernel` 189 项。Web 类型检查和翻译键一致性检查通过。付费路径通过模拟供应商核对 POST 次数、请求体、幂等键和后续查询，验证范围止于应用侧回执。额外静态检查中，Web 有 8 个错误及 1 个警告，与 `v2@10164316` 的相同文件一致。Dart 有 2 条原有的花括号风格提示。
+
 ## 进程中断与付费图片恢复（2026-12-01）
 
 基线为 `6f7215cc`。本轮复现了两条影响交付的路径。

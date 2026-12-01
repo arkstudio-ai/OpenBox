@@ -46,7 +46,11 @@ def _source(row: dict) -> tuple[str, str, str]:
     title = row.get("title") or row.get("name") or ""
     url = row.get("url") or row.get("link") or ""
     snippet = row.get("content") or row.get("snippet") or row.get("description") or ""
-    return str(title), str(url), str(snippet)
+    return str(title), url.strip() if isinstance(url, str) else "", str(snippet)
+
+
+def _linked_rows(rows: list) -> list[dict]:
+    return [row for row in rows if isinstance(row, dict) and _source(row)[1]]
 
 
 def _excerpt(text: str, limit: int) -> str:
@@ -296,7 +300,7 @@ async def _search_tavily(args: WebSearchArgs, api_key: str) -> _SearchPage | Too
             resp.raise_for_status()
             data = resp.json()
 
-        results = data.get("results", [])
+        results = _linked_rows(data.get("results", []))
         answer = data.get("answer") or ""
         if not results and not answer:
             return ToolResult(title=f"Search: {args.query}", output=f"No results found for: {args.query}")
@@ -371,7 +375,7 @@ async def _search_custom(query: str, max_results: int, endpoint: str, api_key: s
             data = resp.json()
 
             # Try common response formats
-            results = data.get("results", data.get("organic", data.get("items", [])))
+            results = _linked_rows(data.get("results", data.get("organic", data.get("items", []))))
 
             return _SearchPage(query, "custom", results[:max_results])
 

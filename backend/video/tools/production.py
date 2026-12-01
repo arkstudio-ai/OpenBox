@@ -1898,22 +1898,27 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                         asset_urls[url] = row.id
                 async with service_scope(ctx, job=job,
                         asset_urls=asset_urls, **({"retained_media": retained_media} if retained_media else {})):
-                    try:
-                        submitted = await send_once()
-                    except Exception as first_error:
-                        # A clean 429 created no task, so exactly one retry
-                        # after a short wait cannot pay twice. Anything else
-                        # (or a second 429) goes to the person.
-                        delay = video_providers.rate_limit_retry_delay(first_error)
-                        if delay is None:
-                            raise
-                        rate_limit_retried = True
-                        log.info("video submit rate limited job_id=%s model=%s; one retry in %.1fs",
-                                 job.id, target.model, delay)
-                        await asyncio.sleep(delay)
-                        submitted = await send_once()
+                    for attempt in range(2):
+                        try:
+                            submitted = await send_once()
+                            break
+                        except Exception as exc:
+                            accepted_task_id = video_providers.rate_limit_task_id(exc)
+                            if accepted_task_id:
+                                # Persist the handle before querying it, including on the last attempt.
+                                await video_jobs.update_job(job.id, provider_task_id=accepted_task_id,
+                                                           status="in_progress", attempt=1)
+                                submitted = await generation.provider_status(target, accepted_task_id)
+                                break
+                            delay = video_providers.submission_retry_delay(exc, channel=channel)
+                            if attempt or delay is None:
+                                raise
+                            rate_limit_retried = exc.response.status_code == 429
+                            log.info("video submission refused job_id=%s model=%s status=%s; one retry in %.1fs",
+                                     job.id, target.model, exc.response.status_code, delay)
+                            await asyncio.sleep(delay)
                 # Retain the accepted identity even if its first DB write fails.
-                accepted_task_id = generation.adapter_for(target).extract_task_id(target, submitted)
+                accepted_task_id = accepted_task_id or generation.adapter_for(target).extract_task_id(target, submitted)
                 submitted_state = generation.provider_state(submitted, target)
                 # A provider may return a terminal state from the initial POST. In
                 # our state machine, "completed" means the output is already safe
@@ -2042,7 +2047,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                                 "retry_after_seconds": 5,
                             },
                         )
-                rejection = video_providers.submission_rejection(exc)
+                rejection = video_providers.submission_rejection(exc, channel=getattr(target, "channel", None))
                 if rejection is None and getattr(target, "channel", "ark") == "runninghub" and "critical_submit" in locals():
                     rejection = {
                         "http_status": None, "code": "runninghub_ambiguous_submit",

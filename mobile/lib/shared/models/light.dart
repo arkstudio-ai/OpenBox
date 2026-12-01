@@ -97,6 +97,7 @@ class LightExamplePreview {
     this.sceneLabel = '',
     this.titleTranslations = const {},
     this.tags = const [],
+    this.duration,
   });
 
   static LightExamplePreview? fromJson(dynamic json) {
@@ -115,6 +116,7 @@ class LightExamplePreview {
       sceneLabel: asString(json['scene_label']) ?? '',
       titleTranslations: lightTitleTranslations(json['title_translations']),
       tags: asList(json['tags']).whereType<String>().toList(),
+      duration: asDouble(json['duration_sec']),
     );
   }
 
@@ -127,6 +129,7 @@ class LightExamplePreview {
 
   String titleFor(String language) => titleTranslations[language] ?? title;
   final List<String> tags;
+  final double? duration;
 
   /// The piece itself (a signed link): the full image or the mp4.
   final String? mediaUrl;

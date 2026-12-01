@@ -317,6 +317,7 @@ def card(row):
     from light.examples import PREVIEW_SECONDS, PREVIEW_WIDTH
     oss = get_oss()
     return {"example_id": row.id, "title": row.manifest["title"], "mime": "video/mp4",
+            "duration_sec": (row.manifest.get("rhythm") or {}).get("seconds"),
             "template_ref": ref(row), "scene": "community", "scene_label": "创作者模板", "tags": [],
             "media_url": oss.presign_get(row.preview_key, PREVIEW_SECONDS),
             "poster_url": oss._presign("GET", row.preview_key, PREVIEW_SECONDS,

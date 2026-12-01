@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { act, cleanup, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { http } from "@/shared/api/http"
 import { MemoryRouter } from "react-router"
 import type { MessageWithParts } from "@/shared/types/api"
 import type { AssistantSnapshot } from "../api/assistant"
@@ -33,12 +34,12 @@ const answer: MessageWithParts = {
 const snapshot = { answers: [], session: { id: "main" } } as unknown as AssistantSnapshot
 
 /** `other` renders another session's turn while the assistant page context is present. */
-function turn(messages: MessageWithParts[], scope: "main" | "other" | "ordinary" = "main", streaming = false) {
+function turn(messages: MessageWithParts[], scope: "main" | "other" | "ordinary" = "main", streaming = false, canRetryAnalysis = false) {
   const [group] = mergeTurns(messages)
   if (group.kind !== "assistant") throw new Error("Expected assistant group")
   const context = scope === "ordinary" ? null : { snapshot, displayed: vi.fn() }
   return <MemoryRouter><AssistantReadContext.Provider value={context}>
-    <AssistantTurn sessionId={scope === "other" ? "execution" : "main"} messages={group.messages} meta={group.meta} streaming={streaming} />
+    <AssistantTurn sessionId={scope === "other" ? "execution" : "main"} messages={group.messages} meta={group.meta} streaming={streaming} canRetryAnalysis={canRetryAnalysis} />
   </AssistantReadContext.Provider></MemoryRouter>
 }
 
@@ -141,4 +142,26 @@ it("uses live step counters until authoritative message totals and receipts arri
     credit_usage: [{ category: "chat", status: "shadow", credits: "1.5" },
       { category: "media", status: "unpriced", credits: null }] }])).toEqual({ input: 8, output: 3, cache: 4, cacheRead: 0, reportedSteps: 0, usageSteps: 1,
     credits: [{ category: "chat", status: "uncharged", amount: 1.5 }, { category: "media", status: "unpriced", amount: 0 }] })
+})
+
+
+it.each(["completed", "in_progress"])("shows %s after retrying the original editable analysis receipt", async (status) => {
+  const message: MessageWithParts = { ...answer, parts: [{
+    type: "tool", id: "failed-analysis", tool: "video_analyze", status: "completed",
+    metadata: { job_id: "analysis-one", retryable: true, status: "failed" },
+  }] }
+  const post = vi.spyOn(http, "post").mockResolvedValue({ metadata: { status, analysis: { topic: "Menu" } } })
+  try {
+    const { rerender } = render(turn([message], "ordinary"))
+    expect(screen.queryByText("videoAnalysis.retry")).toBeNull()
+    rerender(turn([message], "ordinary", false, true))
+    await act(async () => { fireEvent.click(screen.getByText("videoAnalysis.retry")) })
+    const label = status === "completed" ? "videoAnalysis.completed" : "videoAnalysis.running"
+    expect(screen.getByText(label)).toBeTruthy()
+    expect(Boolean(screen.queryByText("Menu"))).toBe(status === "completed")
+    expect(post).toHaveBeenCalledExactlyOnceWith("/api/agent/session/main/video-analysis/failed-analysis/retry", {})
+    expect(screen.queryByText("videoAnalysis.retry")).toBeNull()
+  } finally {
+    post.mockRestore()
+  }
 })

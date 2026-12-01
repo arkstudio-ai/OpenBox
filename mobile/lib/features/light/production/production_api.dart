@@ -163,6 +163,8 @@ class LightProduction {
       legacy = json['legacy'] == true,
       revision = asInt(json['revision']) ?? 1,
       page = asString(json['page']) ?? 'materials',
+      templateFirst = json['template_first'] == true,
+      templateSelected = json['template_selected'] == true,
       status = asString(json['status']) ?? 'draft',
       phase = asString(json['phase']),
       reviewFeedback = asMap(json['review_feedback']),
@@ -194,10 +196,14 @@ class LightProduction {
         json['reference_example_title_translations'],
       ),
       chatTier = asString(json['chat_tier']),
+      chatModel = asString(json['chat_model']),
+      chatModelSource = asString(json['chat_model_source']),
+      chatVisionSupported = json['chat_vision_supported'] != false,
       videoTier = ProductionVideoTier.fromId(json['video_tier']),
       videoResolution = asString(json['video_resolution']),
       videoDuration = asInt(json['video_duration']) ?? 0,
       templateDuration = asDouble(json['template_duration']),
+      templateDurationLocked = json['template_duration_locked'] == true,
       replaceSameDishes = json['replace_same_dishes'] == true,
       productVideo = json.containsKey('video_tier_options'),
       videoTierOptions = asList(
@@ -267,11 +273,14 @@ class LightProduction {
   final ProductionVideoTier? videoTier;
   final String? videoResolution;
   final int videoDuration;
+  final bool templateFirst, templateSelected, templateDurationLocked;
   final double? templateDuration;
   final bool replaceSameDishes;
   final bool productVideo;
   final List<VideoTierRow> videoTierOptions;
   final String? chatTier;
+  final String? chatModel, chatModelSource;
+  final bool chatVisionSupported;
   final Set<ProductionVideoTier> availableVideoTiers;
   final String notes;
   final Map<String, String> promotionBrief;
@@ -317,6 +326,12 @@ class LightProduction {
       (wanRemake || template == 'twist' || template == galleryWishes);
 }
 
+typedef ProductionDishRecognition = ({
+  List<ProductionDish> dishes,
+  String? model,
+  String? source,
+});
+
 class LightProductionApi {
   LightProductionApi(this._dio);
 
@@ -326,7 +341,11 @@ class LightProductionApi {
   Future<LightProduction> preview(ProductionKind kind, {String? brief}) async {
     final response = await _dio.get<Map<String, dynamic>>(
       '$_path/preview',
-      queryParameters: {'entry_id': kind.id, 'brief': ?brief},
+      queryParameters: {
+        'entry_id': kind.id,
+        'brief': ?brief,
+        if (kind == ProductionKind.video) 'template_first': true,
+      },
     );
     return LightProduction.fromJson(response.data!);
   }
@@ -341,7 +360,12 @@ class LightProductionApi {
   }) async {
     final response = await _dio.post<Map<String, dynamic>>(
       _path,
-      data: {'entry_id': kind.id, 'brief': ?brief},
+      data: {
+        'entry_id': kind.id,
+        'brief': ?brief,
+        if (kind == ProductionKind.video && draftToken != null)
+          'template_first': true,
+      },
       options: _draftOptions(draftToken),
     );
     return LightProduction.fromJson(response.data!);
@@ -530,18 +554,27 @@ class LightProductionApi {
     options: _mediaWait,
   )).data!;
 
-  Future<List<ProductionDish>> recognizeDishes(
+  Future<ProductionDishRecognition> recognizeDishes(
     LightProduction task,
-    List<String> assets,
-  ) async {
+    List<String> assets, {
+    required String requestId,
+  }) async {
     final response = await _dio.post<Map<String, dynamic>>(
       '$_path/${task.sessionId}/dish-import',
-      data: {'revision': task.revision, 'asset_ids': assets},
+      data: {
+        'revision': task.revision,
+        'asset_ids': assets,
+        'request_id': requestId,
+      },
       options: _mediaWait,
     );
-    return asList(
-      response.data?['dishes'],
-    ).map((item) => ProductionDish.fromJson(asMap(item))).toList();
+    return (
+      dishes: asList(
+        response.data?['dishes'],
+      ).map((item) => ProductionDish.fromJson(asMap(item))).toList(),
+      model: asString(response.data?['model']),
+      source: asString(response.data?['model_source']),
+    );
   }
 
   Future<ResourcePage> library({

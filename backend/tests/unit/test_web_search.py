@@ -309,3 +309,20 @@ async def test_missing_http_client_marks_provider_unavailable(monkeypatch):
     monkeypatch.setitem(sys.modules, "httpx", None)
     result = await web_search._search_duckduckgo("research", 3)
     assert result.metadata["error"] and "unavailable" in result.output
+
+
+@pytest.mark.parametrize("provider", ["custom", "tavily"])
+async def test_provider_filters_unusable_rows_before_limiting_sources(monkeypatch, provider):
+    import core.config
+
+    options = {"endpoint": "https://custom.test/search"} if provider == "custom" else {"type": "tavily"}
+    search = SimpleNamespace(options=options, api_key="example")
+    monkeypatch.setattr(core.config, "get_config", lambda: SimpleNamespace(provider={"search": search}))
+    url = "https://source.test/valid"
+    rows = [None, {"title": "Missing link", "url": "  "}, {"title": "Valid", "url": url}]
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"results": rows}))
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=transport, **kw))
+    result = await web_search.web_search_tool.execute({"query": "notice", "max_results": 1}, ToolContext())
+    assert [item["url"] for item in result.metadata["results"]] == [url]
+    assert url in result.output and "Missing link" not in result.output

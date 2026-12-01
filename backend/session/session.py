@@ -668,6 +668,7 @@ async def _write_session_fields(
     run_fence: RunFence | None = None,
     only_untitled: bool = False,
     manual_title: bool = False,
+    on_settings_locked=None,
     **kwargs,
 ) -> bool:
     """``update_session`` without reading the session back.
@@ -702,8 +703,10 @@ async def _write_session_fields(
         protected_keys = {"kind", "visibility", "memory_policy", "workspace_id"}
         setting_keys = set(kwargs) & {"title", "model", "variant", "agent", "project_id", "directory", "revert"}
         await _assert_run_fence(db, run_fence, session_id=session_id, user_id=user_id)
-        previous = await db.get(SessionORM, session_id) if setting_keys or protected_keys.intersection(kwargs) else None
+        previous = await db.get(SessionORM, session_id, with_for_update=bool(on_settings_locked)) if setting_keys or protected_keys.intersection(kwargs) else None
         if previous is not None and previous.user_id == user_id:
+            if on_settings_locked is not None:
+                on_settings_locked(previous, kwargs)
             if manual_title and "title" in kwargs:
                 # The caller decides which sessions keep a hand-written title.
                 kwargs["metadata_"] = {**(previous.metadata_ or {}), "manual_title": True}

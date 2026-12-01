@@ -40,6 +40,7 @@ import type { MentionScope } from "../hooks/useMentionMenu"
 export interface ComposerSubmit {
   voiceMessage?: RecordedVoice
   model?: string
+  modelSelected?: boolean
   /** Reasoning strength for the chat model; null returns to its default. */
   variant?: string | null
   /** Video model, only when the user actually picked one this turn. */
@@ -278,6 +279,7 @@ export function Composer({
   const submitRequest = (request: string, assetIds?: string[], skills?: string[]) =>
     onSubmit(request, {
       model: activeId,
+      modelSelected: !!choices.chat.picked,
       variant: reasoning.value,
       videoModel: video.pending,
       videoResolution: video.pendingResolution,
@@ -415,7 +417,7 @@ export function Composer({
           <div className="flex flex-wrap items-center gap-1 px-3">
             <RecordedVoiceInput draftKey={sessionKey ?? "new"} disabled={hasAttachments || selectedSkills.length > 0}
               onSend={(text, voiceMessage) => onSubmit(text, {
-                model: activeId, variant: reasoning.value, videoModel: video.pending,
+                model: activeId, modelSelected: !!choices.chat.picked, variant: reasoning.value, videoModel: video.pending,
                 videoResolution: video.pendingResolution, voiceMessage,
               })} />
             <ComposerActions

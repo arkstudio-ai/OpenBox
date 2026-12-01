@@ -141,8 +141,10 @@ class EditForm(FormFields):
     video_tier: VideoTier | None = None
     video_resolution: str | None = Field(default=None, max_length=16)
     video_duration: int | None = Field(default=None, ge=0, le=180)
+    template_duration_choice: Literal["template", "keep"] | None = None
     replace_same_dishes: bool | None = None
-    chat_tier: ChatTier | None = None
+    chat_tier: ChatTier | Literal["inherit"] | None = None
+    chat_model: str | None = Field(default=None, max_length=128)
     music_style: MusicStyle | None = None
     reference_example_id: str | None = Field(default=None, max_length=64)
     voice_id: str | None = Field(default=None, max_length=64)
@@ -154,6 +156,7 @@ class StartForm(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     entry_id: EntryId
     brief: str = Field(default="", max_length=300)
+    template_first: bool = False
 
 
 class FormAction(BaseModel):
@@ -180,6 +183,22 @@ def initial_form(entry: EntryId, shop: str, brief: str) -> dict:
     }
 
 
+def with_template_first(form: dict, body: StartForm) -> dict:
+    if body.entry_id == "video" and body.template_first:
+        return {**form, "page": "style", "template_first": True, "template_selected": False}
+    return form
+
+
+def duration_source(form: dict, *, has_template: bool) -> str:
+    if form.get("video_duration", 0):
+        return "custom"
+    return "template" if has_template else "default"
+
+
+def duration_locked(form: dict) -> bool:
+    return bool(form.get("media_template_trial") or (form.get("template_recipe") or {}).get("duration_locked") is True)
+
+
 def template_duration(form: dict, *, has_reference: bool = False) -> float | None:
     recipe = form.get("template_recipe") or {}
     timing = recipe.get("rhythm") or recipe
@@ -195,6 +214,7 @@ def template_duration(form: dict, *, has_reference: bool = False) -> float | Non
             product_story_plan.TEMPLATE: sum(beat.frames for beat in commercial_plan.BEATS) / commercial_plan.FPS,
             shortcut_plan.TEMPLATE: sum(shortcut_plan.DURATIONS),
             wan_story.TEMPLATE: sum(wan_story.DURATIONS),
+            wan_story.SODA_TEMPLATE: 30,
             remake_case.TEMPLATE: 30,
             "wok": 15,
         }.get(template)
@@ -207,6 +227,9 @@ def target_duration(form: dict, *, has_reference: bool = False) -> int | None:
         return form["video_duration"]
     if not form.get("template") and not has_reference:
         return 15
+    if form.get("template_first") and not form.get("template") and not duration_locked(form):
+        if seconds := template_duration(form, has_reference=has_reference):
+            return round(seconds)
     return None
 
 

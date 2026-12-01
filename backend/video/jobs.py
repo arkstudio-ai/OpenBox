@@ -354,6 +354,23 @@ async def owned_job(job_id: str, ctx: ToolContext, kind: str):
         ).scalar_one_or_none()
 
 
+async def claim_failed_analysis(job) -> bool:
+    """Only one caller may resume a given failed version of an analysis."""
+    from db.base import get_db_session
+    from db.models.video_job import VideoJob
+    from trajectory.jobs import record_job_in_tx
+
+    async with get_db_session() as db:
+        changed = await db.execute(update(VideoJob).where(
+            VideoJob.id == job.id, VideoJob.kind.in_(("analyze", "screen_text")),
+            VideoJob.status == "failed", VideoJob.updated_at == job.updated_at,
+        ).values(status="dispatching", error=None, completed_at=None, updated_at=datetime.now(timezone.utc)))
+        if not changed.rowcount:
+            return False
+        await record_job_in_tx(db, await db.get(VideoJob, job.id))
+        return True
+
+
 async def update_job(job_id: str, *, expected_statuses=None, **values) -> bool:
     from db.base import get_db_session
     from db.models.video_job import VideoJob

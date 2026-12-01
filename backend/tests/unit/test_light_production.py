@@ -482,6 +482,147 @@ async def test_product_chat_tier_is_pinned_on_the_same_assistant_session(monkeyp
             assert (item.model, item.variant) == (session.model, session.variant)
 
 
+@pytest.mark.parametrize("decision,length,source", [("template", 20, "template"), ("keep", 15, "custom")])
+async def test_video_template_first_preserves_draft_until_duration_conflict_is_confirmed(monkeypatch, decision, length, source):
+    from core.config import OpenBoxConfig
+
+    owner = await _user()
+    config = OpenBoxConfig()
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    monkeypatch.setattr(production, "schedule_inbox_wake", lambda *_: None)
+    first, second = uuid4().hex, uuid4().hex
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        for example_id, seconds in ((first, 30), (second, 20)):
+            db.add(LightExample(id=example_id, entry_id="video", industry="food", status="active",
+                               title=example_id, created_at=now, updated_at=now,
+                               outputs=[{"oss_key": f"samples/{example_id}", "mime": "video/mp4",
+                                         "duration_sec": seconds}]))
+    async with _client(owner) as client:
+        root = "/api/light/productions"
+        preview = await client.get(f"{root}/preview", params={"entry_id": "video", "template_first": True})
+        assert preview.json()["page"] == "style" and preview.json()["template_selected"] is False
+        started = (await client.post(root, json={"entry_id": "video", "template_first": True})).json()
+        path = f"{root}/{started['session_id']}"
+        premature = await client.patch(path, json={"revision": started["revision"], "page": "materials"})
+        assert premature.json()["detail"]["code"] == "LIGHT_VIDEO_TEMPLATE_REQUIRED"
+        chosen = (await client.patch(path, json={"revision": started["revision"], "page": "materials",
+                                                 "reference_example_id": first})).json()
+        assert chosen["template_duration"] == 30 and chosen["duration_source"] == "template"
+        saved = (await client.patch(path, json={"revision": chosen["revision"], "shop": "青禾小馆", "video_duration": 15})).json()
+        changes = {"revision": saved["revision"], "reference_example_id": second, "page": "materials"}
+        refusal = await client.patch(path, json=changes)
+        assert refusal.status_code == 409
+        assert {k: refusal.json()["detail"][k] for k in ("template_duration", "current_duration", "can_keep")} == {
+            "template_duration": 20, "current_duration": 15, "can_keep": True,
+        }
+        unchanged = (await client.get(path)).json()
+        assert unchanged["reference_example_id"] == first and unchanged["revision"] == saved["revision"]
+        accepted = await client.patch(path, json={**changes, "template_duration_choice": decision})
+        assert accepted.status_code == 200, accepted.text
+        form = accepted.json()
+        assert form["shop"] == "青禾小馆" and form["reference_example_id"] == second
+        assert form["duration_source"] == source and forms.target_duration(form, has_reference=True) == length
+        ready = await client.patch(path, json={"revision": form["revision"], "script": "开场是脆皮鸡腿", "page": "review"})
+        queued = await client.post(f"{path}/actions", json={"revision": ready.json()["revision"],
+                                   "action": "render", "request_id": uuid4().hex})
+        assert queued.status_code == 200, queued.text
+        session = await get_session(form["session_id"], user_id=owner["id"])
+        assert session.light_production["run"]["target_duration"] == length
+
+
+async def test_menu_recognition_honors_user_preference_and_pins_same_request_on_retry(monkeypatch):
+    from core.config import OpenBoxConfig
+    from db.models.file_asset import FileAsset
+    from db.repository.preference_repo import PgPreferenceRepo
+    from light import dish_import
+
+    owner = await _user()
+    config = OpenBoxConfig(model_tiers={"product_chat": True})
+    standard, deep, creative = ("openai/gpt-6.2-sol", "openai/gemini-4-carbon-high", "openai/gemini-4-neon-xhigh")
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    prefs = PgPreferenceRepo()
+    await prefs.upsert(owner["id"], default_model=deep)
+    model_calls = []
+
+    async def read_menu(_, assets, model):
+        model_calls.append(model)
+        if len(model_calls) == 1:
+            raise TimeoutError
+        return dish_import.DishCandidates(dishes=[forms.Dish(name="酸汤鱼片", price="¥46/份")])
+
+    monkeypatch.setattr(dish_import, "_read_menu", read_menu)
+    asset_id = uuid4().hex
+    async with _client(owner) as client:
+        item = (await client.post("/api/light/productions", json={"entry_id": "menu"})).json()
+        assert (item["chat_model"], item["chat_model_source"]) == (deep, "user")
+        now = datetime.now(timezone.utc)
+        async with get_db_session() as db:
+            db.add(FileAsset(id=asset_id, user_id=owner["id"], workspace_id=owner["default_workspace_id"],
+                             session_id=item["session_id"], oss_key=f"samples/{asset_id}", name="menu.png",
+                             mime="image/png", size=100, source="user", status="ready", created_at=now))
+        path = f"/api/light/productions/{item['session_id']}"
+        request = {"revision": item["revision"], "asset_ids": [asset_id], "request_id": uuid4().hex}
+        timeout = await client.post(f"{path}/dish-import", json=request)
+        assert timeout.status_code == 504
+        await prefs.upsert(owner["id"], default_model=standard)
+        retry = await client.post(f"{path}/dish-import", json=request)
+        assert retry.json()["model"] == deep
+        assert (await client.post(f"{path}/dish-import", json=request)).json() == retry.json()
+        assert model_calls == [deep, deep]
+        selected = (await client.patch(path, json={"revision": item["revision"], "chat_tier": "creative"})).json()
+        assert (selected["chat_model"], selected["chat_model_source"]) == (creative, "current")
+        inherited = (await client.patch(path, json={"revision": selected["revision"], "chat_tier": "inherit"})).json()
+        assert (inherited["chat_model"], inherited["chat_model_source"]) == (standard, "user")
+
+
+async def test_chat_retry_updates_only_the_owned_analysis_result(monkeypatch):
+    from fastapi import HTTPException
+    from api.sessions import retry_video_analysis
+    from db.models.part import Part
+    from db.models.video_job import VideoJob
+    from models.message import ToolPartData, ToolStatus
+    from session import session as sessions
+    from video.tools import analyze as video_analyze
+    from tool.framework.tool import ToolResult
+
+    owner = await _user()
+    identity = {"user_id": owner["id"], "workspace_id": owner["default_workspace_id"]}
+    async with _client(owner) as client:
+        created = (await client.post("/api/light/productions", json={"entry_id": "video"})).json()
+    sid = created["session_id"]
+    sent = await sessions.create_user_message(sid, "分析已有画面", user_id=owner["id"])
+    reply = await sessions.create_assistant_message(sid, sent.id, user_id=owner["id"])
+    job_id = uuid4().hex
+    async with get_db_session() as db:
+        now = datetime.now(timezone.utc)
+        db.add(VideoJob(id=job_id, session_id=sid, user_id=owner["id"], kind="analyze",
+                        idempotency_key="analysis-failure", status="failed", model="openai/selected",
+                        created_at=now, updated_at=now))
+    part = ToolPartData(session_id=sid, message_id=reply.id, tool="video_analyze", status=ToolStatus.COMPLETED,
+                        metadata={"job_id": job_id, "retryable": True})
+    await sessions.save_part(part, is_new=True, user_id=owner["id"])
+    requests = []
+
+    async def retry(args, ctx):
+        requests.append((args.action, args.job_id, ctx.session_id))
+        return ToolResult(title="Analysis ready", output="The video is ready", metadata={"status": "completed"})
+
+    monkeypatch.setattr(video_analyze, "execute", retry)
+    with pytest.raises(HTTPException) as missing:
+        await retry_video_analysis(sid, "unknown-part", identity)
+    assert missing.value.status_code == 404 and not requests
+    other = await _user()
+    with pytest.raises(HTTPException) as forbidden:
+        await retry_video_analysis(sid, part.id, {"user_id": other["id"], "workspace_id": other["default_workspace_id"]})
+    assert forbidden.value.status_code == 404 and not requests
+    result = await retry_video_analysis(sid, part.id, identity)
+    assert requests == [("retry", job_id, sid)] and result["metadata"]["status"] == "completed"
+    async with get_db_session() as db:
+        saved = (await db.get(Part, part.id)).data["metadata"]
+    assert saved == {"job_id": job_id, "retryable": False, "status": "completed", "analysis_retried": True}
+
+
 @pytest.mark.parametrize("deleted", [False, True])
 async def test_guided_video_prepare_checks_owned_materials_without_desktop(monkeypatch, deleted):
     from unittest.mock import AsyncMock
@@ -1018,3 +1159,31 @@ def test_only_guided_prepare_and_render_select_cloud_asset_references():
         assert not uses_guided_asset_delivery(session, dict(button, action="review"))
         assert not uses_guided_asset_delivery(session, dict(button, entrypoint="chat"))
         assert not uses_guided_asset_delivery(SimpleNamespace(light_production=None), button)
+
+
+async def test_light_chat_model_picks_are_pinned_only_after_acceptance(monkeypatch):
+    from api import sessions as routes
+    from core.config import OpenBoxConfig
+    from db.repository.preference_repo import PgPreferenceRepo
+
+    owner = await _user()
+    identity = {"user_id": owner["id"], "workspace_id": owner["default_workspace_id"]}
+    monkeypatch.setattr("core.config.get_config", lambda: OpenBoxConfig())
+    initial = "openai/initial"
+    picked = "openai/picked"
+    later = "openai/later"
+    prefs = PgPreferenceRepo()
+    await prefs.upsert(owner["id"], default_model=initial)
+    async with _client(owner) as client:
+        sid = (await client.post("/api/light/productions", json={"entry_id": "menu"})).json()["session_id"]
+    session = await get_session(sid, user_id=owner["id"])
+
+    body = routes.PromptBody(text="use this choice", delivery="followup", client_message_id=uuid4().hex,
+                             model=picked, model_selected=True)
+    await routes._accept_prompt(session, body, owner["id"])
+    assert (await routes.get_session(sid, identity))["model"] == picked
+    await prefs.upsert(owner["id"], default_model=later)
+    await routes.update_session(sid, routes.UpdateSessionBody(model=later), identity)
+    await routes._accept_prompt(session, body, owner["id"])
+    view = await production.get(owner["id"], identity["workspace_id"], sid)
+    assert (view["chat_model"], view["chat_model_source"]) == (later, "current")

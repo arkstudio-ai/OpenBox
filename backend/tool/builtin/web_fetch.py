@@ -3,6 +3,7 @@
 Matches opencode's webfetch.ts: supports text/markdown/html formats,
 Cloudflare challenge retry, size limits, and proper HTML stripping.
 """
+import codecs
 import re
 from html.parser import HTMLParser
 from urllib.parse import quote, urljoin, urlsplit
@@ -36,6 +37,49 @@ class WebFetchArgs(BaseModel):
     url: str = Field(description="URL to fetch")
     format: str = Field(default="text", description="Output format: text, markdown, or html")
     timeout: int = Field(default=30, description="Timeout in seconds")
+
+
+class _CharsetDeclaration(HTMLParser):
+    """Read an HTML charset before decoding the document's text."""
+    encoding = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "meta" or self.encoding:
+            return
+        values = dict(attrs)
+        label = values.get("charset")
+        if not label and (values.get("http-equiv") or "").lower() == "content-type":
+            match = re.search(r"""(?i)\bcharset\s*=\s*["']?([a-z0-9_.-]+)""", values.get("content") or "")
+            label = match[1] if match else None
+        if label:
+            self.encoding = _text_encoding(label)
+
+
+def _text_encoding(label):
+    if label:
+        try:
+            # Reject codecs which cannot decode bytes to text.
+            b"sample".decode(label.strip(), errors="replace")
+            return codecs.lookup(label.strip()).name
+        except (LookupError, ValueError, UnicodeError):
+            pass
+    return None
+
+
+def _response_encoding(body, content_type, header_charset):
+    for bom, encoding in ((codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"),
+                          (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"),
+                          (codecs.BOM_UTF8, "utf-8-sig")):
+        if body.startswith(bom):
+            return encoding
+    if encoding := _text_encoding(header_charset):
+        return encoding
+    if content_type in {"text/html", "application/xhtml+xml"}:
+        declaration = _CharsetDeclaration()
+        declaration.feed(body[:1024].decode("latin-1"))
+        if declaration.encoding:
+            return declaration.encoding
+    return "utf-8"
 
 
 class _PageText(HTMLParser):
@@ -277,8 +321,9 @@ async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
                         if len(body) + len(chunk) > MAX_RESPONSE_SIZE:
                             return size_error
                         body.extend(chunk)
-                    content = body.decode(resp.encoding or "utf-8", errors="replace")
                     content_type = resp.headers.get("content-type", "").partition(";")[0].strip().lower()
+                    encoding = _response_encoding(body, content_type, resp.charset_encoding)
+                    content = body.decode(encoding, errors="replace")
                     redirected = bool(resp.history)
                     break
 

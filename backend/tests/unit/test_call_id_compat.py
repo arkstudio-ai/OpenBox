@@ -28,6 +28,8 @@ the real function drifted.
 """
 import re
 
+import pytest
+
 from agent.llm import _FC_ID_OK, build_responses_input, ensure_fc_id, responses_event_error
 from agent.processor import MAX_CALL_ID, prepare_tool_call_batch, sanitize_call_id
 
@@ -121,9 +123,9 @@ def test_write_side_never_ends_on_a_separator():
 
 def test_write_side_never_returns_empty():
     """An empty id pairs a call with the wrong result, or with none."""
-    assert sanitize_call_id("____") == "call"
+    assert SAFE.fullmatch(sanitize_call_id("____"))
     assert sanitize_call_id("") == "call"
-    assert sanitize_call_id("+++") == "call"
+    assert SAFE.fullmatch(sanitize_call_id("+++"))
 
 
 def test_write_side_leaves_a_clean_id_alone():
@@ -138,6 +140,36 @@ def test_write_side_does_not_merge_ids_with_the_same_long_prefix():
     first = "call_shared_" + "x" * 200 + "first"
     second = "call_shared_" + "x" * 200 + "second"
     assert sanitize_call_id(first) != sanitize_call_id(second)
+
+
+@pytest.mark.parametrize("same_args", [False, True])
+def test_distinct_provider_ids_survive_batch_admission_and_replay(same_args):
+    raw_ids = ["____", "+++", "call", "read/one", sanitize_call_id("read/one")]
+    events = [{"tool": "read", "call_id": raw, "args": {"path": "same" if same_args else str(i)}}
+              for i, raw in enumerate(raw_ids)]
+    prepared, duplicates, conflict = prepare_tool_call_batch([*events, events[0]])
+    assert not conflict and duplicates == [len(events)]
+    ids = [call["_canonical_call_id"] for call in prepared]
+    assert len(set(ids)) == len(raw_ids)
+    history = [{"role": "assistant", "tool_calls": [
+        {"id": key, "function": {"name": "read", "arguments": "{}"}} for key in ids]},
+        *[{"role": "tool", "tool_call_id": key, "content": str(i)} for i, key in reversed(list(enumerate(ids)))]]
+    items = build_responses_input(history)
+    wire = [item["id"] for item in items if item["type"] == "function_call"]
+    results = {item["output"]: item["call_id"]
+               for item in items if item["type"] == "function_call_output"}
+    assert len(set(wire)) == len(raw_ids)
+    assert [results[str(i)] for i in range(len(events))] == wire
+
+
+def test_provided_and_missing_call_ids_have_separate_identities():
+    event = {"tool": "read", "args": {"path": "a"}}
+    generated = prepare_tool_call_batch([event])[0][0]["_canonical_call_id"]
+    legacy_seed = 'generated:0:{"args":{"path":"a"},"invalid":false,"tool":"read"}'
+    events = [event, {**event, "call_id": legacy_seed}, {**event, "call_id": generated}]
+    prepared, duplicates, conflict = prepare_tool_call_batch(events)
+    assert not conflict and not duplicates
+    assert len({call["_canonical_call_id"] for call in prepared}) == 3
 
 
 def test_identical_provider_event_is_deduplicated_idempotently():

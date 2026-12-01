@@ -407,6 +407,83 @@ async def test_unregister_and_registry_dispose_are_isolated_and_idempotent():
     assert two.disposed
 
 
+@pytest.fixture
+def closing_provider(monkeypatch):
+    provider = MemoryProvider("one", 10)
+    registry = SkillRegistry()
+    registry.register(provider)
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    count = 0
+
+    async def close():
+        nonlocal count
+        count += 1
+        entered.set()
+        await finish.wait()
+        provider.disposed = True
+
+    monkeypatch.setattr(provider, "dispose", close)
+    yield registry, provider, entered, finish
+    assert count == 1
+
+
+@pytest.mark.parametrize("cancel_first", [False, True])
+async def test_concurrent_dispose_waits_for_provider_teardown(closing_provider, cancel_first):
+    registry, provider, entered, finish = closing_provider
+    first = asyncio.create_task(registry.dispose())
+    await asyncio.wait_for(entered.wait(), 2)
+    second = asyncio.create_task(registry.dispose())
+    try:
+        if cancel_first:
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+        await asyncio.sleep(0)
+        assert not second.done()
+    finally:
+        finish.set()
+        await asyncio.gather(first, second, return_exceptions=True)
+    assert provider.disposed
+
+
+async def test_unregister_hands_unfinished_cleanup_to_the_closing_registry(closing_provider):
+    registry, provider, entered, finish = closing_provider
+    removal = asyncio.create_task(registry.unregister(provider.id))
+    await asyncio.wait_for(entered.wait(), 2)
+    removal.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await removal
+    closing = asyncio.create_task(registry.dispose())
+    try:
+        await asyncio.sleep(0)
+        assert not closing.done()
+    finally:
+        finish.set()
+        await closing
+    assert provider.disposed
+
+
+async def test_old_teardown_preserves_replacement_sandbox_registry(closing_provider):
+    from types import SimpleNamespace
+    from skill.provider import dispose_skill_registry_for, skill_registry_for
+
+    old, _, entered, finish = closing_provider
+    sandbox = SimpleNamespace(_openbox_skill_registry=old)
+    closing = asyncio.create_task(dispose_skill_registry_for(sandbox))
+    await asyncio.wait_for(entered.wait(), 2)
+    try:
+        replacement = skill_registry_for(sandbox)
+        assert replacement is not old
+    finally:
+        finish.set()
+        await closing
+    try:
+        assert getattr(sandbox, "_openbox_skill_registry", None) is replacement
+    finally:
+        await replacement.dispose()
+
+
 @dataclass(frozen=True)
 class _State:
     availability: str

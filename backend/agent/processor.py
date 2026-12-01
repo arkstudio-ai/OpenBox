@@ -74,6 +74,7 @@ log = create_logger("agent.processor")
 #: later provider.
 MAX_CALL_ID = 64
 _CALL_ID_ILLEGAL = re.compile(r"[^A-Za-z0-9_-]")
+_CALL_ID_DIGEST_SUFFIX = re.compile(r"_[0-9a-f]{12}\Z")
 
 # A browser can disappear at any point in a long model response. The first
 # chunk and the final aggregate were previously the only durable copies, so a
@@ -159,7 +160,7 @@ def unchanged_validation_failure(
     return None
 
 
-def sanitize_call_id(raw: str) -> str:
+def sanitize_call_id(raw: str, *, synthetic: bool = False) -> str:
     """A provider-portable form of a tool-call id.
 
     It must stay deterministic and collision-resistant, since the id is what
@@ -175,19 +176,17 @@ def sanitize_call_id(raw: str) -> str:
     character set instead.
     """
     value = raw or ""
-    cleaned = _CALL_ID_ILLEGAL.sub("_", value).rstrip("_-")
-    # Never return empty: an id of "" pairs a call with the wrong result, or
-    # with nothing at all. Only reachable when the id was entirely separators.
-    if not cleaned:
+    if not value:
         return "call"
-
-    # Preserve already-portable ids for readable traces.  Rewritten or long
-    # ids get a hash suffix so sanitisation/truncation cannot merge distinct
-    # provider calls.  The suffix ends in hexadecimal, which also satisfies
-    # the Responses API's no-trailing-separator rule.
-    if cleaned == value and len(cleaned) <= MAX_CALL_ID:
+    cleaned = _CALL_ID_ILLEGAL.sub("_", value).rstrip("_-")
+    # A literal provider id can itself look like the result of normalization.
+    # Keep generated digest suffixes in their own namespace.
+    if cleaned == value and len(cleaned) <= MAX_CALL_ID and not _CALL_ID_DIGEST_SUFFIX.search(value):
         return cleaned
-
+    # Existing fallback and diagnostic ids must remain stable on retry. A real
+    # provider id with exactly the same seed gets its own readable prefix.
+    if not synthetic and value.startswith(("generated:", "conflict:", "duplicate:")):
+        cleaned = "provider_" + cleaned
     digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
     head_budget = MAX_CALL_ID - len(digest) - 1
     head = cleaned[:head_budget].rstrip("_-") or "call"
@@ -240,7 +239,7 @@ def prepare_tool_call_batch(events: list[dict]) -> tuple[list[dict], list[int], 
         payload_key = _tool_call_payload_key(event)
         raw_id = str(event.get("call_id") or "")
         canonical_id = sanitize_call_id(
-            raw_id if raw_id else f"generated:{index}:{payload_key}"
+            raw_id or f"generated:{index}:{payload_key}", synthetic=not raw_id
         )
         event["_canonical_call_id"] = canonical_id
         event["_batch_index"] = index
@@ -1023,7 +1022,7 @@ async def _validate_tool_calls(s: _Step) -> None:
         for tc_idx, tc_event in enumerate(original_tool_calls):
             collision_id = sanitize_call_id(
                 f"conflict:{tc_idx}:{tc_event.get('call_id') or ''}:"
-                f"{_tool_call_payload_key(tc_event)}"
+                f"{_tool_call_payload_key(tc_event)}", synthetic=True,
             )
             existing_part_id = s.streaming_tool_parts.get(tc_idx)
             tool_part = ToolPartData(
@@ -1088,7 +1087,7 @@ async def _validate_tool_calls(s: _Step) -> None:
                 call_id=sanitize_call_id(
                     f"duplicate:{duplicate_index}:"
                     f"{duplicate_event.get('call_id') or ''}:"
-                    f"{_tool_call_payload_key(duplicate_event)}"
+                    f"{_tool_call_payload_key(duplicate_event)}", synthetic=True,
                 ),
                 **_tool_part_runtime_identity(
                     duplicate_event,

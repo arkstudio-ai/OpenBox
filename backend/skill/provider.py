@@ -475,7 +475,8 @@ class SkillRegistry:
         self._ttl_seconds = ttl_seconds
         self._max_cache_entries = max_cache_entries
         self._clock = clock or time.monotonic
-        self._disposed = False
+        self._disposal: asyncio.Task[None] | None = None
+        self._retiring: set[asyncio.Task[None]] = set()
         self._fallback_provider_ids = frozenset(fallback_provider_ids)
 
     @property
@@ -484,12 +485,12 @@ class SkillRegistry:
 
     @property
     def disposed(self) -> bool:
-        return self._disposed
+        return self._disposal is not None
 
     def register(
         self, provider: SkillProvider
     ) -> Callable[[], Awaitable[None]]:
-        if self._disposed:
+        if self.disposed:
             raise RuntimeError("SkillRegistry is disposed")
         _validate_provider(provider)
         if provider.id in self._providers:
@@ -513,7 +514,16 @@ class SkillRegistry:
         if provider is None:
             return False
         self._invalidate_local(drop_lkg=True)
-        await provider.dispose()
+        closing = asyncio.create_task(provider.dispose())
+        self._retiring.add(closing)
+
+        def finished(task: asyncio.Task[None]) -> None:
+            self._retiring.discard(task)
+            if not task.cancelled():
+                task.exception()  # The caller waiting on removal may have gone away.
+
+        closing.add_done_callback(finished)
+        await asyncio.shield(closing)
         return True
 
     def invalidate(
@@ -523,7 +533,7 @@ class SkillRegistry:
         *,
         notify_provider: bool = True,
     ) -> None:
-        if self._disposed:
+        if self.disposed:
             return
         if provider_id is not None:
             provider = self._providers.get(provider_id)
@@ -557,22 +567,24 @@ class SkillRegistry:
                 self._lkg.pop(self._lkg_key(scope, precedence), None)
 
     async def dispose(self) -> None:
-        if self._disposed:
-            return
-        self._disposed = True
-        providers = list(self._providers.values())
-        self._providers.clear()
-        self._cache.clear()
-        self._lkg.clear()
-        inflight = list(self._inflight.values())
-        self._inflight.clear()
-        for task in inflight:
-            task.cancel()
-        if inflight:
-            await asyncio.gather(*inflight, return_exceptions=True)
-        await asyncio.gather(
-            *(provider.dispose() for provider in providers), return_exceptions=True
-        )
+        if self._disposal is None:
+            providers = list(self._providers.values())
+            self._providers.clear()
+            self._cache.clear()
+            self._lkg.clear()
+            inflight = list(self._inflight.values())
+            self._inflight.clear()
+            for task in inflight:
+                task.cancel()
+
+            async def finish_disposal() -> None:
+                if inflight:
+                    await asyncio.gather(*inflight, return_exceptions=True)
+                await asyncio.gather(*self._retiring, *(p.dispose() for p in providers), return_exceptions=True)
+
+            self._disposal = asyncio.create_task(finish_disposal())
+        # The registry owns teardown. Each caller can independently stop waiting.
+        await asyncio.shield(self._disposal)
 
     async def _observe_once(self, key, observe):
         """Coalesce overlapping I/O and own it until registry teardown."""
@@ -589,7 +601,7 @@ class SkillRegistry:
 
             task.add_done_callback(collected)
         result = await asyncio.shield(task)
-        if self._disposed:
+        if self.disposed:
             raise RuntimeError("SkillRegistry is disposed")
         return result
 
@@ -649,7 +661,7 @@ class SkillRegistry:
         (skill/precedence.py): "legacy", or "unified" while
         ``agent_tuning.unified_skill_registry`` is on.
         """
-        if self._disposed:
+        if self.disposed:
             raise RuntimeError("SkillRegistry is disposed")
         if not isinstance(scope, ScopeKey):
             raise TypeError("scope must be a ScopeKey")
@@ -738,7 +750,7 @@ class SkillRegistry:
             *(provider.observe(scope) for _, provider in providers),
             return_exceptions=True,
         )
-        if self._disposed:
+        if self.disposed:
             raise RuntimeError("SkillRegistry is disposed")
         observations: list[tuple[SkillProvider, SkillProviderSnapshot]] = []
         diagnostics = list(revision_diagnostics)
@@ -1048,7 +1060,7 @@ class SkillRegistry:
         *,
         scope: ScopeKey | None = None,
     ) -> SkillDefinition | None:
-        if self._disposed:
+        if self.disposed:
             raise RuntimeError("SkillRegistry is disposed")
         caller_scope = scope or snapshot.scope
         if not _scope_allows(snapshot.scope, caller_scope):
@@ -1062,7 +1074,7 @@ class SkillRegistry:
         if provider is None:
             raise SkillSnapshotStale("Selected Skill provider is no longer registered")
         before = await provider.revision(snapshot.scope)
-        if self._disposed:
+        if self.disposed:
             raise RuntimeError("SkillRegistry is disposed")
         if provider is not self._providers.get(selection.provider_id) or before != selection.provider_revision:
             self._invalidate_local(snapshot.scope)
@@ -1075,7 +1087,7 @@ class SkillRegistry:
             revision=selection.provider_revision,
         )
         after = await provider.revision(snapshot.scope)
-        if self._disposed:
+        if self.disposed:
             raise RuntimeError("SkillRegistry is disposed")
         if provider is not self._providers.get(selection.provider_id) or after != selection.provider_revision:
             self._invalidate_local(snapshot.scope)
@@ -1874,6 +1886,8 @@ async def dispose_skill_registry_for(sandbox) -> None:
     registry = getattr(sandbox, "_openbox_skill_registry", None)
     if isinstance(registry, SkillRegistry):
         await registry.dispose()
+        if getattr(sandbox, "_openbox_skill_registry", None) is not registry:
+            return
         try:
             delattr(sandbox, "_openbox_skill_registry")
         except Exception:

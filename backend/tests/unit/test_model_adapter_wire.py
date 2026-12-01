@@ -378,6 +378,7 @@ def _streamed_calls():
         {"type": "response.completed", "response": {"id": "resp_1", "usage": R_USAGE, "output": [
             {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "READ",
              "arguments": '{"path":"x"}'},
+            {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "missing", "arguments": "{}"},
             {"type": "function_call", "id": "fc_3", "call_id": "call_3", "name": "write", "arguments": "{}"},
         ]}},
     )
@@ -788,6 +789,35 @@ async def test_damaged_stream_requires_terminal_confirmation_of_every_tool(monke
     assert [e["call_id"] for e in confirmed["events"] if e["type"] == "tool_call"] == ["c1"]
 
 
+@pytest.mark.parametrize("route", ["responses", "native"])
+@pytest.mark.parametrize("terminal", ["text", "partial", "duplicate"])
+async def test_nonempty_terminal_manifest_must_confirm_the_entire_batch(monkeypatch, route, terminal):
+    call = {"type": "function_call", "id": "fc_a", "call_id": "c_a", "name": "bash", "arguments": "{}"}
+    other = {**call, "id": "fc_b", "call_id": "c_b"}
+    output = {"text": [_message("m", "already answered")], "partial": [call],
+              "duplicate": [call, other, other]}[terminal]
+    events = [event for item in (call, other) for event in (
+        {"type": "response.output_item.added", "item": {**item, "arguments": ""}},
+        {"type": "response.function_call_arguments.delta", "item_id": item["id"], "delta": "{}"},
+    )]
+    if route == "responses":
+        result = await _play(monkeypatch, *events, _end(output))
+    else:
+        result = await _run_native("native_success", monkeypatch, lines=_sse(CREATED, *events, _end(output)))
+    _assert_failed_before_dispatch(result)
+
+
+@pytest.mark.parametrize("manifest", ["empty", "completed"])
+async def test_terminal_manifest_can_complete_a_partially_identified_call(monkeypatch, manifest):
+    call = {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "read", "arguments": "{}"}
+    observed = {"type": "response.function_call_arguments.delta", "item_id": "fc_1",
+                "name": "read", "delta": "{}"}
+    result = await _play(monkeypatch, observed, _end([call] if manifest == "completed" else []))
+    assert [e["call_id"] for e in result["events"] if e["type"] == "tool_call"] == [
+        "c1" if manifest == "completed" else "fc_1"]
+    assert result["events"][-1]["type"] == "finish"
+
+
 @pytest.mark.parametrize(("field", "value"), [("name", "write"), ("call_id", "new"), ("id", "fc_new")])
 async def test_terminal_call_identity_cannot_change(monkeypatch, field, value):
     call = {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "read", "arguments": "{}"}
@@ -851,6 +881,24 @@ async def test_multiline_sse_data_fields_form_one_event(monkeypatch):
                                    "responses": [_Response(200, lines)]}, monkeypatch)
     assert [e["type"] for e in result["events"]] == ["text_delta", "finish"]
     assert result["events"][0]["text"] == "ok"
+
+
+@pytest.mark.parametrize("framed", [False, True])
+@pytest.mark.parametrize("heartbeat_at", [0, 1, 2])
+async def test_sse_comment_heartbeat_preserves_data_boundaries(monkeypatch, framed, heartbeat_at):
+    records = _sse(CREATED, {"type": "response.output_text.delta", "delta": "ok"},
+                   _end([_message("m", "ok")]))
+    lines = []
+    for i, record in enumerate(records):
+        if i == heartbeat_at:
+            lines.extend([": keep-alive", ""])
+        lines.append(record)
+        if framed:
+            lines.append("")
+    result = await _run_responses({"model": GPT, "messages": HISTORY, "tools": False,
+                                   "responses": [_Response(200, lines)]}, monkeypatch)
+    assert [e["text"] for e in result["events"] if e["type"] == "text_delta"] == ["ok"]
+    assert result["events"][-1]["type"] == "finish"
 
 
 def _chat_call(index, call_id, name, args):

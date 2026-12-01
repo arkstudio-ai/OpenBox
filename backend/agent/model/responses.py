@@ -176,9 +176,12 @@ def ensure_fc_id(raw_id: str) -> str:
     by construction: hex digits are alphanumeric, so it can never end on a
     separator, and 35 characters is well inside the limit.
     """
-    fc_id = raw_id if raw_id.startswith("fc_") else f"fc_{raw_id.replace('call_', '')}"
-    if _FC_ID_OK.fullmatch(fc_id):
-        return fc_id
+    # Only strip the provider's leading prefix. Reserve the hash-shaped namespace
+    # so a literal call id cannot alias another provider's hashed id in history.
+    if raw_id.startswith("call_"):
+        suffix = raw_id.removeprefix("call_")
+        if _FC_ID_OK.fullmatch(f"fc_{suffix}") and not re.fullmatch(r"[0-9a-f]{32}", suffix):
+            return f"fc_{suffix}"
     return f"fc_{hashlib.sha256(raw_id.encode()).hexdigest()[:32]}"
 
 
@@ -345,20 +348,27 @@ def _reply_block(block):
 async def _sse_events(lines):
     """Join SSE data fields. Complete JSON lines also work on unframed gateways."""
     fields = []
-    framed = False
+    framed = None  # infer the format from data boundaries, never from a heartbeat
+    previous_data = False
     async for line in lines:
         if not line:
-            framed = True
+            if framed is None and (previous_data or fields):
+                framed = True
+            previous_data = False
             if not fields:
                 continue
             payload = "\n".join(fields)
             fields.clear()
         elif line == "data" or line.startswith("data:"):
+            if framed is None and previous_data and not fields:
+                framed = False  # consecutive complete JSON records without a blank separator
+            previous_data = True
             payload = line[5:].removeprefix(" ")
             if framed or fields:
                 fields.append(payload)
                 continue
         else:
+            previous_data = False
             continue
 
         if payload == "[DONE]":
@@ -620,9 +630,13 @@ class ResponsesAdapter:
                     existing["finalized"] = True
                 return tc_index, is_new, emitted_delta
 
-            def final_call_events(item: Mapping[str, Any]) -> list[dict]:
+            def final_call_events(item: Mapping[str, Any], *, confirmed: set[int] | None = None) -> list[dict]:
                 """Events for a function call the provider reports as complete."""
                 tc_index, is_new, final_delta = capture_final_function_call(item)
+                if confirmed is not None:
+                    if tc_index in confirmed:
+                        raise protocol_error("Duplicate function call in Responses terminal output")
+                    confirmed.add(tc_index)
                 if native is not None:
                     return []
                 captured = tool_calls[tc_index]
@@ -638,7 +652,8 @@ class ResponsesAdapter:
                 nonlocal received_text
                 output = response.get("output") or []
                 text_blocks, reasoning_blocks = [], []
-                final_calls = set()
+                confirmed: set[int] = set()
+                call_events = {}
                 for index, item in enumerate(output):
                     kind, item_id = item.get("type"), item.get("id")
                     if kind == "message":
@@ -649,17 +664,21 @@ class ResponsesAdapter:
                         reasoning_blocks.extend((item_id, index, part, block["text"])
                                                 for part, block in enumerate(item.get("summary", []))
                                                 if "text" in block)
-                    elif kind == "function_call" and isinstance(item.get("arguments"), str):
-                        final_calls.add((item_id, item.get("call_id")))
-                if damaged and (not (text_blocks or reasoning_blocks or final_calls) or any(
-                    (tc.get("item_id"), tc.get("call_id")) not in final_calls for tc in tool_calls
-                )):
+                    elif kind == "function_call":
+                        if damaged and not isinstance(item.get("arguments"), str):
+                            raise incomplete_reply(None)
+                        call_events[index] = final_call_events(item, confirmed=confirmed)
+                # A nonempty terminal inventory must account for every provisional
+                # call. Older gateways may omit the entire inventory on a clean stream.
+                if (output or damaged) and len(confirmed) != len(tool_calls):
+                    raise incomplete_reply(None)
+                if damaged and not (text_blocks or reasoning_blocks or confirmed):
                     raise incomplete_reply(None)
                 tails = streamed_text.suffixes(text_blocks, damaged=damaged)
                 summaries = streamed_reasoning.suffixes(reasoning_blocks, damaged=damaged)
                 for index, item in enumerate(output):
                     if item.get("type") == "function_call":
-                        yield from final_call_events(item)
+                        yield from call_events[index]
                     elif item.get("type") == "message":
                         for part in range(len(item.get("content", []))):
                             if text := tails.get((index, part)):

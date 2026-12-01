@@ -225,6 +225,25 @@ def test_the_builder_normalises_ids_on_both_sides_of_a_pair():
     assert _FC_ID_OK.fullmatch(call["call_id"])
 
 
+def test_distinct_calls_keep_their_results_across_provider_switches():
+    foreign = "fc_alpha_beta"
+    hashed = ensure_fc_id(foreign)
+    ids = ["call_alpha_call_beta", "call_alpha_beta", foreign, "alpha_beta", f"call_{hashed[3:]}"]
+    canonical = [sanitize_call_id(raw) for raw in ids]
+    history = [
+        {"role": "assistant", "tool_calls": [
+            {"id": raw, "function": {"name": "read", "arguments": "{}"}} for raw in canonical]},
+        *[{"role": "tool", "tool_call_id": raw, "content": raw} for raw in reversed(canonical)],
+    ]
+    items = build_responses_input(history)
+    calls = [item["call_id"] for item in items if item["type"] == "function_call"]
+    assert len(set(calls)) == len(ids)
+    for item in items[len(ids):]:
+        assert item["call_id"] == calls[canonical.index(item["output"])]
+    assert calls[:2] == ["fc_alpha_call_beta", "fc_alpha_beta"]
+    assert all(_FC_ID_OK.fullmatch(value) for value in calls)
+
+
 def test_responses_stream_failure_is_not_misreported_as_empty_success():
     assert responses_event_error({
         "type": "response.failed",

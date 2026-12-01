@@ -585,7 +585,8 @@ async def test_a_refused_sandbox_preparation_continues_without_a_sandbox(kind, m
 async def test_a_refused_assistant_action_is_given_back_to_the_model(kind, monkeypatch):
     error = raised(kind)
 
-    async def authorize(_ctx, _tool_id, _args):
+    async def authorize(_ctx, _tool_id, _args, *, input_reference):
+        assert input_reference is False
         raise error
 
     monkeypatch.setattr("assistant.runtime.authorize_assistant_tool", authorize)

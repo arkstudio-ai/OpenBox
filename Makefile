@@ -8,7 +8,7 @@ FRONTEND_PORT := 3000
 # can reuse an existing environment instead of letting uv create one:
 #   make check-kernel KERNEL_PYTEST="/path/to/OpenBox/backend/.venv/bin/python -m pytest"
 KERNEL_PYTEST ?= uv run --extra test pytest
-KERNEL_GUARD_TESTS := tests/unit/test_kernel_import_direction.py tests/unit/test_kernel_structure.py tests/unit/test_kernel_execution_space.py tests/unit/test_kernel_turn_sql_budget.py tests/unit/test_model_adapter_wire.py tests/replay
+KERNEL_GUARD_TESTS := tests/unit/test_kernel_import_direction.py tests/unit/test_kernel_structure.py tests/unit/test_kernel_execution_space.py tests/unit/test_kernel_turn_sql_budget.py tests/unit/test_model_adapter_wire.py tests/unit/test_kernel_process_death.py tests/replay
 # Offline and independent of backend/.env: litellm loads .env in its DEV mode.
 KERNEL_GUARD_ENV := TRAJECTORY_RECORDING_ENABLED=false LITELLM_MODE=PRODUCTION LITELLM_LOCAL_MODEL_COST_MAP=True
 

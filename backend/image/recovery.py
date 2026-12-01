@@ -6,7 +6,7 @@ from typing import Any
 
 from sqlalchemy import JSON, literal, select, type_coerce
 
-from agent.effect_ledger import EffectRunFence, EffectSnapshot, OwnedEffectPoll, poll_owned_effect
+from agent.effect_ledger import MAX_RECONCILE_ATTEMPTS, EffectRunFence, EffectSnapshot, OwnedEffectPoll, poll_owned_effect
 from core.log import create_logger
 from image import assets
 from tool.framework.tool import ToolContext, ToolResult
@@ -38,11 +38,37 @@ def pending_image_result(mode: str, task_id: str, reason: str, *, source: str, o
     )
 
 
-def _image_receipt(effect) -> ToolResult | None:
+def _received_asset_ids(effect) -> list[str]:
+    received = (effect.provider_receipt or {}).get("asset_ids")
+    if isinstance(received, list) and 0 < len(received) <= 16:
+        expected = [assets.reserved_image_id(effect.idempotency_key, i) for i in range(1, len(received) + 1)]
+        if received == expected:
+            return received
+    return []
+
+
+async def _image_receipt(db, effect) -> ToolResult | None:
     ids = (effect.projection or {}).get("asset_ids") or []
     metadata = {"operation_key": effect.idempotency_key, "do_not_retry": True}
+    # Older failed effects discarded the projection even for images already delivered.
+    if effect.state == "failed" and not ids:
+        from db.models.file_asset import FileAsset
+
+        received = _received_asset_ids(effect)
+        if received:
+            ready = set(await db.scalars(select(FileAsset.id).where(
+                FileAsset.id.in_(received), FileAsset.user_id == effect.tenant_id,
+                FileAsset.is_deleted.is_(False), FileAsset.status == "ready", FileAsset.size > 0)))
+            ids = [asset_id for asset_id in received if asset_id in ready]
+            if not ids:
+                return ToolResult(title="Existing image submission",
+                    output="The provider returned images, but no delivered asset is available. Do not resubmit.",
+                    metadata={**metadata, "error": True})
     if ids:
-        return ToolResult(title="Existing image result", output="Existing image asset_ids: " + ", ".join(ids),
+        output = "Existing image asset_ids: " + ", ".join(ids)
+        if effect.state == "failed":
+            output += f"\nDelivered {len(ids)} of {effect.safe_context.get('output_count', '?')} requested images. Do not resubmit."
+        return ToolResult(title="Existing image result", output=output,
                           metadata={**metadata, "asset_ids": ids, "error": effect.state == "failed"})
     if effect.provider_handle:
         source = "RunningHub" if effect.safe_context.get("channel") == "runninghub" else "The image provider"
@@ -72,7 +98,7 @@ async def interrupted_image_receipt(_args, ctx, part_id):
     async with get_db_session() as db:
         effect = (await db.scalars(_owned_image_effects(ctx).where(
             type_coerce(ExternalEffect.safe_context, JSON)["billing_key"].as_string() == f"image:{part_id}"))).one_or_none()
-    return _image_receipt(effect) if effect else None
+        return await _image_receipt(db, effect) if effect else None
 
 
 async def previous_batch_image(ctx, args, *, fingerprint, provider, route):
@@ -89,16 +115,15 @@ async def previous_batch_image(ctx, args, *, fingerprint, provider, route):
         sources.part_id != ctx.part_id, ExternalEffect.provider == provider,
         ExternalEffect.request_hash == fingerprint,
     ).order_by(ExternalEffect.created_at.desc())
-    async with get_db_session() as db:
-        rows = (await db.execute(query)).all()
     receipts = []
-    for effect, arguments in rows:
-        if ImageGenArgs.model_validate(arguments) != args:
-            continue
-        if all(effect.safe_context.get(key) == value for key, value in route.items()):
-            receipt = _image_receipt(effect)
-            if receipt is not None:
-                receipts.append(receipt)
+    async with get_db_session() as db:
+        for effect, arguments in (await db.execute(query)).all():
+            if ImageGenArgs.model_validate(arguments) != args:
+                continue
+            if all(effect.safe_context.get(key) == value for key, value in route.items()):
+                receipt = await _image_receipt(db, effect)
+                if receipt is not None:
+                    receipts.append(receipt)
     if len(receipts) < 2:
         return receipts[0] if receipts else None
     return ToolResult(title="Existing image submissions",
@@ -145,16 +170,11 @@ class ImageEffectReconciler:
         from db.models.file_asset import FileAsset
         from sqlalchemy import select
 
-        raw_ids = effect.safe_context.get("asset_ids")
         receipt = effect.provider_receipt or {}
-        received_ids = receipt.get("asset_ids")
-        if (isinstance(received_ids, list) and received_ids
-                and len(received_ids) <= 16
-                and received_ids == [assets.reserved_image_id(effect.idempotency_key, i)
-                                     for i in range(1, len(received_ids) + 1)]):
-            raw_ids = received_ids
+        received_ids = _received_asset_ids(effect)
+        raw_ids = received_ids or effect.safe_context.get("asset_ids")
         asset_ids = [str(item) for item in raw_ids] if isinstance(raw_ids, list) else []
-        expected = len(received_ids) if raw_ids is received_ids else int(effect.safe_context.get("output_count") or len(asset_ids))
+        expected = len(received_ids) if received_ids else int(effect.safe_context.get("output_count") or len(asset_ids))
         if not asset_ids or len(asset_ids) != expected:
             return ReconcileDecision(
                 state="manual_review",
@@ -178,7 +198,7 @@ class ImageEffectReconciler:
                 and len(hashes) == len(asset_ids)):
             # Recover an upload that succeeded before its DB commit. Only
             # digest-verified bytes at this operation's owned keys qualify.
-            from core.oss import get_oss
+            from core.oss import OssError, get_oss
             from sqlalchemy import update
             for asset_id, digest in zip(asset_ids, hashes):
                 row = by_id[asset_id]
@@ -188,6 +208,15 @@ class ImageEffectReconciler:
                     continue
                 try:
                     data = await get_oss().get_object(row.oss_key, timeout=20)
+                except OssError as exc:
+                    temporary = exc.status in {0, 408, 429} or 500 <= exc.status < 600
+                    if temporary and effect.reconcile_count < MAX_RECONCILE_ATTEMPTS:
+                        # The durable receipt still identifies these bytes. Only retry the read.
+                        return ReconcileDecision(
+                            state="accepted" if effect.state == "accepted" else "outcome_unknown",
+                            evidence={"code": "image_storage_temporarily_unavailable"},
+                        )
+                    continue
                 except Exception:
                     continue
                 if not data or len(data) > assets.MAX_OUTPUT_BYTES or hashlib.sha256(data).hexdigest() != digest:

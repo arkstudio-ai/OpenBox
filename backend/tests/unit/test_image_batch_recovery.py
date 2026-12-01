@@ -9,6 +9,7 @@ from sqlalchemy import select, update
 from agent.hooks import ToolHooks
 from agent.nested_tool_runtime import NestedToolRuntime
 from db.base import get_db_session
+from db.models.external_effect import ExternalEffect
 from db.models.file_asset import FileAsset
 from db.models.message import Message
 from db.models.notification import Notification
@@ -269,18 +270,25 @@ async def test_provider_deadline_leaves_time_for_terminal_cleanup(fenced_image_e
         await lease.release(session_status="idle")
 
 
-@pytest.mark.parametrize("valid_digest", [True, False])
+@pytest.mark.parametrize("storage", ["ready", "partial", "tampered", "unavailable", "missing", "exhausted"])
 async def test_recovery_uses_owned_uploaded_bytes_and_the_original_billing_key(
-        fenced_image_env, monkeypatch, valid_digest):
+        fenced_image_env, monkeypatch, storage):
     from agent.effect_ledger import recover_effect_once
     import core.oss
     user, lease, context = await _seed_image_run("image-upload")
     data = b"\x89PNG\r\n\x1a\nretained"
     sent, uploaded, charged = [], {}, []
 
+    reads = []
+
     class Oss:
         async def get_object(self, key, **_kw):
-            return uploaded[key] if valid_digest else b"wrong digest"
+            reads.append(key)
+            if storage == "exhausted" or (storage == "unavailable" and len(reads) == 1):
+                raise core.oss.OssError(503, "ServiceUnavailable")
+            if storage == "missing":
+                raise FileNotFoundError(key)
+            return b"wrong digest" if storage == "tampered" else uploaded[key]
 
     async def provider(*_args, **_kw):
         sent.append(1)
@@ -299,16 +307,34 @@ async def test_recovery_uses_owned_uploaded_bytes_and_the_original_billing_key(
     monkeypatch.setattr("billing.media.settle_image", charge)
     try:
         with pytest.raises(asyncio.CancelledError):
-            await execute(ImageGenArgs(prompt="a red mug"), context("part-upload"))
+            await execute(ImageGenArgs(prompt="a red mug", n=2 if storage == "partial" else 1), context("part-upload"))
         effects, _ = await _effect_and_assets(user, [])
     finally:
         await lease.release(session_status="idle")
-    assert await recover_effect_once(effects[0].id) == ("reconciled" if valid_digest else "manual_review")
+    effect_id = effects[0].id
+    if storage == "exhausted":
+        from agent.effect_ledger import MAX_RECONCILE_ATTEMPTS
+        async with get_db_session() as db:
+            await db.execute(update(ExternalEffect).where(ExternalEffect.id == effect_id)
+                             .values(reconcile_count=MAX_RECONCILE_ATTEMPTS - 1))
+    if storage == "unavailable":
+        assert await recover_effect_once(effect_id) == "deferred"
+        assert not charged
+        async with get_db_session() as db:
+            assert await db.scalar(select(FileAsset.status).where(FileAsset.user_id == user)) != "manual_review"
+            await db.execute(update(ExternalEffect).where(ExternalEffect.id == effect_id).values(reconcile_after=None))
+    recovered = storage in {"ready", "partial", "unavailable"}
+    assert await recover_effect_once(effect_id) == ("reconciled" if recovered else "manual_review")
     async with get_db_session() as db:
         states = (await db.execute(select(FileAsset.status).where(FileAsset.user_id == user))).scalars().all()
-    assert states == ["ready" if valid_digest else "manual_review"]
+        if storage == "partial":
+            effect = await db.get(ExternalEffect, effect_id)
+            assert effect.state == "failed"
+            assert effect.projection == {"asset_ids": effect.provider_receipt["asset_ids"], "output_count": 1}
+    assert sorted(states) == (["ready", "rejected"] if storage == "partial"
+                              else ["ready" if recovered else "manual_review"])
     assert len(sent) == 1
-    assert [c["key"] for c in charged] == (["image:part-upload"] if valid_digest else [])
+    assert [c["key"] for c in charged] == (["image:part-upload"] if recovered else [])
 
 
 @pytest.mark.parametrize("refused", [True, False], ids=["denied", "suspended"])
@@ -421,7 +447,9 @@ async def test_interrupted_batch_preserves_out_of_order_paid_receipt_and_new_slo
         await lease.release(session_status="idle")
 
 
-async def test_same_input_survives_fence_loss_after_payment_but_new_human_input_can_pay(fenced_image_env, monkeypatch):
+@pytest.mark.parametrize("count,legacy", [(1, False), (2, False), (2, True)])
+async def test_same_input_survives_fence_loss_after_payment_but_new_human_input_can_pay(
+        fenced_image_env, monkeypatch, count, legacy):
     from dataclasses import replace
     from agent.driver import LeaseLostError, reserve_run
     from session.session import create_assistant_message, create_user_message
@@ -447,6 +475,7 @@ async def test_same_input_survives_fence_loss_after_payment_but_new_human_input_
         sends.append(kw["ctx"].part_id)
         return [b"\x89PNG\r\n\x1a\nchair"]
 
+    args = ImageGenArgs(prompt="chair", n=count)
     second = None
     dispatch = hooks.dispatch_execute
 
@@ -463,16 +492,24 @@ async def test_same_input_survives_fence_loss_after_payment_but_new_human_input_
     monkeypatch.setattr("billing.media.settle_image", charge)
     try:
         with pytest.raises(LeaseLostError):
-            await NestedToolRuntime(hooks, ctx).execute_batch([("image_gen", {"prompt": "chair"})])
+            await NestedToolRuntime(hooks, ctx).execute_batch([("image_gen", {"prompt": "chair", "n": count})])
         async with get_db_session() as db:
             old = await db.get(Part, sends[0])
             assert old.data["status"] == "running" and not (old.data.get("metadata") or {}).get("interrupted_batch")
+            if legacy:
+                await db.execute(update(ExternalEffect).where(ExternalEffect.tenant_id == user).values(projection=None))
         resumed = replace(ctx, part_id="new-model-part", run_id=second.run_id, run_generation=second.generation,
                           _assert_current=second.assert_current)
         answer = await create_assistant_message(ctx.session_id, followup.id, user_id=user, run_fence=resumed.run_fence)
         resumed.message_id = answer.id
-        retried = await execute(ImageGenArgs(prompt="chair"), resumed)
-        assert retried.metadata["asset_ids"]
+        retried = await execute(args, resumed)
+        async with get_db_session() as db:
+            ready = list(await db.scalars(select(FileAsset.id).where(
+                FileAsset.user_id == user, FileAsset.status == "ready")))
+        assert len(ready) == 1 and retried.metadata["asset_ids"] == ready
+        if count == 2:
+            assert retried.metadata["error"] and retried.metadata["do_not_retry"]
+            assert "Delivered 1 of 2" in retried.output
         assert len(sends) == len(charges) == 1
         # Inbox guidance and an actual human follow-up can share the same logical turn.
         from session.session import _insert_user_message_locked
@@ -484,7 +521,7 @@ async def test_same_input_survives_fence_loss_after_payment_but_new_human_input_
                     output_format=None, origin=origin, origin_ref={"actor_user_id": user} if origin == "human" else {},
                     run_fence=resumed.run_fence, logical_turn_id=trigger.id)
             step = await create_assistant_message(ctx.session_id, steer.id, user_id=user, run_fence=resumed.run_fence)
-            reply = await execute(ImageGenArgs(prompt="chair"), replace(resumed, part_id="steer-" + origin, message_id=step.id))
+            reply = await execute(args, replace(resumed, part_id="steer-" + origin, message_id=step.id))
             assert len(sends) == len(charges) == expected_charges
             assert (reply.metadata["asset_ids"] == retried.metadata["asset_ids"]) == (origin == "system_recovery")
         await second.release(session_status="idle")
@@ -495,7 +532,7 @@ async def test_same_input_survives_fence_loss_after_payment_but_new_human_input_
             new_input = await create_user_message(ctx.session_id, "one more chair", user_id=user, run_fence=fresh.run_fence, bind_trigger=True)
             answer = await create_assistant_message(ctx.session_id, new_input.id, user_id=user, run_fence=fresh.run_fence)
             fresh.message_id = answer.id
-            result = await execute(ImageGenArgs(prompt="chair"), fresh)
+            result = await execute(args, fresh)
             assert result.metadata["asset_ids"] != retried.metadata["asset_ids"]
             assert len(sends) == len(charges) == 3
         finally:

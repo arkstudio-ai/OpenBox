@@ -1275,7 +1275,9 @@ async def settle_effect(
             row.provider_handle = handle
         await _invoke_projection(projector, db, row, safe_projection)
         row.state = state
-        row.projection = safe_projection if state == "succeeded" else row.projection
+        # A failed multi-output request may still have delivered a verified subset.
+        if state == "succeeded" or (state == "failed" and projection is not None):
+            row.projection = safe_projection
         row.last_error = safe_error
         row.completed_at = now
         row.reconcile_after = None
@@ -1733,6 +1735,7 @@ async def _reconcile_claim(claim: EffectClaim) -> str:
             claim,
             state="failed",
             error=decision.evidence or {"code": "provider_failed"},
+            projection=decision.projection,
             provider_handle=decision.provider_handle,
             receipt=decision.receipt,
         )

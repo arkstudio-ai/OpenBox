@@ -1,10 +1,8 @@
 /* eslint-disable i18next/no-literal-string -- demo build: Simplified Chinese only */
 // Demo build: who is signed in, shown beside the page title. The enterprise
-// facts come with the account (backend auth/demo_seats.py); the quota is the
-// workspace's live balance.
+// facts come with the account (backend auth/demo_seats.py). The quota is
+// deliberately not shown (customer change list, 2026-11-30).
 import { useAuthStore } from "@/shared/api/auth-store"
-import { useCreditBalance } from "@/shared/api/billing"
-import { formatCredits } from "@/shared/lib/format"
 
 const ORDINALS = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"]
 
@@ -31,7 +29,6 @@ function Field({ label, value, strong }: { label: string; value: string; strong?
 
 export function EnterpriseStrip() {
   const demo = useAuthStore((s) => s.user?.demo)
-  const balance = useCreditBalance()
   if (!demo) return null
   return (
     <div
@@ -47,7 +44,6 @@ export function EnterpriseStrip() {
       </span>
       <Field label="使用者" value={seatLabel(demo.seat)} />
       <Field label="截止日期" value={expiryLabel(demo.seat_expires_at)} />
-      <Field label="剩余额度" value={balance.isError ? "—" : formatCredits(balance.data?.balance)} strong />
     </div>
   )
 }

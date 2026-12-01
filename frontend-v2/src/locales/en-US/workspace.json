@@ -112,6 +112,7 @@
   "viewCredits": "View credits and usage",
   "creditsUnavailable": "Credits unavailable",
   "creditBalance": "{{value}} credits remaining",
+  "userManual": "User manual",
   "billing": "Billing",
   "desktop": "Cloud desktop",
   "desktopHint": "This workspace's cloud computer",

@@ -6,8 +6,6 @@ import { env } from "@/shared/config/env"
 import { useAuthStore } from "@/shared/api/auth-store"
 import { Menu, MenuItem } from "@/shared/ui/Menu"
 import { paths } from "@/shared/router/paths"
-import { useCreditBalance } from "@/shared/api/billing"
-import { formatCredits } from "@/shared/lib/format"
 
 interface UserRowProps {
   sessionCount: number
@@ -19,20 +17,8 @@ interface UserRowProps {
   showCredits?: boolean
 }
 
-/** The balance line owns its query, so omitting the line omits the request. */
-function CreditLine() {
-  const { t } = useTranslation("workspace")
-  const credits = useCreditBalance()
-  return (
-    <span className="text-n600 truncate text-xs">
-      {credits.isError
-        ? t("creditsUnavailable")
-        : t("creditBalance", { value: formatCredits(credits.data?.balance) })}
-    </span>
-  )
-}
-
-export function UserRow({ sessionCount, showCredits = true }: UserRowProps) {
+// Demo build: the quota is not shown anywhere a seat can see; `showCredits` is accepted and ignored.
+export function UserRow({ sessionCount }: UserRowProps) {
   const { t } = useTranslation("workspace")
   const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
@@ -73,8 +59,7 @@ export function UserRow({ sessionCount, showCredits = true }: UserRowProps) {
             window.open("/help.html", "_blank", "noopener")
           }}
         >
-          {/* eslint-disable-next-line i18next/no-literal-string -- demo build */}
-          帮助文档
+          {t("userManual")}
         </MenuItem>
         <MenuItem onClick={signOut}>{t("common:action.signOut", { ns: "common" })}</MenuItem>
       </Menu>
@@ -88,11 +73,9 @@ export function UserRow({ sessionCount, showCredits = true }: UserRowProps) {
         <button
           type="button"
           className="flex min-w-0 flex-1 flex-col text-start leading-snug"
-          title={t("viewCredits")}
-          onClick={() => navigate(paths.billing("usage"))}
+          onClick={() => navigate(paths.billing())}
         >
           <span className="text-md truncate font-medium">{user?.demo?.login ?? user?.username}</span>
-          {showCredits && <CreditLine />}
           <span className="sr-only">
             {t("userLine", { role: user?.role === "admin" ? "管理员" : "成员", count: sessionCount })}
           </span>

@@ -14,9 +14,9 @@ interface NavTileProps {
   badge?: number
 }
 
-/** One centre page in the sidebar's tile grid: an icon over a short label that
- *  lights up while on it. On a short screen only the icon stays (the label is
- *  the tile's name and its tooltip), so the project list keeps its room. */
+/** One centre page in the sidebar: a row with the icon and its name side by
+ *  side, always visible, lit up while on that page. (Demo build: the customer
+ *  asked for a vertical list instead of the icon grid, 2026-11-30.) */
 export function NavTile({ icon: Icon, label, to, pattern, hint, badge = 0 }: NavTileProps) {
   const navigate = useNavigate()
   const active = useMatch(pattern ?? to) !== null
@@ -28,19 +28,19 @@ export function NavTile({ icon: Icon, label, to, pattern, hint, badge = 0 }: Nav
       aria-label={label}
       title={hint ? `${label} · ${hint}` : label}
       className={cn(
-        "text-n800 hover:bg-hairsoft hover:text-ink relative flex h-13 min-w-0 flex-col items-center justify-center",
-        "gap-1 rounded-xl px-0.5 [@media(max-height:760px)]:h-8.5",
+        "text-n800 hover:bg-hairsoft hover:text-ink relative flex h-9 min-w-0 flex-none items-center gap-2.5",
+        "rounded-full px-1.5 text-start text-base [@media(max-height:760px)]:h-8",
         active && "bg-n200 text-ink font-medium",
       )}
     >
-      <Icon size={17} strokeWidth={2.1} aria-hidden />
-      <span className="w-full truncate text-center text-[11px] leading-3.5 [@media(max-height:760px)]:hidden">
-        {label}
+      <span className="flex size-7 flex-none items-center justify-center">
+        <Icon size={16} strokeWidth={2.1} aria-hidden />
       </span>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
       {badge > 0 && (
         <span
           data-testid={`nav-badge-${to}`}
-          className="bg-accent text-bg absolute end-0.5 top-0.5 rounded-full px-1 text-[10px] leading-3.5 font-semibold"
+          className="bg-accent text-bg me-1 flex-none rounded-full px-1.5 text-[10px] leading-4 font-semibold"
         >
           {badge > 99 ? "99+" : badge}
         </span>

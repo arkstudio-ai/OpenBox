@@ -1,5 +1,5 @@
 {
-  "title": "席位与额度",
+  "title": "席位",
   "checkout": {
     "redirecting": "正在跳转支付页面",
     "waitHint": "请稍候，即将打开支付页面，请勿重复点击。",
@@ -8,7 +8,7 @@
     "close": "返回"
   },
   "tabs": {
-    "purchase": "席位额度",
+    "purchase": "席位",
     "usage": "用量与消耗",
     "orders": "订单查询列表"
   },

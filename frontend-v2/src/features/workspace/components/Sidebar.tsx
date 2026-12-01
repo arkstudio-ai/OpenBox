@@ -180,7 +180,7 @@ export function Sidebar({ showCredits = true, assistantUnread }: SidebarProps) {
             listed on their own page rather than under this grid. */}
           <nav
             aria-label={t("centres")}
-            className="mt-2 grid flex-none grid-cols-4 gap-0.5 [@media(max-height:760px)]:mt-1.5 [@media(max-height:760px)]:grid-cols-8"
+            className="mt-2 flex flex-none flex-col [@media(max-height:760px)]:mt-1.5"
           >
             <NavTile icon={Monitor} label={t("desktop")} to={paths.desktop} />
             <NavTile icon={Bell} label={t("inbox")} hint={t("inboxHint")} to={paths.inbox}

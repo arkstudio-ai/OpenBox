@@ -80,10 +80,11 @@ _UNAVAILABLE_STATUS = {
 _BALANCE_HINTS = ("insufficient_quota", "insufficient_user_quota", "insufficient balance",
                   "insufficient_balance", "quota_not_enough", "overdue", "arrear",
                   "余额", "欠费", "额度不足")
-_REQUEST_ID = re.compile(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
+_REQUEST_ID = re.compile(r"(?:req_)?[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
 #: One automatic retry after a clean 429; a longer wait is the person's call.
 RATE_LIMIT_RETRY_SECONDS = 3.0
 RATE_LIMIT_MAX_WAIT_SECONDS = 10.0
+JUSUANHUB_SAFETY_RETRY_SECONDS = 5.0
 
 
 def _bounded_json(response: Any) -> Any:
@@ -98,7 +99,7 @@ def _names_a_task(raw: Any) -> bool:
     """Whether a reply carries a provider task identity, i.e. accepted work."""
     if not isinstance(raw, dict):
         return False
-    for source in (raw, raw.get("data"), raw.get("output")):
+    for source in (raw, raw.get("data"), raw.get("output"), raw.get("task")):
         if not isinstance(source, dict):
             continue
         for key in ("id", "task_id", "taskId"):
@@ -135,15 +136,42 @@ def _unavailable_rejection(response: Any) -> dict[str, Any] | None:
     return detail
 
 
-def submission_rejection(exc: Exception) -> dict[str, Any] | None:
+def _jusuanhub_safety_rejection(response: Any) -> dict[str, Any] | None:
+    raw = _bounded_json(response)
+    if not isinstance(raw, dict) or _names_a_task(raw):
+        return None
+    error = raw.get("error")
+    if not isinstance(error, dict):
+        return None
+    code = error.get("code")
+    safety_unavailable = code == "content_safety_unavailable" or (
+        code == "request_failed" and error.get("message") == "内容安全检查暂不可用，请稍后重试。"
+    )
+    if not safety_unavailable:
+        return None
+    detail = {
+        "code": "jusuanhub_content_safety_unavailable",
+        "http_status": 503,
+        "submission_outcome": "rejected",
+        "retryable": error.get("retryable") is not False,
+        "message": "星海云内容安全检查暂时不可用，本次生成未受理、未扣费，请稍后重试。",
+    }
+    request_id = raw.get("request_id")
+    if isinstance(request_id, str) and _REQUEST_ID.fullmatch(request_id):
+        detail["provider_request_id"] = request_id
+    return detail
+
+
+def submission_rejection(exc: Exception, *, channel: str | None = None) -> dict[str, Any] | None:
     """Classify definite submit refusals without publishing arbitrary bodies.
 
     Only reviewed messages are translated into our own diagnostic. Unknown
     bodies may echo secrets, prompts or instructions and remain private.
     400/422 refuse the request; 401/403 (permission), 402 or RunningHub 605
     (balance) and 429 (rate limit) refuse the model for now — no task was
-    created, so nothing was charged. Timeouts, 5xx and any refusal that names
-    a task retain the existing ambiguous-submit path.
+    created, so nothing was charged. A JusuanHub rejection at the safety
+    check also occurs before video creation. Unrecognized 5xx responses,
+    timeouts and refusals naming a task remain ambiguous.
     """
     import httpx
     from tool.video_runninghub import SubmissionRejected
@@ -159,6 +187,8 @@ def submission_rejection(exc: Exception) -> dict[str, Any] | None:
     if not isinstance(exc, httpx.HTTPStatusError):
         return None
     status = exc.response.status_code
+    if channel == "jusuanhub" and status == 503:
+        return _jusuanhub_safety_rejection(exc.response)
     if status in _UNAVAILABLE_STATUS:
         return _unavailable_rejection(exc.response)
     if status not in (400, 422):
@@ -187,18 +217,18 @@ def submission_rejection(exc: Exception) -> dict[str, Any] | None:
     return detail
 
 
-def rate_limit_retry_delay(exc: Exception) -> float | None:
-    """Seconds before the one automatic retry a clean 429 allows, else None.
+def submission_retry_delay(exc: Exception, *, channel: str | None = None) -> float | None:
+    """Seconds before a single retry of a known pre-admission refusal.
 
-    Only a 429 whose body names no task guarantees nothing was accepted. A
-    Retry-After beyond a short wait is left to the person.
+    The caller reuses the original body and provider idempotency key.
+    A Retry-After beyond a short wait is left to the person.
     """
-    detail = submission_rejection(exc)
-    if not detail or detail.get("unavailable") != "rate_limit":
+    detail = submission_rejection(exc, channel=channel)
+    if not detail or not detail.get("retryable"):
         return None
     header = exc.response.headers.get("retry-after")
     if header is None:
-        return RATE_LIMIT_RETRY_SECONDS
+        return JUSUANHUB_SAFETY_RETRY_SECONDS if detail["http_status"] == 503 else RATE_LIMIT_RETRY_SECONDS
     try:
         delay = float(header)
     except ValueError:

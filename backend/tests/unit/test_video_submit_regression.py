@@ -332,13 +332,13 @@ def test_a_refusal_that_names_a_task_stays_ambiguous(body, status):
 
 
 def test_only_a_clean_rate_limit_earns_one_short_automatic_retry():
-    assert providers.rate_limit_retry_delay(_refusal(429)) == providers.RATE_LIMIT_RETRY_SECONDS
-    assert providers.rate_limit_retry_delay(_refusal(429, headers={"Retry-After": "2"})) == 2.0
-    assert providers.rate_limit_retry_delay(_refusal(429, headers={"Retry-After": "120"})) is None
-    assert providers.rate_limit_retry_delay(_refusal(429, body={"error": {"code": "insufficient_quota"}})) is None
-    assert providers.rate_limit_retry_delay(_refusal(429, body={"id": "task_1"})) is None
-    assert providers.rate_limit_retry_delay(_refusal(403)) is None
-    assert providers.rate_limit_retry_delay(httpx.ReadTimeout("slow")) is None
+    assert providers.submission_retry_delay(_refusal(429)) == providers.RATE_LIMIT_RETRY_SECONDS
+    assert providers.submission_retry_delay(_refusal(429, headers={"Retry-After": "2"})) == 2.0
+    assert providers.submission_retry_delay(_refusal(429, headers={"Retry-After": "120"})) is None
+    assert providers.submission_retry_delay(_refusal(429, body={"error": {"code": "insufficient_quota"}})) is None
+    assert providers.submission_retry_delay(_refusal(429, body={"id": "task_1"})) is None
+    assert providers.submission_retry_delay(_refusal(403)) is None
+    assert providers.submission_retry_delay(httpx.ReadTimeout("slow")) is None
 
 
 def _gateway_config(key: str) -> OpenBoxConfig:
@@ -457,6 +457,59 @@ async def test_a_rate_limit_that_clears_on_the_retry_submits_one_task(monkeypatc
     assert result.metadata["status"] == "queued" and len(calls) == 2
     job = await vp._owned_job(result.metadata["job_id"], ctx, "segment")
     assert job.provider_task_id == "task-after-wait"
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+async def test_jusuanhub_safety_outage_retries_the_original_submission(monkeypatch, recovers):
+    calls = []
+    request_id = "req_01a22f7d-63a6-7b34-a8a5-7448240c0bdc"
+
+    def handler(request):
+        calls.append(request)
+        if recovers and len(calls) == 2:
+            return httpx.Response(202, json={"task_id": "job-after-wait"})
+        return httpx.Response(503, json={"request_id": request_id, "error": {
+            "code": "request_failed", "message": "内容安全检查暂不可用，请稍后重试。",
+        }})
+
+    _gateway_env(monkeypatch, handler)
+    model = "JusuanHub-MiniMax-H3"
+    config = OpenBoxConfig(
+        provider={"jusuanhub": {"api_key": "test-only", "base_url": "https://jusuanhub.invalid"}},
+        video_generation={"model": model, "dedupe": False,
+                          "models": [{"id": model, "channel": "jusuanhub", "provider": "jusuanhub",
+                                      "resolutions": ["768p"], "duration_range": [5, 15]}]},
+    )
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    monkeypatch.setattr(providers, "JUSUANHUB_SAFETY_RETRY_SECONDS", 0.01)
+    ctx = await new_context()
+    args = {**SHOT, "model": model, "resolution": "768p", "idempotency_key": "same-shot"}
+    result = await vp.execute_generate(vp.VideoGenerateArgs(**args), ctx)
+    job = await vp._owned_job(result.metadata["job_id"], ctx, "segment")
+
+    assert len(calls) == 2 and calls[0].content == calls[1].content
+    assert calls[0].headers["Idempotency-Key"] == calls[1].headers["Idempotency-Key"] == job.id
+    if recovers:
+        assert job.provider_task_id == "job-after-wait"
+    else:
+        assert not job.provider_task_id
+        assert result.metadata["submission_outcome"] == "rejected"
+        assert result.metadata["provider_request_id"] == request_id
+        assert "未受理、未扣费" in result.output
+
+
+def test_jusuanhub_only_retries_an_explicit_safety_outage_without_a_task():
+    recognized = {"error": {"code": "content_safety_unavailable"}}
+    assert providers.submission_retry_delay(_refusal(503, body=recognized), channel="jusuanhub") == 5
+    assert providers.submission_retry_delay(_refusal(503, body=recognized, headers={"Retry-After": "8"}),
+                                            channel="jusuanhub") == 8
+    assert providers.submission_retry_delay(_refusal(503, body=recognized, headers={"Retry-After": "30"}),
+                                            channel="jusuanhub") is None
+    assert providers.submission_retry_delay(_refusal(503, body=recognized), channel="dashscope") is None
+    for body in ({"error": {"code": "content_safety_blocked"}},
+                 {"error": {"code": "gateway_unavailable"}},
+                 {**recognized, "task": {"id": "existing-task"}}):
+        assert providers.submission_rejection(_refusal(503, body=body), channel="jusuanhub") is None
 
 
 @pytest.mark.asyncio

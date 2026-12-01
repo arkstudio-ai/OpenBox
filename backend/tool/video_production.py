@@ -3243,15 +3243,14 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     try:
                         submitted = await send_once()
                     except Exception as first_error:
-                        # A clean 429 created no task, so exactly one retry
-                        # after a short wait cannot pay twice. Anything else
-                        # (or a second 429) goes to the person.
-                        delay = video_providers.rate_limit_retry_delay(first_error)
+                        # Retry one known refusal with the same request and provider key.
+                        delay = video_providers.submission_retry_delay(first_error, channel=channel)
                         if delay is None:
                             raise
-                        rate_limit_retried = True
-                        log.info("video submit rate limited job_id=%s model=%s; one retry in %.1fs",
-                                 job.id, target.model, delay)
+                        status = first_error.response.status_code
+                        rate_limit_retried = status == 429
+                        log.info("video submit temporarily rejected job_id=%s model=%s status=%s; one retry in %.1fs",
+                                 job.id, target.model, status, delay)
                         await asyncio.sleep(delay)
                         submitted = await send_once()
                     if submit_path is not None and getattr(target, "channel", "ark") == "task":
@@ -3385,7 +3384,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                                 "retry_after_seconds": 5,
                             },
                         )
-                rejection = video_providers.submission_rejection(exc)
+                rejection = video_providers.submission_rejection(exc, channel=getattr(target, "channel", None))
                 if rejection is None and getattr(target, "channel", "ark") == "runninghub" and "critical_submit" in locals():
                     rejection = {
                         "http_status": None, "code": "runninghub_ambiguous_submit",

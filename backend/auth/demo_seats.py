@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 _cache: tuple[float, dict] | None = None
@@ -99,3 +100,48 @@ def for_username(username: str | None) -> dict | None:
 
 def for_seat(seat: SeatLogin) -> dict:
     return _public(seat.enterprise, seat.seat, seat.login)
+
+
+# -- Sign-in log -------------------------------------------------------------
+# One JSON line per successful seat sign-in, next to the seats file (same
+# reason as above: no table). The enterprise's main account reads it in
+# Settings to see when each of its logins was used.
+
+def _log_path() -> Path | None:
+    path = _path()
+    return path.with_name("login_log.jsonl") if path else None
+
+
+def record_login(seat: SeatLogin, ip: str, user_agent: str) -> None:
+    """Best effort: a full disk must not fail the sign-in."""
+    path = _log_path()
+    if path is None:
+        return
+    row = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+           "username": seat.username, "login": seat.login, "seat": seat.seat,
+           "ip": ip[:64], "user_agent": user_agent[:300]}
+    try:
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def login_log(username: str | None, limit: int = 200) -> list[dict]:
+    """The enterprise's sign-ins, newest first."""
+    path = _log_path()
+    if path is None or not username:
+        return []
+    rows: list[dict] = []
+    try:
+        with path.open(encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("username") == username:
+                    rows.append({key: row.get(key) for key in ("at", "login", "seat", "ip", "user_agent")})
+    except OSError:
+        return []
+    return rows[-limit:][::-1]

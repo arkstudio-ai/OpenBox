@@ -1,4 +1,6 @@
 import { SeatsPage } from "@/shared/demo/SeatsPage"
+import { LoginLogPage } from "@/shared/demo/LoginLogPage"
+import { useAuthStore } from "@/shared/api/auth-store"
 import { useTranslation } from "react-i18next"
 import { Navigate, useParams } from "react-router"
 import { paths } from "@/shared/router/paths"
@@ -21,6 +23,8 @@ function ActivePage({ tab }: { tab: SettingsTab }) {
     case "team":
       // Demo build: the team is the enterprise's seats.
       return <SeatsPage />
+    case "loginlog":
+      return <LoginLogPage />
     case "models":
       return <ModelsPage />
     case "assistant":
@@ -49,9 +53,13 @@ export default function SettingsRoute() {
   const { t } = useTranslation("settings")
   const { tab } = useParams()
   const voiceEnabled = useVoiceEnabled()
+  // Demo build: 登录日志 belongs to the enterprise's main account only.
+  const mainAccount = useAuthStore((s) => !!s.user?.demo && (s.user.demo.seat ?? 1) === 1)
   if (tab === "usage") return <Navigate to={paths.billing("usage")} replace />
   // 语音通话 only where this deployment takes calls.
-  const tabs = SETTINGS_TABS.filter((item) => item !== "voice" || voiceEnabled)
+  const tabs = SETTINGS_TABS.filter(
+    (item) => (item !== "voice" || voiceEnabled) && (item !== "loginlog" || mainAccount),
+  )
   const active: SettingsTab = tabs.includes(tab as SettingsTab) ? (tab as SettingsTab) : "account"
 
   return (

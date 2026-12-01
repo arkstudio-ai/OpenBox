@@ -4,6 +4,7 @@
   "nav": {
     "account": "Tài khoản",
     "team": "Nhóm",
+    "loginlog": "Nhật ký đăng nhập",
     "models": "Mô hình",
     "assistant": "Trợ lý riêng",
     "tools": "Công cụ & quyền",
@@ -15,6 +16,7 @@
   "hint": {
     "account": "Cách đăng nhập, danh tính và phiên.",
     "team": "Thành viên, vai trò và lời mời trong không gian làm việc.",
+    "loginlog": "Thời điểm từng tài khoản đăng nhập.",
     "models": "Chọn mô hình và agent mặc định.",
     "assistant": "Tên, cách xưng hô với bạn và cách nói chuyện — trên web, trong app và khi gọi.",
     "tools": "Những thao tác nào được chạy mà không cần xác nhận.",

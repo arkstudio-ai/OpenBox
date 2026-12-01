@@ -302,8 +302,17 @@ async def login(body: LoginRequest, request: Request, response: Response):
     safe = _safe_user(user)
     if seat:
         safe["demo"] = demo_seats.for_seat(seat)
+        demo_seats.record_login(seat, ip, request.headers.get("user-agent", ""))
     return TokenResponse(access_token=access, user=safe, mobile_session_id=claims.get("sid"),
                          ui_mode=await ui_mode(user["id"]))
+
+
+@router.get("/demo/login-log")
+async def demo_login_log(current_user: dict = Depends(get_current_user)):
+    """Demo build: when each of the enterprise's logins signed in (Settings → 登录日志)."""
+    from auth import demo_seats
+    user = await _user_repo.get(current_user["user_id"])
+    return {"items": demo_seats.login_log((user or {}).get("username"))}
 
 
 @router.get("/logto/config")

@@ -4,6 +4,7 @@
   "nav": {
     "account": "Account",
     "team": "Team",
+    "loginlog": "Sign-in log",
     "models": "Models",
     "assistant": "Assistant",
     "tools": "Tools & permissions",
@@ -15,6 +16,7 @@
   "hint": {
     "account": "Sign-in identity and session.",
     "team": "Workspace members, roles and invitations.",
+    "loginlog": "When each account signed in.",
     "models": "Default model and agent picks.",
     "assistant": "Its name, how it addresses you and how it talks — on the web, in the app and on calls.",
     "tools": "Which actions may run without confirmation.",

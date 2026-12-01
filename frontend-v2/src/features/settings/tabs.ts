@@ -1,6 +1,7 @@
 export const SETTINGS_TABS = [
   "account",
   "team",
+  "loginlog",
   "models",
   "assistant",
   "voice",

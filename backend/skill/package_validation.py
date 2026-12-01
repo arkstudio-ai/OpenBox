@@ -10,6 +10,7 @@ from io import BytesIO
 from pathlib import PurePosixPath
 
 from core.markdown import parse_frontmatter
+from skill.invocation import frontmatter_policy
 
 MAX_ZIP_BYTES = 32 * 1024 * 1024
 MAX_EXPANDED_BYTES = 64 * 1024 * 1024
@@ -64,6 +65,7 @@ def manifest_metadata(content: str) -> dict:
     ):
         raise ValueError("requires_mcp must be a list of at most 50 MCP identifiers")
     return {
+        **frontmatter_policy(metadata),
         "name": name,
         "title": name,
         "description": description.strip(),

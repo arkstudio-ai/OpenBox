@@ -139,10 +139,17 @@ def split_turn(messages: list, turn: Turn, budget: int, *, measure=estimate) -> 
     """
     if budget <= 0 or turn.end - turn.start <= 1:
         return None
-    for start in range(turn.start + 1, turn.end):
-        if measure(messages[start:turn.end]) <= budget:
-            return start, messages[start].id
-    return None
+    # Each candidate is a suffix of whole messages, including the tool results
+    # attached to each assistant message. Price the actual projected suffix so
+    # wire framing and the image window still participate in the boundary.
+    left, right = turn.start + 1, turn.end
+    while left < right:
+        middle = (left + right) // 2
+        if measure(messages[middle:turn.end]) <= budget:
+            right = middle
+        else:
+            left = middle + 1
+    return (left, messages[left].id) if left < turn.end else None
 
 
 def select(messages: list, usable_tokens: int, configured_budget: int | None = None,

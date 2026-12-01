@@ -81,14 +81,17 @@ class AssistantSessionKind(PlainSessionKind):
     def refusal(self, code: str) -> str:
         return _REFUSALS[code]
 
-    async def authorize_tool(self, ctx, tool_id, args):
+    async def authorize_input_reference(self, ctx, tool_id, args):
+        return await self.authorize_tool(ctx, tool_id, args, input_reference=True)
+
+    async def authorize_tool(self, ctx, tool_id, args, *, input_reference=False):
         # The product validates the persisted owner/kind even for nested calls.
         from agent.extensions import refused
         from assistant.runtime import authorize_assistant_tool
         from tool.framework.tool import ToolResult
 
         try:
-            await authorize_assistant_tool(ctx, tool_id, args)
+            await authorize_assistant_tool(ctx, tool_id, args, input_reference=input_reference)
         except Exception as exc:
             refusal = refused(exc)
             if refusal is None:

@@ -18,11 +18,11 @@ from __future__ import annotations
 import asyncio
 import math
 import re
-import struct
 import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
+from core.image_header import image_dimensions
 from core.log import create_logger
 from image.providers.failures import (
     CONTENT_HINTS, QUOTA_HINTS, ImageTaskFailed, ImageTaskPending, ImageTaskRejected, redact_provider_text,
@@ -135,43 +135,6 @@ def _tier(long_edge: int, resolutions: tuple[str, ...]) -> str:
         if edge >= long_edge * 0.9:
             return name
     return available[-1][0]
-
-
-def image_dimensions(data: bytes) -> tuple[int, int] | None:
-    """Width and height from a PNG/JPEG/WebP header, without decoding."""
-    try:
-        if data.startswith(b"\x89PNG\r\n\x1a\n"):
-            return struct.unpack(">II", data[16:24])
-        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-            chunk = data[12:16]
-            if chunk == b"VP8X":
-                return (int.from_bytes(data[24:27], "little") + 1, int.from_bytes(data[27:30], "little") + 1)
-            if chunk == b"VP8L":
-                bits = int.from_bytes(data[21:25], "little")
-                return ((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
-            if chunk == b"VP8 ":
-                width, height = struct.unpack("<HH", data[26:30])
-                return width & 0x3FFF, height & 0x3FFF
-        if data.startswith(b"\xff\xd8"):
-            index = 2
-            while index + 9 < len(data):
-                if data[index] != 0xFF:
-                    index += 1
-                    continue
-                marker = data[index + 1]
-                if marker == 0xFF:  # fill byte
-                    index += 1
-                    continue
-                if marker == 0x01 or 0xD0 <= marker <= 0xD7:  # markers without a length
-                    index += 2
-                    continue
-                if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
-                    height, width = struct.unpack(">HH", data[index + 5:index + 9])
-                    return width, height
-                index += 2 + struct.unpack(">H", data[index + 2:index + 4])[0]
-    except (struct.error, IndexError):
-        return None
-    return None
 
 
 def plan_request(model: ImageModel, *, prompt: str, size: str, image_urls: list[str],

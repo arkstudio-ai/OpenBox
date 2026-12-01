@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from db.read_memo import read_resource
+from skill.invocation import catalogue_policy, frontmatter_policy
 from core.log import create_logger
 from core.markdown import MAX_DESCRIPTION_CHARS, clip_description, parse_frontmatter, valid_skill_name
 
@@ -141,6 +142,8 @@ class SkillCandidate:
     path: str = ""
     allowed_tools: tuple[str, ...] = ()
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    model_invocable: bool = True
+    user_invocable: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +159,8 @@ class SkillDefinition:
     provider_id: str = ""
     provider_revision: str = ""
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    model_invocable: bool = True
+    user_invocable: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,7 +180,12 @@ class SkillProviderSnapshot:
 
 @runtime_checkable
 class SkillProvider(Protocol):
-    """Lifecycle contract implemented by every Skill source."""
+    """Lifecycle contract implemented by every Skill source.
+
+    A source that reuses an old directory revision can implement
+    catalogue_revision(scope) -> (revision, complete) for trustworthy cache hits.
+    max_scope_specificity may bound the scopes a missing source could supply.
+    """
 
     id: str
     rank: int
@@ -206,6 +216,14 @@ class _Selection:
     provider_rank: int
     provider_revision: str
 
+    def summary(self) -> SkillDefinition:
+        candidate = self.candidate
+        return SkillDefinition(name=candidate.name, description=candidate.description, source=candidate.source,
+                               content="", path=candidate.path, allowed_tools=candidate.allowed_tools,
+                               provider_id=self.provider_id, provider_revision=self.provider_revision,
+                               metadata=candidate.metadata, model_invocable=candidate.model_invocable,
+                               user_invocable=candidate.user_invocable)
+
 
 @dataclass(frozen=True, slots=True)
 class SkillCatalogSnapshot:
@@ -219,6 +237,15 @@ class SkillCatalogSnapshot:
     available: bool = True
     stale: bool = False
     _selections: tuple[_Selection, ...] = field(default=(), repr=False)
+    _confirmed_fallbacks: tuple[_Selection, ...] = field(default=(), repr=False)
+
+    def for_explicit_input(self) -> SkillCatalogSnapshot:
+        """Only a currently proven winner may supply instructions without a tool call."""
+        if not self.stale:
+            return self
+        verified = self._confirmed_fallbacks
+        return replace(self, skills=tuple(selection.summary() for selection in verified),
+                       _selections=verified, available=bool(verified))
 
     def selection(self, name: str) -> _Selection | None:
         return next(
@@ -341,6 +368,8 @@ def _validate_candidate(candidate: SkillCandidate, provider_id: str) -> None:
         raise ValueError(
             f"Skill provider {provider_id!r} returned invalid allowed-tools metadata"
         )
+    if type(candidate.model_invocable) is not bool or type(candidate.user_invocable) is not bool:
+        raise ValueError(f"Skill provider {provider_id!r} returned invalid invocation flags")
     if not isinstance(candidate.metadata, Mapping):
         raise TypeError(f"Skill provider {provider_id!r} returned invalid metadata")
     _bounded_json(
@@ -547,15 +576,30 @@ class SkillRegistry:
 
     async def _revisions(
         self, scope: ScopeKey
-    ) -> tuple[tuple[tuple[str, str], ...], tuple[SkillDiagnostic, ...]]:
+    ) -> tuple[tuple[tuple[str, str], ...], tuple[SkillDiagnostic, ...], bool]:
+        async def read_revision(provider):
+            # Last-known-good directory content retains its original revision,
+            # even when it can no longer prove that the directory is complete.
+            observe = getattr(provider, "catalogue_revision", None)
+            if observe is not None:
+                revision, complete = await observe(scope)
+                if not isinstance(complete, bool):
+                    raise ValueError("Invalid Skill directory freshness")
+                return revision, complete
+            return await provider.revision(scope), True
+
         providers = [(provider_id, self._providers[provider_id]) for provider_id in sorted(self._providers)]
         results = await asyncio.gather(
-            *(provider.revision(scope) for _, provider in providers),
+            *(read_revision(provider) for _, provider in providers),
             return_exceptions=True,
         )
         revisions: list[tuple[str, str]] = []
         diagnostics: list[SkillDiagnostic] = []
+        complete = True
         for (provider_id, _provider), result in zip(providers, results, strict=True):
+            if not isinstance(result, BaseException):
+                result, fresh = result
+                complete = complete and fresh
             if isinstance(result, BaseException):
                 diagnostics.append(_provider_error(provider_id, "revision", result))
                 revisions.append((provider_id, "<unavailable>"))
@@ -571,7 +615,7 @@ class SkillRegistry:
                 revisions.append((provider_id, "<invalid>"))
             else:
                 revisions.append((provider_id, result))
-        return tuple(revisions), tuple(diagnostics)
+        return tuple(revisions), tuple(diagnostics), complete and not diagnostics
 
     @staticmethod
     def _lkg_key(scope: ScopeKey, precedence: str) -> Any:
@@ -599,7 +643,7 @@ class SkillRegistry:
         revision_diagnostics: tuple[SkillDiagnostic, ...] = ()
         for _attempt in range(2):
             observed_epoch = self._epoch
-            revisions, revision_diagnostics = await self._revisions(scope)
+            revisions, revision_diagnostics, complete_revisions = await self._revisions(scope)
             if observed_epoch == self._epoch:
                 epoch = observed_epoch
                 break
@@ -629,6 +673,8 @@ class SkillRegistry:
             )
 
         key = (scope, epoch, revisions) if precedence == "legacy" else (scope, epoch, revisions, precedence)
+        if not complete_revisions:
+            key = (*key, "incomplete")
         prepared = read_resource(("skill.snapshot", self, scope, precedence), dict)
         if prepared.get("key") == key:
             return prepared["snapshot"]
@@ -781,6 +827,15 @@ class SkillRegistry:
 
         lkg_key = self._lkg_key(scope, precedence)
         if not complete:
+            # A stale remote directory does not affect a host winner that outranks
+            # every possible entry from the providers we could not fully observe.
+            revisions = dict(expected_revisions)
+            confirmed_providers = {provider.id for provider, observation in observations
+                                   if observation.available and observation.complete
+                                   and observation.revision == revisions.get(provider.id)}
+            confirmed = ()
+            if epoch == self._epoch:
+                confirmed = self._confirmed_host_winners(scope, precedence, selected, confirmed_providers)
             lkg = self._lkg.get(lkg_key)
             if lkg is not None:
                 self._lkg.move_to_end(lkg_key)
@@ -789,11 +844,12 @@ class SkillRegistry:
                     complete=False,
                     stale=True,
                     diagnostics=tuple([*lkg.diagnostics, *diagnostics]),
+                    _confirmed_fallbacks=confirmed,
                 )
             # A provider may explicitly supply its own LKG candidates.  This
             # is an available stale view, not authoritative live absence.
             if observations and not unavailable and selected:
-                return fresh
+                return replace(fresh, _confirmed_fallbacks=confirmed)
             # Main can still load host instructions while a desktop is
             # offline. Only explicitly configured, fully observed host roots
             # may supply that fallback; never expose a partial remote list or
@@ -806,11 +862,12 @@ class SkillRegistry:
                 and observation.revision == dict(expected_revisions).get(provider.id)
             ], precedence=precedence)
             if fallback and epoch == self._epoch:
-                return self._materialize(
+                fallback_snapshot = self._materialize(
                     scope, fallback, complete=False, available=True, stale=True,
                     revision=catalog_revision,
                     diagnostics=(*diagnostics, *fallback_diagnostics),
                 )
+                return replace(fallback_snapshot, _confirmed_fallbacks=confirmed)
             return replace(fresh, skills=(), _selections=(), available=False)
 
         self._lkg[lkg_key] = fresh
@@ -828,6 +885,28 @@ class SkillRegistry:
         while len(self._cache) > self._max_cache_entries:
             self._cache.popitem(last=False)
         return fresh
+
+    def _confirmed_host_winners(self, scope, precedence, selected, confirmed_providers):
+        from skill.precedence import provider_layer, selection_key
+
+        def key(provider, specificity, stable_id):
+            return selection_key(precedence, layer=provider_layer(provider, specificity), specificity=specificity,
+                                 rank=provider.rank, provider_id=provider.id, stable_id=stable_id)
+
+        scope_depth = _scope_specificity(scope, scope)
+        best_unknown = min((key(provider, min(scope_depth, getattr(provider, "max_scope_specificity", scope_depth)), "")
+                            for provider in self._providers.values() if provider.id not in confirmed_providers),
+                           default=None)
+        confirmed = []
+        for winner in selected.values():
+            if winner.provider_id not in self._fallback_provider_ids or winner.provider_id not in confirmed_providers:
+                continue
+            candidate = winner.candidate
+            winner_key = key(self._providers[winner.provider_id], _scope_specificity(candidate.scope, scope),
+                             candidate.stable_id)
+            if best_unknown is None or winner_key < best_unknown:
+                confirmed.append(winner)
+        return tuple(confirmed)
 
     def _merge(
         self,
@@ -850,6 +929,12 @@ class SkillRegistry:
                 if not isinstance(candidate, SkillCandidate):
                     raise TypeError(f"Skill provider {provider.id!r} returned a non-candidate")
                 _validate_candidate(candidate, provider.id)
+                # Existing external providers may carry frontmatter in metadata.
+                if candidate.metadata:
+                    policy = frontmatter_policy(candidate.metadata)
+                    candidate = replace(candidate,
+                        model_invocable=candidate.model_invocable and policy["model_invocable"],
+                        user_invocable=candidate.user_invocable and policy["user_invocable"])
                 specificity = _scope_specificity(candidate.scope, scope)
                 if specificity is None:
                     diagnostics.append(
@@ -926,29 +1011,16 @@ class SkillRegistry:
         revision: str,
         diagnostics: tuple[SkillDiagnostic, ...],
     ) -> SkillCatalogSnapshot:
-        summaries = tuple(
-            SkillDefinition(
-                name=selection.candidate.name,
-                description=selection.candidate.description,
-                source=selection.candidate.source,
-                content="",
-                path=selection.candidate.path,
-                allowed_tools=selection.candidate.allowed_tools,
-                provider_id=selection.provider_id,
-                provider_revision=selection.provider_revision,
-                metadata=selection.candidate.metadata,
-            )
-            for selection in (selected[name] for name in sorted(selected))
-        )
+        selections = tuple(selected[name] for name in sorted(selected))
         return SkillCatalogSnapshot(
             scope=scope,
-            skills=summaries,
+            skills=tuple(selection.summary() for selection in selections),
             complete=complete,
             revision=revision,
             diagnostics=diagnostics,
             available=available,
             stale=stale,
-            _selections=tuple(selected[name] for name in sorted(selected)),
+            _selections=selections,
         )
 
     async def load(
@@ -994,10 +1066,18 @@ class SkillRegistry:
         if definition.name != selection.candidate.name:
             self._invalidate_local(snapshot.scope)
             raise SkillSnapshotStale("Loaded Skill identity does not match its selection")
+        # Older providers may return an unparsed manifest. Native definitions
+        # carry normalized flags; frontmatter itself accepts only kebab-case.
+        policy = frontmatter_policy(definition.metadata)
+        body_policy = catalogue_policy({"content": definition.content})
         return replace(
             definition,
             provider_id=selection.provider_id,
             provider_revision=selection.provider_revision,
+            model_invocable=(selection.candidate.model_invocable and definition.model_invocable is True
+                             and policy["model_invocable"] and body_policy["model_invocable"]),
+            user_invocable=(selection.candidate.user_invocable and definition.user_invocable is True
+                            and policy["user_invocable"] and body_policy["user_invocable"]),
         )
 
 
@@ -1125,6 +1205,11 @@ def _host_fingerprint(
     return fingerprint, tuple(diagnostics), complete
 
 
+def project_skill_roots(workdir: str) -> tuple[Path, ...]:
+    return tuple(Path(workdir) / directory / "skills"
+                 for directory in (".openbox", ".openagent", ".claude", ".agents", ".cursor"))
+
+
 class HostFilesystemSkillProvider:
     """Filesystem provider with fixed roots or explicit session workdirs."""
 
@@ -1157,12 +1242,7 @@ class HostFilesystemSkillProvider:
             return scope.project_scope(), self._roots
         if not scope.workdir:
             return scope.project_scope(), ()
-        base = Path(scope.workdir)
-        roots = tuple(
-            base / directory / "skills"
-            for directory in (".openbox", ".openagent", ".claude", ".agents", ".cursor")
-        )
-        return scope, roots
+        return scope, project_skill_roots(scope.workdir)
 
     async def revision(self, scope: ScopeKey) -> str:
         if self._disposed:
@@ -1211,6 +1291,7 @@ class HostFilesystemSkillProvider:
                         # Arbitrary frontmatter belongs to the on-demand body,
                         # not the hot directory cache.
                         metadata={},
+                        **frontmatter_policy(metadata),
                     )
                 except Exception as exc:
                     complete = False
@@ -1275,6 +1356,7 @@ class HostFilesystemSkillProvider:
             path=str(resolved.parent),
             allowed_tools=candidate.allowed_tools,
             metadata=dict(metadata),
+            **frontmatter_policy(metadata),
         )
 
     def invalidate(self, scope: ScopeKey | None = None) -> None:
@@ -1323,6 +1405,7 @@ def _remote_catalogue_row(row: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(requires_mcp, list):
         requires_mcp = []
     return {
+        **catalogue_policy(row),
         "name": str(row.get("name") or "")[:129],
         "description": clip_description(row.get("description", "")),
         "source": str(row.get("source") or "container")[:129],
@@ -1339,6 +1422,7 @@ class SandboxCatalogueSkillProvider:
 
     #: The user's container Skills (skill/precedence.py).
     layer = "user"
+    max_scope_specificity = 1  # All candidates use scope.user_scope().
 
     def __init__(self, sandbox, *, provider_id: str = "wuying-scoped", rank: int = 400):
         self.id = provider_id
@@ -1444,7 +1528,7 @@ class SandboxCatalogueSkillProvider:
                         message="Using the sandbox Skill catalogue last-known-good view",
                     )
                 ),
-                observed_at=time.monotonic(),
+                observed_at=previous.observed_at if coalesced_complete else time.monotonic(),
             )
             self._states[scope.user_scope()] = remote
             return remote
@@ -1470,10 +1554,15 @@ class SandboxCatalogueSkillProvider:
         self._states[scope.user_scope()] = remote
         return remote
 
-    async def revision(self, scope: ScopeKey) -> str:
+    async def catalogue_revision(self, scope: ScopeKey) -> tuple[str, bool]:
         if self._disposed:
             raise RuntimeError(f"Skill provider {self.id!r} is disposed")
-        return (await self._read(scope)).revision
+        state = await self._read(scope)
+        return state.revision, state.complete
+
+    async def revision(self, scope: ScopeKey) -> str:
+        revision, _ = await self.catalogue_revision(scope)
+        return revision
 
     async def observe(self, scope: ScopeKey) -> SkillProviderSnapshot:
         state = await self._read(scope)
@@ -1497,6 +1586,8 @@ class SandboxCatalogueSkillProvider:
                 ),
                 path=str(row.get("base_dir") or ""),
                 metadata=_remote_candidate_metadata(row),
+                model_invocable=row["model_invocable"],
+                user_invocable=row["user_invocable"],
             )
             for row in state.skills
             if row.get("name")
@@ -1543,6 +1634,7 @@ class SandboxCatalogueSkillProvider:
             base_dir=str(payload.get("base_dir") or ""),
             files=tuple(str(item) for item in (payload.get("files") or [])[:50]),
             metadata=dict(payload),
+            **catalogue_policy(payload),
         )
 
     def invalidate(self, scope: ScopeKey | None = None) -> None:
@@ -1563,6 +1655,7 @@ class PersonalLibrarySkillProvider:
 
     #: The user's own library (skill/precedence.py).
     layer = "user"
+    max_scope_specificity = 1  # All candidates use scope.user_scope().
 
     def __init__(
         self,
@@ -1597,6 +1690,7 @@ class PersonalLibrarySkillProvider:
                 "install_dir": str(row.get("install_dir") or "")[:129],
                 "version": row.get("version"),
                 "lifecycle_generation": row.get("lifecycle_generation"),
+                **catalogue_policy(row),
                 "updated_at": str(row.get("updated_at") or "")[:128],
             }
             for row in rows[:_MAX_PROVIDER_CANDIDATES + 1]
@@ -1611,18 +1705,23 @@ class PersonalLibrarySkillProvider:
                     row.get("version"),
                     row.get("lifecycle_generation"),
                     row.get("updated_at"),
+                    row["model_invocable"], row["user_invocable"],
                 )
                 for row in detached
             ]
         )
         return f"{revision}:{self._epoch}", detached
 
-    async def revision(self, scope: ScopeKey) -> str:
+    async def catalogue_revision(self, scope: ScopeKey) -> tuple[str, bool]:
         if self._disposed:
             raise RuntimeError(f"Skill provider {self.id!r} is disposed")
         owned_revision, _rows = await self._owned(scope)
-        remote_revision = await self._sandbox_provider.revision(scope)
-        return f"{owned_revision}|{remote_revision}"
+        remote_revision, complete = await self._sandbox_provider.catalogue_revision(scope)
+        return f"{owned_revision}|{remote_revision}", complete
+
+    async def revision(self, scope: ScopeKey) -> str:
+        revision, _ = await self.catalogue_revision(scope)
+        return revision
 
     async def observe(self, scope: ScopeKey) -> SkillProviderSnapshot:
         owned_revision, owned = await self._owned(scope)
@@ -1646,6 +1745,8 @@ class PersonalLibrarySkillProvider:
                 replace(
                     candidate,
                     source="personal",
+                    model_invocable=candidate.model_invocable and owned_row["model_invocable"],
+                    user_invocable=candidate.user_invocable and owned_row["user_invocable"],
                     scope=scope.user_scope(),
                     stable_id=f"{owned_row.get('id', '')}|{candidate.stable_id}",
                     metadata={**dict(candidate.metadata), "library_id": owned_row.get("id")},

@@ -196,7 +196,9 @@ async def list_agents():
 
 
 @router.get("/skill")
-async def list_skills(current_user: dict = Depends(get_current_user), surface: Literal["workspace", "assistant"] = "workspace"):
+async def list_skills(current_user: dict = Depends(get_current_user),
+                      surface: Literal["workspace", "assistant", "mention"] = "workspace",
+                      session_id: str | None = None):
     """List available skills — container and host merged, container winning.
 
     The same union the agent's skill tool advertises: showing only the
@@ -206,6 +208,8 @@ async def list_skills(current_user: dict = Depends(get_current_user), surface: L
     offline or restoration fails so downloads do not disappear with compute.
     """
     from light.video_templates import legacy_skill_names
+    from skill.invocation import catalogue_policy
+    from skill.precedence import merge_listing, precedence_for
 
     user_id = current_user["user_id"]
     workspace_id = current_user.get("workspace_id")
@@ -218,6 +222,15 @@ async def list_skills(current_user: dict = Depends(get_current_user), surface: L
     def app_skill(item: dict) -> bool:
         return not any(item.get(key) in template_names for key in ("id", "name", "install_dir", "library_id"))
 
+    def directory(items):
+        if surface == "workspace":
+            return items
+        # Only the winning invocation name belongs in the composer. Management
+        # still needs every installed package, including hidden and shadowed rows.
+        return [{"name": item["name"], "description": item.get("description", ""),
+                 "model_invocable": item.get("model_invocable", True)}
+                for item in items if not item.get("shadowed_by") and item.get("user_invocable", True)]
+
     if surface == "assistant":
         # The fixed entry is passive: desktop discovery/restoration below can
         # provision compute and upload packages. Its mention menu needs only
@@ -225,9 +238,26 @@ async def list_skills(current_user: dict = Depends(get_current_user), surface: L
         from skill.skill import list_skills as host_skills
         from skill.user_library import list_owned_skills
         owned = [item for item in await list_owned_skills(user_id, workspace_id) if app_skill(item)]
-        entries = {item.name: {"name": item.name, "description": item.description} for item in await host_skills()}
-        entries.update({item["name"]: {"name": item["name"], "description": item.get("description", "")} for item in owned})
-        return list(entries.values())
+        host = await host_skills()
+        entries = {skill.name: {"name": skill.name, "description": skill.description,
+                                "model_invocable": getattr(skill, "model_invocable", True),
+                                "user_invocable": getattr(skill, "user_invocable", True)} for skill in host}
+        # Preserve host order. Checkout names win over personal installations;
+        # other operator entries can be replaced by the user's own package.
+        reserved = {skill.name for skill in host if getattr(skill, "source", "") == "project"}
+        entries.update({item["name"]: {**item, **catalogue_policy(item)} for item in owned if item["name"] not in reserved})
+        return directory(entries.values())
+
+    session_host = None
+    if surface == "mention" and session_id:
+        from api.sessions import _require_session_owned
+        from project.workspace import workdir_for_session
+        from skill.provider import ScopeKey, skill_registry_for
+        from skill.skill_tool import workspace_snapshot
+
+        session = await _require_session_owned(session_id, current_user)
+        scope = ScopeKey(user_id=user_id, project_id=session.project_id or "", workdir=await workdir_for_session(session))
+        session_host = (await workspace_snapshot(skill_registry_for(None), scope, workspace_id)).skills
 
     from sandbox.manager import sandbox_manager
     library_available = False
@@ -309,35 +339,26 @@ async def list_skills(current_user: dict = Depends(get_current_user), surface: L
                             container = refreshed
                     except Exception:
                         pass
-                merged.extend(item for item in container if app_skill(item))
+                merged.extend({**item, **catalogue_policy(item)} for item in container if app_skill(item))
     except Exception:
         pass
 
     try:
-        from skill.precedence import merge_listing, precedence_for
         from skill.skill import list_skills
-        precedence = precedence_for(workspace_id)
-        if precedence == "unified":
-            # unified_skill_registry (B5): the agent's override rule, a built-in
-            # keeps its reserved name and the replaced package gets its own
-            # shadowed_by row (skill/precedence.py).
-            merged = merge_listing(merged, await list_skills(), precedence=precedence)
-        else:
-            seen = {s.get("name") for s in merged}
-            for s in await list_skills():
-                if s.name in seen:
-                    continue
-                merged.append({"name": s.name, "description": s.description, "source": s.source})
+        # During invocation, the host checkout's name outranks an installed package.
+        precedence = "unified" if surface == "mention" else precedence_for(workspace_id)
+        host = session_host if session_host is not None else await list_skills()
+        merged = merge_listing(merged, host, precedence=precedence)
     except ImportError:
         pass
 
     if not library_available:
-        return merged
+        return directory(merged)
 
     try:
         annotated = await annotate_installed_skills(user_id, merged, workspace_id)
     except RuntimeError:
-        return merged
+        return directory(merged)
 
     live_library_ids = {
         item.get("library_id")
@@ -353,7 +374,7 @@ async def list_skills(current_user: dict = Depends(get_current_user), surface: L
     for owned in owned_skills:
         if owned.get("id") in live_library_ids:
             continue
-        item = {**owned, "source": "library"}
+        item = {**owned, **catalogue_policy(owned), "source": "library"}
         # The frontend groups by install_dir. If another live package owns the
         # author's old path (for example a store copy with the same slug), use
         # the durable id as this non-live row's action key so both stay visible.
@@ -362,7 +383,10 @@ async def list_skills(current_user: dict = Depends(get_current_user), surface: L
             item["install_dir"] = item["id"]
         library_only.append(item)
 
-    return library_only + annotated
+    if surface == "mention":
+        live_names = {row["name"] for row in annotated}
+        library_only = [item for item in library_only if item["name"] not in live_names]
+    return directory(library_only + annotated)
 
 
 @router.get("/skill/{name}")

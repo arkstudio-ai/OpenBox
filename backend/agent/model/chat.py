@@ -26,7 +26,7 @@ from agent.model.adapter import (
 )
 from agent.model.capabilities import THINKING_OUTPUT_RESERVE
 from agent.timing import provider_wait
-from agent.model.tool_payload import build_tool_definitions
+from agent.model.tool_payload import request_tool_definitions
 from core.log import create_logger
 
 log = create_logger("agent.llm")
@@ -104,7 +104,7 @@ class ChatCompletionsAdapter:
         # LiteLLM/Anthropic proxy compatibility: the same production builder
         # also owns the synthetic _noop definition so budget measurement cannot
         # report an empty payload while the adapter sends one.
-        tool_schemas = build_tool_definitions(
+        tool_schemas = request_tool_definitions(
             request.tools,
             "litellm",
             include_noop=not request.tools and history_has_tool_calls(llm_messages),

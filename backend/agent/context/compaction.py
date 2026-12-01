@@ -178,9 +178,20 @@ async def create_compaction(session_id: str, auto: bool = True, user_id: str = "
                 if tail_turns is None:
                     tail_turns = getattr(getattr(cfg, "compaction", None), "tail_turns", None)
                 from agent.context.budget import request_payload
-                sel = select(messages, usable, configured, tail_turns, measure=lambda source: count_payload(
-                    request_payload(model_id, to_llm_messages(source), RequestPrefix()),
-                ))
+                from agent.vision import supports_vision
+                vision = supports_vision(model_id)
+
+                def measure_tail(source):
+                    projected = to_llm_messages(source, user_id=user_id)
+                    if vision:
+                        # This private projection has already applied the image window.
+                        # Empty URLs reserve the route's unknown-size cost on both wires.
+                        for message in projected:
+                            if refs := message.get("_images"):
+                                message["_images"] = ["" if isinstance(ref, dict) else ref for ref in refs]
+                    return count_payload(request_payload(model_id, projected, RequestPrefix()), model_id=model_id)
+
+                sel = await asyncio.to_thread(select, messages, usable, configured, tail_turns, measure=measure_tail)
                 tail_start_id = sel.tail_start_id
                 log.info(f"Compaction tail starts at {tail_start_id or '(none)'} "
                          f"(summarising {len(sel.head)}/{len(messages)} messages)")

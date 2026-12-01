@@ -152,3 +152,14 @@ async def test_a_remembered_digest_expires(server, monkeypatch):
     monkeypatch.setattr(module, "_SKILL_DIGEST_MAX_AGE_SECONDS", 0.0)
     await _generation(module)
     assert len(hashed) == 2
+
+
+async def test_invocation_flags_projected_without_skill_body(server):
+    from skill.invocation import catalogue_policy
+    module, package, _ = server
+    (package / "SKILL.md").write_text(
+        '---\nname: sample\ndescription: d\ndisable-model-invocation: "On"\nuser-invocable: false\n---\nprivate body')
+    projection = await module.get_catalogue_projection(_request())
+    row, = json.loads(projection.body)["skills"]
+    assert "private body" not in str(row)
+    assert catalogue_policy(row) == {"model_invocable": False, "user_invocable": False}

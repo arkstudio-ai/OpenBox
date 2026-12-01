@@ -16,7 +16,7 @@ from agent.extensions import AdmissionReceiptCheck
 from agent.model.llm import history_has_tool_calls
 from agent.step_result import StepOutcome, StepResult
 from agent.timing import span as latency_span
-from agent.model.tool_payload import build_tool_definitions
+from agent.model.tool_payload import FrozenProviderTools, ToolDialect, request_tool_definitions
 
 
 MAX_PROVIDER_PREFIX_REBUILDS = 8
@@ -28,7 +28,7 @@ class FrozenProviderAttempt:
 
     system: list[str]
     llm_messages: list[dict]
-    tools: dict
+    tools: FrozenProviderTools
     model_id: str
     tool_choice: str | None
     user_variant: str | None
@@ -38,21 +38,8 @@ class FrozenProviderAttempt:
     event_sequence: int
     event_digest: str
     native_plan: Any | None = None
-    native_portable_tools: dict | None = None
+    native_portable_tools: FrozenProviderTools | None = None
     native_portable_system: list[str] | None = None
-
-
-def _freeze_provider_tools(tools: Mapping[str, Any] | None) -> dict | None:
-    """Detach provider-visible definitions while preserving execute callables."""
-    if tools is None:
-        return None
-    frozen: dict[str, Any] = {}
-    for name, tool in tools.items():
-        clone = copy.copy(tool)
-        if hasattr(clone, "raw_schema") and getattr(clone, "raw_schema") is not None:
-            clone.raw_schema = copy.deepcopy(clone.raw_schema)
-        frozen[str(name)] = clone
-    return frozen
 
 
 async def can_reuse_after_admission(
@@ -101,7 +88,7 @@ async def _prepare_checkpointed_provider_attempt(
     tools: Mapping[str, Any],
     model_id: str,
     provider_binding_digest: str,
-    payload_dialect: str,
+    payload_dialect: ToolDialect,
     tool_choice: str | None,
     user_variant: str | None,
     prompt_cache_key: str = "",
@@ -134,9 +121,12 @@ async def _prepare_checkpointed_provider_attempt(
             continue
         frozen_system = copy.deepcopy(list(system))
         frozen_messages = copy.deepcopy(list(built_messages))
-        frozen_tools = _freeze_provider_tools(tools) or {}
+        frozen_tools = FrozenProviderTools.freeze(tools, payload_dialect)
         frozen_native_plan = copy.deepcopy(native_plan)
-        frozen_portable_tools = _freeze_provider_tools(native_portable_tools)
+        frozen_portable_tools = (
+            FrozenProviderTools.freeze(native_portable_tools, "responses")
+            if native_portable_tools is not None else None
+        )
         frozen_portable_system = (
             copy.deepcopy(list(native_portable_system))
             if native_portable_system is not None
@@ -144,22 +134,18 @@ async def _prepare_checkpointed_provider_attempt(
         )
 
         if frozen_native_plan is not None:
-            primary_definitions = copy.deepcopy(list(frozen_native_plan.tools))
+            primary_definitions = list(frozen_native_plan.tools)
         else:
-            primary_definitions = build_tool_definitions(
-                frozen_tools,
-                payload_dialect,
-                include_noop=(
-                    payload_dialect == "litellm"
-                    and not frozen_tools
-                    and history_has_tool_calls(frozen_messages)
+            primary_definitions = request_tool_definitions(
+                frozen_tools, payload_dialect, include_noop=(
+                    payload_dialect == "litellm" and not frozen_tools and history_has_tool_calls(frozen_messages)
                 ),
             )
 
         alternate_definitions: list[list[dict]] = []
         alternate_prompt_digests: list[str] = []
         if frozen_native_plan is not None and frozen_portable_tools is not None:
-            portable_definitions = build_tool_definitions(
+            portable_definitions = request_tool_definitions(
                 frozen_portable_tools,
                 "responses",
             )

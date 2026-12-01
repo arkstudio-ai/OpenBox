@@ -1914,7 +1914,15 @@ def _parse_skill_frontmatter(md_content: str) -> dict:
         meta = {}
     if not isinstance(meta, dict):
         meta = {}
+    # Preserve the exact manifest keys for the backend policy parser. Only
+    # short scalar spellings belong in the bounded directory projection.
+    flags = {}
+    for key in ("disable-model-invocation", "user-invocable"):
+        if key in meta:
+            value = str(meta[key]).strip().lower()
+            flags[key] = value if value in {"true", "false", "yes", "no", "on", "off", "1", "0"} else None
     return {
+        **flags,
         "name": meta.get("name", ""),
         "description": meta.get("description", ""),
         "icon": str(meta.get("icon", "") or "")[:8],
@@ -2046,11 +2054,8 @@ def _scan_skills_in_dir(skills_dir: Path, source: str) -> list[dict]:
             skill_data_dir = skill_md.parent
             files = _skill_files(skill_data_dir, _SKILL_FILE_LIST_LIMIT)
             skills.append({
+                **meta,
                 "name": meta.get("name") or skill_data_dir.name,
-                "description": meta.get("description", ""),
-                "icon": meta.get("icon", ""),
-                "requires_mcp": meta.get("requires_mcp", []),
-                "homepage": meta.get("homepage", ""),
                 "source": source,
                 "content": content,
                 "files": files,
@@ -2208,6 +2213,8 @@ def _skill_catalogue_projection(skills: list[dict] | None = None) -> dict:
             "install_dir": str(skill.get("install_dir") or ""),
             "file_count": file_count,
             "package_digest": package_digest,
+            "disable-model-invocation": skill.get("disable-model-invocation", False),
+            "user-invocable": skill.get("user-invocable", True),
         })
     projected.sort(key=lambda item: (
         item["name"], item["source"], item["install_dir"], item["package_digest"]

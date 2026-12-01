@@ -66,7 +66,8 @@ void main() {
         'description': 'installed copy',
         'shadowed_by': 'builtin',
       },
-      {'name': 'pdf'},
+      {'name': 'pdf', 'model_invocable': false},
+      {'name': 'background', 'user_invocable': false},
     ]);
     expect(entries.map((e) => e.description ?? e.name), ['built-in', 'pdf']);
   });

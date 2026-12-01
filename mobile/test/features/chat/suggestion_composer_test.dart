@@ -7,6 +7,8 @@ import 'package:bossip_mobile/features/chat/widgets/composer/suggestion_chips.da
 import 'package:bossip_mobile/shared/i18n/i18n.dart';
 import 'package:bossip_mobile/shared/models/message_part.dart';
 import 'package:bossip_mobile/shared/models/resource.dart';
+import 'package:bossip_mobile/shared/models/session.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,6 +24,7 @@ void main() {
   Widget composer({
     Future<void> Function(String, List<String>, List<String>)? onSend,
     String sessionKey = 's1',
+    Session? session,
     bool busy = false,
     ComposerResourceSlot? resources,
     SuggestionsPart suggestions = testSuggestions,
@@ -30,6 +33,7 @@ void main() {
       const Expanded(child: SizedBox()),
       Composer(
         sessionKey: sessionKey,
+        session: session,
         busy: busy,
         suggestions: suggestions,
         resources: resources,
@@ -42,21 +46,39 @@ void main() {
     tester,
   ) async {
     final sends = <List<String>>[];
+    final listings = <Map<String, dynamic>>[];
+    fixture.api.dio.interceptors.insert(
+      0,
+      InterceptorsWrapper(
+        onRequest: (request, handler) {
+          if (request.path != '/api/agent/skill') return handler.next(request);
+          listings.add(request.queryParameters);
+          handler.resolve(
+            Response<List<dynamic>>(
+              requestOptions: request,
+              data: [
+                {'name': 'poster-maker', 'model_invocable': false},
+                {'name': 'poster-internal', 'user_invocable': false},
+              ],
+            ),
+          );
+        },
+      ),
+    );
+    final session = await fixture.api.getSession('s1');
     await tester.pumpWidget(
       fixture.app(
         composer(
+          session: session,
           onSend: (text, attachments, skills) async => sends.add(skills),
         ),
       ),
     );
     Future<void> pick() async {
       await tester.enterText(find.byType(TextField), '@poster');
-      await tester.pump();
-      tester
-          .widget<MentionMenu>(find.byType(MentionMenu))
-          .onSelect(
-            const MentionItem(kind: 'skill', label: 'poster-maker', insert: ''),
-          );
+      await tester.pumpAndSettle();
+      expect(find.text('poster-internal'), findsNothing);
+      await tester.tap(find.text('poster-maker'));
       await tester.pump();
     }
 
@@ -79,6 +101,8 @@ void main() {
       isEmpty,
       ['poster-maker'],
     ]);
+    expect(listings, isNotEmpty);
+    expect(listings, everyElement({'surface': 'mention', 'session_id': 's1'}));
   });
 
   testWidgets(

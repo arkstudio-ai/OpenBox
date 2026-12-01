@@ -422,8 +422,8 @@ class ObservedProvider:
                 })
             elif kind == "text_delta":
                 call.text += event.get("text", "")
-            elif kind == "finish":
-                call.usage = dict(event.get("usage") or {})
+            elif kind in ("usage", "finish") and event.get("usage"):
+                call.usage = dict(event["usage"])
             elif kind == "error":
                 call.error = type(event.get("error")).__name__
             yield event
@@ -952,10 +952,13 @@ def eval_extensions():
     from tool.product_plugin import ProductToolsPlugin
     from video.tool_pack import VideoToolPacks
     from notifications.plugin import NotificationsPlugin
-    return (KernelExtensions().add(BuiltinToolsPlugin()).add(MemoryCleanup()).add(SandboxPlugin())
+    from tests.manual.prompt_cache_metrics import CacheCallWrapper
+    registry = (KernelExtensions().add(BuiltinToolsPlugin()).add(MemoryCleanup()).add(SandboxPlugin())
             .add(AssistantPlugin()).add(ProductToolsPlugin()).add(LightPromptPlugin())
             .add(PlatformToolPacks()).add(VideoToolPacks()).add(BillingPlugin())
             .add(ProjectPlugin()).add(NotificationsPlugin()))
+    registry.set_call_wrapper(CacheCallWrapper())
+    return registry
 
 
 def ensure_builtin_tools() -> None:
@@ -1031,8 +1034,11 @@ async def run_task_once(task, options: EvalOptions, repeat: int, *, upstream=Non
                                       origin_ref={"actor_user_id": env.user_id, "entrypoint": "session_prompt",
                                                   "selected_skills": list(task.selected_skills)})
             runner = run_loop(env.session_id, user_id=env.user_id, lease=lease)
+        from tests.manual.prompt_cache_metrics import CacheRun
+        cache_run = CacheRun(env.session_id)
         try:
-            await asyncio.wait_for(runner, options.run_timeout)
+            with cache_run.observe():
+                await asyncio.wait_for(runner, options.run_timeout)
         except asyncio.TimeoutError:
             error = f"run exceeded {options.run_timeout:.0f}s"
         except Exception as exc:  # the record says what broke; the suite goes on
@@ -1041,6 +1047,8 @@ async def run_task_once(task, options: EvalOptions, repeat: int, *, upstream=Non
 
         parts = await _tool_parts(env.session_id)
         metrics = extract_metrics(observed.calls, parts, _registry_ids())
+        if cache_run.receipts or (not options.fake_model and upstream is None):
+            metrics.prompt_usage_by_request = cache_run.receipts
         final_text, finish = await _final_text(env.session_id, env.user_id)
         view = RunView(env=env, metrics=metrics, tool_parts=parts, provider_calls=observed.calls,
                        final_text=final_text, pending_questions=await _pending_questions(env.session_id),
@@ -1185,15 +1193,12 @@ def aggregate(runs: list[dict]) -> dict:
     tokens = sum(run["metrics"]["total_tokens"] for run in measured)
     count = len(measured) or 1
     receipts = [receipt for run in measured for receipt in run["metrics"].get("prompt_usage_by_request", ())]
-    reported = [receipt for receipt in receipts if receipt.get("cache_read") is not None]
-    reported_input = sum(receipt.get("input") or 0 for receipt in reported)
+    from tests.manual.prompt_cache_metrics import cache_by_route, cache_stats
     return {
         "runs": len(measured),
         "judged": len(judged),
-        "cache_read_requests_reported": len(reported),
-        "cache_requests_observed": len(receipts),
-        "cache_read_token_rate": (sum(r["cache_read"] for r in reported) / reported_input
-                                  if reported_input else None),
+        **cache_stats(receipts),
+        "cache_by_route": cache_by_route(receipts),
         "pending_human": sum(1 for run in measured if run.get("completed") is None),
         "completed": sum(1 for run in judged if run["completed"]),
         "completion_rate": (sum(1 for run in judged if run["completed"]) / len(judged)) if judged else None,
@@ -1260,6 +1265,11 @@ def summary_table(result: dict) -> str:
         displayed_rate = "n/a" if rate is None else f"{rate:.2%}"
         lines.append(f"cache-read receipts={total['cache_read_requests_reported']}/{observed}"
                      f" hit share of reported input={displayed_rate}")
+    for route, groups in sorted(total.get("cache_by_route", {}).items()):
+        for position, group in groups.items():
+            rate = group["cache_read_token_rate"]
+            lines.append(f"{route} {position}: {group['cache_read_requests_reported']}/{group['cache_requests_observed']}"
+                         + (f" reported, {rate:.2%} hit share" if rate is not None else " reported, hit share n/a"))
     others = [model for model in total["models_used"] if model != result["model"]]
     if others:
         lines.append(f"WARNING: some requests used {others}, not {result['model']} (agent or session override)")

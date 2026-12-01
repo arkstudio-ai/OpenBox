@@ -242,3 +242,17 @@ def test_empty_history_is_handled():
     sel = select([], usable_tokens=100_000)
     assert sel.head == []
     assert sel.tail_start_id is None
+
+
+
+def test_long_turn_prices_bounded_suffixes_and_keeps_tool_exchanges_intact():
+    msgs = [user("brief")] + [FakeMsg(str(i), "assistant", parts=[{"type": "tool", "input": {"i": i}, "output": str(i)}])
+                              for i in range(1, 500)]
+    visits = []
+    def measure(source):
+        visits.append(len(source))
+        return len(source) * 10
+
+    selected = select(msgs, 100000, configured_budget=100, measure=measure)
+    assert selected.head == msgs[:-10] and selected.tail_start_id == msgs[-10].id
+    assert len(visits) < 20 and sum(visits) < 1100

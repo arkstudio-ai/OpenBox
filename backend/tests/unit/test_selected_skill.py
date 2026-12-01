@@ -9,6 +9,12 @@ from tests.replay import harness
 from tests.unit.test_durable_questions import state  # noqa: F401
 
 
+@pytest.fixture(autouse=True)
+def fresh_approvals(monkeypatch):
+    # Each replay gets a new database and a fresh worker-side approval cache.
+    monkeypatch.setattr("permission.permission._approved", {})
+
+
 def test_only_the_current_human_text_part_selects_a_workflow():
     selected = {"actor_user_id": "owner", "selected_skills": ["guide"]}
     human = TextPart(text="guide", origin="human", origin_ref=selected)
@@ -21,13 +27,14 @@ def test_only_the_current_human_text_part_selects_a_workflow():
     assert not plugin.needs_refresh([user.model_copy(update={"role": "assistant"})])
 
 
+@pytest.mark.parametrize("agent", ["build", "plan"])
 @pytest.mark.parametrize("rule", ["allow", "deny", "ask"])
-async def test_selected_workflow_in_the_first_provider_request_only_when_authorized(rule, state, monkeypatch, tmp_path):
+async def test_selected_workflow_in_the_first_provider_request_only_when_authorized(rule, agent, state, monkeypatch, tmp_path):
     monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
     case = {
         "skills": {"demo-guide": "---\nname: demo-guide\ndescription: Demo guide\n---\nSELECTION_BODY_CANARY"},
         "turns": [
-            {"user": "Do the work", "selected_skills": ["demo-guide", "demo-guide"],
+            {"user": "Do the work", "agent": agent, "selected_skills": ["demo-guide", "demo-guide"],
              "replies": [{"text": "Done"}]},
             {"user": "A plain mention @skill:demo-guide", "replies": [{"text": "Hi"}]},
         ],
@@ -47,14 +54,17 @@ async def test_selected_workflow_in_the_first_provider_request_only_when_authori
         identity = surface.messages[0].parts[0].origin_ref["selected_skill_versions"]["demo-guide"]
         assert identity.startswith("v2:") and len(identity.removeprefix("v2:")) == 64
     if rule == "ask":
-        assert "request approval" in first
+        assert ("request approval" if agent == "build" else "require approval") in first
+    if agent == "plan":
+        assert all(t["function"]["name"] != "skill" for t in observed["requests"][0]["body"]["tools"])
 
 
 @pytest.mark.parametrize("approval", ["once", "always"])
-async def test_selected_workflow_keeps_its_approved_body_once_per_request(approval, state, monkeypatch, tmp_path):
+@pytest.mark.parametrize("policy", ["", "disable-model-invocation: true\n"])
+async def test_selected_workflow_keeps_its_approved_body_once_per_request(approval, policy, state, monkeypatch, tmp_path):
     monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
     case = {"config": {"permission": {"skill": {"guide": "ask"}}},
-        "skills": {"guide": "---\nname: guide\ndescription: A guide\n---\nAPPROVED_BODY"},
+        "skills": {"guide": f"---\nname: guide\ndescription: A guide\n{policy}---\nAPPROVED_BODY"},
         "turns": [
             {"user": "Use the guide", "selected_skills": ["guide"], "approvals": [approval], "replies": [
                 {"tool_calls": [{"id": "load_guide", "name": "skill", "arguments": {"skill": "guide"}}]},
@@ -97,8 +107,8 @@ async def test_final_projection_rechecks_the_actual_skill_and_authority(monkeypa
         part.origin_ref["selected_skill_versions"] = pins
     monkeypatch.setattr(module, "_pin", pin)
     permitted = True
-    async def authorize(tool, args, *, ctx, check_only):
-        assert check_only
+    async def authorize(tool, args, *, ctx, check_only, input_reference):
+        assert check_only and input_reference
         return None if permitted else ToolResult(title="Denied", output="Denied", metadata={"blocked": True})
     ctx = ToolContext(session_id="session", user_id="owner", available_tools=frozenset({"skill"}), _authorize_tool=authorize)
     projection = SelectedSkillProjection()
@@ -157,9 +167,9 @@ async def test_final_projection_rechecks_the_actual_skill_and_authority(monkeypa
     assert not plugin_state(ctx, "skill.selected")
     content = "Original private instructions"
     assert content in await body()
-    # Losing the capability and removing the selection both clear any previous evidence.
+    # The model can lose the tool while the user retains permission to select instructions.
     ctx.available_tools = frozenset()
-    assert content not in await body()
+    assert content in await body()
     ctx.available_tools = frozenset({"skill"})
     assert content in await body()
     await projection.project([message.model_copy(update={"parts": [TextPart(text="retracted")]})], ctx=ctx)
@@ -337,3 +347,111 @@ async def test_oversize_selected_bodies_end_turn_before_any_model_or_summary(age
     assert error["code"] == "SELECTED_SKILLS_TOO_LARGE"
     assert all(name in error["message"] for name in names)
     assert "盘点" not in error["message"]
+
+
+@pytest.mark.parametrize("rule", ["allow", "deny", "ask"])
+async def test_assistant_turn_reads_selected_skill_without_exposing_loader(rule, state, monkeypatch, tmp_path):
+    from agent import loop
+    from agent.driver import reserve_run
+    from assistant.inputs import accept_turn
+    from assistant.service import ensure_main_session
+
+    model = harness.ScriptedModel([])
+    network = []
+    config = harness.install_environment(monkeypatch, {
+        "skills": {"guide": "---\nname: guide\ndescription: Guide\n---\nASSISTANT_SELECTED_BODY"},
+        "config": {"permission": {"skill": {"guide": rule}}},
+    }, tmp_path / "assistant-workdir", model, network)
+    harness.install_registry(monkeypatch, harness.ScriptedTools([]))
+    main = await ensure_main_session(user_id=harness.USER, workspace_id="w1", model=config.model)
+    await accept_turn(user_id=harness.USER, workspace_id="w1", main_id=main.id, client_id="select",
+                      text="Use the workflow", selected_skills=["guide"])
+    lease = await reserve_run(main.id, harness.USER)
+    model.replies = [{"text": "Done."}]
+    try:
+        await loop.run_loop(main.id, harness.USER, lease=lease)
+    finally:
+        await lease.release(session_status="idle")
+    assert len(model.requests) == 1 and not network
+    request = model.requests[0]["body"]
+    assert str(request["messages"]).count("ASSISTANT_SELECTED_BODY") == int(rule == "allow")
+    assert all(tool["function"]["name"] != "skill" for tool in request["tools"])
+    if rule == "ask":
+        assert "require approval" in str(request["messages"])
+
+
+@pytest.mark.parametrize("precedence", ["unified", "legacy"])
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("project", ["", "p"])
+async def test_partial_catalog_selects_only_provable_host_winners(precedence, warm, project, monkeypatch):
+    from skill import selection
+    from skill.provider import ScopeKey, SkillRegistry
+    from tests.unit.test_skill_provider_lifecycle import MemoryProvider, candidate
+    from tool.framework.tool import ToolContext
+
+    tenant = ScopeKey(user_id="owner")
+    registry = SkillRegistry(ttl_seconds=0, fallback_provider_ids=("builtin", "global"))
+    builtin = MemoryProvider("builtin", 200, [candidate("guide", ScopeKey(user_id="owner", project_id=project))])
+    builtin.layer = "platform"
+    operator = MemoryProvider("global", 600, [candidate("custom", ScopeKey())])
+    operator.layer = "global"
+    remote = MemoryProvider("personal", 100, [candidate("guide", tenant), candidate("custom", tenant)])
+    remote.layer = "user"
+    remote.max_scope_specificity = 1
+    for source in (builtin, operator, remote):
+        registry.register(source)
+
+    ctx = ToolContext(session_id="main", user_id="owner", project_id=project)
+    if warm:
+        await registry.snapshot(ScopeKey(user_id="owner", project_id=project, workdir=ctx.workdir), precedence=precedence)
+    remote.available = remote.complete = False
+    remote.candidates.clear()
+    remote.generation += 1
+    monkeypatch.setattr(selection, "skill_registry_for", lambda _: registry)
+    monkeypatch.setattr("skill.precedence.precedence_for", lambda _: precedence)
+    async def pin(ctx, part, pins):
+        part.origin_ref["selected_skill_versions"] = pins
+    monkeypatch.setattr(selection, "_pin", pin)
+    async def allowed(*args, **kwargs):
+        return None
+    ctx._authorize_tool = allowed
+    part = TextPart(text="Read", origin="human", origin_ref={"actor_user_id": "owner", "selected_skills": ["guide", "custom"]})
+    user = MessageWithParts(id="input", session_id="main", role="user", parts=[part])
+    projected = await SelectedSkillProjection().project([user], ctx=ctx)
+    text = projected[0].parts[-1].text
+    # Unified reserves the platform name. In legacy a project-scoped copy wins,
+    # but a user-scoped built-in could be shadowed by the missing personal source.
+    assert ("body:builtin:guide" in text) is (precedence == "unified" or bool(project))
+    assert "body:global:custom" not in text and "body:personal:" not in text
+    assert "custom" in text and "unavailable" in text
+
+
+async def test_explicit_selection_cannot_expand_delegated_tool_authority():
+    from agent.hooks import ToolHooks
+    from tool.framework.tool import ToolContext
+
+    hooks = ToolHooks("session", inherited_tool_ids=frozenset({"read"}))
+    denied = await hooks.authorize_tool("skill", {"skill": "guide"}, ctx=ToolContext(),
+                                        check_only=True, input_reference=True)
+    assert denied.metadata["blocked"]
+    assert not hooks.call_history
+
+
+@pytest.mark.parametrize(("model_enabled", "user_enabled"), [(True, True), (True, False), (False, True), (False, False)])
+async def test_invocation_policy_on_real_model_and_selected_workflows(model_enabled, user_enabled, state, monkeypatch, tmp_path):
+    case = {
+        "skills": {"policy-guide": f"---\nname: policy-guide\ndescription: SPECIAL_DISCOVERY_HINT\n"
+                   f"disable-model-invocation: {str(not model_enabled).lower()}\n"
+                   f"user-invocable: {str(user_enabled).lower()}\n---\nPOLICY_BODY_CANARY"},
+        "turns": [
+            {"user": "A plain mention of policy-guide", "replies": [
+                {"tool_calls": [{"id": "guess", "name": "skill", "arguments": {"skill": "policy-guide"}}]},
+                {"text": "OK"}]},
+            {"user": "Apply it", "selected_skills": ["policy-guide"], "replies": [{"text": "Done"}]},
+        ],
+    }
+    observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+    first, after_tool, after_pick = [request["body"] for request in observed["requests"]]
+    assert ("SPECIAL_DISCOVERY_HINT" in str(first)) == model_enabled
+    assert ("POLICY_BODY_CANARY" in str(after_tool["messages"])) == model_enabled
+    assert ("POLICY_BODY_CANARY" in str(after_pick["messages"][-1])) == user_enabled

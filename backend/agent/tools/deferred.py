@@ -7,7 +7,7 @@ from dataclasses import replace
 from tool.framework.tool import ToolResult
 
 
-def deferred_tools(tools, load):
+def deferred_tools(tools, load, *, scope_key=None):
     """Keep built-ins; bind discovery/Skill calls to one scoped lazy snapshot.
 
     The provider response keeps its original execution allowlist. A newly
@@ -42,12 +42,16 @@ def deferred_tools(tools, load):
             return await selected.execute(args, ctx)
 
         description = info.description
+        resident = info.resident_prompt
         if tool_id in {"skill", "skill_search"}:
             from agent.tools.catalogue_sources import tool_catalog
             catalog = tool_catalog("skill")
             if catalog is not None:
                 description = catalog.deferred_description(tool_id)
-        return replace(info, execute=execute, description=description)
+                bind_resident = getattr(catalog, "resident_prompt_for_scope", None)
+                if tool_id == "skill" and scope_key is not None and bind_resident is not None:
+                    resident = bind_resident(scope_key)
+        return replace(info, execute=execute, description=description, resident_prompt=resident)
 
     return {name: wrap(name, info) if name in {"capability_search", "skill_search", "skill"}
             else info for name, info in tools.items()}

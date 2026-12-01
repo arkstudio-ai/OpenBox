@@ -38,7 +38,8 @@ from agent.model.adapter import (
     tool_call_start,
 )
 from agent.timing import ProviderStream, provider_wait
-from agent.model.tool_payload import build_tool_definitions, measure_wire_input
+from agent.model.image_tokens import route_image_profile
+from agent.model.tool_payload import measure_wire_input, request_tool_definitions
 from core.log import create_logger
 
 log = create_logger("agent.llm")
@@ -323,9 +324,9 @@ class ResponsesAdapter:
         # Production serialization is shared with budget measurement and the
         # LiteLLM adapter; do not build a provider-shaped near-copy here.
         api_tools = (
-            [dict(definition) for definition in request.native.plan.tools]
+            copy.deepcopy(list(request.native.plan.tools))
             if request.native is not None
-            else build_tool_definitions(request.tools, "responses")
+            else request_tool_definitions(request.tools, "responses")
         )
         payload: dict[str, Any] = {
             "model": model_id.split("/", 1)[1] if "/" in model_id else model_id,
@@ -540,7 +541,8 @@ class ResponsesAdapter:
                 config = get_config().compaction
                 if config.auto:
                     payload = {"input": wire.body["input"], "tools": wire.body.get("tools", [])}
-                    count, _ = await asyncio.to_thread(measure_wire_input, payload)
+                    profile = route_image_profile(model_id, provider_kwargs=provider_kwargs)
+                    count, _ = await asyncio.to_thread(measure_wire_input, payload, image_profile=profile)
                     if count >= config.input_threshold(get_model_context_limit(model_id), request.output_tokens):
                         raise ContextOverflowError("Portable tool request exceeds the context window budget")
 

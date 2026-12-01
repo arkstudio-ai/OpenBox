@@ -12,6 +12,9 @@ excluded unless a trusted download/install path explicitly asks for them.
 
 from __future__ import annotations
 
+import zipfile
+import zlib
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -24,6 +27,7 @@ from sqlalchemy.orm import load_only
 from sqlalchemy.sql import Subquery
 
 from core.identifier import ascending
+from skill.invocation import catalogue_policy
 from db.base import get_db_session
 from db.models.catalog_override import CatalogOverride
 from db.models.skill_install import SkillInstall
@@ -111,6 +115,8 @@ def _string_list(value: object, *, limit: int = 128) -> list[str]:
 def _snapshot_metadata(skill_info: Mapping[str, Any]) -> dict[str, Any]:
     """Keep only small catalogue/listing metadata, never instructions/paths."""
     return {
+        # Omit defaults so resaving a legacy snapshot remains idempotent.
+        **{key: value for key, value in catalogue_policy(skill_info).items() if not value},
         "homepage": _optional_text(skill_info.get("homepage"), limit=2048),
         "requires_mcp": _string_list(
             skill_info.get("requires_mcp", skill_info.get("requires-mcp"))
@@ -237,6 +243,28 @@ def _release_differs_from_draft(row: UserSkill) -> bool:
     )
 
 
+# Old owner snapshots kept the archive but omitted invocation flags. Retain
+# only their two decoded flags, never archive bytes or instruction text.
+_archived_policies: OrderedDict[tuple[str, str], dict[str, bool]] = OrderedDict()
+
+
+def _stored_policy(metadata, archive, digest, install_dir):
+    if ("model_invocable" in metadata or "user_invocable" in metadata or not archive or not digest):
+        return catalogue_policy(metadata)
+    key = (digest, install_dir)
+    if key not in _archived_policies:
+        from skill.archive import personal_skill_manifest
+        try:
+            policy = catalogue_policy({"content": personal_skill_manifest(archive, install_dir)})
+        except (ValueError, OSError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error):
+            policy = {"model_invocable": False, "user_invocable": False}
+        _archived_policies[key] = policy
+        if len(_archived_policies) > 1024:
+            _archived_policies.popitem(last=False)
+    _archived_policies.move_to_end(key)
+    return _archived_policies[key]
+
+
 def _snapshot_dict(row: UserSkill, *, include_archive: bool = False) -> dict[str, Any]:
     metadata = row.metadata_data or {}
     released = _has_release_snapshot(row)
@@ -268,6 +296,7 @@ def _snapshot_dict(row: UserSkill, *, include_archive: bool = False) -> dict[str
         "has_unpublished_changes": _has_unpublished_changes(row),
         "restore_available": bool(row.archive_data) and not metadata.get("admin_restore_disabled", False),
         "homepage": metadata.get("homepage", ""),
+        **_stored_policy(metadata, row.archive_data, row.archive_sha256, row.install_dir),
         "requires_mcp": list(metadata.get("requires_mcp") or []),
         "files": list(metadata.get("files") or []),
         "created_at": _iso(row.created_at),
@@ -313,6 +342,7 @@ def _published_snapshot_dict(
         "version": row.published_version,
         "archive_size": row.published_archive_size,
         "homepage": metadata.get("homepage", ""),
+        **_stored_policy(metadata, row.published_archive_data, row.published_archive_sha256, row.published_install_dir),
         "requires_mcp": list(metadata.get("requires_mcp") or []),
         "files": list(metadata.get("files") or []),
         "created_at": _iso(row.created_at),
@@ -1402,6 +1432,10 @@ async def annotate_installed_skills(
         skill["listing_note"] = None
         skill["is_official"] = False
         if category == "personal":
+            durable_policy = _stored_policy(personal_row.metadata_data or {}, personal_row.archive_data,
+                                            personal_row.archive_sha256, personal_row.install_dir)
+            live_policy = catalogue_policy(skill)
+            skill.update({key: allowed and durable_policy[key] for key, allowed in live_policy.items()})
             released = bool(
                 personal_row is not None and _has_release_snapshot(personal_row)
             )

@@ -36,7 +36,7 @@ async def test_final_summary_cut_at_limit_is_retried_shorter(state, monkeypatch,
             yield {"type": "text_delta", "text": "## Goal\nShort summary."}
             yield {"type": "finish", "reason": "stop", "usage": {}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr(compaction, "_summary_stream", provider)
     await compaction.process_compaction(
         "s1", await get_messages("s1", user_id="u1"), "openai/gpt-4o", auto=False, user_id="u1",
     )
@@ -66,7 +66,7 @@ async def test_final_summary_cut_twice_still_fails(state, monkeypatch):
         yield {"type": "text_delta", "text": "Still too long"}
         yield {"type": "finish", "reason": "length", "usage": {}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr(compaction, "_summary_stream", provider)
     assert await compaction.process_compaction(
         "s1", await get_messages("s1", user_id="u1"), "openai/gpt-4o", auto=False, user_id="u1",
     ) == "stop"
@@ -86,7 +86,7 @@ async def test_other_provider_errors_are_not_retried(state, monkeypatch):
         calls.append(kwargs["billing_kind"])
         yield {"type": "error", "error": RuntimeError("Compaction response did not finish normally: content_filter")}
 
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr(compaction, "_summary_stream", provider)
     assert await compaction.process_compaction(
         "s1", await get_messages("s1", user_id="u1"), "openai/gpt-4o", auto=False, user_id="u1",
     ) == "stop"
@@ -105,7 +105,7 @@ async def test_chunk_summary_cut_at_limit_is_retried_shorter(monkeypatch):
             yield {"type": "text_delta", "text": "A brief chunk summary."}
             yield {"type": "finish", "reason": "stop", "usage": {}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr(compaction, "_summary_stream", provider)
     monkeypatch.setattr(compaction, "get_model_context_limit", lambda _model: 1_000_000)
     summaries = await compaction._chunked_summarize(
         [{"role": "user", "content": "history with a <platform_context> tag"}], "test/main", 900_000, "s", "u",

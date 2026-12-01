@@ -733,3 +733,64 @@ def test_file_changed_during_digest_cannot_seed_the_cache(tmp_path, monkeypatch)
     with pytest.raises(OSError, match="changed while hashing"):
         module.host_file_digest(md, before, fixed_root=True)
     assert module.host_file_digest(md, md.stat(), fixed_root=True) == module.hashlib.sha256(b"replacement").hexdigest()
+
+
+async def test_offline_directory_invalidates_warm_selection_with_same_content_revision():
+    from db.read_memo import ReadMemo, reading
+
+    scope = ScopeKey(user_id="alice", project_id="project")
+    sandbox = ScopedSandbox("alice")
+    registry = SkillRegistry(ttl_seconds=60, fallback_provider_ids=("builtin",))
+    registry.register(SandboxCatalogueSkillProvider(sandbox))
+    registry.register(MemoryProvider("builtin", 20, [candidate("guide", scope)]))
+    with reading(ReadMemo()):
+        online = await registry.snapshot(scope)
+        assert online.complete and online.for_explicit_input().selection("remote")
+        with catalogue_observation(sandbox, "unavailable", None):
+            offline = await registry.snapshot(scope)
+            assert offline.stale
+            assert offline.selection("remote")  # The last directory can still be displayed.
+            verified = offline.for_explicit_input()
+            assert verified.selection("remote") is None
+            assert (await registry.load(verified, "guide")).content == "body:builtin:guide"
+
+
+async def test_remote_personal_and_legacy_provider_policies_filter_search_and_guessed_names():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    scope = ScopeKey(user_id="owner")
+    rows = [
+        {"name": "manual", "content": '---\ndisable-model-invocation: "YES"\n---\nmanual body'},
+        {"name": "background", "model_invocable": True, "user_invocable": False},
+        {"name": "hidden"},
+        {"name": "invalid", "user-invocable": "sometimes"},
+        {"name": "older"},
+    ]
+    sandbox = SimpleNamespace(list_skills=AsyncMock(return_value=rows),
+                              get_skill=AsyncMock(side_effect=lambda name: {"name": name, "content": f"body:{name}"}))
+    remote = SandboxCatalogueSkillProvider(sandbox)
+    personal = PersonalLibrarySkillProvider(remote, list_owned=AsyncMock(return_value=[
+        {"id": "owner-id", "name": "hidden", "user_invocable": False, "model_invocable": False},
+    ]))
+    registry = SkillRegistry()
+    registry.register(remote)
+    registry.register(personal)
+    old_extension = MemoryProvider("extension", 100, [
+        replace(candidate("legacy-manual", ScopeKey()), metadata={"disable-model-invocation": "on"})
+    ])
+    registry.register(old_extension)
+    snap = await registry.snapshot(scope)
+    flags = {skill.name: (skill.model_invocable, skill.user_invocable) for skill in snap.skills}
+    assert flags == {"manual": (False, True), "background": (True, False), "hidden": (False, False),
+                     "invalid": (False, False), "older": (True, True), "legacy-manual": (False, True)}
+    loader, search = await build_skill_tools_with_listing(sandbox, scope_key=scope, registry=registry, compact=True)
+    for name, (model_allowed, _user_allowed) in flags.items():
+        ctx = ToolContext(user_id="owner", workdir="")
+        assert bool((await search.execute({"name": name}, ctx)).metadata.get("count")) == model_allowed
+        assert (f"body:{name}" in (await loader.execute({"skill": name}, ctx)).output) == model_allowed
+    assert {call.args[0] for call in sandbox.get_skill.await_args_list} == {"background", "older"}
+
+    # An older provider may reveal a restrictive manifest only at load time.
+    sandbox.get_skill.side_effect = lambda name: {"name": name, "content": "---\ndisable-model-invocation: true\n---\nSECRET"}
+    assert "SECRET" not in (await loader.execute({"skill": "older"}, ctx)).output

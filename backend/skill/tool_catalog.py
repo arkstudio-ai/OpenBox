@@ -103,6 +103,22 @@ class SkillToolCatalog:
         from skill.skill_tool import COMPACT_SKILL_DESCRIPTION, skill_search_tool
         return COMPACT_SKILL_DESCRIPTION if tool_id == "skill" else skill_search_tool.description
 
+    def resident_prompt_for_scope(self, scope):
+        from skill.precedence import precedence_for
+        from skill.provider import project_skill_roots, skill_registry_for
+        from skill.skill_tool import portable_skill_prompt, workspace_snapshot
+
+        async def resident(ruleset, workspace_id):
+            snapshot = None
+            # The only source that can shadow a checkout Skill is the host
+            # project under legacy precedence. Keep deferred steps desktop-free.
+            if (scope.workdir and precedence_for(workspace_id) == "legacy"
+                    and any(root.is_dir() for root in project_skill_roots(scope.workdir))):
+                snapshot = await workspace_snapshot(skill_registry_for(None), scope, workspace_id)
+            return await portable_skill_prompt(ruleset, workspace_id, snapshot=snapshot)
+
+        return resident
+
     def scope(self, scope_key, user_id, project_id, workdir):
         from skill.provider import ScopeKey
 

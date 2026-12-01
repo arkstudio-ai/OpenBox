@@ -15,8 +15,8 @@ from session.session import get_messages, get_session
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_full_history import _seed
 
-CUT = {"input": 9000, "output": 2048, "total": 11048, "cache": 0}
-RETRY = {"input": 9100, "output": 300, "total": 9400, "cache": 0}
+CUT = {"input": 9000, "output": 2048, "total": 11048, "cache": 80, "cache_read": 80, "cache_write": 0}
+RETRY = {"input": 9100, "output": 300, "total": 9400, "cache": 0, "cache_read": 0, "cache_write": 0}
 
 
 def _meter(prices: list[str], charged: list):
@@ -65,6 +65,7 @@ async def test_the_cut_attempt_and_the_retry_are_both_recorded(state, monkeypatc
     assert charged == [CUT, RETRY]
     summary = next(m for m in reversed(await get_messages("s1", user_id="u1")) if m.summary and m.finish)
     assert (summary.tokens.input, summary.tokens.output, summary.tokens.total) == (18100, 2348, 20448)
+    assert (summary.tokens.cache, summary.tokens.cache_read, summary.tokens.cache_write) == (80, 80, 0)
     assert summary.tokens.cost == 1.75 and summary.tokens.credits == "1.75"
     usage = (await get_session("s1", user_id="u1")).token_usage
     assert (usage.input - before[0], usage.output - before[1], usage.total - before[2]) == (18100, 2348, 20448)

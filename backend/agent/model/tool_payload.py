@@ -6,11 +6,14 @@ measuring a Pydantic intermediate that is never sent on the wire.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import copy
+from dataclasses import dataclass, field
 from functools import lru_cache
 import json
+from types import MappingProxyType
 from typing import Literal, Mapping
 
+from agent.model.image_tokens import TileProfile, WireImageMeter
 from core.token import token_estimate
 from tool.framework.tool import ToolInfo
 
@@ -73,41 +76,57 @@ def measure_proxy_tokens(text: str) -> tuple[int, str]:
     return max(token_estimate(text), (len(text.encode("utf-8")) + 2) // 3), "utf8-proxy-v1"
 
 
-def measure_wire_input(value: object) -> tuple[int, str]:
-    """Count the input, tagging the text estimator and the image/serialization rules."""
-    images = 0
+def measure_wire_input(value: object, *, image_profile: TileProfile | None = None) -> tuple[int, str]:
+    """Count wire text and visual input, keeping binary data out of the tokenizer."""
+    meter = None
+    visual_tokens = 0
 
     def normalized(item):
-        nonlocal images
+        nonlocal meter, visual_tokens
         if isinstance(item, dict):
             kind = item.get("type")
-            # In a JSON schema's properties, "type" can itself be a nested
-            # schema object. Only provider content blocks carry a string tag.
-            if isinstance(kind, str) and kind in {"image_url", "input_image"}:
-                images += 1
-                return {"type": "image", "detail": item.get("detail", "auto")}
+            if kind in ("image_url", "input_image"):
+                if meter is None:
+                    meter = WireImageMeter(image_profile)
+                source = item.get("image_url")
+                if kind == "image_url":
+                    image = source if isinstance(source, dict) else {}
+                    detail, url = image.get("detail", "auto"), image.get("url")
+                else:
+                    detail, url = item.get("detail", "auto"), source
+                visual_tokens += meter.tokens(url, detail)
+                return {"type": "image", "detail": detail if detail in ("auto", "low", "high", "original") else "unknown"}
             return {key: normalized(child) for key, child in item.items()}
         if isinstance(item, (list, tuple)):
             return [normalized(child) for child in item]
         return item
 
-    text = json.dumps(normalized(value), ensure_ascii=False, separators=(",", ":"), default=str)
-    # 4K/image is a conservative proxy for ordinary desktop screenshots.
-    # Exact image pricing is provider-specific; observed usage also calibrates
-    # the next request and overflow recovery remains available.
+    # Tool schema examples may themselves contain image-shaped dictionaries;
+    # all of their literal text is visible to the model.
+    if isinstance(value, dict) and ("input" in value or "messages" in value):
+        wire = {key: normalized(child) if key in ("input", "messages") else child for key, child in value.items()}
+    else:
+        wire = normalized(value)
+    text = json.dumps(wire, ensure_ascii=False, separators=(",", ":"), default=str)
     tokens, estimator = measure_proxy_tokens(text)
-    return tokens + images * 4096, f"request-v1/{estimator}"
+    if meter is None:
+        return tokens, f"request-v1/{estimator}"
+    rule = f"tiles-{image_profile.base}-{image_profile.tile}" if image_profile else "fallback"
+    return tokens + visual_tokens, f"request-image-v2/{rule}/{estimator}"
 
 
 def proxy_token_count(text: str) -> int:
     return measure_proxy_tokens(text)[0]
 
 
-_NOOP_FUNCTION = {
-    "name": "_noop",
-    "description": "Placeholder for proxy compatibility",
-    "parameters": {"type": "object", "properties": {}},
-}
+def _noop_definition(dialect: ToolDialect) -> dict:
+    if dialect != "litellm":
+        raise ValueError("_noop compatibility definition is LiteLLM-only")
+    return {"type": "function", "function": {
+        "name": "_noop",
+        "description": "Placeholder for proxy compatibility",
+        "parameters": {"type": "object", "properties": {}},
+    }}
 
 
 def _parameters_schema(tool: ToolInfo) -> dict:
@@ -116,6 +135,14 @@ def _parameters_schema(tool: ToolInfo) -> dict:
     from agent.model.llm import _tool_parameters_schema
 
     return _tool_parameters_schema(tool)
+
+
+def _wire_function(function: dict, dialect: ToolDialect) -> dict:
+    if dialect == "responses":
+        return {"type": "function", **function}
+    if dialect == "litellm":
+        return {"type": "function", "function": function}
+    raise ValueError(f"Unsupported tool dialect: {dialect}")
 
 
 def build_tool_definitions(
@@ -128,22 +155,72 @@ def build_tool_definitions(
 
     definitions: list[dict] = []
     if include_noop:
-        if dialect != "litellm":
-            raise ValueError("_noop compatibility definition is LiteLLM-only")
-        definitions.append({"type": "function", "function": dict(_NOOP_FUNCTION)})
+        definitions.append(_noop_definition(dialect))
     for tool_id, tool in tools.items():
         function = {
             "name": tool_id,
             "description": tool.description,
             "parameters": _parameters_schema(tool),
         }
-        if dialect == "responses":
-            definitions.append({"type": "function", **function})
-        elif dialect == "litellm":
-            definitions.append({"type": "function", "function": function})
-        else:  # pragma: no cover - Literal catches typed callers
-            raise ValueError(f"Unsupported tool dialect: {dialect}")
+        definitions.append(_wire_function(function, dialect))
     return definitions
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class FrozenProviderTools(Mapping[str, ToolInfo]):
+    """One step's provider names, callables and owned wire definitions."""
+
+    _tools: Mapping[str, ToolInfo]
+    dialect: ToolDialect
+    _wire: str = field(repr=False)
+
+    @classmethod
+    def freeze(cls, tools: Mapping[str, ToolInfo], dialect: ToolDialect) -> FrozenProviderTools:
+        if isinstance(tools, cls):
+            if tools.dialect == dialect:
+                return tools
+            return cls(tools._tools, dialect, _compact(tools.definitions(dialect)))
+        owned = {}
+        for name, tool in tools.items():
+            clone = copy.copy(tool)
+            if getattr(clone, "raw_schema", None) is not None:
+                clone.raw_schema = copy.deepcopy(clone.raw_schema)
+            owned[name] = clone
+        # The SDK may annotate nested schemas. Each reader gets its own JSON
+        # containers, while the bytes used for the checkpoint stay immutable.
+        return cls(MappingProxyType(owned), dialect, _compact(build_tool_definitions(owned, dialect)))
+
+    def __getitem__(self, name: str) -> ToolInfo:
+        return self._tools[name]
+
+    def __iter__(self):
+        return iter(self._tools)
+
+    def __len__(self) -> int:
+        return len(self._tools)
+
+    def definitions(self, dialect: ToolDialect) -> list[dict]:
+        definitions = json.loads(self._wire)
+        if dialect == self.dialect:
+            return definitions
+        # A different route still uses the captured schema, including for
+        # parameter models whose model_json_schema() changes at runtime.
+        for index, definition in enumerate(definitions):
+            definition.pop("type")
+            function = definition["function"] if self.dialect == "litellm" else definition
+            definitions[index] = _wire_function(function, dialect)
+        return definitions
+
+
+def request_tool_definitions(tools: Mapping[str, ToolInfo], dialect: ToolDialect, *,
+                             include_noop: bool = False) -> list[dict]:
+    """Read the bound wire contract, or build it for a caller supplying live tools."""
+    if isinstance(tools, FrozenProviderTools):
+        definitions = tools.definitions(dialect)
+        if include_noop:
+            definitions.insert(0, _noop_definition(dialect))
+        return definitions
+    return build_tool_definitions(tools, dialect, include_noop=include_noop)
 
 
 def _definition_id(definition: dict, dialect: ToolDialect) -> str:
@@ -178,7 +255,7 @@ def measure_tool_definitions(
     to an empty set.
     """
 
-    definitions = build_tool_definitions(tools, dialect, include_noop=include_noop)
+    definitions = request_tool_definitions(tools, dialect, include_noop=include_noop)
     direct = set(tools) if direct_ids is None else set(direct_ids)
     if include_noop:
         direct.add("_noop")

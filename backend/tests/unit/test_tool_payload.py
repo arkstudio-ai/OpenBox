@@ -5,6 +5,8 @@ import copy
 import json
 from types import SimpleNamespace
 
+import pytest
+
 import agent.tool_payload as payload
 from agent.tool_payload import build_tool_definitions, measure_tool_definitions
 
@@ -115,6 +117,43 @@ def test_litellm_noop_is_built_and_measured_by_the_same_serializer():
     assert metrics.catalogue_wire_definition_chars == len(_compact(definitions))
     assert metrics.initial_model_visible_definition_chars == metrics.catalogue_wire_definition_chars
     assert dict(metrics.source_counts) == {"synthetic": 1}
+
+
+@pytest.mark.parametrize("dialect", ["litellm", "responses"])
+def test_frozen_definitions_own_nested_schemas_and_refresh_on_the_next_step(dialect):
+    raw, tools = _tools()
+    bound = {"wire_alias": tools["alpha"]}
+    original = build_tool_definitions(bound, dialect)
+    alternate = "responses" if dialect == "litellm" else "litellm"
+    original_alternate = build_tool_definitions(bound, alternate)
+    first = payload.FrozenProviderTools.freeze(bound, dialect)
+    wire = payload.request_tool_definitions(first, dialect)
+    assert wire == original and "wire_alias" in _compact(wire)
+    function = wire[0].get("function", wire[0])
+    function["parameters"]["properties"].clear()
+    first["wire_alias"].raw_schema.clear()
+    raw["$defs"]["Item"]["properties"]["value"]["type"] = "integer"
+    tools["alpha"].description = "new version"
+
+    assert payload.request_tool_definitions(first, dialect) == original
+    assert payload.request_tool_definitions(first, alternate) == original_alternate
+    next_step = payload.FrozenProviderTools.freeze(bound, dialect)
+    current = payload.request_tool_definitions(next_step, dialect)
+    assert current == build_tool_definitions(bound, dialect)
+    assert "integer" in _compact(current) and "new version" in _compact(current)
+
+
+def test_empty_frozen_tools_select_noop_from_each_projected_history():
+    from agent.context.budget import RequestPrefix, request_payload
+
+    prefix = RequestPrefix(tools=payload.FrozenProviderTools.freeze({}, "litellm"))
+    history = [{"role": "tool", "content": "result", "tool_call_id": "call"}]
+    assert request_payload("openai/gpt-4o", [], prefix)["tools"] == []
+    wire = request_payload("openai/gpt-4o", history, prefix)["tools"]
+    assert wire == build_tool_definitions({}, "litellm", include_noop=True)
+    wire[0]["function"]["parameters"]["properties"]["wrong"] = {}
+    assert request_payload("openai/gpt-4o", history, prefix)["tools"] != wire
+    assert request_payload("openai/gpt-5.4", history, prefix)["tools"] == []
 
 
 def test_proxy_tokenizer_failure_falls_back_without_blocking(monkeypatch):

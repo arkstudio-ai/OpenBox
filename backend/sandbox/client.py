@@ -1002,6 +1002,24 @@ print(json.dumps(out))
         snapshot["mcp_servers"] = copy.deepcopy(servers)
         return snapshot
 
+    async def _legacy_skill_policies(self, client: httpx.AsyncClient, snapshot: dict) -> None:
+        """Enrich a digest-only Action Server directory once per changed aggregate ETag."""
+        rows = [row for row in snapshot["skills"] if isinstance(row, dict) and row.get("package_digest")
+                and "disable-model-invocation" not in row and "model_invocable" not in row]
+        if not rows:
+            return
+        from skill.invocation import catalogue_policy
+
+        response = await client.get("/skills", headers=self._request_headers())
+        response.raise_for_status()
+        # /skills has its own ETag, derived from the same package digests.
+        if response.headers.get("etag") != f'"{snapshot["skills_generation"]}"':
+            raise ValueError("Skill catalogue changed while reading legacy invocation policy")
+        full = {(row.get("name"), row.get("install_dir")): row for row in response.json()}
+        for row in rows:
+            source = full[(row.get("name"), row.get("install_dir"))]
+            row.update(catalogue_policy(source))
+
     async def _legacy_catalogue_projection(self, client: httpx.AsyncClient) -> dict:
         """Build an equivalent snapshot from an older Action Server."""
         headers = self._request_headers()
@@ -1085,6 +1103,7 @@ print(json.dumps(out))
                         )
                     else:
                         snapshot = self._normalize_catalogue_snapshot(response.json())
+                        await self._legacy_skill_policies(client, snapshot)
                         entry = _CatalogueCacheEntry(
                             snapshot=snapshot,
                             etag=etag,

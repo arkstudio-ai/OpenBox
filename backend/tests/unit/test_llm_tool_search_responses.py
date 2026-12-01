@@ -1048,9 +1048,12 @@ async def test_real_native_stream_waits_for_reveal_before_public_tool_call(monke
 @pytest.mark.asyncio
 @pytest.mark.parametrize("auto,oversized", [(True, False), (True, True), (False, True)])
 async def test_real_responses_adapter_pre_stream_fallback_is_one_portable_request(monkeypatch, auto, oversized):
+    from unittest.mock import AsyncMock
     from agent.context.budget import count_payload
+    from agent.model.request import _prepare_checkpointed_provider_attempt
     from agent.model.retry import ContextOverflowError, is_context_overflow
     from core.config import ModelConfig
+    from session.agent_event_log import model_tool_definition_digest
 
     config = OpenBoxConfig(models=[ModelConfig(id="openai/gpt-5.4", context_limit=16_000, max_tokens=1024)])
     config.compaction.auto = auto
@@ -1096,17 +1099,23 @@ async def test_real_responses_adapter_pre_stream_fallback_is_one_portable_reques
     }
     if oversized:
         portable_tools["capability_search"].description = "portable fallback tool " * 20_000
+    messages = [{"_responses_input_items": [{"type": "tool_search_call"}]}, {"role": "user", "content": "x"}]
+    frozen = await _prepare_checkpointed_provider_attempt(
+        load_surface=AsyncMock(return_value=SimpleNamespace(event_sequence=1, event_digest="b" * 64)),
+        build_messages=AsyncMock(return_value=messages), checkpoint=AsyncMock(),
+        system=["native"], tools={"bash": portable_tools["bash"]}, model_id="openai/gpt-5.4",
+        provider_binding_digest="a" * 64, payload_dialect="responses", tool_choice=None, user_variant=None,
+        native_plan=native_plan, native_portable_tools=portable_tools, native_portable_system=["portable"],
+    )
+    portable_tools["capability_search"].description = "changed after checkpoint"
+    native_plan.tools[0]["parameters"] = {"changed": True}
     events = [
         event
         async for event in LLM._stream_responses_api(
-            "openai/gpt-5.4",
-            ["native"],
-            [{"_responses_input_items": [{"type": "tool_search_call"}]}, {"role": "user", "content": "x"}],
-            {"bash": portable_tools["bash"]},
-            native_plan=native_plan,
+            frozen.model_id, frozen.system, frozen.llm_messages, frozen.tools, native_plan=frozen.native_plan,
             native_discovery_state=_budget(),
-            native_portable_tools=portable_tools,
-            native_portable_system=["portable"],
+            native_portable_tools=frozen.native_portable_tools,
+            native_portable_system=frozen.native_portable_system,
             native_record_capability=record,
         )
     ]
@@ -1124,6 +1133,9 @@ async def test_real_responses_adapter_pre_stream_fallback_is_one_portable_reques
         return
     assert len(captures) == 2
     native_payload, portable_payload = [capture[2]["json"] for capture in captures]
+    assert model_tool_definition_digest(
+        native_payload["tools"], alternate_definitions=[portable_payload["tools"]],
+    ) == frozen.tool_schema_digest
     assert any(tool.get("type") == "tool_search" for tool in native_payload["tools"])
     assert not any(tool.get("type") == "tool_search" for tool in portable_payload["tools"])
     assert any(tool.get("name") == "capability_search" for tool in portable_payload["tools"])

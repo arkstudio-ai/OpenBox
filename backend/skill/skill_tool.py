@@ -5,11 +5,12 @@ import hashlib
 import html
 import re
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
 
 from core.log import create_logger
+from skill.invocation import catalogue_policy
 from tool.framework.tool import ToolResult, ToolContext, ToolInfo, define_tool
 
 log = create_logger("tool.skill")
@@ -271,7 +272,20 @@ async def _execute_skill(
     historical module-level ``skill_tool``.
     """
     if registry is not None and snapshot is not None:
-        selected = await load_selected_skill(args.skill, ctx, registry, snapshot)
+        from agent.extensions import plugin_state
+
+        # Only an authenticated selection awaiting this ordinary tool approval
+        # can use the user surface. Model-supplied arguments never grant it.
+        handoff = plugin_state(ctx, "skill.selection_approvals", {}).get(args.skill)
+        if handoff is not None and not args.args:
+            requested, part = handoff
+            explicit = snapshot.for_explicit_input()
+            if explicit.selection(args.skill) != requested:
+                return _unavailable(args.skill)
+            from skill.selection import _load_pinned
+            bodies = await _load_pinned(ctx, part, [args.skill], registry, explicit)
+            return bodies.get(args.skill) or _unavailable(args.skill)
+        selected = await load_selected_skill(args.skill, ctx, registry, snapshot, surface="model")
         if isinstance(selected, ToolResult):
             return selected
         return await render_skill(selected, args, ctx, snapshot=snapshot)
@@ -289,6 +303,8 @@ async def _execute_skill(
     # validating. Letting an older /opt/openbox copy win made edits appear to
     # have no effect until somebody redeployed the cloud desktop.
     if local_skill and local_skill.source == "project":
+        if not getattr(local_skill, "model_invocable", True):
+            return _unavailable(args.skill)
         content = local_skill.content
         host_only = True
         files = _host_files(local_skill.path) if local_skill.path else []
@@ -301,6 +317,8 @@ async def _execute_skill(
     if not content and ctx.sandbox:
         try:
             skill_data = await ctx.sandbox.get_skill(args.skill)
+            if not catalogue_policy(skill_data)["model_invocable"]:
+                return _unavailable(args.skill)
             content = skill_data.get("content", "")
             base_dir = skill_data.get("base_dir", "")
             files = skill_data.get("files", [])
@@ -356,6 +374,8 @@ async def _execute_skill(
                 title=f"Skill not found: {args.skill}",
                 output=f"No skill named '{args.skill}' found.",
             )
+        if not getattr(skill, "model_invocable", True):
+            return _unavailable(args.skill)
         content = skill.content
         # A host skill's bundled files live on the backend, which the agent's
         # tools cannot see — they run in the sandbox. Name them, but do not hand
@@ -376,11 +396,16 @@ def _loaded_title(name: str, digest_metadata: dict) -> str:
     return f"Loaded skill: {name}"
 
 
+def _unavailable(name: str) -> ToolResult:
+    return ToolResult(title=f"Skill not found: {name}", output=f"No skill named '{name}' exists in the selected catalog.")
+
+
 async def load_selected_skill(
     name: str,
     ctx: ToolContext,
     registry: "SkillRegistry",
     snapshot: "SkillCatalogSnapshot",
+    *, surface: Literal["model", "user"],
 ) -> SkillDefinition | ToolResult:
     """Load only the provider/revision selected by the advertised catalog."""
     from skill.provider import (
@@ -396,6 +421,10 @@ async def load_selected_skill(
             project_id=ctx.project_id,
             workdir=ctx.workdir,
         )
+        selected = snapshot.selection(name)
+        flag = "user_invocable" if surface == "user" else "model_invocable"
+        if selected is not None and not getattr(selected.candidate, flag):
+            return _unavailable(name)
         skill = await registry.load(snapshot, name, scope=caller_scope)
     except SkillScopeMismatch:
         return ToolResult(
@@ -433,11 +462,8 @@ async def load_selected_skill(
             metadata={"error": "skill_provider_unreachable"},
         )
 
-    if skill is None:
-        return ToolResult(
-            title=f"Skill not found: {name}",
-            output=f"No skill named '{name}' exists in the selected catalog.",
-        )
+    if skill is None or not getattr(skill, flag):
+        return _unavailable(name)
 
     return skill
 
@@ -530,8 +556,8 @@ async def _record_skill_loaded(name, content, output_parts, files, host_only, ct
             "status": "completed"}, context=trace)
 
 
-async def portable_skill_prompt(ruleset: CataloguePermissions, workspace_id: str | None) -> str:
-    catalogue = await resident_skill_catalogue(ruleset)
+async def portable_skill_prompt(ruleset: CataloguePermissions, workspace_id: str | None, *, snapshot=None) -> str:
+    catalogue = await resident_skill_catalogue(ruleset, snapshot=snapshot)
     return f"{RESIDENT_CATALOGUE_LEAD}\n{catalogue}" if catalogue else ""
 
 
@@ -547,6 +573,9 @@ def _skill_tool_for_snapshot(
             snapshot=snapshot,
         )
 
+    async def resident(ruleset, workspace_id):
+        return await portable_skill_prompt(ruleset, workspace_id, snapshot=snapshot)
+
     return define_tool(
         "skill",
         description=_BASE_DESCRIPTION,
@@ -555,7 +584,7 @@ def _skill_tool_for_snapshot(
         sandbox_required=False,
         never_prune=True,
         supersede_key="skill",
-        resident_prompt=portable_skill_prompt,
+        resident_prompt=resident,
     )
 
 
@@ -750,6 +779,7 @@ def _permitted(skills: list[dict], ruleset: CataloguePermissions) -> list[dict]:
     Mirrors opencode's SkillV2.available(). Listing a skill the agent cannot
     load costs tokens on every request to advertise a guaranteed refusal.
     """
+    skills = [skill for skill in skills if catalogue_policy(skill)["model_invocable"]]
     if not ruleset:
         return skills
     from permission.permission import PermissionPlanes
@@ -905,7 +935,7 @@ def _render_resident_catalogue(
     return rendered if len(rendered) <= hard_chars and proxy_token_count(rendered) <= budget else ""
 
 
-async def resident_skill_catalogue(ruleset: CataloguePermissions) -> str:
+async def resident_skill_catalogue(ruleset: CataloguePermissions, *, snapshot=None) -> str:
     """The permission-filtered catalogue of host built-in Skills.
 
     Reads only the backend's own checkout (``skill.skill``'s cached host
@@ -917,10 +947,13 @@ async def resident_skill_catalogue(ruleset: CataloguePermissions) -> str:
     try:
         from skill.skill import list_skills
 
+        winners = (None if snapshot is None else
+                   {(row.name, row.path) for row in snapshot.skills if row.model_invocable})
         host = [
             {"name": skill.name, "description": skill.description}
             for skill in await list_skills()
-            if skill.source == "project"
+            if skill.source == "project" and getattr(skill, "model_invocable", True)
+            and (winners is None or (skill.name, skill.path) in winners)
         ]
     except Exception as exc:
         log.debug("Built-in Skill catalogue unavailable error_type=%s", type(exc).__name__)
@@ -1139,6 +1172,7 @@ async def _collect_permitted_skills(sandbox=None, ruleset: CataloguePermissions 
                 "name": s.name,
                 "description": s.description,
                 "source": s.source,
+                "model_invocable": getattr(s, "model_invocable", True),
             }
             position = container_positions.get(s.name)
             if position is not None:
@@ -1206,6 +1240,7 @@ async def build_skill_tools_with_listing(
                     "name": skill.name,
                     "description": skill.description,
                     "source": skill.source,
+                    "model_invocable": skill.model_invocable,
                     "provider": skill.provider_id,
                     "provider_revision": skill.provider_revision,
                 }
@@ -1216,11 +1251,18 @@ async def build_skill_tools_with_listing(
     else:
         skills = await _collect_permitted_skills(sandbox, ruleset)
 
-    loader = (
-        _skill_tool_for_snapshot(active_registry, snapshot)
-        if active_registry is not None and snapshot is not None
-        else skill_tool
-    )
+    if active_registry is not None and snapshot is not None:
+        loader = _skill_tool_for_snapshot(active_registry, snapshot)
+    else:
+        names = {row["name"] for row in skills if isinstance(row.get("name"), str)}
+
+        async def legacy_load(args, ctx):
+            name = args.get("skill") if isinstance(args, dict) else None
+            if isinstance(name, str) and name not in names:
+                return _unavailable(name)
+            return await skill_tool.execute(args, ctx)
+
+        loader = replace(skill_tool, execute=legacy_load)
 
     if compact and enable_search:
         # Search and load share the exact permission-filtered snapshot. A

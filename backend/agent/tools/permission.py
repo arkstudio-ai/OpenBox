@@ -38,6 +38,7 @@ class ToolPermissionPolicy:
         authority_rule_planes: list | tuple = (),
         authority_guard_planes: list | tuple = (),
         workdir: str = "/workspace",
+        inherited_tool_ids: frozenset[str] | None = None,
     ):
         self.session_id = session_id
         self.user_id = user_id
@@ -47,6 +48,7 @@ class ToolPermissionPolicy:
             tuple(self._parse_rule_planes(authority_rule_planes)),
             tuple(self._parse_rule_planes(authority_guard_planes)),
         )
+        self.inherited_tool_ids = inherited_tool_ids
         self.workdir = workdir or "/workspace"
         self.call_history: list[tuple[str, str]] = []  # (tool_name, args_json)
 
@@ -89,6 +91,7 @@ class ToolPermissionPolicy:
         tool_id: str,
         args: dict,
         ctx: ToolContext | None,
+        *, input_reference: bool = False,
     ) -> ToolResult | None:
         """A product's refusal before any permission rule; none by default."""
         return None
@@ -113,9 +116,15 @@ class ToolPermissionPolicy:
         *,
         ctx: ToolContext | None = None,
         check_only: bool = False,
+        input_reference: bool = False,
     ) -> ToolResult | None:
         """Apply doom-loop and permission policy to direct and nested calls."""
-        refusal = await self._admit_call(tool_id, args, ctx)
+        if input_reference:
+            if not check_only:
+                raise ValueError("Input references can only check read access")
+            if self.inherited_tool_ids is not None and tool_id not in self.inherited_tool_ids:
+                return ToolResult(title="Permission denied", output="Outside inherited authority.", metadata={"blocked": True})
+        refusal = await self._admit_call(tool_id, args, ctx, input_reference=input_reference)
         if refusal is not None:
             return refusal
         # Registered tool packs check their own capabilities first (agent/extensions.py).

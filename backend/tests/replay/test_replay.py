@@ -70,6 +70,44 @@ async def test_a_deliberate_prompt_change_shows_up_as_a_diff(switch, state, monk
     assert observed["messages"] == recorded["messages"]
 
 
+async def test_each_step_builds_its_bound_tool_schemas_once(state, monkeypatch, tmp_path):
+    from agent import loop
+    from agent.model import tool_payload
+
+    bind = loop.provider_tool_binding
+    parameters_schema = tool_payload._parameters_schema
+    send = harness.ScriptedModel.__call__
+    building = None
+    steps = []
+
+    def bind_step(*args, **kwargs):
+        nonlocal building
+        # Catalogue eligibility has already been computed. Count the work
+        # between selecting the actual dialect and the SDK receiving its body.
+        building = []
+        return bind(*args, **kwargs)
+
+    def schema(tool):
+        if building is not None:
+            building.append(tool.id)
+        return parameters_schema(tool)
+
+    async def dispatch(self, **body):
+        nonlocal building
+        if building is not None:
+            steps.append((building, [tool["function"]["name"] for tool in body["tools"]]))
+            building = None
+        return await send(self, **body)
+
+    monkeypatch.setattr(loop, "provider_tool_binding", bind_step)
+    monkeypatch.setattr(tool_payload, "_parameters_schema", schema)
+    monkeypatch.setattr(harness.ScriptedModel, "__call__", dispatch)
+    await harness.run_case(harness.load_case("single_tool"), monkeypatch, tmp_path / "workdir")
+    assert len(steps) == 2
+    for built, sent in steps:
+        assert built == sent
+
+
 REPAIR_TEXT = "Replay test: the review repair mode is active from the second step on."
 
 

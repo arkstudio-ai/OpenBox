@@ -14,15 +14,16 @@ export interface FileSearchResult {
 export interface MentionSkill {
   name?: string
   description?: string
-  /** Set on an installed package a built-in of the same name replaces
-   *  (backend switch `unified_skill_registry`); it is listed for removal only. */
+  user_invocable?: boolean
+  model_invocable?: boolean
+  /** Installed copy replaced by a built-in of the same name. */
   shadowed_by?: string | null
 }
 
 /** The skills a mention can name: a replaced package is not one the agent loads,
  *  and listing it would show the same name twice. */
 export function mentionableSkills(skills: MentionSkill[]): MentionSkill[] {
-  return skills.filter((skill) => !skill.shadowed_by)
+  return skills.filter((skill) => !skill.shadowed_by && skill.user_invocable !== false)
 }
 
 export interface MentionCommand {
@@ -51,12 +52,13 @@ export function useFileSearch(containerId: string | null, query: string, enabled
   })
 }
 
-export function useSkills(assistant = false) {
+export function useSkills(assistant = false, sessionId?: string) {
   const userId = useUserId()
   const workspaceId = useWorkspaceStore((state) => state.currentId)
+  const scope = assistant ? "surface=assistant" : "surface=mention" + (sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : "")
   return useQuery({
-    queryKey: ["mention-skills", userId, workspaceId, assistant] as const,
-    queryFn: ({ signal }) => http.get<MentionSkill[]>(assistant ? "/api/agent/skill?surface=assistant" : "/api/agent/skill",
+    queryKey: ["mention-skills", userId, workspaceId, scope] as const,
+    queryFn: ({ signal }) => http.get<MentionSkill[]>(`/api/agent/skill?${scope}`,
       { signal, headers: workspaceId ? { "X-Workspace-Id": workspaceId } : undefined }),
     select: mentionableSkills,
     staleTime: 60_000,

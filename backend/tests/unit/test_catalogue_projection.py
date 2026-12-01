@@ -484,3 +484,23 @@ async def test_failed_mutation_keeps_last_known_good_until_reconnect():
     assert recovered.availability == "available"
     assert recovered.snapshot["generation"] == "g2"
     assert recovered.snapshot["mcp_tools"][0]["name"] == "recovered"
+
+
+async def test_digest_only_desktop_catalogue_reads_matching_manifest_policy_without_caching_body():
+    payload = _payload("g1")
+    payload["skills"] = [{"name": "manual", "install_dir": "installed", "package_digest": "abc"}]
+    calls = []
+    async def handler(request):
+        calls.append(request.url.path)
+        if request.url.path == "/catalog":
+            return httpx.Response(200, json=payload, headers={"etag": '"g1"'})
+        assert request.url.path == "/skills"
+        return httpx.Response(200, json=[{"name": "manual", "install_dir": "installed",
+                             "content": "---\ndisable-model-invocation: true\n---\nSECRET"}],
+                             headers={"etag": '"skills-g1"'})
+    client = _mock_client(handler, FakeClock())
+    for _ in range(2):
+        row, = await client.list_skills()
+        assert row["model_invocable"] is False and row["user_invocable"] is True
+        assert "SECRET" not in str(row)
+    assert calls == ["/catalog", "/skills"]

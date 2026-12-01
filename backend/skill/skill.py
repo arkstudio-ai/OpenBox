@@ -6,6 +6,7 @@ from pathlib import Path
 
 from core.markdown import parse_frontmatter, clip_description
 from core.log import create_logger
+from skill.invocation import frontmatter_policy
 from skill.provider import (
     ScopeKey,
     SkillCatalogSnapshot,
@@ -37,6 +38,8 @@ class SkillInfo:
     # Skill fields never affect the runtime tool set; exposure is owned by the
     # agent allowlist and permission rules (decoupled 2026-08-30).
     allowed_tools: tuple[str, ...] = ()
+    model_invocable: bool = True
+    user_invocable: bool = True
 
 
 # Cache
@@ -133,6 +136,7 @@ def _scan_directory(base_dir: Path, source: str) -> list[SkillInfo]:
                 content=body,
                 path=str(skill_md.parent),
                 allowed_tools=allowed_tools,
+                **frontmatter_policy(metadata),
             ))
         except Exception as e:
             log.warning(f"Failed to load skill from {skill_md}: {e}")
@@ -190,6 +194,8 @@ def _provider_info(skill: ProviderSkillDefinition) -> SkillInfo:
         content=skill.content,
         path=skill.path or skill.base_dir,
         allowed_tools=skill.allowed_tools,
+        model_invocable=skill.model_invocable,
+        user_invocable=skill.user_invocable,
     )
 
 

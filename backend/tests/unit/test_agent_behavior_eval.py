@@ -16,6 +16,7 @@ import pytest
 
 from tests.manual import agent_behavior_eval as ev
 from tests.manual import agent_behavior_tasks as tasks
+from tests.unit.test_durable_questions import state  # noqa: F401
 
 BY_ID = {task.id: task for task in tasks.TASKS}
 
@@ -653,3 +654,51 @@ async def test_scripted_runs_through_the_real_tools_are_judged(monkeypatch):
     assert "pending cards ['安排这件事']" in placement_card["judge_detail"]
     assert "[2, 2, 1] -> [3, 3, 2]" in data["runs"][2]["judge_detail"]  # a new project nobody asked for
     assert "每日流水" in data["runs"][6]["judge_detail"]
+
+
+async def test_cache_trace_uses_real_adapter_payload_for_retries(state, monkeypatch, tmp_path):
+    from agent.extensions import use
+    from tests.manual.prompt_cache_metrics import CacheRun
+    from tests.replay import harness
+
+    trace = CacheRun(harness.SESSION)
+    with use(ev.eval_extensions()), trace.observe():
+        observation = await harness.run_case(harness.load_case("provider_retry"), monkeypatch, tmp_path / "work")
+    assert len(trace.receipts) == len(observation["requests"]) == 2
+    first, retry = trace.receipts
+    assert (first["status"], retry["status"]) == ("failed", "completed")
+    assert first["position"] == "first" and first["input"] is None
+    assert retry["position"] == "subsequent" and retry["first_difference"] is None
+    assert retry["input"] > 0
+
+
+async def test_cache_trace_reports_first_difference_and_per_route_coverage():
+    from tests.manual.prompt_cache_metrics import CacheRun, cache_by_route
+    trace = CacheRun("parent")
+    original = {"input": [{"role": "user", "content": "private"}], "tools": [{"name": "read"}],
+                "prompt_cache_key": "private-key", "api_key": "private-credential"}
+    receipt = trace.open("parent", "model", original, "provider_wire")
+    await receipt.capture_usage({"input": 100, "cache_read": 0})
+    trace.open("child", "model", original, "provider_wire")
+    appended = {**original, "input": original["input"] + [{"role": "assistant", "content": "reply"}]}
+    later = trace.open("parent", "model", appended, "provider_wire")
+    await later.capture_usage({"input": 200, "cache_read": 90})
+    trace.open("parent", "model", {**appended, "tools": []}, "provider_wire")
+    trace.open("parent", "model", {**original, "tools": []}, "provider_wire")
+    trace.open("parent", "model", {**original, "input": ["changed"], "tools": []}, "provider_wire")
+    trace.open("parent", "other", original, "adapter_input")
+    assert [r["first_difference"] for r in trace.receipts] == [
+        None, None, None, "tools", "messages[1]", "messages[0]", "route"]
+    assert "private" not in json.dumps(trace.receipts)
+    groups = cache_by_route(trace.receipts)["model (provider_wire)"]
+    assert groups["first"] == {"cache_requests_observed": 2, "cache_read_requests_reported": 1,
+                               "cache_read_token_rate": 0.0}
+    assert groups["subsequent"] == {"cache_requests_observed": 4, "cache_read_requests_reported": 1,
+                                    "cache_read_token_rate": 0.45}
+    for endpoint in ("https://gateway.invalid/a?k=private-key", "https://gateway.invalid/a?k=rotated",
+                     "https://gateway.invalid/b"):
+        trace.open("routed", "model", original, "provider_wire", endpoint=endpoint)
+    first, same, switched = trace.receipts[-3:]
+    assert first["route"] == same["route"] != switched["route"]
+    assert same["first_difference"] is None and switched["first_difference"] == "route"
+    assert all(value not in json.dumps(trace.receipts) for value in ("gateway.invalid", "private", "rotated"))

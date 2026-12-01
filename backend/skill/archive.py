@@ -15,6 +15,7 @@ against the same resource envelope.
 from __future__ import annotations
 
 import io
+import re
 import stat
 import struct
 import unicodedata
@@ -260,6 +261,29 @@ def _preflight(zf: zipfile.ZipFile) -> tuple[list[zipfile.ZipInfo], SkillArchive
         uncompressed_bytes=total_size,
         compressed_payload_bytes=total_compressed,
     )
+
+
+def personal_skill_manifest(data: bytes, install_dir: str) -> str:
+    """Read just the manifest from an older root or single-wrapper personal snapshot."""
+    if not data or not data.startswith(b"PK") or len(data) > SKILL_ARCHIVE_MAX_COMPRESSED_BYTES:
+        return ""
+    _preflight_central_directory(data)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        members, _ = _preflight(archive)
+        for info in members:
+            if info.filename in ("SKILL.md", f"{install_dir}/SKILL.md"):
+                from skill.package_validation import MAX_MANIFEST_BYTES
+                with archive.open(info) as member:
+                    prefix = member.read(MAX_MANIFEST_BYTES + 1)
+                opening, newline, rest = prefix.partition(b"\n")
+                if opening.strip() != b"---" or not newline:
+                    return ""
+                closing = re.search(rb"(?m)^---[ \t]*\r?$", rest)
+                if closing:
+                    return (opening + newline + rest[:closing.end()]).decode("utf-8")
+                if info.file_size > MAX_MANIFEST_BYTES:
+                    raise ValueError("Personal Skill frontmatter exceeds its size limit")
+    return ""
 
 
 def validate_skill_zip(data: bytes | bytearray | memoryview) -> SkillArchiveSummary:

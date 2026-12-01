@@ -90,7 +90,7 @@ def _version_digest(fields):
     return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
 
 
-async def _load_pinned(ctx, part, names):
+async def _load_pinned(ctx, part, names, registry, snapshot):
     """Revalidate each pinned body, reusing its rendered form only within this provider step."""
     cached_bodies = plugin_state(ctx, "skill.selection_bodies", {})
     bodies = {}
@@ -98,20 +98,13 @@ async def _load_pinned(ctx, part, names):
     pinned = part.origin_ref.get("selected_skill_versions", {})
     if not isinstance(pinned, dict):
         return {}
-    registry = skill_registry_for(ctx.sandbox)
-    scope = ScopeKey(user_id=ctx.user_id, project_id=ctx.project_id, workdir=ctx.workdir)
-    try:
-        snapshot = await workspace_snapshot(registry, scope, ctx.workspace_id)
-    except Exception as exc:
-        log.warning("Selected Skill catalogue unavailable error_type=%s", type(exc).__name__)
-        return {}
     for name in names:
         selected = snapshot.selection(name)
-        if selected is None or not snapshot.available or (snapshot.stale and name not in pinned):
+        if selected is None or not snapshot.available:
             continue
         # Some remote providers version their directory metadata separately from body edits.
         # Revalidate the selected source before each freeze even when rendering was cached.
-        skill = await load_selected_skill(name, ctx, registry, snapshot)
+        skill = await load_selected_skill(name, ctx, registry, snapshot, surface="user")
         if isinstance(skill, ToolResult):
             continue
         # Stable IDs can be absolute filesystem paths. Store only a digest in the public Part.
@@ -145,6 +138,16 @@ async def _load_pinned(ctx, part, names):
     return bodies
 
 
+async def _explicit_snapshot(ctx):
+    registry = skill_registry_for(ctx.sandbox)
+    scope = ScopeKey(user_id=ctx.user_id, project_id=ctx.project_id, workdir=ctx.workdir)
+    try:
+        return registry, (await workspace_snapshot(registry, scope, ctx.workspace_id)).for_explicit_input()
+    except Exception as exc:
+        log.warning("Selected Skill catalogue unavailable error_type=%s", type(exc).__name__)
+        return registry, None
+
+
 async def _instructions(ctx, part, loaded, messages):
     names = part.origin_ref["selected_skills"]
     if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
@@ -153,9 +156,9 @@ async def _instructions(ctx, part, loaded, messages):
     allowed = []
     approvals = []
     already_approved = set()
-    if ctx.available_tools and "skill" in ctx.available_tools and ctx._authorize_tool is not None:
+    if ctx._authorize_tool is not None:
         for name in names:
-            refusal = await ctx._authorize_tool("skill", {"skill": name}, ctx=ctx, check_only=True)
+            refusal = await ctx._authorize_tool("skill", {"skill": name}, ctx=ctx, check_only=True, input_reference=True)
             if refusal is not None and not refusal.metadata.get("approval_required"):
                 continue
             if visible_copy_digest(messages, name, current_turn_only=True):
@@ -165,7 +168,22 @@ async def _instructions(ctx, part, loaded, messages):
             else:
                 approvals.append(name)
 
-    bodies = await _load_pinned(ctx, part, allowed) if allowed else {}
+    bodies = {}
+    if allowed or approvals:
+        registry, snapshot = await _explicit_snapshot(ctx)
+        if snapshot is not None and snapshot.available:
+            bodies = await _load_pinned(ctx, part, allowed, registry, snapshot) if allowed else {}
+            pending = {}
+            for name in approvals:
+                selected = snapshot.selection(name)
+                if selected is not None and selected.candidate.user_invocable:
+                    pending[name] = (selected, part)
+            approvals = list(pending)
+            if pending:
+                previous = plugin_state(ctx, "skill.selection_approvals", {})
+                set_plugin_state(ctx, "skill.selection_approvals", {**previous, **pending})
+        else:
+            approvals = []
     fragments = []
     for name, result in bodies.items():
         if name not in loaded:
@@ -175,8 +193,10 @@ async def _instructions(ctx, part, loaded, messages):
         fragments.insert(0, "The user selected the following workflows. Follow the supplied instructions "
                             "without loading these skills again.")
     if approvals:
-        fragments.append("Use the skill tool to request approval for the selected workflow(s): "
-                         + ", ".join(escape(name) for name in approvals))
+        prompt = ("Use the skill tool to request approval for the selected workflow(s): "
+                  if "skill" in (ctx.available_tools or ()) else
+                  "The selected workflows require approval and cannot be opened in this mode: ")
+        fragments.append(prompt + ", ".join(escape(name) for name in approvals))
     missing = [name for name in names if name not in bodies and name not in approvals and name not in already_approved]
     if missing:
         fragments.append("Selected workflows unavailable under the current access or version: "
@@ -230,6 +250,8 @@ class SelectedSkillProjection:
         return _compaction_resume(latest) or bool(_selected_parts(messages))
 
     async def project(self, messages, *, ctx=None, session_id=None, user_id=None, for_compaction=False):
+        if ctx is not None and plugin_state(ctx, "skill.selection_approvals"):
+            set_plugin_state(ctx, "skill.selection_approvals", {})
         if ctx is None or for_compaction:
             return messages
         if plugin_state(ctx, "skill.selected"):

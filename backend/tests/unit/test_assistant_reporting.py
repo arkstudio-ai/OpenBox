@@ -176,6 +176,8 @@ async def test_report_tools_are_scoped_and_a_finished_attempt_cannot_become_ordi
                               ("history.read", {"session_id": "other"})]:
             with pytest.raises(AssistantError):
                 await authorize_assistant_tool(ctx, tool_id, args)
+        with pytest.raises(AssistantError):
+            await authorize_assistant_tool(ctx, "skill", {"skill": "guide"}, input_reference=True)
         await authorize_assistant_tool(ctx, "results.read", {"result_id": result_id})
         await seen_read(ctx, part, result_id=result_id)
         await answer(ctx, lease, message, part)

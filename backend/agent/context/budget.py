@@ -5,17 +5,19 @@ an additional lower bound, never an excuse to omit newly added input.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from agent.model.tool_payload import build_tool_definitions, measure_wire_input
+from agent.model.image_tokens import route_image_profile
+from agent.model.tool_payload import measure_wire_input, request_tool_definitions
 from models.message import TokenUsage
 
 
 @dataclass(frozen=True)
 class RequestPrefix:
     system: list[str] = field(default_factory=list)
-    tools: dict = field(default_factory=dict)
+    tools: Mapping = field(default_factory=dict)
     variant: str | None = None
     cache_key: str = ""
     native_plan: Any = None
@@ -66,9 +68,9 @@ def stage_summary_threshold(model_id: str) -> int | None:
     return (cutoff * 92 // 100_000 * 1000 or None) if cutoff else None
 
 
-def count_payload(value: Any) -> int:
+def count_payload(value: Any, *, model_id: str = "") -> int:
     """Count complete text/schema content without treating image bytes as text."""
-    return measure_wire_input(value)[0]
+    return measure_wire_input(value, image_profile=route_image_profile(model_id))[0]
 
 
 def request_payload(model_id: str, messages: list[dict], prefix: RequestPrefix) -> dict:
@@ -77,10 +79,10 @@ def request_payload(model_id: str, messages: list[dict], prefix: RequestPrefix) 
 
     if _needs_responses_api(model_id):
         definitions = (list(prefix.native_plan.tools) if prefix.native_plan is not None
-                       else build_tool_definitions(prefix.tools, "responses"))
+                       else request_tool_definitions(prefix.tools, "responses"))
         return {"input": build_responses_input(messages, prefix.system), "tools": definitions}
     prepared = build_litellm_messages(prefix.system, messages, model_id)
-    return {"messages": prepared, "tools": build_tool_definitions(
+    return {"messages": prepared, "tools": request_tool_definitions(
         prefix.tools, "litellm", include_noop=not prefix.tools and history_has_tool_calls(prepared),
     )}
 
@@ -125,6 +127,7 @@ def measure_request(model_id: str, messages: list[dict], prefix: RequestPrefix,
     limit = get_model_context_limit(model_id)
     threshold = threshold_tokens(model_id, output_tokens=output)
     payload = request_payload(model_id, messages, prefix)
+    image_profile = route_image_profile(model_id)
     if memo is not None:
         # Compare the wire bytes, not the identity of mutable message/schema lists.
         # Calibration also consumes the original, pre-adapter message prefix.
@@ -134,13 +137,13 @@ def measure_request(model_id: str, messages: list[dict], prefix: RequestPrefix,
             if anchor is not None and prefix.native_plan is None else None
         )
         inputs = (model_id, prefix.binding_digest, prefix.variant, prefix.tool_choice, prefix.cache_key,
-                  prefix.native_plan is not None, output, limit, threshold, payload, calibration)
+                  prefix.native_plan is not None, output, limit, threshold, image_profile, payload, calibration)
         key = _measurement_key(inputs)
         if memo.last is not None and memo.last[0] == key:
             return memo.last[1]
 
     with span("request.measure_context"):
-        estimated, estimator = measure_wire_input(payload)
+        estimated, estimator = measure_wire_input(payload, image_profile=image_profile)
         budget = ContextBudget(
             input_tokens=_calibrated_input(estimated, estimator, model_id, messages, prefix, payload["tools"], previous_usage),
             estimated_input_tokens=estimated, estimator=estimator,

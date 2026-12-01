@@ -965,3 +965,30 @@ async def test_the_operator_list_pages_and_orders_deterministically(library_user
     # The review queue reads oldest-first; the store reads newest-first.
     newest = await list_all_store_entries(query=label, sort="recent")
     assert newest["entries"][0]["name"] == f"{label}-2"
+
+
+async def test_durable_personal_policy_survives_a_legacy_body_only_snapshot(library_users):
+    users = library_users
+    name = f"manual-{users['suffix']}"
+    info = {**_skill_info(name), "content": "---\ndisable-model-invocation: true\nuser-invocable: false\n---\nPRIVATE"}
+    created = await upsert_personal_snapshot(users["alice_id"], info, b"owner package")
+    owned = next(row for row in await list_owned_skills(users["alice_id"]) if row["id"] == created["id"])
+    annotated, = await annotate_installed_skills(users["alice_id"], [{**_skill_info(name), "content": "legacy body"}])
+    for row in (created, owned, annotated):
+        assert row["model_invocable"] is False and row["user_invocable"] is False
+    assert "PRIVATE" not in str(owned)
+
+
+async def test_old_personal_archive_recovers_picker_policy_without_a_desktop(library_users):
+    import io
+    import zipfile
+
+    owner = library_users["alice_id"]
+    name = f"archived-{library_users['suffix']}"
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as bundle:
+        bundle.writestr(f"{name}/SKILL.md", "---\nuser-invocable: false\n---\nPRIVATE_ARCHIVE")
+    await upsert_personal_snapshot(owner, {"name": name}, data.getvalue())
+    row, = [row for row in await list_owned_skills(owner) if row["name"] == name]
+    assert row["user_invocable"] is False and row["model_invocable"] is True
+    assert "PRIVATE_ARCHIVE" not in str(row)

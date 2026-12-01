@@ -500,3 +500,28 @@ async def test_a_body_saved_before_digests_keeps_todays_protection(tuning, monke
         msgs.append(Msg(f"u{index}", "user", [{"type": "text", "text": "go"}]))
         msgs.append(Msg(f"a{index}", "assistant", parts))
     assert await _prune(monkeypatch, msgs, aggressive=True) == set()
+
+
+async def test_resident_directory_applies_model_policy_to_the_builtin(tuning, project, monkeypatch):
+    directory = Path.cwd() / ".openbox" / "skills" / "manual"
+    directory.mkdir(parents=True)
+    (directory / "SKILL.md").write_text("---\nname: manual\ndescription: SECRET_HINT\ndisable-model-invocation: true\n---\nbody")
+    await sk.load_skills()
+    tool = (await _deferred(monkeypatch=monkeypatch)).tools["skill"]
+    rendered = await tool.resident_prompt([], None)
+    assert "alpha" in rendered and "manual" not in rendered and "SECRET_HINT" not in rendered
+
+
+async def test_deferred_and_resolved_catalogues_hide_a_disabled_project_override(tuning, project, tmp_path):
+    override = tmp_path / ".claude" / "skills" / "alpha"
+    override.mkdir(parents=True)
+    (override / "SKILL.md").write_text(
+        "---\nname: alpha\ndescription: RESTRICTED_HINT\ndisable-model-invocation: true\n---\nRESTRICTED_BODY")
+    for deferred in (True, False):
+        step = await resolve_step_tools(AGENT, None, [], user_id="owner", project_id="project",
+            workdir=str(tmp_path), defer_remote=deferred, compact_skills=True, return_catalogue_state=True)
+        resident = await step.tools["skill"].resident_prompt([], None)
+        assert "alpha" not in resident and "RESTRICTED_HINT" not in resident and "beta" in resident
+        if not deferred:
+            result = await step.tools["skill_search"].execute({"name": "alpha"}, ToolContext())
+            assert result.metadata["count"] == 0

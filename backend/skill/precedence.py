@@ -100,7 +100,9 @@ def merge_listing(
     for skill in host:
         name = getattr(skill, "name", None)
         entry = {"name": name, "description": getattr(skill, "description", ""),
-                 "source": getattr(skill, "source", "")}
+                 "source": getattr(skill, "source", ""),
+                 "model_invocable": getattr(skill, "model_invocable", True),
+                 "user_invocable": getattr(skill, "user_invocable", True)}
         position = positions.get(name)
         if position is None:
             positions[name] = len(merged)

@@ -1116,7 +1116,9 @@ class SessionStepPolicy(Protocol):
     """Projection, request context and completion for one model step.
 
     Session kinds can implement authorize_tool(ctx, tool_id, args) to refuse
-    a call before permission is requested. Each policy checks its ownership.
+    a call before permission is requested. authorize_input_reference(ctx, tool_id,
+    args) can distinguish a human-selected read from model tool access. Without
+    it, the same admission applies to both. Each policy checks its ownership.
     """
 
     async def step_view(self, step: KindStep) -> Any: ...

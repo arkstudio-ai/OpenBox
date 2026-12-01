@@ -549,7 +549,7 @@ async def _runtime_view_in_snapshot(db, checks, *, session_id, user_id, run_id, 
             "source_session_ids": frozenset({execution_id, main.id} - {None})}
 
 
-async def authorize_assistant_tool(ctx, tool_id: str, args: dict) -> None:
+async def authorize_assistant_tool(ctx, tool_id: str, args: dict, *, input_reference: bool = False) -> None:
     # Check the persisted kind, rather than trusting a mutable model profile or
     # a composite tool's assertion that it is executing in ordinary mode.
     async with get_db_session() as db:
@@ -559,6 +559,9 @@ async def authorize_assistant_tool(ctx, tool_id: str, args: dict) -> None:
         return
     view = await runtime_view(session_id=ctx.session_id, user_id=ctx.user_id,
                                run_id=ctx.run_id, generation=ctx.run_generation)
+    # Ordinary conversations may read an explicitly selected workflow without gaining a model tool.
+    if input_reference and tool_id == "skill" and view["mode"] == "ordinary" and view["tool_ids"] == ASSISTANT_TOOLS:
+        return
     _authorize_tool_scope(view, tool_id, args)
 
 

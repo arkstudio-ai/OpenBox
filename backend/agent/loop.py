@@ -20,7 +20,7 @@ import asyncio
 import copy
 import functools
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
@@ -110,7 +110,6 @@ from agent.model.request import (  # noqa: F401 - re-exported for callers and te
     MAX_PROVIDER_PREFIX_REBUILDS,
     FrozenProviderAttempt,
     _acknowledge_dispatched_todo_notices,
-    _freeze_provider_tools,
     can_reuse_after_admission,
     _prepare_checkpointed_provider_attempt,
 )
@@ -119,6 +118,7 @@ from agent.extensions import (
     VerifiesAdmissionReceipt, read_run_continuation, refused, require_installed,
 )
 from agent.model.provider_retry import run_provider_attempts
+from agent.model.tool_payload import FrozenProviderTools
 from agent.context.request_messages import (  # noqa: F401 - re-exported for callers and tests
     MAX_STEPS_PROMPT,
     _REQUEST_ORIGINS,
@@ -242,7 +242,7 @@ class _ProviderStep:
     """Tool binding, request attempts and result belonging to one logical step."""
 
     catalogue: StepCatalogue | None = None
-    tools: dict[str, ToolInfo] = field(default_factory=dict)
+    tools: Mapping[str, ToolInfo] = field(default_factory=dict)
     binding: StepToolBinding | None = None
     replay_provider_to_canonical: dict[str, str] = field(default_factory=dict)
     current_wire_by_canonical: dict[str, str] = field(default_factory=dict)
@@ -1040,6 +1040,7 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
         session_id=r.session_id,
         user_id=r.user_id,
         config_rules=config_rules,
+        inherited_tool_ids=r.inherited_authority.tool_ids if r.inherited_authority is not None else None,
         agent_rules=r.agent_def.permission,
         guard_rules=guard_rules,
         authority_rule_planes=(
@@ -1138,7 +1139,7 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
         agent_id=r.agent_name, fresh=r.fresh_reveals, continued=r.continued_tools,
     )
     r.provider_step.catalogue = catalogue
-    r.provider_step.tools = dict(catalogue.runtime.provider_tools)
+    r.provider_step.tools = catalogue.runtime.provider_tools
     await _bind_step_context(r, catalogue, authority)
 
 
@@ -1432,9 +1433,11 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
         )
         if native_decision.enabled:
             provider_step.native_plan = candidate_native_plan
-            r.ctx._native_portable_tools = dict(provider_step.tools)
+            r.ctx._native_portable_tools = FrozenProviderTools.freeze(provider_step.tools, "responses")
             r.ctx._native_portable_system = list(request_material.system)
-            provider_step.tools.pop("capability_search", None)
+            provider_step.tools = {
+                name: tool for name, tool in provider_step.tools.items() if name != "capability_search"
+            }
             r.ctx._native_tool_plan = provider_step.native_plan
             r.ctx._native_binding = provider_binding
             r.ctx._native_capability_key = provider_step.capability_key
@@ -1459,6 +1462,7 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
                 "native_tool_search_fallback reason=%s",
                 native_decision.reason,
             )
+    provider_step.tools = FrozenProviderTools.freeze(provider_step.tools, dialect)
     provider_step.current_wire_by_canonical = _wire_by_canonical(
         provider_step.replay_provider_to_canonical
     )
@@ -1757,7 +1761,7 @@ async def _size_step_request(r: _Run) -> "_StepFlow | None":
     ))
 
     r.request_prefix = RequestPrefix(
-        system=copy.deepcopy(request_material.system), tools=_freeze_provider_tools(r.provider_step.tools) or {},
+        system=copy.deepcopy(request_material.system), tools=r.provider_step.tools,
         variant=r.ctx.model_variant, cache_key=cache_key, native_plan=copy.deepcopy(r.provider_step.native_plan),
         binding_digest=r.provider_step.binding.provider_digest, tool_choice="required" if r.provider_step.structured is not None else None,
     )

@@ -408,7 +408,7 @@ async def process_step(
     agent_def,
     system: list[str],
     llm_messages: list[dict],
-    tools: dict,
+    tools: Mapping,
     model_id: str,
     ctx: ToolContext,
     hooks: ToolHooks,

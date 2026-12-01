@@ -260,7 +260,7 @@ async def resolve_step_tools(
                 compact_skills=True, workspace_id=workspace_id, catalogue_permissions=catalogue_permissions,
             )
         tools = strip_denied(tools, config_rules, agent_def)
-        tools = deferred_tools(tools, load)
+        tools = deferred_tools(tools, load, scope_key=scope_key)
         resolved = ResolvedStepTools(tools, "unavailable", deferred=True)
         return resolved if return_catalogue_state else resolved.tools
     ruleset = list(config_rules) + agent_ruleset(agent_def)

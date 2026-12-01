@@ -21,7 +21,7 @@ from db.models.agent_event import AgentEvent
 from db.models.message import Message
 from db.models.part import Part
 from db.models.session import Session
-from models.message import MessageWithParts
+from models.message import MessageWithParts, TokenUsage
 from session.agent_event_log import (
     AgentEventProjectionError,
     RunFence,
@@ -719,16 +719,7 @@ async def finalize_compaction_replacement(
         assistant.finish = "stop"
         assistant.model_id = model_id
         if usage:
-            assistant.tokens = {
-                "input": int(usage.get("input", 0) or 0),
-                "output": int(usage.get("output", 0) or 0),
-                "cache": int(usage.get("cache", 0) or 0),
-                "total": int(usage.get("total", 0) or 0),
-                "limit": int(usage.get("limit", 0) or 0),
-                "cost": float(usage.get("cost", 0.0) or 0.0),
-                "credits": usage.get("credits"),
-                "context": int(usage.get("context", 0) or 0),
-            }
+            assistant.tokens = TokenUsage.model_validate(usage).model_dump()
         await db.flush()
         await append_part_event_locked(
             db,

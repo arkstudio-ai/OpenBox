@@ -236,7 +236,7 @@ class _ComposerState extends ConsumerState<Composer> {
     final query = trigger.query;
     final skills = widget.assistant
         ? ref.watch(assistantMentionSkillsProvider)
-        : ref.watch(mentionSkillsProvider);
+        : ref.watch(mentionSkillsProvider(widget.session?.id));
     final skillItems = [
       for (final s
           in (widget.assistant && skills.isLoading

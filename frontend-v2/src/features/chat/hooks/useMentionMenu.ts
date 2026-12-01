@@ -64,6 +64,7 @@ interface Args {
   textareaRef: RefObject<HTMLTextAreaElement | null>
   containerId: string | null
   assistant?: boolean
+  sessionId?: string
   onReplace: (nextText: string, nextCaret: number) => void
   /** Resource centre, when the surrounding route wired one in. */
   scope?: MentionScope
@@ -85,6 +86,7 @@ export function useMentionMenu({
   textareaRef,
   containerId,
   assistant = false,
+  sessionId,
   onReplace,
   scope,
   onPickResource,
@@ -107,7 +109,7 @@ export function useMentionMenu({
 
   const fileEnabled = kind === "at" && containerId !== null && debouncedQuery.trim().length > 0
   const fileSearch = useFileSearch(containerId, debouncedQuery.trim(), fileEnabled)
-  const skills = useSkills(assistant)
+  const skills = useSkills(assistant, sessionId)
   const commands = useCommands()
   const resources = useResourceSearch(scope, query, trigger !== null && dismissed !== triggerKey)
 

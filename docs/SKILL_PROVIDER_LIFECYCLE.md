@@ -61,6 +61,17 @@ provider or tenant. This closes the catalogue/body TOCTOU gap.
 
 ## User selection and autonomous discovery
 
+The winning package can declare two independent YAML frontmatter flags. Omitting both keeps existing Skills callable from either surface.
+
+| SKILL.md frontmatter | Model directory, search and autonomous load | User mention and explicit selection |
+| --- | --- | --- |
+| Neither flag | Yes | Yes |
+| `disable-model-invocation: true` | No | Yes |
+| `user-invocable: false` | Yes | No |
+| Both of the above | No | No |
+
+The flags accept booleans and the case-insensitive spellings `true/false`, `yes/no`, `on/off` and `1/0`. An invalid flag closes both invocation surfaces. The installation management list retains restricted packages. In an existing workspace chat the mention picker resolves project overrides in the session’s working directory. The Assistant uses durable directory metadata for its picker. Older personal snapshots recover omitted policy metadata from the archived SKILL.md without contacting the desktop. Old desktop directories with a package digest obtain the flags from the matching manifest generation once per changed catalogue. Body loading rechecks the policy before returning instructions.
+
 Web and mobile send an optional `selected_skills` list of up to 32 names alongside the user's text. Acceptance binds the selection to an authenticated human message. Quoted names, tool output and text such as `@skill:poster-maker` carry ordinary text semantics. Removing a selection before sending removes it from the request. If the Inbox claims several messages at one step boundary, each selected workflow in that batch is projected once.
 
 For an explicit selection, each model dispatch checks the active tool scope and authorization. The projection loads the same catalogue winner as the `skill` tool. The first successful load pins the winning provider, installation identity and rendered instructions, including inline references, on the human part under the run fence. Each dispatch rechecks access and the selected source. Editing another Skill can refresh the directory while preserving this pin. After automatic compaction, the projection finds the latest consumed input batch for the active Driver turn and checks its selection again. A new human turn starts its own selection. Historical pins migrate when their original proof still matches and covers the instructions. Other historical pins require reselection. A changed or unavailable selection asks for reselection. The projection adds its copy of the body only to the model request and excludes it from conversation history and compaction input. An approval requirement goes through the ordinary `skill` call before releasing the instructions. That call records its result through the tool pipeline. A successful approval for this input can satisfy the current turn without another prompt. A new turn checks permissions again. A repeat load of identical instructions in the same step uses the body digest. [Projection](../backend/skill/selection.py) · [Loader](../backend/skill/skill_tool.py)

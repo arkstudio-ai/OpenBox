@@ -219,6 +219,7 @@ export function Composer({
 
   const mention = useMentionMenu({
     assistant,
+    sessionId,
     text,
     caret,
     textareaRef: taRef,

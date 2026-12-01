@@ -657,6 +657,7 @@ class ToolHooks(ToolPermissionPolicy):
         tool_id: str,
         args: dict,
         ctx: ToolContext | None,
+        *, input_reference: bool = False,
     ) -> ToolResult | None:
         """Run kind-owned call restrictions before asking for permission."""
         from agent.extensions import extensions
@@ -664,6 +665,8 @@ class ToolHooks(ToolPermissionPolicy):
         if ctx is not None and ctx.session_id and ctx.user_id:
             for policy in extensions().session_kinds.values():
                 authorize = getattr(policy, "authorize_tool", None)
+                if input_reference:
+                    authorize = getattr(policy, "authorize_input_reference", authorize)
                 if authorize is not None and (refusal := await authorize(ctx, tool_id, args)) is not None:
                     return refusal
         return None

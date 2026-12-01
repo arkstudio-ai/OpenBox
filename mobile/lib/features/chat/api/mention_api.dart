@@ -21,7 +21,11 @@ class MentionEntry {
 List<MentionEntry> parseMentionEntries(List<dynamic>? data) =>
     (data ?? const [])
         .whereType<Map<String, dynamic>>()
-        .where((json) => (asString(json['shadowed_by']) ?? '').isEmpty)
+        .where(
+          (json) =>
+              (asString(json['shadowed_by']) ?? '').isEmpty &&
+              json['user_invocable'] != false,
+        )
         .map(
           (json) => MentionEntry(
             name: asString(json['name']) ?? '',
@@ -31,12 +35,19 @@ List<MentionEntry> parseMentionEntries(List<dynamic>? data) =>
         .where((e) => e.name.isNotEmpty)
         .toList();
 
-final mentionSkillsProvider = FutureProvider<List<MentionEntry>>((ref) async {
-  final resp = await ref
-      .watch(apiDioProvider)
-      .get<List<dynamic>>('/api/agent/skill');
-  return parseMentionEntries(resp.data);
-});
+final mentionSkillsProvider = FutureProvider.autoDispose
+    .family<List<MentionEntry>, String?>((ref, sessionId) async {
+      final resp = await ref
+          .watch(apiDioProvider)
+          .get<List<dynamic>>(
+            '/api/agent/skill',
+            queryParameters: {
+              'surface': 'mention',
+              if (sessionId != null) 'session_id': sessionId,
+            },
+          );
+      return parseMentionEntries(resp.data);
+    });
 
 final assistantMentionSkillsProvider =
     FutureProvider.autoDispose<List<MentionEntry>>((ref) async {

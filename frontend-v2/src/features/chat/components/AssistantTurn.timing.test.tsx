@@ -3,7 +3,7 @@ import { cleanup, render, screen } from "@testing-library/react"
 import { MemoryRouter } from "react-router"
 import type { MessageWithParts } from "@/shared/types/api"
 import type { AssistantSnapshot } from "../api/assistant"
-import { mergeTurns } from "../lib/turn-view"
+import { mergeTurns, turnUsage } from "../lib/turn-view"
 import { AssistantReadContext } from "../hooks/assistant-read-context"
 import { AssistantTurn } from "./AssistantTurn"
 
@@ -16,6 +16,10 @@ vi.mock("../api/message-actions", () => ({
   useSetReaction: () => ({}), useForkMessage: () => ({}), useRegenerate: () => ({}), REACTION_REASONS: [],
 }))
 vi.mock("../api/recalled", () => ({ useRecalledMemories: () => ({ data: undefined, refetch: () => undefined }) }))
+vi.mock("@/shared/appearance/companion", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/appearance/companion")>()),
+  useCompanionAppearance: () => ({ data: undefined }),
+}))
 vi.mock("./Markdown", () => ({ default: ({ text }: { text: string }) => <p>{text}</p> }))
 afterEach(cleanup)
 
@@ -80,4 +84,26 @@ describe("main assistant reply elapsed time", () => {
     expect(screen.getByLabelText("meta.totalDuration").textContent).toBe("4.8s")
     expect(screen.queryByLabelText("assistant.replyDuration")).toBeNull()
   })
+})
+
+it("distinguishes an explicit cold read from steps without cache details", () => {
+  const tokens = { input: 100, output: 12, cache: 0, total: 112, cost: 0, context: 0, limit: 0 }
+  const unreported = { ...answer, id: "unknown", tokens }
+  const { rerender } = render(turn([unreported], "ordinary"))
+  expect(screen.getByLabelText("meta.cacheReadCoverage").textContent).toContain("— · 0/1")
+  const cold = { ...answer, id: "cold", tokens: { ...tokens, cache_read: 0 } }
+  rerender(turn([unreported, cold], "ordinary"))
+  expect(screen.getByLabelText("meta.cacheReadCoverage").textContent).toContain("0 · 1/2")
+})
+
+it("uses live step counters until authoritative message totals and receipts arrive", () => {
+  const step = { id: "live", type: "step-finish" as const, step: 1, duration: 1,
+    input_tokens: 8, output_tokens: 3, cost: 0, credits: "1.5" }
+  const message = { ...answer, parts: [step] }
+  expect(turnUsage([message])).toEqual({ input: 8, output: 3, cache: 0, cacheRead: 0, reportedSteps: 0, usageSteps: 1,
+    credits: [{ category: "chat", status: "recorded", amount: 1.5 }] })
+  expect(turnUsage([{ ...message, tokens: { input: 8, output: 3, total: 11, cache: 4, context: 8, limit: 1024, cost: 0, credits: "1.5" },
+    credit_usage: [{ category: "chat", status: "shadow", credits: "1.5" },
+      { category: "media", status: "unpriced", credits: null }] }])).toEqual({ input: 8, output: 3, cache: 4, cacheRead: 0, reportedSteps: 0, usageSteps: 1,
+    credits: [{ category: "chat", status: "uncharged", amount: 1.5 }, { category: "media", status: "unpriced", amount: 0 }] })
 })

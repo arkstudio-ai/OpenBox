@@ -10,7 +10,6 @@ the model was told its own task arrived as a queued message (replay case
 from types import SimpleNamespace
 
 from agent import loop
-from agent.agent import AgentDef
 from models.message import MessageWithParts
 
 WRAPPED = "<system-reminder>\nThe user sent the following message:\n"
@@ -33,10 +32,10 @@ def _run(monkeypatch, trigger: str):
 
 async def _request(monkeypatch, surface: list[MessageWithParts], trigger: str) -> list[dict]:
     r = _run(monkeypatch, trigger)
-    messages = loop._to_llm_messages(surface, user_id="u1")
-    own = await loop._own_request_index(r, surface, messages, lambda part: loop._to_llm_messages(part, user_id="u1"))
-    return await loop._insert_reminders(messages, AgentDef(name="build", description="test"),
-                                        last_finished_id="m-summary", own_request_index=own)
+    positions = {}
+    messages = loop._to_llm_messages(surface, user_id="u1", user_positions=positions)
+    own = await loop._own_request_index(r, messages, positions)
+    return loop._insert_reminders(messages, last_finished_id="m-summary", own_request_index=own)
 
 
 def _after_compaction(*queued: MessageWithParts) -> list[MessageWithParts]:

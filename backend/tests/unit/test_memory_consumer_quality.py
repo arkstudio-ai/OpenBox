@@ -92,10 +92,10 @@ async def test_core_memories_keep_personal_facts_ahead_of_recent_trivia(authorit
 
 
 def test_turn_context_rides_on_the_newest_user_message_only():
-    from agent.loop import _prepend_to_last_user
+    from agent.loop import _prepend_to_user
     messages = [{"role": "user", "content": "早"}, {"role": "assistant", "content": "早上好"},
                 {"role": "user", "content": "帮我订会议室"}, {"role": "tool", "content": "{}"}]
-    result = _prepend_to_last_user(messages, "<memory_context>\nX\n</memory_context>")
+    result = _prepend_to_user(messages, 2, "<memory_context>\nX\n</memory_context>")
     assert result[0] == messages[0] and result[1] == messages[1] and result[3] == messages[3]
     assert result[2]["content"] == "<memory_context>\nX\n</memory_context>\n\n帮我订会议室"
     assert messages[2]["content"] == "帮我订会议室"

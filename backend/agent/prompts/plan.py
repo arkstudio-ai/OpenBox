@@ -1,6 +1,9 @@
 """Plan mode prompts — ported from opencode's experimental plan agent."""
 
 
+PLAN_MODE_OPENING = "<system-reminder>\nPlan mode is active. "
+
+
 def build_plan_reminder(plan_path: str, plan_exists: bool) -> str:
     """Build the full 5-phase workflow reminder for plan mode entry.
 
@@ -19,8 +22,7 @@ def build_plan_reminder(plan_path: str, plan_exists: bool) -> str:
         )
 
     return (
-        "<system-reminder>\n"
-        "Plan mode is active. The user indicated that they do not want you to "
+        f"{PLAN_MODE_OPENING}The user indicated that they do not want you to "
         "execute yet -- you MUST NOT make any edits (with the exception of the "
         "plan file mentioned below), run any non-readonly tools (including "
         "changing configs or making commits), or otherwise make any changes to "

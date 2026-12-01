@@ -317,6 +317,20 @@
     "voiceTranscript": "Xem lời gốc trong cuộc gọi"
   },
   "meta": {
+    "usage": {
+      "chat": {
+        "charged": "Chat đã trừ",
+        "uncharged": "Chat ghi nhận (chưa trừ)",
+        "recorded": "Mức dùng chat",
+        "unpriced": "Chat chưa định giá"
+      },
+      "media": {
+        "charged": "Media đã trừ",
+        "uncharged": "Media ghi nhận (chưa trừ)",
+        "recorded": "Mức dùng media",
+        "unpriced": "Media chưa định giá"
+      }
+    },
     "copyReply": "Sao chép",
     "copied": "Đã sao chép",
     "likeReply": "Trả lời tốt",
@@ -336,7 +350,8 @@
     "model": "Mô hình",
     "inputTokens": "Tokens đầu vào",
     "outputTokens": "Tokens đầu ra",
-    "cacheTokens": "Tokens đã lưu đệm",
+    "cacheTokens": "Tổng token đọc và ghi bộ nhớ đệm",
+    "cacheReadCoverage": "Lượt đọc bộ nhớ đệm · {{reported}}/{{total}} bước có số liệu",
     "cost": "Điểm đã dùng",
     "generationDuration": "Thời gian tạo",
     "totalDuration": "Tổng thời gian",

@@ -263,18 +263,14 @@ def _insert_todo_notice_snapshot(
     return _append_runtime_reminder(messages, reminder)
 
 
-def _prepend_to_last_user(messages: list[dict], context: str) -> list[dict]:
-    """Put per-turn reference material ahead of the newest user message.
-
-    Ephemeral like the reminders below: rebuilt for every request and never
-    persisted, so an earlier turn's recall is not replayed in later turns.
-    """
+def _prepend_to_user(messages: list[dict], position: int, context: str) -> list[dict]:
+    """Attach request-only references to an input identified before image carriers are emitted."""
     result = list(messages)
-    for i in range(len(result) - 1, -1, -1):
-        if result[i].get("role") == "user":
-            result[i] = dict(result[i])
-            result[i]["content"] = context + "\n\n" + (result[i].get("content") or "")
-            return result
+    message = dict(result[position])
+    content = message.get("content") or ""
+    message["content"] = ([{"type": "text", "text": context}, *content] if isinstance(content, list)
+                          else context + "\n\n" + content)
+    result[position] = message
     return result
 
 

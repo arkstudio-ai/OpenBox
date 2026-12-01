@@ -190,6 +190,15 @@ class ChannelRun:
         """Fold a usage object into ``target`` unless it counts nothing."""
         normalized = self.deps.normalize_usage(raw)
         if normalized["total"]:
+            # Some cumulative chunks repeat the input total without its breakdown.
+            if target.get("input") == normalized["input"]:
+                for bucket, fields in (("cache_read", ("cache_read", "cache_read_explicit")),
+                                       ("cache_write", ("cache_write", "cache_write_1h"))):
+                    if bucket in target and bucket not in normalized:
+                        normalized.update({key: target[key] for key in fields if key in target})
+                normalized["cache"] = max(normalized["cache"],
+                    normalized.get("cache_read", 0) + normalized.get("cache_write", 0))
+            target.clear()
             target.update(normalized)
 
     async def usage(self, usage: dict) -> dict:

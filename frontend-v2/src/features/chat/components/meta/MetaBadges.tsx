@@ -9,7 +9,7 @@ import { useLiveElapsed } from "@/shared/hooks/useLiveElapsed"
 import { cn } from "@/shared/lib/cn"
 import { formatCredits, formatDuration, formatNumber } from "@/shared/lib/format"
 import { Tooltip } from "@/shared/ui/Tooltip"
-import type { TokenUsage } from "@/shared/types/api"
+import type { TurnUsage } from "../../lib/turn-view"
 import { useConfigQuery } from "../../api/config"
 import { useSessionQuery } from "../../api/message-actions"
 import { ModelLogo } from "../ModelLogo"
@@ -59,13 +59,10 @@ function TokenMetric({ label, value, icon }: { label: string; value: string; ico
 }
 
 /** Input / output / cache token counts, plus cost when the backend priced it. */
-export function TokenBadge({ tokens }: { tokens: TokenUsage }) {
+export function TokenBadge({ usage }: { usage: TurnUsage }) {
   const { t } = useTranslation("chat")
-  const input = tokens.input ?? 0
-  const output = tokens.output ?? 0
-  const cache = tokens.cache ?? 0
-  const credits = tokens.credits
-  if (input <= 0 && output <= 0 && cache <= 0) return null
+  const { input, output, cache, cacheRead, reportedSteps, usageSteps, credits } = usage
+  if (!input && !output && !cache && !credits.length) return null
   return (
     <span className={BADGE}>
       {input > 0 && (
@@ -82,20 +79,26 @@ export function TokenBadge({ tokens }: { tokens: TokenUsage }) {
           icon={<ArrowDownToLine className="size-3" strokeWidth={1.4} />}
         />
       )}
-      {cache > 0 && (
+      {cache > cacheRead && (
         <TokenMetric
           label={t("meta.cacheTokens")}
           value={formatNumber(cache)}
           icon={<Database className="size-3" strokeWidth={1.4} />}
         />
       )}
-      {credits != null && Number(credits) > 0 && (
+      {usageSteps > 0 && (
         <TokenMetric
-          label={t("meta.cost")}
-          value={formatCredits(credits)}
-          icon={<Coins className="size-3" strokeWidth={1.4} />}
+          label={t("meta.cacheReadCoverage", { reported: reportedSteps, total: usageSteps })}
+          value={reportedSteps ? `${formatNumber(cacheRead)} · ${reportedSteps}/${usageSteps}` : `— · 0/${usageSteps}`}
+          icon={<Database className="size-3" strokeWidth={1.4} />}
         />
       )}
+      {credits.map(({ category, status, amount }) => {
+        const label = t(`meta.usage.${category}.${status}`)
+        return <TokenMetric key={category + status} label={label}
+          value={status === "unpriced" ? label : `${label} ${formatCredits(amount, 12)}`}
+          icon={<Coins className="size-3" strokeWidth={1.4} />} />
+      })}
     </span>
   )
 }

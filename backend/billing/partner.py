@@ -27,7 +27,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from billing.pricing import MILLION, PRECISION, Quote
+from billing.pricing import MILLION, PRECISION, Quote, priced_cache_reads
 from core.identifier import ascending as generate_id
 
 LADDER_STEPS = 3
@@ -242,7 +242,7 @@ def quote_llm(tariff: dict, tier_name: str, tier: dict, usage: dict, *, platform
     """Credits for one text call from the tariff's per-million prices (ladder 1 at runtime)."""
     index = max(0, min(LADDER_STEPS, ladder) - 1)
     prices = {field: _steps(tier[field], field)[index] for field in ("input", "output", "cache_read")}
-    read = int(usage.get("cache_read", 0))
+    read = priced_cache_reads(usage)
     counts = {"input": int(usage["input"]) - read, "output": int(usage["output"]), "cache_read": read}
     if any(n < 0 for n in counts.values()):
         raise ValueError("Invalid usage buckets")
@@ -400,7 +400,7 @@ def summarize(tariff: dict, events: list, month: str) -> dict:
             tier = llm_tiers[partner["tier"]]
             tokens = event.tokens or {}
             total = int(tokens.get("total") or 0)
-            read = int(tokens.get("cache_read") or 0)
+            read = priced_cache_reads(tokens)
             buckets = {"input": int(tokens.get("input", 0)) - read, "output": int(tokens.get("output", 0)), "cache_read": read}
             for index, take in _split(llm_cumulative, total, llm_thresholds):
                 share = Decimal(take) / Decimal(total) if total else Decimal(0)

@@ -100,11 +100,8 @@ class SkillToolCatalog:
         return [skill_tool, skill_search_tool]
 
     def deferred_description(self, tool_id):
-        from skill.skill_tool import COMPACT_SKILL_DESCRIPTION
-        if tool_id == "skill":
-            return COMPACT_SKILL_DESCRIPTION
-        return ("Discover permitted specialized workflows using a short task description "
-                "or an exact name. Then use skill to load the selected instructions.")
+        from skill.skill_tool import COMPACT_SKILL_DESCRIPTION, skill_search_tool
+        return COMPACT_SKILL_DESCRIPTION if tool_id == "skill" else skill_search_tool.description
 
     def scope(self, scope_key, user_id, project_id, workdir):
         from skill.provider import ScopeKey

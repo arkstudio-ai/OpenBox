@@ -320,8 +320,14 @@ def _combined_usage(*calls: dict | None) -> dict:
     for key in _USAGE_COUNTS:
         values = [call[key] for call in spent
                   if isinstance(call.get(key), (int, float)) and not isinstance(call.get(key), bool)]
-        if values:
+        if key in ("cache_read", "cache_write") and len(values) < len(spent):
+            # A partial sum cannot describe the breakdown of the whole summary.
+            combined.pop(key, None)
+        elif values:
             combined[key] = sum(values)
+    for bucket, detail in (("cache_read", "cache_read_explicit"), ("cache_write", "cache_write_1h")):
+        if bucket not in combined:
+            combined.pop(detail, None)
     if any("credits" in call for call in spent):
         credits = [Decimal(str(call["credits"])) for call in spent if call.get("credits") is not None]
         combined["credits"] = str(sum(credits)) if credits else None

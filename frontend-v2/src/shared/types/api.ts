@@ -8,6 +8,8 @@ export interface TokenUsage {
   input: number
   output: number
   cache: number
+  cache_read?: number
+  cache_write?: number
   total: number
   limit: number
   cost: number
@@ -115,6 +117,7 @@ export interface StepFinishPart {
   input_tokens: number
   output_tokens: number
   cost: number
+  credits?: string | null
   duration: number
 }
 export interface CompactionPart {
@@ -259,6 +262,12 @@ export type MessageReaction = "up" | "down" | null
 /** Why a thumbs-down was given (backend assistant/style.py REACTION_REASONS). */
 export type ReactionReason = "too_long" | "too_short" | "off_topic" | "wrong" | "tone"
 
+export interface MessageCreditUsage {
+  category: "chat" | "media"
+  status: string
+  credits: string | null
+}
+
 export interface MessageWithParts {
   id: string
   session_id: string
@@ -277,6 +286,7 @@ export interface MessageWithParts {
   summary?: boolean | null
   /** Per-message usage rolled up by the backend (preferred over summing steps). */
   tokens?: TokenUsage | null
+  credit_usage?: MessageCreditUsage[]
   error?: Record<string, unknown> | null
   reaction?: MessageReaction
   reaction_reason?: ReactionReason | null

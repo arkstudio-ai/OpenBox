@@ -252,3 +252,42 @@ async def test_native_auto_with_an_unavailable_route_sends_the_filtered_portable
     assert "Use capability_search" in system and "native tool search" not in system
     loader = next(tool["function"] for tool in body["tools"] if tool["function"]["name"] == "skill")
     assert "studio-kit" not in loader["description"] and "private-kit" not in loader["description"]
+
+
+async def test_plan_entry_replays_one_copy_of_the_persisted_instructions(state, monkeypatch, tmp_path):
+    case = harness.load_case("single_tool")
+    case["turns"][0]["agent"] = "plan"
+    case["turns"][0]["replies"].insert(0, harness.load_case("provider_retry")["turns"][0]["replies"][0])
+    observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+    first, retry, second = [request["body"]["messages"] for request in observed["requests"]]
+    assert first[1]["content"].count("## Plan Workflow") == 1
+    assert retry == first
+    assert second[:len(first)] == first
+
+
+async def test_review_context_stays_on_the_input_after_tool_images(state, monkeypatch, tmp_path):
+    from agent.context.image_window import _IMAGE_CACHE
+    from models.message import FilePart
+    from session.session import save_part
+
+    guidance = "Review both images against the original brief."
+    async def revision(*_args):
+        return guidance
+    monkeypatch.setattr("assistant.review_guard.context_fragment", revision)
+    monkeypatch.setitem(_IMAGE_CACHE, "audit-image", "data:image/png;base64,AA==")
+    original_body = harness.ScriptedTools.body
+    def with_image(script, name):
+        execute = original_body(script, name)
+        async def read_image(args, ctx):
+            result = await execute(args, ctx)
+            await save_part(FilePart(path="/workspace/image.png", mime_type="image/png",
+                asset_id="audit-image", transient=True, message_id=ctx.message_id,
+                session_id=ctx.session_id), is_new=True, user_id=ctx.user_id)
+            return result
+        return read_image if name == "read" else execute
+    monkeypatch.setattr(harness.ScriptedTools, "body", with_image)
+    observed = await harness.run_case(harness.load_case("single_tool"), monkeypatch, tmp_path / "workdir")
+    first, second = [request["body"]["messages"] for request in observed["requests"]]
+    assert guidance in first[1]["content"]
+    assert second[:len(first)] == first
+    assert second[-1]["role"] == "user" and guidance not in str(second[-1]["content"])

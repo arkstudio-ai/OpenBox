@@ -597,6 +597,8 @@ AI 在给出「分镜与报价确认」卡之前，会把整片计划交给 boss
 }
 ```
 
+聊天用量中的 `quantity.cached_tokens` 是报告的缓存读取词元数。明确未命中时为 `0`，缺少读取明细时省略该字段。
+
 `quantity.billed_seconds` 为计费秒数（云端合成按整分钟向上取整）。`kind=chat` 时 `subkind` 标明文本调用的具体用途（`chat` / `title` / `suggestions` / `compaction` 等），均按文本模型价目计费。
 
 | status | 含义 |

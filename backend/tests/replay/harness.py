@@ -361,7 +361,7 @@ async def run_case(case: dict, monkeypatch, workdir: Path) -> dict:
         model.replies = list(turn.get("replies") or [])
         tools.results = list(turn.get("tools") or [])
         selection = turn.get("selected_skills")
-        await create_user_message(SESSION, turn["user"], model=config.model, user_id=USER,
+        await create_user_message(SESSION, turn["user"], agent=turn.get("agent", "build"), model=config.model, user_id=USER,
             origin="human" if selection is not None else "unknown",
             origin_ref={"actor_user_id": USER, "selected_skills": selection} if selection is not None else None)
         await _run_turn(turn, permissions)

@@ -29,6 +29,8 @@ def step_token_usage(total_usage: dict, *, input_anchor: InputTokenAnchor | None
         input_anchor=input_anchor,
         output=total_usage.get("output", 0),
         cache=total_usage.get("cache", 0),
+        cache_read=total_usage.get("cache_read"),
+        cache_write=total_usage.get("cache_write"),
         total=total_usage.get("total", 0),
         cost=total_usage.get("cost", 0.0),
         credits=total_usage.get("credits"),

@@ -112,5 +112,14 @@ async def test_compact_skill_description_keeps_permission_filtered_search(monkey
     monkeypatch.setattr(mod, "_collect_permitted_skills", permitted)
     loader, search = await mod.build_skill_tools_with_listing(compact=True)
     assert "allowed" not in loader.description and len(loader.description) < 450
+    from agent.model.tool_payload import build_tool_definitions
+    async def unused_load():
+        raise AssertionError("Serializing a tool must not load its directory")
+
+    deferred = deferred_tools({"skill": skill_tool, "skill_search": skill_search_tool}, unused_load)
+    indexed = {"skill": loader, "skill_search": search}
+    for dialect in ("litellm", "responses"):
+        assert build_tool_definitions(deferred, dialect) == build_tool_definitions(indexed, dialect)
+
     result = await search.execute({"query": "video"}, ToolContext())
     assert "allowed" in result.output

@@ -14,6 +14,7 @@ def to_llm_messages(
     memory_projection_verified: bool = False,
     projected_kind: str | None = None,
     user_prefixes: Mapping[str, str] | None = None,
+    user_positions: dict[str, int] | None = None,
 ) -> list[dict]:
     """Convert internal messages to LLM API format (``agent.message_projection``).
 
@@ -38,4 +39,5 @@ def to_llm_messages(
         tool_replay_names=tool_replay_names,
         provider_replay_by_message=provider_replay_by_message,
         user_prefixes=user_prefixes,
+        user_positions=user_positions,
     )

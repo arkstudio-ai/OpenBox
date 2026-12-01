@@ -10,7 +10,7 @@ import { useCopy } from "@/shared/hooks/useCopy"
 import { cn } from "@/shared/lib/cn"
 import { paths } from "@/shared/router/paths"
 import { toast } from "@/shared/ui/Toast"
-import type { MessageReaction, ReactionReason, TokenUsage } from "@/shared/types/api"
+import type { MessageReaction, ReactionReason } from "@/shared/types/api"
 import {
   REACTION_REASONS,
   useForkMessage,
@@ -18,6 +18,7 @@ import {
   useSetReaction,
   usePreserveAssistantEvidence,
 } from "../../api/message-actions"
+import type { TurnUsage } from "../../lib/turn-view"
 import { useModelChoiceStore } from "../../stores/model-choice"
 import { useStreamStore } from "../../stores/stream"
 import { LatencyBadge, MessageTimestamp, ModelBadge, TokenBadge } from "./MetaBadges"
@@ -28,7 +29,7 @@ interface Props {
   sessionId: string
   messageId: string
   content: string
-  tokens?: TokenUsage | null
+  usage?: TurnUsage
   reaction?: MessageReaction
   createdAt: string
   streaming: boolean
@@ -42,7 +43,7 @@ export function AssistantMeta({
   sessionId,
   messageId,
   content,
-  tokens,
+  usage,
   reaction,
   createdAt,
   streaming,
@@ -104,7 +105,7 @@ export function AssistantMeta({
         <div className="flex max-w-full min-w-0 flex-col items-start gap-1.5">
           {!minimal && <div className="flex max-w-full min-w-0 flex-wrap items-center gap-1">
             <ModelBadge sessionId={sessionId} />
-            {tokens ? <TokenBadge tokens={tokens} /> : null}
+            {usage ? <TokenBadge usage={usage} /> : null}
             <LatencyBadge createdAt={createdAt} streaming={streaming} durationSec={durationSec}
               completedLabel={completedDurationLabel} />
           </div>}

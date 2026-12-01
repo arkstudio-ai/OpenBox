@@ -5,6 +5,7 @@ import type {
   AgentSwitchPart,
   CompactionPart,
   FilePart,
+  MessageCreditUsage,
   MessagePart,
   MessageReaction,
   MessageWithParts,
@@ -166,6 +167,58 @@ export function mergeTurns(messages: MessageWithParts[]): Turn[] {
 
 export type ToolLike = ToolPart | SubtaskPart
 export type NoticePart = CompactionPart | RetryPart | AgentSwitchPart
+
+interface TurnCredit {
+  category: MessageCreditUsage["category"]
+  status: "charged" | "uncharged" | "recorded" | "unpriced"
+  amount: number
+}
+
+/** Displayed usage of the assistant messages in one ordinary conversation turn. */
+export function turnUsage(messages: MessageWithParts[]) {
+  let input = 0, output = 0, cache = 0
+  let cacheRead = 0, reportedSteps = 0, usageSteps = 0
+  const amounts = new Map<string, TurnCredit>()
+  function add(row: MessageCreditUsage) {
+    const status = row.credits == null ? "unpriced" : row.status === "charged" ? "charged"
+      : row.status === "shadow" || row.status === "historical" ? "uncharged" : "recorded"
+    const key = row.category + "." + status
+    const value = amounts.get(key) ?? { category: row.category, status, amount: 0 }
+    value.amount += Number(row.credits ?? 0)
+    amounts.set(key, value)
+  }
+  for (const message of messages) {
+    const rows = message.credit_usage ?? []
+    rows.forEach(add)
+    const withChatLedger = rows.some((row) => row.category === "chat")
+    if (message.tokens || message.parts.some((part) => part.type === "step-finish")) usageSteps++
+    if (message.tokens) {
+      if (message.tokens.cache_read != null) {
+        cacheRead += message.tokens.cache_read
+        reportedSteps++
+      }
+      input += message.tokens.input ?? 0
+      output += message.tokens.output ?? 0
+      cache += message.tokens.cache ?? 0
+      if (!withChatLedger && message.tokens.credits != null) {
+        add({ category: "chat", status: "recorded", credits: message.tokens.credits })
+      }
+    } else {
+      // A live step can finish before its message usage arrives over HTTP.
+      for (const part of message.parts) {
+        if (part.type !== "step-finish") continue
+        input += part.input_tokens
+        output += part.output_tokens
+        if (!withChatLedger && part.credits != null) {
+          add({ category: "chat", status: "recorded", credits: part.credits })
+        }
+      }
+    }
+  }
+  return { input, output, cache, cacheRead, reportedSteps, usageSteps, credits: [...amounts.values()] }
+}
+
+export type TurnUsage = ReturnType<typeof turnUsage>
 
 export interface TurnView {
   /** Context tokens prepared for this turn (process trace subtitle). */

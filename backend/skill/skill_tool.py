@@ -1112,22 +1112,8 @@ def _skill_search_for(skills: list[dict]) -> ToolInfo:
     )
 
 
-async def _empty_skill_search(args: SkillSearchArgs, ctx: ToolContext) -> ToolResult:
-    return await _execute_skill_search(args, ctx, ())
-
-
-skill_search_tool = define_tool(
-    "skill_search",
-    description=(
-        "Search the permitted Skill directory by exact name or short keywords. "
-        "This companion is exposed only when the Skill listing exceeds its hard cap."
-    ),
-    parameters=SkillSearchArgs,
-    execute=_empty_skill_search,
-    sandbox_required=False,
-    parallel_safe=False,
-    discovery_hint="Find a permitted Skill whose name is not in the bounded listing.",
-)
+# The lazy registry entry and the permitted index have the same provider schema.
+skill_search_tool = _skill_search_for([])
 
 
 async def _collect_permitted_skills(sandbox=None, ruleset: CataloguePermissions = None) -> list[dict]:

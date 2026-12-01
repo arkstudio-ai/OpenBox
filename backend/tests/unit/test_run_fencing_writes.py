@@ -185,3 +185,24 @@ async def test_detached_video_finalization_attaches_after_finish_but_not_after_s
     assert await _attached(late.output_asset_id)
     assert (await read(VideoJob, late.id)).attached_message_id == reply.id
     await runtime.finish_run(current, completed=True)
+
+
+async def test_delivered_final_video_stays_out_of_pending_assets_across_turns(state):
+    from assets.exposure import deliverable_asset_ids
+    from models.message import FilePart, FileRelation
+
+    async with database.get_db_session() as db:
+        for asset_id in ("shown-clip", "pending-clip"):
+            db.add(FileAsset(id=asset_id, user_id="u1", workspace_id="w1", session_id="s1",
+                             name=f"{asset_id}.mp4", oss_key=f"assets/u1/{asset_id}.mp4",
+                             mime="video/mp4", size=16, status="ready", source="agent",
+                             created_at=runtime.now()))
+    assert set(await deliverable_asset_ids("u1", "s1")) == {"shown-clip", "pending-clip"}
+    prompt = await create_user_message("s1", "Make a clip", user_id="u1")
+    reply = await create_assistant_message("s1", prompt.id, user_id="u1")
+    await save_part(FilePart(message_id=reply.id, session_id="s1", asset_id="shown-clip",
+                             relation=FileRelation(kind="video_final", role="final")),
+                    is_new=True, user_id="u1")
+    assert await deliverable_asset_ids("u1", "s1") == ("pending-clip",)
+    await create_user_message("s1", "Start a new topic", user_id="u1")
+    assert await deliverable_asset_ids("u1", "s1") == ("pending-clip",)

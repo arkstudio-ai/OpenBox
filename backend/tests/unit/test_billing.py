@@ -513,3 +513,33 @@ async def test_usage_and_summary_reject_invalid_date_filters(account, params):
 def test_date_filter_respects_daylight_saving_time(day, hours):
     bounds = usage_date_range(day, day, "America/New_York")
     assert (bounds.end - bounds.start).total_seconds() == hours * 3600
+
+
+def test_missing_cache_details_survive_normalizing_and_persisting_the_step():
+    from agent.context.token_accounting import step_token_usage
+    for details, expected in (({}, None), ({"cached_tokens": 0}, 0), ({"cached_tokens": 50}, 50)):
+        usage = normalize_usage({"prompt_tokens": 120, "completion_tokens": 4, "prompt_tokens_details": details})
+        assert usage.get("cache_read") == expected
+        assert normalize_usage(usage) == usage
+        assert step_token_usage(usage).model_dump().get("cache_read") == expected
+    writes = normalize_usage({"input_tokens": 20, "cache_creation_input_tokens": 80})
+    assert writes.get("cache_read") is None
+    assert writes["input"] == 100 and writes["cache_write"] == 80
+    assert normalize_usage(writes) == writes
+    legacy = normalize_usage({"input": 100, "cache": 30})
+    assert legacy["cache"] == 30 and "cache_read" not in legacy and "cache_write" not in legacy
+    assert normalize_usage(legacy) == legacy
+    assert quote("gpt-5.6-sol", legacy).credits == quote("gpt-5.6-sol", {**legacy, "cache_read": 30}).credits
+
+
+def test_stream_cache_breakdown_survives_a_cumulative_chunk_without_details():
+    from agent.model.adapter import ChannelRun
+    channel = ChannelRun(None, SimpleNamespace(normalize_usage=normalize_usage), "litellm")
+    usage = {}
+    channel.merge_usage(usage, {"prompt_tokens": 120, "prompt_tokens_details": {"cached_tokens": 50}})
+    channel.merge_usage(usage, {"prompt_tokens": 120, "completion_tokens": 3})
+    assert usage["cache_read"] == usage["cache"] == 50 and usage["total"] == 123
+    channel.merge_usage(usage, {"prompt_tokens": 120, "prompt_tokens_details": {"cached_tokens": 0}})
+    assert usage["cache_read"] == usage["cache"] == 0
+    channel.merge_usage(usage, {"prompt_tokens": 40, "completion_tokens": 3})
+    assert "cache_read" not in usage and usage["cache"] == 0

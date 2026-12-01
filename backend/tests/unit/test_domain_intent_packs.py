@@ -25,6 +25,18 @@ def _tool(tool_id: str, **kwargs) -> ToolInfo:
     return ToolInfo(id=tool_id, description=f"Use {tool_id}.", parameters=_Args, execute=_execute, **kwargs)
 
 
+@pytest.mark.parametrize("text,expected", [
+    ("17 加 25 等于多少", False), ("把上一条视频再发给我", True),
+    ("上一份成品", True), ("Show that clip again", True), ("导出这份文件", True),
+    ("请再发一次", True), ("帮我重发验证码", False),
+])
+def test_delivery_can_be_requested_after_the_final_card(text, expected):
+    plan = portable_plan(build_eligible_catalog({name: _tool(name) for name in
+        ("share_file", "image_to_pdf", "capability_search")}), agent_name="build",
+        signals=ExposureSignals(user_task_text=text))
+    assert ("share_file" in plan.direct_ids) is expected
+
+
 def test_production_declarations_keep_the_pack_order_and_recovery_priority():
     table = registered_intent_packs()
     assert table.names == ("planning", "efficiency", "research", "browser", "vision", "delivery",

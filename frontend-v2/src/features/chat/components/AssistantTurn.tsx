@@ -10,7 +10,7 @@ import { useTranslation } from "react-i18next"
 import type { MessageWithParts } from "@/shared/types/api"
 import { buildAssistantContentView } from "../lib/content-view"
 import { buildCompactionViews, isCompactionMessage } from "../lib/compaction-view"
-import { assistantMessageMeta, buildTurnView, type AssistantTurnMeta, type AssistantTurnOrigin } from "../lib/turn-view"
+import { assistantMessageMeta, buildTurnView, turnUsage, type AssistantTurnMeta, type AssistantTurnOrigin } from "../lib/turn-view"
 import { assistantActivity } from "../lib/assistant-activity"
 import { hideInternalIds } from "../lib/assistant-text"
 import { cn } from "@/shared/lib/cn"
@@ -194,7 +194,6 @@ function PersonaTurn({ messages, sessionId, meta, streaming, awaitingInput = fal
           sessionId={sessionId}
           messageId={content.finalMessageId ?? meta.messageId}
           content={finalText}
-          tokens={answer.meta.tokens}
           reaction={answer.meta.reaction}
           createdAt={answer.meta.createdAt}
           streaming={answer.streaming}
@@ -212,6 +211,7 @@ function WorkTurn({ messages, sessionId, meta, streaming, awaitingInput = false,
   const mainAssistant = useMainAssistant(sessionId)
   const replyMessages = useMemo(() => messages.filter((message) => !isCompactionMessage(message)), [messages])
   const compactions = useMemo(() => buildCompactionViews(messages, streaming), [messages, streaming])
+  const usage = useMemo(() => turnUsage(replyMessages), [replyMessages])
   const parts = useMemo(() => replyMessages.flatMap((message) => message.parts), [replyMessages])
   const view = useMemo(() => buildTurnView(parts), [parts])
   const content = useMemo(
@@ -341,7 +341,7 @@ function WorkTurn({ messages, sessionId, meta, streaming, awaitingInput = false,
         sessionId={sessionId}
         messageId={content.finalMessageId ?? meta.messageId}
         content={content.finalText}
-        tokens={answer.meta.tokens}
+        usage={usage}
         reaction={answer.meta.reaction}
         createdAt={answer.meta.createdAt}
         streaming={answer.streaming}

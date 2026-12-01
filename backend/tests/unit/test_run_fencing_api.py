@@ -254,6 +254,21 @@ async def test_session_fields_are_fenced_but_token_counters_are_not(state):
     assert saved.agent == "plan" and saved.token_usage["total"] == 7
 
 
+async def test_session_cache_breakdown_requires_receipts_for_every_step(state):
+    from models.message import TokenUsage
+    from session.session import update_session_tokens
+    async def add(read_tokens):
+        await update_session_tokens("s1", TokenUsage(input=100, total=100, cache=read_tokens or 0,
+                                    cache_read=read_tokens), user_id="u1")
+        return (await read(Session, "s1")).token_usage
+
+    assert (await add(0))["cache_read"] == 0
+    assert (await add(40))["cache_read"] == 40
+    assert "cache_read" not in await add(None)
+    partial = await add(10)
+    assert partial["cache"] == 50 and "cache_read" not in partial
+
+
 async def test_revoke_signals_only_that_run_and_arms_nothing_for_later_runs(state):
     first_run, second_run = uuid4().hex, uuid4().hex
     first = status.register_run("s1", first_run)

@@ -23,6 +23,7 @@ def project_messages(
     tool_replay_names: Mapping[str, str] | None = None,
     provider_replay_by_message: Mapping[str, list[dict]] | None = None,
     user_prefixes: Mapping[str, str] | None = None,
+    user_positions: dict[str, int] | None = None,
 ) -> list[dict]:
     """Convert internal messages to LLM API format.
 
@@ -54,6 +55,8 @@ def project_messages(
         if role == "user":
             user_msg = _project_user(msg, parsed, user_id, user_prefixes)
             if user_msg is not None:
+                if user_positions is not None:
+                    user_positions[msg.id] = len(result)
                 result.append(user_msg)
 
         elif role == "assistant":

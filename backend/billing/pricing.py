@@ -104,6 +104,13 @@ def long_context_cutoff(model_id: str) -> int | None:
     return cutoff if type(cutoff) is int and cutoff > 0 else None
 
 
+def priced_cache_reads(usage: dict) -> int:
+    """Legacy combined-only receipts were priced as reads. Keep that estimate out of telemetry."""
+    if usage.get("cache_read") is None and usage.get("cache_write") is None:
+        return int(usage.get("cache") or 0)
+    return int(usage.get("cache_read") or 0)
+
+
 def quote(model_id: str, usage: dict, *, at: datetime | None = None, rates: dict | None = None) -> Quote:
     at = at or datetime.now(timezone.utc)
     if at.tzinfo is None:
@@ -135,7 +142,7 @@ def quote(model_id: str, usage: dict, *, at: datetime | None = None, rates: dict
             if not price.is_finite() or price < 0:
                 raise ValueError("Invalid model rate")
             prices[key] = price * multiplier * fx * (Decimal("1.5") if key == "output" and long else 2 if long else 1)
-    read, write = usage.get("cache_read", 0), usage.get("cache_write", 0)
+    read, write = priced_cache_reads(usage), usage.get("cache_write", 0)
     hour, explicit = usage.get("cache_write_1h", 0), usage.get("cache_read_explicit", 0)
     counts = {"input": usage["input"] - read - write, "output": usage["output"],
               "cache_read": read - explicit, "cache_write": write - hour,

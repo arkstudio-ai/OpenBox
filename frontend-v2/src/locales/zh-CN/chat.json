@@ -317,6 +317,20 @@
     "voiceTranscript": "查看语音原话"
   },
   "meta": {
+    "usage": {
+      "chat": {
+        "charged": "聊天实扣",
+        "uncharged": "聊天计量（未扣）",
+        "recorded": "聊天计量",
+        "unpriced": "聊天待计价"
+      },
+      "media": {
+        "charged": "媒体实扣",
+        "uncharged": "媒体计量（未扣）",
+        "recorded": "媒体计量",
+        "unpriced": "媒体待计价"
+      }
+    },
     "copyReply": "复制",
     "copied": "已复制",
     "likeReply": "点赞",
@@ -336,7 +350,8 @@
     "model": "模型",
     "inputTokens": "输入词元",
     "outputTokens": "输出词元",
-    "cacheTokens": "缓存词元",
+    "cacheTokens": "缓存读写合计",
+    "cacheReadCoverage": "缓存读取 · {{reported}}/{{total}} 个步骤有明细",
     "cost": "消耗积分",
     "generationDuration": "生成用时",
     "totalDuration": "总用时",

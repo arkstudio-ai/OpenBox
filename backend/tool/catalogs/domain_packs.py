@@ -54,7 +54,13 @@ BROWSER = IntentPack(
 VISION = IntentPack("vision", ("view_image",), order=50)
 DELIVERY = IntentPack(
     "delivery", ("share_file", "image_to_pdf"),
-    when_requested=_mentions(r"下载|导出|交付|share file"),
+    when_requested=_mentions(
+        r"下载|导出|交付|^(?:请|麻烦)?(?:重发|再发)(?:一[次遍份]|给我)?[吧。！! ]*$|"
+        r"(?:重发|再发).{0,8}(?:视频|成片|图片|文件|成品)|"
+        r"(?:上一[个条份张部段]|刚才的|之前的)(?:视频|成片|成品|图片|文件)|"
+        r"\b(?:share file|resend|(?:send|show|share) (?:it|that (?:clip|video|file|image)) again)\b",
+        re.IGNORECASE,
+    ),
     when_active=lambda signals: bool(signals.deliverable_asset_ids),
     order=60, precedence=1,
 )

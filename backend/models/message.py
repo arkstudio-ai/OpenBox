@@ -69,6 +69,8 @@ class TokenUsage(BaseModel):
     input: int = 0
     output: int = 0
     cache: int = 0
+    cache_read: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    cache_write: int | None = Field(default=None, exclude_if=lambda value: value is None)
     total: int = 0
     limit: int = 0
     cost: float = 0.0

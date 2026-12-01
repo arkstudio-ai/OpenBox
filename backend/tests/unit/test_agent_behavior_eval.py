@@ -364,7 +364,7 @@ def test_metric_extraction():
         # The same step retried: counts once, the retry's calls replace the failed attempt's.
         provider_call("m2", tc("bash"), usage={"input": 50, "output": 5}),
         provider_call("m2", tc("capability_search"), tc("question"), tc("web_search", invalid=True, known=False),
-                      usage={"input": 120, "output": 20, "total": 140}),
+                      usage={"input": 120, "output": 20, "total": 140, "cache": 75, "cache_read": 50, "cache_write": 25}),
         provider_call("m3", tc("write", '{"file_path": "x"}{"file_path": "y"}'), tc("made_up", invalid=True, known=False),
                       usage={"input": 10, "output": 1, "total": 11}),
         provider_call("child", tc("read"), main=False, session="s2", usage={"input": 30, "output": 3, "total": 33}),
@@ -394,6 +394,10 @@ def test_metric_extraction():
     assert metrics.repeated_skill_loads == 2
     assert metrics.output_tokens == 10 + 5 + 20 + 1 + 3 + 2
     assert metrics.total_tokens == 110 + 55 + 140 + 11 + 33 + 7
+    receipts = metrics.prompt_usage_by_request
+    assert len(receipts) == len(calls)
+    assert receipts[2] == {"main": True, "input": 120, "cache_read": 50, "cache_write": 25}
+    assert receipts[4] == {"main": False, "input": 30, "cache_read": None, "cache_write": None}
     assert metrics.subagent_requests == 1
 
 
@@ -501,6 +505,22 @@ def test_summary_table_covers_every_task():
                      {"task": "skipped_c", "skipped": "needs a desktop"}]}
     table = ev.summary_table(data)
     assert "files_a" in table and "human" in table and "skipped: needs a desktop" in table
+
+
+def test_cache_coverage_counts_attempts_and_uses_only_reported_input():
+    measured = run("cache_test")
+    measured["metrics"]["prompt_usage_by_request"] = [
+        {"main": True, "input": 100, "cache_read": 0},
+        {"main": True, "input": None, "cache_read": None},
+        {"main": False, "input": 500, "cache_read": None},
+        {"main": True, "input": 300, "cache_read": 200, "cache_write": 100},
+    ]
+    report = ev.aggregate([measured])
+    assert report["cache_read_requests_reported"] == 2
+    assert report["cache_requests_observed"] == 4
+    assert report["cache_read_token_rate"] == 0.5
+    measured["metrics"]["prompt_usage_by_request"] = []
+    assert ev.aggregate([measured])["cache_read_token_rate"] is None
 
 
 # -- the local sandbox ------------------------------------------------------------------

@@ -38,11 +38,17 @@ def normalize_usage(raw: Any) -> dict[str, int]:
             raise ValueError("Invalid token count")
         return int(value)
 
-    read = number(u["cache_read"] if "cache_read" in u else (
-        u.get("cache_read_input_tokens") or u.get("prompt_cache_hit_tokens")
-        or details.get("cached_tokens") or u.get("cache")))
-    write = number(u.get("cache_creation_input_tokens") or details.get("cache_creation_tokens")
-                   or details.get("cache_write_tokens") or u.get("cache_write"))
+    # An explicit zero is a measured cold read. An omitted bucket stays absent
+    # through re-normalization, billing, request capture and evaluation.
+    raw_read = next((value for value in (
+        u.get("cache_read"), u.get("cache_read_input_tokens"), u.get("prompt_cache_hit_tokens"),
+        details.get("cached_tokens"),
+    ) if value is not None), None)
+    raw_write = next((value for value in (
+        u.get("cache_creation_input_tokens"), details.get("cache_creation_tokens"),
+        details.get("cache_write_tokens"), u.get("cache_write"),
+    ) if value is not None), None)
+    read, write = number(raw_read), number(raw_write)
     hour = number(creation.get("ephemeral_1h_input_tokens") or u.get("cache_write_1h"))
     write = max(write, hour + number(creation.get("ephemeral_5m_input_tokens")))
     explicit = number(u.get("cache_read_explicit") or u.get("cache_read_input_tokens"))
@@ -52,8 +58,14 @@ def normalize_usage(raw: Any) -> dict[str, int]:
         "cache_read_input_tokens" in u or "cache_creation_input_tokens" in u
     ):
         inp += read + write
-    if read + write > inp or hour > write or explicit > read:
+    # Legacy stored messages can have a combined count with no breakdown.
+    combined = max(read + write, number(u.get("cache")))
+    if combined > inp or hour > write or explicit > read:
         raise ValueError("Cache tokens exceed inclusive input tokens")
-    return {"input": inp, "output": out, "total": inp + out, "cache": read + write,
-            "cache_read": read, "cache_write": write, "cache_write_1h": hour,
+    write_reported = raw_write is not None or write > 0 or any(
+        creation.get(k) is not None for k in ("ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens"))
+    return {"input": inp, "output": out, "total": inp + out, "cache": combined,
+            **({"cache_read": read} if raw_read is not None else {}),
+            **({"cache_write": write} if write_reported else {}),
+            "cache_write_1h": hour,
             "cache_read_explicit": explicit}

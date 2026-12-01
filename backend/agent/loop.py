@@ -128,7 +128,7 @@ from agent.context.request_messages import (  # noqa: F401 - re-exported for cal
     _insert_todo_notices,
     _insert_todo_pacing,
     _legacy_tool_aliases,
-    _prepend_to_last_user,
+    _prepend_to_user,
     _recent_exchange,
     _resolve_history_tool_names,
     _visible_text,
@@ -1500,6 +1500,7 @@ async def _build_projected_llm_messages(
     todo_notices: Sequence[str] = (),
     for_compaction: bool = False,
     pending_message_id: str | None = None,
+    prepare_transition: bool = False,
 ) -> list[dict]:
     """Build the provider payload from the exact frozen prefix."""
     request_material = r.step_request
@@ -1519,6 +1520,16 @@ async def _build_projected_llm_messages(
     if r.assistant_view is not None:
         projected_messages = await r.kind_policy.project_history(
             r.assistant_view, projected_messages, ctx=r.ctx, for_compaction=for_compaction)
+    if prepare_transition and not for_compaction:
+        for index, message in enumerate(projected_messages):
+            if message.id == r.last_user.id and message.role == "user":
+                new_part = await _persist_plan_transition(r, message)
+                if new_part is not None:
+                    # Preflight started with the prefix before the write. Dispatch
+                    # reads the committed part from its own fenced surface.
+                    projected_messages = list(projected_messages)
+                    projected_messages[index] = message.model_copy(update={"parts": [*message.parts, new_part]})
+                break
     if not for_compaction:
         r.ctx._history_view = tuple(projected_messages)
     request_material.transient_context_present = history_needs_refresh(projected_messages)
@@ -1550,48 +1561,32 @@ async def _build_projected_llm_messages(
         accepted_times = await _accepted_time_prefixes(
             projected_messages, user_id=r.user_id,
             timezone_name=r.device_locale.timezone, accepted_at=r.inbox_accepted_at)
-    project = functools.partial(
-        _to_llm_messages,
+    user_positions = {}
+    result = _to_llm_messages(
+        projected_messages,
         user_id=r.user_id,
         tool_replay_names=history_tool_names,
         provider_replay_by_message=provider_replay_by_message,
         memory_projection_verified=True,
         projected_kind=r.kind_policy.kind if r.assistant_view is not None else None,
-        user_prefixes=accepted_times,
+        user_prefixes=accepted_times, user_positions=user_positions,
     )
-    result = project(projected_messages)
     if not for_compaction:
         r.context_stall.capture_projection(result)
     # Before any reminder, so the recall block keeps one position
     # while this turn's steps add messages after it. Compaction
     # never sees it: a summary must not outlive a later forget.
     if not for_compaction:
-        for contribution in request_material.contributions:
-            if contribution.fragment:
-                result = _prepend_to_last_user(result, contribution.fragment)
-    if not for_compaction:
-        async for revision_fragment in revision_fragments(r.last_user, r.ctx):
-            result = _prepend_to_last_user(result, revision_fragment)
-    # Reminder persistence (plan transitions) happens before the
-    # final checkpoint on the sizing pass below. Re-running this
-    # builder against the checkpointed prefix is then read-only.
-    if not for_compaction and (r.step > 1 or r.agent_def.name == "plan" or (
-        r.agent_def.name == "build" and r.step_request.previous_agent == "plan"
-    )):
-        finished_id = r.last_finished.id if r.last_finished else None
-        result = await _insert_reminders(
-            result,
-            r.agent_def,
-            last_finished_id=finished_id if r.step > 1 else None,
-            session=r.session,
-            prev_agent=r.step_request.previous_agent,
-            sandbox=r.sandbox,
-            last_user_msg_id=r.last_user.id,
-            user_id=r.user_id,
-            run_fence=r.run_fence,
-            preparation_step=r.step,
-            own_request_index=(await _own_request_index(r, projected_messages, result, project)
-                               if r.step > 1 else None),
+        input_position = user_positions.get(r.last_user.id)
+        if input_position is not None:
+            fragments = [c.fragment for c in request_material.contributions if c.fragment]
+            fragments.extend([text async for text in revision_fragments(r.last_user, r.ctx) if text])
+            if fragments:
+                result = _prepend_to_user(result, input_position, "\n\n".join(reversed(fragments)))
+    if not for_compaction and r.step > 1:
+        result = _insert_reminders(
+            result, last_finished_id=r.last_finished.id if r.last_finished else None,
+            own_request_index=await _own_request_index(r, result, user_positions),
         )
     result = _insert_todo_notice_snapshot(result, todo_notices)
     if not for_compaction:
@@ -1623,6 +1618,50 @@ async def _build_projected_llm_messages(
     return result
 
 
+async def _plan_transition_text(agent_name, previous_agent, *, session, sandbox, user_id="default",
+                                run_fence=None, preparation_step=0) -> str | None:
+    entering = agent_name == "plan" and previous_agent != "plan"
+    leaving = (agent_name == "build" and previous_agent == "plan"
+               and getattr(session, "memory_policy", None) != "assistant_isolated")
+    if not (entering or leaving):
+        return None
+    from agent.prompts.plan import build_plan_reminder, build_switch_reminder
+    from sandbox.plan_preparation import prepare_plan_file
+    from session.session import plan_path_for
+
+    path = await plan_path_for(session)
+    if entering and not path:
+        path = "/workspace/.openbox/plans/plan.md"
+    exists = False
+    if path and sandbox:
+        exists = await prepare_plan_file(sandbox, path=path, session_id=session.id,
+            user_id=user_id, create_directory=entering, step=preparation_step, run_fence=run_fence)
+    if entering:
+        return build_plan_reminder(path, plan_exists=exists)
+    return build_switch_reminder(path) if exists else None
+
+
+async def _persist_plan_transition(r: _Run, message: MessageWithParts) -> TextPart | None:
+    """Write the transition once. Sizing, dispatch and retry then project that same part."""
+    name = r.agent_def.name
+    reminder = await _plan_transition_text(name, r.step_request.previous_agent, session=r.session,
+        sandbox=r.sandbox, user_id=r.user_id, run_fence=r.run_fence, preparation_step=r.step)
+    if not reminder:
+        return
+    from agent.prompts.plan import BUILD_SWITCH_PROMPT, PLAN_MODE_OPENING
+    legacy_opening = PLAN_MODE_OPENING if name == "plan" else BUILD_SWITCH_PROMPT
+    for part in message.parts:
+        data = part if isinstance(part, dict) else part.model_dump()
+        if (data.get("type") == "text" and data.get("synthetic") and not data.get("ignored")
+                and ((data.get("origin_ref") or {}).get("plan_transition") == name
+                     or (data.get("text") or "").startswith(legacy_opening))):
+            return
+    part = TextPart(text=reminder, synthetic=True, message_id=message.id,
+                    session_id=r.session_id, origin_ref={"plan_transition": name})
+    await save_part(part, is_new=True, user_id=r.user_id, run_fence=r.run_fence)
+    return part
+
+
 async def _measure_tool_payload(r: _Run) -> "_StepFlow | None":
     """Project the history when it is sized up front, and enforce and log the tool payload budget.
 
@@ -1630,13 +1669,15 @@ async def _measure_tool_payload(r: _Run) -> "_StepFlow | None":
     hard limits are enforced here, before any provider request.
     """
     request_material = r.step_request
+    plan_transition = ((r.agent_def.name == "plan" and request_material.previous_agent != "plan")
+                       or (r.agent_def.name == "build" and request_material.previous_agent == "plan"))
     # Size the request we will checkpoint, rather than projecting the
     # entire history once for preflight and again before dispatch.
     # Plan transitions retain preflight: their reminder preparation
     # can append a synthetic Event before the candidate is frozen.
     provider_step = r.provider_step
     request_material.single_candidate = (
-        not request_material.compaction_pending and bool(provider_step.tools) and (
+        not plan_transition and not request_material.compaction_pending and bool(provider_step.tools) and (
             (r.assistant_view is not None and r.kind_policy.single_candidate(r.assistant_view))
             or (r.session.kind == "normal" and r.agent_def.name == "build"
                 and r.step_request.previous_agent != "plan")
@@ -1648,6 +1689,7 @@ async def _measure_tool_payload(r: _Run) -> "_StepFlow | None":
     if not request_material.single_candidate:
         request_material.llm_messages = await _build_projected_llm_messages(r,
             request_material.model_surface, todo_notices=request_material.todo_notice_snapshot,
+            prepare_transition=plan_transition,
             for_compaction=bool(request_material.compaction_pending),
         )
 
@@ -3038,72 +3080,18 @@ async def _run_trigger_id(r: _Run) -> str | None:
     return await memoized(("run_trigger", r.session_id, r.lease.run_id, r.lease.generation), read)
 
 
-async def _own_request_index(r: _Run, projected_messages, messages: list[dict], project) -> int | None:
-    """Where the run's own triggering message is in ``messages`` when it follows the last assistant one.
-
-    The queued-message reminder wraps the user messages after the last
-    assistant message. A compaction that keeps the newest request after its
-    summary puts the run's own request there, and it is not a queued message.
-    ``project`` is the projection that built ``messages``. The trigger is
-    read only when such a message is there to be wrapped.
-    """
-    last_assistant = max((i for i, message in enumerate(messages) if message.get("role") == "assistant"),
-                         default=-1)
-    if last_assistant < 0 or not any(_queued_request(message) for message in messages[last_assistant + 1:]):
+async def _own_request_index(r: _Run, messages: list[dict], user_positions: dict[str, int]) -> int | None:
+    """Find the Driver's trigger among the actual user inputs after the last assistant step."""
+    last = max((i for i, msg in enumerate(messages) if msg.get("role") == "assistant"), default=-1)
+    if last < 0 or not any(_queued_request(msg) for msg in messages[last + 1:]):
         return None
-    trigger = await _run_trigger_id(r)
-    position = next((i for i, message in enumerate(projected_messages) if message.id == trigger), None)
-    if position is None:
-        return None
-    later = projected_messages[position + 1:]
-
-    def tool_step(message) -> bool:
-        role = message.role if isinstance(message.role, str) else message.role.value
-        return role == "assistant" and getattr(message, "error", None) is None and any(
-            (part.get("type") if isinstance(part, dict) else getattr(part, "type", None)) == "tool"
-            for part in message.parts or ())
-    # A tool step of this run follows its request: the request is not after the
-    # last assistant message (and its tail is not worth projecting again).
-    if any(tool_step(message) for message in later):
-        return None
-    tail = project(projected_messages[position:])
-    if len(tail) != len(project(later)) + 1:
-        return None  # the request projects to no message of its own
-    index = len(messages) - len(tail)
-    own = str(tail[0].get("content") or "")
-    if index <= last_assistant or not str(messages[index].get("content") or "").endswith(own):
-        return None
-    return index
+    return user_positions.get(await _run_trigger_id(r))
 
 
-async def _insert_reminders(
-    messages: list[dict],
-    agent_def: AgentDef,
-    last_finished_id: str | None = None,
-    session=None,
-    prev_agent: str | None = None,
-    sandbox=None,
-    last_user_msg_id: str | None = None,
-    user_id: str = "default",
-    run_fence: tuple[str, str, int] | None = None,
-    preparation_step: int = 0,
-    own_request_index: int | None = None,
-) -> list[dict]:
-    """Insert system-reminder tags into user messages.
-
-    Matching opencode's pattern:
-    - On step > 1, wrap queued user messages (sent after lastFinished)
-      with <system-reminder> tags that say "The user sent the following message..."
-      The run's own request is never one (``own_request_index``, from
-      ``_own_request_index``), even where a compaction leaves it after its summary.
-    - Add structured plan mode prompts (5-phase workflow or ongoing reminder)
-    - Add plan→build transition prompt when switching agents
-    """
-    if not messages:
-        return messages
-
+def _insert_reminders(messages: list[dict], *, last_finished_id: str | None,
+                      own_request_index: int | None) -> list[dict]:
+    """Wrap newly queued inputs, excluding the input that triggered this run."""
     result = list(messages)
-
     # Wrap queued user messages after the last assistant message with system-reminder
     # (matching opencode's ephemeral wrapping of queued user messages)
     if last_finished_id:
@@ -3131,104 +3119,6 @@ async def _insert_reminders(
                             "Please address this message and continue with your tasks.\n"
                             "</system-reminder>"
                         )
-
-    # Plan→Build transition: inject build switch prompt
-    # Only inject when plan file actually exists; skip entirely otherwise
-    if (agent_def and agent_def.name == "build" and prev_agent == "plan"
-            and getattr(session, "memory_policy", None) != "assistant_isolated"):
-        from agent.prompts.plan import build_switch_reminder
-        pp = ""
-        if session:
-            from session.session import plan_path_for
-            pp = await plan_path_for(session)
-
-        plan_file_exists = False
-        if pp and sandbox:
-            from sandbox.plan_preparation import prepare_plan_file
-            plan_file_exists = await prepare_plan_file(sandbox, path=pp,
-                session_id=session.id, user_id=user_id, create_directory=False,
-                step=preparation_step, run_fence=run_fence)
-
-        if plan_file_exists:
-            reminder = build_switch_reminder(pp)
-            # Persist as synthetic TextPart (matching opencode experimental path)
-            if last_user_msg_id and session:
-                from models.message import TextPart
-                from session.session import save_part, check_message_has_synthetic_text
-                from core.identifier import ascending
-                has_synthetic_reminder = await check_message_has_synthetic_text(last_user_msg_id)
-                if not has_synthetic_reminder:
-                    reminder_part = TextPart(
-                        id=ascending("part"),
-                        text=reminder,
-                        synthetic=True,
-                        session_id=session.id,
-                        message_id=last_user_msg_id,
-                    )
-                    await save_part(
-                        reminder_part,
-                        is_new=True,
-                        user_id=user_id,
-                        run_fence=run_fence,
-                    )
-
-            for i in range(len(result) - 1, -1, -1):
-                if result[i].get("role") == "user":
-                    result[i] = dict(result[i])
-                    result[i]["content"] = result[i].get("content", "") + "\n\n" + reminder
-                    break
-
-    # Plan mode entry: inject full 5-phase workflow on the FIRST plan step only.
-    # opencode does NOT inject any reminder on subsequent plan steps.
-    elif agent_def and agent_def.name == "plan" and prev_agent != "plan":
-        from agent.prompts.plan import build_plan_reminder
-
-        pp = ""
-        if session:
-            from session.session import plan_path_for
-            pp = await plan_path_for(session)
-        if not pp:
-            pp = "/workspace/.openbox/plans/plan.md"
-
-        # Check if plan file already exists in sandbox (e.g. re-entering plan mode)
-        plan_exists = False
-        if sandbox:
-            from sandbox.plan_preparation import prepare_plan_file
-            plan_exists = await prepare_plan_file(sandbox, path=pp,
-                session_id=session.id if session else "", user_id=user_id,
-                create_directory=True, step=preparation_step, run_fence=run_fence)
-
-        reminder = build_plan_reminder(pp, plan_exists=plan_exists)
-
-        # Persist as synthetic TextPart (matching opencode experimental path)
-        if last_user_msg_id and session:
-            from models.message import TextPart
-            from session.session import save_part
-            from core.identifier import ascending
-            # Check if already persisted (avoid duplicates on re-entry)
-            from session.session import check_message_has_synthetic_text
-            has_synthetic_reminder = await check_message_has_synthetic_text(last_user_msg_id)
-            if not has_synthetic_reminder:
-                reminder_part = TextPart(
-                    id=ascending("part"),
-                    text=reminder,
-                    synthetic=True,
-                    session_id=session.id,
-                    message_id=last_user_msg_id,
-                )
-                await save_part(
-                    reminder_part,
-                    is_new=True,
-                    user_id=user_id,
-                    run_fence=run_fence,
-                )
-
-        # Still modify in-memory content for THIS iteration
-        for i in range(len(result) - 1, -1, -1):
-            if result[i].get("role") == "user":
-                result[i] = dict(result[i])
-                result[i]["content"] = result[i].get("content", "") + "\n\n" + reminder
-                break
 
     # Strip internal metadata before returning to LLM
     for msg in result:

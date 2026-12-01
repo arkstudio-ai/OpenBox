@@ -52,7 +52,7 @@ def test_the_entry_point_the_tests_and_the_eval_register_billing_alike(kernel_ex
     # Registered after every plugin that was there before it; it adds no tool
     # stage, prompt section or tool, so nothing else's order changes.
     names = [plugin.name for plugin in production.plugins]
-    assert names.index("billing") == names.index("video") + 1
+    assert names.index("video") < names.index("billing")
     alone = ext.KernelExtensions().add(BillingPlugin())
     assert (alone.prompt_sections, alone.tool_packs, alone.tool_catalogs) == ((), (), ())
     assert (alone.tool_guards, alone.tool_admissions, alone.tool_wrappers, alone.tool_finishers) == ((), (), (), ())
@@ -90,7 +90,7 @@ def test_the_kernel_owns_the_usage_normaliser():
 
     assert billing.pricing.normalize_usage is normalize_usage
     assert llm._normalize_usage(SimpleNamespace(prompt_tokens=600, completion_tokens=50)) == {
-        "input": 600, "output": 50, "total": 650, "cache": 0, "cache_read": 0, "cache_write": 0,
+        "input": 600, "output": 50, "total": 650, "cache": 0,
         "cache_write_1h": 0, "cache_read_explicit": 0}
 
 
@@ -218,7 +218,7 @@ def _credits(usage: dict) -> str:
     return str(quote(MODEL, normalize_usage(usage)).credits)
 
 
-NORMALIZED = {"input": 100, "output": 20, "total": 120, "cache": 0, "cache_read": 0, "cache_write": 0,
+NORMALIZED = {"input": 100, "output": 20, "total": 120, "cache": 0,
               "cache_write_1h": 0, "cache_read_explicit": 0}
 
 

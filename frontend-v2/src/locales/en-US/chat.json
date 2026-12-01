@@ -317,6 +317,20 @@
     "voiceTranscript": "View voice transcript"
   },
   "meta": {
+    "usage": {
+      "chat": {
+        "charged": "Chat charged",
+        "uncharged": "Chat metered (not charged)",
+        "recorded": "Chat usage",
+        "unpriced": "Chat unpriced"
+      },
+      "media": {
+        "charged": "Media charged",
+        "uncharged": "Media metered (not charged)",
+        "recorded": "Media usage",
+        "unpriced": "Media unpriced"
+      }
+    },
     "copyReply": "Copy",
     "copied": "Copied",
     "likeReply": "Good response",
@@ -336,7 +350,8 @@
     "model": "Model",
     "inputTokens": "Input tokens",
     "outputTokens": "Output tokens",
-    "cacheTokens": "Cached tokens",
+    "cacheTokens": "Total cache reads and writes",
+    "cacheReadCoverage": "Cache reads · {{reported}}/{{total}} steps reported",
     "cost": "Credits used",
     "generationDuration": "Generating for",
     "totalDuration": "Total time",

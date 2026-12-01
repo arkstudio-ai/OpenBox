@@ -176,5 +176,9 @@ def test_usage_of_several_calls_adds_counts_cost_and_exact_credits():
     assert combined == {"input": 15, "output": 3, "total": 18, "cache": 4, "cache_read": 4,
                         "cost": pytest.approx(0.3), "credits": "0.30"}
     assert compaction._combined_usage({}, second) == second
+    partial = compaction._combined_usage({**first, "cache_read_explicit": 3},
+        {"input": 5, "cache_write": 2, "cache_write_1h": 2, "cache": 2})
+    assert partial["cache"] == 6 and "cache_read" not in partial and "cache_write" not in partial
+    assert "cache_read_explicit" not in partial and "cache_write_1h" not in partial
     assert compaction._combined_usage({"input": 1, "credits": None}, {"input": 2})["credits"] is None
     assert compaction._combined_usage({"input": 1, "credits": "0.5"}, {"input": 2, "credits": None})["credits"] == "0.5"

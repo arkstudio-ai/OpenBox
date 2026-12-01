@@ -540,6 +540,7 @@ class RunMetrics:
     total_tokens: int = 0
     subagent_requests: int = 0
     first_step_tools: list[str] = field(default_factory=list)
+    prompt_usage_by_request: list[dict] = field(default_factory=list)
 
 
 def _bad_json(raw) -> bool:
@@ -577,6 +578,12 @@ def extract_metrics(calls: list[ProviderCall], tool_parts: list[dict], registry_
             if request.tool_calls:
                 # A retried request replaces what the failed attempt emitted.
                 per_step[request.message_id] = list(request.tool_calls)
+        # Preserve retries and child calls individually. The adapters report
+        # inclusive input and disjoint reads/writes; a missing receipt stays unknown.
+        metrics.prompt_usage_by_request.append({
+            "main": request.main, "input": request.usage.get("input"),
+            "cache_read": request.usage.get("cache_read"), "cache_write": request.usage.get("cache_write"),
+        })
         metrics.output_tokens += int((request.usage or {}).get("output") or 0)
         metrics.total_tokens += usage_total(request.usage)
     metrics.steps = len(order)
@@ -1177,9 +1184,16 @@ def aggregate(runs: list[dict]) -> dict:
     questions = sum(run["metrics"]["question_calls"] for run in measured)
     tokens = sum(run["metrics"]["total_tokens"] for run in measured)
     count = len(measured) or 1
+    receipts = [receipt for run in measured for receipt in run["metrics"].get("prompt_usage_by_request", ())]
+    reported = [receipt for receipt in receipts if receipt.get("cache_read") is not None]
+    reported_input = sum(receipt.get("input") or 0 for receipt in reported)
     return {
         "runs": len(measured),
         "judged": len(judged),
+        "cache_read_requests_reported": len(reported),
+        "cache_requests_observed": len(receipts),
+        "cache_read_token_rate": (sum(r["cache_read"] for r in reported) / reported_input
+                                  if reported_input else None),
         "pending_human": sum(1 for run in measured if run.get("completed") is None),
         "completed": sum(1 for run in judged if run["completed"]),
         "completion_rate": (sum(1 for run in judged if run["completed"]) / len(judged)) if judged else None,
@@ -1240,6 +1254,12 @@ def summary_table(result: dict) -> str:
                  f"calls/step={total['mean_tool_calls_per_step']:.2f} malformed={total['malformed_tool_calls']} "
                  f"tokens/run={total['total_tokens_per_run']:.0f} limit_hits={total['limit_hits']} errors={total['errors']}"
                  f" platform_errors={total['runs_with_platform_errors']}")
+    observed = total.get("cache_requests_observed", 0)
+    if observed:
+        rate = total.get("cache_read_token_rate")
+        displayed_rate = "n/a" if rate is None else f"{rate:.2%}"
+        lines.append(f"cache-read receipts={total['cache_read_requests_reported']}/{observed}"
+                     f" hit share of reported input={displayed_rate}")
     others = [model for model in total["models_used"] if model != result["model"]]
     if others:
         lines.append(f"WARNING: some requests used {others}, not {result['model']} (agent or session override)")

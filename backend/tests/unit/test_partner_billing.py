@@ -210,6 +210,17 @@ async def test_partner_session_video_quote_and_settlement(partner_config):
 
 # ─── /v1 account endpoints ───
 
+def test_usage_row_omits_unreported_cache_reads():
+    from api.v1.account import usage_row
+    event = SimpleNamespace(id="usage-cache", created_at=datetime(2026, 1, 1), session_id=None,
+                            kind="chat", model_id="m", credits=None, status="shadow", pricing={})
+    for fields in ({}, {"cache_read": 0}, {"cache_read": 12}):
+        event.tokens = {"input": 100, "output": 20, **fields}
+        quantity = usage_row(event, None)["quantity"]
+        assert ("cached_tokens" in quantity) == ("cache_read" in fields)
+        assert quantity.get("cached_tokens") == fields.get("cache_read")
+
+
 async def test_models_me_usage_and_summary(partner_config):
     uid, wid = await seed_scope()
     identity = key_identity(uid, wid)

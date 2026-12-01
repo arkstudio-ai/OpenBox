@@ -821,6 +821,15 @@ async def _add_step_tokens_locked(db, session_id: str, user_id: str, stored_usag
     """
     # Get or initialize cumulative usage
     cu = _stored_token_usage(stored_usage) or TokenUsage()
+    for bucket in ("cache_read", "cache_write"):
+        step = getattr(step_tokens, bucket)
+        previous = getattr(cu, bucket)
+        if not cu.total and not cu.input:
+            setattr(cu, bucket, step)
+        elif step is None or previous is None:
+            setattr(cu, bucket, None)
+        else:
+            setattr(cu, bucket, previous + step)
     cu.input += step_tokens.input
     cu.output += step_tokens.output
     cu.cache += step_tokens.cache
@@ -2245,18 +2254,3 @@ async def update_part_data(
     if run_fence is not None:
         payload["generation"] = run_fence[2]
     bus.publish(PART_UPDATED, payload)
-
-
-async def check_message_has_synthetic_text(message_id: str) -> bool:
-    """Check if a message already has a synthetic text part."""
-    async with get_db_session() as db:
-        result = await db.execute(
-            select(PartORM).where(
-                PartORM.message_id == message_id,
-                PartORM.type == "text",
-            )
-        )
-        for p in result.scalars().all():
-            if isinstance(p.data, dict) and p.data.get("synthetic"):
-                return True
-        return False

@@ -162,8 +162,9 @@ def usage_row(event: UsageEvent, task_id: str | None) -> dict:
     if event.kind in partner.LLM_KINDS:
         row["subkind"] = event.kind
         row["model_tier"] = part.get("tier")
-        row["quantity"] = {"input_tokens": tokens.get("input", 0), "output_tokens": tokens.get("output", 0),
-                           "cached_tokens": tokens.get("cache_read", 0)}
+        row["quantity"] = {"input_tokens": tokens.get("input", 0), "output_tokens": tokens.get("output", 0)}
+        if tokens.get("cache_read") is not None:
+            row["quantity"]["cached_tokens"] = tokens["cache_read"]
         row["ladder"] = part.get("ladder")
     elif event.kind == partner.VIDEO_KIND:
         row.update({"quality": part.get("quality"), "resolution": tokens.get("resolution") or part.get("resolution"),

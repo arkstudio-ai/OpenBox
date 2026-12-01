@@ -102,11 +102,11 @@ export function formatCost(usd: number): string {
 }
 
 /** Presentation only; settlement uses server-side Decimal and returns strings. */
-export function formatCredits(value: string | number | null | undefined): string {
+export function formatCredits(value: string | number | null | undefined, maximumFractionDigits?: number): string {
   if (value == null) return "—"
   const n = Number(value)
   if (!Number.isFinite(n)) return "—"
   return new Intl.NumberFormat(locale(), {
-    maximumFractionDigits: Math.abs(n) < 0.001 ? 12 : 6,
+    maximumFractionDigits: maximumFractionDigits ?? (Math.abs(n) < 0.001 ? 12 : 6),
   }).format(n)
 }

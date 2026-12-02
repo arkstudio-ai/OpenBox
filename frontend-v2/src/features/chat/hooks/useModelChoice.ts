@@ -39,6 +39,7 @@ export function useModelChoice({ sessionModel, sessionKey, fallback }: Options) 
 
   return {
     activeId: picked || sessionModel || fallback,
+    picked,
     pick: (id: string) => pickInStore(key, id),
   }
 }

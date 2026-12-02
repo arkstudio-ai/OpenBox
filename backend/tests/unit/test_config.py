@@ -68,10 +68,11 @@ def test_example_images_use_a_runninghub_model_that_runs_on_the_cn_site():
 def test_example_offers_no_retired_gpt_model_or_background_route():
     config = OpenBoxConfig(**_load_json(Path(__file__).parents[2] / "openbox.jsonc.example"))
     models = [config.model, config.mcp_filter_model, config.image_generation.model,
-              config.asset_description.model, config.voice.model, config.voice.summary_model,
+              config.voice.model, config.voice.summary_model,
               config.voice.turn_model or "", *[row.id for row in config.models]]
     assert not any("gpt" in model.lower() for model in models)
-    assert config.asset_description.model in {row.id for row in config.models}
+    assert "asset_description" not in config.model_dump()
+    assert "model" not in config.video_analysis.model_dump()
 
 
 def test_video_generation_defaults_to_wan_3_at_720p():

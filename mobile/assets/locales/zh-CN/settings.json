@@ -58,8 +58,9 @@
     }
   },
   "models": {
-    "defaultModel": "默认模型",
-    "defaultModelHint": "新对话默认使用。",
+    "platformDefault": "平台默认",
+    "defaultModel": "默认聊天模型",
+    "defaultModelHint": "用于新对话和跟随全局的制作任务。",
     "defaultAgent": "默认助手",
     "defaultAgentHint": "新对话使用的助手配置。",
     "imageProvider": "图片生成来源",

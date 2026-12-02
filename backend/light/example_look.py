@@ -86,7 +86,7 @@ async def read(row, ctx) -> str:
     output = readable(row)
     if output is None:
         raise ValueError("example has no picture")
-    model = caption_model(get_config())
+    model = caption_model(get_config(), getattr(ctx, "model_id", None))
     variants = reasoning_profile(model).variants
     variant = next((value for value in ("none", "off", "low") if value in variants), None)
     image = await _picture(str(output["oss_key"]))

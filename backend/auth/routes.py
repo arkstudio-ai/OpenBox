@@ -584,6 +584,8 @@ async def get_preferences(current_user: dict = Depends(get_current_user)):
 @router.put("/me/preferences")
 async def update_preferences(body: PreferencesUpdate, current_user: dict = Depends(get_current_user)):
     fields = {k: v for k, v in body.model_dump().items() if v is not None}
+    if "default_model" in body.model_fields_set:
+        fields["default_model"] = body.default_model or None
     # Portrait object references can only be written by the bounded avatar
     # upload endpoint, never supplied through arbitrary preference JSON.
     if isinstance(fields.get("extra"), dict):

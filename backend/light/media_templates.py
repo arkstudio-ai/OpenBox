@@ -219,12 +219,13 @@ def item(edition, family, *, private=False):
 
 
 def builtin_card(template_id):
-    from light.production_form import TEMPLATES
+    from light.production_form import TEMPLATES, template_duration
     if template_id not in _BUILTIN_VIDEO or template_id not in TEMPLATES["video"]:
         raise missing()
     title, file = _BUILTIN_VIDEO[template_id]
     key = BUILTIN_PREFIX + template_id
     return {"id": key, "example_id": key, "entry_id": "video", "title": title, "scene": "story",
+            "duration_sec": template_duration({"template": template_id}),
             "scene_label": taxonomy.taxonomy().scene_label("video", "story"), "status": "listed", "source": "builtin",
              "mime": "video/mp4", "media_url": f"/api/media-templates/sample/{template_id}/video" if file else None,
             "poster_url": f"/api/media-templates/sample/{template_id}/cover"}
@@ -236,8 +237,16 @@ async def catalog(entry_id, scene=None):
         query = _public_query().where(Family.entry_id == entry_id)
         if scene:
             query = query.where(Edition.scene == scene)
-        created = [item(edition, family) for edition, family in (await db.execute(
-            query.order_by(Edition.created_at.desc()))).all()]
+        editions = (await db.execute(query.order_by(Edition.created_at.desc()))).all()
+        durations = {}
+        if entry_id == "video" and editions:
+            asset_ids = [edition.source_asset_id for edition, _ in editions]
+            durations = {asset_id: meta.get("duration_sec") for asset_id, meta in (await db.execute(
+                select(FileAsset.id, FileAsset.meta).where(FileAsset.id.in_(asset_ids))
+            )).all() if isinstance(meta, dict)}
+        created = [{**item(edition, family), **({"duration_sec": seconds}
+                    if isinstance(seconds := durations.get(edition.source_asset_id), (int, float)) and 0 < seconds <= 180
+                    else {})} for edition, family in editions]
         legacy = (await db.scalars(select(LightExample).join(Import, Import.example_id == LightExample.id)
                                   .where(LightExample.entry_id == entry_id, LightExample.status == "active")
                                   .order_by(LightExample.rating.desc(), LightExample.created_at.desc()))).all()

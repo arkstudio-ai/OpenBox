@@ -339,7 +339,7 @@ async def _get_session_summary(job: dict) -> str:
                     await _update_summary_cache(job["id"], text, latest_msg_id)
                     return text
 
-    # Generate new summary using LLM (small/cheap model)
+    # Generate a summary with the model selected for this scheduled job.
     try:
         summary = await _generate_summary(messages, job)
         if summary:
@@ -370,12 +370,10 @@ async def _generate_summary(messages, job: dict) -> str:
     )
     llm_messages.append({"role": "user", "content": prompt})
 
-    # Summary model: deployment override > job model > deployment default.
-    # (The old hardcoded "openai/gpt-4o-mini" broke on deployments that never
-    # configured an OpenAI provider.)
+    from agent.model_resolve import resolve
     from core.config import get_config
     config = get_config()
-    model_id = config.cron_summary_model or job.get("model") or config.model
+    model_id, _ = resolve(job.get("model"), config, context="scheduled summary")
 
     summary = ""
     try:

@@ -113,6 +113,7 @@ export interface SendMessageVars {
   voiceMessage?: RecordedVoice
   text: string
   model?: string
+  modelSelected?: boolean
   /** null explicitly clears the conversation override. */
   variant?: string | null
   /** Video model for this turn; the backend records it on the session. */
@@ -132,6 +133,7 @@ export function sendPromptAsync(sessionId: string, vars: SendMessageVars) {
     text: vars.text,
     agent: vars.agent,
     model: vars.model,
+    model_selected: vars.modelSelected,
     video_model: vars.videoModel,
     video_resolution: vars.videoResolution,
     variant: vars.variant,

@@ -17,6 +17,7 @@ import { requestEffectAcknowledgeForSession } from "../stores/effect-acknowledge
 export interface SendOpts {
   voiceMessage?: RecordedVoice
   model?: string
+  modelSelected?: boolean
   variant?: string | null
   videoModel?: string
   videoResolution?: string
@@ -64,6 +65,7 @@ export function useSendChat(sessionId: string, submit?: SendRequest): (text: str
       const vars: SendMessageVars = {
         text: trimmed,
         model: choices.model,
+        modelSelected: choices.modelSelected,
         variant: choices.variant,
         videoModel: choices.videoModel,
         videoResolution: choices.videoResolution,

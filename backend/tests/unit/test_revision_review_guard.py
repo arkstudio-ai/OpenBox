@@ -69,10 +69,10 @@ async def test_only_current_revision_provenance_reaches_checker(monkeypatch):
     adapter = Adapter()
     monkeypatch.setattr(guard, "ConfiguredWikiModel", lambda _: adapter)
     async with revision() as (ctx, args, receipt):
+        ctx.model_id = "test/chat-vision"
         assert await guard.guard_review(ARGS, ctx) is None
         [call] = adapter.calls
-        from core.config import get_config
-        assert call["model"] == get_config().assistant.revision_review_model
+        assert call["model"] == ctx.model_id
         assert call["data"]["accepted_changes"] == args["instructions"]
         assert call["data"]["previous_questions"][0]["question"] == "确认30秒讲稿？"
         assert call["data"]["proposed_questions"][0]["review_content"] == ARGS.questions[0].review_content
@@ -230,12 +230,12 @@ async def test_ordinary_question_has_no_semantic_check(monkeypatch):
     assert await guard.context_fragment(SimpleNamespace(parts=[{"text": "ordinary question"}]), ToolContext()) is None
 
 
-async def test_review_uses_its_configured_model_without_router_fallback(monkeypatch):
+async def test_review_uses_the_selected_chat_model_without_router_fallback(monkeypatch):
     from core.config import OpenBoxConfig
     config = OpenBoxConfig(assistant={"revision_review_model": "test/vision-review"},
                            memory={"read_router_model": "test/short-intent"})
     monkeypatch.setattr("core.config.get_config", lambda: config)
     evidence = guard.RevisionEvidence("i", "q", "c", "Only change font size", ({"question": "Before"},))
     adapter = Adapter()
-    await guard.check_revision(evidence, [], adapter=adapter)
-    assert adapter.calls[0]["model"] == "test/vision-review"
+    await guard.check_revision(evidence, [], model="test/chat-vision", adapter=adapter)
+    assert adapter.calls[0]["model"] == "test/chat-vision"

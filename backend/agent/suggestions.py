@@ -15,7 +15,6 @@ from agent.structured_output import TOOL_NAME, create_structured_output_tool
 from agent.suggestion_context import load_context
 from bus import bus
 from bus.events import PART_CREATED, PART_UPDATED
-from core.config import get_config
 from core.log import create_logger
 from db.models.message import Message
 from db.models.part import Part
@@ -140,7 +139,7 @@ async def generate_suggestions(ticket: RunTicket, message_id: str, chat_model: s
                 return
             from memory.session_policy import memory_isolated
             inherit_identity = not memory_isolated(session)
-            model = get_config().suggestion_model.strip() or chat_model
+            model = chat_model
             part = SuggestionsPart(
                 session_id=ticket.session_id, message_id=message_id, model=model, status="pending",
                 expires_at=(datetime.now(timezone.utc) + timedelta(seconds=TIMEOUT_SECONDS + 15)).isoformat(),

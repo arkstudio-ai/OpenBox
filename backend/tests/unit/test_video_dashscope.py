@@ -91,7 +91,7 @@ def test_a_rejection_with_nested_task_identity_is_never_safe_to_resubmit(route, 
                               request=httpx.Request("POST", route.base_url))
     error = httpx.HTTPStatusError("rejected", request=response.request, response=response)
     assert providers.submission_rejection(error) is None
-    assert providers.rate_limit_retry_delay(error) is None
+    assert providers.submission_retry_delay(error) is None
 
 
 def test_async_validation_failure_and_expiry_are_terminal_and_do_not_leak_payloads(route):

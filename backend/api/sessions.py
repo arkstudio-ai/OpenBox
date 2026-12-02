@@ -42,6 +42,7 @@ class PromptBody(BaseModel):
     text: str = Field(min_length=1, max_length=65_536)
     agent: str | None = None
     model: str | None = None
+    model_selected: bool | None = None
     #: Video model picked in the composer. Recorded on the session so the
     #: video tools can read it when the agent reaches them; a segment then
     #: freezes it at submission, leaving in-flight work untouched.
@@ -245,6 +246,23 @@ def _resolve_prompt_model(session, requested: str | None) -> str:
     return chosen
 
 
+async def _prompt_chat_choice(session, body: PromptBody):
+    if not getattr(session, "light_production", None):
+        model = _resolve_prompt_model(session, body.model)
+        return model, _resolve_prompt_variant(session, body, model), False
+
+    from db.base import get_db_session
+    from light.production import production_chat_choice
+    async with get_db_session() as db:
+        model, variant, _ = await production_chat_choice(db, session, get_config())
+    selected = bool(body.model and (body.model_selected is True or
+                    (body.model_selected is None and body.model not in {session.model, model})))
+    if not selected:
+        return model, variant, False
+    model = _resolve_prompt_model(session, body.model)
+    return model, _resolve_prompt_variant(session, body, model), True
+
+
 async def _remember_variant(
     session,
     model_id: str,
@@ -331,8 +349,7 @@ async def _accept_prompt(session, body: PromptBody, user_id: str):
         accept_inbox_item,
     )
 
-    chosen_model = _resolve_prompt_model(session, body.model)
-    chosen_variant = _resolve_prompt_variant(session, body, chosen_model)
+    chosen_model, chosen_variant, production_selection = await _prompt_chat_choice(session, body)
     try:
         return await accept_inbox_item(
             session_id=session.id,
@@ -354,6 +371,7 @@ async def _accept_prompt(session, body: PromptBody, user_id: str):
             voice_asset_id=body.voice_asset_id,
             origin="human",
             origin_ref={"actor_user_id": user_id, "entrypoint": "session_prompt"},
+            production_selection=production_selection,
         )
     except AssistantError as exc:
         raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from exc
@@ -601,6 +619,11 @@ async def get_session(session_id: str, current_user: dict = Depends(get_current_
         raise HTTPException(404, "Session not found")
     from project.workspace import get_project, workdir_for_session
     data = session.model_dump()
+    if session.light_production and session.user_id == user_id:
+        from db.base import get_db_session
+        from light.production import production_chat_choice
+        async with get_db_session() as db:
+            data["model"], data["variant"], data["chat_model_source"] = await production_chat_choice(db, session, get_config())
     # The namespaced project directory this session's tools run in.
     # The files panel scopes its tree here rather than to the whole sandbox.
     data["directory"] = await workdir_for_session(session)
@@ -637,6 +660,56 @@ async def delete_session(session_id: str, current_user: dict = Depends(get_curre
     return {"ok": True}
 
 
+@router.post("/session/{session_id}/video-analysis/{part_id}/retry")
+async def retry_video_analysis(session_id: str, part_id: str, current_user: dict = Depends(get_current_user)):
+    """Retry just the paid analysis attached to this owned chat tool result."""
+    from sqlalchemy import select
+    from db.base import get_db_session
+    from db.models.part import Part
+    from tool.tool import ToolContext
+    from tool.video_analyze import KIND, SCREEN_TEXT_KIND, VideoAnalyzeArgs, execute
+    from tool.video_production import _owned_job
+
+    owner = await _require_session_owned(session_id, current_user)
+    if owner.status in _ACTIVE_SESSION_STATUSES:
+        raise HTTPException(409, "Wait for the current conversation turn to finish")
+    user_id = current_user["user_id"]
+    async with get_db_session() as db:
+        part = await db.scalar(select(Part).where(
+            Part.id == part_id, Part.session_id == session_id, Part.user_id == user_id, Part.type == "tool",
+        ))
+        if part is None:
+            raise HTTPException(404, "Analysis result not found")
+        data, message_id = part.data or {}, part.message_id
+        canonical_tool = part.canonical_tool_id or data.get("tool")
+    metadata = data.get("metadata") or {}
+    job_id = metadata.get("job_id")
+    if not isinstance(job_id, str) or not job_id or canonical_tool != "video_analyze":
+        raise HTTPException(404, "Analysis result not found")
+    ctx = ToolContext(session_id=session_id, user_id=user_id, workspace_id=owner.workspace_id,
+                      project_id=owner.project_id or "", message_id=message_id, part_id=part_id)
+    job = await _owned_job(job_id, ctx, KIND) or await _owned_job(job_id, ctx, SCREEN_TEXT_KIND)
+    if not job or job.session_id != session_id:
+        raise HTTPException(404, "Analysis result not found")
+    if job.status == "completed":
+        result = await execute(VideoAnalyzeArgs(action="status", job_id=job_id), ctx)
+    elif metadata.get("retryable") is True:
+        result = await execute(VideoAnalyzeArgs(action="retry", job_id=job_id), ctx)
+    else:
+        raise HTTPException(409, "This analysis cannot be retried")
+    status = result.metadata.get("status")
+    if status in {"completed", "failed"}:
+        try:
+            await session_mod.update_part_data(part_id, {**data, "title": result.title, "output": result.output,
+                "metadata": {**metadata, **result.metadata, "retryable": result.metadata.get("retryable", False),
+                             "analysis_retried": True}}, user_id=user_id, publish=True)
+        except LookupError:
+            # The result remains on the owned job if the user dismissed the
+            # original chat message while the analysis was in progress.
+            pass
+    return result.model_dump()
+
+
 @router.patch("/session/{session_id}")
 async def update_session(session_id: str, body: UpdateSessionBody, current_user: dict = Depends(get_current_user)):
     user_id = current_user["user_id"]
@@ -659,7 +732,8 @@ async def update_session(session_id: str, body: UpdateSessionBody, current_user:
         except HTTPException:
             updates["variant"] = None
     session = await session_mod.update_session(
-        session_id, user_id=user_id, manual_title="title" in updates, **updates,
+        session_id, user_id=user_id, manual_title="title" in updates,
+        production_selection="model" in updates, **updates,
     )
     if not session:
         raise HTTPException(404, "Session not found")
@@ -707,8 +781,7 @@ async def _send_legacy_prompt(session, body: PromptBody, user_id: str, *, asynch
     if not active:
         await check_concurrent_agents(user_id, get_config())
     # Validate explicit model/variant choices before replacing ongoing work.
-    chosen_model = _resolve_prompt_model(session, body.model)
-    chosen_variant = _resolve_prompt_variant(session, body, chosen_model)
+    chosen_model, chosen_variant, production_selection = await _prompt_chat_choice(session, body)
     lease = await _reserve_prompt_run(session.id, user_id, require_unlinked=True)
     fence = (session.id, lease.run_id, lease.generation)
     try:
@@ -719,7 +792,7 @@ async def _send_legacy_prompt(session, body: PromptBody, user_id: str, *, asynch
             video_selection["video_resolution"] = body.video_resolution.strip() or None
         await session_mod.update_session(
             session.id, user_id=user_id, model=chosen_model,
-            variant=chosen_variant, run_fence=fence, **video_selection,
+            variant=chosen_variant, run_fence=fence, production_selection=production_selection, **video_selection,
         )
         message = await session_mod.create_user_message(
             session_id=session.id, text=body.text, agent=body.agent or session.agent,

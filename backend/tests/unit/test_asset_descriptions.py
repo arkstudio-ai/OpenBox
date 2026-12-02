@@ -113,6 +113,7 @@ async def test_gateway_first_response_timeout_retries_soon_and_keeps_two_attempt
 @pytest.mark.parametrize("finish", [None, "length", "stop"])
 async def test_caption_reads_actual_bytes_and_never_saves_partial_stream(monkeypatch, finish):
     row = await queued()
+    row.meta = {"description_chat_model": "openai/qwen3.8-flash"}
     async def chunks(key, **kwargs):
         assert key == row.oss_key
         yield b"image-content"
@@ -140,13 +141,15 @@ async def test_caption_reads_actual_bytes_and_never_saves_partial_stream(monkeyp
 
 
 @pytest.mark.parametrize("preferred", ["openai/gpt-5.6-luna", "openai/deepseek-v4-flash"])
-def test_caption_replaces_retired_or_text_only_model_with_available_vision(monkeypatch, preferred):
+def test_caption_does_not_replace_retired_or_text_only_selection(monkeypatch, preferred):
     from core.config import OpenBoxConfig
     config = OpenBoxConfig(model="openai/deepseek-v4-flash", models=[
         {"id": "openai/deepseek-v4-flash", "vision": False},
         {"id": "openai/qwen3.8-flash", "vision": True}], asset_description={"model": preferred})
     monkeypatch.setattr("core.config.get_config", lambda: config)
-    assert work.caption_model(config) == "openai/qwen3.8-flash"
+    with pytest.raises(ValueError, match="selected chat model"):
+        work.caption_model(config, preferred)
+    assert work.caption_model(config, "openai/qwen3.8-flash") == "openai/qwen3.8-flash"
 
 
 def test_caption_without_available_vision_fails_before_any_provider_call(monkeypatch):
@@ -154,7 +157,7 @@ def test_caption_without_available_vision_fails_before_any_provider_call(monkeyp
     config = OpenBoxConfig(model="openai/deepseek-v4-flash", models=[
         {"id": "openai/deepseek-v4-flash", "vision": False}])
     monkeypatch.setattr("core.config.get_config", lambda: config)
-    with pytest.raises(ValueError, match="available vision"):
+    with pytest.raises(ValueError, match="selected chat model"):
         work.caption_model(config)
 
 

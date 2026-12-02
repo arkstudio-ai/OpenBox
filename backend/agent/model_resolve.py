@@ -78,6 +78,14 @@ def resolve(requested: str | None, config, *, context: str = "") -> tuple[str, s
     return fallback, requested
 
 
+async def user_preference(db, user_id: str) -> str | None:
+    """Read the same personal default used by chat settings."""
+    from sqlalchemy import select
+    from db.models.preference import UserPreference
+
+    return await db.scalar(select(UserPreference.default_model).where(UserPreference.user_id == user_id))
+
+
 def resolve_step_model(
     *,
     agent_model: str | None,

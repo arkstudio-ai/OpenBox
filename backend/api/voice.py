@@ -130,8 +130,14 @@ async def choose_voice(body: VoiceChoice, current_user: dict = Depends(get_curre
 async def _call(websocket, access, config, workspace_id, main_id, room):
     """One call. ``room``: the credits it may spend (enforce billing), None for no cap."""
     from core.device_locale import for_user, mobile_request_locale
+    from functools import partial
+    from agent.model_resolve import resolve, user_preference
+    from core.config import get_config
+    from db.base import get_db_session
 
     user_id = access.user_id
+    async with get_db_session() as db:
+        recap_model, _ = resolve(await user_preference(db, user_id), get_config(), context="voice summary")
     locale = await for_user(user_id, mobile_request_locale.get())
     lang = phrases.CALL_LANG.get(locale.language) or "zh"
     local_now = locale.now if locale.timezone else prompt.local_now
@@ -185,13 +191,13 @@ async def _call(websocket, access, config, workspace_id, main_id, room):
     from voice.handoff import required as handoff_required, route as handoff_route
     server_dispatch = config.dispatch_mode == "server" or user_id in config.dispatch_server_users
     from voice.live_context import publish as publish_context
-    from core.config import get_config
     from voice.memory_context import prepare as prepare_memory, refresh as refresh_memory, prewarm as prewarm_memory
     native_memory = get_config().memory.enabled("semantic_recall", user_id)
     from voice.shared_context import SharedContextWatcher
     from voice.reply_focus import ReplyFocus
     shared_context = SharedContextWatcher(scope)
     bridge = Bridge(provider, link, lang=lang, late_after=config.late_after_seconds,
+                    summarizer=partial(summary.summarize, model=recap_model),
                     debug_transcripts=config.debug_transcripts, scope=scope, instructions=instructions,
                     opening_instructions=opening_instructions,
                     handoff_checker=handoff_route if server_dispatch else handoff_required,
@@ -452,7 +458,8 @@ async def _call(websocket, access, config, workspace_id, main_id, room):
                        client=access.client or "web", duration=duration, workspace_id=workspace_id,
                        main_id=main_id, model=config.model)
             if bridge.spoken.user_lines():  # what this call was about, for the next greeting (background)
-                summary.save_after_call(call_id, bridge.spoken.render(bridge.keeper.covered), bridge.keeper.summary)
+                summary.save_after_call(call_id, bridge.spoken.render(bridge.keeper.covered), bridge.keeper.summary,
+                                        model=recap_model)
 
 
 async def _provider_event(bridge, link, event, *, occurrence_clock=None):

@@ -381,8 +381,8 @@ async def complete_asset(
             raise HTTPException(413, detail="File too large (max 1 GB)")
         row.size = actual_size or row.size
         row.status = "ready"
-        from assets.descriptions import queue
-        queue(row)
+        from assets.descriptions import queue_for_user
+        await queue_for_user(db, row)
         probe_video = str(row.mime or "").startswith("video/")
         if row.session_id:
             from trajectory.producers import activity_context, paused_in_tx
@@ -404,10 +404,10 @@ async def complete_asset(
 
             session = await db.get(Session, row.session_id) if row.session_id and billing_mode() != "enforce" else None
             if session and session.light_entry == "footage_edit":
-                from agent.model_resolve import resolve
                 from core.config import get_config
+                from light.production import production_chat_choice
                 from tool.footage_analyze import prepare_in_background
-                model, _ = resolve(session.model, get_config(), context="footage upload")
+                model, _, _ = await production_chat_choice(db, session, get_config())
                 prepare_in_background(row.id, row.user_id, model)
             else:
                 from video.media_probe import probe_in_background
@@ -419,13 +419,13 @@ async def complete_asset(
 async def describe_asset(asset_id: str, current_user: dict = Depends(get_current_user),
                          _workspace: dict = Depends(get_workspace)):
     """Retry recognition without replacing a user's existing description."""
-    from assets.descriptions import queue
+    from assets.descriptions import queue_for_user
     oss = _oss_or_503()
     async with get_db_session() as db:
         row = await _owned_asset(db, asset_id, current_user["user_id"], current_user["workspace_id"], for_update=True)
         if row.description.strip():
             raise HTTPException(409, detail="A description already exists")
-        queue(row, retry=True)
+        await queue_for_user(db, row, retry=True)
         await db.commit()
         _updated(row)
         return _to_item(row, oss)

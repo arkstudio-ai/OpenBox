@@ -8,6 +8,7 @@ import '../../../shared/widgets/media_viewer.dart';
 import '../api/light_api.dart';
 import 'production_api.dart';
 import 'production_media.dart';
+import 'production_settings.dart' show productionDurationLabel;
 import 'production_voice.dart' show VoiceFooter;
 import 'production_widgets.dart';
 
@@ -116,7 +117,16 @@ class ProductionExampleSummary extends ConsumerWidget {
             ? const Icon(Icons.image_outlined)
             : _ExamplePreview(row: example),
         title: Text(task.referenceTitleFor(i18n.language)),
-        subtitle: Text(i18n.t('light:production.poster.selectedExample')),
+        subtitle: Text(
+          task.kind == ProductionKind.video
+              ? productionDurationLabel(
+                  i18n,
+                  0,
+                  hasTemplate: true,
+                  templateDuration: task.templateDuration,
+                )
+              : i18n.t('light:production.poster.selectedExample'),
+        ),
         trailing: onChange == null
             ? null
             : Text(i18n.t('light:production.poster.changeExample')),
@@ -427,12 +437,25 @@ class _VideoCategoryPageState extends ConsumerState<_VideoCategoryPage> {
                         _ExamplePreview(row: row, width: 126, height: 80),
                         const SizedBox(width: 12),
                         Expanded(
-                          child: Text(
-                            row.titleFor(i18n.language),
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 16,
-                            ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                row.titleFor(i18n.language),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 16,
+                                ),
+                              ),
+                              if (row.duration != null)
+                                Text(
+                                  productionDurationLabel(
+                                    i18n,
+                                    row.duration!.round(),
+                                    hasTemplate: true,
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                         Icon(

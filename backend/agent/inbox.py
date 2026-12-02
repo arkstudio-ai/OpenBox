@@ -385,6 +385,7 @@ async def accept_inbox_item(
     origin_ref: dict | None = None,
     system: bool = False,
     voice_asset_id: str | None = None,
+    production_selection: bool = False,
 ) -> InboxReceipt:
     """Persist one idempotent input before attempting to own its Session.
 
@@ -404,6 +405,7 @@ async def accept_inbox_item(
             agent=agent, model=model, video_model=video_model,
             video_resolution=video_resolution, variant=variant, output_format=output_format,
             origin=origin, origin_ref=origin_ref, system=system, voice_asset_id=voice_asset_id,
+            production_selection=production_selection,
         )
     if result.created:
         _notify((result.id,))
@@ -428,6 +430,7 @@ async def accept_inbox_item_locked(
     origin_ref: dict | None = None,
     system: bool = False,
     voice_asset_id: str | None = None,
+    production_selection: bool = False,
 ) -> InboxReceipt:
     """Accept input inside a caller-owned Session transaction and row lock.
 
@@ -565,6 +568,11 @@ async def accept_inbox_item_locked(
             created_at=now,
             updated_at=now,
         )
+        if production_selection and owner.light_production and model:
+            from light.production import pinned_chat_form
+
+            owner.light_production = pinned_chat_form(owner.light_production, model)
+            owner.model, owner.variant = model, variant
         db.add(row)
         await db.flush()
         await ensure_surface_seed_locked(db, owner)

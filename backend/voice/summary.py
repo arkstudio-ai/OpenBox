@@ -1,4 +1,4 @@
-"""Short summaries of a call by the configured small model (``voice.summary_model``).
+"""Short summaries of a call using its selected chat model.
 
 Mid-call, the summary replaces early turns in the front desk's context; after
 hang-up it is saved on the call and greets the user next time. The request
@@ -43,7 +43,7 @@ async def summarize(transcript: str, previous: str = "", *, final: bool = False,
     if not transcript.strip():
         return previous
     config = get_config()
-    model, _ = resolve(model or config.voice.summary_model, config, context="voice summary")
+    model, _ = resolve(model, config, context="voice summary")
     body = (f"已有备忘：{previous}\n\n" if previous else "") + "通话记录：\n" + transcript
     try:
         text = await complete(model, CALL if final else SO_FAR, body,
@@ -133,14 +133,15 @@ async def complete(model: str, system: str, text: str, timeout: float, *, meter=
         for part in item.get("content") or [] if part.get("type") == "output_text"))
 
 
-def save_after_call(call_id: str, transcript: str, previous: str = "", *, summarizer=None) -> asyncio.Task | None:
+def save_after_call(call_id: str, transcript: str, previous: str = "", *, summarizer=None, model=None) -> asyncio.Task | None:
     """After hang-up: summarize and save on the call, in the background (the user may redial at once)."""
     if not transcript.strip():
         return None
 
     async def run():
         from voice import calls
-        text = await (summarizer or summarize)(transcript, previous, final=True)
+        text = (await summarizer(transcript, previous, final=True) if summarizer else
+                await summarize(transcript, previous, final=True, model=model))
         if text:
             try:
                 await calls.save_summary(call_id, text)

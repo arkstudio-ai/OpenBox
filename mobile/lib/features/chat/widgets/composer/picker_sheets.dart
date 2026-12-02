@@ -602,8 +602,9 @@ Future<ChatTierRow?> chooseProductChatTier(
   BuildContext context,
   I18nState i18n,
   List<ChatTierRow> rows,
-  String? selected,
-) {
+  String? selected, {
+  VoidCallback? onInherit,
+}) {
   final tokens = context.tokens;
   return showAppSheet<ChatTierRow>(
     context,
@@ -613,6 +614,20 @@ Future<ChatTierRow?> chooseProductChatTier(
       body: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (onInherit != null)
+            _tierRow(
+              tokens,
+              key: const Key('chat-tier-inherit'),
+              label: i18n.t(
+                'light:production.settingControls.followChatDefault',
+              ),
+              hint: '',
+              selected: selected == 'inherit',
+              onTap: () {
+                Navigator.pop(sheet);
+                onInherit();
+              },
+            ),
           for (final row in rows)
             _tierRow(
               tokens,

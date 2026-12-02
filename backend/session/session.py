@@ -649,6 +649,7 @@ async def update_session(
     run_fence: RunFence | None = None,
     only_untitled: bool = False,
     manual_title: bool = False,
+    production_selection: bool = False,
     **kwargs,
 ) -> Session | None:
     """Update session fields."""
@@ -678,8 +679,13 @@ async def update_session(
         protected_keys = {"kind", "visibility", "memory_policy", "workspace_id"}
         setting_keys = set(kwargs) & {"title", "model", "variant", "agent", "project_id", "directory", "revert"}
         await _assert_run_fence(db, run_fence, session_id=session_id, user_id=user_id)
-        previous = await db.get(SessionORM, session_id) if setting_keys or protected_keys.intersection(kwargs) else None
+        previous = await db.get(SessionORM, session_id, with_for_update=production_selection or manual_title
+                                ) if setting_keys or protected_keys.intersection(kwargs) else None
         if previous is not None and previous.user_id == user_id:
+            if production_selection and previous.light_production and kwargs.get("model"):
+                from light.production import pinned_chat_form
+
+                kwargs["light_production"] = pinned_chat_form(previous.light_production, kwargs["model"])
             if manual_title and "title" in kwargs:
                 from light.production_title import ENTRIES
 

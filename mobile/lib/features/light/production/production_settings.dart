@@ -235,12 +235,17 @@ String productionDurationLabel(
   int value, {
   required bool hasTemplate,
   double? templateDuration,
+  bool showCustom = false,
 }) {
   String seconds(num value) => i18n.t(
     'light:production.settingControls.seconds',
     vars: {'seconds': value},
   );
-  if (value != 0) return seconds(value);
+  if (value != 0) {
+    return showCustom
+        ? '${i18n.t('light:production.settingControls.customDuration')} · ${seconds(value)}'
+        : seconds(value);
+  }
   if (!hasTemplate) return seconds(15);
   final label = i18n.t('light:production.settingControls.templateDuration');
   return templateDuration == null
@@ -256,19 +261,21 @@ class ProductionDurationPicker extends StatelessWidget {
     required this.hasTemplate,
     required this.onChanged,
     this.templateDuration,
+    this.locked = false,
   });
 
   final I18nState i18n;
   final int seconds;
   final bool hasTemplate;
   final double? templateDuration;
+  final bool locked;
   final ValueChanged<int>? onChanged;
 
   String _text(String key) => i18n.t('light:production.settingControls.$key');
 
   Future<void> _choose(BuildContext context, int next) async {
     if (next == seconds) return;
-    if (hasTemplate && next != 0) {
+    if (hasTemplate && next != 0 && next != templateDuration?.round()) {
       final confirmed = await confirmAppAction(
         context,
         title: _text('durationWarningTitle'),
@@ -298,7 +305,10 @@ class ProductionDurationPicker extends StatelessWidget {
             spacing: 6,
             runSpacing: 4,
             children: [
-              for (final value in [if (hasTemplate) 0, 15, 30])
+              for (final value in [
+                if (hasTemplate) 0,
+                if (!locked) ...[15, 30],
+              ])
                 ChoiceChip(
                   key: Key('production-duration-$value'),
                   label: Text(
@@ -314,30 +324,31 @@ class ProductionDurationPicker extends StatelessWidget {
                       ? null
                       : (_) => _choose(context, value),
                 ),
-              ChoiceChip(
-                key: const Key('production-duration-custom'),
-                label: Text(
-                  ![0, 15, 30].contains(seconds)
-                      ? productionDurationLabel(
-                          i18n,
-                          seconds,
-                          hasTemplate: hasTemplate,
-                        )
-                      : _text('customDuration'),
+              if (!locked)
+                ChoiceChip(
+                  key: const Key('production-duration-custom'),
+                  label: Text(
+                    ![0, 15, 30].contains(seconds)
+                        ? productionDurationLabel(
+                            i18n,
+                            seconds,
+                            hasTemplate: hasTemplate,
+                          )
+                        : _text('customDuration'),
+                  ),
+                  selected: ![0, 15, 30].contains(seconds),
+                  onSelected: onChanged == null
+                      ? null
+                      : (_) async {
+                          final value = await showAppSheet<int>(
+                            context,
+                            (_) => _DurationEntry(i18n: i18n, seconds: seconds),
+                          );
+                          if (value != null && context.mounted) {
+                            await _choose(context, value);
+                          }
+                        },
                 ),
-                selected: ![0, 15, 30].contains(seconds),
-                onSelected: onChanged == null
-                    ? null
-                    : (_) async {
-                        final value = await showAppSheet<int>(
-                          context,
-                          (_) => _DurationEntry(i18n: i18n, seconds: seconds),
-                        );
-                        if (value != null && context.mounted) {
-                          await _choose(context, value);
-                        }
-                      },
-              ),
             ],
           ),
         ],

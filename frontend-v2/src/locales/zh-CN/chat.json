@@ -1,4 +1,12 @@
 {
+  "videoAnalysis": {
+    "failed": "画面分析暂未完成",
+    "completed": "画面分析完成",
+    "kept": "已完成的视频素材会保留。",
+    "retry": "重试分析",
+    "running": "正在分析画面…",
+    "retryFailed": "画面分析暂未返回结果，请稍后重试。"
+  },
   "aigc": {
     "label": "人工智能生成",
     "notice": "内容由人工智能生成，请注意核实。",

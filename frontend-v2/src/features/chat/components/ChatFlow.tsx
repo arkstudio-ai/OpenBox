@@ -65,6 +65,7 @@ interface Props {
   /** Abort the run; the live turn's task card offers it. */
   onStop?: () => void
   allowTodoEdits?: boolean
+  allowAnalysisRetry?: boolean
   /** Set while a stalled run is retrying, so the wait can say which try. */
   retry?: { attempt: number; maxAttempts: number }
   onAtBottomChange?: (atBottom: boolean) => void
@@ -77,7 +78,7 @@ interface Props {
 }
 
 /** Scrolling message column: centered, auto-sticks to the bottom, back-to-bottom fab. */
-export function ChatFlow({ turns, sessionId, busy, awaitingInput = false, footer, onStop, allowTodoEdits = true, retry, onAtBottomChange, historyScrollRef, hasMore = false, loadingOlder = false, onLoadOlder, compact = false }: Props) {
+export function ChatFlow({ turns, sessionId, busy, awaitingInput = false, footer, onStop, allowTodoEdits = true, allowAnalysisRetry = false, retry, onAtBottomChange, historyScrollRef, hasMore = false, loadingOlder = false, onLoadOlder, compact = false }: Props) {
   const { t } = useTranslation("chat")
   const scrollRef = useRef<HTMLDivElement>(null)
   // Keep the element attached while child layout effects update the
@@ -124,6 +125,7 @@ export function ChatFlow({ turns, sessionId, busy, awaitingInput = false, footer
             retry={busy && i === turns.length - 1 ? retry : undefined}
             onStop={onStop}
             todoEditable={allowTodoEdits && turn.key === lastTodoKey}
+            canRetryAnalysis={allowAnalysisRetry && !busy}
             origin={turn.origin}
           />
         ),
@@ -132,7 +134,7 @@ export function ChatFlow({ turns, sessionId, busy, awaitingInput = false, footer
       list.push({ key: "typing", node: <TypingRow retry={retry} sessionId={sessionId} /> })
     }
     return list
-  }, [turns, sessionId, busy, awaitingInput, onStop, allowTodoEdits, lastTodoKey, retry])
+  }, [turns, sessionId, busy, awaitingInput, onStop, allowTodoEdits, allowAnalysisRetry, lastTodoKey, retry])
 
   const atBottomRef = useRef(true)
   const viewportHeightRef = useRef(0)

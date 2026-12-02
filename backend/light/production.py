@@ -7,11 +7,15 @@ from datetime import datetime, timezone
 from sqlalchemy import JSON, func, or_, select, type_coerce, update
 
 from agent.inbox import accept_inbox_item_locked, schedule_inbox_wake
+from assistant.commands import _authority, accept_task_command, task_command_transaction
+from assistant.identities import inbox_key
+from assistant.policy import lock_actor
 from assets.service import owned_ready_query
 from bus import bus
 from bus.events import SESSION_TITLE
 from db.base import get_db_session
 from db.models.agent_inbox import AgentInboxItem
+from db.models.assistant import AssistantTask
 from db.models.file_asset import FileAsset
 from db.models.light_example import LightExample
 from db.models.message import Message
@@ -24,6 +28,7 @@ from light import commercial_plan, examples, h3_recipes, product_story_plan, pro
 from light.mode import LightError
 from light.production_title import production_title
 from session.agent_event_log import prepare_agent_event_write
+from session.internal_parts import _lock_fenced
 from tool.video_template import GALLERY_WISHES, GALLERY_WISHES_VERSION
 
 _IN_FLIGHT = {"queued", "submitting", "in_progress", "generating", "finalizing", "transfer_failed"}
@@ -51,6 +56,10 @@ async def _lock(db, session_id: str, user_id: str, workspace_id: str, *, run_fen
         row = await prepare_agent_event_write(db, session_id=session_id, user_id=user_id, run_fence=run_fence)
     except LookupError as exc:
         raise _not_found() from exc
+    return _require_form(row, workspace_id)
+
+
+def _require_form(row: Session, workspace_id: str) -> Session:
     if row.workspace_id != workspace_id or not row.light_production or row.is_deleted:
         raise _not_found()
     return row
@@ -1238,14 +1247,36 @@ def _select_remake_model(row: Session, form: dict) -> None:
 
 
 
+async def _task_for_production_action(db, user_id: str, workspace_id: str, session_id: str):
+    task = await db.scalar(select(AssistantTask).where(
+        AssistantTask.execution_session_id == session_id,
+        AssistantTask.user_id == user_id,
+        AssistantTask.workspace_id == workspace_id,
+        AssistantTask.archived_at.is_(None),
+    ))
+    if task is not None:
+        # Task commands lock the actor and assistant before the execution Session.
+        await lock_actor(db, user_id)
+        await _authority(db, user_id=user_id, workspace_id=workspace_id, main_id=task.assistant_session_id)
+        await _lock_fenced(db, task.assistant_session_id, user_id)
+        await db.refresh(task)
+    return task
+
+
 async def action(user_id: str, workspace_id: str, session_id: str, body: forms.FormAction, lang: str | None, *,
                  draft_token: str | None = None) -> dict:
     from agent.inbox import InboxAttachmentError
     from notifications.events import cancel_event
 
     queued = False
-    async with get_db_session() as db:
-        row = await _lock(db, session_id, user_id, workspace_id)
+    async with task_command_transaction() as transaction:
+        db = transaction.db
+        task = (await _task_for_production_action(db, user_id, workspace_id, session_id)
+                if body.action in {"prepare", "render"} else None)
+        try:
+            row = _require_form(await _lock_fenced(db, session_id, user_id), workspace_id)
+        except LookupError as exc:
+            raise _not_found() from exc
         form = _form(row)
         if (form.get("run") or {}).get("client_id") == body.request_id:
             if form["run"]["action"] != body.action:
@@ -1380,20 +1411,34 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
                 prompt = forms.prompt_label(row.light_entry, body.action, lang, bool(form["script"]))
                 if reference:
                     prompt += "\n\n" + reference
+                client_id = f"light:{body.request_id}"
                 try:
-                    receipt = await accept_inbox_item_locked(
-                        db, row, delivery="followup", prompt=prompt, attachments=form["asset_ids"],
-                        client_id=f"light:{body.request_id}", agent=row.agent, model=row.model, variant=row.variant,
-                        video_model=row.video_model, video_resolution=row.video_resolution,
-                        origin="human", origin_ref={"actor_user_id": user_id, "entrypoint": "light_production",
-                                                    "action": body.action},
-                    )
+                    if task is None:
+                        receipt = await accept_inbox_item_locked(
+                            db, row, delivery="followup", prompt=prompt, attachments=form["asset_ids"],
+                            client_id=client_id, agent=row.agent, model=row.model, variant=row.variant,
+                            video_model=row.video_model, video_resolution=row.video_resolution,
+                            origin="human", origin_ref={"actor_user_id": user_id, "entrypoint": "light_production",
+                                                        "action": body.action},
+                        )
+                        inbox_id = receipt.id
+                    else:
+                        task_receipt = await accept_task_command(
+                            user_id=user_id, workspace_id=workspace_id, main_id=task.assistant_session_id,
+                            task_id=task.id, expected_revision=task.control_revision,
+                            idempotency_key=inbox_key("assistant-production", session_id, body.request_id),
+                            client_message_id=client_id, prompt=prompt, attachments=form["asset_ids"],
+                            model=row.model, variant=row.variant, variant_explicit=True,
+                            video_model=row.video_model, video_resolution=row.video_resolution,
+                            transaction=transaction, production_action=body.action,
+                        )
+                        inbox_id = task_receipt["inbox_id"]
                 except InboxAttachmentError as exc:
                     raise LightError("LIGHT_PRODUCTION_ASSET", "A selected material is no longer available") from exc
                 if body.action == "prepare" and draft_token:
-                    form = {**form, _DRAFT: {**form[_DRAFT], "prepare_id": receipt.id}}
-                row.light_production = {**form, "run": {"id": receipt.id, "action": body.action,
-                                        "client_id": body.request_id, "revision": form["revision"], "job_prefix": prefix,
+                    form = {**form, _DRAFT: {**form[_DRAFT], "prepare_id": inbox_id}}
+                row.light_production = {**form, "run": {"id": inbox_id, "action": body.action,
+                                        "client_id": body.request_id, "revision": form["revision"], "job_prefix": prefix, "revision": form["revision"], "job_prefix": prefix,
                                         "existing": existing,
                                         **({"artwork": artwork} if artwork else {}),
                                         **({"gallery_plan": prior["gallery_plan"]}

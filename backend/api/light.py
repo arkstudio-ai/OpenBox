@@ -14,6 +14,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
+from assistant.policy import AssistantError
 from auth.middleware import get_current_user
 from auth.workspace import get_workspace
 from light import mode as light_mode
@@ -190,6 +191,8 @@ async def production_action(session_id: str, body: production_form.FormAction,
                                        draft_token=draft_token)
     except light_mode.LightError as exc:
         _raise(exc)
+    except AssistantError as exc:
+        raise HTTPException(exc.status, {"code": exc.code, "message": str(exc), **(exc.details or {})}) from exc
 
 
 class AuditionBody(BaseModel):

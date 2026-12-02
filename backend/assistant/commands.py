@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import re
 
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager, nullcontext
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from hashlib import sha256
@@ -16,6 +18,7 @@ import json
 from typing import Sequence
 
 from sqlalchemy import and_, bindparam, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.inbox import _validate_input, accept_inbox_item_locked
 from assistant.policy import AssistantError, lock_actor, require_membership
@@ -477,6 +480,22 @@ async def create_task_locked(db, main, *, project_id, title, now, model=None, va
     return task, execution, published
 
 
+@dataclass
+class TaskCommandTransaction:
+    db: AsyncSession
+    after_commit: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
+
+
+@asynccontextmanager
+async def task_command_transaction():
+    async with get_db_session() as db:
+        await begin_session_write(db)
+        transaction = TaskCommandTransaction(db)
+        yield transaction
+    for callback in transaction.after_commit:
+        await callback()
+
+
 async def accept_task_command(*, user_id: str, workspace_id: str, main_id: str,
                               idempotency_key: str, prompt: str, project_id: str | None = None,
                               task_id: str | None = None, title: str = "",
@@ -489,12 +508,20 @@ async def accept_task_command(*, user_id: str, workspace_id: str, main_id: str,
                               continuation: dict | None = None, placement_id: str | None = None,
                               placement: dict | None = None, workflow: str | None = None,
                               setup_id: str | None = None, revision_request: dict | None = None,
-                              allow_similar: bool = False, voice_asset_id: str | None = None) -> dict:
+                              allow_similar: bool = False, voice_asset_id: str | None = None,
+                              transaction: TaskCommandTransaction | None = None,
+                              production_action: str | None = None) -> dict:
     """Create/queue a followup or steer exactly one still-live execution.
 
     Callers wake the receipt's execution Session after commit. Periodic Inbox
-    recovery covers a crash before that best-effort notification.
+    recovery covers a crash before that best-effort notification. A caller
+    writing related state can own the transaction and acquire admission locks
+    in actor -> assistant session -> execution session order.
     """
+    if production_action is not None and (
+            production_action not in {"prepare", "render"} or transaction is None
+            or not task_id or source is not None or delivery != "followup"):
+        raise ValueError("Production actions require an existing task and the form transaction")
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("task input text is required")
     if len(title) > 128:
@@ -573,10 +600,13 @@ async def accept_task_command(*, user_id: str, workspace_id: str, main_id: str,
         if source is not None or not client_message_id or attachments:
             raise ValueError("Voice requires direct human input and no attachments")
         digest = command_digest({"base": digest, "voice_asset_id": voice_asset_id})
+    if production_action is not None:
+        digest = command_digest({"base": digest, "production_action": production_action})
     new_session = None
     interruption_targets = []
-    async with get_db_session() as db:
-        await begin_session_write(db)
+    context = task_command_transaction() if transaction is None else nullcontext(transaction)
+    async with context as write:
+        db = write.db
         main = await _authority(db, user_id=user_id, workspace_id=workspace_id, main_id=main_id)
         await lock_actor(db, user_id)
         # Continuation controls may write both main and execution state. Keep
@@ -606,6 +636,8 @@ async def accept_task_command(*, user_id: str, workspace_id: str, main_id: str,
         await db.flush()  # The unique command is claimed before any creation.
         source_ref = (await _tool_source_locked(db, main, source, action) if source else
                       {"actor_user_id": user_id, "entrypoint": "assistant_command"})
+        if production_action is not None:
+            source_ref.update(entrypoint="light_production", action=production_action)
         if voice_asset_id:
             from assistant.voice_messages import bind_locked
             source_ref["voice_message"] = await bind_locked(db, asset_id=voice_asset_id, text=prompt,
@@ -816,23 +848,26 @@ async def accept_task_command(*, user_id: str, workspace_id: str, main_id: str,
             save_receipt(placement_row, receipt)
         await append_agent_event_locked(db, execution, kind="assistant.submission.accepted",
             payload=receipt, idempotency_key=f"assistant-command:{command.id}")
-    if new_session is not None:
-        _publish_session_created(new_session)
-    if replaced_input:
-        from agent.inbox import _notify
-        _notify(replaced_input)
-    from assistant.control import publish_task_changed, publish_task_control
-    publish_task_changed(user_id, workspace_id, receipt["execution_session_id"])
-    if reopened:
-        publish_task_control(user_id, workspace_id, task, reason="reopened:user")
-    from agent.driver import request_abort
-    for target in interruption_targets:
-        try:
-            await request_abort(target["session_id"], user_id,
-                expected_run_id=target["run_id"], expected_generation=target["generation"])
-        except Exception:
-            from core.log import create_logger
-            create_logger("assistant.continuation").exception("Replaced continuation interruption deferred")
+        async def publish_receipt():
+            if new_session is not None:
+                _publish_session_created(new_session)
+            if replaced_input:
+                from agent.inbox import _notify
+                _notify(replaced_input)
+            from assistant.control import publish_task_changed, publish_task_control
+            publish_task_changed(user_id, workspace_id, receipt["execution_session_id"])
+            if reopened:
+                publish_task_control(user_id, workspace_id, task, reason="reopened:user")
+            from agent.driver import request_abort
+            for target in interruption_targets:
+                try:
+                    await request_abort(target["session_id"], user_id,
+                        expected_run_id=target["run_id"], expected_generation=target["generation"])
+                except Exception:
+                    from core.log import create_logger
+                    create_logger("assistant.continuation").exception("Replaced continuation interruption deferred")
+
+        write.after_commit.append(publish_receipt)
     return receipt
 
 

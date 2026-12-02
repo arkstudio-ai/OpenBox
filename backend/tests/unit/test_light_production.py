@@ -13,6 +13,7 @@ from auth.middleware import get_current_user
 from auth.workspace import get_workspace
 from db.base import _upgrade_desktop_assistant_columns, get_db_session
 from db.models.agent_inbox import AgentInboxItem
+from db.models.assistant import AssistantTask, TaskSubmission
 from db.models.light_example import LightExample
 from db.models.session import Session
 from db.repository.user_repo import PgUserRepo
@@ -303,7 +304,22 @@ async def test_poster_draft_uses_library_sample_and_queues_image_render_in_same_
         assert item.prompt == "开始生成海报。"
 
 
-async def test_video_draft_retires_old_choices_and_locks_the_model_for_render(monkeypatch):
+async def _link_production(owner, session_id):
+    from assistant.linking import candidate, link_existing
+    from assistant.service import ensure_main_session
+
+    scope = {"user_id": owner["id"], "workspace_id": owner["default_workspace_id"]}
+    main = await ensure_main_session(**scope, model="test/model")
+    async with get_db_session() as db:
+        inspected = await candidate(db, await db.get(Session, session_id))
+    return await link_existing(
+        **scope, main_id=main.id, session_id=session_id, expected_version=inspected["version"],
+        idempotency_key=f"link-production:{uuid4().hex}",
+    )
+
+
+@pytest.mark.parametrize("linked", [False, True])
+async def test_video_draft_retires_old_choices_and_locks_the_model_for_render(monkeypatch, linked):
     owner = await _user()
     from core.config import get_config
 
@@ -336,6 +352,7 @@ async def test_video_draft_retires_old_choices_and_locks_the_model_for_render(mo
                 draft = await db.get(Session, entry["session_id"])
                 draft.light_production = {**draft.light_production, "voice_id": "voice:legacy"}
             assert "voice_id" not in (await client.get(path)).json()
+            task_id = (await _link_production(owner, entry["session_id"]))["task_id"] if linked else None
             queued = await client.post(f"{path}/actions", json={
                 "revision": saved["revision"], "action": "render", "request_id": uuid4().hex,
             })
@@ -345,6 +362,11 @@ async def test_video_draft_retires_old_choices_and_locks_the_model_for_render(mo
             async with get_db_session() as db:
                 item = await db.scalar(select(AgentInboxItem).where(AgentInboxItem.session_id == session.id))
                 assert (item.video_model, item.video_resolution) == (model, resolution)
+                if task_id is not None:
+                    submission = await db.scalar(select(TaskSubmission).where(TaskSubmission.inbox_id == item.id))
+                    assert submission.task_id == item.origin_ref["task_id"] == task_id
+                    assert item.origin_ref["entrypoint"] == "light_production"
+                    assert item.origin_ref["action"] == "render"
                 row = await db.get(Session, session.id)
                 assert "voice_id" not in row.light_production
                 assert "voice_id" not in row.light_production["run"]
@@ -352,7 +374,8 @@ async def test_video_draft_retires_old_choices_and_locks_the_model_for_render(mo
                 assert "spoken_line and native audio" in forms.turn_instruction(row, "render")
 
 
-async def test_saved_draft_and_idempotent_queue_share_the_agent_session(monkeypatch):
+@pytest.mark.parametrize("linked", [False, True])
+async def test_saved_draft_and_idempotent_queue_share_the_agent_session(monkeypatch, linked):
     owner, other = await _user(), await _user()
 
     async def facts(_):
@@ -377,7 +400,17 @@ async def test_saved_draft_and_idempotent_queue_share_the_agent_session(monkeypa
         assert (await client.patch(path, json={"revision": 1, "script": "stale"})).status_code == 409
         assert (await client.patch(path, json={"revision": 2, "template": "warm_red"})).status_code == 400
         assert (await client.patch(path, json={"revision": 2, "asset_ids": ["foreign"]})).status_code == 400
+        task_id = (await _link_production(owner, session_id))["task_id"] if linked else None
         args = {"revision": 2, "action": "prepare", "request_id": uuid4().hex}
+        if linked:
+            async def link_committed_after_lookup(*_):
+                return None
+
+            with monkeypatch.context() as race:
+                race.setattr(production, "_task_for_production_action", link_committed_after_lookup)
+                conflict = await client.post(f"{path}/actions", json=args)
+            assert conflict.status_code == 409
+            assert conflict.json()["detail"]["code"] == "ASSISTANT_LINK_CHANGED"
         for _ in range(2):
             queued = await client.post(f"{path}/actions", json=args)
             assert queued.json()["status"] == "working", queued.text
@@ -394,6 +427,15 @@ async def test_saved_draft_and_idempotent_queue_share_the_agent_session(monkeypa
         assert len(items) == 1
         assert items[0].origin_ref["entrypoint"] == "light_production"
         assert items[0].prompt == f"请生成视频文案。\n\n{reference}"
+        if task_id is not None:
+            task = await db.get(AssistantTask, task_id)
+            submission = await db.scalar(select(TaskSubmission).where(TaskSubmission.task_id == task_id))
+            row = await db.get(Session, session_id)
+            assert task.control_revision == task.intent_revision == 2
+            assert submission.inbox_id == row.light_production["run"]["id"] == items[0].id
+            assert row.light_production["run"]["client_id"] == args["request_id"]
+            assert items[0].origin_ref["task_id"] == task_id
+
 
 
 @pytest.mark.parametrize(("entry", "page"), [("video", "review"), ("footage_edit", "style")])

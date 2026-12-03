@@ -1213,8 +1213,14 @@ async def regenerate_message(
     retry_model = await _remember_model(session, body.model if body else None, user_id)
     # Independent of the chat model: a retry may switch only the video model.
     if body:
-        await _remember_video_model(session, body.video_model, user_id)
-    if body:
+        from core.model_tiers import resolve_video_model_for_quality
+
+        requested_video_model = body.video_model
+        if body.video_resolution is not None:
+            requested_video_model = resolve_video_model_for_quality(
+                config, requested_video_model if requested_video_model is not None else session.video_model,
+                body.video_resolution)
+        await _remember_video_model(session, requested_video_model, user_id)
         await _remember_video_resolution(session, body.video_resolution, user_id)
     lease = await _reserve_prompt_run(session_id, user_id)
 

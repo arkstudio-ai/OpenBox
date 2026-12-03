@@ -30,6 +30,8 @@ I18nBundle _bundle() => I18nBundle({
           'medium': 'Medium',
           'low': 'Low',
           'perSecond': '{{price}} credits/s',
+          'product': {'low': 'Budget', 'fast': 'Fast'},
+          'quality': {'standard': 'Standard', 'hd': 'HD'},
         },
         'more': 'More models…',
       },
@@ -130,6 +132,7 @@ Future<ProviderContainer> _open(
   WidgetTester tester, {
   required bool video,
   String role = 'user',
+  AppConfig config = _config,
 }) async {
   SharedPreferences.setMockInitialValues({});
   final prefs = await SharedPreferences.getInstance();
@@ -139,7 +142,7 @@ Future<ProviderContainer> _open(
     ProviderScope(
       overrides: [
         i18nProvider.overrideWith(() => I18nController(_bundle(), prefs)),
-        appConfigProvider.overrideWith((ref) => _config),
+        appConfigProvider.overrideWith((ref) => config),
         authProvider.overrideWith(() => _Auth(role)),
       ],
       child: MaterialApp(
@@ -259,6 +262,49 @@ void main() {
     expect(find.text('Switch model'), findsOneWidget);
     expect(find.text('Gemini 3.8 Flash'), findsOneWidget);
   });
+
+  testWidgets(
+    'professional video uses Fast Standard and sends Budget HD to the HD route',
+    (tester) async {
+      final config = AppConfig.fromJson({
+        'default_video_model': 'cloud-h3',
+        'default_video_resolution': '768p',
+        'model_tiers': {
+          'product_video': true,
+          'video': [
+            {
+              'tier': 'low',
+              'model': 'local-h3',
+              'resolution': '720p',
+              'resolutions': ['720p', '1080p'],
+              'qualities': {'720p': 'standard', '1080p': 'hd'},
+              'models_by_resolution': {'1080p': 'cloud-h3'},
+            },
+            {
+              'tier': 'fast',
+              'model': 'cloud-h3',
+              'resolution': '768p',
+              'resolutions': ['768p'],
+              'qualities': {'768p': 'standard'},
+            },
+          ],
+        },
+      });
+      final container = await _open(tester, video: true, config: config);
+      expect(
+        tester
+            .widgetList<ChoiceChip>(find.byType(ChoiceChip))
+            .map((chip) => chip.selected),
+        [false, false, true],
+      );
+      await tester.tap(find.text('HD'));
+      await tester.pumpAndSettle();
+      final pick = container.read(pickedVideoProvider('s1'));
+      expect(pick?.modelId, 'cloud-h3');
+      expect(pick?.resolution, '1080p');
+      expect(activeVideoTier(config, pick!.modelId, pick.resolution), 'low');
+    },
+  );
 
   test('tier resolution helpers', () {
     expect(activeChatTier(_config, 'openai/qwen3.8-flash'), 'low');

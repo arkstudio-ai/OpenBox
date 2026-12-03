@@ -192,7 +192,7 @@ def _model_tiers(config) -> dict:
         prices: dict[str, str] = {}
         currency = ""
         for res in resolutions:
-            quote = quote_generation(row.model, res, 1.0, rates=rates)
+            quote = quote_generation(row.model_for(res), res, 1.0, rates=rates)
             if quote.credits is not None:
                 prices[res] = quote.snapshot["per_second"]
                 currency = quote.snapshot.get("currency", currency)
@@ -205,6 +205,7 @@ def _model_tiers(config) -> dict:
             "resolution": default,
             "prices": prices,
             "currency": currency,
+            **({"models_by_resolution": row.models_by_resolution} if row.models_by_resolution else {}),
             **({"qualities": {res: video_quality(res) for res in resolutions}} if product_video else {}),
             **({"replaces_models": [runninghub_h3]} if not product_video and row.tier == "fast" and row.model == comfyui_h3
                and runninghub_h3 not in offered else {}),
@@ -226,12 +227,25 @@ def _video_models(config) -> list[dict]:
     settings = config.video_generation
     if config.model_tiers.product_video:
         models = {model.id: model for model in selectable_video_models(settings)}
-        return [
-            {"id": row.model, "name": row.label, "channel": models[row.model].channel,
-             "tier": row.label, "resolutions": list(row.resolutions),
-             "max_duration_seconds": models[row.model].max_duration_seconds}
-            for row in config.model_tiers.video if row.model in models
-        ]
+        options = {}
+        for row in config.model_tiers.video:
+            for resolution in row.resolutions:
+                model = row.model_for(resolution)
+                if model not in models:
+                    continue
+                entry = models[model]
+                option = options.setdefault(model, {
+                    "id": model, "name": row.label, "channel": entry.channel,
+                    "tier": row.label, "resolutions": [], "max_duration_seconds": entry.max_duration_seconds,
+                })
+                if row.model == model:
+                    option.update(name=row.label, tier=row.label)
+                if resolution not in option["resolutions"]:
+                    if row.model == model and resolution == row.resolution:
+                        option["resolutions"].insert(0, resolution)
+                    else:
+                        option["resolutions"].append(resolution)
+        return list(options.values())
     if not settings.models:
         if settings.model in settings.hidden_models:
             return []

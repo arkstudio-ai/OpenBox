@@ -48,8 +48,8 @@ it("shows only public names and credit prices in the personal assistant picker",
 it("selects a public video quality in the personal assistant and sends its exact pair", () => {
   const config: AppConfig = {
     models: [],
-    default_video_model: "ComfyUI-MiniMax-H3",
-    default_video_resolution: "720p",
+    default_video_model: "JusuanHub-MiniMax-H3",
+    default_video_resolution: "768p",
     video_models: [
       { id: "ComfyUI-MiniMax-H3", name: "ComfyUI H3", channel: "comfyui", resolutions: ["720p"] },
       { id: "JusuanHub-MiniMax-H3", name: "星海云 H3", channel: "jusuanhub", resolutions: ["768p", "1080p"] },
@@ -59,10 +59,12 @@ it("selects a public video quality in the personal assistant and sends its exact
       chat: [],
       video: [
         { tier: "low", model: "ComfyUI-MiniMax-H3", label: "省钱档", description: "", resolution: "720p",
-          resolutions: ["720p"], qualities: { "720p": "standard" }, prices: { "720p": "0.45" }, currency: "CNY" },
+          resolutions: ["720p", "1080p"], qualities: { "720p": "standard", "1080p": "hd" },
+          models_by_resolution: { "1080p": "JusuanHub-MiniMax-H3" },
+          prices: { "720p": "0.45", "1080p": "1.20" }, currency: "CNY" },
         { tier: "fast", model: "JusuanHub-MiniMax-H3", label: "快速档", description: "", resolution: "768p",
-          resolutions: ["768p", "1080p"], qualities: { "768p": "standard", "1080p": "hd" },
-          prices: { "1080p": "1.20" }, currency: "CNY" },
+          resolutions: ["768p"], qualities: { "768p": "standard" },
+          prices: { "768p": "0.80" }, currency: "CNY" },
       ],
     },
   }
@@ -74,11 +76,12 @@ it("selects a public video quality in the personal assistant and sends its exact
   }
 
   render(<AssistantVideoPicker />)
+  expect(screen.getByTitle("tier.video.pick").textContent).toContain("快速档")
   fireEvent.click(screen.getByTitle("tier.video.pick"))
-  expect(screen.getByText("标准 0.45 积分/秒")).toBeTruthy()
+  expect(screen.getByRole("button", { name: /标准\s*0\.45 积分\/秒/ })).toBeTruthy()
   expect(screen.queryByText(/ComfyUI|星海云|720p|768p|1080p|tier.more/)).toBeNull()
   fireEvent.click(screen.getByRole("button", { name: /高清\s*1\.20 积分\/秒/ }))
-  expect(screen.getByTitle("tier.video.pick").textContent).toContain("快速档")
+  expect(screen.getByTitle("tier.video.pick").textContent).toContain("省钱档")
   fireEvent.click(screen.getByText("Send"))
   expect(send).toHaveBeenCalledWith("JusuanHub-MiniMax-H3", "1080p")
 })

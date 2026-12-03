@@ -425,21 +425,14 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
   Future<void> _goTo(String page) async =>
       _receive(await _edit(_task!, {'page': page}));
 
-  Future<void> _prepareReview() async {
+  Future<void> _prepareImageReview() async {
     if (!mounted) return;
     final review = _task!;
     final menuNeedsReading =
         review.kind == ProductionKind.menu &&
         review.materials.isNotEmpty &&
         review.dishes.isEmpty;
-    final needsCopy = review.remake
-        ? !review.remakePrepared
-        : !review.kind.imagesOnly && review.script.isEmpty;
-    if (review.kind == ProductionKind.poster ||
-        menuNeedsReading ||
-        (needsCopy &&
-            !review.manualPreparation &&
-            review.template != galleryWishes)) {
+    if (review.kind == ProductionKind.poster || menuNeedsReading) {
       await _send('prepare');
     }
   }
@@ -466,7 +459,6 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
         );
       }
       saved = true;
-      if (advance && !task.templateFirst) await _prepareReview();
     });
     return saved;
   }
@@ -522,13 +514,27 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     );
   }
 
-  Future<void> _next({bool skip = false}) => _perform(() async {
+  Future<void> _skipTemplate() => _perform(() async {
+    final task = _task!;
+    if (task.kind != ProductionKind.video || task.page != 'style') return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    _receive(
+      await _edit(task, {
+        'page': task.templateFirst && task.materials.isEmpty
+            ? 'materials'
+            : 'review',
+        'template': '',
+        'reference_example_id': '',
+      }),
+    );
+  });
+
+  Future<void> _next() => _perform(() async {
     final task = _task!;
     FocusManager.instance.primaryFocus?.unfocus();
     switch (task.page) {
       case 'materials':
         await _goTo(task.templateFirst ? 'review' : 'style');
-        if (task.templateFirst) await _prepareReview();
       case 'style' when task.kind == ProductionKind.footage:
         if (task.redoNarration) {
           await _reviewNarration(task);
@@ -536,13 +542,8 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
           await _send('render');
         }
       case 'style':
-        _receive(
-          await _edit(task, {
-            'page': task.templateFirst ? 'materials' : 'review',
-            if (skip) ...{'template': '', 'reference_example_id': ''},
-          }),
-        );
-        if (!task.templateFirst) await _prepareReview();
+        await _goTo(task.templateFirst ? 'materials' : 'review');
+        if (!task.templateFirst) await _prepareImageReview();
       default:
         await _send(
           task.requiresStoryboardPreview && !task.remakePrepared
@@ -2124,7 +2125,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
             if (!task.templateTrial)
               secondary(
                 task.templateFirst ? 'settingControls.withoutTemplate' : 'skip',
-                () => _next(skip: true),
+                _skipTemplate,
               ),
           ],
         ),

@@ -6,6 +6,7 @@
   },
   "source": {
     "all": "Mọi nguồn",
+    "imported": "Đã nhập",
     "user": "Tôi tải lên",
     "agent": "Do mô hình tạo ra"
   },

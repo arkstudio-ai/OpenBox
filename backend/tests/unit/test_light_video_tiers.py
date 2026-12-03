@@ -89,10 +89,13 @@ def test_an_unavailable_model_cannot_be_substituted(tier_config):
     assert error.value.code == "LIGHT_VIDEO_TIER_UNAVAILABLE"
 
 
-def test_product_choices_are_shared_by_chat_and_guided_entries(tier_config):
+def test_product_choices_are_shared_by_chat_and_guided_entries(monkeypatch, tier_config):
     from api.metadata import _model_tiers, _video_models
-    from assistant.model_choices import business_video_tiers, resolve_video_tier
-    from tool.video_model_card import VideoChoice, describe
+    from api.v1.quality import resolve_quality
+    from assistant.model_choices import business_video_tiers, default_video_choice, resolve_video_tier
+    from core.model_tiers import resolve_video_model_for_quality
+    from light.production import _select_remake_model
+    from tool.video_model_card import VideoChoice, default_choice, describe
 
     data = tier_config.model_dump()
     data["model_tiers"]["product_video"] = True
@@ -105,25 +108,48 @@ def test_product_choices_are_shared_by_chat_and_guided_entries(tier_config):
          "resolutions": ["544p", "768p", "1080p"], "supports_first_last_frame": True},
     ])
     config = OpenBoxConfig.model_validate(data)
+    monkeypatch.setattr("core.config.get_config", lambda: config)
     options = _model_tiers(config)["video"]
     assert [(item["label"], item["qualities"], item["prices"]) for item in options] == [
-        ("省钱档", {"720p": "standard"}, {"720p": "0.45"}),
-        ("快速档", {"768p": "standard", "1080p": "hd"}, {"768p": "0.80", "1080p": "1.20"}),
+        ("省钱档", {"720p": "standard", "1080p": "hd"}, {"720p": "0.45", "1080p": "1.20"}),
+        ("快速档", {"768p": "standard"}, {"768p": "0.80"}),
         ("质量档", {"720p": "standard", "1080p": "hd"}, {"720p": "1.20", "1080p": "2.50"}),
     ]
     offered = video_tiers.available_tiers(config)
     assert offered == ["low", "fast", "high"]
     assert video_tiers.option_rows(config, offered)["video_tier_options"] == options
     assert [item["name"] for item in _video_models(config)] == ["省钱档", "快速档", "质量档"]
-    inventory = {"video_tiers": business_video_tiers(config, _video_models(config))}
+    assert _video_models(config)[1]["resolutions"] == ["768p", "1080p"]
+    inventory = {"video_tiers": business_video_tiers(config, _video_models(config)),
+                 "default_video": config.video_generation.model,
+                 "default_video_resolution": config.video_generation.default_resolution}
+    assert default_choice(config) == VideoChoice(video_tiers.JUSUANHUB_H3, "768p")
+    assert default_video_choice(inventory)["video_tier"] == "fast"
+    assert resolve_quality("low", config, "1080p") == (video_tiers.JUSUANHUB_H3, "1080p")
+    assert resolve_video_model_for_quality(config, video_tiers.COMFYUI_H3, "1080p") == video_tiers.JUSUANHUB_H3
+    assert resolve_video_model_for_quality(config, video_tiers.COMFYUI_H3, "720p") == video_tiers.COMFYUI_H3
+    for template in ("", "gallery_wishes", "silk_road"):
+        available = video_tiers.available_tiers(config, template=template)
+        assert video_tiers.default_selection(config, available, template=template) == ("fast", "768p")
+        assert video_tiers.saved_selection(config, {"template": template}, None, None) == ("fast", "768p")
+        session = SimpleNamespace(light_entry="video", video_model=None, video_resolution=None)
+        _select_remake_model(session, {"template": template})
+        assert (session.video_model, session.video_resolution) == (video_tiers.JUSUANHUB_H3, "768p")
+    assert video_tiers.saved_selection(config, {}, video_tiers.JUSUANHUB_H3, "1080p") == ("low", "1080p")
+    assert video_tiers.saved_selection(config, {}, "wan3.0-video", "1080p") == ("high", "1080p")
+    old_card = {"video_tier": "fast", "video_tier_confirmed": True,
+                "video_model": video_tiers.JUSUANHUB_H3, "video_resolution": "1080p"}
+    resolve_video_tier(old_card, {**inventory, "product_video": True})
+    assert old_card["video_tier"] == "low" and old_card["video_model"] == video_tiers.JUSUANHUB_H3
     for row in options:
         for resolution in row["resolutions"]:
-            assert video_tiers.resolve_tier(row["tier"], resolution, config=config) == (row["model"], resolution)
+            model = row.get("models_by_resolution", {}).get(resolution, row["model"])
+            assert video_tiers.resolve_tier(row["tier"], resolution, config=config) == (model, resolution)
             chosen = {"video_tier": row["tier"], "video_tier_confirmed": True, "video_resolution": resolution}
             resolve_video_tier(chosen, inventory)
-            assert chosen["video_model"] == row["model"]
+            assert chosen["video_model"] == model
     card = describe(config, VideoChoice(video_tiers.JUSUANHUB_H3, "1080p"))
-    assert (card["tier_label"], card["quality_label"], card["per_second"]) == ("快速档", "高清", "1.20")
-    for tier, resolution in [("low", "480p"), ("fast", "544p"), ("high", "480p"), ("medium", "1080p")]:
+    assert (card["tier_label"], card["quality_label"], card["per_second"]) == ("省钱档", "高清", "1.20")
+    for tier, resolution in [("low", "480p"), ("fast", "1080p"), ("high", "480p"), ("medium", "1080p")]:
         with pytest.raises(video_tiers.LightError):
             video_tiers.resolve_tier(tier, resolution, config=config)

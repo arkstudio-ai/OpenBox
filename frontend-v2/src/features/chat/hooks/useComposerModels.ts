@@ -38,6 +38,42 @@ interface Options {
   sessionKey?: string
 }
 
+function videoModelFor(row: VideoTierRow, resolution: string | undefined) {
+  return row.models_by_resolution?.[resolution ?? ""] ?? row.model
+}
+
+function useComposerVideo({
+  config,
+  sessionVideoModel,
+  sessionVideoResolution,
+  sessionKey,
+}: Options, videoTiers: VideoTierRow[], videoModels: VideoModelInfo[], productVideo: boolean) {
+  const savedTier = productVideo ? videoTiers.find((row) => row.model === sessionVideoModel) : undefined
+  const video = useVideoModelChoice({
+    videoTiers,
+    sessionVideoModel,
+    sessionVideoResolution,
+    sessionKey,
+    fallback: config?.default_video_model ?? videoModels[0]?.id,
+    resolutionFallback: savedTier?.resolution ?? config?.default_video_resolution,
+    resolutionsByModel: Object.fromEntries(videoModels.map((model) => [model.id, model.resolutions])),
+  })
+  const selectedResolution = productVideo && !video.pending && sessionVideoModel && sessionVideoResolution
+    ? sessionVideoResolution : video.activeResolution
+  const activeVideoTier = videoTiers.find(
+    (row) => videoModelFor(row, selectedResolution) === video.activeId &&
+      (row.resolutions.length === 0 || row.resolutions.includes(selectedResolution ?? "")),
+  )?.tier
+
+  const pickVideoTier = (tier: VideoTier, resolution?: string) => {
+    const row = videoTiers.find((candidate) => candidate.tier === tier)
+    if (!row) return
+    const chosen = resolution && row.resolutions.includes(resolution) ? resolution : row.resolution
+    video.pick(videoModelFor(row, chosen), chosen)
+  }
+  return { video, activeVideoTier, pickVideoTier }
+}
+
 export function useComposerModels({
   config,
   sessionModel,
@@ -60,19 +96,9 @@ export function useComposerModels({
     sessionKey,
     fallback: config?.default_model ?? models[0]?.id,
   })
-  const video = useVideoModelChoice({
-    videoTiers,
-    sessionVideoModel,
-    sessionVideoResolution,
-    sessionKey,
-    fallback: config?.default_video_model ?? videoModels[0]?.id,
-    resolutionFallback: (productVideo && sessionVideoModel
-      ? videoTiers.find((row) => row.model === sessionVideoModel)?.resolution
-      : undefined) ?? config?.default_video_resolution,
-    // Each model's own tiers, so a pick made on one model is not carried onto
-    // another that does not offer it.
-    resolutionsByModel: Object.fromEntries(videoModels.map((model) => [model.id, model.resolutions])),
-  })
+  const { video, activeVideoTier, pickVideoTier } = useComposerVideo({
+    config, sessionVideoModel, sessionVideoResolution, sessionKey,
+  }, videoTiers, videoModels, productVideo)
   const reasoning = useReasoningChoice({
     model: models.find((model) => model.id === chat.activeId),
     sessionModel: allowedSessionModel,
@@ -80,18 +106,7 @@ export function useComposerModels({
     sessionKey,
   })
 
-  // Which tier the current choice falls in, if any. Matched on the model for
-  // chat (an admin retuning the strength is still on that tier); for video
-  // the model must match and the resolution must be one the tier offers,
-  // since a tier is a model plus the resolutions it lets you pick.
   const activeChatRow = chatTiers.find((row) => row.model === chat.activeId)
-  const selectedResolution = productVideo && !video.pending && sessionVideoModel && sessionVideoResolution
-    ? sessionVideoResolution : video.activeResolution
-  const activeVideoTier = videoTiers.find(
-    (row) =>
-      row.model === video.activeId &&
-      (row.resolutions.length === 0 || row.resolutions.includes(selectedResolution ?? "")),
-  )?.tier
 
   const pickChatTier = (tier: ChatTier) => {
     const row = chatTiers.find((candidate) => candidate.tier === tier)
@@ -101,15 +116,6 @@ export function useComposerModels({
     // not the one still active this render — see useReasoningChoice.pickFor.
     const target = models.find((model) => model.id === row.model)
     if (target) reasoning.pickFor(target, row.variant)
-  }
-
-  const pickVideoTier = (tier: VideoTier, resolution?: string) => {
-    const row = videoTiers.find((candidate) => candidate.tier === tier)
-    if (!row) return
-    // A resolution the tier does not offer falls back to the tier's default,
-    // so a stale chip never sends a pair the backend would refuse.
-    const chosen = resolution && row.resolutions.includes(resolution) ? resolution : row.resolution
-    video.pick(row.model, chosen)
   }
 
   return {

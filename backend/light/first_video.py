@@ -173,7 +173,10 @@ async def submit(*, user_id: str, workspace_id: str, industry: str, shop_name: s
     from core.config import get_config
     from session import session as session_mod
     config = get_config()
-    video_model, video_resolution = resolve_quality(templates.tier, config)
+    if config.model_tiers.product_video:
+        video_model, video_resolution = config.video_generation.model, config.video_generation.default_resolution
+    else:
+        video_model, video_resolution = resolve_quality(templates.tier, config)
     model, _ = resolve_model("", config, context="first video")
     session = await session_mod.create_session(
         model=model, agent=default_agent_name(), title=SESSION_TITLE,

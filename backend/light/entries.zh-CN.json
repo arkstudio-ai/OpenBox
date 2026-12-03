@@ -7,8 +7,8 @@
       "subtitle": "店内环境 / 餐品展示 / 探店",
       "kind": "primary",
       "skill": "light-video",
-      "default_tier": "low",
-      "price_hint": "15 秒省钱档约 4 积分",
+      "default_tier": "fast",
+      "price_hint": "15 秒快速标准约 12 积分",
       "requires": {},
       "steps": [
         {

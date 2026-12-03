@@ -141,11 +141,12 @@ async def _start_form(user_id: str, workspace_id: str, body: forms.StartForm, la
     model, dropped = resolve(preferred, config, context="light production")
     chat_tier = _chat_tier(config, model=model)
     form = forms.with_template_first(forms.initial_form(body.entry_id, name[:80], body.brief), body)
+    template = form["template"]
     tiers = video_tiers.available_tiers(config) if body.entry_id in {"video", "footage_edit"} else []
     if tiers:
-        form["video_tier"] = tiers[0]
-        if config.model_tiers.product_video:
-            _, form["video_resolution"] = video_tiers.resolve_tier(tiers[0], config=config)
+        form["video_tier"], resolution = video_tiers.default_selection(config, tiers, template=template)
+        if resolution:
+            form["video_resolution"] = resolution
     return form, body.brief or entry.title, model, chat_tier, tiers, "user" if preferred and not dropped else "platform"
 
 
@@ -156,8 +157,9 @@ async def preview(user_id: str, workspace_id: str, body: forms.StartForm, lang: 
     return {**form, "entry_id": body.entry_id, "title": title, "status": "draft", "available_video_tiers": tiers,
             "chat_model": model, "chat_model_source": model_source,
             "chat_vision_supported": supports_vision(model),
-            **video_tiers.option_rows(get_config(), tiers),
-            **({"gallery_wishes_available": video_tiers.comfyui_fast_available(get_config())}
+            **video_tiers.option_rows(get_config(), tiers, template=form["template"]),
+            **({"gallery_wishes_available": bool(tiers) if get_config().model_tiers.product_video
+                else video_tiers.comfyui_fast_available(get_config())}
                if body.entry_id == "video" else {}),
             **({"chat_tier": chat_tier.tier} if chat_tier else {})}
 
@@ -255,7 +257,7 @@ async def _validate_fields(db, row: Session, changes: dict) -> None:
                 ) and tier not in video_tiers.available_tiers(config, template=template):
             raise LightError("LIGHT_VIDEO_TIER_UNAVAILABLE", "The selected video model is unavailable for this template.", 409)
         if config.model_tiers.product_video:
-            video_tiers.resolve_tier(tier, changes.get("video_resolution"), config=config)
+            video_tiers.resolve_tier(tier, changes.get("video_resolution"), config=config, template=template)
     if {"poster_title", "poster_subtitle"} & changes.keys() and row.light_entry != "poster":
         raise LightError("LIGHT_PRODUCTION_POSTER", "Only posters have a headline field")
     if (len(changes.get("reference_copy") or "") > forms.REFERENCE_COPY_LIMIT
@@ -296,7 +298,8 @@ def _apply(row: Session, changes: dict, *, from_agent: bool = False) -> None:
         if config.model_tiers.product_video:
             selected, _ = video_tiers.saved_selection(config, form, row.video_model, row.video_resolution)
             tier = changes.get("video_tier", selected)
-            video_selection = video_tiers.resolve_tier(tier, changes.get("video_resolution"), config=config)
+            video_selection = video_tiers.resolve_tier(tier, changes.get("video_resolution"), config=config,
+                                                       template=changes.get("template", form["template"]))
             changes = {**changes, "video_tier": tier, "video_resolution": video_selection[1]}
     actual = {key: value for key, value in changes.items()
               if key != "reference_example_id" and form.get(key) != value}
@@ -587,13 +590,12 @@ async def _views(db, rows: list[Session], *, include_shots: bool = False, guided
     result = []
     for row in rows:
         form = _form(row)
-        constrained = include_shots and (form["template"] in video_tiers.COMFYUI_INCOMPATIBLE_TEMPLATES
-                                         or (config.model_tiers.product_video and form["template"] == GALLERY_WISHES))
+        constrained = include_shots and form["template"] in video_tiers.COMFYUI_INCOMPATIBLE_TEMPLATES
         offered = video_tiers.available_tiers(config, template=form["template"]) if constrained else tiers
         product_settings = {}
         if config.model_tiers.product_video and include_shots and row.light_entry in {"video", "footage_edit"}:
             selected, resolution = video_tiers.saved_selection(config, form, row.video_model, row.video_resolution)
-            product_settings = {**video_tiers.option_rows(config, offered),
+            product_settings = {**video_tiers.option_rows(config, offered, template=form["template"]),
                                 "video_tier": selected if selected in offered else None,
                                 "video_resolution": resolution if selected in offered else None}
         output = next((media[key] for key in output_ids[row.id] if key in media), None)
@@ -645,7 +647,8 @@ async def _views(db, rows: list[Session], *, include_shots: bool = False, guided
             **({"video_tier": offered[0] if offered else None}
                if constrained and form.get("video_tier") and form["video_tier"] not in offered else {}),
             **product_settings,
-            **({"gallery_wishes_available": video_tiers.comfyui_fast_available(config)}
+            **({"gallery_wishes_available": bool(tiers) if config.model_tiers.product_video
+                else video_tiers.comfyui_fast_available(config)}
                if include_shots and row.light_entry == "video" else {}),
             **({"chat_tier": chat_tier.tier} if include_shots and chat_tier else {}),
             **({"chat_model": chat_model, "chat_model_source": chat_source,
@@ -743,15 +746,20 @@ async def edit(user_id: str, workspace_id: str, session_id: str, body: forms.Edi
                     changes["template"] = reference_id.removeprefix(media_templates.BUILTIN_PREFIX)
                 elif row.light_entry == "video" or row.light_entry in forms.IMAGE_ENTRIES:
                     changes["template"] = ""
-        if row.light_entry == "video" and ("template" in changes or "video_tier" in changes):
+        if row.light_entry == "video" and {"template", "video_tier", "video_resolution"} & changes.keys():
             from core.config import get_config
 
             selected = changes.get("template", form["template"])
             config = get_config()
-            saved_tier, _ = video_tiers.saved_selection(config, form, row.video_model, row.video_resolution)
-            tier = changes.get("video_tier", saved_tier or ("low" if config.model_tiers.product_video else "fast"))
-            local_tier = "low" if config.model_tiers.product_video else "fast"
-            if selected in h3_recipes.TEMPLATES and tier == local_tier and video_tiers.workbench_fast_available(config):
+            saved_tier, saved_resolution = video_tiers.saved_selection(
+                config, {**form, "template": selected}, row.video_model, row.video_resolution)
+            tier = changes.get("video_tier", saved_tier or "fast")
+            resolution = changes.get("video_resolution", saved_resolution if tier == saved_tier else None)
+            local = tier == "fast"
+            if config.model_tiers.product_video:
+                preset = next((item for item in config.model_tiers.video if item.tier == tier), None)
+                local = bool(preset and preset.model_for(resolution or preset.resolution) == video_tiers.COMFYUI_H3)
+            if selected in h3_recipes.TEMPLATES and local and video_tiers.workbench_fast_available(config):
                 changes.update(builtin_h3=True, template_recipe=h3_recipes.recipe(selected))
             elif form.get("builtin_h3"):
                 changes["builtin_h3"] = False
@@ -1300,7 +1308,8 @@ def _select_remake_model(row: Session, form: dict) -> None:
     from core.config import get_config
 
     config = get_config()
-    if row.light_entry == "video" and (form["template"] == GALLERY_WISHES or form.get("builtin_h3")):
+    if row.light_entry == "video" and (form.get("builtin_h3")
+                                       or (form["template"] == GALLERY_WISHES and not config.model_tiers.product_video)):
         choice = video_tiers.comfyui_choice(config)
         if not choice:
             raise LightError("LIGHT_REMAKE_MODEL", "该模板需要启用本地视频档位。", 409)
@@ -1311,7 +1320,8 @@ def _select_remake_model(row: Session, form: dict) -> None:
         offered = video_tiers.available_tiers(config, template=form["template"])
         if tier not in offered:
             raise LightError("LIGHT_VIDEO_TIER_UNAVAILABLE", "请为这次制作选择可用的视频档位和画质。", 409)
-        row.video_model, row.video_resolution = video_tiers.resolve_tier(tier, resolution, config=config)
+        row.video_model, row.video_resolution = video_tiers.resolve_tier(
+            tier, resolution, config=config, template=form["template"])
         return
     if row.light_entry == "video" and form["template"] in forms.VIDEO_TIER_TEMPLATES and form.get("video_tier"):
         tier = form["video_tier"]

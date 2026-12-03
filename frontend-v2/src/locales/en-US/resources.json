@@ -6,6 +6,7 @@
   },
   "source": {
     "all": "Any source",
+    "imported": "Imported",
     "user": "Uploaded by me",
     "agent": "Model output"
   },

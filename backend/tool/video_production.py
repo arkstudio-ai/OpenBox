@@ -2048,7 +2048,7 @@ async def _resolve_open_submission(
             requested_resolution or (locked.resolution if wanted_model == locked.model
                                      else video_model_card.default_resolution(config, wanted_model)))
         if config.model_tiers.product_video and not any(
-            row.model == wanted.model and wanted.resolution in row.resolutions for row in config.model_tiers.video
+            row.offers(wanted.model, wanted.resolution) for row in config.model_tiers.video
         ):
             raise _RequestError("请在输入框选择当前可用的视频档位和画质，再继续生成。")
         if wanted != locked:
@@ -2370,26 +2370,32 @@ def _model_capability_lines(config, unavailable: dict[str, dict[str, Any]] | Non
     from core.model_tiers import VIDEO_QUALITY_LABELS, video_quality
     from tool.video_providers import effective_reference_support, selectable_video_models
 
-    product_tiers = {row.model: row for row in config.model_tiers.video} if config.model_tiers.product_video else {}
-    if product_tiers:
+    product_pairs = {}
+    if config.model_tiers.product_video:
+        for row in config.model_tiers.video:
+            for resolution in row.resolutions:
+                product_pairs.setdefault(row.model_for(resolution), {})[resolution] = row.label
+    if product_pairs:
         lines.append("Use the tier and quality labels in user-facing text. IDs and resolution values are tool inputs.")
     for entry in selectable_video_models(settings):
-        preset = product_tiers.get(entry.id)
+        preset = product_pairs.get(entry.id)
         if config.model_tiers.product_video and preset is None:
             continue
         reference_support = effective_reference_support(entry)
         parts = [f"id={entry.id}"]
         if preset:
-            parts.append(f"tier={preset.label}")
+            parts.append("tier=" + "/".join(dict.fromkeys(preset.values())))
         elif entry.name:
             parts.append(f"name={entry.name}")
         if entry.tier and not preset:
             parts.append(f"tier={entry.tier}")
-        resolutions = preset.resolutions if preset else entry.resolutions
+        resolutions = list(preset) if preset else entry.resolutions
         if resolutions:
             parts.append(f"resolutions={'/'.join(resolutions)}")
         if preset:
-            parts.append("qualities=" + "/".join(VIDEO_QUALITY_LABELS[video_quality(res)] for res in resolutions))
+            parts.append("qualities=" + "/".join(
+                f"{label}·{VIDEO_QUALITY_LABELS[video_quality(res)]}" for res, label in preset.items()
+            ))
         if entry.ratios:
             parts.append(f"ratios={'/'.join(entry.ratios)}")
         if entry.duration_range:

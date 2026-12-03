@@ -371,6 +371,158 @@ void main() {
     );
   }
 
+  for (final (templateFirst, hasMaterial) in [
+    (false, true),
+    (true, true),
+    (true, false),
+  ]) {
+    testWidgets(
+      'skipping a video template waits for user actions ($templateFirst, $hasMaterial)',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(430, 900);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+
+        const photo = {
+          'id': 'shop-photo',
+          'name': '商品.jpg',
+          'kind': 'image',
+          'mime': 'image/jpeg',
+          'source': 'user',
+        };
+        final sessionId = hasMaterial ? 'skip-template' : '';
+        final saved = <String, dynamic>{
+          'session_id': sessionId,
+          'entry_id': 'video',
+          'status': 'draft',
+          'revision': 1,
+          'page': templateFirst ? 'style' : 'materials',
+          'template_first': templateFirst,
+          if (templateFirst && hasMaterial) ...{
+            'template': galleryWishes,
+            'reference_example_id': 'mtb_gallery_wishes',
+            'template_selected': true,
+          },
+          'asset_ids': [if (hasMaterial) photo['id']],
+          'materials': [if (hasMaterial) photo],
+        };
+        final actions = <String>[];
+        final dio = Dio()
+          ..interceptors.add(
+            InterceptorsWrapper(
+              onRequest: (request, handler) {
+                final data = switch (request.path) {
+                  '/api/media-templates' => {'items': <Object>[]},
+                  '/api/assets' => {
+                    'items': [photo],
+                  },
+                  _ => saved,
+                };
+                if (request.method == 'POST' &&
+                    request.path == '/api/light/productions') {
+                  final body = request.data as Map<String, dynamic>;
+                  expect(body['template_first'], true);
+                  saved['session_id'] = 'skip-template';
+                }
+                if (request.method == 'PATCH') {
+                  final patch = request.data as Map<String, dynamic>;
+                  saved.addAll(patch);
+                  saved['revision'] = (saved['revision'] as int) + 1;
+                  if (patch['reference_example_id'] == '') {
+                    saved['reference_example_id'] = null;
+                    saved['template_selected'] = true;
+                  }
+                  if (patch['asset_ids'] != null) saved['materials'] = [photo];
+                }
+                if (request.path.endsWith('/actions')) {
+                  final body = request.data as Map<String, dynamic>;
+                  final action = body['action'] as String;
+                  actions.add(action);
+                  if (action == 'prepare') saved['script'] = '展示招牌菜。';
+                }
+                handler.resolve(
+                  Response(requestOptions: request, data: Map.of(data)),
+                );
+              },
+            ),
+          );
+        await tester.pumpWidget(
+          host(
+            ProductionPage(
+              sessionId: sessionId,
+              initial: LightProduction.fromJson(saved),
+            ),
+            overrides: [
+              lightProductionApiProvider.overrideWithValue(
+                LightProductionApi(dio),
+              ),
+              lightApiProvider.overrideWithValue(LightApi(dio)),
+              appConfigProvider.overrideWith(
+                (_) async => AppConfig.fromJson({}),
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        Future<void> tap(Finder finder) async {
+          await tester.ensureVisible(finder);
+          await tester.tap(finder);
+          await tester.pumpAndSettle();
+        }
+
+        if (!templateFirst) await tap(find.text('下一步'));
+        await tap(find.text(templateFirst ? '不用模板' : '跳过模板'));
+        expect(actions, isEmpty);
+        expect(saved['template'], '');
+        expect(saved['reference_example_id'], isNull);
+        if (!hasMaterial) {
+          expect(saved['page'], 'materials');
+          await tap(find.byKey(const Key('production-source-library')));
+          await tap(find.byKey(const Key('production-library-shop-photo')));
+          await tap(find.text('确认 1 个素材'));
+          await tap(find.text('下一步'));
+        }
+
+        expect(saved['page'], 'review');
+        expect(saved['asset_ids'], [photo['id']]);
+        expect(find.text('视频文案'), findsOneWidget);
+        final copy = find.byKey(const Key('production-script'));
+        expect(tester.widget<TextField>(copy).enabled, true);
+        expect(find.byType(ProductionProgress), findsNothing);
+        expect(actions, isEmpty);
+
+        await tap(find.byKey(const Key('production-promotion')));
+        await tester.enterText(
+          find.byKey(const Key('production-promotion-offer')),
+          '今日招牌菜',
+        );
+        await tap(find.byKey(const Key('production-promotion-done')));
+        await tap(find.byKey(const Key('production-settings')));
+        await tap(find.byKey(const Key('production-music-settings')));
+        await tap(find.text('舒缓'));
+        await tap(find.byKey(const Key('production-settings-done')));
+        await tester.pumpAndSettle(const Duration(milliseconds: 500));
+        expect(saved['promotion_brief'], containsPair('offer', '今日招牌菜'));
+        expect(saved['music_style'], 'calm');
+        expect(actions, isEmpty);
+
+        if (templateFirst) {
+          await tap(find.text('生成文案'));
+          expect(actions, ['prepare']);
+        } else {
+          await tester.ensureVisible(copy);
+          await tester.enterText(copy, '手写文案。');
+          await tester.pump();
+        }
+        await tap(find.text('生成视频'));
+        expect(actions, [if (templateFirst) 'prepare', 'render']);
+        expect(saved['script'], templateFirst ? '展示招牌菜。' : '手写文案。');
+      },
+    );
+  }
+
   for (final (kind, page) in [('video', 'review'), ('footage_edit', 'style')]) {
     testWidgets('$kind saves its promotion brief from the bottom sheet', (
       tester,
@@ -1100,16 +1252,26 @@ void main() {
         if (entry == 'footage_edit') 'creative_effects': true,
         'video_tier': 'fast',
         'video_resolution': '768p',
-        'available_video_tiers': ['fast'],
+        'available_video_tiers': ['low', 'fast'],
         'video_tier_options': [
+          {
+            'tier': 'low',
+            'model': 'ComfyUI-MiniMax-H3',
+            'label': '省钱档',
+            'resolution': '720p',
+            'resolutions': ['720p', '1080p'],
+            'qualities': {'720p': 'standard', '1080p': 'hd'},
+            'models_by_resolution': {'1080p': 'JusuanHub-MiniMax-H3'},
+            'prices': {'720p': '0.45', '1080p': '1.20'},
+          },
           {
             'tier': 'fast',
             'model': 'JusuanHub-MiniMax-H3',
             'label': '快速档',
             'resolution': '768p',
-            'resolutions': ['768p', '1080p'],
-            'qualities': {'768p': 'standard', '1080p': 'hd'},
-            'prices': {'768p': '0.80', '1080p': '1.20'},
+            'resolutions': ['768p'],
+            'qualities': {'768p': 'standard'},
+            'prices': {'768p': '0.80'},
           },
         ],
       };
@@ -1120,10 +1282,14 @@ void main() {
               if (request.method == 'PATCH') {
                 expect(request.data, {
                   'revision': 1,
-                  'video_tier': 'fast',
+                  'video_tier': 'low',
                   'video_resolution': '1080p',
                 });
-                saved.addAll({'video_resolution': '1080p', 'revision': 2});
+                saved.addAll({
+                  'video_tier': 'low',
+                  'video_resolution': '1080p',
+                  'revision': 2,
+                });
               }
               handler.resolve(
                 Response(requestOptions: request, data: Map.of(saved)),
@@ -1156,7 +1322,7 @@ void main() {
       await tester.tap(find.text('高清 · 1.20 积分/秒'));
       await tester.pumpAndSettle(const Duration(milliseconds: 500));
       expect(saved['video_resolution'], '1080p');
-      expect(find.text('快速档 · 高清'), findsOneWidget);
+      expect(find.text('省钱档 · 高清'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
@@ -1354,6 +1520,81 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  for (final imagesOnly in [true, false]) {
+    testWidgets(
+      'library filters imported assets (${imagesOnly ? 'photos' : 'mixed media'})',
+      (tester) async {
+        const recent = {'id': 'upload', 'kind': 'image', 'source': 'user'};
+        const generated = {'id': 'output', 'kind': 'image', 'source': 'agent'};
+        final older = {
+          'id': 'old-upload',
+          'kind': imagesOnly ? 'image' : 'video',
+          'source': 'user',
+          'createdAt': '2026-01-01T00:00:00Z',
+        };
+        final queries = <(String?, int)>[];
+        final dio = Dio()
+          ..interceptors.add(
+            InterceptorsWrapper(
+              onRequest: (request, handler) {
+                expect(request.path, '/api/assets');
+                final params = request.queryParameters;
+                expect(params['kind'], imagesOnly ? 'image' : 'media');
+                expect(params['owned_only'], true);
+                final source = params['source'] as String?;
+                final offset = params['offset'] as int;
+                queries.add((source, offset));
+                handler.resolve(
+                  Response<Map<String, dynamic>>(
+                    requestOptions: request,
+                    data: {
+                      'items': switch (source) {
+                        'user' => [offset == 0 ? recent : older],
+                        'agent' => [generated],
+                        _ => [recent, generated],
+                      },
+                      'hasMore': source == 'user' && offset == 0,
+                    },
+                  ),
+                );
+              },
+            ),
+          );
+        await tester.pumpWidget(
+          host(
+            ProductionLibrary(imagesOnly: imagesOnly, selected: const []),
+            overrides: [
+              lightProductionApiProvider.overrideWithValue(
+                LightProductionApi(dio),
+              ),
+              videoThumbnailProvider.overrideWith((_, _) async => null),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        Finder tile(String id) => find.byKey(Key('production-library-$id'));
+        expect(tile('output'), findsOneWidget);
+
+        await tester.tap(find.text('导入'));
+        await tester.pumpAndSettle();
+        expect(tile('upload'), findsOneWidget);
+        expect(tile('output'), findsNothing);
+        await tester.tap(find.text('加载更多'));
+        await tester.pumpAndSettle();
+        expect(tile('old-upload'), findsOneWidget);
+        await tester.tap(tile('old-upload'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('生成'));
+        await tester.pumpAndSettle();
+        expect(tile('output'), findsOneWidget);
+        expect(tile('old-upload'), findsNothing);
+        expect(find.text('确认 1 个素材'), findsOneWidget);
+        expect(queries, [(null, 0), ('user', 0), ('user', 1), ('agent', 0)]);
+      },
+    );
+  }
 
   testWidgets('library paints video covers and falls back for older servers', (
     tester,

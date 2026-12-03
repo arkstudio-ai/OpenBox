@@ -15,7 +15,7 @@ interface Props {
 const SOURCES = ["all", "user", "agent"] as const
 const SOURCE_KEY: Record<(typeof SOURCES)[number], string> = {
   all: "composer.mention.sourceAll",
-  user: "composer.mention.sourceUser",
+  user: "resources:source.imported",
   agent: "composer.mention.sourceAgent",
 }
 

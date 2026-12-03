@@ -321,7 +321,7 @@ class ProductionLibrary extends ConsumerStatefulWidget {
   ConsumerState<ProductionLibrary> createState() => _ProductionLibraryState();
 }
 
-enum _LibraryCategory { all, image, video, generated }
+enum _LibraryCategory { all, image, video, generated, imported }
 
 class _LibraryPage {
   final items = <String, Resource>{};
@@ -372,7 +372,11 @@ class _ProductionLibraryState extends ConsumerState<ProductionLibrary> {
           .library(
             kind: kind,
             offset: page.offset,
-            generated: category == _LibraryCategory.generated,
+            source: switch (category) {
+              _LibraryCategory.generated => 'agent',
+              _LibraryCategory.imported => 'user',
+              _ => 'all',
+            },
           );
       if (!mounted) return;
       for (final item in result.items) {
@@ -446,8 +450,8 @@ class _ProductionLibraryState extends ConsumerState<ProductionLibrary> {
               children: [
                 for (final category in _LibraryCategory.values)
                   if (!widget.imagesOnly ||
-                      category == _LibraryCategory.all ||
-                      category == _LibraryCategory.generated)
+                      (category != _LibraryCategory.image &&
+                          category != _LibraryCategory.video))
                     ChoiceChip(
                       key: Key('production-library-category-${category.name}'),
                       label: Text(
@@ -457,6 +461,8 @@ class _ProductionLibraryState extends ConsumerState<ProductionLibrary> {
                           _LibraryCategory.video => 'light:production.videos',
                           _LibraryCategory.generated =>
                             'resources:archive.generated',
+                          _LibraryCategory.imported =>
+                            'resources:source.imported',
                         }),
                       ),
                       showCheckmark: false,

@@ -32,6 +32,10 @@ def business_video_tiers(config, videos):
                        "resolution": row["resolution"], "resolutions": row["resolutions"],
                        "description": row["description"],
                        **({"qualities": row["qualities"]} if "qualities" in row else {}),
+                       **({"models_by_resolution": row["models_by_resolution"],
+                           "capabilities_by_resolution": {
+                               res: offered[model] for res, model in row["models_by_resolution"].items()
+                           }} if row.get("models_by_resolution") else {}),
                        "capabilities": offered[row["model"]]})
     return result
 
@@ -55,7 +59,9 @@ def catalogue():
     return {"chat": _chat_models(config, context_limit=get_model_context_limit,
                                   supports_vision=supports_vision),
             "video": videos, "video_tiers": business_video_tiers(config, videos), "default_chat": config.model,
-            "default_video": config.video_generation.model, "product_video": config.model_tiers.product_video,
+            "default_video": config.video_generation.model,
+            "default_video_resolution": config.video_generation.default_resolution,
+            "product_video": config.model_tiers.product_video,
             "note": "Use the user's saved default task AI unless they request another. Video generation and paid "
                     "production still require their own decisions. Describe tiers conversationally; "
                     "model IDs are execution details. Compare specifications and material support without estimating "
@@ -79,12 +85,22 @@ def resolve_video_tier(values, inventory):
                                               or row["model"] == values["video_model"])), None)
     if tier is None:
         raise AssistantError(400, "ASSISTANT_VIDEO_TIER_UNAVAILABLE", "Read status.models and choose an available video tier")
-    if values.get("video_model") and values["video_model"] != tier["model"]:
-        raise AssistantError(409, "ASSISTANT_VIDEO_TIER_CHANGED", "The tier's configured model changed; explain and ask again")
     resolution = values.get("video_resolution") or tier["resolution"]
+    if (inventory.get("product_video") and resolution not in tier["resolutions"]
+            and values.get("video_model") in (None, tier["model"])):
+        # Confirmed cards may still name a quality's previous tier. Keep the
+        # exact route and update the tier when that pair has moved.
+        moved = next((row for row in inventory["video_tiers"] if resolution in row["resolutions"]
+                      and row.get("models_by_resolution", {}).get(resolution, row["model"]) == tier["model"]), None)
+        if moved is not None:
+            tier = moved
+            values["video_tier"] = moved["id"]
     if resolution not in tier["resolutions"]:
         raise AssistantError(400, "ASSISTANT_VIDEO_RESOLUTION_UNAVAILABLE", "The selected tier does not offer this resolution")
-    values.update(video_model=tier["model"], video_model_confirmed=True, video_resolution=resolution)
+    model = tier.get("models_by_resolution", {}).get(resolution, tier["model"])
+    if values.get("video_model") and values["video_model"] != model:
+        raise AssistantError(409, "ASSISTANT_VIDEO_TIER_CHANGED", "The tier's configured model changed; explain and ask again")
+    values.update(video_model=model, video_model_confirmed=True, video_resolution=resolution)
 
 
 def light_video_tier(values: dict, inventory: dict, arranged: dict) -> None:
@@ -115,7 +131,10 @@ def default_video_choice(inventory: dict) -> dict:
     video model, else the first preset, else the default model alone; {} when no video model is configured."""
     tiers = inventory.get("video_tiers") or []
     default = inventory.get("default_video")
-    tier = next((row for row in tiers if row["model"] == default), None) or (tiers[0] if tiers else None)
+    resolution = inventory.get("default_video_resolution")
+    tier = (next((row for row in tiers if row["model"] == default and row["resolution"] == resolution), None)
+            or next((row for row in tiers if row["model"] == default), None)
+            or (tiers[0] if tiers else None))
     if tier is not None:
         return {"video_tier": tier["id"], "video_tier_confirmed": True, "video_model": tier["model"],
                 "video_model_confirmed": True, "video_resolution": tier["resolution"]}
@@ -197,6 +216,11 @@ async def prepare(ctx, source, arguments, *, ask: bool = True):
             continue
         digest = command_digest({"input": original, "resolved": values, "field": field})
         answered = next((row for row in rows if ((row.continuation or {}).get(KIND) or {}).get("digest") == digest), None)
+        if (field == "video_model" and answered is None and inventory.get("product_video")
+                and not values.get("video_model_question") and (choice := default_video_choice(inventory))):
+            values.update(choice)
+            arranged["video_tier"] = choice.get("video_tier") or choice.get("video_model")
+            continue
         if answered:
             if answered.status == "pending":
                 raise AssistantError(409, "ASSISTANT_SETUP_PENDING",
@@ -229,7 +253,8 @@ async def prepare(ctx, source, arguments, *, ask: bool = True):
                            for resolution, quality in qualities.items()) if qualities else [(item["name"], item["resolution"])]
                 for label, resolution in options:
                     choices[label] = {"video_tier": item["id"], "video_tier_confirmed": True,
-                                      "video_model": item["model"], "video_model_confirmed": True,
+                                      "video_model": item.get("models_by_resolution", {}).get(resolution, item["model"]),
+                                      "video_model_confirmed": True,
                                       "video_resolution": resolution}
                     descriptions[label] = item["description"] if qualities else "；".join(
                         filter(None, [item["description"], resolution]))

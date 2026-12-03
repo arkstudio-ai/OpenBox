@@ -1,32 +1,79 @@
-"""Save a reusable recipe from a finished work in the current conversation."""
+"""Review and save a reusable recipe from a finished work."""
 
-from light.media_templates import Draft, save
+from db.base import get_db_session
+from light import media_templates
+from light.media_templates import Draft
 from light.mode import LightError
+from question.cards import CardKind, CardOption, ask_card, register
 from tool.tool import ToolContext, ToolResult, define_tool
+
+KIND = "media_template_save"
+SAVE_LABEL = "确认并保存私有草稿"
+REVIEW_LABEL = "仅确认制作说明"
+
+
+async def _apply(db, session, row, payload, option):
+    choice = (option or {}).get("id")
+    if choice == "review":
+        return {"title": "制作说明已确认", "output": "用户仅确认了制作说明。模板未保存。",
+                "metadata": {"saved": False}}
+    if choice != "save":
+        return {"title": "模板待调整", "output": "用户跳过了保存或选择调整。模板未保存。",
+                "metadata": {"saved": False}}
+    try:
+        if session.user_id != row.user_id or session.workspace_id != payload["workspace_id"]:
+            raise media_templates.missing()
+        async with db.begin_nested():
+            draft = await media_templates.save_draft(
+                db, row.user_id, session.workspace_id, session.id, Draft.model_validate(payload["draft"]),
+            )
+    except LightError as exc:
+        return {"title": "模板未保存", "output": str(exc),
+                "metadata": {"saved": False, "blocked": True, "code": exc.code}}
+    url = f"/app/skills?section=media&tab=mine&template={draft['id']}"
+    return {
+        "title": "模板草稿已保存",
+        "output": f"已保存《{draft['title']}》v{draft['version']}。"
+                  f"请打开[我的模板]({url})在精简版试做、确认成品并提交。"
+                  f"修订此模板时将 revises_edition_id 设为 {draft['id']}。",
+        "metadata": {"saved": True, "edition_id": draft["id"], "version": draft["version"], "url": url},
+    }
+
+
+register(CardKind(KIND, "保存模板草稿", _apply, voice_answerable=False, present="inline"))
 
 
 async def execute(args: Draft, ctx: ToolContext) -> ToolResult:
-    if not all((ctx.user_id, ctx.workspace_id, ctx.session_id)):
-        return ToolResult(title="无法保存模板", output="需要已登录的专业版会话。")
+    if not all((ctx.user_id, ctx.workspace_id, ctx.session_id, ctx.message_id, ctx.part_id)):
+        return ToolResult(title="无法确认模板", output="请在已登录的专业版对话中确认模板。")
     try:
-        draft = await save(ctx.user_id, ctx.workspace_id, ctx.session_id, args)
+        async with get_db_session() as db:
+            await media_templates._pro_source(db, ctx.user_id, ctx.workspace_id, ctx.session_id,
+                                              args.asset_id, args.entry_id)
     except LightError as exc:
         return ToolResult(title="模板未保存", output=str(exc), metadata={"blocked": True, "code": exc.code})
-    url = f"/app/skills?section=media&tab=mine&template={draft['id']}"
-    return ToolResult(title="模板草稿已保存",
-                      output=f"已保存《{draft['title']}》v{draft['version']}。"
-                             f"请打开[我的模板]({url})在精简版试做、确认成品并提交。"
-                             f"修订此模板时将 revises_edition_id 设为 {draft['id']}。",
-                      metadata={"edition_id": draft["id"], "version": draft["version"], "url": url})
+    await ask_card(
+        ctx, kind=KIND, header="确认模板制作说明",
+        question=f"《{args.title}》\n\n{args.recipe}\n\n请选择是否保存到「我的模板」。",
+        options=[
+            CardOption("save", SAVE_LABEL, "保存后可以在「我的模板」里试做。"),
+            CardOption("review", REVIEW_LABEL, "确认当前说明，稍后可以再保存。"),
+            CardOption("revise", "需要调整制作说明", role="cancel"),
+        ],
+        payload={"workspace_id": ctx.workspace_id, "draft": args.model_dump(mode="json")},
+        display={"purpose": "review"},
+        requires_confirmation=True,
+    )
 
 
 media_template_tool = define_tool(
     "media_template",
     description=(
-        "Save a private reusable media template from a ready final work the owner explicitly asks to turn into a template. "
-        "Supports video, footage_edit, menu and poster. Read the media-template-author skill first. Use the real "
-        "source asset attached to this professional conversation. For a revision pass revises_edition_id. "
-        "This tool cannot generate a trial, submit a review or publish. Give the owner the returned link."
+        "Show the draft to the owner and let them explicitly choose whether to save it as a private media template. "
+        "Supports video, footage_edit, menu and poster. Read the media-template-author skill first and call this tool "
+        "to review the complete recipe instead of using a generic question. Use the real source asset attached to this "
+        "professional conversation. For a revision pass revises_edition_id. The card saves the confirmed draft itself. "
+        "Report success only when it returns an edition_id. It cannot run a trial, submit a review or publish."
     ),
     parameters=Draft, execute=execute, sandbox_required=False, parallel_safe=False,
 )

@@ -16,7 +16,7 @@ from db.base import get_db_session
 from db.models.agent_inbox import AgentInboxItem
 from db.models.file_asset import FileAsset
 from db.models.light_example import LightExample
-from db.models.media_template import MediaTemplateImport
+from db.models.media_template import MediaTemplateEdition, MediaTemplateImport
 from db.models.message import Message
 from db.models.notification import Notification
 from db.models.part import Part
@@ -26,8 +26,10 @@ from db.models.video_job import VideoJob
 from db.models.workspace import Workspace
 from light import production, taxonomy
 from notifications.testing import live_admin
+from question import question
+from question.continuation import apply_answers
 from session.session import create_session
-from tool.media_template import execute
+from tool.media_template import REVIEW_LABEL, SAVE_LABEL, execute
 from tool.tool import ToolContext
 
 
@@ -166,6 +168,65 @@ async def deliver(scenario, session, asset_id, mime, *, guided):
                             created_at=stamp, updated_at=stamp, completed_at=stamp))
 
 
+@pytest.mark.parametrize(("answer", "source_available", "expected_title"), (
+    (SAVE_LABEL, True, "模板草稿已保存"),
+    (REVIEW_LABEL, True, "制作说明已确认"),
+    (None, True, "模板待调整"),
+    (SAVE_LABEL, False, "模板未保存"),
+))
+async def test_template_card_applies_the_exact_user_choice(scenario, answer, source_available, expected_title):
+    owner = scenario.author
+    workspace = scenario.scopes[owner]["workspace_id"]
+    pro = await create_session(user_id=owner, workspace_id=workspace, title="Professional")
+    original = await asset(scenario, pro, "image/png")
+    await deliver(scenario, pro, original, "image/png", guided=False)
+    draft = media_templates.library.Draft(entry_id="poster", asset_id=original, title="Approved poster",
+                                         recipe="Keep the composition and visual hierarchy; adapt to the new subject.")
+    stamp = datetime.now(timezone.utc)
+    mid, pid = ("message_" + uuid4().hex, "part_" + uuid4().hex)
+    async with get_db_session() as db:
+        db.add(Message(id=mid, session_id=pro.id, user_id=owner, role="assistant",
+                       finish="waiting_input", created_at=stamp))
+        await db.flush()
+        db.add(Part(id=pid, message_id=mid, session_id=pro.id, user_id=owner, type="tool",
+                    data={"id": pid, "tool": "media_template", "status": "running", "input": draft.model_dump()},
+                    created_at=stamp))
+    ctx = ToolContext(user_id=owner, workspace_id=workspace, session_id=pro.id, message_id=mid, part_id=pid)
+    with pytest.raises(question.QuestionSuspended) as suspended:
+        await execute(draft, ctx)
+    assert (await scenario.client.get("/api/media-templates/mine")).json()["items"] == []
+    pending, = await question.list_pending(owner)
+    assert pending.id == suspended.value.request_id
+    assert draft.recipe in pending.questions[0].question
+    assert pending.questions[0].requires_confirmation is True
+    if not source_available:
+        async with get_db_session() as db:
+            (await db.get(FileAsset, original)).status = "pending"
+    if answer is None:
+        await question.reject(pending.id, owner)
+    else:
+        await question.reply(pending.id, [[answer]], owner)
+        await question.reply(pending.id, [[answer]], owner)
+    await apply_answers(pro.id, owner)
+    await apply_answers(pro.id, owner)
+    async with get_db_session() as db:
+        result = (await db.get(Part, pid)).data
+    assert result["title"] == expected_title
+    items = (await scenario.client.get("/api/media-templates/mine")).json()["items"]
+    if answer == SAVE_LABEL and source_available:
+        saved, = items
+        assert saved["id"] == result["metadata"]["edition_id"]
+        assert saved["version"] == 1
+        assert saved["status"] == "draft"
+        assert saved["recipe"] == draft.recipe
+        async with get_db_session() as db:
+            edition = await db.get(MediaTemplateEdition, saved["id"])
+            assert edition.source_asset_id == original
+    else:
+        assert items == []
+        assert result["metadata"]["saved"] is False
+
+
 async def test_retired_soda_template_is_hidden_but_saved_production_can_continue(scenario):
     client = scenario.client
     retired_id = "mtb_soda_story"
@@ -213,8 +274,8 @@ async def test_create_trial_review_and_reuse(scenario, entry, scene, mime):
     await deliver(scenario, pro, original, mime, guided=False)
     draft = media_templates.library.Draft(entry_id=entry, asset_id=original, title="Reusable structure",
                                          recipe="Keep the composition and visual hierarchy; adapt to current assets.")
-    result = await execute(draft, ToolContext(user_id=pro.user_id, workspace_id=pro.workspace_id, session_id=pro.id))
-    edition_id = result.metadata["edition_id"]
+    result = await media_templates.library.save(pro.user_id, pro.workspace_id, pro.id, draft)
+    edition_id = result["id"]
     edition = f"/api/media-templates/{edition_id}"
     catalog = f"/api/media-templates?entry_id={entry}&scene={scene}"
     admin = {"X-Test-User": scenario.admin}
@@ -284,10 +345,11 @@ async def test_create_trial_review_and_reuse(scenario, entry, scene, mime):
     selected = await client.patch(f"/api/light/productions/{form['session_id']}", headers=other,
                                   json={"revision": form["revision"], "reference_example_id": edition_id})
     assert selected.status_code == 200 and selected.json()["reference_example_id"] == edition_id, selected.text
-    revision = await execute(draft.model_copy(update={"recipe": "Different reusable structure for the new revision.",
-                                                       "revises_edition_id": edition_id}),
-                             ToolContext(user_id=pro.user_id, workspace_id=pro.workspace_id, session_id=pro.id))
-    new_id = revision.metadata["edition_id"]
+    revision = await media_templates.library.save(pro.user_id, pro.workspace_id, pro.id,
+        draft.model_copy(update={"recipe": "Different reusable structure for the new revision.",
+                                 "revises_edition_id": edition_id}),
+    )
+    new_id = revision["id"]
     assert new_id != edition_id
     assert (await client.post(f"/api/media-templates/{new_id}/confirm", json=confirmation)).status_code == 404
     assert edition_id in (await client.get(catalog, headers=other)).text

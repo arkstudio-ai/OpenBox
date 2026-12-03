@@ -28,6 +28,7 @@ QUESTION_TOOL_CONTINUATIONS: dict[str, str] = {
     "plan_exit": "plan_exit",
     "creator_context": "memory_proposal",
     "memory_forget": "memory_forget",
+    "media_template": "question",
     "desktop_takeover": "question",
     # Writing into a workspace-visible conversation, answering for the user and
     # deleting on the user's request ask a confirmation card first

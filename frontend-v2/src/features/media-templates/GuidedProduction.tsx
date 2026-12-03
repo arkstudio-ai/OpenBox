@@ -79,12 +79,12 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
         revision: current.revision,
         asset_ids: ids,
         shop: inputs.shop,
+        output_language: inputs.language,
         ...(menu ? { dishes: inputs.dishes.filter((dish) => dish.name.trim()) } : { script: inputs.script }),
         ...(video
           ? {
               product_name: inputs.productName,
               reference_copy: inputs.referenceCopy,
-              output_language: inputs.language,
               perfect_film: inputs.perfectFilm,
             }
           : {}),
@@ -268,18 +268,18 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
           {tx("keepOriginal")}
         </label>
       )}
+      <label className="grid gap-1 text-sm">
+        {tx("language")}
+        <input
+          className={field}
+          value={inputs.language}
+          placeholder={tx("automaticLanguage")}
+          maxLength={80}
+          onChange={(event) => update("language", event.target.value)}
+        />
+      </label>
       {video && (
         <>
-          <label className="grid gap-1 text-sm">
-            {tx("language")}
-            <input
-              className={field}
-              value={inputs.language}
-              placeholder={tx("automaticLanguage")}
-              maxLength={80}
-              onChange={(event) => update("language", event.target.value)}
-            />
-          </label>
           <label className="flex gap-2 text-sm">
             <input
               type="checkbox"

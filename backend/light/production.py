@@ -217,7 +217,7 @@ async def _require_reference(db, entry_id: str, example_id: str):
 async def _validate_fields(db, row: Session, changes: dict) -> None:
     if row.light_production.get("media_template_trial") and {"template", "reference_example_id"} & changes.keys():
         raise LightError("MEDIA_TEMPLATE_STATE", "试做必须使用已选定的模板版本。", 409)
-    if {"perfect_film", "output_language", "video_duration"} & changes.keys() and row.light_entry != "video":
+    if {"perfect_film", "video_duration"} & changes.keys() and row.light_entry != "video":
         raise LightError("LIGHT_PRODUCTION_STATE", "These settings apply to generated video.", 422)
     if "replace_same_dishes" in changes and row.light_entry != "menu":
         raise LightError("LIGHT_PRODUCTION_DISHES", "Same-name import settings apply to menus.", 422)
@@ -336,7 +336,7 @@ def _apply(row: Session, changes: dict, *, from_agent: bool = False) -> None:
         form.pop("remake_adaptation", None)
     if row.light_entry == "poster" and form["page"] == "materials" and {"poster_title", "script"} & actual.keys():
         form.pop("poster_brief", None)
-    if {"asset_ids", "shop", "template", "keep_original", "promotion_brief"}.intersection(actual):
+    if {"asset_ids", "shop", "template", "keep_original", "promotion_brief", "output_language"}.intersection(actual):
         form.pop("narration_draft", None)
         form.pop("narration_preview", None)
     elif {"voice_id", "redo_narration"}.intersection(actual):
@@ -1573,8 +1573,10 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
                                            if (form["template"] == GALLERY_WISHES and body.action == "render"
                                                and prior.get("job_prefix") == prefix and prior.get("gallery_plan"))
                                            else {}),
+                                        **({"output_language": output_language}
+                                           if row.light_entry == "video" or "output_language" in form else {}),
                                         **({"perfect_film": form.get("perfect_film") is True,
-                                            "output_language": output_language, "target_duration": target_duration}
+                                            "target_duration": target_duration}
                                            if row.light_entry == "video" else {}),
                                         **({"video_language": video_language.for_form(form, lang)}
                                            if row.light_entry in {"video", "footage_edit"} else {}),

@@ -55,6 +55,8 @@ def fingerprint(form: dict) -> str:
     inputs = [form.get(key) for key in ("asset_ids", "shop", "template", "keep_original")]
     if promotion := form.get("promotion_brief"):
         inputs.append(promotion)
+    if language := form.get("output_language"):
+        inputs.append({"output_language": language})
     return _digest(inputs)
 
 
@@ -205,17 +207,24 @@ async def draft(user: str, workspace: str, sid: str, req: DraftRequest, locale: 
     form, model, rows = await _snapshot(user, workspace, sid, req.revision)
     if not form.get("redo_narration"):
         raise LightError("PRODUCTION_NARRATION_STATE", "Enable narration first.", 409)
-    readings = await _read_all(rows, user, workspace, sid, model)
-    if any(r["speech"] is None for r in readings):
-        raise LightError("PRODUCTION_NARRATION_DETECTION", "Some source audio could not be checked. Try again.")
     old = form.get("narration_draft") if req.lines is not None else None
     if req.lines is not None and (not old or len(old["shots"]) != len(req.lines)):
         raise LightError("PRODUCTION_NARRATION_STATE", "Open the current voiceover draft before editing.", 409)
     promotion = form.get("promotion_brief")
-    locale = video_language.LOCALES[video_language.for_form(
-        {"reference_copy": req.emphasis, "brief": form.get("brief"), "promotion_brief": promotion}, locale)]
+    if "output_language" in form:
+        language = video_language.recognition_hint(video_language.output_name(form, locale))
+        if language not in video_language.LOCALES:
+            raise LightError("PRODUCTION_NARRATION_LANGUAGE",
+                             "Replacement narration supports Chinese, English and Vietnamese.")
+        locale = video_language.LOCALES[language]
+    else:
+        locale = video_language.LOCALES[video_language.for_form(
+            {"reference_copy": req.emphasis, "brief": form.get("brief"), "promotion_brief": promotion}, locale)]
     if old and not req.emphasis.strip():
         locale = old.get("locale") or locale
+    readings = await _read_all(rows, user, workspace, sid, model)
+    if any(r["speech"] is None for r in readings):
+        raise LightError("PRODUCTION_NARRATION_DETECTION", "Some source audio could not be checked. Try again.")
     data = await _structured(model, (
         "You edit a vertical documentary clip and its new voiceover. Return only JSON "
         '{"shots":[{"source":1,"start":0,"end":6,"label":"visible action","text":"short spoken sentence"}]}. '

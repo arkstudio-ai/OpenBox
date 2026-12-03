@@ -1235,6 +1235,72 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final entry in ['footage_edit', 'menu', 'poster']) {
+    testWidgets('$entry saves output language in production settings', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(430, 900);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final saved = <String, dynamic>{
+        'session_id': 'language-test',
+        'entry_id': entry,
+        'revision': 1,
+        'page': 'materials',
+        'status': 'draft',
+      };
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) {
+              if (request.method == 'PATCH') {
+                expect(request.data, {'revision': 1, 'output_language': '越南语'});
+                saved.addAll({'revision': 2, 'output_language': '越南语'});
+              }
+              handler.resolve(
+                Response(requestOptions: request, data: Map.of(saved)),
+              );
+            },
+          ),
+        );
+      await tester.pumpWidget(
+        host(
+          const ProductionPage(sessionId: 'language-test'),
+          overrides: [
+            lightProductionApiProvider.overrideWithValue(
+              LightProductionApi(dio),
+            ),
+            appConfigProvider.overrideWith(
+              (ref) async => AppConfig.fromJson({}),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('production-settings')));
+      await tester.pumpAndSettle();
+      final language = find.byKey(const Key('production-output-language'));
+      await tester.ensureVisible(language);
+      await tester.tap(language);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('production-language-manual')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('production-language-input')),
+        '越南语',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('production-language-save')));
+      await tester.pumpAndSettle(const Duration(milliseconds: 500));
+      expect(saved['output_language'], '越南语');
+      await tester.tap(find.byKey(const Key('production-settings-done')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('语言 越南语'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   for (final entry in ['video', 'footage_edit']) {
     testWidgets('$entry saves the selected tier and quality together', (
       tester,

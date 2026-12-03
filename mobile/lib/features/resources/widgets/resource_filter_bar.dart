@@ -79,11 +79,11 @@ class ResourceFilterBar extends ConsumerWidget {
               // Second level: user input vs model output.
               for (final source in sourceFilters) ...[
                 _Chip(
-                  label: i18n.t(
-                    source == 'agent'
-                        ? 'resources:archive.generated'
-                        : sourceLabelKey(source),
-                  ),
+                  label: i18n.t(switch (source) {
+                    'agent' => 'resources:archive.generated',
+                    'user' => 'resources:source.imported',
+                    _ => sourceLabelKey(source),
+                  }),
                   icon: sourceIcon(source),
                   active: query.source == source,
                   onTap: () => onQueryChanged(query.copyWith(source: source)),

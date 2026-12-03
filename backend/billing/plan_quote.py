@@ -108,22 +108,12 @@ async def _session_row(session_id: str):
         return await db.get(Session, session_id)
 
 
-def _default_resolution(model: str, config) -> str:
-    from tool.video_providers import declared_model
-
-    declared = declared_model(model, config)
-    allowed = list(getattr(declared, "resolutions", None) or [])
-    resolution = allowed[0] if len(allowed) == 1 else config.video_generation.default_resolution
-    if allowed and resolution not in allowed:
-        resolution = allowed[0]
-    return resolution
-
-
 async def price_items(session_id: str, items: list[PlanItem]) -> list[dict]:
     """Server-priced copies of ``items``; raises :class:`PlanUnpriced` if any has no price."""
     from billing.media import quote_transcription
     from billing.partner import quote_compose_for_session, quote_generation_for_session
     from core.config import get_config
+    from tool.video_model_card import default_resolution
 
     if not items:
         raise PlanUnpriced(["no items"])
@@ -139,7 +129,7 @@ async def price_items(session_id: str, items: list[PlanItem]) -> list[dict]:
         label = f"item {index}" + (f" (shot {item.shot})" if item.shot else "") + f" {item.kind}"
         if item.kind == "generation":
             model = (item.model or "").strip() or session_model or config.video_generation.model
-            resolution = (item.resolution or "").strip() or session_resolution or _default_resolution(model, config)
+            resolution = (item.resolution or "").strip() or session_resolution or default_resolution(config, model)
             price = await quote_generation_for_session(session_id, model, resolution, item.seconds)
             unit = {"per_second": price.snapshot.get("per_second"), "seconds_billed": price.minutes_billed}
         elif item.kind == "transcribe":

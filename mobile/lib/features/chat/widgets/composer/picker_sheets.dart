@@ -466,7 +466,7 @@ String? activeChatTier(AppConfig config, String modelId) {
 /// resolutions it lets you pick.
 String? activeVideoTier(AppConfig config, String modelId, String resolution) {
   for (final row in config.modelTiers.video) {
-    if (row.model == modelId &&
+    if (row.modelFor(resolution) == modelId &&
         (row.resolutions.isEmpty || row.resolutions.contains(resolution))) {
       return row.tier;
     }
@@ -807,7 +807,7 @@ Future<void> showVideoTierPicker(
       config.modelTiers.video,
       selectedTier: active,
       selectedResolution: activeResolution,
-      onPick: (row, resolution) => choose(row.model, resolution),
+      onPick: (row, resolution) => choose(row.modelFor(resolution), resolution),
     );
   }
 
@@ -833,7 +833,7 @@ Future<void> showVideoTierPicker(
                 // Several: a second sheet with the price beside each, the
                 // gesture people already know from the other pickers here.
                 if (row.resolutions.length <= 1) {
-                  choose(row.model, row.resolution);
+                  choose(row.modelFor(row.resolution), row.resolution);
                   return;
                 }
                 if (!context.mounted) return;
@@ -842,7 +842,8 @@ Future<void> showVideoTierPicker(
                   i18n: i18n,
                   row: row,
                   current: row.tier == active ? activeResolution : null,
-                  onPick: (resolution) => choose(row.model, resolution),
+                  onPick: (resolution) =>
+                      choose(row.modelFor(resolution), resolution),
                 );
               },
             ),

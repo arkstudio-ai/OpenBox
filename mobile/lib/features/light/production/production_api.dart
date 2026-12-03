@@ -580,14 +580,14 @@ class LightProductionApi {
   Future<ResourcePage> library({
     required String kind,
     required int offset,
-    bool generated = false,
+    String source = 'all',
   }) async {
     final response = await _dio.get<Map<String, dynamic>>(
       '/api/assets',
       queryParameters: {
         'kind': kind,
         'offset': offset,
-        if (generated) 'source': 'agent',
+        if (source != 'all') 'source': source,
         'owned_only': true,
         if (kind != 'image') 'video_thumbnails': true,
       },

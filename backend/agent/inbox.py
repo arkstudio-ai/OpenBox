@@ -984,6 +984,11 @@ async def _claim_inbox_boundary_once(
             owner.video_model = final_row.video_model.strip() or None
         if final_row.video_resolution is not None:
             owner.video_resolution = final_row.video_resolution.strip() or None
+        if final_row.video_model is not None or final_row.video_resolution is not None:
+            from core.config import get_config
+            from core.model_tiers import resolve_video_model_for_quality
+
+            owner.video_model = resolve_video_model_for_quality(get_config(), owner.video_model, owner.video_resolution)
         owner.updated_at = now
         await db.flush()
         if fault is not None:

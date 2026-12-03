@@ -599,6 +599,14 @@ class VideoTierConfig(BaseModel):
     #: The tier's default resolution. Empty = the deployment default when the
     #: tier offers it, else the first offered.
     resolution: str = ""
+    #: Overrides for qualities that use a different provider from the default.
+    models_by_resolution: dict[str, str] = {}
+
+    def model_for(self, resolution: str) -> str:
+        return self.models_by_resolution.get(resolution, self.model)
+
+    def offers(self, model: str, resolution: str) -> bool:
+        return (not self.resolutions or resolution in self.resolutions) and self.model_for(resolution) == model
 
 
 class ModelTiersConfig(BaseModel):
@@ -1009,25 +1017,34 @@ class OpenBoxConfig(BaseModel):
         declared = {m.id: m for m in video.models}
         allowed = set(video.allowed_models or [])
         if self.model_tiers.product_video:
-            from core.model_tiers import PRODUCT_VIDEO_PRESETS
+            from core.model_tiers import PRODUCT_DEFAULT_VIDEO_TIER, PRODUCT_VIDEO_PRESETS
 
             presets = []
-            for tier, model, label, resolutions, default in PRODUCT_VIDEO_PRESETS:
-                entry = declared.get(model)
-                if entry is None or model in video.hidden_models or (allowed and model not in allowed):
-                    continue
-                offered = [res for res in resolutions if not entry.resolutions or res in entry.resolutions]
+            for tier, label, pairs, default in PRODUCT_VIDEO_PRESETS:
+                offered = {
+                    res: model for res, model in pairs
+                    if model in declared and model not in video.hidden_models
+                    and (not allowed or model in allowed)
+                    and (not declared[model].resolutions or res in declared[model].resolutions)
+                }
                 if offered:
-                    presets.append(VideoTierConfig(tier=tier, model=model, label=label, resolutions=offered,
-                                                  resolution=default if default in offered else offered[0]))
+                    resolution = default if default in offered else next(iter(offered))
+                    model = offered[resolution]
+                    presets.append(VideoTierConfig(
+                        tier=tier, model=model, label=label, resolutions=list(offered), resolution=resolution,
+                        models_by_resolution={res: target for res, target in offered.items() if target != model},
+                    ))
             self.model_tiers.video = presets
-            public_models = {row.model for row in presets}
+            public_models = {row.model_for(res) for row in presets for res in row.resolutions}
             video.hidden_models = list(dict.fromkeys([*video.hidden_models, *(model for model in declared
                                                                               if model not in public_models)]))
             if presets:
-                default = next((row for row in presets if row.model == video.model), presets[-1])
+                default = (next((row for row in presets if row.tier == PRODUCT_DEFAULT_VIDEO_TIER), None)
+                           or next((row for row in presets if row.model == video.model), presets[0]))
                 video.model, video.default_resolution = default.model, default.resolution
         for row in self.model_tiers.video:
+            if row.models_by_resolution.keys() - set(row.resolutions):
+                raise ValueError(f"model_tiers.video[{row.tier}] overrides a resolution it does not offer")
             if declared:
                 entry = declared.get(row.model)
                 if entry is None:
@@ -1036,10 +1053,14 @@ class OpenBoxConfig(BaseModel):
                         f"which is not a declared video model: {sorted(declared)}"
                     )
                 for res in row.resolutions:
-                    if entry.resolutions and res not in entry.resolutions:
+                    target = row.model_for(res)
+                    model_entry = declared.get(target)
+                    if model_entry is None or (allowed and target not in allowed):
+                        raise ValueError(f"model_tiers.video[{row.tier}] uses unavailable model {target!r} at {res!r}")
+                    if model_entry.resolutions and res not in model_entry.resolutions:
                         raise ValueError(
                             f"model_tiers.video[{row.tier}] offers {res!r} on "
-                            f"{row.model!r}, which declares {entry.resolutions}"
+                            f"{target!r}, which declares {model_entry.resolutions}"
                         )
                 offered = row.resolutions or entry.resolutions
                 if row.resolution and offered and row.resolution not in offered:

@@ -2,12 +2,25 @@
 import re
 
 VIDEO_LABELS = {"fast": "快速", "low": "低", "medium": "中", "high": "高", "ultra": "极致"}
+PRODUCT_DEFAULT_VIDEO_TIER = "fast"
+# The first usable pair in a tier is its default. A quality can use a
+# different provider from the other qualities in the same tier.
 PRODUCT_VIDEO_PRESETS = (
-    ("low", "ComfyUI-MiniMax-H3", "省钱档", ("720p",), "720p"),
-    ("fast", "JusuanHub-MiniMax-H3", "快速档", ("768p", "1080p"), "768p"),
-    ("high", "wan3.0-video", "质量档", ("720p", "1080p"), "1080p"),
+    ("low", "省钱档", (("720p", "ComfyUI-MiniMax-H3"), ("1080p", "JusuanHub-MiniMax-H3")), "720p"),
+    ("fast", "快速档", (("768p", "JusuanHub-MiniMax-H3"),), "768p"),
+    ("high", "质量档", (("720p", "wan3.0-video"), ("1080p", "wan3.0-video")), "1080p"),
 )
 VIDEO_QUALITY_LABELS = {"standard": "标准", "hd": "高清"}
+
+
+def resolve_video_model_for_quality(config, model: str | None, resolution: str | None) -> str | None:
+    """Accept older pickers that send the tier's default model for every quality."""
+    if not config.model_tiers.product_video or not model or not resolution:
+        return model
+    for row in config.model_tiers.video:
+        if row.model == model.strip() and resolution.strip() in row.models_by_resolution:
+            return row.model_for(resolution.strip())
+    return model
 
 
 def video_quality(resolution: str) -> str:

@@ -25,6 +25,7 @@ function SourceRows({ active, onPick }: { active: SourceFilter; onPick: (source:
           <button
             key={value}
             type="button"
+            aria-pressed={active === value}
             onClick={() => onPick(value)}
             className={cn(
               "flex h-7 items-center gap-2 rounded-full px-2 text-xs",
@@ -32,7 +33,7 @@ function SourceRows({ active, onPick }: { active: SourceFilter; onPick: (source:
             )}
           >
             <Icon className="size-3.5 flex-none" strokeWidth={2} />
-            <span className="truncate">{t(SOURCE_LABEL[value])}</span>
+            <span className="truncate">{t(value === "user" ? "source.imported" : SOURCE_LABEL[value])}</span>
           </button>
         )
       })}

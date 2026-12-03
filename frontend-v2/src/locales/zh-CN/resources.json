@@ -6,6 +6,7 @@
   },
   "source": {
     "all": "全部来源",
+    "imported": "导入",
     "user": "我上传的",
     "agent": "模型产出"
   },

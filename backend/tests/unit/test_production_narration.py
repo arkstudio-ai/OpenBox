@@ -1,9 +1,12 @@
 import io
 import wave
 from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
+from light import production_narration
 from light.mode import LightError
 from light.production_narration import RATE, _voice_track, check_confirmation, fingerprint
 from light.production_usage import tts_quote
@@ -39,6 +42,7 @@ def test_an_old_preview_cannot_replace_the_current_voice_or_footage():
         {"asset_ids": ["different"]},
         {"voice_id": "system:bright"},
         {"promotion_brief": {"offer": "晚间驻唱和咖啡"}},
+        {"output_language": "越南语"},
         {"narration_preview": None},
     ):
         with pytest.raises(LightError) as error:
@@ -47,6 +51,34 @@ def test_an_old_preview_cannot_replace_the_current_voice_or_footage():
     with pytest.raises(LightError):
         check_confirmation(form, "preview", "en-US")
     check_confirmation({"redo_narration": False}, None, "en-US")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("output_language", "expected_locale"), [("越南语", "vi-VN"), ("巴西葡萄牙语", None)])
+async def test_narration_uses_the_saved_output_language(monkeypatch, output_language, expected_locale):
+    form = {"redo_narration": True, "output_language": output_language, "shop": "", "template": "documentary"}
+    monkeypatch.setattr(production_narration, "_snapshot", AsyncMock(return_value=(
+        form, "test/model", [SimpleNamespace(id="source")],
+    )))
+    reads = AsyncMock(return_value=[{"duration": 4, "speech": "中文原声"}])
+    monkeypatch.setattr(production_narration, "_read_all", reads)
+    planner = AsyncMock(return_value={"shots": [
+        {"source": 1, "start": 0, "end": 3, "label": "Món mới", "text": "Mời bạn thử."},
+    ]})
+    monkeypatch.setattr(production_narration, "_structured", planner)
+    monkeypatch.setattr(production_narration, "_save", AsyncMock())
+    monkeypatch.setattr(production_narration, "_draft_view", lambda draft, _: draft)
+    request = production_narration.DraftRequest(revision=1, emphasis="强调招牌菜")
+    if expected_locale:
+        result = await production_narration.draft("user", "workspace", "draft", request, "zh-CN")
+        assert result["locale"] == expected_locale
+        assert planner.await_args.args[3] == expected_locale
+    else:
+        with pytest.raises(LightError, match="Replacement narration supports") as error:
+            await production_narration.draft("user", "workspace", "draft", request, "zh-CN")
+        assert error.value.code == "PRODUCTION_NARRATION_LANGUAGE"
+        reads.assert_not_awaited()
+        planner.assert_not_awaited()
 
 
 def test_bailian_speech_usage_uses_input_and_output_tokens():

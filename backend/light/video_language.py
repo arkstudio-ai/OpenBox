@@ -20,9 +20,9 @@ _OUTPUT_LANGUAGE = re.compile(
     re.I,
 )
 _DECLARED = {
-    "越南语": "vi", "vietnamese": "vi", "tiếng việt": "vi", "tieng viet": "vi",
+    "越南语": "vi", "越文": "vi", "vietnamese": "vi", "tiếng việt": "vi", "tieng viet": "vi",
     "英语": "en", "英文": "en", "english": "en", "tiếng anh": "en", "tieng anh": "en",
-    "普通话": "zh", "中文": "zh", "mandarin": "zh", "chinese": "zh", "tiếng trung": "zh", "tieng trung": "zh",
+    "普通话": "zh", "中文": "zh", "简体中文": "zh", "mandarin": "zh", "chinese": "zh", "tiếng trung": "zh", "tieng trung": "zh",
 }
 _VIETNAMESE = re.compile(r"[Ạ-ỹĐđĂăƠơƯư]|\b(?:tiếng việt|tieng viet)\b", re.I)
 _VI_PLAIN = re.compile(r"\b(?:tao video|lam video|quang cao|phu de|loi thoai|loi dan|cua hang|mon an|cho toi)\b", re.I)
@@ -70,10 +70,21 @@ def recognition_hint(name: str) -> str:
     return "auto"
 
 
-def task_direction(form: dict, app_language: str | None = None) -> str:
+def task_output_name(form: dict, app_language: str | None = None) -> str:
     run = form.get("run") or {}
-    name = (run.get("output_language") if app_language is None or run.get("revision") == form.get("revision")
+    return (run.get("output_language") if app_language is None or run.get("revision") == form.get("revision")
             else None) or output_name(form, app_language)
+
+
+def footage_direction(form: dict, app_language: str | None = None) -> str:
+    return (
+        "本次剪辑的产出语言取自以下 JSON 的 language 字段。Agent 回复、新写的文案、画面文字、字幕和补录旁白均使用此语言。"
+        "保留品牌名、用户明确要求原样保留的文字，并按用户选择保留原声。字幕翻译应忠于原话；不改动原始录音。\n"
+        + json.dumps({"language": task_output_name(form, app_language)}, ensure_ascii=False)
+    )
+
+
+def task_direction(form: dict, app_language: str | None = None) -> str:
     return (
         "本任务的产出语言取自以下 JSON 的 language 字段，该字段仅为语种或地区变体名称。"
         "Agent 回复、分镜、片名、字幕、画面文字和片尾，以及所有新生成的对白、口播和旁白均使用此语言。"
@@ -81,7 +92,7 @@ def task_direction(form: dict, app_language: str | None = None) -> str:
         "每个相关镜头的生成提示明确声明发音语言，写入实际目标语台词和 spoken_line，"
         "字幕使用目标语言字形和重音。模板、素材、界面默认语言或历史草稿不能改变本任务选择。"
         "工具无法产生目标语配音时说明原因，不能改用另一种语言交付。\n"
-        + json.dumps({"language": name}, ensure_ascii=False)
+        + json.dumps({"language": task_output_name(form, app_language)}, ensure_ascii=False)
     )
 
 

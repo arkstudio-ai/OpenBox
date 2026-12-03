@@ -1404,14 +1404,6 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
           showCustom: _hasVideoTemplate(task),
         ),
         ?video,
-        _text(
-          'settingControls.languageSummary',
-          vars: {
-            'language': language.isEmpty
-                ? _text('renderOptions.auto')
-                : language,
-          },
-        ),
         if (task.supportsMusic)
           (ProductionMusic.fromId(_pending['music_style']) ?? task.music).label(
             _i18n,
@@ -1434,6 +1426,12 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
         ),
         if (effects && video != null) video,
       ],
+      _text(
+        'settingControls.languageSummary',
+        vars: {
+          'language': language.isEmpty ? _text('renderOptions.auto') : language,
+        },
+      ),
       if (chat != null || task.chatModel != null)
         _text(
           'settingControls.textSummary',
@@ -1587,13 +1585,11 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
             also: {'video_resolution': resolution},
           ),
         ),
-      if (isVideo)
-        ProductionLanguageButton(
-          language:
-              _pending['output_language'] as String? ?? task.outputLanguage,
-          i18n: _i18n,
-          onChanged: (value) => change('output_language', value),
-        ),
+      ProductionLanguageButton(
+        language: _pending['output_language'] as String? ?? task.outputLanguage,
+        i18n: _i18n,
+        onChanged: (value) => change('output_language', value),
+      ),
       if (task.supportsMusic)
         ProductionSettingRow(
           key: const Key('production-music-settings'),

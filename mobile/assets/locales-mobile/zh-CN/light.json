@@ -576,6 +576,7 @@
       "lineLength": "第 {{shot}} 段超出镜头时长，缩短后再试听。",
       "lineMismatch": "第 {{shot}} 段和画面或原稿不符，请按素材调整。",
       "planError": "暂时无法整理口播，请重试。",
+      "languageUnavailable": "重录口播支持中文、英文和越南语。请在制作设置中调整产出语言。",
       "providerError": "声音服务暂时无法完成请求，请重试。",
       "previewError": "试听视频未生成，请重试。",
       "confirmError": "请重新试听并确认当前稿件和音色。",

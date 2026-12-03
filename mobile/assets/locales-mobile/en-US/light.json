@@ -578,6 +578,7 @@
       "lineLength": "Line {{shot}} is too long for its shot. Shorten it and try again.",
       "lineMismatch": "Line {{shot}} conflicts with the footage or transcript. Revise it and try again.",
       "planError": "Couldn't prepare the script. Try again.",
+      "languageUnavailable": "Replacement narration supports Chinese, English and Vietnamese. Change the output language in production settings.",
       "providerError": "The voice service couldn't complete this request. Try again.",
       "previewError": "Couldn't render the preview. Try again.",
       "confirmError": "Preview and confirm the current script and voice.",

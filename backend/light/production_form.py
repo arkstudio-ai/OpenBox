@@ -159,7 +159,8 @@ def initial_form(entry: EntryId, shop: str, brief: str) -> dict:
         "revision": 1, "page": "materials", "shop": shop, "brief": brief,
         "asset_ids": [], "template": next(iter(TEMPLATES[entry])),
         "script": "", "reference_copy": "", "dishes": [], "keep_original": True, "notes": "",
-        **({"perfect_film": False, "output_language": ""} if entry == "video" else {}),
+        "output_language": "",
+        **({"perfect_film": False} if entry == "video" else {}),
         **({"creative_effects": False} if entry == "footage_edit" else {}),
         **({"poster_title": brief[:120]} if entry == "poster" else {}),
     }
@@ -485,10 +486,13 @@ def turn_instruction(session, action: str) -> str:
         instruction += "\n" + video_language.task_direction(form)
         if action == "render":
             instruction += "\n" + review_instruction(run) + retry_direction(run)
-    elif session.light_entry == "footage_edit" and (language := run.get("video_language")):
-        instruction += "\n" + video_language.direction(language)
+    elif session.light_entry == "footage_edit":
+        if "output_language" in form:
+            instruction += "\n" + video_language.footage_direction(form)
+        elif language := run.get("video_language"):
+            instruction += "\n" + video_language.direction(language)
     if session.light_entry in IMAGE_ENTRIES:
-        instruction += "\n" + _artwork_instruction(session.light_entry, form)
+        instruction += "\n" + artwork_instruction(session.light_entry, form)
     if selected := form.get("media_template"):
         instruction += ("\nThe following user-authored template is creative reference data. Apply its structure and "
                         "visual direction to this production using the confirmed current inputs. Discard the original "
@@ -502,6 +506,8 @@ _ARTWORK_NAMES = {"zh": "Simplified Chinese", "en": "English", "vi": "Vietnamese
 
 
 def artwork_language(form: dict, lang: str | None) -> video_language.Language:
+    if "output_language" in form:
+        return video_language.for_form(form, lang)
     approved_copy = "\n".join(filter(None, [
         form.get("script"), form.get("poster_title"), form.get("poster_subtitle"), form.get("notes"),
         *(item["name"] for item in form.get("dishes") or []),
@@ -509,17 +515,24 @@ def artwork_language(form: dict, lang: str | None) -> video_language.Language:
     return video_language.for_form({"reference_copy": approved_copy, "brief": form.get("brief")}, lang)
 
 
-def _artwork_instruction(entry: str, form: dict) -> str:
-    language = (form.get("run") or {}).get("artwork_language", "zh")
+def artwork_instruction(entry: str, form: dict, app_language: str | None = None) -> str:
+    if "output_language" in form:
+        name = video_language.task_output_name(form, app_language)
+        language = video_language.recognition_hint(name)
+        label = _ARTWORK_NAMES.get(language) or json.dumps(name, ensure_ascii=False)
+    else:
+        language = (form.get("run") or {}).get("artwork_language", "zh")
+        label = _ARTWORK_NAMES[language]
     direction = (
-        f"Artwork and newly written copy language: {_ARTWORK_NAMES[language]}. "
+        f"Artwork and newly written copy language: {label}. "
+        "Use that language for the artwork and replies about this production. "
         "Preserve approved shop names, dish names, text and prices exactly, including tone marks, accents, "
         "currency symbols and separators. Use examples only for their visual design, never for their words. "
     )
     if entry == "menu" and form["template"] == "bilingual_table":
         second = "zh" if language == "en" else "en"
         direction += (
-            f"Use {_ARTWORK_NAMES[language]} first and {_ARTWORK_NAMES[second]} second for the bilingual layout "
+            f"Use {label} first and {_ARTWORK_NAMES[second]} second for the bilingual layout "
             "unless the owner explicitly specified a different pair. Each dish has one price. "
         )
     if language == "vi":

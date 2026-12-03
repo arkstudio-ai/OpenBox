@@ -279,9 +279,11 @@ async def test_poster_draft_uses_library_sample_and_queues_image_render_in_same_
         response = await client.patch(path, json={
             "revision": created["revision"], "page": "review", "reference_example_id": active,
             "shop": "兴旺菜馆", "poster_title": "麻辣小龙虾上新", "script": "新鲜现做，欢迎到店",
+            "output_language": "English",
         })
         assert response.status_code == 200, response.text
         saved = response.json()
+        assert saved["output_language"] == "English"
         assert saved["reference_example_title_translations"]["en-US"] == "Fresh and spicy"
         queued = await client.post(f"{path}/actions", json={
             "revision": saved["revision"], "action": "render", "request_id": uuid4().hex,
@@ -295,6 +297,8 @@ async def test_poster_draft_uses_library_sample_and_queues_image_render_in_same_
 
     session = await get_session(session_id, user_id=owner["id"])
     instructions = await light_mode_fragment(owner["id"], session, lang="vi-VN")
+    assert session.light_production["run"]["output_language"] == "English"
+    assert "Artwork and newly written copy language: English" in instructions
     assert "Film red, cream lettering" in instructions
     assert "麻辣小龙虾上新" in instructions and "新鲜现做，欢迎到店" in instructions
     assert production._media_matches("poster", "image/webp")
@@ -1067,6 +1071,7 @@ def test_menu_and_poster_use_the_artwork_language_and_keep_confirmed_text():
     from light import production_form as forms
 
     menu = forms.initial_form("menu", "Bếp Nhà", "")
+    menu.pop("output_language")
     menu.update(template="bilingual_table", dishes=[{"name": "Bánh mì bơ tỏi", "price": "32.000 ₫"}])
     menu["run"] = {"artwork_language": forms.artwork_language(menu, "zh-CN")}
     prompt = forms.turn_instruction(SimpleNamespace(light_entry="menu", light_production=menu, id="test"), "render")
@@ -1075,6 +1080,7 @@ def test_menu_and_poster_use_the_artwork_language_and_keep_confirmed_text():
     assert "中文菜名在上" not in prompt
 
     poster = forms.initial_form("poster", "Bếp Nhà", "Write the poster in Vietnamese")
+    poster.pop("output_language")
     poster["poster_title"] = "Món mới, vị quen"
     poster["script"] = "Gỏi cuốn tôm tươi"
     poster["run"] = {"artwork_language": forms.artwork_language(poster, "en-US")}
@@ -1082,3 +1088,22 @@ def test_menu_and_poster_use_the_artwork_language_and_keep_confirmed_text():
     assert "Artwork and newly written copy language: Vietnamese" in prompt
     assert "Món mới, vị quen" in prompt and "Gỏi cuốn tôm tươi" in prompt
     assert "currency symbols and separators" in prompt
+
+
+def test_output_language_applies_to_new_menus_and_footage_edits():
+    from types import SimpleNamespace
+
+    from light import production_form as forms
+
+    menu = forms.initial_form("menu", "Bếp Nhà", "中文文案")
+    menu.update(template="bilingual_table", output_language="巴西葡萄牙语")
+    prompt = forms.turn_instruction(SimpleNamespace(light_entry="menu", light_production=menu, id="test"), "prepare")
+    assert 'Artwork and newly written copy language: "巴西葡萄牙语".' in prompt
+    assert 'Use "巴西葡萄牙语" first and English second' in prompt
+
+    footage = forms.initial_form("footage_edit", "", "中文文案")
+    footage.update(output_language="Tiếng Việt", run={"output_language": "Tiếng Việt"})
+    prompt = forms.turn_instruction(
+        SimpleNamespace(light_entry="footage_edit", light_production=footage, id="test"), "render")
+    assert '"language": "Tiếng Việt"' in prompt
+    assert "不改动原始录音" in prompt

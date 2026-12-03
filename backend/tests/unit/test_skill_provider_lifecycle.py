@@ -606,7 +606,7 @@ async def test_personal_library_is_a_ranked_user_provider_not_an_ad_hoc_merge():
 
 def _write_skill(root: Path, description: str) -> None:
     target = root / ".openbox" / "skills" / "demo"
-    target.mkdir(parents=True)
+    target.mkdir(parents=True, exist_ok=True)
     (target / "SKILL.md").write_text(
         f"---\nname: demo\ndescription: {description}\n---\n{description}",
         encoding="utf-8",
@@ -638,6 +638,139 @@ async def test_project_provider_uses_explicit_workdir_not_process_cwd(tmp_path):
 
     assert first.skills[0].description == "one"
     assert second.skills[0].description == "two"
+
+
+@pytest.mark.asyncio
+async def test_host_load_checks_revision_once_on_both_sides_and_refuses_a_race(tmp_path, monkeypatch):
+    import threading
+
+    import skill.provider as module
+    from db.read_memo import ReadMemo, reading
+
+    _write_skill(tmp_path, "first")
+    provider = HostFilesystemSkillProvider("project", 10, project=True)
+    registry = SkillRegistry()
+    registry.register(provider)
+    scope = ScopeKey(user_id="owner", project_id="project", workdir=str(tmp_path))
+    loop_thread = threading.get_ident()
+    read_manifest = module._read_host_manifest
+    body_threads = []
+
+    def read_on_worker(*args):
+        body_threads.append(threading.get_ident())
+        return read_manifest(*args)
+
+    monkeypatch.setattr(module, "_read_host_manifest", read_on_worker)
+    fingerprints = []
+    fingerprint = module._host_fingerprint
+
+    def count(*args, **kwargs):
+        fingerprints.append(None)
+        return fingerprint(*args, **kwargs)
+
+    monkeypatch.setattr(module, "_host_fingerprint", count)
+    with reading(ReadMemo()):
+        snapshot = await registry.snapshot(scope)
+        assert len(fingerprints) == 2  # Preflight inventory + verification after parsing.
+        body_threads.clear()
+        for load in (
+            lambda: registry.load(snapshot, "demo"),
+            lambda: provider.load(scope, snapshot.selection("demo").candidate,
+                                  revision=snapshot.selection("demo").provider_revision),
+        ):
+            fingerprints.clear()
+            assert (await load()).content == "first"
+            assert len(fingerprints) == 2
+        assert len(body_threads) == 2
+        assert all(thread != loop_thread for thread in body_threads)
+        parse = module.parse_frontmatter
+
+        def change_during_load(raw):
+            _write_skill(tmp_path, "other")
+            return parse(raw)
+
+        monkeypatch.setattr(module, "parse_frontmatter", change_during_load)
+        with pytest.raises(SkillSnapshotStale):
+            await registry.load(snapshot, "demo")
+
+
+@pytest.mark.asyncio
+async def test_background_host_load_cannot_inherit_a_finished_registry_check(tmp_path, monkeypatch):
+    _write_skill(tmp_path, "first")
+    provider = HostFilesystemSkillProvider("project", 10, project=True)
+    registry = SkillRegistry()
+    registry.register(provider)
+    scope = ScopeKey(user_id="owner", project_id="project", workdir=str(tmp_path))
+    snapshot = await registry.snapshot(scope)
+    original_load = provider.load
+    ready = asyncio.Event()
+    background = None
+
+    async def spawn_read(*args, **kwargs):
+        nonlocal background
+
+        async def read_later():
+            await ready.wait()
+            return await original_load(*args, **kwargs)
+
+        background = asyncio.create_task(read_later())
+        return await original_load(*args, **kwargs)
+
+    monkeypatch.setattr(provider, "load", spawn_read)
+    assert (await registry.load(snapshot, "demo")).content == "first"
+    _write_skill(tmp_path, "other")
+    ready.set()
+    with pytest.raises(SkillSnapshotStale):
+        await background
+
+
+@pytest.mark.asyncio
+async def test_restored_manifest_cannot_supply_an_unobserved_body_or_directory_entry(tmp_path, monkeypatch):
+    _write_skill(tmp_path, "first")
+    provider = HostFilesystemSkillProvider("project", 10, project=True)
+    registry = SkillRegistry()
+    registry.register(provider)
+    scope = ScopeKey(user_id="owner", project_id="project", workdir=str(tmp_path))
+    snapshot = await registry.snapshot(scope)
+    md = Path(snapshot.selection("demo").candidate.locator)
+    read = Path.read_bytes
+
+    def replace_then_restore(path):
+        original = read(path)
+        if path != md:
+            return original
+        before = path.stat()
+        try:
+            path.write_bytes(original.replace(b"first", b"other"))
+            return read(path)
+        finally:
+            path.write_bytes(original)
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    monkeypatch.setattr(Path, "read_bytes", replace_then_restore)
+    with pytest.raises(SkillSnapshotStale):
+        await registry.load(snapshot, "demo")
+    observed = await provider.observe(scope)
+    assert not observed.complete and not observed.candidates
+    assert await provider.revision(scope) == snapshot.selection("demo").provider_revision
+
+
+@pytest.mark.asyncio
+async def test_warm_host_inventory_refuses_a_replaced_winner_during_collection(tmp_path):
+    from db.read_memo import ReadMemo, reading
+
+    _write_skill(tmp_path, "first")
+    provider = HostFilesystemSkillProvider("project", 10, project=True)
+    scope = ScopeKey(user_id="owner", project_id="project", workdir=str(tmp_path))
+    with reading(ReadMemo()):
+        await provider.catalogue_revision(scope)
+        assert (await provider.observe(scope)).complete
+        await provider.catalogue_revision(scope)
+        _write_skill(tmp_path, "other")
+        observation = await provider.observe(scope)
+        assert not observation.complete
+        assert any(item.code == "host_revision_raced" for item in observation.diagnostics)
+        assert (await provider.observe(scope)).candidates[0].description == "other"
 
 
 @pytest.mark.asyncio

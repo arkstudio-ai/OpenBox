@@ -16,6 +16,7 @@ from db.models.part import Part
 from db.models.project import Project
 from db.models.session import Session as SessionORM
 from db.models.user import User
+from db.models.workspace import Workspace
 from db.repository.session_repo import PgSessionRepo
 from session.fork import fork_session
 from session.internal_parts import (
@@ -73,9 +74,13 @@ async def _seed_scope(
                 updated_at=now,
             )
         )
+        await db.flush()
+        workspace_id = f"ws_{suffix}"
+        db.add(Workspace(id=workspace_id, owner_user_id=user_id, name="test", created_at=now, updated_at=now))
+        await db.flush()
         db.add(
             Project(
-                id=project_id,
+                id=project_id, workspace_id=workspace_id,
                 user_id=user_id,
                 name=project_id,
                 slug=project_id,
@@ -83,9 +88,10 @@ async def _seed_scope(
                 updated_at=now,
             )
         )
+        await db.flush()
         db.add(
             SessionORM(
-                id=session_id,
+                id=session_id, workspace_id=workspace_id,
                 user_id=user_id,
                 project_id=project_id,
                 title="private-state-test",
@@ -98,6 +104,7 @@ async def _seed_scope(
                 updated_at=now,
             )
         )
+        await db.flush()
         for index, (message_id, part_id) in enumerate(zip(message_ids, part_ids)):
             created = now + timedelta(microseconds=index)
             db.add(
@@ -110,6 +117,7 @@ async def _seed_scope(
                     created_at=created,
                 )
             )
+            await db.flush()
             part_type = "tool" if reveal_origins else "text"
             part_data = (
                 {
@@ -438,6 +446,68 @@ async def test_reveal_commit_is_idempotent_set_union_and_scoped():
         catalog_generation="generation-1",
         schema_digests={"read": _digest("changed")},
     ) == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_read_only_reveals_keep_owner_generation_and_avoid_exclusive_lock(monkeypatch):
+    from question import runtime
+    from tests.unit.test_run_fencing_api import acting_as
+
+    user, session, messages, parts = await _seed_scope(message_count=2, reveal_origins=True)
+    await commit_tool_reveal(_event(user, session, messages[1], parts[1], "read"))
+    ticket = await runtime.start_run(session, user)
+    scope = dict(session_id=session, user_id=user, agent_id="build", catalog_generation="generation-1",
+                 schema_digests={"read": _digest("schema:read")})
+
+    async def unexpected_write(*args, **kwargs):
+        pytest.fail("restoring a clean or scoped frontier acquired the writer lock")
+
+    monkeypatch.setattr("session.internal_parts.begin_session_write", unexpected_write)
+    with acting_as(ticket):
+        for mode in ("stale", "available"):
+            assert await get_valid_revealed_ids(**scope, catalogue_availability=mode) == {"read"}
+        assert await get_valid_revealed_ids(**scope, source_turn_id=messages[0]) == {"read"}
+        assert not await get_valid_revealed_ids(**scope, source_turn_id="another-turn")
+        assert not await get_valid_revealed_ids(**scope, catalogue_availability="unavailable")
+        with pytest.raises(LookupError):
+            await get_valid_revealed_ids(**{**scope, "user_id": "not-the-owner"})
+
+    from sqlalchemy import update
+    from db.models.question import SessionExecution
+    async with get_db_session() as db:
+        await db.execute(update(SessionExecution).where(SessionExecution.session_id == session)
+                         .values(generation=ticket.generation + 1))
+    for mode in ("unavailable", "stale", "available"):
+        with acting_as(ticket), pytest.raises(runtime.RunRevoked, match="superseded"):
+            await get_valid_revealed_ids(**scope, catalogue_availability=mode)
+
+
+@pytest.mark.parametrize("with_reveal", [True, False])
+async def test_rebuild_fetches_only_reveals_and_keeps_the_whole_session_sequence(with_reveal):
+    from sqlalchemy import insert
+    from session.internal_parts import _projection_rows
+
+    user, session, messages, parts = await _seed_scope(message_count=1, reveal_origins=True)
+    if with_reveal:
+        await commit_tool_reveal(_event(user, session, messages[0], parts[0], "read"))
+    start = 2 if with_reveal else 1
+    row = dict(user_id=user, session_id=session, message_id=messages[0], kind=PROVIDER_TRANSCRIPT_KIND,
+               capability_key_digest=_digest("provider"), response_chain_id="chain", data={},
+               created_at=datetime.now(timezone.utc))
+    async with get_db_session() as db:
+        await db.execute(insert(InternalPart), [
+            dict(row, id=uuid4().hex, stream_seq=i, origin_seq=start + i) for i in range(1000)
+        ])
+        head, reveals = await _projection_rows(db, session)
+        assert head == start + 999
+        assert [r.data["canonical_tool_id"] for r in reveals] == (["read"] if with_reveal else [])
+
+    rebuilt = await rebuild_tool_exposure_state(session, user)
+    assert rebuilt["next_origin_seq"] == head + 1
+    visible = await get_valid_revealed_ids(session_id=session, user_id=user, agent_id="build",
+        catalog_generation="generation-1", schema_digests={"read": _digest("schema:read")},
+        catalogue_availability="available")
+    assert visible == ({"read"} if with_reveal else set())
 
 
 @pytest.mark.asyncio

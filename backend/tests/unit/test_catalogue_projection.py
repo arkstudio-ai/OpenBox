@@ -505,3 +505,32 @@ async def test_digest_only_desktop_catalogue_reads_matching_manifest_policy_with
         assert row["model_invocable"] is False and row["user_invocable"] is True
         assert "SECRET" not in str(row)
     assert calls == ["/catalog", "/skills"]
+
+
+async def test_catalogue_usage_distinguishes_legacy_client_server_and_cache_hit():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from agent.tools.resolution import _catalogue_view
+    from core.timing import current
+    from trajectory.latency import RunTiming
+
+    async def old_server(request):
+        if request.url.path == "/catalog":
+            return httpx.Response(405)
+        return httpx.Response(200, json=[])
+
+    timer = RunTiming()
+    token = current.set(timer)
+    try:
+        client = _mock_client(old_server, FakeClock())
+        assert (await _catalogue_view(client))[1] == "stale"
+        assert (await _catalogue_view(client))[1] == "stale"
+        legacy = SimpleNamespace(list_skills=AsyncMock(return_value=[]), list_mcp_tools=AsyncMock(return_value=[]),
+                                 list_mcp_resources=AsyncMock(return_value=[]))
+        assert (await _catalogue_view(legacy))[1] == "stale"
+    finally:
+        current.reset(token)
+    assert {name: values["count"] for name, values in timer.spans.items() if name.startswith("catalogue.")} == {
+        "catalogue.projection_client": 2, "catalogue.remote_probe": 1,
+        "catalogue.legacy_server": 1, "catalogue.legacy_client": 1,
+    }

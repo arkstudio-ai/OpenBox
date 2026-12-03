@@ -20,7 +20,8 @@ class BuiltinTools:
         from tool.builtin.glob_tool import glob_tool
         from tool.builtin.grep import grep_tool
         from tool.builtin.task import task_tool
-        from tool.framework.batch import batch_tool
+        from agent.extensions import extensions
+        from tool.framework.batch import batch_with_guidance
         from tool.builtin.question_tool import question_tool
         from tool.builtin.todo_tool import todo_write_tool, todo_read_tool
         from tool.builtin.plan import plan_enter_tool, plan_exit_tool
@@ -40,9 +41,12 @@ class BuiltinTools:
         from platforms.desktop.login_tool import desktop_login_tool
         from platforms.desktop.takeover_tool import desktop_takeover_tool
 
+        batch = batch_with_guidance(tuple(
+            catalog.batch_guidance() for catalog in extensions().tool_catalogs if hasattr(catalog, "batch_guidance")
+        ))
         return [
             bash_tool, read_tool, write_tool, edit_tool, apply_patch_tool, glob_tool, grep_tool, task_tool,
-            batch_tool, question_tool, todo_write_tool, todo_read_tool, plan_enter_tool, plan_exit_tool,
+            batch, question_tool, todo_write_tool, todo_read_tool, plan_enter_tool, plan_exit_tool,
             web_fetch_tool, web_search_tool, invalid_tool, multiedit_tool, cron_tool, view_image_tool,
             share_file_tool, computer_tool, browser_mode_tool, browser_action_tool, skill_manage_tool,
             creator_context_tool, capability_search_tool, desktop_login_tool,

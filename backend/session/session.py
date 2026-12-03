@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 
 from pydantic import BaseModel, Field
@@ -1541,11 +1541,21 @@ async def save_part(
         is_new: If True, publish PART_CREATED instead of PART_UPDATED.
         user_id: Whose update this is. Required.
     """
+    await save_parts((part,), is_new=is_new, user_id=user_id, run_fence=run_fence)
+
+
+async def save_parts(parts: Sequence[MessagePart], *, is_new: bool = False, user_id: str,
+                     run_fence: RunFence | None = None) -> None:
+    """Commit parts from one session in order and publish only after all succeed."""
     from session.agent_event_log import prepare_agent_event_write
 
+    if not parts:
+        return
     async with get_db_session() as db:
-        session_row = await prepare_agent_event_write(db, session_id=part.session_id, user_id=user_id, run_fence=run_fence)
-        await save_part_locked(db, session_row, part, is_new=is_new, user_id=user_id, run_fence=run_fence)
+        session_row = await prepare_agent_event_write(
+            db, session_id=parts[0].session_id, user_id=user_id, run_fence=run_fence)
+        for part in parts:
+            await save_part_locked(db, session_row, part, is_new=is_new, user_id=user_id, run_fence=run_fence)
 
 
 async def save_part_locked(db, session_row, part: MessagePart, *, is_new: bool, user_id: str,

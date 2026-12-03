@@ -78,7 +78,7 @@ _INTERFACES: dict[str, _Interface] = {
     "timing port": _Interface("TimingPort", methods=("start_run", "finish_run", "start_dependency")),
     "recovery hook": _Interface("RecoveryHook", ("name",), ("recover",)),
     "prompt section": _Interface("PromptSection", ("name", "order"), ("render",), optional=("required",)),
-    "tool catalog": _Interface("ToolCatalog", ("name",), ("tools",)),
+    "tool catalog": _Interface("ToolCatalog", ("name",), ("tools",), optional=("check_batch", "batch_guidance")),
     "tool pack": _Interface("ToolPack", ("name", "capability"), ("tools", "admit", "before_call"),
                             optional=("withholds", "intent_packs", "resident_candidates")),
     "tool guard": _Interface("ToolGuard", ("name",), ("check",), optional=_STAGE_OPTIONAL),

@@ -18,6 +18,7 @@ from typing import Literal
 
 from agent.tools.catalogue_sources import tool_catalog
 from core.log import create_logger
+from core.timing import span
 from permission.permission import Rule, disabled_tools
 from tool.framework.registry import get_tools_for_agent
 
@@ -67,11 +68,12 @@ async def _catalogue_view(sandbox) -> tuple[object | None, CatalogueAvailability
         # an authoritative empty sandbox catalogue. The multi-request view is
         # necessarily stale/non-destructive because it has no atomic ETag.
         try:
-            snapshot = {
-                "skills": await sandbox.list_skills(),
-                "mcp_tools": await sandbox.list_mcp_tools(),
-                "mcp_resources": await sandbox.list_mcp_resources(),
-            }
+            with span("catalogue.legacy_client"):
+                snapshot = {
+                    "skills": await sandbox.list_skills(),
+                    "mcp_tools": await sandbox.list_mcp_tools(),
+                    "mcp_resources": await sandbox.list_mcp_resources(),
+                }
         except Exception as exc:
             log.debug(
                 "Legacy sandbox catalogue unavailable error_type=%s",
@@ -82,7 +84,8 @@ async def _catalogue_view(sandbox) -> tuple[object | None, CatalogueAvailability
             return None, "unavailable"
         return _CatalogueSnapshotSandbox(sandbox, snapshot, skills_confirmed=True), "stale"
     try:
-        state = await get_state()
+        with span("catalogue.projection_client"):
+            state = await get_state()
     except Exception as exc:
         log.debug(
             "Sandbox catalogue status unavailable error_type=%s",

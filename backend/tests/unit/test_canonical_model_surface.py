@@ -388,7 +388,8 @@ async def test_fork_imports_private_replay_from_events_and_advances_read_model_o
 
 
 @pytest.mark.asyncio
-async def test_model_requested_cites_the_same_immutable_prefix_and_conflicts_on_reuse():
+@pytest.mark.parametrize("reuse_candidate", [False, True])
+async def test_model_requested_cites_the_same_immutable_prefix_and_conflicts_on_reuse(monkeypatch, reuse_candidate):
     user_id, session_id = await _seed_session()
     lease = await reserve_run(session_id, user_id, run_id="run-checkpoint")
     fence = (session_id, lease.run_id, lease.generation)
@@ -405,6 +406,11 @@ async def test_model_requested_cites_the_same_immutable_prefix_and_conflicts_on_
         user_id=user_id,
         run_fence=fence,
     )
+    from session import agent_event_log as events
+    from unittest.mock import AsyncMock
+
+    replay = AsyncMock(wraps=events.load_event_fold_locked)
+    monkeypatch.setattr(events, "load_event_fold_locked", replay)
     snapshot = await checkpoint_model_request(
         session_id,
         user_id=user_id,
@@ -416,10 +422,14 @@ async def test_model_requested_cites_the_same_immutable_prefix_and_conflicts_on_
         prompt_shape_digest="c" * 64,
         expected_event_sequence=candidate.event_sequence,
         expected_event_digest=candidate.event_digest,
+        projected_candidate=candidate if reuse_candidate else None,
         turn_id=user.id,
         step_id="run-checkpoint:1:1",
         message_id=assistant.id,
     )
+    assert replay.await_count == (0 if reuse_candidate else 1)
+    assert (snapshot is candidate) is reuse_candidate
+    assert snapshot == candidate
     async with get_db_session() as db:
         checkpoint = (await db.execute(select(AgentEvent).where(
             AgentEvent.session_id == session_id,
@@ -464,7 +474,8 @@ async def test_model_requested_cites_the_same_immutable_prefix_and_conflicts_on_
 
 
 @pytest.mark.asyncio
-async def test_model_request_checkpoint_rejects_prefix_drift_without_append():
+@pytest.mark.parametrize("reuse_candidate", [False, True])
+async def test_model_request_checkpoint_rejects_prefix_drift_without_append(reuse_candidate):
     user_id, session_id = await _seed_session()
     lease = await reserve_run(session_id, user_id, run_id="run-cas-drift")
     fence = (session_id, lease.run_id, lease.generation)
@@ -504,6 +515,7 @@ async def test_model_request_checkpoint_rejects_prefix_drift_without_append():
             prompt_shape_digest="c" * 64,
             expected_event_sequence=candidate.event_sequence,
             expected_event_digest=candidate.event_digest,
+            projected_candidate=candidate if reuse_candidate else None,
             turn_id=user.id,
             message_id=assistant.id,
         )
@@ -622,6 +634,7 @@ async def test_stale_generation_cannot_append_model_request_checkpoint():
             prompt_shape_digest="c" * 64,
             expected_event_sequence=candidate.event_sequence,
             expected_event_digest=candidate.event_digest,
+            projected_candidate=candidate,
             turn_id=user.id,
             message_id=assistant.id,
         )

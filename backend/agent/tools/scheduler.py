@@ -158,6 +158,7 @@ async def _run_group(
     committed = 0
     skipped = 0
     aborted = bool(abort.is_set())
+    exclusive_barrier = False
     first_failure: BaseException | None = None
     in_flight: dict[int, asyncio.Task[int]] = {}
 
@@ -205,8 +206,16 @@ async def _run_group(
             remember_failure(error)
         return index
 
+    async def collect_ready() -> None:
+        done, _ = await asyncio.wait(tuple(in_flight.values()), return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            in_flight.pop(await task)
+        raise_failure()
+        await commit_ready()
+        raise_failure()
+
     async def start_call(index: int) -> None:
-        nonlocal started
+        nonlocal started, exclusive_barrier
         call = group[index]
         started += 1
         preparation = await call.prepare()
@@ -214,7 +223,14 @@ async def _run_group(
         # No body has started, so the canonical result is aborted-before-dispatch.
         if preparation.body is None:
             slots[index] = preparation.result
-        elif abort.is_set():
+            return
+        if parallel_group and not call.is_parallel_safe():
+            # Permission may have suspended preparation. Keep its grant and make
+            # the downgraded body the final, exclusive call of this group.
+            exclusive_barrier = True
+            while in_flight:
+                await collect_ready()
+        if abort.is_set():
             slots[index] = await call.aborted_before_dispatch()
         else:
             in_flight[index] = asyncio.create_task(settle(index, preparation.body))
@@ -222,7 +238,7 @@ async def _run_group(
     async def fill_pool() -> None:
         nonlocal next_to_start, aborted
         while (
-            not aborted
+            not aborted and not exclusive_barrier
             and next_to_start < len(group)
             and len(in_flight) < max_parallel
         ):
@@ -242,16 +258,7 @@ async def _run_group(
     try:
         await fill_pool()
         while in_flight:
-            done, _ = await asyncio.wait(
-                tuple(in_flight.values()),
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            for task in done:
-                index = await task
-                in_flight.pop(index, None)
-            raise_failure()
-            await commit_ready()
-            raise_failure()
+            await collect_ready()
             if abort.is_set():
                 aborted = True
             await fill_pool()

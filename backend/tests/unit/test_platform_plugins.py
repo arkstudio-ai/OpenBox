@@ -331,6 +331,24 @@ def test_registry_repeated_startup_is_idempotent(tmp_path: Path, monkeypatch):
     assert (manifest_path.parent / "imports.txt").read_text(encoding="utf-8") == "x"
 
 
+def test_lookup_keeps_one_generation_when_a_publish_splits_the_names(monkeypatch):
+    from tool.framework import registry
+
+    original = {"a": object(), "b": object()}
+    replacement = {"a": object(), "b": object()}
+    monkeypatch.setattr(registry, "_tools", original)
+    _, loaded = registry.platform_snapshot()
+
+    class Names(list):
+        def __iter__(self):
+            yield "a"
+            assert registry.publish_platform_snapshot(original, loaded, replacement, loaded, [])
+            yield "b"
+
+    assert registry.get_tools_for_agent(Names()) == original
+    assert registry.get_tools_for_agent(["a", "b"]) == replacement
+
+
 def test_registry_unloads_plugin_when_manifests_disappear(tmp_path: Path, monkeypatch):
     from tool import registry
 

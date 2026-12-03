@@ -22,7 +22,6 @@ import functools
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
 from enum import Enum
 from typing import TYPE_CHECKING
 
@@ -88,7 +87,6 @@ from agent.tools.resolution import resolve_step_tools
 from project.workspace import workdir_for_session
 from agent.model.llm import (
     ensure_fc_id,  # noqa: F401 - re-exported
-    provider_api_base,
     provider_tool_binding,
     stream_llm,
     tool_dialect_for_model,
@@ -103,7 +101,8 @@ from agent.tools.runtime import (
 from agent.tools.exposure_signals import collect_exposure_signals
 from agent.tools.exposure import continuation_ids, preferred_editor_id
 from agent.tools.step_catalogue import StepCatalogue, StepToolScope, TurnToolState
-from agent.tools.prompt_visibility import StepToolPrompt, build_tool_visibility_fragment
+from agent.tools.prompt_visibility import StepToolPrompt
+from agent.tools.provider_binding import bind_native_tool_search
 from agent.model.retry import ContextOverflowError, is_context_overflow, is_retryable, retry_delay
 from agent.context.history import to_llm_messages as _to_llm_messages
 from agent.plan_part import _upsert_plan_part
@@ -275,7 +274,7 @@ class _StepRequest:
         "model_surface", "msgs", "scan", "compaction_pending", "last_assistant",
         "contributions", "read_scope_logged", "system", "workflow_context",
         "transient_context_present", "plan_review_context_present", "single_candidate",
-        "todo_notice_snapshot", "llm_messages",
+        "todo_notice_snapshot", "llm_messages", "variant",
     )
 
     @property
@@ -328,14 +327,14 @@ class _Run:
         # first set in _claim_step_inputs
         "last_user",
         # first set in _resolve_step_agent
-        "agent_name", "agent_def", "original_model", "retry_model",
+        "agent_name", "agent_def",
         # first set in _assemble_step_tools
         "exposure_mode", "assistant_view", "hooks",
         "device_locale",
         # first set in _size_step_request
         "request_prefix",
         # first set in _open_assistant_step
-        "step_start", "assistant_info", "start_snapshot", "runtime_prepared",
+        "step_start", "assistant_info", "runtime_prepared",
         # first set in _finalize_run
         "inbox_outcome",
         # first set in _on_run_error
@@ -952,17 +951,21 @@ async def _resolve_step_agent(r: _Run) -> "_StepFlow | None":
     r.agent_def = copy.copy(get_agent(r.agent_name))
     r.agent_def.permission = list(r.agent_def.permission)  # Deep copy the mutable list
 
-    r.original_model = getattr(r.last_user, "model", None)
+    original_model = getattr(r.last_user, "model", None)
     primary = not r.session.parent_id and r.agent_def.mode != "subagent"
-    r.retry_model = r.retry_choice.get("model") if primary and r.retry_choice.get("message_id") == r.last_user.id else None
+    retry_model = r.retry_choice.get("model") if primary and r.retry_choice.get("message_id") == r.last_user.id else None
+    r.step_request.variant = None
+    if not retry_model or retry_model == original_model:
+        r.step_request.variant = getattr(r.last_user, "variant", None) or getattr(r.session, "variant", None)
+
     step_model = resolve_step_model(
         agent_model=r.agent_def.model,
-        message_model=r.original_model,
+        message_model=original_model,
         session_model=r.session_model_id,
         config=r.config,
         context=f"session {r.session_id} step {r.step + 1} agent {r.agent_name}",
         primary=primary,
-        regeneration_model=r.retry_model,
+        regeneration_model=retry_model,
     )
     r.model_id = step_model.model_id
     if step_model.replaced_from:
@@ -1157,10 +1160,6 @@ async def _bind_step_context(r: _Run, catalogue: StepCatalogue, authority) -> No
         r.device_locales[r.last_user.id] = await device_locale_for_turn(r.user_id, r.last_user)
     r.device_locale = r.device_locales[r.last_user.id]
 
-    variant = None
-    if not r.retry_model or r.retry_model == r.original_model:
-        variant = getattr(r.last_user, "variant", None) or getattr(r.session, "variant", None)
-
     r.ctx = ToolContext(
         session_id=r.session_id,
         run_id=r.run_id,
@@ -1171,7 +1170,7 @@ async def _bind_step_context(r: _Run, catalogue: StepCatalogue, authority) -> No
         project_id=r.session.project_id or "",
         agent_id=r.agent_name,
         model_id=r.model_id,
-        model_variant=variant,
+        model_variant=r.step_request.variant,
         sandbox=r.sandbox,
         sandbox_error=r.sandbox_error,
         bus=bus,
@@ -1357,152 +1356,16 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
     )
     provider_step.binding = runtime.bind_provider(provider_binding.digest(), dialect)
 
-    # Native Tool Search is a binding-scoped canary, never a provider
-    # name shortcut.  Until this complete gate passes, native_auto is
-    # byte-for-byte the portable path assembled above.
-    provider_step.native_plan = None
-    if (
-        r.exposure_mode == "native_auto"
-        and runtime.provider_plan.deferred_ids
-        and provider_step.catalogue.availability != "unavailable"
-    ):
-        from agent.model.native_tool_search import (
-            NATIVE_CAPABILITY_CACHE,
-            NativeCapabilityKey,
-            build_openai_responses_native_plan,
-            decide_native_adapter,
-            native_config_generation,
-        )
-        from session.internal_parts import get_provider_fallback_status
-
-        exposure_dump = r.config.tool_exposure.model_dump(mode="json")
-        config_generation = native_config_generation(
-            exposure_dump,
-            catalogue_generation=runtime.eligible_catalog.generation,
-        )
-        provider_step.capability_key = NativeCapabilityKey(
-            adapter="openai_responses_tool_search_v1",
-            binding_digest=provider_step.binding.provider_digest,
-            config_generation=config_generation,
-        )
-        stored_capability = await get_provider_fallback_status(
-            session_id=r.session_id,
-            user_id=r.user_id,
-            capability_key_digest=provider_step.capability_key.digest(),
-        )
-        if stored_capability is not None:
-            stored_status, expires_at, stored_reason = stored_capability
-            remaining_ttl = max(
-                1,
-                int(
-                    (
-                        expires_at
-                        - datetime.now(timezone.utc)
-                    ).total_seconds()
-                ),
-            )
-            NATIVE_CAPABILITY_CACHE.record(
-                r.session_id,
-                provider_step.capability_key,
-                stored_status,
-                ttl_seconds=remaining_ttl,
-                reason=stored_reason,
-            )
-
-        catalog_provider_names = {
-            entry.provider_name
-            for entry in runtime.eligible_catalog.entries.values()
-        }
-        native_synthetic = {
-            provider_name: tool
-            for provider_name, tool in runtime.provider_tools.items()
-            if provider_name not in catalog_provider_names
-        }
-        candidate_native_plan = build_openai_responses_native_plan(
-            runtime.eligible_catalog,
-            runtime.provider_plan,
-            synthetic_tools=native_synthetic,
-        )
-        configured_endpoint = provider_api_base(r.model_id, config=r.config)
-        native_decision = decide_native_adapter(
-            requested_mode=r.exposure_mode,
-            model_id=r.model_id,
-            configured_endpoint=configured_endpoint,
-            binding=provider_binding,
-            endpoint_allowlist=r.config.tool_exposure.native_endpoint_allowlist,
-            model_allowlist=r.config.tool_exposure.native_model_allowlist,
-            config_generation=config_generation,
-            session_id=r.session_id,
-            cache=NATIVE_CAPABILITY_CACHE,
-            has_deferred_tools=bool(runtime.provider_plan.deferred_ids),
-            catalogue_wire_chars=candidate_native_plan.catalogue_wire_chars,
-            catalogue_wire_hard_chars=(
-                r.config.tool_exposure.native_wire_hard_chars
-            ),
-        )
-        if native_decision.enabled:
-            provider_step.native_plan = candidate_native_plan
-            r.ctx._native_portable_tools = FrozenProviderTools.freeze(provider_step.tools, "responses")
-            r.ctx._native_portable_system = list(request_material.system)
-            provider_step.tools = {
-                name: tool for name, tool in provider_step.tools.items() if name != "capability_search"
-            }
-            r.ctx._native_tool_plan = provider_step.native_plan
-            r.ctx._native_binding = provider_binding
-            r.ctx._native_capability_key = provider_step.capability_key
-            r.ctx._native_reveal_ttl_seconds = (
-                r.config.tool_exposure.reveal_ttl_seconds
-            )
-            r.ctx._native_max_persisted_reveals = (
-                r.config.tool_exposure.max_persisted_reveals
-            )
-
-            r.ctx._native_record_capability = functools.partial(
-                _record_native_capability, session_id=r.session_id, user_id=r.user_id,
-                key=provider_step.capability_key, ttl_seconds=r.config.tool_exposure.reveal_ttl_seconds,
-            )
-            visibility_index = -2 if provider_step.structured is not None else -1
-            request_material.system[visibility_index] = build_tool_visibility_fragment(
-                strategy="native_openai", resident_prompts=provider_step.catalogue.prompt.resident,
-            )
-        else:
-            log.info(
-                "native_tool_search_fallback reason=%s",
-                native_decision.reason,
-            )
+    await bind_native_tool_search(
+        provider_step, request_material.system, r.ctx, mode=r.exposure_mode, model_id=r.model_id,
+        config=r.config, session_id=r.session_id, user_id=r.user_id, provider_binding=provider_binding,
+    )
     provider_step.tools = FrozenProviderTools.freeze(provider_step.tools, dialect)
     provider_step.current_wire_by_canonical = _wire_by_canonical(
         provider_step.replay_provider_to_canonical
     )
     request_material.transient_context_present = False
     request_material.plan_review_context_present = False
-
-
-async def _record_native_capability(
-    status: str,
-    reason: str = "",
-    *, session_id: str, user_id: str, key: "NativeCapabilityKey", ttl_seconds: int,
-) -> None:
-    """Native tool search callback: remember whether this binding supports it."""
-    from agent.model.native_tool_search import NATIVE_CAPABILITY_CACHE
-    from session.internal_parts import set_provider_fallback_status
-    if status not in {"supported", "unsupported"}:
-        raise ValueError("invalid native capability status")
-    NATIVE_CAPABILITY_CACHE.record(
-        session_id,
-        key,
-        status,
-        ttl_seconds=ttl_seconds,
-        reason=reason,
-    )
-    await set_provider_fallback_status(
-        session_id=session_id,
-        user_id=user_id,
-        capability_key_digest=key.digest(),
-        status=status,
-        ttl_seconds=ttl_seconds,
-        reason=reason,
-    )
 
 
 async def _build_projected_llm_messages(
@@ -1880,7 +1743,6 @@ async def _open_assistant_step(r: _Run) -> "_StepFlow | None":
     )
 
     # Snapshot immediately before tool execution, not every text reply.
-    r.start_snapshot = None
     r.runtime_prepared = False
     latency_phase("request_prepare")
 
@@ -1896,8 +1758,7 @@ async def _prepare_step_runtime(r: _Run):
     if not r.sandbox_directory_prepared:
         await r.sandbox_manager._ensure_session_dir(r.sandbox, r.session_id)
         r.sandbox_directory_prepared = True
-    r.start_snapshot = await snapshot.track(r.session_id, r.sandbox)
-    r.step_start.snapshot = r.start_snapshot
+    r.step_start.snapshot = await snapshot.track(r.session_id, r.sandbox)
     await save_part(r.step_start, user_id=r.user_id, run_fence=r.run_fence)
     r.runtime_prepared = True
     latency_phase("model_and_tools")
@@ -2061,6 +1922,7 @@ async def _prepare_provider_attempt(
             prompt_shape_digest=prompt_shape_digest,
             expected_event_sequence=candidate.event_sequence,
             expected_event_digest=candidate.event_digest,
+            projected_candidate=candidate,
             turn_id=turn_id,
             step_id=f"{scope.run_id}:{scope.generation}:{step}",
             message_id=message_id,
@@ -2289,7 +2151,7 @@ async def _close_failed_step(r: _Run) -> "_StepFlow | None":
             user_id=r.user_id,
             run_fence=r.run_fence,
             step=r.step,
-            start_snapshot=r.start_snapshot,
+            start_snapshot=r.step_start.snapshot,
             duration=time.monotonic() - provider_step.started_at,
             usage=provider_step.result.usage,
             code=r.main_budget.error["code"] if r.main_budget is not None and r.main_budget.error else
@@ -2406,11 +2268,11 @@ async def _finish_step(r: _Run) -> "_StepFlow | None":
 
     # Notify frontend of file changes if snapshots differ, and record
     # which files this step touched (agent.run_boundaries).
-    if r.start_snapshot and end_snapshot and r.start_snapshot != end_snapshot:
+    if r.step_start.snapshot and end_snapshot and r.step_start.snapshot != end_snapshot:
         await record_step_changes(
             r.session_id, user_id=r.user_id, run_fence=r.run_fence, generation=r.lease.generation,
             message_id=r.assistant_info.id, sandbox=r.sandbox,
-            start_snapshot=r.start_snapshot, end_snapshot=end_snapshot,
+            start_snapshot=r.step_start.snapshot, end_snapshot=end_snapshot,
         )
 
     # Upsert PlanPart when plan agent is active

@@ -115,6 +115,38 @@ async def test_exclusive_call_is_a_full_commit_barrier():
     await running
 
 
+@pytest.mark.parametrize("has_predecessor", [False, True], ids=["first-call", "within-group"])
+async def test_parallel_downgrade_during_prepare_is_a_single_authorization_barrier(has_predecessor):
+    from dataclasses import replace
+
+    events = []
+    safe = True
+    entered, grant, before_done, exclusive_done = (asyncio.Event() for _ in range(4))
+    exclusive = scheduled("exclusive", events, parallel_safe=lambda: safe, gate=exclusive_done)
+
+    async def prepare():
+        nonlocal safe
+        entered.set()
+        await grant.wait()
+        safe = False
+        return await exclusive.prepare()
+
+    calls = [scheduled("before", events, parallel_safe=True, gate=before_done)] if has_predecessor else []
+    calls.extend([replace(exclusive, prepare=prepare), scheduled("after", events, parallel_safe=True)])
+    running = asyncio.create_task(run_ordered_tool_calls(calls, asyncio.Event()))
+    await entered.wait()
+    grant.set()
+    await until(lambda: "pre:exclusive" in events)
+    before_done.set()
+    await until(lambda: "body-start:exclusive" in events)
+    exclusive_done.set()
+    await running
+    assert events.count("pre:exclusive") == 1
+    if has_predecessor:
+        assert events.index("commit:before:result:before") < events.index("body-start:exclusive")
+    assert events.index("commit:exclusive:result:exclusive") < events.index("pre:after")
+
+
 @pytest.mark.asyncio
 async def test_abort_stops_refill_drains_started_and_pairs_every_unstarted_call():
     events: list[str] = []

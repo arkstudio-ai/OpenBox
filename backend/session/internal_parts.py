@@ -20,12 +20,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import and_, delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.identifier import ascending
 from core.log import create_logger
-from db.base import get_db_session
+from db.base import begin_snapshot, get_db_session
 from db.models.internal_part import InternalPart
 from db.models.message import Message
 from db.models.part import Part
@@ -896,33 +896,27 @@ async def commit_tool_reveal(
     return committed[0]
 
 
-async def _rebuild_projection_locked(
-    db: AsyncSession,
-    session_row: Session,
-    *,
-    now: datetime | None = None,
-    max_reveals: int = DEFAULT_MAX_REVEALS_PER_AGENT,
-) -> dict:
-    """Rebuild JSON from surviving typed events; caller holds session lock."""
-    now = now or datetime.now(timezone.utc)
-    previous = _normalize_state(session_row.tool_exposure_state)
-    rows = (
-        await db.execute(
-            select(InternalPart)
-            .where(InternalPart.session_id == session_row.id)
-            .order_by(InternalPart.origin_seq)
-        )
-    ).scalars().all()
-    next_seq = max(
-        previous["next_origin_seq"],
-        max((row.origin_seq for row in rows), default=0) + 1,
-    )
+async def _projection_rows(db: AsyncSession, session_id: str):
+    # One snapshot and one result set. Both lookups have session-prefixed indexes.
+    head = select(func.max(InternalPart.origin_seq).label("last_seq")).where(
+        InternalPart.session_id == session_id
+    ).subquery()
+    query = (select(head.c.last_seq, InternalPart.id, InternalPart.origin_seq, InternalPart.data)
+             .select_from(head).outerjoin(InternalPart, and_(
+                 InternalPart.session_id == session_id, InternalPart.kind == TOOL_REVEAL_KIND))
+             .order_by(InternalPart.origin_seq))
+    rows = (await db.execute(query)).all()
+    # The aggregate yields a head even for a session with no surviving reveals.
+    return rows[0].last_seq or 0, rows if rows[0].id is not None else ()
+
+
+def _project_reveals(previous: dict, last_seq: int, rows, now: datetime, max_reveals: int) -> dict:
     rebuilt = _empty_state(
-        next_origin_seq=next_seq,
+        next_origin_seq=max(previous["next_origin_seq"], last_seq + 1),
         provider_fallback=previous.get("provider_fallback"),
     )
     for row in rows:
-        if row.kind != TOOL_REVEAL_KIND or not isinstance(row.data, dict):
+        if not isinstance(row.data, dict):
             continue
         data = row.data
         required = {
@@ -957,6 +951,16 @@ async def _rebuild_projection_locked(
             )
         except (KeyError, TypeError, ValueError):
             continue
+    return rebuilt
+
+
+async def _rebuild_projection_locked(
+    db: AsyncSession, session_row: Session, *, now: datetime | None = None,
+    max_reveals: int = DEFAULT_MAX_REVEALS_PER_AGENT,
+) -> dict:
+    last_seq, rows = await _projection_rows(db, session_row.id)
+    rebuilt = _project_reveals(
+        _normalize_state(session_row.tool_exposure_state), last_seq, rows, now or datetime.now(timezone.utc), max_reveals)
     session_row.tool_exposure_state = rebuilt
     return rebuilt
 
@@ -1023,6 +1027,92 @@ def has_live_reveals(
     return False
 
 
+async def _reconcile_reveals(
+    db: AsyncSession, session_id: str, state: dict, agent_id: str, generation: str,
+    digests: Mapping[str, str], now: datetime,
+) -> tuple[dict, list[str]]:
+    """Compute the surviving projection and ledger deletions from one ordered scan."""
+    invalid_ids = []
+    surviving = []
+    last_seq, rows = await _projection_rows(db, session_id)
+    for row in rows:
+        data = row.data
+        if isinstance(data, dict) and data.get("agent_id") == agent_id:
+            tool_id = data.get("canonical_tool_id")
+            digest = digests.get(tool_id) if isinstance(tool_id, str) else None
+            expires = _parse_time(data.get("expires_at"))
+            if (data.get("catalog_generation") != generation or digest is None
+                    or data.get("schema_digest") != digest or expires is None or expires <= now):
+                invalid_ids.append(row.id)
+                continue
+        surviving.append(row)
+    return _project_reveals(state, last_seq, surviving, now, DEFAULT_MAX_REVEALS_PER_AGENT), invalid_ids
+
+
+async def _read_reveal_projection(
+    session_id: str, user_id: str, agent_id: str, catalog_generation: str,
+    digests: Mapping[str, str], availability: str, source_turn_id: str | None, now: datetime,
+) -> frozenset[str] | None:
+    """Return a read-only frontier, or None when the authoritative ledger needs reconciliation."""
+    from db.models.question import SessionExecution
+    from question import runtime
+
+    ticket = runtime.bound_ticket(session_id)
+    query = select(Session.is_deleted, Session.tool_exposure_state).where(
+        Session.id == session_id, Session.user_id == user_id)
+    if ticket is not None:
+        if ticket.user_id != user_id:
+            raise LookupError("session not found")
+        # execution_locked initializes an absent legacy execution at generation zero.
+        query = query.add_columns(
+            func.coalesce(SessionExecution.generation, 0).label("generation"), SessionExecution.run_id,
+        ).outerjoin(
+            SessionExecution,
+            (SessionExecution.session_id == Session.id) & (SessionExecution.user_id == Session.user_id),
+        )
+    async with get_db_session(read_only=True) as db:
+        if availability != "unavailable" and (source_turn_id or availability == "available"):
+            await begin_snapshot(db)  # Origins and ledger must agree with this generation and projection.
+        row = (await db.execute(query)).one_or_none()
+        if row is None or row.is_deleted:
+            if row is not None and ticket is not None:
+                raise runtime.RunRevoked(ticket, "deleted", "write")
+            raise LookupError("session not found")
+        if ticket is not None:
+            runtime.assert_current_locked(row, session_id)
+        if availability == "unavailable":
+            return frozenset()
+        state = _normalize_state(row.tool_exposure_state)
+        agent_state = state["agents"].get(agent_id)
+        if not isinstance(agent_state, dict) or agent_state.get("catalog_generation") != catalog_generation:
+            return frozenset()
+        if availability == "available" and not source_turn_id:
+            rebuilt, invalid = await _reconcile_reveals(
+                db, session_id, state, agent_id, catalog_generation, digests, now)
+            if invalid or rebuilt != state:
+                return None
+            return frozenset(agent_state["revealed"])
+        revealed = agent_state.get("revealed")
+        if not isinstance(revealed, dict):
+            return frozenset()
+        valid = {}
+        for tool_id, record in revealed.items():
+            digest = digests.get(tool_id)
+            if digest is None or not isinstance(record, dict) or record.get("schema_digest") != digest:
+                continue
+            expires = _parse_time(record.get("expires_at"))
+            if expires is not None and expires > now:
+                valid[tool_id] = record.get("origin_message_id")
+        if not source_turn_id or not valid:
+            return frozenset(valid)
+        origins = set(await db.scalars(select(Message.id).where(
+            Message.id.in_({origin for origin in valid.values() if isinstance(origin, str)}),
+            Message.parent_id == source_turn_id, Message.session_id == session_id,
+            Message.user_id == user_id, Message.role == "assistant")))
+        return frozenset(tool_id for tool_id, origin in valid.items()
+                         if isinstance(origin, str) and origin in origins)
+
+
 async def get_valid_revealed_ids(
     *,
     session_id: str,
@@ -1057,55 +1147,16 @@ async def get_valid_revealed_ids(
         and isinstance(digest, str)
         and _SHA256_RE.fullmatch(digest.lower())
     }
-    rebuilt: dict[str, Any] | None = None
+    projection = await _read_reveal_projection(
+        session_id, user_id, agent_id, catalog_generation, normalized_digests, catalogue_availability,
+        source_turn_id, current,
+    )
+    if projection is not None:
+        return projection
     async with session_exposure_lock(session_id):
         async with get_db_session() as db:
             await begin_session_write(db)
             session_row = await _lock_fenced(db, session_id, user_id)
-            if catalogue_availability == "unavailable":
-                # Ownership is still checked, but no ledger/projection write is
-                # allowed while the remote catalogue is unknown.
-                return frozenset()
-            if catalogue_availability == "stale" or source_turn_id:
-                # A last-known-good snapshot may safely restore only the
-                # intersection already present in the durable projection. It
-                # must not delete a newer generation written by another
-                # worker, nor repair/rebuild state from older ledger rows.
-                state = _normalize_state(session_row.tool_exposure_state)
-                agent_state = state.get("agents", {}).get(agent_id)
-                if (
-                    not isinstance(agent_state, dict)
-                    or agent_state.get("catalog_generation")
-                    != catalog_generation
-                ):
-                    return frozenset()
-                revealed = agent_state.get("revealed")
-                if not isinstance(revealed, dict):
-                    return frozenset()
-                # A scoped workflow reads only its own discoveries. Its small catalogue must
-                # never prune the ledger of the wider conversation or recall a prior edit.
-                origin_ids = None
-                if source_turn_id:
-                    origin_ids = set(await db.scalars(select(Message.id).where(
-                        Message.parent_id == source_turn_id, Message.session_id == session_id,
-                        Message.user_id == user_id, Message.role == "assistant")))
-                valid = set()
-                for tool_id, record in revealed.items():
-                    expected_digest = normalized_digests.get(tool_id)
-                    expires = (
-                        _parse_time(record.get("expires_at"))
-                        if isinstance(record, dict)
-                        else None
-                    )
-                    if (
-                        expected_digest is not None
-                        and expires is not None
-                        and expires > current
-                        and (origin_ids is None or record.get("origin_message_id") in origin_ids)
-                        and record.get("schema_digest") == expected_digest
-                    ):
-                        valid.add(tool_id)
-                return frozenset(valid)
             # An available response can still have been fetched before a
             # concurrent worker committed a newer generation. Generation
             # hashes are intentionally unordered, so a mismatch has no safe
@@ -1119,36 +1170,11 @@ async def get_valid_revealed_ids(
                 or agent_state.get("catalog_generation") != catalog_generation
             ):
                 return frozenset()
-            reveal_rows = (
-                await db.execute(
-                    select(InternalPart).where(
-                        InternalPart.session_id == session_id,
-                        InternalPart.kind == TOOL_REVEAL_KIND,
-                    )
-                )
-            ).scalars().all()
-            invalid_ids: list[str] = []
-            for row in reveal_rows:
-                data = row.data if isinstance(row.data, dict) else {}
-                if data.get("agent_id") != agent_id:
-                    continue
-                tool_id = data.get("canonical_tool_id")
-                expires = _parse_time(data.get("expires_at"))
-                expected_digest = normalized_digests.get(tool_id)
-                if (
-                    data.get("catalog_generation") != catalog_generation
-                    or expires is None
-                    or expires <= current
-                    or expected_digest is None
-                    or data.get("schema_digest") != expected_digest
-                ):
-                    invalid_ids.append(row.id)
+            rebuilt, invalid_ids = await _reconcile_reveals(
+                db, session_id, state, agent_id, catalog_generation, normalized_digests, current)
             if invalid_ids:
-                await db.execute(
-                    delete(InternalPart).where(InternalPart.id.in_(sorted(invalid_ids)))
-                )
-            rebuilt = await _rebuild_projection_locked(db, session_row, now=current)
-    assert rebuilt is not None
+                await db.execute(delete(InternalPart).where(InternalPart.id.in_(invalid_ids)))
+            session_row.tool_exposure_state = rebuilt
     agent_state = rebuilt.get("agents", {}).get(agent_id)
     if not isinstance(agent_state, dict) or agent_state.get("catalog_generation") != catalog_generation:
         return frozenset()

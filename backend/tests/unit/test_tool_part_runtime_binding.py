@@ -68,6 +68,11 @@ async def _run_step(monkeypatch, events, *, saved, tools=None):
     async def execute(_args, _ctx):
         return ToolResult(title="ok", output="done")
 
+    async def save_final(parts, **kwargs):
+        for part in parts:
+            await P.save_part(part, **kwargs)
+
+    monkeypatch.setattr("session.session.save_parts", save_final)
     monkeypatch.setattr(P, "save_part", capture)
     monkeypatch.setattr(P, "stream_llm", _stream(events))
     visible = tools or {"read": SimpleNamespace(execute=execute)}

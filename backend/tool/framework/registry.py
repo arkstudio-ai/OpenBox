@@ -95,7 +95,8 @@ def list_tools() -> list[ToolInfo]:
 
 def get_tools_for_agent(tool_ids: list[str]) -> dict[str, ToolInfo]:
     """Get tools filtered by a list of tool IDs."""
-    return {tid: _tools[tid] for tid in tool_ids if tid in _tools}
+    tools = _tools  # The copy-on-write pointer freezes one generation for the whole lookup.
+    return {tid: tools[tid] for tid in tool_ids if tid in tools}
 
 
 def register_builtin_tools(*, load_custom: bool = True) -> None:

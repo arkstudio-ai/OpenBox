@@ -552,6 +552,52 @@ async def test_a_batch_child_runs_each_stage_once(counted):
     assert counted["guard"]["run"] == DIRECT["guard"] + 2 * DISPATCHED["guard"]
 
 
+@pytest.mark.parametrize("durable", [False, True])
+async def test_batch_validates_every_child_before_dispatch_and_reuses_repaired_arguments(state, durable):
+    from pydantic import field_validator
+    from agent.tools.nested_runtime import NestedToolRuntime
+    from db.base import get_db_session
+    from db.models.message import Message
+    from question import runtime
+    from tool.framework.batch import batch_tool
+
+    validations, executed = [], []
+
+    class Values(BaseModel):
+        items: list[int]
+
+        @field_validator("items")
+        @classmethod
+        def count_validations(cls, value):
+            validations.append(value)
+            return value
+
+    async def body(args, ctx):
+        executed.append(args.items)
+        return ToolResult(title="ok")
+
+    local = define_tool("local", parameters=Values, description="test", execute=body, sandbox_required=False)
+    hooks = _hooks()
+    ctx = ToolContext(session_id="s1", user_id="u1", _authorize_tool=hooks.authorize_tool,
+                      _tool_execution_lookup={"local": local})
+    if durable:
+        async with get_db_session() as db:
+            db.add(Message(id="m-schema", session_id="s1", user_id="u1", role="assistant", created_at=runtime.now()))
+        ctx.message_id = "m-schema"
+
+    async def run(children, part_id):
+        ctx.part_id = part_id
+        if durable:
+            ctx._nested_tool_runtime = NestedToolRuntime(hooks, ctx)
+        return await batch_tool.execute({"invocations": [{"tool": "local", "parameters": args} for args in children]}, ctx)
+
+    assert (await run([{"items": [1]}, {}], "invalid")).metadata["failed_count"] == 2
+    assert executed == []
+    validations.clear()
+    assert (await run([{"items": "[2]"}], "valid")).metadata["completed_count"] == 1
+    assert validations == executed == [[2]]
+
+
 async def test_a_nested_durable_call_runs_each_stage_once(state, counted):
     import db.base as database
     from agent.nested_tool_runtime import NestedToolRuntime

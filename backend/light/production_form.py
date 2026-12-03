@@ -11,6 +11,7 @@ from light import product_story_plan, remake_case, shortcut_plan, silk_road, vid
 from light.production_music import MusicStyle, preference as music_preference
 from light.production_promotion import GUIDANCE as PROMOTION_GUIDANCE, PromotionBrief
 from light.video_tiers import VideoTier
+from image.batch_policy import image_batch_limit
 from video.providers.comfyui import MODEL as COMFYUI_H3
 from video.providers.jusuanhub import MODEL as JUSUANHUB_H3
 from video.storyboard_template import GALLERY_WISHES, promote_legacy_gallery_copy, recipe as gallery_recipe
@@ -438,8 +439,6 @@ def edition_instruction(form: dict, action: str) -> str:
             "用 light_production_form(action=update) 保存 script，revision 使用当前值。"
         )
     else:
-        from tool.framework.batch import image_batch_limit
-
         from light import h3_recipes
         pack = edition or (form.get("template") if h3_recipes.reference_files(form.get("template", "")) else None)
         reference = (f"需要动作参考时调用 video_generate(action=prepare_template, template_id={pack}) 获取本模板的动作或机位参考。按镜选取并保留当次商品外观。"
@@ -647,7 +646,7 @@ def render_prompt(entry: str, form: dict, job_prefix: str, existing: list[dict])
             "remake, use selected images directly when suitable and reuse an existing shared identity image where available. "
             "Use one shared identity reference if a new one is necessary. Copy every asset ID "
             "verbatim from the current form or the actual tool output. Generate independent frames concurrently, up to "
-            "10 image_gen calls. Submit independent ready shots together, each with its own key. Submit validates the request; "
+            f"{image_batch_limit()} image_gen calls. Submit independent ready shots together, each with its own key. Submit validates the request; "
             "fix any concrete error it returns instead of running a separate validate for every shot. "
             "When blocked, use await_ready without IDs to collect this run’s shots. Follow this render's review setting, then "
             "compose with video_compose on Aliyun IMS into one vertical MP4. Omit model/resolution "

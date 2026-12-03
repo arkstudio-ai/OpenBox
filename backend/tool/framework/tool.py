@@ -270,6 +270,7 @@ del _name, _key, _default
 
 
 SandboxRequirement = bool | Callable[[dict], bool]
+BatchCheck = Callable[[tuple[tuple[str, Any], ...]], ToolResult | None]
 
 
 def needs_sandbox(requirement: SandboxRequirement, arguments) -> bool:
@@ -337,6 +338,19 @@ class ToolInfo:
     interrupted_receipt: Callable[[dict, ToolContext, str], Awaitable[ToolResult | None]] | None = None
     # Exact names the step's loader can offer to the model, before its directory is shortened.
     model_invocable_names: frozenset[str] = frozenset()
+    # A directly bound tool keeps its whole-response admission policy outside production assembly.
+    check_batch: BatchCheck | None = None
+
+
+def validate_tool_arguments(tool_id, schema, args):
+    from tool.framework.argument_repair import validate
+    try:
+        return validate(schema, args, tool_id=tool_id)
+    except Exception as exc:
+        # Arguments may contain credentials or signed URLs.
+        log.warning(f"Tool {tool_id} validation failed: {type(exc).__name__}")
+        return ToolResult(title=f"Invalid input for {tool_id}", output=f"Parameter validation error: {exc}",
+                          metadata={"error": True, "error_code": "invalid_arguments"})
 
 
 def define_tool(
@@ -364,19 +378,20 @@ def define_tool(
     pack: str | None = None,
     same_response_safe: bool = False,
     narrowable_output: bool = False,
+    check_batch: BatchCheck | None = None,
 ) -> ToolInfo:
     """Factory function to create a tool with automatic validation and truncation."""
     from tool.framework.truncation import bound_tool_output
 
-    async def wrapped_execute(args: dict, ctx: ToolContext) -> ToolResult:
+    async def wrapped_execute(args: dict, ctx: ToolContext, *, _validated=None) -> ToolResult:
         ctx = ctx or ToolContext()
         if execution_service is not None:
             from agent.execution_space import using_execution_space
             with using_execution_space(ctx):
-                return await _execute_call(args, ctx)
-        return await _execute_call(args, ctx)
+                return await _execute_call(args, ctx, _validated)
+        return await _execute_call(args, ctx, _validated)
 
-    async def _execute_call(args: dict, ctx: ToolContext) -> ToolResult:
+    async def _execute_call(args: dict, ctx: ToolContext, validated) -> ToolResult:
         # A dispatcher (ToolHooks) that staged this very call runs its guards,
         # admissions and wrappers itself; then only the finishers run here.
         staged = claim_staged_call(ctx)
@@ -388,22 +403,10 @@ def define_tool(
                     output=ctx.sandbox_error["detail"],
                     metadata={"error": True, **ctx.sandbox_error},
                 )
-        # Validate input (a JSON object sent as a string is decoded once, tool/framework/argument_repair.py)
-        try:
-            from tool.framework.argument_repair import validate
-            validated = validate(parameters, args, tool_id=tool_id)
-        except Exception as exc:
-            # Tool arguments routinely contain prompts, credentials and signed
-            # URLs. Keep the useful tool/schema identity without copying the
-            # rejected payload into shared service logs.
-            log.warning(
-                f"Tool {tool_id} validation failed: {type(exc).__name__}"
-            )
-            return ToolResult(
-                title=f"Invalid input for {tool_id}",
-                output=f"Parameter validation error: {exc}",
-                metadata={"error": True, "error_code": "invalid_arguments"},
-            )
+        if not staged or type(validated) is not parameters:
+            validated = validate_tool_arguments(tool_id, parameters, args)
+            if isinstance(validated, ToolResult):
+                return validated
 
         from agent import recording
         trace = recording.context_of(ctx) or recording.current()
@@ -453,7 +456,8 @@ def define_tool(
         )
 
     # The shared hooks defer the dispatch boundary until validation succeeds.
-    wrapped_execute._validates_arguments = True
+    # Identity lets a decorator keep its original two-argument call contract.
+    wrapped_execute._validates_arguments = wrapped_execute
     return ToolInfo(
         id=tool_id,
         description=description,
@@ -477,6 +481,7 @@ def define_tool(
         pack=pack,
         same_response_safe=same_response_safe,
         narrowable_output=narrowable_output,
+        check_batch=check_batch,
     )
 
 

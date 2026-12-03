@@ -57,6 +57,11 @@ def stub_side_effects(monkeypatch):
     async def anoop(*a, **k):
         return None
 
+    async def save_final(parts, **kwargs):
+        for part in parts:
+            await P.save_part(part, **kwargs)
+
+    monkeypatch.setattr("session.session.save_parts", save_final)
     monkeypatch.setattr(P, "save_part", anoop)
     monkeypatch.setattr(P, "update_message_info", anoop)
     monkeypatch.setattr(P, "update_session", anoop)

@@ -231,6 +231,9 @@ class ToolCatalog(Protocol):
     Catalogs register in registration order, each in the order it lists. A
     catalog that cannot list its tools fails the registration (an import error
     of a built-in tool stops startup, as it did when the registry imported them).
+    Optional check_batch(calls) receives canonical (tool_id, arguments) pairs across
+    the whole response before dispatch. Return a ToolResult with failure_code to block
+    every call. Optional batch_guidance() contributes its matching model instructions.
     """
 
     name: str

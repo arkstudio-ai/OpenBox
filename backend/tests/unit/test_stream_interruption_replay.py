@@ -76,6 +76,11 @@ async def _run_step(monkeypatch, attempts, *, saved, executed=None, max_retries=
     monkeypatch.setattr(P, "update_session", noop)
     monkeypatch.setattr(context_pressure, "create_compaction", noop)
     monkeypatch.setattr(P.bus, "publish", lambda *_args, **_kwargs: None)
+    async def save_final(parts, **kwargs):
+        for part in parts:
+            await P.save_part(part, **kwargs)
+
+    monkeypatch.setattr("session.session.save_parts", save_final)
     monkeypatch.setattr(P, "save_part", capture)
     monkeypatch.setattr(P, "stream_llm", stream_llm)
     tool = SimpleNamespace(execute=execute)

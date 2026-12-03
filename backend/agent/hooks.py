@@ -10,14 +10,17 @@ from dataclasses import dataclass
 from typing import Any
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 from urllib.parse import urlsplit
+
+from pydantic import BaseModel
 
 from agent.execution_space import BoundExecutionSpace, using_execution_space
 from agent.tools.permission import ToolPermissionPolicy
 from agent.tools.result_metadata import ToolDispatchOutcome
 from bus import bus
 from bus.events import TOOL_RUNNING, TOOL_COMPLETED, TOOL_ERROR
-from tool.framework.tool import ToolResult, ToolContext
+from tool.framework.tool import ToolResult, ToolContext, validate_tool_arguments
 from core.log import create_logger
 
 log = create_logger("agent.hooks")
@@ -99,6 +102,7 @@ class PreparedToolExecution:
     baseline_result_chars: int = 0
     baseline_revealed_ids: frozenset[str] = frozenset()
     blocked_result: ToolResult | None = None
+    validated_arguments: BaseModel | None = None
     cleaned: bool = False
     execution_space: BoundExecutionSpace | None = None
 
@@ -229,7 +233,7 @@ class ToolHooks(ToolPermissionPolicy):
 
     async def prepare_execute(
         self, tool_id: str, execute_fn: Any, args: dict, ctx: ToolContext,
-        *, part_id: str = "", isolate_context: bool = False,
+        *, part_id: str = "", isolate_context: bool = False, argument_schema: type[BaseModel] | None = None,
     ) -> PreparedToolExecution:
         from agent import recording
         from agent.recording import bind, context_for_tool, public_value, record, requested_tool_schema
@@ -248,10 +252,11 @@ class ToolHooks(ToolPermissionPolicy):
                     "schema": schema, "schema_source": schema_source}, context=context)
                 ctx._requested_part_id = part_id
             prepared = await self._prepare_execute_impl(tool_id, execute_fn, args, ctx,
-                part_id=part_id, isolate_context=isolate_context)
+                part_id=part_id, isolate_context=isolate_context, argument_schema=argument_schema)
             if prepared.blocked_result is not None:
                 result = prepared.blocked_result
-                await record("tool.finished", {"tool": tool_id, "status": "denied",
+                status = "failed" if result.metadata.get("error_code") == "invalid_arguments" else "denied"
+                await record("tool.finished", {"tool": tool_id, "status": status,
                     "title": result.title, "model_output": result.output,
                     "metadata": public_value(result.metadata), "duration_ms": None}, context=context)
             return prepared
@@ -265,6 +270,7 @@ class ToolHooks(ToolPermissionPolicy):
         *,
         part_id: str = "",
         isolate_context: bool = False,
+        argument_schema: type[BaseModel] | None = None,
     ) -> PreparedToolExecution:
         """Run permission/policy in order and prepare a body-only dispatch.
 
@@ -296,6 +302,11 @@ class ToolHooks(ToolPermissionPolicy):
                     # Preserve the historical two-argument callback contract.
                     blocked = await authorizer(tool_id, args)
         await ctx.assert_run_current()
+        validated = None
+        if blocked is None and argument_schema is not None:
+            validated = validate_tool_arguments(tool_id, argument_schema, args)
+            if isinstance(validated, ToolResult):
+                blocked = validated
         if blocked is not None:
             return PreparedToolExecution(
                 tool_id=tool_id,
@@ -401,6 +412,7 @@ class ToolHooks(ToolPermissionPolicy):
             previous_authorize_callback=previous_authorize_callback,
             previous_nested_runtime=previous_nested_runtime,
             execution_space=space,
+            validated_arguments=validated,
             baseline_search_calls=int(getattr(ctx, "_capability_search_calls", 0)),
             baseline_result_chars=int(getattr(ctx, "_capability_result_chars", 0)),
             baseline_revealed_ids=baseline_revealed,
@@ -444,7 +456,10 @@ class ToolHooks(ToolPermissionPolicy):
 
             with staged_tool_call(ctx, part_id) as staged:
                 async def run_body():
-                    result = await run_tool_call(call, lambda: prepared.execute_fn(prepared.args, ctx))
+                    invoke = partial(execute_fn, args, ctx)
+                    if prepared.validated_arguments is not None and getattr(execute_fn, "_validates_arguments", None) is execute_fn:
+                        invoke = partial(invoke, _validated=prepared.validated_arguments)
+                    result = await run_tool_call(call, invoke)
                     # A body with its own pipeline (define_tool) finished its result itself.
                     return result if staged.claimed else await finish_tool_call(call, result)
 

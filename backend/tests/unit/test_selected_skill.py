@@ -225,6 +225,12 @@ async def test_multistep_preparation_reuses_unchanged_host_digests(size, state, 
 
     from agent import loop
 
+    from skill import provider
+
+    workdir = tmp_path / "workdir"
+    root = workdir / ".openbox" / "skills"
+    counts = {"fingerprints": 0}
+    scans = []
     hashed = 0
     start = 0
     samples = []
@@ -238,6 +244,32 @@ async def test_multistep_preparation_reuses_unchanged_host_digests(size, state, 
             hashed += 1
         return original_digest(file, *args, **kwargs)
 
+    fingerprint = provider._host_fingerprint
+
+    def count_fingerprint(roots, **kwargs):
+        if start and root in roots:
+            counts["fingerprints"] += 1
+        return fingerprint(roots, **kwargs)
+
+    # Keep Python syscall instrumentation out of normal latency measurements.
+    if os.environ.get("KERNEL_SKILL_FS_COUNTS") == "1":
+        counts.update(scandir=0, file_stat=0)
+        scandir = os.scandir
+        stat = Path.stat
+
+        def count_scandir(path="."):
+            if start and isinstance(path, (str, Path)) and Path(path).is_relative_to(root):
+                counts["scandir"] += 1
+            return scandir(path)
+
+        def count_stat(path, *args, **kwargs):
+            if start and path.name == "SKILL.md" and path.is_relative_to(root):
+                counts["file_stat"] += 1
+            return stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "scandir", count_scandir)
+        monkeypatch.setattr(Path, "stat", count_stat)
+
     def time_phase(name):
         nonlocal start
         if name == "history":
@@ -245,12 +277,15 @@ async def test_multistep_preparation_reuses_unchanged_host_digests(size, state, 
         return phase(name)
 
     async def on_request(self, **kwargs):
-        nonlocal hashed
+        nonlocal hashed, start
         if kwargs.get("stream"):
             samples.append((hashed, round((time.perf_counter() - start) * 1000, 1)))
-            hashed = 0
+            scans.append(dict(counts))
+            counts.update(dict.fromkeys(counts, 0))
+            hashed = start = 0
         return await send(self, **kwargs)
 
+    monkeypatch.setattr(provider, "_host_fingerprint", count_fingerprint)
     monkeypatch.setattr(hashlib, "file_digest", count)
     monkeypatch.setattr(loop, "latency_phase", time_phase)
     monkeypatch.setattr(harness.ScriptedModel, "__call__", on_request)
@@ -261,21 +296,25 @@ async def test_multistep_preparation_reuses_unchanged_host_digests(size, state, 
         turn["replies"].append({"tool_calls": [{"id": f"read-{index}", "name": "read", "arguments": args}]})
         turn["tools"].append({"tool": "read", "args": args, "result": {"output": f"Stock {index}"}})
     turn["replies"].append({"text": "Done."})
-    workdir = tmp_path / "workdir"
     fallback_files = 0
     for i in range(size):
         skill = workdir / ".openbox" / "skills" / f"guide-{i}" / "SKILL.md"
         skill.parent.mkdir(parents=True)
         skill.write_text(f"---\nname: guide-{i}\ndescription: Short\n---\nUNIQUE_INSTRUCTIONS_{i}."
                          + " Inspection procedure." * 200)
-        stat = skill.stat()
-        if os.name != "posix" or not stat.st_dev or not stat.st_ino or not stat.st_ctime_ns % 1_000_000:
+        info = skill.stat()
+        if os.name != "posix" or not info.st_dev or not info.st_ino or not info.st_ctime_ns % 1_000_000:
             fallback_files += 1
     # Measure a pre-installed catalog. Fresh writes are deliberately rehashed
     # through the filesystem's clock tick; fixture setup is outside the timer.
     await asyncio.sleep(1.05)
     observed = await harness.run_case({"turns": [turn]}, monkeypatch, workdir)
     record_property("hash_reads_and_prepare_ms", str(samples))
+    record_property("host_catalogue_scans", str(scans))
+    # Allow a directory cache expiry on a slow worker. Repeating both revision
+    # guards on every selected load breaches this budget (19 cold / 14 warm).
+    assert 0 < scans[0]["fingerprints"] <= 14
+    assert all(0 < step["fingerprints"] <= 11 for step in scans[1:])
     assert len(observed["requests"]) == 4
     assert all("UNIQUE_INSTRUCTIONS_0." in str(r["body"]["messages"]) for r in observed["requests"])
     assert [reads for reads, _ in samples] == [size, fallback_files, fallback_files, fallback_files]

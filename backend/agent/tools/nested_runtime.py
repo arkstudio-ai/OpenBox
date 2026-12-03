@@ -23,7 +23,7 @@ from typing import Any, Callable, Sequence
 from agent.tools.result_metadata import ToolDispatchOutcome
 from agent.tools.scheduler import ScheduledToolCall, ToolCallPreparation, run_ordered_tool_calls
 from models.message import ToolPartData, ToolStatus
-from tool.framework.tool import ToolContext, ToolResult
+from tool.framework.tool import ToolContext, ToolInfo, ToolResult
 
 
 log = logging.getLogger(__name__)
@@ -38,6 +38,7 @@ class _NestedCall:
     tool_id: str
     args: dict[str, Any]
     part: ToolPartData
+    tool: ToolInfo | None
     hook_prepared: Any = None
     direct_result: ToolResult | None = None
     hook_outcome: Any = None
@@ -61,6 +62,28 @@ def _blocked(title: str, output: str, code: str) -> ToolResult:
     )
 
 
+def batch_child_rejection(tool_id, args, available_tools, tool) -> ToolResult | None:
+    """Check the frozen child identity before either batch dispatcher admits it."""
+    from agent.extensions import transient_operation
+
+    if tool_id == "batch":
+        return _blocked("Recursive batch blocked", "Cannot recursively call the batch tool.", "nested_batch_recursion")
+    if available_tools is not None and tool_id not in available_tools:
+        return _blocked("Nested tool unavailable", f"Tool '{tool_id}' is not available to the current agent.",
+                        "nested_tool_unavailable")
+    if transient_operation(tool_id, {"input": args}):
+        return _blocked("Nested source read unavailable",
+                        "Call memory and task reads directly so their temporary results retain authorization and version checks.",
+                        "nested_source_read")
+    if tool is None:
+        return _blocked("Nested tool not found", f"Tool '{tool_id}' was not found.", "nested_tool_not_found")
+    if tool.parallel_safe is False and not getattr(tool, "batch_serial_safe", False):
+        guidance = " Use computer(action='batch', actions=[...]) for ordered desktop actions." if tool_id == "computer" else ""
+        return _blocked("Unsafe parallel tool blocked",
+                        f"Tool '{tool_id}' is not safe for parallel execution.{guidance}", "nested_tool_not_parallel_safe")
+    return None
+
+
 class NestedToolRuntime:
     """One call-local nested scheduler bound to an existing ``ToolHooks``."""
 
@@ -68,6 +91,8 @@ class NestedToolRuntime:
         self.hooks = hooks
         self.ctx = ctx
         self.parent_part_id = ctx.part_id
+        binding = ctx._step_tool_binding
+        self._lookup = binding.execution_lookup if binding is not None else ctx._tool_execution_lookup
 
     async def _finalize(self, prepared, outcome):
         try:
@@ -89,7 +114,12 @@ class NestedToolRuntime:
 
     def _new_call(self, index, tool_id, args):
         call_id = _call_id(self.ctx, index)
-        return _NestedCall(tool_id, dict(args), part=ToolPartData(
+        if self._lookup is None:
+            from tool.framework.registry import get_tool
+            tool = get_tool(tool_id)
+        else:
+            tool = self._lookup.get(tool_id)
+        return _NestedCall(tool_id, dict(args), tool=tool, part=ToolPartData(
             id="part_" + call_id.removeprefix("nested_"), tool=tool_id, status=ToolStatus.PENDING,
             input=dict(args), call_id=call_id, canonical_tool_id=tool_id, wire_tool_name=tool_id,
             provider_binding_digest=_NESTED_BINDING_DIGEST, provider_dialect="nested", stream_seq=index,
@@ -147,50 +177,9 @@ class NestedToolRuntime:
         await self._claim_slot(call)
         if call.committed:
             return
-        if call.tool_id == "batch":
-            call.direct_result = _blocked(
-                "Recursive batch blocked",
-                "Cannot recursively call the batch tool.",
-                "nested_batch_recursion",
-            )
-            return
-        from agent.extensions import transient_operation
-        if transient_operation(call.tool_id, {"input": call.args}):
-            call.direct_result = _blocked(
-                "Nested source read unavailable",
-                "Call memory and task reads directly so their temporary results retain authorization and version checks.",
-                "nested_source_read",
-            )
-            return
-        if (
-            self.ctx.available_tools is not None
-            and call.tool_id not in self.ctx.available_tools
-        ):
-            call.direct_result = _blocked(
-                "Nested tool unavailable",
-                f"Tool '{call.tool_id}' is not available to the current agent.",
-                "nested_tool_unavailable",
-            )
-            return
-
-        tool = self._tool(call)
-        if tool is None:
-            call.direct_result = _blocked(
-                "Nested tool not found",
-                f"Tool '{call.tool_id}' was not found.",
-                "nested_tool_not_found",
-            )
-            return
-        if tool.parallel_safe is False and not getattr(tool, "batch_serial_safe", False):
-            guidance = (
-                " Use computer(action='batch', actions=[...]) for ordered desktop actions."
-                if call.tool_id == "computer" else ""
-            )
-            call.direct_result = _blocked(
-                "Unsafe parallel tool blocked",
-                f"Tool '{call.tool_id}' is not safe for parallel execution.{guidance}",
-                "nested_tool_not_parallel_safe",
-            )
+        tool = call.tool
+        call.direct_result = batch_child_rejection(call.tool_id, call.args, self.ctx.available_tools, tool)
+        if call.direct_result is not None:
             return
         from tool.framework.tool import tool_body_timeout
         call.timeout_seconds = tool_body_timeout(tool, call.args, self.ctx)
@@ -202,15 +191,10 @@ class NestedToolRuntime:
             self.ctx,
             part_id=call.part.id,
             isolate_context=True,
+            argument_schema=tool.parameters,
         )
         if call.hook_prepared.blocked_result is not None:
             call.direct_result = call.hook_prepared.blocked_result
-
-    def _tool(self, call):
-        if self.ctx._tool_execution_lookup is not None:
-            return self.ctx._tool_execution_lookup.get(call.tool_id)
-        from tool.framework.registry import get_tool
-        return get_tool(call.tool_id)
 
     async def _dispatch(self, call: _NestedCall) -> _NestedCall:
         call.part.status = ToolStatus.RUNNING
@@ -241,7 +225,7 @@ class NestedToolRuntime:
 
         return ScheduledToolCall(
             prepare=prepare, commit=commit,
-            parallel_safe=lambda: getattr(self._tool(call), "parallel_safe", False) is True,
+            parallel_safe=lambda: getattr(call.tool, "parallel_safe", False) is True,
             aborted_before_dispatch=partial(self._aborted_before_dispatch, call),
             body_timeout=lambda: call.timeout_seconds, timed_out=partial(self._timed_out, call),
         )
@@ -292,7 +276,7 @@ class NestedToolRuntime:
         call.committed = True
 
     async def _interrupted_receipt(self, call):
-        read_receipt = getattr(self._tool(call), "interrupted_receipt", None)
+        read_receipt = getattr(call.tool, "interrupted_receipt", None)
         if read_receipt is None:
             return None
         try:
@@ -395,9 +379,8 @@ class NestedToolRuntime:
         invocations: Sequence[tuple[str, dict[str, Any]]],
     ) -> list[ToolResult]:
         """Prepare in order, run safe bodies concurrently, commit in order."""
-        from tool.framework.batch import batch_counts, batch_progress, image_batch_rejection, image_call_count
-        rejected = image_batch_rejection(sum(image_call_count(tool_id, args, self.ctx._tool_execution_lookup)
-                                              for tool_id, args in invocations))
+        from tool.framework.batch import batch_counts, batch_progress, batch_rejection
+        rejected = batch_rejection(invocations, self._lookup)
         if rejected is not None:
             return [rejected for _ in invocations]
         calls = [self._new_call(index, tool_id, args) for index, (tool_id, args) in enumerate(invocations)]

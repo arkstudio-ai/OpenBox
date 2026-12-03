@@ -64,6 +64,20 @@ async def test_behavior_eval_installs_the_production_tool_and_permission_surface
         *(item.name for item in production.tool_admissions), "eval.external_actions"]
 
 
+@pytest.mark.parametrize("limit", ["3", "10"])
+def test_repeated_production_registration_reuses_batch_and_image_definitions(monkeypatch, limit):
+    from tool.framework import registry
+
+    monkeypatch.setattr(registry, "_tools", {})
+    monkeypatch.setenv("IMAGE_BATCH_MAX_CALLS", limit)
+    registry.register_builtin_tools(load_custom=False)
+    image, batch = registry.get_tool("image_gen"), registry.get_tool("batch")
+    registry.register_builtin_tools(load_custom=False)
+    assert registry.get_tool("image_gen") is image
+    assert registry.get_tool("batch") is batch
+    assert f"up to {limit} calls per response" in batch.description
+
+
 def test_assistant_private_tools_have_a_declared_session_policy(kernel_extensions):
     catalog = next(item for item in kernel_extensions.tool_catalogs if item.name == "assistant")
     reserved = kernel_extensions.session_kinds["assistant"].reserved_tools
@@ -175,6 +189,7 @@ def test_an_extra_voice_verifier_refuses_production_startup():
     ("mcp", "tools"), ("mcp", "discover"), ("mcp", "resource_tool"), ("mcp", "resource_subject"),
     ("light", "tools"), ("light", "turn_workflow"), ("light", "fallback_workflow"), ("light", "session_title"),
     ("light", "use_asset_references"), ("video", "activity_reader"),
+    ("image", "check_batch"), ("image", "batch_guidance"),
 ])
 def test_production_catalogues_require_the_methods_the_kernel_calls(monkeypatch, name, method):
     registry = kernel_plugins.production_extensions()

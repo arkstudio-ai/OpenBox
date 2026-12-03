@@ -15,7 +15,8 @@ import json
 import asyncio
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import Any
 from weakref import WeakKeyDictionary
@@ -36,7 +37,7 @@ from image.providers.failures import (
 from image.providers.adapters import SubmittedImages, UnsupportedRequest, adapter_for, configured_target as _configured_target
 
 from core.log import create_logger
-from tool.framework.batch import MAX_CONCURRENT_IMAGES
+from image.batch_policy import MAX_CONCURRENT_IMAGES, check_image_batch, image_batch_limit
 from tool.framework.tool import ToolContext, ToolResult, define_tool
 
 log = create_logger("tool.image_gen")
@@ -1692,13 +1693,16 @@ def _image_body_timeout(_args: dict, _ctx: ToolContext) -> float:
     return float(get_config().image_generation.timeout_seconds) + 180.0 + 4 * 240.0
 
 
-IMAGE_GEN_DESCRIPTION = """\
+def image_gen_description() -> str:
+    return f"""\
 Generate raster images from text, or edit OSS assets and uploads. Use action=models for the selected model and its limits,
 model_scope=available to compare channels. validate checks a proposed request and owned inputs without generating. An optional PNG
 mask targets the first input. Results are stored, indexed, and attached
-automatically. Submit independent frames together (up to 10 calls); wait for the
+automatically. Submit independent frames together (up to {image_batch_limit()} calls); wait for the
 source asset ID when a frame uses a newly generated image."""
 
+
+IMAGE_GEN_DESCRIPTION = image_gen_description()
 
 image_gen_tool = define_tool(
     "image_gen",
@@ -1709,4 +1713,10 @@ image_gen_tool = define_tool(
     parallel_safe=True,
     body_timeout=_image_body_timeout,
     interrupted_receipt=interrupted_image_receipt,
+    check_batch=check_image_batch,
 )
+
+@lru_cache(maxsize=MAX_CONCURRENT_IMAGES)
+def configured_image_tool(description: str):
+    """Keep the tool identity stable across registrations of a configured image channel."""
+    return image_gen_tool if image_gen_tool.description == description else replace(image_gen_tool, description=description)

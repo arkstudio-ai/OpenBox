@@ -17,7 +17,7 @@ import os
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -144,6 +144,8 @@ class SkillCandidate:
     metadata: Mapping[str, Any] = field(default_factory=dict)
     model_invocable: bool = True
     user_invocable: bool = True
+    # Native host evidence, excluded from the public listing.
+    _manifest_digest: str = field(default="", repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,6 +266,29 @@ class SkillSnapshotStale(RuntimeError):
 
 class SkillScopeMismatch(PermissionError):
     """A selected catalog was presented to another tenant/project scope."""
+
+
+_load_guard = ContextVar("skill_load_guard", default=None)
+
+
+@asynccontextmanager
+async def _verify_load_revision(provider, scope, expected):
+    # A built-in provider can also be called directly. When called through
+    # the registry its whole load is already inside this exact revision check.
+    # A spawned task must acquire its own check even if it inherited the context.
+    guard = (id(provider), scope, expected, asyncio.current_task())
+    if _load_guard.get() == guard:
+        yield
+        return
+    if await provider.revision(scope) != expected:
+        raise SkillSnapshotStale(f"Skill provider {provider.id!r} changed after selection")
+    token = _load_guard.set(guard)
+    try:
+        yield
+    finally:
+        _load_guard.reset(token)
+    if await provider.revision(scope) != expected:
+        raise SkillSnapshotStale(f"Skill provider {provider.id!r} changed while loading")
 
 
 @dataclass(slots=True)
@@ -1073,27 +1098,23 @@ class SkillRegistry:
         provider = self._providers.get(selection.provider_id)
         if provider is None:
             raise SkillSnapshotStale("Selected Skill provider is no longer registered")
-        before = await provider.revision(snapshot.scope)
+        try:
+            async with _verify_load_revision(provider, snapshot.scope, selection.provider_revision):
+                if self.disposed:
+                    raise RuntimeError("SkillRegistry is disposed")
+                if provider is not self._providers.get(selection.provider_id):
+                    raise SkillSnapshotStale("Selected Skill provider changed after selection")
+                definition = await provider.load(
+                    snapshot.scope, selection.candidate, revision=selection.provider_revision,
+                )
+        except SkillSnapshotStale:
+            self._invalidate_local(snapshot.scope)
+            raise
         if self.disposed:
             raise RuntimeError("SkillRegistry is disposed")
-        if provider is not self._providers.get(selection.provider_id) or before != selection.provider_revision:
+        if provider is not self._providers.get(selection.provider_id):
             self._invalidate_local(snapshot.scope)
-            raise SkillSnapshotStale(
-                f"Skill provider {selection.provider_id!r} changed after selection"
-            )
-        definition = await provider.load(
-            snapshot.scope,
-            selection.candidate,
-            revision=selection.provider_revision,
-        )
-        after = await provider.revision(snapshot.scope)
-        if self.disposed:
-            raise RuntimeError("SkillRegistry is disposed")
-        if provider is not self._providers.get(selection.provider_id) or after != selection.provider_revision:
-            self._invalidate_local(snapshot.scope)
-            raise SkillSnapshotStale(
-                f"Skill provider {selection.provider_id!r} changed while loading"
-            )
+            raise SkillSnapshotStale("Selected Skill provider changed while loading")
         if definition is None:
             self._invalidate_local(snapshot.scope)
             return None
@@ -1186,7 +1207,7 @@ def _host_skill_paths(root: Path) -> Iterator[Path]:
 
 
 def _host_fingerprint(
-    roots: Sequence[Path], *, fixed_root: bool, files_by_root: list[list[Path]] | None = None,
+    roots: Sequence[Path], *, fixed_root: bool, files_by_root: list[list[tuple[Path, str]]] | None = None,
 ) -> tuple[str, tuple[SkillDiagnostic, ...], bool]:
     entries: list[tuple[str, int, int, str]] = []
     diagnostics: list[SkillDiagnostic] = []
@@ -1217,11 +1238,11 @@ def _host_fingerprint(
                     )
                     break
                 md_stat = md.stat()
-                if files_by_root is not None:
-                    files.append(md)
                 # A same-size edit or sync can preserve mtime. Bind advertised
                 # definitions and subsequent loads to the actual file bytes.
                 digest = host_file_digest(md, md_stat, fixed_root=fixed_root)
+                if files_by_root is not None:
+                    files.append((md, digest))
                 entries.append((str(md), md_stat.st_mtime_ns, md_stat.st_size, digest))
         except OSError as exc:
             complete = False
@@ -1237,6 +1258,15 @@ def _host_fingerprint(
     if not complete:
         fingerprint = f"incomplete:{fingerprint}"
     return fingerprint, tuple(diagnostics), complete
+
+
+def _read_host_manifest(path: Path, digest: str) -> str:
+    raw = path.read_bytes()
+    # A directory scan on either side cannot see a transient replacement that
+    # was restored before the closing scan. Verify the exact bytes we parse.
+    if digest and hashlib.sha256(raw).hexdigest() != digest:
+        raise SkillSnapshotStale(f"Host Skill {path} changed while reading")
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def project_skill_roots(workdir: str) -> tuple[Path, ...]:
@@ -1278,30 +1308,77 @@ class HostFilesystemSkillProvider:
             return scope.project_scope(), ()
         return scope, project_skill_roots(scope.workdir)
 
-    async def revision(self, scope: ScopeKey) -> str:
+    async def _scan(
+        self, scope: ScopeKey, *, files_by_root: list[list[tuple[Path, str]]] | None = None,
+    ) -> tuple[str, tuple[SkillDiagnostic, ...], bool]:
         if self._disposed:
             raise RuntimeError(f"Skill provider {self.id!r} is disposed")
         _candidate_scope, roots = self._scope_and_roots(scope)
-        fingerprint, _diagnostics, _complete = await asyncio.to_thread(
-            _host_fingerprint, roots, fixed_root=bool(self._roots)
-        )
-        return f"{fingerprint}:{self._epoch}:{self._invalidations.get(scope, 0)}"
-
-    async def observe(self, scope: ScopeKey) -> SkillProviderSnapshot:
-        candidate_scope, roots = self._scope_and_roots(scope)
-        if self._disposed:
-            raise RuntimeError(f"Skill provider {self.id!r} is disposed")
-        files_by_root: list[list[Path]] = []
         fingerprint, diagnostics, complete = await asyncio.to_thread(
             _host_fingerprint, roots, fixed_root=bool(self._roots), files_by_root=files_by_root,
         )
         revision = f"{fingerprint}:{self._epoch}:{self._invalidations.get(scope, 0)}"
-        candidates: dict[str, SkillCandidate] = {}
+        return revision, diagnostics, complete
+
+    async def revision(self, scope: ScopeKey) -> str:
+        revision, _, _ = await self._scan(scope)
+        return revision
+
+    async def catalogue_revision(self, scope: ScopeKey) -> tuple[str, bool]:
+        files_by_root: list[list[tuple[Path, str]]] = []
+        observation = await self._scan(scope, files_by_root=files_by_root)
+        # Only the following collect can consume this inventory. The closing
+        # scan in observe() still detects any edit made after discovery.
+        prepared = read_resource(("skill.host_inventory", self, scope), dict)
+        prepared["inventory"] = (files_by_root, observation)
+        return observation[0], observation[2]
+
+    async def observe(self, scope: ScopeKey) -> SkillProviderSnapshot:
+        if self._disposed:
+            raise RuntimeError(f"Skill provider {self.id!r} is disposed")
+        candidate_scope, roots = self._scope_and_roots(scope)
+        prepared = read_resource(("skill.host_inventory", self, scope), dict)
+        inventory = prepared.pop("inventory", None)
+        if inventory is None:
+            files_by_root: list[list[tuple[Path, str]]] = []
+            observation = await self._scan(scope, files_by_root=files_by_root)
+        else:
+            files_by_root, observation = inventory
+        revision, diagnostics, complete = observation
+        parsed = read_resource(("skill.host_candidates", scope, self.id, self._project, roots), dict)
+        rows = parsed.get("candidates") if parsed.get("revision") == revision else None
         scan_diagnostics = list(diagnostics)
+        if rows is None:
+            rows, errors = await asyncio.to_thread(self._read_candidates, candidate_scope, files_by_root)
+            complete = complete and not errors
+            scan_diagnostics.extend(errors)
+        final_revision = await self.revision(scope)
+        if final_revision != revision:
+            complete = False
+            scan_diagnostics.append(
+                SkillDiagnostic(
+                    code="host_revision_raced",
+                    provider_id=self.id,
+                    message=f"Skill provider {self.id!r} changed while reading candidates",
+                )
+            )
+        if complete:
+            parsed.update(revision=revision, candidates=rows)
+        return SkillProviderSnapshot(
+            candidates=rows,
+            complete=complete,
+            revision=revision,
+            diagnostics=tuple(scan_diagnostics),
+            available=complete or bool(rows),
+        )
+
+    def _read_candidates(self, candidate_scope: ScopeKey, files_by_root: list[list[tuple[Path, str]]]):
+        candidates: dict[str, SkillCandidate] = {}
+        errors: list[SkillDiagnostic] = []
         for files in files_by_root:
-            for skill_md in sorted(files, key=lambda path: path.as_posix()):
+            for skill_md, digest in sorted(files, key=lambda item: item[0].as_posix()):
                 try:
-                    raw = skill_md.read_text(encoding="utf-8")
+                    raw = _read_host_manifest(skill_md, digest)
                     metadata, _body = parse_frontmatter(raw)
                     name = str(metadata.get("name") or skill_md.parent.name)
                     description = clip_description(metadata.get("description", ""))
@@ -1316,6 +1393,7 @@ class HostFilesystemSkillProvider:
                         scope=candidate_scope,
                         locator=str(skill_md),
                         stable_id=str(skill_md),
+                        _manifest_digest=digest,
                         path=str(skill_md.parent),
                         allowed_tools=_normalize_tools(
                             metadata.get("allowed-tools")
@@ -1328,8 +1406,7 @@ class HostFilesystemSkillProvider:
                         **frontmatter_policy(metadata),
                     )
                 except Exception as exc:
-                    complete = False
-                    scan_diagnostics.append(
+                    errors.append(
                         SkillDiagnostic(
                             code="host_skill_invalid",
                             provider_id=self.id,
@@ -1337,23 +1414,7 @@ class HostFilesystemSkillProvider:
                             message=f"Could not parse {skill_md}: {type(exc).__name__}",
                         )
                     )
-        final_revision = await self.revision(scope)
-        if final_revision != revision:
-            complete = False
-            scan_diagnostics.append(
-                SkillDiagnostic(
-                    code="host_revision_raced",
-                    provider_id=self.id,
-                    message=f"Skill provider {self.id!r} changed while reading candidates",
-                )
-            )
-        return SkillProviderSnapshot(
-            candidates=tuple(candidates.values()),
-            complete=complete,
-            revision=revision,
-            diagnostics=tuple(scan_diagnostics),
-            available=complete or bool(candidates),
-        )
+        return tuple(candidates.values()), errors
 
     async def list(self, scope: ScopeKey) -> Sequence[SkillCandidate]:
         return (await self.observe(scope)).candidates
@@ -1365,23 +1426,25 @@ class HostFilesystemSkillProvider:
         *,
         revision: str,
     ) -> SkillDefinition | None:
-        if revision.startswith("incomplete:") or await self.revision(scope) != revision:
+        if revision.startswith("incomplete:"):
             raise SkillSnapshotStale(f"Skill provider {self.id!r} changed")
+        async with _verify_load_revision(self, scope, revision):
+            return await asyncio.to_thread(self._read_candidate, scope, candidate)
+
+    def _read_candidate(self, scope: ScopeKey, candidate: SkillCandidate) -> SkillDefinition | None:
         skill_md = Path(str(candidate.locator))
         candidate_scope, roots = self._scope_and_roots(scope)
         try:
             resolved = skill_md.resolve(strict=True)
             if not any(resolved.is_relative_to(root.resolve()) for root in roots if root.exists()):
                 raise SkillScopeMismatch("Selected host Skill escaped its scoped root")
-            raw = resolved.read_text(encoding="utf-8")
+            raw = _read_host_manifest(resolved, candidate._manifest_digest)
             metadata, body = parse_frontmatter(raw)
             name = str(metadata.get("name") or resolved.parent.name)
         except FileNotFoundError:
             return None
         if name != candidate.name or candidate.scope != candidate_scope:
             raise SkillSnapshotStale("Host Skill identity changed after selection")
-        if await self.revision(scope) != revision:
-            raise SkillSnapshotStale(f"Skill provider {self.id!r} changed")
         return SkillDefinition(
             name=name,
             description=clip_description(metadata.get("description", "")),

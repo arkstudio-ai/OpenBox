@@ -19,6 +19,7 @@ from urllib.parse import quote
 import httpx
 
 from agent.execution_space import shell_modification_time, shell_remove_file
+from core.timing import span
 from core.log import create_logger
 
 log = create_logger("sandbox.client")
@@ -1051,10 +1052,11 @@ print(json.dumps(out))
         """Build an equivalent snapshot from an older Action Server."""
         headers = self._request_headers()
         responses = []
-        for path in ("/skills", "/mcp/tools", "/mcp/resources"):
-            response = await client.get(path, headers=headers)
-            response.raise_for_status()
-            responses.append(response.json())
+        with span("catalogue.legacy_server"):
+            for path in ("/skills", "/mcp/tools", "/mcp/resources"):
+                response = await client.get(path, headers=headers)
+                response.raise_for_status()
+                responses.append(response.json())
         skills, tools, resources = responses
         if not isinstance(skills, list) or not isinstance(tools, list):
             raise ValueError("legacy sandbox catalogue returned malformed lists")
@@ -1088,7 +1090,8 @@ print(json.dumps(out))
                 headers = self._request_headers()
                 if previous is not None and previous.etag:
                     headers["If-None-Match"] = previous.etag
-                response = await client.get("/catalog", headers=headers)
+                with span("catalogue.remote_probe"):
+                    response = await client.get("/catalog", headers=headers)
 
                 if response.status_code == 304:
                     if previous is None or not previous.etag:

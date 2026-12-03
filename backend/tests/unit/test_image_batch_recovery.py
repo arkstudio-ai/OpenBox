@@ -178,7 +178,7 @@ async def _append(items, value):
 async def test_process_caps_concurrent_image_calls_at_ten(monkeypatch):
     from light import example_gate
     from tool import image_gen
-    from tool.batch import image_batch_limit, image_batch_rejection
+    from image.batch_policy import image_batch_limit, image_batch_rejection
     from tool.tool import ToolContext, ToolResult
 
     monkeypatch.delenv("IMAGE_BATCH_MAX_CALLS", raising=False)
@@ -225,7 +225,8 @@ def test_composite_deadline_covers_serial_image_budgets():
 
 
 async def test_generation_and_edits_share_batch_limit_before_any_provider_call(monkeypatch):
-    from tool.batch import BatchArgs, execute as batch, image_batch_limit
+    from image.batch_policy import image_batch_limit
+    from tool.batch import BatchArgs, execute as batch
     from tool.tool import ToolContext
     monkeypatch.setenv("IMAGE_BATCH_MAX_CALLS", "3")
     assert image_batch_limit() == 3
@@ -241,14 +242,68 @@ async def test_generation_and_edits_share_batch_limit_before_any_provider_call(m
     assert result.metadata["max_batch_calls"] == 3
 
 
+@pytest.mark.parametrize("uninstalled", [False, True], ids=["empty-kernel", "uninstalled-kernel"])
+@pytest.mark.parametrize("explicit", [False, True], ids=["registry-tool", "bound-tool"])
+async def test_standalone_image_batch_cannot_bypass_the_bound_tool_limit(monkeypatch, uninstalled, explicit):
+    from agent.extensions import _UNINSTALLED, use
+    from tool.framework import registry
+    from tool.framework.batch import BatchArgs, execute as batch
+    from tool.framework.tool import ToolContext, ToolResult
+
+    monkeypatch.setenv("IMAGE_BATCH_MAX_CALLS", "1")
+    # A frozen binding has priority even if the global registry no longer contains its executor.
+    monkeypatch.setattr(registry, "_tools", {} if explicit else {"image_gen": image_gen_tool})
+    lookup = {"frozen_alias": image_gen_tool} if explicit else None
+    name = "frozen_alias" if explicit else "image_gen"
+    class Dispatcher:
+        async def execute_batch(self, invocations):
+            assert len(invocations) == 1
+            return [ToolResult(title="accepted")]
+
+    with use(_UNINSTALLED if uninstalled else None):
+        ctx = ToolContext(_nested_tool_runtime=Dispatcher(), _tool_execution_lookup=lookup)
+        pair = [{"tool": name, "parameters": {"prompt": "frame"}}] * 2
+        rejected = await batch(BatchArgs(invocations=pair), ctx)
+        assert rejected.metadata["requested_calls"] == 2
+        assert rejected.metadata["failure_code"] == "image_batch_limit_exceeded"
+        allowed = await batch(BatchArgs(invocations=pair[:1]), ctx)
+        assert allowed.metadata["completed_count"] == 1
+
+
 def test_native_calls_and_multiple_batches_share_the_same_limit(monkeypatch):
-    from tool.batch import batch_tool, image_call_count, image_batch_rejection
+    from tool.framework.batch import batch_tool, batch_rejection
     lookup = {"image_gen": image_gen_tool, "batch": batch_tool}
     monkeypatch.setenv("IMAGE_BATCH_MAX_CALLS", "5")
     calls = [("image_gen", {}), ("batch", {"invocations": [{"tool": "image_gen"}] * 5})]
-    count = sum(image_call_count(name, args, lookup) for name, args in calls)
-    assert image_batch_rejection(count).metadata["requested_calls"] == 6
-    assert image_batch_rejection(5) is None
+    assert batch_rejection(calls, lookup).metadata["requested_calls"] == 6
+    assert batch_rejection(calls[1:], lookup) is None
+
+
+@pytest.mark.parametrize(("configured", "limit"), [("3", 3), ("25", 10)])
+def test_advertised_image_limits_match_response_admission(monkeypatch, configured, limit):
+    from agent.extensions import catalog_tools
+    from agent.model.tool_payload import build_tool_definitions
+    from light import production_form
+    from tool.framework.batch import batch_rejection
+
+    monkeypatch.setenv("IMAGE_BATCH_MAX_CALLS", configured)
+    lookup = {tool.id: tool for tool in catalog_tools() if tool.id in {"image_gen", "batch"}}
+    definitions = {item["name"]: item["description"] for item in build_tool_definitions(lookup, "responses")}
+    assert f"up to {limit} calls)" in definitions["image_gen"]
+    assert f"up to {limit} calls per response)" in definitions["batch"]
+    form = production_form.initial_form("video", "", "")
+    assert f"up to {limit} image_gen calls" in production_form.render_prompt("video", form, "test", [])
+    form["template_recipe"] = {"title": "Frame test"}
+    assert f"每批最多 {limit} 个 image_gen" in production_form.edition_instruction(form, "render")
+
+    aliases = {"provider_batch": "batch", "provider_image": "image_gen"}
+    calls = [("provider_image", {}), ("provider_image", {"action": "models"}),
+             ("provider_batch", {"invocations": [{"tool": "provider_image"}] * (limit - 1)
+                                + [{"tool": "provider_image", "parameters": {"action": "validate"}}]})]
+    assert batch_rejection(calls, lookup, aliases) is None
+    rejected = batch_rejection([*calls, ("provider_image", {"input_images": ["edit"]})], lookup, aliases)
+    assert rejected.metadata["max_batch_calls"] == limit
+    assert rejected.metadata["requested_calls"] == limit + 1
 
 
 async def test_provider_deadline_leaves_time_for_terminal_cleanup(fenced_image_env, monkeypatch):

@@ -576,3 +576,19 @@ async def test_processor_external_cancellation_is_not_persisted_as_timeout(
         for save in saves
     )
     assert not any(event == "tool.error" for event, _ in bus_events)
+
+
+def test_call_slot_resolves_the_wire_alias_once_and_respects_a_live_parallel_downgrade():
+    from unittest.mock import Mock
+
+    tool = tool_info("bound", None, parallel_safe=True)
+    tool.body_timeout = lambda args, _ctx: args["seconds"]
+    aliases, tools = Mock(wraps={"alias": "bound"}), Mock(wraps={"bound": tool})
+    step = SimpleNamespace(binding=SimpleNamespace(provider_to_canonical=aliases, execution_lookup=tools),
+                           ctx=ToolContext())
+    call = processor_mod._scheduled_call(step, {"tool": "alias", "args": {"seconds": 75}})
+    assert call.is_parallel_safe() and call.body_timeout() == 75
+    tool.parallel_safe = False
+    assert not call.is_parallel_safe()
+    aliases.get.assert_called_once_with("alias")
+    tools.get.assert_called_once_with("bound")

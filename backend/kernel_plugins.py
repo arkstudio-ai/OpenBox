@@ -182,7 +182,7 @@ REQUIRED = (
     *_catalog_roles("light", "light.prompt", "the guided production tools and workflow",
                     "turn_workflow", "fallback_workflow", "session_title", "use_asset_references"),
     ("the assistant tool catalogue", "assistant", _has("tool_catalogs", "assistant")),
-    ("the image tool catalogue", "image", _has("tool_catalogs", "image")),
+    *_catalog_roles("image", "image", "the image tool catalogue", "check_batch", "batch_guidance"),
     ("the paid image effect reconciler", "image", lambda r: "image_gen" in r.effect_reconcilers),
     *_catalog_roles("trends", "trends", "the trends tools"),
     *_catalog_roles("publish", "publish", "the publishing tools"),

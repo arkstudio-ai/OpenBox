@@ -62,7 +62,7 @@ from models.message import (
     ReasoningPart, TextPart, ToolPartData, ToolStatus,
 )
 from session.session import save_part, update_message_info, update_session
-from tool.framework.tool import ToolContext, ToolResult
+from tool.framework.tool import ToolContext, ToolInfo, ToolResult
 
 log = create_logger("agent.processor")
 
@@ -97,19 +97,15 @@ def _needs_runtime_preparation(tool_info, args, lookup, provider_to_canonical=No
         return True
     if getattr(tool_info, "id", None) != "batch":
         return False
-    invocations = args.get("invocations") if isinstance(args, dict) else None
-    if not isinstance(invocations, list):
+    from pydantic import ValidationError
+    from tool.framework.batch import canonical_batch_calls
+    try:
+        return any(
+            name == "batch" or needs_sandbox(getattr(child, "sandbox_required", True), params)
+            for name, params, child in canonical_batch_calls([("batch", args)], lookup, provider_to_canonical)
+        )
+    except ValidationError:
         return True
-    wire_names = provider_to_canonical or {}
-    for item in invocations:
-        name = item.get("tool") if isinstance(item, dict) else None
-        child = lookup.get(wire_names.get(name, name)) if isinstance(name, str) else None
-        # Unknown/recursive composite calls retain conservative preparation.
-        if (getattr(child, "id", None) == "batch"
-                or needs_sandbox(getattr(child, "sandbox_required", True),
-                                 item.get("parameters") if isinstance(item, dict) else None)):
-            return True
-    return False
 
 
 def unchanged_validation_failure(
@@ -1009,17 +1005,18 @@ async def _validate_tool_calls(s: _Step) -> None:
     s.pending_tool_calls, duplicate_indexes, has_call_id_conflict = (
         prepare_tool_call_batch(original_tool_calls)
     )
-    from tool.framework.batch import image_batch_rejection, image_call_count
-    image_limit_failure = image_batch_rejection(sum(image_call_count(
-        event["tool"], event.get("args") or {}, s.binding.execution_lookup,
-        s.binding.provider_to_canonical,
-    ) for event in s.pending_tool_calls))
+    from tool.framework.batch import batch_rejection
+    batch_failure = batch_rejection(
+        ((event["tool"], event.get("args") or {}) for event in s.pending_tool_calls),
+        s.binding.execution_lookup, s.binding.provider_to_canonical,
+    )
 
-    if has_call_id_conflict or image_limit_failure is not None:
+    if has_call_id_conflict or batch_failure is not None:
+        reason = batch_failure.metadata["failure_code"] if batch_failure is not None else "conflicting_provider_call_id"
         log.warning(
             "Rejected assistant tool-call batch before dispatch (count=%d reason=%s)",
             len(original_tool_calls),
-            "image_batch_limit_exceeded" if image_limit_failure is not None else "conflicting_provider_call_id",
+            reason,
         )
         for tc_idx, tc_event in enumerate(original_tool_calls):
             collision_id = sanitize_call_id(
@@ -1040,12 +1037,12 @@ async def _validate_tool_calls(s: _Step) -> None:
                     provider_binding_digest=s.binding.provider_digest,
                     provider_dialect=s.binding.dialect,
                 ),
-                error=image_limit_failure.output if image_limit_failure is not None else (
+                error=batch_failure.output if batch_failure is not None else (
                     "Provider returned conflicting tool calls with the same call id; "
                     "the entire batch was blocked before execution."
                 ),
-                title=image_limit_failure.title if image_limit_failure is not None else "Conflicting tool call ids blocked",
-                metadata=image_limit_failure.metadata if image_limit_failure is not None else {"blocked": True},
+                title=batch_failure.title if batch_failure is not None else "Conflicting tool call ids blocked",
+                metadata=batch_failure.metadata if batch_failure is not None else {"blocked": True},
                 session_id=s.session_id,
                 message_id=s.assistant_info.id,
             )
@@ -1062,7 +1059,7 @@ async def _validate_tool_calls(s: _Step) -> None:
                 "requested_arguments": public_value(tc_event.get("args") or {}),
                 "schema": schema, "schema_source": schema_source}, context=rejected_trace)
             await record_trace("tool.finished", {"tool": wire_name, "status": "denied",
-                "reason": "image_batch_limit_exceeded" if image_limit_failure is not None else "conflicting_provider_call_id", "duration_ms": None,
+                "reason": reason, "duration_ms": None,
                 "model_output": tool_part.error}, context=rejected_trace)
             await _persist_part(s,
                 tool_part,
@@ -1163,31 +1160,35 @@ def _part_for_call(
     )
 
 
-def _parallel_classifier(s: _Step, tc_event: dict):
-    """Whether a call may run alongside its neighbours (unknown means no)."""
-    def classify() -> bool:
-        canonical_id = s.binding.provider_to_canonical.get(tc_event["tool"])
-        tool_info = s.binding.execution_lookup.get(str(canonical_id))
-        # Fail closed: absent/unknown/non-boolean values are exclusive.
-        return getattr(tool_info, "parallel_safe", False) is True
+@dataclass(slots=True)
+class _ToolCallSlot:
+    """One frozen identity and its mutable preparation before the ordered commit."""
 
-    return classify
+    canonical_id: str | None
+    tool: ToolInfo | None
+    tool_part: ToolPartData | None = None
+    is_new: bool = False
+    hook_prepared: object | None = None
+    trace_context: object | None = None
+
+    def is_parallel_safe(self) -> bool:
+        # A live downgrade of this bound tool must still serialize unstarted calls.
+        return getattr(self.tool, "parallel_safe", False) is True
 
 
 def _scheduled_call(s: _Step, tc_event: dict) -> ScheduledToolCall:
     """One call's scheduler slot: prepare, run, commit, abort, time out."""
-    state: dict[str, object] = {}
     from tool.framework.tool import tool_body_timeout
+    canonical_id = s.binding.provider_to_canonical.get(tc_event["tool"])
+    tool = s.binding.execution_lookup.get(canonical_id) if canonical_id is not None else None
+    state = _ToolCallSlot(canonical_id, tool)
     return ScheduledToolCall(
         prepare=functools.partial(_prepare_tool_call, s, state, tc_event),
         commit=functools.partial(_commit_tool_call, s, state),
         aborted_before_dispatch=functools.partial(_abort_tool_call, s, state, tc_event),
         timed_out=functools.partial(_time_out_tool_call, s, state, tc_event),
-        parallel_safe=_parallel_classifier(s, tc_event),
-        body_timeout=lambda: tool_body_timeout(
-            s.binding.execution_lookup.get(str(s.binding.provider_to_canonical.get(tc_event["tool"]))),
-            tc_event["args"], s.ctx,
-        ),
+        parallel_safe=state.is_parallel_safe,
+        body_timeout=lambda: tool_body_timeout(tool, tc_event["args"], s.ctx),
     )
 
 
@@ -1212,28 +1213,28 @@ def _held_outcome(s: _Step, tool_part, refusal, *, started=False):
     return _ToolCallOutcome(tool_part)
 
 
-async def _prepare_tool_call(s: _Step, state: dict, tc_event: dict) -> ToolCallPreparation:
+async def _prepare_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> ToolCallPreparation:
     """Prepare one call in model order: card, guards, permission; return what to dispatch."""
     from agent import recording
     from agent.recording import record as record_trace
     await _assert_current(s)
     tool_name = tc_event["tool"]
     tool_args = tc_event["args"]
-    canonical_tool_id = s.binding.provider_to_canonical.get(tool_name)
+    canonical_tool_id = state.canonical_id
     native_error_code = tc_event.get("native_error_code")
     tool_part, is_new = _part_for_call(s,
         tc_event,
         status=ToolStatus.RUNNING,
     )
-    state["tool_part"] = tool_part
-    state["is_new"] = is_new
+    state.tool_part = tool_part
+    state.is_new = is_new
     from agent.recording import public_value, requested_tool_schema
-    tool_info = s.binding.execution_lookup.get(str(canonical_tool_id))
+    tool_info = state.tool
     call_trace = recording.context_of(s.ctx)
     if call_trace is not None:
         call_trace = call_trace.derive(call_id=tool_part.id, part_id=tool_part.id,
                                       message_id=s.assistant_info.id)
-    state["trace_context"] = call_trace
+    state.trace_context = call_trace
     schema, schema_source = requested_tool_schema(s.ctx, tool_name, tool_info)
     await record_trace("tool.requested", {"tool": tool_name,
         "provider_call_id": tc_event.get("call_id"), "arguments_raw": tc_event.get("arguments_raw"),
@@ -1357,13 +1358,12 @@ async def _prepare_tool_call(s: _Step, state: dict, tc_event: dict) -> ToolCallP
         )
         return ToolCallPreparation.ready(_ToolCallOutcome(tool_part))
 
-    tool_info = s.binding.execution_lookup.get(str(canonical_tool_id))
     if tool_info is None:
         tool_part.status = ToolStatus.ERROR
         tool_part.error = f"Tool '{tool_name}' has no executable binding for this step."
         return ToolCallPreparation.ready(_ToolCallOutcome(tool_part))
 
-    parallel_safe = _parallel_classifier(s, tc_event)()
+    parallel_safe = state.is_parallel_safe()
     staged_hooks = all(hasattr(s.hooks, name) for name in (
         "prepare_execute",
         "dispatch_execute",
@@ -1381,7 +1381,7 @@ async def _prepare_tool_call(s: _Step, state: dict, tc_event: dict) -> ToolCallP
             if stopped is None:
                 raise
             return ToolCallPreparation.ready(_held_outcome(s, tool_part, stopped))
-        state["hook_prepared"] = hook_prepared
+        state.hook_prepared = hook_prepared
         if hook_prepared.blocked_result is not None:
             return ToolCallPreparation.ready(_ToolCallOutcome(
                 tool_part,
@@ -1437,13 +1437,13 @@ async def _prepare_tool_call(s: _Step, state: dict, tc_event: dict) -> ToolCallP
     return ToolCallPreparation.dispatch(compatibility_body)
 
 
-async def _abort_tool_call(s: _Step, state: dict, tc_event: dict) -> _ToolCallOutcome:
+async def _abort_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> _ToolCallOutcome:
     """The step stopped before this call's body was dispatched."""
-    hook_prepared = state.get("hook_prepared")
+    hook_prepared = state.hook_prepared
     if hook_prepared is not None and hasattr(s.hooks, "abandon_execute"):
         await s.hooks.abandon_execute(hook_prepared)
-    tool_part = state.get("tool_part")
-    is_new = bool(state.get("is_new", False))
+    tool_part = state.tool_part
+    is_new = state.is_new
     if not isinstance(tool_part, ToolPartData):
         tool_part, is_new = _part_for_call(s,
             tc_event,
@@ -1459,10 +1459,10 @@ async def _abort_tool_call(s: _Step, state: dict, tc_event: dict) -> _ToolCallOu
     return _ToolCallOutcome(tool_part, is_new=is_new)
 
 
-async def _time_out_tool_call(s: _Step, state: dict, tc_event: dict, timeout_seconds: float) -> _ToolCallOutcome:
+async def _time_out_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict, timeout_seconds: float) -> _ToolCallOutcome:
     """Turn a cancelled body into this call's ordered error slot."""
-    hook_prepared = state.get("hook_prepared")
-    tool_part = state.get("tool_part")
+    hook_prepared = state.hook_prepared
+    tool_part = state.tool_part
     if not isinstance(tool_part, ToolPartData):  # pragma: no cover
         tool_part, _is_new = _part_for_call(s,
             tc_event,
@@ -1504,7 +1504,7 @@ async def _time_out_tool_call(s: _Step, state: dict, tc_event: dict, timeout_sec
     )
 
 
-async def _commit_tool_call(s: _Step, state: dict, outcome: _ToolCallOutcome) -> None:
+async def _commit_tool_call(s: _Step, state: _ToolCallSlot, outcome: _ToolCallOutcome) -> None:
     """Commit one call's result in model order: ToolPart, agent switch, finish reason."""
     from agent.recording import record as record_trace
     await _assert_current(s)
@@ -1521,10 +1521,10 @@ async def _commit_tool_call(s: _Step, state: dict, outcome: _ToolCallOutcome) ->
         )
         await _assert_current(s)
 
-    if "hook_prepared" not in state and result is None:
+    if state.hook_prepared is None and result is None:
         await record_trace("tool.finished", {"tool": outcome.tool_part.tool,
             "status": "failed", "error": outcome.tool_part.error,
-            "reason": "not_executed"}, context=state.get("trace_context"))
+            "reason": "not_executed"}, context=state.trace_context)
 
     if result is not None:
         requested_switch = result.metadata.get("agent_switch")
@@ -1655,19 +1655,17 @@ async def _on_step_error(s: _Step, e: Exception, *, interrupted: bool = False) -
 
 async def _finish_response(s: _Step) -> StepResult:
     """Persist the final text and reasoning and report the step."""
-    # Save final reasoning part (full text)
+    parts = []
     if s.reasoning_part_id and s.collected_reasoning:
-        final_reasoning = ReasoningPart(
+        parts.append(ReasoningPart(
             id=s.reasoning_part_id,
             text=s.collected_reasoning,
             session_id=s.session_id,
             message_id=s.assistant_info.id,
-        )
-        await _persist_part(s, final_reasoning, user_id=s.user_id)
+        ))
 
-    # Save final text part (full text)
     if s.text_part_id and s.collected_text:
-        final_text = TextPart(
+        parts.append(TextPart(
             id=s.text_part_id,
             text=s.collected_text,
             # A step that hands control to tools is narration, not the answer.
@@ -1679,8 +1677,12 @@ async def _finish_response(s: _Step) -> StepResult:
             truncated=bool(s.finish_event.get("truncated")),
             session_id=s.session_id,
             message_id=s.assistant_info.id,
-        )
-        await _persist_part(s, final_text, user_id=s.user_id)
+        ))
+    from agent import recording
+    from session.session import save_parts
+
+    with recording.bind(recording.context_of(s.ctx)):
+        await save_parts(parts, user_id=s.user_id, run_fence=s.run_fence)
 
     await _assert_current(s)
     return StepResult(

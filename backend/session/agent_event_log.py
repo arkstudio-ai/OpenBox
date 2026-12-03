@@ -22,7 +22,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import asyncio
 import hashlib
@@ -85,6 +85,18 @@ class ProviderReplayRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class _ProjectedPrefix:
+    """Identity of a model view read under the dispatching run's fence."""
+
+    user_id: str
+    run_fence: RunFence
+    event_id: str
+    digest: str
+    replacement_generation: int
+    turn_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class CanonicalModelSurface:
     """One immutable Agent-event prefix and its model-context projection."""
 
@@ -94,6 +106,7 @@ class CanonicalModelSurface:
     replacement_generation: int
     messages: tuple[MessageWithParts, ...]
     provider_replay: tuple[ProviderReplayRecord, ...]
+    _checkpoint: _ProjectedPrefix | None = field(default=None, repr=False, compare=False)
 
     def provider_replay_for(
         self,
@@ -2961,7 +2974,14 @@ async def load_canonical_model_surface(
                 # Recovery appends events: extend the fold with them, inside
                 # this same locked transaction.
                 fold = await load_event_fold_locked(db, session_row, fold)
-        return await _project_fold(_fold_model_surface, fold)
+        surface = await _project_fold(_fold_model_surface, fold)
+        if run_fence is None or fold.last_event_id is None:
+            return surface
+        _, run_id, generation = run_fence
+        return replace(surface, _checkpoint=_ProjectedPrefix(
+            user_id, run_fence, fold.last_event_id, surface.event_digest,
+            surface.replacement_generation, fold.turns_by_run.get((run_id, generation)),
+        ))
 
 
 def model_tool_schema_digest(tools: Mapping[str, Any]) -> str:
@@ -3076,6 +3096,7 @@ async def checkpoint_model_request(
     prompt_shape_digest: str,
     expected_event_sequence: int,
     expected_event_digest: str,
+    projected_candidate: CanonicalModelSurface | None = None,
     turn_id: str | None = None,
     step_id: str | None = None,
     message_id: str | None = None,
@@ -3088,7 +3109,9 @@ async def checkpoint_model_request(
     Callers must first build their complete provider request from a canonical
     candidate Surface.  This transaction refuses to append a checkpoint if
     any Event arrived while that request was being built; the caller must
-    re-project and rebuild instead of sending the stale payload.
+    re-project and rebuild instead of sending the stale payload. A projected
+    candidate lets dispatch reuse its detached model view once this lock
+    confirms the same immutable head. Other callers receive a fresh view.
     """
     digests = {
         "provider_binding_digest": provider_binding_digest,
@@ -3113,23 +3136,32 @@ async def checkpoint_model_request(
         )
         from agent.extensions import HoldPoint, require_unheld_locked
         await require_unheld_locked(db, session_row, HoldPoint.CHECKPOINT)
-        await ensure_model_seed_locked(db, session_row)
-        fold = await load_event_fold_locked(db, session_row)
-        snapshot = await _project_fold(_fold_model_surface, fold)
-        if (
-            snapshot.event_sequence != expected_event_sequence
-            or snapshot.event_digest != expected_event_digest.lower()
-        ):
-            raise AgentEventPrefixDriftError(
-                "Agent event prefix drift before model dispatch: "
-                f"expected sequence {expected_event_sequence} digest "
-                f"{expected_event_digest.lower()}, found sequence "
-                f"{snapshot.event_sequence} digest {snapshot.event_digest}"
-            )
-        _, request_run_id, request_generation = run_fence
-        # The run's first turn.started names its logical turn.
-        checkpoint_turn_id = fold.turns_by_run.get(
-            (str(request_run_id), int(request_generation)), turn_id)
+        proof = projected_candidate._checkpoint if projected_candidate is not None else None
+        if (proof is not None and proof.run_fence == run_fence and proof.user_id == user_id
+                and projected_candidate.session_id == session_id
+                and proof.digest == projected_candidate.event_digest == expected_event_digest.lower()
+                and projected_candidate.replacement_generation == proof.replacement_generation
+                and projected_candidate.event_sequence == expected_event_sequence):
+            # Event IDs are immutable and unique, the same invariant used by load_event_fold_locked.
+            # Recheck the owner-scoped head while holding the writer fence, even on a cache hit.
+            head = (await db.execute(select(AgentEvent.id, AgentEvent.sequence).where(
+                AgentEvent.session_id == session_id, AgentEvent.user_id == user_id,
+            ).order_by(AgentEvent.sequence.desc()).limit(1))).one_or_none()
+            if head != (proof.event_id, expected_event_sequence):
+                raise AgentEventPrefixDriftError("Agent event prefix drift before model dispatch")
+            snapshot = projected_candidate
+            checkpoint_turn_id = proof.turn_id or turn_id
+        else:
+            await ensure_model_seed_locked(db, session_row)
+            fold = await load_event_fold_locked(db, session_row)
+            if fold.sequence != expected_event_sequence or fold.digest != expected_event_digest.lower():
+                raise AgentEventPrefixDriftError(
+                    "Agent event prefix drift before model dispatch: "
+                    f"expected sequence {expected_event_sequence} digest {expected_event_digest.lower()}, "
+                    f"found sequence {fold.sequence} digest {fold.digest}")
+            snapshot = await _project_fold(_fold_model_surface, fold)
+            _, request_run_id, request_generation = run_fence
+            checkpoint_turn_id = fold.turns_by_run.get((request_run_id, request_generation), turn_id)
         payload: dict[str, Any] = {
             "request_id": request_id,
             "session_id": session_id,

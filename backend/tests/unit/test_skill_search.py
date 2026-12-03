@@ -240,10 +240,9 @@ async def test_skill_search_is_not_callable_through_batch(
     )
     search = tools["skill_search"]
     assert search.parallel_safe is False
-    monkeypatch.setattr(
-        "tool.registry.get_tool",
-        lambda tool_id: search if tool_id == "skill_search" else None,
-    )
+    from tool.framework import registry
+    monkeypatch.setattr(registry, "_tools", {})
+    registry.register(search)
     ctx = ToolContext(available_tools=frozenset({"skill_search"}))
 
     result = await execute_batch(

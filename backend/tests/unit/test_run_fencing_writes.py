@@ -225,6 +225,98 @@ async def test_standalone_await_and_concurrent_attach_share_one_final_card_per_u
     assert await deliverable_asset_ids("u1", "s1") == (source.output_asset_id,)
 
 
+async def test_postgres_reveal_reads_proceed_while_session_is_write_locked(state):
+    import asyncio
+    from session.internal_parts import commit_tool_reveal, get_valid_revealed_ids
+    from tests.unit.test_run_fencing_api import supersede_elsewhere
+    from tests.unit.test_tool_exposure_state import _event, _digest
+
+    if database.get_engine().dialect.name != "postgresql":
+        pytest.skip("Independent session row lock requires PostgreSQL")
+    ticket, message, tool = await _owned_turn()
+    scope = dict(session_id="s1", user_id="u1", agent_id="build", catalog_generation="generation-1",
+                 schema_digests={"read": _digest("schema:read")})
+    with acting_as(ticket):
+        await commit_tool_reveal(_event("u1", "s1", message.id, tool.id, "read"))
+        async with database.get_db_session() as writer:
+            await writer.execute(select(Session.id).where(Session.id == "s1").with_for_update())
+            # Each reader uses a separate connection. All must finish before the writer releases its lock.
+            for options, expected in (
+                ({}, {"read"}),
+                ({"source_turn_id": message.parent_id}, {"read"}),
+                ({"catalogue_availability": "stale"}, {"read"}),
+                ({"catalogue_availability": "unavailable"}, set()),
+            ):
+                assert await asyncio.wait_for(get_valid_revealed_ids(**scope, **options), timeout=5) == expected
+
+        changed = {**scope, "schema_digests": {"read": _digest("changed")}}
+        assert not await get_valid_revealed_ids(**changed)
+        assert not await get_valid_revealed_ids(**scope)
+        await supersede_elsewhere()
+        with pytest.raises(runtime.RunRevoked, match="superseded"):
+            await get_valid_revealed_ids(**scope)
+
+
+async def test_reveal_cleanup_rechecks_generation_after_snapshot(state, monkeypatch):
+    import asyncio
+    from session import internal_parts
+    from tests.unit.test_tool_exposure_state import _event, _digest
+
+    _, message, tool = await _owned_turn()
+    await internal_parts.commit_tool_reveal(_event("u1", "s1", message.id, tool.id, "read"))
+    scope = dict(session_id="s1", user_id="u1", agent_id="build", catalog_generation="generation-1",
+                 schema_digests={})
+    observed = asyncio.Event()
+    release = asyncio.Event()
+    read_projection = internal_parts._read_reveal_projection
+
+    async def pause_before_cleanup(*args):
+        result = await read_projection(*args)
+        assert result is None
+        observed.set()
+        await release.wait()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(internal_parts, "_read_reveal_projection", pause_before_cleanup)
+        cleanup = asyncio.create_task(internal_parts.get_valid_revealed_ids(**scope))
+        try:
+            await asyncio.wait_for(observed.wait(), 5)
+            await internal_parts.commit_tool_reveal(
+                _event("u1", "s1", message.id, tool.id, "read", generation="generation-2", stream_seq=2))
+        finally:
+            release.set()
+        assert not await cleanup
+    scope.update(catalog_generation="generation-2", schema_digests={"read": _digest("schema:read")})
+    assert await internal_parts.get_valid_revealed_ids(**scope) == {"read"}
+
+
+async def test_final_parts_roll_back_together_and_publish_only_after_commit(state, monkeypatch):
+    from db.models.agent_event import AgentEvent
+    from models.message import ReasoningPart
+    from session.session import save_parts
+
+    ticket, message, _ = await _owned_turn()
+    reasoning = ReasoningPart(text="prefix", session_id="s1", message_id=message.id)
+    text = TextPart(text="draft", session_id="s1", message_id=message.id)
+    with acting_as(ticket):
+        await save_parts((reasoning, text), user_id="u1", is_new=True)
+        before = await _count(AgentEvent, AgentEvent.session_id == "s1")
+        published = []
+        monkeypatch.setattr("session.session._publish_part", lambda part, **kwargs: published.append(part.id))
+        reasoning.text, text.text = "full reasoning", "final answer"
+        with pytest.raises(LookupError, match="part not found"):
+            await save_parts((reasoning, text.model_copy(update={"id": "missing"})), user_id="u1")
+        assert (await read(Part, reasoning.id)).data["text"] == "prefix"
+        assert await _count(AgentEvent, AgentEvent.session_id == "s1") == before
+        assert not published
+        await save_parts((reasoning, text), user_id="u1")
+        assert (await read(Part, reasoning.id)).data["text"] == "full reasoning"
+        assert (await read(Part, text.id)).data["text"] == "final answer"
+        assert await _count(AgentEvent, AgentEvent.session_id == "s1") == before + 2
+        assert published == [reasoning.id, text.id]
+
+
 async def test_failed_card_write_rolls_back_job_claim_and_can_retry(state, monkeypatch):
     from tool import video_production as vp
     from tool.tool import ToolContext

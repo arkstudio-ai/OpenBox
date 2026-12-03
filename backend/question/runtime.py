@@ -171,7 +171,7 @@ def _write_reason(execution, ticket) -> str | None:
 
 
 def assert_current_locked(execution, session_id: str) -> None:
-    """The write fence inside a transaction that holds the session row lock (0 SQL)."""
+    """Check the observed execution generation (0 SQL). Writers hold the session lock through commit."""
     ticket = bound_ticket(session_id)
     if ticket is None:
         return

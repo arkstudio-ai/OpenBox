@@ -1050,8 +1050,8 @@ async def database_schema_ready() -> bool:
 
 
 @asynccontextmanager
-async def get_db_session() -> AsyncIterator[AsyncSession]:
-    """Short-lived async session context manager.
+async def get_db_session(*, read_only: bool = False) -> AsyncIterator[AsyncSession]:
+    """Short-lived session. A read-only caller releases its snapshot without committing.
 
     Usage:
         async with get_db_session() as session:
@@ -1063,9 +1063,10 @@ async def get_db_session() -> AsyncIterator[AsyncSession]:
     session = _session_factory()
     try:
         yield session
-        from core.timing import span
-        with span("db.commit"):
-            await session.commit()
+        if not read_only:
+            from core.timing import span
+            with span("db.commit"):
+                await session.commit()
     except Exception:
         await session.rollback()
         raise

@@ -85,6 +85,7 @@ def _load() -> None:
     """Import the modules that register kinds; registration is a side effect of import."""
     import tool.video_model_card  # noqa: F401
     import tool.example_pick  # noqa: F401
+    import tool.media_template  # noqa: F401
 
 
 def card_of(continuation: dict | None) -> dict | None:
@@ -127,7 +128,7 @@ async def apply(db, session, row) -> tuple[CardResult, list[dict]] | None:
 
 async def ask_card(
     ctx, *, kind: str, header: str, question: str, options: list[CardOption], payload: dict,
-    display: dict | None = None, expires_at: datetime | None = None,
+    display: dict | None = None, expires_at: datetime | None = None, requires_confirmation: bool = False,
 ) -> NoReturn:
     """File the card for the running tool call and suspend it until the user answers.
 
@@ -147,7 +148,7 @@ async def ask_card(
     await ask(
         ctx.session_id,
         [Question(question=question, header=header, multiple=False, custom=False,
-                  requires_confirmation=False, detail=detail,
+                  requires_confirmation=requires_confirmation, detail=detail,
                   options=[QuestionOption(label=row.label, description=row.description) for row in options])],
         tool={"messageID": ctx.message_id, "callID": ctx.part_id},
         user_id=ctx.user_id or "default",

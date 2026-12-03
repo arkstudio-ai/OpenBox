@@ -157,34 +157,46 @@ async def _pro_source(db, user_id, workspace_id, session_id, asset_id, entry_id)
 
 
 async def save(user_id, workspace_id, session_id, body: Draft):
+    from session.internal_parts import begin_session_write, lock_owned_session
+
     async with get_db_session() as db:
-        source = await _pro_source(db, user_id, workspace_id, session_id, body.asset_id, body.entry_id)
-        await db.scalar(select(User.id).where(User.id == user_id).with_for_update())
-        if body.revises_edition_id:
-            _, family = await owned(db, user_id, workspace_id, body.revises_edition_id, lock=True)
-            if body.entry_id != family.entry_id:
-                raise conflict("模板版本须沿用原有一级分类。")
-        else:
-            # Retries (including an Agent tool replay) find the same family.
-            identity = "\0".join((user_id, workspace_id, source.id, body.entry_id, body.title))
-            key = "mf_" + hashlib.sha256(identity.encode()).hexdigest()[:40]
-            family = await db.get(Family, key, with_for_update=True)
-            if not family:
-                family = Family(id=key, owner_id=user_id, workspace_id=workspace_id, entry_id=body.entry_id)
-                db.add(family)
-                await db.flush()
-        latest = await db.scalar(select(Edition).where(Edition.template_id == family.id)
-                                .order_by(Edition.version.desc()).limit(1))
-        if latest and (latest.source_asset_id, latest.title, latest.recipe) == (source.id, body.title, body.recipe):
-            return item(latest, family, private=True)
-        if latest and latest.status == "pending":
-            raise conflict("当前版本正在审核，请等待审核结果后再修订。")
-        edition = Edition(id=ascending("mt"), template_id=family.id, version=latest.version + 1 if latest else 1,
-                          source_session_id=session_id, source_asset_id=source.id, title=body.title,
-                          recipe=body.recipe, status="draft", created_at=now())
-        db.add(edition)
-        await db.flush()
-        return item(edition, family, private=True)
+        await begin_session_write(db)
+        try:
+            await lock_owned_session(db, session_id, user_id)
+        except LookupError:
+            raise missing() from None
+        return await save_draft(db, user_id, workspace_id, session_id, body)
+
+
+async def save_draft(db, user_id, workspace_id, session_id, body: Draft):
+    """Save in the caller's transaction so a card decision and its draft commit together."""
+    source = await _pro_source(db, user_id, workspace_id, session_id, body.asset_id, body.entry_id)
+    await db.scalar(select(User.id).where(User.id == user_id).with_for_update())
+    if body.revises_edition_id:
+        _, family = await owned(db, user_id, workspace_id, body.revises_edition_id, lock=True)
+        if body.entry_id != family.entry_id:
+            raise conflict("模板版本须沿用原有一级分类。")
+    else:
+        # Retries find the same family.
+        identity = "\0".join((user_id, workspace_id, source.id, body.entry_id, body.title))
+        key = "mf_" + hashlib.sha256(identity.encode()).hexdigest()[:40]
+        family = await db.get(Family, key, with_for_update=True)
+        if not family:
+            family = Family(id=key, owner_id=user_id, workspace_id=workspace_id, entry_id=body.entry_id)
+            db.add(family)
+            await db.flush()
+    latest = await db.scalar(select(Edition).where(Edition.template_id == family.id)
+                             .order_by(Edition.version.desc()).limit(1))
+    if latest and (latest.source_asset_id, latest.title, latest.recipe) == (source.id, body.title, body.recipe):
+        return item(latest, family, private=True)
+    if latest and latest.status == "pending":
+        raise conflict("当前版本正在审核，请等待审核结果后再修订。")
+    edition = Edition(id=ascending("mt"), template_id=family.id, version=latest.version + 1 if latest else 1,
+                      source_session_id=session_id, source_asset_id=source.id, title=body.title,
+                      recipe=body.recipe, status="draft", created_at=now())
+    db.add(edition)
+    await db.flush()
+    return item(edition, family, private=True)
 
 
 def _attachment(asset, *, public_key=None, mime=None, name=None):

@@ -203,3 +203,16 @@ def test_direct_video_recovers_across_process_restart_without_resubmit(tmp_path:
         server.server_close()
         server_thread.join(timeout=5)
         assert not server_thread.is_alive()
+
+
+def test_ims_process_dies_after_acceptance_and_retry_changes_key(tmp_path):
+    database = tmp_path / "ims.sqlite3"
+    endpoint = "http://127.0.0.1"
+    accepted = _run_phase(CURRENT, "ims-submit", database, endpoint)
+    recovered = _run_phase(CURRENT, "ims-recover", database, endpoint)
+    assert accepted["pid"] != recovered["pid"]
+    assert recovered["job_id"] == accepted["job_id"]
+    assert recovered["outcome_unknown"] and recovered["do_not_resubmit"]
+    reconciled = _run_phase(CURRENT, "ims-reconcile", database, endpoint)
+    assert reconciled["job_id"] == accepted["job_id"] and reconciled["status"] == "in_progress"
+    assert len(database.with_suffix(".receipts").read_text().splitlines()) == 1

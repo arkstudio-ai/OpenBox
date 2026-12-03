@@ -1,12 +1,16 @@
 """Persisted video jobs, their reserved assets, and idempotent delivery and transfer."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
+from contextlib import asynccontextmanager, nullcontext
+from weakref import WeakKeyDictionary
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -17,6 +21,11 @@ from question.runtime import RunRevoked
 from tool.framework.tool import ToolContext
 from video import ready as video_ready, transfer
 from video.providers import generation
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from db.models.video_job import VideoJob
+
 
 log = create_logger("video.jobs")
 DIRECT_CLAIM = "direct-delivery"
@@ -108,6 +117,48 @@ async def daily_submit_count(ctx: ToolContext) -> int:
         )
 
 
+def submission_unknown(job) -> bool:
+    """Read persisted and pre-structured receipts, including a lost worker after dispatch."""
+    if job.provider_task_id:
+        return False
+    outcome = ((job.result_data or {}).get("submit_error") or {}).get("submission_outcome")
+    if outcome:
+        return outcome == "ambiguous"
+    error = job.error or ""
+    if error.startswith("Submission outcome may be ambiguous;") or job.status == "submitting":
+        return True
+    if job.status == "cancelled" and (error == "cancelled" or error.startswith("cancelled locally")):
+        return True
+    if not (job.request_data or {}).get("client_token"):
+        return False
+    # Legacy IMS writes have a client token but no structured outcome. Explicit
+    # pre-submit refusals can be retried. Unknown post-submit failures need reconciliation.
+    return (job.status == "dispatching" or
+            (job.status == "failed" and not error.startswith(("not submitted:", "IMS Forbidden:", "IMS InvalidParameter",
+                                                               "IMS NotConfigured:"))))
+
+
+_sqlite_admission_locks = WeakKeyDictionary()
+
+
+@asynccontextmanager
+async def _output_reservation(ctx, *, serialize: bool):
+    from sqlalchemy import text
+    from db.base import get_db_session, get_engine
+    from db.models.user import User
+
+    sqlite = serialize and get_engine().dialect.name == "sqlite"
+    # In-memory SQLite sessions can share a connection. Fence the transaction
+    # locally before BEGIN IMMEDIATE also fences other processes.
+    lock = _sqlite_admission_locks.setdefault(asyncio.get_running_loop(), asyncio.Lock()) if sqlite else nullcontext()
+    async with lock, get_db_session() as db:
+        if sqlite:
+            await db.execute(text("BEGIN IMMEDIATE"))
+        elif serialize:
+            await db.execute(select(User.id).where(User.id == ctx.user_id).with_for_update())
+        yield db
+
+
 async def create_pending_job(
     *,
     ctx: ToolContext,
@@ -124,6 +175,7 @@ async def create_pending_job(
     transient: bool = False,
     prompt_hash: str | None = None,
     reserve_output: bool = True,
+    admit_new: Callable[[AsyncSession], Awaitable[VideoJob | None]] | None = None,
 ) -> tuple[Any, Any, bool]:
     """Reserve job+asset before a paid/remote call; return existing on a race."""
     from core.identifier import ascending
@@ -138,15 +190,18 @@ async def create_pending_job(
         ))
         if existing is None:
             return None
+        if admit_new and existing.session_id != (ctx.session_id or None):
+            raise RuntimeError("This idempotency key is already in use in another conversation")
         if existing.request_hash and existing.request_hash != request_hash:
             raise idempotency_conflict_error(idempotency_key, existing)
         asset = await db.get(FileAsset, existing.output_asset_id) if existing.output_asset_id else None
         return existing, asset, False
 
-    async with get_db_session() as db:
-        existing = await find_existing(db)
-        if existing:
-            return existing
+    if admit_new is None:
+        async with get_db_session() as db:
+            existing = await find_existing(db)
+            if existing:
+                return existing
 
     job_id = ascending("video")
     if ctx.message_id:
@@ -200,7 +255,14 @@ async def create_pending_job(
     )
     key = f"assets/{ctx.user_id}/{asset_id}/{name}"
     now = datetime.now(timezone.utc)
-    async with get_db_session() as db:
+    async with _output_reservation(ctx, serialize=admit_new is not None) as db:
+        if admit_new:
+            existing = await find_existing(db)
+            if existing:
+                return existing
+            previous = await admit_new(db)
+            if previous:
+                return previous, await db.get(FileAsset, previous.output_asset_id), False
         project_id = ctx.project_id or await _session_project(db, ctx.session_id, ctx.user_id)
         if kind == "segment":
             from video.review_quote import admit_shot

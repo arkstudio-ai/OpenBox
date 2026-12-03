@@ -60,9 +60,9 @@ Steps in order; the workflow files say how.
 3. **Split at meaning and time against the selected model** with `$S/split_script.py` and `$S/plan_shots.py` (`--min-shot-seconds`, `--max-shot-seconds`). Never divide the requested total by the shot count. Always send an explicit duration; do not use `-1`. Choose `--rate` from the piece you just wrote: calm 3.4, conversational 4.0, energetic 4.6. Seedance takes 4–15s, Wan 3.0 takes 2–30s, MiniMax H3 takes 4–30s; re-read others.
 4. **Materials and prompts** (`references/prompt-recipes.md`); one JSON plan, `prepare.py` once. `saved=true` is not approval.
 5. **Validate, then card 2** with every line and complete prompt. Tool-call details do not count as display.
-6. **Submit each ready shot** with `shot=<N>` and a stable key, other ready shots in the same response. Split first, then generate: never run the whole script as one take to see how it looks. When blocked, call `video_generate(action="await_ready", job_ids=[...])` once with all outstanding IDs. On `polling_paused=true` leave the job in background recovery and end the turn.
+6. **Submit each ready shot** with `shot=<N>` and a stable key, other ready shots in the same response. Split first, then generate: never run the whole script as one take to see how it looks. When blocked, call `video_generate(action="await_ready")` once for this run’s batch; use explicit job_ids for earlier runs or a subset. On `polling_paused=true` leave the job in background recovery and end the turn.
 7. **Card 3**: words, picture text, action, duration and frame rate of each take (`references/quality.md`). One shot has exactly one current take; `:v2` supersedes `:v1`.
-8. **Compose, check, deliver** (`references/compose-timeline.md`). Use the accepted actual transcript for requested speech captions. Use `video_compose(action="await_ready", job_id=...)` once to receive its attached result.
+8. **Compose, check, deliver** (`references/compose-timeline.md`). Use the accepted actual transcript for requested speech captions. Use `video_compose(action="await_ready")` once to receive its attached result.
 
 ## What actually goes wrong
 

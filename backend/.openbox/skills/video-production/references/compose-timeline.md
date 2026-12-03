@@ -15,7 +15,7 @@ for both straight cuts and more elaborate edits:
    without a quote or fee comparison. If this composition scope is still unapproved, use `question` with
    `可以` / `改字幕或时间` / `换转场或动效`.
    Submit only within the approved composition scope; reuse an existing approval. Do not add a fee card.
-5. `submit` with a stable `idempotency_key` and call `await_ready` on that job_id for the attached cut. `credits=` on
+5. `submit` with a stable `idempotency_key` and call `await_ready` for the attached cut. Use a job_id to pick among multiple compositions. `credits=` on
    the completed result is what was actually recorded; report it, and read the
    `billing_mode=` line next to it: only `enforce` means the credits were deducted;
    `shadow` means metered only — say so instead of "已扣".
@@ -69,6 +69,17 @@ Unknown names are refused before submission — that is the tool saving money, n
 The backend checks the balance and records actual consumption. Do not estimate
 credits or compare plans by cost. Existing approval covers unchanged work;
 new creative scope requires a content decision, not a separate fee card.
+
+## Editing a delivered cut
+
+Use one-based shot and caption numbers. Send only the requested changes to
+`video_compose`. For example, `{"caption_times":[{"caption":2,"from_sec":4.2,"to_sec":5.8}]}`
+moves one subtitle. `{"remove_music":true}` removes the saved backing track.
+A picture trim uses `{"shot_trims":[{"shot":3,"in_sec":1.5}]}`.
+Set a shot's `volume` to zero to remove spoken recording instructions from
+an insert with no planned dialogue. To keep its ambience, use measured
+word times and choose a speech-free source interval. Other shots, speech
+and overlays are inherited from the selected master.
 
 ## Straight cuts
 

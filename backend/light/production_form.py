@@ -12,6 +12,7 @@ from light.production_music import MusicStyle, preference as music_preference
 from light.production_promotion import GUIDANCE as PROMOTION_GUIDANCE, PromotionBrief
 from light.video_tiers import VideoTier
 from video.providers.comfyui import MODEL as COMFYUI_H3
+from video.providers.jusuanhub import MODEL as JUSUANHUB_H3
 from video.storyboard_template import GALLERY_WISHES, promote_legacy_gallery_copy, recipe as gallery_recipe
 
 EntryId = Literal["video", "footage_edit", "menu", "poster"]
@@ -36,6 +37,8 @@ def finished_guided_action(action, parts, *, session=None):
         elif (entry == "video" and form.get("template") in wan_story.TEMPLATES
               and not (form.get("builtin_h3") or form.get("agent_recipe"))):
             allowed = {"light_wan_story"}
+        elif entry == "video" and action == "render":
+            allowed = {"video_compose"}
         elif entry == "poster":
             allowed = {"image_gen" if action == "render" else "light_production_form"}
         else:
@@ -310,6 +313,39 @@ def turn_action(session, user_message) -> str | None:
     return None
 
 
+async def active_render_steer(session, message, run_fence) -> bool:
+    """A human next-step input inherits only the render its driver actually claimed."""
+    from models.message import TextPart
+
+    run = (session.light_production or {}).get("run") or {}
+    if (getattr(session, "light_entry", None) != "video" or run.get("action") != "render"
+            or not run.get("id") or getattr(message, "role", None) != "user" or run_fence[0] != session.id):
+        return False
+    inbox_id = next((p.origin_ref.get("inbox_id") for p in message.parts if isinstance(p, TextPart)
+                     and p.origin == "human" and not p.synthetic and not p.ignored
+                     and p.origin_ref.get("entrypoint") == "session_prompt"), None)
+    if not inbox_id or inbox_id == run["id"]:
+        return False
+    from sqlalchemy import select
+    from db.base import get_db_session
+    from db.models.agent_inbox import AgentInboxItem
+
+    async with get_db_session() as db:
+        rows = (await db.scalars(select(AgentInboxItem).where(
+            AgentInboxItem.id.in_([run["id"], inbox_id]),
+            AgentInboxItem.session_id == session.id, AgentInboxItem.user_id == session.user_id,
+            AgentInboxItem.run_id == run_fence[1], AgentInboxItem.generation == run_fence[2],
+            AgentInboxItem.origin == "human", AgentInboxItem.state == "claimed",
+        ))).all()
+    claims = {row.id: row for row in rows}
+    guide, steer = claims.get(run["id"]), claims.get(inbox_id)
+    return bool(guide and steer and guide.delivery == "followup" and steer.delivery == "steer"
+                and (guide.origin_ref or {}).get("entrypoint") == "light_production"
+                and (guide.origin_ref or {}).get("action") == "render"
+                and (steer.origin_ref or {}).get("entrypoint") == "session_prompt"
+                and guide.turn_id == guide.message_id == steer.turn_id and steer.message_id == message.id)
+
+
 def restrict_guided_tools(tools, session, action):
     from light.example_gate import can_answer_card, example_entry
 
@@ -376,17 +412,19 @@ def production_instructions(session) -> str:
 
 
 def review_instruction(run: dict) -> str:
+    ambience = "no_speech 镜头默认关闭原声；要保留环境声时，复用转写确认所选区间无词。误读提示词时仅静音该段原声。"
     if run.get("perfect_film") is True:
         return (
             "本次开启完美成片。用 await_ready 取得后台逐段画面、对白和时间报告，检查所有片段。"
             "复用已有报告；确有遗漏时合并调用 footage_analyze(transcribe=true, word_times=true)。仅修复不合格镜头，再检查替换片段。"
-            "对白字幕用实际语音时间及确认的文字。检查完成后提交 IMS。"
+            "对白字幕用实际语音时间及确认的文字。检查完成后提交 IMS。" + ambience
         )
     return (
         "本次直接成片。每个规划镜头只提交一次，收到素材后直接按剧本剪入阿里云 IMS。"
-        "跳过所有生成片段与成片的内容审查、看片、抽帧验收、复核与补拍。"
-        "字幕使用确认台词及计划时间；需要精确时间只做字幕转写。"
-        "生成工具明确报告技术失败时才用原镜头键加 :retry:1（后续依次递增）重试；恢复时复用成功作业。"
+        "跳过画面抽帧验收与补拍。"
+        "有对白的镜头逐镜提交完整 spoken_line。合成前复用语音时码；合成提示缺少时只用 video_transcribe "
+        "为指定素材转写，并按返回的最短时长从无对白镜头调配。保留总时长、完整对白及对应字幕。"
+        "生成工具明确报告技术失败时才用原镜头键加 :retry:1（后续依次递增）重试；恢复时复用成功作业。" + ambience
     )
 
 
@@ -406,12 +444,18 @@ def edition_instruction(form: dict, action: str) -> str:
         pack = edition or (form.get("template") if h3_recipes.reference_files(form.get("template", "")) else None)
         reference = (f"需要动作参考时调用 video_generate(action=prepare_template, template_id={pack}) 获取本模板的动作或机位参考。按镜选取并保留当次商品外观。"
                      if pack else "从本次提供的素材或已生成原画取参考。按模板画幅与切点组织 IMS 时间线。")
+        model = run.get("video_model")
+        provider_direction = ""
+        if model == COMFYUI_H3:
+            provider_direction = "读取 comfyui-h3 Skill；锁版宣传镜头使用 h3_profile=poster。"
+        elif model == JUSUANHUB_H3:
+            provider_direction = "本次走星海云 H3 云端 API。按 video_generate(models) 的星海云参数提交，无需工作台 Skill 或工作流参数。"
         operation = (
             "用当前选定的视频模型和参数，把用户确认的剧本拍成完整广告。" + reference +
             "按需要使用图像生成、视频参考、首尾帧或原生对白，让角色和商品保持连续。"
             "中插与片尾宣传页先用本次商品图及核准文字生成原画，再用带字原画拍成镜头。"
-            "锁版宣传镜头首轮即用核准的带字原画作首尾帧；H3 使用 h3_profile=poster，固定机位并指定一处局部动态。"
-            "未给出价格时省略价格，用户指定的对白逐字使用。使用 ComfyUI H3 时先读取 comfyui-h3 Skill。"
+            "锁版宣传镜头首轮即用核准的带字原画作首尾帧，固定机位并指定一处局部动态。"
+            "未给出价格时省略价格，用户指定的对白逐字使用。" + provider_direction +
             "按素材依赖并行制作。只依赖原商品或模板素材的首帧、尾帧、海报在同一轮分别调用 image_gen。"
             f"每批最多 {image_batch_limit()} 个 image_gen。只有尾帧确实引用新首帧或共享边界图时才等它的资产 ID。"
             "每个镜头自己的素材通过文字、站姿和道具核对就提交。将已齐备的镜头提交与下一批独立出图放在同一轮。"
@@ -423,7 +467,7 @@ def edition_instruction(form: dict, action: str) -> str:
             "剪辑全程在 IMS 时间线上完成，包括图片运镜、黑场、剪切与声画同步。图片可直接作 shot，"
             "单独取用某镜原声时将其原视频交给 audio[].asset，设置音频入点和时间线位置。"
             "IMS 直接剪入带字宣传镜头并保留片段原声。宣传文字不能改用 IMS texts、captions 或 overlays 补入；"
-            "后台跟踪已提交镜头。还有素材或镜头能做就继续。需要等结果时，将尚待验收的 job_ids 一次交给 "
+            "后台跟踪已提交镜头。还有素材或镜头能做就继续。需要等结果时，省略 ID 等待本轮整批镜头："
             "video_generate(action=await_ready)。" + review_instruction(run)
 
         )
@@ -446,7 +490,7 @@ def edition_instruction(form: dict, action: str) -> str:
             )
     if recipe.get("reference_pack") == "gallery-stage":
         operation += "\n所选画廊素材包的表演参考（用户或作者另有要求时以其要求为准）：" + gallery_recipe()["performance"]
-        if action == "render" and run.get("video_model") in {None, COMFYUI_H3}:
+        if action == "render" and run.get("video_model") == COMFYUI_H3:
             operation += (
                 "\n画廊 H3 普通人物镜头默认用已核准的 first_frame，有收尾构图时一起传 last_frame。"
                 "演员、站位和商品外观已体现在原画时，video_generate 的 input_assets 只传这些关键帧，提示词用基础三段写法。"
@@ -591,13 +635,21 @@ def render_prompt(entry: str, form: dict, job_prefix: str, existing: list[dict])
     if entry == "video":
         tools = "video_generate, video_compose, image_gen, footage_analyze"
         task = (
-            "Generate new footage with video_generate. For each shot use only pertinent assets as references; "
+            "Follow the confirmed shot list. For crops, pans, zooms or holds on supplied photos, put the original "
+            "image asset directly in video_compose timeline.shots with duration_sec, fit and move; for a full "
+            "landscape photo use contain and backdrop=blur when requested. If every shot is a still edit, "
+            "go straight to video_compose. Skip generation, model lookup, H3 skill and per-shot validation. "
+            "Place each approved subtitle or title once in the timeline, keep caption-free intervals empty, "
+            "and preserve existing lettering in the photos. Generate new footage only for shots that require "
+            "new action or imagery. Keep editorial captions and titles out of generation prompts. "
+            "For generated shots use only pertinent assets as references; "
             "use video footage as a reference for structure/content, not as footage in the final edit. For a multi-shot "
             "remake, use selected images directly when suitable and reuse an existing shared identity image where available. "
             "Use one shared identity reference if a new one is necessary. Copy every asset ID "
             "verbatim from the current form or the actual tool output. Generate independent frames concurrently, up to "
-            "10 image_gen calls. Submit each shot by its own key when its assets are ready, alongside other ready work. "
-            "When blocked, use await_ready with all outstanding job IDs. Follow this render's review setting, then "
+            "10 image_gen calls. Submit independent ready shots together, each with its own key. Submit validates the request; "
+            "fix any concrete error it returns instead of running a separate validate for every shot. "
+            "When blocked, use await_ready without IDs to collect this run’s shots. Follow this render's review setting, then "
             "compose with video_compose on Aliyun IMS into one vertical MP4. Omit model/resolution "
             "to use the picked route. Use "
             "its advertised ratio/input options. If video reference is unsupported by the selected model, inspect it with "
@@ -635,14 +687,15 @@ def render_prompt(entry: str, form: dict, job_prefix: str, existing: list[dict])
             task += " A complete single shot may be attached directly."
         if (form.get("run") or {}).get("video_model") == COMFYUI_H3:
             task += (
-                " The selected local video route uses ComfyUI MiniMax H3. Load comfyui-h3 for prompt writing and reference roles. "
+                " Only when a shot needs generation, use the selected ComfyUI MiniMax H3 route and load "
+                "comfyui-h3 for prompt writing and reference roles. "
                 "For source-video timing or motion use reference_video, optionally with reference_image. "
                 "To match a speaker across shots, reuse their approved reference_audio with reference_image or reference_video, "
                 "binding its <Audio N> to the speaker and providing the new lines in native dialogue tags. "
                 "Use frame roles for actual opening or ending stills. When the active model routing supports it, "
                 "submit these together with reference_video to preserve both composition and motion."
             )
-        elif (form.get("run") or {}).get("video_model") == "JusuanHub-MiniMax-H3":
+        elif (form.get("run") or {}).get("video_model") == JUSUANHUB_H3:
             task += (
                 " The selected cloud tier uses fixed aspect ratios, 5–15 seconds, and a native audio track. "
                 "Use 9:16 for portraits. For wordless shots use no_speech=true and keep ambience. "
@@ -729,7 +782,7 @@ def render_prompt(entry: str, form: dict, job_prefix: str, existing: list[dict])
             if (form.get("run") or {}).get("creative_motion"):
                 tools += ", video_generate"
                 model = (form.get("run") or {}).get("video_model")
-                ratio = "9:16" if model in {COMFYUI_H3, "JusuanHub-MiniMax-H3"} else "adaptive"
+                ratio = "9:16" if model in {COMFYUI_H3, JUSUANHUB_H3} else "adaptive"
                 task += (
                     "When animation improves a cut, animate one graphic with video_generate. "
                     "Use the selected video tier: omit model/resolution, set duration=5, "
@@ -775,7 +828,7 @@ def render_prompt(entry: str, form: dict, job_prefix: str, existing: list[dict])
     promotion = PROMOTION_GUIDANCE if form.get("promotion_brief") else ""
     return (
         "I confirmed the current form and pressed Generate in the app. Start production now. "
-        f"{task} {promotion}{duration_direction(form)}Reveal {tools} with capability_search if necessary. You already have confirmation. "
+        f"{task} {promotion}{duration_direction(form)}Reveal only the tools needed for this edit from {tools} via capability_search if necessary. You already have confirmation. "
         "Do not ask another Question or use examples/settings from old turns. Use the current form below "
         "and the library example, if the owner selected one for this task. "
         f"Use stable idempotency keys under '{job_prefix}' with ':shot1', ':shot2' etc. and ':final' for composition. "

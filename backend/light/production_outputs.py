@@ -38,8 +38,8 @@ def edit_map(timeline, form):
     return result
 
 
-async def current_result_context(session):
-    """Give advanced chat the same owned final asset that the App displays."""
+async def current_result(session):
+    """Resolve the same owner-visible final version as the App."""
     from db.base import get_db_session
     from db.models.video_job import VideoJob
     from light.production import get
@@ -47,14 +47,22 @@ async def current_result_context(session):
     view = await get(session.user_id, session.workspace_id, session.id)
     output = view.get("output")
     if not output:
-        return ""
-    facts = {"asset_id": output["id"], "name": output["name"], "mime": output["mime"]}
+        return None, None
     async with get_db_session() as db:
         job = await db.scalar(select(VideoJob).where(
             VideoJob.session_id == session.id, VideoJob.user_id == session.user_id,
             VideoJob.output_asset_id == output["id"], VideoJob.status == "completed",
             VideoJob.kind.in_({"compose", "render"}),
         ).order_by(VideoJob.completed_at.desc()).limit(1))
+    return output, job
+
+
+async def current_result_context(session):
+    """Give advanced chat the same owned final asset that the App displays."""
+    output, job = await current_result(session)
+    if not output:
+        return ""
+    facts = {"asset_id": output["id"], "name": output["name"], "mime": output["mime"]}
     if job:
         facts.update(job_id=job.id, duration_sec=(job.result_data or {}).get("duration_sec")
                      or (job.request_data or {}).get("duration_sec"))

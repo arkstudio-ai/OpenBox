@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import Annotated, Literal
 
 from pydantic import Field
-from sqlalchemy import select
+from sqlalchemy import JSON, select, type_coerce
 
 from core.log import create_logger
 from core.timing import background_job_wait
@@ -69,9 +69,28 @@ async def _watch_segment(job_id: str) -> None:
             await asyncio.sleep(2 * POLL_SECONDS)
 
 
+async def current_batch(kind: Literal["segment", "compose"], ctx: ToolContext) -> list[str] | ToolResult:
+    """Freeze the jobs submitted by this owner, conversation and executing run."""
+    run_id = getattr(ctx, "run_id", None)
+    if run_id and ctx.session_id:
+        query = select(VideoJob.id).where(
+            VideoJob.user_id == ctx.user_id, VideoJob.session_id == ctx.session_id, VideoJob.kind == kind,
+            type_coerce(VideoJob.request_data, JSON)["submit_run_id"].as_string() == run_id,
+        ).order_by(VideoJob.created_at, VideoJob.id)
+        async with get_db_session() as db:
+            ids = list((await db.scalars(query)).all())
+        if ids and (kind == "segment" or len(ids) == 1):
+            return ids
+    return ToolResult(title="No unambiguous current batch",
+                      output="Use a job ID for an earlier run or to select a particular composition.",
+                      metadata={"error": True})
+
+
 async def wait_for_ready(kind: Literal["segment", "compose"], ids: Sequence[str],
-                         ctx: ToolContext, *, wait_seconds: float | None = None) -> list[VideoJob] | ToolResult:
+                         ctx: ToolContext, *, wait_seconds: float | None = None, wait_all: bool = False) -> list[VideoJob] | ToolResult:
     """Return all currently actionable receipts as soon as any requested job settles."""
+    from video.jobs import submission_unknown
+
     ids = list(dict.fromkeys(ids))
     query = select(VideoJob).where(VideoJob.user_id == ctx.user_id, VideoJob.session_id == ctx.session_id,
                                    VideoJob.kind == kind, VideoJob.id.in_(ids))
@@ -90,7 +109,7 @@ async def wait_for_ready(kind: Literal["segment", "compose"], ids: Sequence[str]
         watchers = []
         for key in ids:
             job = rows[key]
-            if job.status in TERMINAL or (job.status == "submitting" and not job.provider_task_id):
+            if job.status in TERMINAL or submission_unknown(job):
                 ready.append(job)
             else:
                 watcher = watch(job)
@@ -100,16 +119,16 @@ async def wait_for_ready(kind: Literal["segment", "compose"], ids: Sequence[str]
             from video import shot_review
             reviewed_ids = [job.id for job in ready if job.status == "completed"
                             and (job.request_data or {}).get("background_review")]
-            if not reviewed_ids:
-                return ready
-            states = await shot_review.states(ctx, reviewed_ids)
+            states = await shot_review.states(ctx, reviewed_ids) if reviewed_ids else {}
             if len(states) != len(reviewed_ids):
                 return ToolResult(title="Reviewed shot unavailable", output="A requested shot is no longer available in this conversation.",
                                   metadata={"error": True})
             ready = [job for job in ready if states.get(job.id) not in shot_review.PENDING]
             # A failed render or review is actionable right away. On the happy path
             # one tool return carries all requested reviews while the worker reads them as they land.
-            if len(ready) == len(ids) or any(states.get(job.id) != "ready" for job in ready):
+            if (len(ready) == len(ids) or (not wait_all and not reviewed_ids)
+                    or any(job.status != "completed" or (job.id in states and states[job.id] != "ready")
+                           for job in ready)):
                 return ready
         remaining = deadline - loop.time()
         if remaining <= 0:

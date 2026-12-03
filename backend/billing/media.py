@@ -347,17 +347,23 @@ async def precheck_compose(session_id: str | None) -> None:
     if billing_mode() != "enforce":
         return
     from db.base import get_db_session
-    from db.models.session import Session
-
     async with get_db_session() as db:
-        session = await db.get(Session, session_id or "")
-        if session is None:
-            raise BillingError("BILLING_SESSION_REQUIRED", "A billable session is required")
-        account = await lock_balance(db, session.workspace_id)
-        from billing.subscriptions import ensure_period_allowance
-        await ensure_period_allowance(db, account, datetime.now(timezone.utc))
-        if account.balance <= 0:
-            raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
+        await precheck_compose_in_tx(db, session_id)
+
+
+async def precheck_compose_in_tx(db, session_id: str | None) -> None:
+    if billing_mode() != "enforce":
+        return
+    from db.models.session import Session
+    from billing.subscriptions import ensure_period_allowance
+
+    session = await db.get(Session, session_id or "")
+    if session is None:
+        raise BillingError("BILLING_SESSION_REQUIRED", "A billable session is required")
+    account = await lock_balance(db, session.workspace_id)
+    await ensure_period_allowance(db, account, datetime.now(timezone.utc))
+    if account.balance <= 0:
+        raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
 
 
 #: How long an unsettled job keeps holding credits. Generation and compose
@@ -365,6 +371,29 @@ async def precheck_compose(session_id: str | None) -> None:
 HOLD_WINDOW = timedelta(hours=24)
 #: Job states whose charge has either landed or will never come.
 _NO_HOLD_STATUSES = ("completed", "failed", "cancelled", "transfer_failed")
+
+
+def holds_unsettled_job(excluded, recent_since):
+    """Both budgets retain a recent unresolved provider liability until settlement or expiry."""
+    from sqlalchemy import JSON, and_, func, or_, type_coerce
+    from db.models.video_job import VideoJob
+
+    result = type_coerce(VideoJob.result_data, JSON)
+    request = type_coerce(VideoJob.request_data, JSON)
+    outcome = result["submit_error"]["submission_outcome"].as_string()
+    unknown = and_(VideoJob.provider_task_id.is_(None), or_(
+        outcome == "ambiguous",
+        and_(outcome.is_(None), or_(
+            VideoJob.error.startswith("Submission outcome may be ambiguous;"),
+            and_(VideoJob.status == "cancelled", or_(VideoJob.error == "cancelled", VideoJob.error.startswith("cancelled locally"))),
+            and_(VideoJob.kind == "compose", VideoJob.status == "failed",
+                 request["client_token"].as_string().is_not(None),
+                 ~VideoJob.error.startswith("IMS Forbidden:"), ~VideoJob.error.startswith("IMS InvalidParameter"),
+                 ~VideoJob.error.startswith("IMS NotConfigured:"), ~VideoJob.error.startswith("not submitted:")),
+        )),
+    ))
+    return or_(VideoJob.status.not_in(excluded), and_(func.coalesce(VideoJob.started_at, VideoJob.created_at) >= recent_since,
+               or_(unknown, result["ims_settlement_pending"].as_boolean().is_(True))))
 
 
 def job_hold(job: Any) -> Decimal:
@@ -389,7 +418,7 @@ async def workspace_in_flight(db, workspace_id: str, *, exclude_job_id: str | No
     the balance alone says nothing about what is already committed: 11-11 a
     workspace with 252 credits passed seven concurrent 72-credit submits.
     """
-    from sqlalchemy import select
+    from sqlalchemy import func, select
 
     from billing.credit_cap import IN_FLIGHT_JOB_KINDS, SETTLE_KEY_PREFIX
     from db.models.billing import UsageEvent
@@ -399,8 +428,8 @@ async def workspace_in_flight(db, workspace_id: str, *, exclude_job_id: str | No
     since = datetime.now(timezone.utc).replace(tzinfo=None) - HOLD_WINDOW
     jobs = (await db.execute(
         select(VideoJob).join(Session, Session.id == VideoJob.session_id).where(
-            Session.workspace_id == workspace_id, VideoJob.created_at >= since,
-            VideoJob.kind.in_(IN_FLIGHT_JOB_KINDS), VideoJob.status.not_in(_NO_HOLD_STATUSES))
+            Session.workspace_id == workspace_id, func.coalesce(VideoJob.started_at, VideoJob.created_at) >= since,
+            VideoJob.kind.in_(IN_FLIGHT_JOB_KINDS), holds_unsettled_job(_NO_HOLD_STATUSES, since))
     )).scalars().all()
     jobs = [job for job in jobs if job.id != exclude_job_id]
     if not jobs:

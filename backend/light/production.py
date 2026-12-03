@@ -205,7 +205,8 @@ async def _require_reference(db, entry_id: str, example_id: str):
         return None
     if entry_id == "video" and example_id.startswith(video_templates.PREFIX):
         return await video_templates.resolve(db, example_id)
-    if not examples.is_production_reference(await db.get(LightExample, example_id), entry_id):
+    row = await db.get(LightExample, example_id)
+    if not examples.is_production_reference(row, entry_id) or not await examples.preview(row, refresh=True):
         raise LightError("LIGHT_PRODUCTION_EXAMPLE_UNAVAILABLE", "This reference example is unavailable.", 409)
 
 

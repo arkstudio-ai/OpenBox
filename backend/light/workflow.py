@@ -5,15 +5,31 @@ from agent.extensions import set_plugin_state
 from core.log import create_logger
 from light import production_form
 from light.video_language import render_output_language
+from video.providers.jusuanhub import MODEL as CLOUD_H3
 
 log = create_logger("light.workflow")
 
 
 class ProductionTurn:
-    def __init__(self, session, user_message):
+    def __init__(self, session, user_message, *, render_steer=False):
         self.session = session
-        self.action = production_form.turn_action(session, user_message)
+        self.user_message = user_message
+        self.render_steer = render_steer
+        self.action = "render" if render_steer else production_form.turn_action(session, user_message)
         self.compact_generated = self.action == "render" and getattr(session, "light_entry", None) == "video"
+        run = (session.light_production.get("run") or {}) if self.compact_generated else {}
+        self.cloud_route = ((CLOUD_H3, run.get("video_resolution") or getattr(session, "video_resolution", None))
+                            if run.get("video_model") == CLOUD_H3 else None)
+
+    async def prepare_turn(self, *, run_fence=None, grouped=False):
+        if self.action or not self.session or not getattr(self.session, "light_production", None):
+            return None
+        if run_fence and await production_form.active_render_steer(self.session, self.user_message, run_fence):
+            return ProductionTurn(self.session, self.user_message, render_steer=True)
+        if grouped:
+            return None
+        from light.finecut import FineCutTurn
+        return await FineCutTurn.for_message(self.session, self.user_message)
 
     @staticmethod
     def use_asset_references(session, origin_ref):
@@ -32,6 +48,15 @@ class ProductionTurn:
     def tools(self, tools, *, for_prompt=False):
         action = None if for_prompt else self.action
         allowed = production_form.restrict_guided_tools(tools, self.session, action)
+        if self.cloud_route:
+            from video.tools.guided import cloud_h3_tool
+            allowed = {name: cloud_h3_tool(tool) if tool.id == "video_generate" else tool
+                       for name, tool in allowed.items()}
+        if action == "render" and self.compact_generated and "video_compose" in allowed:
+            prefix = ((self.session.light_production or {}).get("run") or {}).get("job_prefix")
+            if prefix:
+                tool = allowed["video_compose"]
+                allowed = {**allowed, "video_compose": self._final_cut_tool(tool, f"{prefix}:final")}
         if len(allowed) == 1:
             name, tool = next(iter(allowed.items()))
             if tool.id in {"light_wan_story", "light_gallery"}:
@@ -41,6 +66,18 @@ class ProductionTurn:
         owned = "light_production_form" if action == "prepare" else "image_gen"
         return {name: self._poster_tool(tool, action) if tool.id == owned else tool
                 for name, tool in allowed.items()}
+
+    @staticmethod
+    def _final_cut_tool(tool, key):
+        # One App render authorizes one final. A later owner edit receives its own turn and key.
+        async def execute(args, ctx):
+            if args.get("action") in {"submit", "replace_music"} and args.get("idempotency_key") != key:
+                from tool.framework.tool import ToolResult
+                return ToolResult(title="Guided render has a fixed final key",
+                                  output=f"Use {key} for the confirmed cut. If already submitted, await its result.",
+                                  metadata={"error": True, "reason": "guided_final_key"})
+            return await tool.execute(args, ctx)
+        return replace(tool, execute=execute)
 
     @staticmethod
     def _poster_tool(tool, action):
@@ -66,7 +103,13 @@ class ProductionTurn:
         ctx.guided_video_render = self.compact_generated
         ctx.production_output_language = render_output_language(self.session)
         run = (self.session.light_production or {}).get("run") if self.compact_generated else None
+        set_plugin_state(ctx, "video.guided_cloud_route", self.cloud_route)
+        prefix = (run or {}).get("job_prefix")
+        set_plugin_state(ctx, "video.guided_final_key", f"{prefix}:final" if prefix else None)
         set_plugin_state(ctx, "video.target_duration", (run or {}).get("target_duration"))
+        form = self.session.light_production or {}
+        set_plugin_state(ctx, "video.protect_template_dialogue", self.compact_generated and bool(
+            form.get("template") or form.get("template_selected") or getattr(self.session, "light_example_id", None)))
 
     async def prompt(self, *, user_id, language, ctx, first_step, stable, include_language):
         from light.prompt import light_mode_fragment, output_language_line
@@ -88,6 +131,11 @@ class ProductionTurn:
             fragment += (f"\nThe app selected the {self.action} action for this step. "
                          "Use the saved form, examples and prior results as reference data.")
             parts.append(production_form.turn_instruction(self.session, self.action))
+            if self.render_steer:
+                parts.append("Continue the same render with the owner’s latest steering applied. Preserve already "
+                             "accepted jobs. Reuse existing owned footage explicitly selected by the owner in the "
+                             "timeline; do not regenerate that shot or retry its earlier job. Apply the saved "
+                             "dialogue timing checks before delivery.")
         return fragment, parts
 
     def settlement(self, parts):

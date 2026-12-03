@@ -223,18 +223,66 @@ async def _recover(database: Path, provider_url: str) -> dict:
     return final
 
 
+async def _ims_interruption(database: Path, provider_url: str, phase: str) -> dict:
+    from core import oss
+    from tool.tool import ToolContext
+    from video import ims_client
+    from video.tools.compose import VideoComposeArgs, execute_compose
+
+    await _open_database(database, create=phase == "ims-submit")
+    _patch_runtime(provider_url)
+    ctx = ToolContext(user_id=USER_ID, workspace_id="workspace", session_id="cut", run_id=phase)
+    class Bucket:
+        bucket = "mock-bucket"
+        host = "mock-bucket.oss-cn-shanghai.aliyuncs.com"
+    oss.get_oss = Bucket
+
+    async def accepted(**kwargs):
+        # The simulated provider has accepted the request. Kill the worker before
+        # its API call returns, leaving the job in the real submitting state.
+        job_id = json.loads(kwargs["user_data"])["openbox_job"]
+        with database.with_suffix(".receipts").open("a") as receipts:
+            receipts.write(json.dumps({"JobId": "paid-ims", "UserData": kwargs["user_data"],
+                                       "MediaURL": json.loads(kwargs["output_media_config"])["MediaURL"]}) + "\n")
+        print(RESULT_PREFIX + json.dumps({"pid": os.getpid(), "job_id": job_id}), flush=True)
+        os._exit(0)
+
+    ims_client.submit_media_producing_job = accepted
+    if phase == "ims-reconcile":
+        from datetime import timedelta
+        from db.models.video_job import VideoJob
+        from db.base import get_db_session
+        from video.compose_recovery import sweep
+
+        row = json.loads(database.with_suffix(".receipts").read_text())
+        async def lookup(action, params):
+            assert action == "ListMediaProducingJobs"
+            return {"MediaProducingJobList": [row]}
+        ims_client._rpc = lookup
+        async with get_db_session() as db:
+            original = await db.get(VideoJob, json.loads(row["UserData"])["openbox_job"])
+            original.updated_at = original.updated_at - timedelta(minutes=5)
+        assert await sweep() == 1
+    key = "ims-recover" if phase == "ims-reconcile" else phase
+    result = await execute_compose(VideoComposeArgs(
+        action="submit", idempotency_key=key, timeline={"shots": [
+            {"asset": f"oss://{Bucket.bucket}/assets/{USER_ID}/approved.mp4", "duration_sec": 4},
+        ]}), ctx)
+    return {"pid": os.getpid(), **result.metadata}
+
+
 async def _main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("phase", choices=("submit", "recover"))
+    parser.add_argument("phase", choices=("submit", "recover", "ims-submit", "ims-recover", "ims-reconcile"))
     parser.add_argument("--database", type=Path, required=True)
     parser.add_argument("--provider-url", required=True)
     args = parser.parse_args()
     _install_loopback_network_guard()
-    result = (
-        await _submit(args.database, args.provider_url)
-        if args.phase == "submit"
-        else await _recover(args.database, args.provider_url)
-    )
+    if args.phase.startswith("ims-"):
+        result = await _ims_interruption(args.database, args.provider_url, args.phase)
+    else:
+        worker = _submit if args.phase == "submit" else _recover
+        result = await worker(args.database, args.provider_url)
     from db.base import close_engine
 
     await close_engine()

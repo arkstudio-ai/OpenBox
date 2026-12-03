@@ -164,6 +164,7 @@ class ExposureSignals:
     workspace_id: str = ""
     only_standalone_video_jobs: bool = False
     opening_greeting: bool = False
+    workflow_direct: frozenset[str] | None = None
 
 
 def _normalized_schema(tool: ToolInfo) -> dict:
@@ -425,6 +426,12 @@ def portable_plan(
 ) -> ExposurePlan:
     """Plan direct/deferred definitions without performing any I/O."""
     eligible = set(catalog.entries)
+    if signals.workflow_direct is not None:
+        # The product supplies a fixed starting set. Reveals can only promote already eligible tools.
+        reasons = {name: "revealed" for name in eligible.intersection(revealed_ids)}
+        reasons.update(dict.fromkeys(eligible.intersection(requested_ids), "requested"))
+        reasons.update(dict.fromkeys(eligible.intersection(signals.workflow_direct), "resident"))
+        return _portable_selection(catalog, set(reasons), reasons, registered_intent_packs())
     direct: set[str] = set(AGENT_RESIDENT_IDS.get(agent_name, frozenset())) & eligible
     # A new text-only greeting needs no file or delegation schemas. Discovery and
     # active product packs below still expose tools if this workspace requires them.
@@ -523,6 +530,11 @@ def portable_plan(
                 direct.add(tool_id)
                 reasons[tool_id] = f"promoted:{position}"
 
+    return _portable_selection(catalog, direct, reasons, table)
+
+
+def _portable_selection(catalog, direct, reasons, table):
+    eligible = set(catalog.entries)
     direct_ids = tuple(sorted(direct))
     deferred_ids = tuple(sorted(eligible - direct))
     # A resident search definition with no deferred frontier is harmless, but

@@ -641,6 +641,7 @@ def get_engine() -> AsyncEngine:
 # small, explicit list beside the engine avoids reporting a healthy service
 # whose first session query will fail with UndefinedColumnError.
 _READINESS_SCHEMA: dict[str, frozenset[str]] = {
+    "video_compose_aliases": frozenset({"user_id", "key", "job_id", "intent_hash"}),
     # Settings writes use receipts and clocks even when semantic recall is
     # disabled. Do not advertise readiness before the additive migration.
     "memory_change_clocks": frozenset({"user_id", "revision", "updated_at"}),

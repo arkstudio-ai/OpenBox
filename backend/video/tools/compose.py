@@ -21,14 +21,14 @@ import asyncio
 import json
 from datetime import datetime, timezone
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from question.runtime import RunRevoked
 from core.log import create_logger
 from tool.framework.tool import ToolContext, ToolResult, define_tool
-from video import ims_client
+from video import compose_receipts, ims_client
 from video.ims_compiler import CompiledJob, TimelineCompileError, compile_ims
 from video.music_catalog import MusicSelection
 from video.timeline import Overlay, Shot, Timeline
@@ -76,7 +76,7 @@ class VideoComposeArgs(BaseModel):
             if self.action == "submit" and not self.idempotency_key:
                 raise ValueError("submit requires idempotency_key to prevent duplicate billing")
             return self
-        if not self.job_id:
+        if not self.job_id and self.action != "await_ready":
             raise ValueError(f"{self.action} requires job_id")
         return self
 
@@ -149,6 +149,8 @@ async def _resolve_shot_assets(timeline: Timeline, ctx: ToolContext, oss) -> Tim
             found = await track(item.library_id)
             if found is None:
                 raise ComposeRefusal(f"audio[{index}].library_id {item.library_id!r} is not in the music library")
+            if item.in_sec >= found.sec:
+                raise ComposeRefusal(f"audio[{index}]: the in point must be inside the library recording")
             audio.append(item.model_copy(update={"source_sec": found.sec}))
             continue
         url = _owned_oss_url(item.asset, ctx, oss)
@@ -165,6 +167,11 @@ async def _resolve_shot_assets(timeline: Timeline, ctx: ToolContext, oss) -> Tim
 
 async def _spoken_lines_by_key(keys: list[str], ctx: ToolContext) -> dict[str, str]:
     """OSS key → the line the presenter was generated saying (``video_generate`` ``spoken_line``)."""
+    from agent.extensions import plugin_state
+    if plugin_state(ctx, "video.protect_template_dialogue"):
+        from video.dialogue_cuts import template_spoken_lines
+        return await template_spoken_lines(keys, ctx)
+
     from sqlalchemy import select
 
     from db.base import get_db_session
@@ -177,7 +184,8 @@ async def _spoken_lines_by_key(keys: list[str], ctx: ToolContext) -> dict[str, s
         rows = (await db.execute(
             select(FileAsset.oss_key, VideoJob.request_data)
             .join(VideoJob, VideoJob.output_asset_id == FileAsset.id)
-            .where(FileAsset.user_id == ctx.user_id, FileAsset.oss_key.in_(keys), VideoJob.kind == "segment")
+            .where(FileAsset.user_id == ctx.user_id, FileAsset.oss_key.in_(keys),
+                   VideoJob.user_id == ctx.user_id, VideoJob.kind == "segment")
         )).all()
     return {key: str((data or {}).get("spoken_line") or "") for key, data in rows if (data or {}).get("spoken_line")}
 
@@ -236,6 +244,8 @@ async def _execute_schema() -> ToolResult:
 
     schema = Timeline.model_json_schema()
     rules = [
+        'For a saved cut use only the changes, for example {"caption_times":[{"caption":1,"from_sec":0.2,"to_sec":1.5}]} '
+        'or {"remove_music":true}. shot_trims uses one-based shot numbers. Omit unedited shots.',
         "units: seconds and canvas fractions (0..1); never pixels",
         "shots[].asset: an asset_id you own (from video_generate or share_file), or your own oss:// / OSS https object",
         "shots[].fit: cover (default, crops to fill) | contain (black bars) | fill (stretch); a landscape clip on a portrait canvas with cover is centre-cropped",
@@ -282,9 +292,72 @@ def _oss_or_refuse():
 
 
 async def _prepare_timeline(args: VideoComposeArgs, ctx: ToolContext, oss, *, inherited_music=None):
+    timeline, details = await _scored_timeline(args, ctx, oss, inherited_music=inherited_music)
+    from agent.extensions import plugin_state
+
+    if plugin_state(ctx, "video.protect_template_dialogue") and args.action in {"validate", "submit"}:
+        from video.dialogue_cuts import protect
+        timeline = await protect(timeline, ctx)
+        if "edit_timeline" in details:
+            # Music replacement must inherit the same corrected picture and caption windows.
+            edit = timeline.model_dump(mode="json")
+            details["edit_timeline"] = {**details["edit_timeline"], "shots": edit["shots"], "captions": edit["captions"]}
+    await _validate_source_windows(timeline, ctx)
+    return timeline, details
+
+
+async def _validate_source_windows(timeline: Timeline, ctx: ToolContext) -> None:
+    """Inspect measured source time after all trim, music and dialogue adjustments."""
+    from math import isfinite
+    from sqlalchemy import select
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+
+    windows = [(f"shots[{i}]", shot.asset, shot.in_sec, shot.duration_sec)
+               for i, shot in enumerate(timeline.shots)]
+    for i, overlay in enumerate(timeline.overlays):
+        stop = min(overlay.to_sec, timeline.duration_sec or overlay.to_sec)
+        if stop > overlay.from_sec:
+            windows.append((f"overlays[{i}]", overlay.asset, overlay.in_sec, stop - overlay.from_sec))
+    for i, clip in enumerate(timeline.audio):
+        if not clip.asset:
+            continue
+        # Check the source actually consumed by IMS. Library and explicit loops
+        # restart at in_sec; the renderer can also clamp a bed to the picture.
+        stop = clip.to_sec if clip.to_sec is not None else timeline.duration_sec
+        if stop is not None and timeline.duration_sec is not None:
+            stop = min(stop, timeline.duration_sec)
+        length = max(0.0, stop - clip.from_sec) if stop is not None else None
+        if clip.source_sec is not None and length is not None:
+            length = min(length, clip.source_sec - clip.in_sec)
+        windows.append((f"audio[{i}]", clip.asset, clip.in_sec, length))
+    by_key = {}
+    for label, asset, start, length in windows:
+        key = unquote(urlsplit(asset).path.lstrip("/"))
+        by_key.setdefault(key, []).append((label, start, length))
+    async with get_db_session() as db:
+        sources = (await db.execute(select(FileAsset.oss_key, FileAsset.meta).where(
+            FileAsset.user_id == ctx.user_id, FileAsset.workspace_id == ctx.workspace_id,
+            FileAsset.oss_key.in_(by_key), (FileAsset.mime.like("video/%") | FileAsset.mime.like("audio/%")),
+            FileAsset.is_deleted.is_(False),
+        ))).all()
+    for key, meta in sources:
+        duration = (meta or {}).get("duration_sec")
+        measured = isinstance(duration, (int, float)) and isfinite(duration) and duration > 0
+        for label, start, length in by_key[key]:
+            if measured and (start >= duration or (length is not None and start + length > duration + 0.001)):
+                raise ComposeRefusal(f"{label}: source trim exceeds the measured {duration:g}s recording. "
+                                    "Choose an in point and duration inside the source.")
+            if label.startswith("audio[") and (meta or {}).get("has_audio") is False:
+                raise ComposeRefusal(f"{label}: the selected source has no audio track.")
+
+
+async def _scored_timeline(args: VideoComposeArgs, ctx: ToolContext, oss, *, inherited_music=None):
     from video import bgm_library, music_catalog, netease_music
 
     parent = None
+    if args.timeline and args.timeline.keys() & {"shot_trims", "caption_times", "remove_music"}:
+        return await _prepare_saved_cut(args, ctx)
     if args.action == "replace_music":
         parent = await _replacement_source(args.job_id, ctx)
         previous = (parent.request_data or {}).get("soundtrack") or {}
@@ -362,7 +435,41 @@ async def _prepare_timeline(args: VideoComposeArgs, ctx: ToolContext, oss, *, in
     return final, {"edit_timeline": edit.model_dump(mode="json"), "soundtrack": soundtrack}
 
 
-async def _replacement_source(job_id: str | None, ctx: ToolContext):
+async def _prepare_saved_cut(args: VideoComposeArgs, ctx: ToolContext):
+    from agent.extensions import plugin_state
+    from video.trim import SavedCutEdit
+
+    if args.music:
+        raise ComposeRefusal("Use replace_music to choose a new soundtrack")
+    base = args.job_id or plugin_state(ctx, "video.edit_parent")
+    if args.idempotency_key:
+        existing = await video_jobs.existing_job_for_key(ctx, KIND, args.idempotency_key)
+        if existing:
+            original = (existing.request_data or {}).get("edit_parent_id")
+            if existing.session_id != ctx.session_id or not original or (args.job_id and original != args.job_id):
+                raise ComposeRefusal("This idempotency key already belongs to another edit")
+            base = original
+    parent = await _replacement_source(base, ctx, current_work=not base)
+    try:
+        patch = SavedCutEdit.model_validate(args.timeline)
+        timeline = patch.apply(parent.request_data["timeline"])
+    except ValueError as exc:
+        raise ComposeRefusal(str(exc)) from exc
+    data = {"edit_parent_id": parent.id}
+    soundtrack = parent.request_data.get("soundtrack")
+    if soundtrack and parent.request_data.get("edit_timeline"):
+        # The scored master has one extra backend-provenanced music bed;
+        # keep the corresponding unscored edit usable for future replacements.
+        edit = patch.apply(parent.request_data["edit_timeline"])
+        if patch.remove_music:
+            return edit, data
+        data.update(soundtrack=soundtrack, edit_timeline=edit.model_dump(mode="json"))
+    elif patch.remove_music:
+        timeline = timeline.model_copy(update={"audio": [clip for clip in timeline.audio if not clip.library_id]})
+    return timeline, data
+
+
+async def _replacement_source(job_id: str | None, ctx: ToolContext, *, current_work=False):
     from sqlalchemy import select
 
     from db.base import get_db_session
@@ -374,6 +481,19 @@ async def _replacement_source(job_id: str | None, ctx: ToolContext):
     )
     if job_id:
         query = query.where(VideoJob.id == job_id)
+    elif current_work:
+        from db.models.session import Session
+        from light import production
+
+        async with get_db_session() as db:
+            light_entry = await db.scalar(select(Session.light_entry).where(
+                Session.id == ctx.session_id, Session.user_id == ctx.user_id, Session.workspace_id == ctx.workspace_id))
+        if light_entry:
+            work = await production.get(ctx.user_id, ctx.workspace_id, ctx.session_id)
+            asset_id = (work.get("output") or {}).get("id")
+            if not asset_id:
+                raise ComposeRefusal("The current work has no completed composition")
+            query = query.where(VideoJob.output_asset_id == asset_id)
     async with get_db_session() as db:
         job = await db.scalar(query.order_by(VideoJob.completed_at.desc(), VideoJob.id.desc()).limit(1))
     if job is None or not (job.request_data or {}).get("timeline"):
@@ -388,7 +508,7 @@ async def _execute_validate(args: VideoComposeArgs, ctx: ToolContext) -> ToolRes
         _require_target_duration(timeline, ctx)
         compiled = _compile(timeline, output_url=f"https://{oss.host}/assets/{ctx.user_id}/validate/preview.mp4")
     except Exception as exc:
-        return ToolResult(title="Timeline rejected", output=_public(exc), metadata={"valid": False})
+        return ToolResult(title="Timeline rejected", output=_public(exc), metadata={"valid": False, "error": True})
     lines = ["valid=true", f"duration_sec={compiled.duration_sec}", f"shots={len(timeline.shots)}",
              f"captions={len(timeline.captions)}", f"texts={len(timeline.texts)}",
              f"output={timeline.canvas.width}x{timeline.canvas.height}"]
@@ -407,16 +527,33 @@ def _require_target_duration(timeline: Timeline, ctx: ToolContext) -> None:
 
 async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited_music=None) -> ToolResult:
 
-    try:
-        oss = _oss_or_refuse()
-        await _check_budget(ctx)
-        from billing.media import precheck_compose
+    from agent.extensions import plugin_state
 
-        await precheck_compose(ctx.session_id)
+    key = args.idempotency_key or ""
+    final_key = plugin_state(ctx, "video.guided_final_key")
+    if final_key and key != final_key:
+        return ToolResult(title="Composition refused", output=f"Use {final_key} for this guided cut.",
+                          metadata={"error": True})
+    intent = args.model_dump(mode="json", include={"action", "timeline", "music", "job_id"})
+    if inherited_music:
+        bed, credit = inherited_music
+        intent["inherited_music"] = [bed.model_dump(mode="json"), credit]
+    intent_hash = video_jobs.content_hash(intent)
+    try:
+        from db.base import get_db_session
+        async with get_db_session() as db:
+            alias = await compose_receipts.alias_job(db, ctx, key, intent_hash)
+        previous = alias or await video_jobs.existing_job_for_key(ctx, KIND, key)
+        if previous and previous.session_id != (ctx.session_id or None):
+            raise ComposeRefusal("This idempotency key is already in use in another conversation")
+        if previous and not compose_receipts.expired(previous) and (alias or (previous.request_data or {}).get("intent_hash") == intent_hash):
+            return await _status_result(previous, await video_jobs.job_asset(previous), ctx, is_wait=False, args=args,
+                                        title="Existing composition")
+        oss = _oss_or_refuse()
         timeline, music_data = await _prepare_timeline(args, ctx, oss, inherited_music=inherited_music)
         _require_target_duration(timeline, ctx)
     except Exception as exc:
-        return ToolResult(title="Composition refused", output=_public(exc))
+        return ToolResult(title="Composition refused", output=_public(exc), metadata={"error": True})
 
     # The output key is only known once the asset row exists, and the compiled
     # request (hence its hash and token) includes that key. So reserve first
@@ -425,28 +562,106 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
     # cannot replace the recording already submitted.
     resolved = timeline.model_dump(mode="json")
     style = music_data.get("music_style")
-    request_hash = video_jobs.content_hash(
-        {"timeline": args.timeline, "music_style": style, "track_id": args.music.track_id if args.music else None}
-        if style else resolved
-    )
+    hash_input = resolved
+    if style:
+        hash_input = {"timeline": args.timeline, "music_style": style, "track_id": args.music.track_id if args.music else None}
+    elif "edit_parent_id" in music_data:
+        hash_input = {"edit_parent_id": music_data["edit_parent_id"], "timeline": resolved}
+    request_hash = video_jobs.content_hash(hash_input)
+
+    async def admit(db):
+        from sqlalchemy import JSON, and_, or_, select, type_coerce
+        from db.models.file_asset import FileAsset
+        from db.models.video_job import VideoJob
+        from billing.media import precheck_compose_in_tx
+
+        alias = await compose_receipts.alias_job(db, ctx, key, intent_hash)
+        if alias:
+            return alias
+        if final_key:
+            # Older guided clients appended a retry suffix. Adopt the verified cut
+            # under its official delivery key without changing its paid job or OSS object.
+            legacy = (await db.scalars(select(VideoJob).where(
+                VideoJob.user_id == ctx.user_id, VideoJob.session_id == ctx.session_id, VideoJob.kind == KIND,
+                VideoJob.idempotency_key.startswith(final_key + ":retry:", autoescape=True),
+            ))).all()
+            live = [job for job in legacy if job.status in {"dispatching", "in_progress", "completed"}
+                    or video_jobs.submission_unknown(job)]
+            if live:
+                if len(live) != 1 or live[0].request_hash != request_hash:
+                    raise ComposeRefusal("Reconcile the earlier guided cut before submitting: " +
+                                         ", ".join(job.id for job in live))
+                return compose_receipts.adopt_guided(db, ctx, final_key, intent_hash, live[0])
+        if "edit_parent_id" in music_data:
+            parent = await db.get(VideoJob, music_data["edit_parent_id"])
+            if parent and _parse_timeline(parent.request_data["timeline"]) == timeline:
+                asset = await db.get(FileAsset, parent.output_asset_id) if parent.output_asset_id else None
+                if asset and asset.status == "ready" and not asset.is_deleted:
+                    return compose_receipts.bind(db, ctx, key, intent_hash, parent)
+                raise ComposeRefusal("The unchanged master is unavailable. Select a ready composition.")
+
+        # A dispatching reservation also covers the short interval before IMS receives the POST.
+        same_cut = VideoJob.request_hash == request_hash
+        if args.action == "submit" and (args.timeline or {}).get("shots") and not final_key:
+            # The same explicit cut can be resubmitted under a non-guided key that no
+            # longer triggers automatic scoring. The user input still identifies it.
+            same_cut = or_(same_cut, type_coerce(VideoJob.request_data, JSON)["intent_hash"].as_string() == intent_hash)
+        # Some older clients appended a retry suffix to the authorized final key.
+        base, separator, _ = key.partition(":final:")
+        if separator and base.startswith(f"light:{ctx.session_id}:"):
+            same_cut = or_(same_cut, VideoJob.idempotency_key == base + ":final")
+        unresolved = and_(VideoJob.provider_task_id.is_(None),
+                          VideoJob.status.in_(("dispatching", "submitting", "failed", "cancelled")))
+        match = unresolved
+        run_id = getattr(ctx, "run_id", None)
+        if run_id or "edit_parent_id" in music_data:
+            active = VideoJob.status.in_(("in_progress", "completed"))
+            if "edit_parent_id" not in music_data:
+                active = and_(active, type_coerce(VideoJob.request_data, JSON)["submit_run_id"].as_string() == run_id)
+            match = or_(unresolved, active)
+        candidates = await db.scalars(select(VideoJob).where(
+            VideoJob.user_id == ctx.user_id, VideoJob.session_id == (ctx.session_id or None), VideoJob.kind == KIND,
+            same_cut, match,
+        ).order_by(VideoJob.created_at.desc()))
+        for candidate in candidates:
+            if final_key and candidate.idempotency_key.startswith(f"light:{ctx.session_id}:"):
+                continue  # A separately approved production revision owns its own final output.
+            if (candidate.status in {"dispatching", "in_progress", "completed"}
+                    or video_jobs.submission_unknown(candidate) or compose_receipts.expired(candidate)):
+                if final_key:
+                    if run_id and (candidate.request_data or {}).get("submit_run_id") == run_id:
+                        return compose_receipts.adopt_guided(db, ctx, final_key, intent_hash, candidate)
+                    raise ComposeRefusal(f"Reconcile the matching earlier composition before submitting: {candidate.id}")
+                return compose_receipts.bind(db, ctx, key, intent_hash, candidate)
+        await _check_budget(ctx, db)
+        await precheck_compose_in_tx(db, ctx.session_id)
+        return None
+
+    request_data = {"timeline": resolved, **music_data, "intent_hash": intent_hash, "submit_run_id": getattr(ctx, "run_id", "")}
     try:
         job, asset, created = await video_jobs.create_pending_job(
             ctx=ctx, kind=KIND, idempotency_key=args.idempotency_key or "", model="ims",
-            prompt=None, request_data={"timeline": resolved, **music_data}, filename=args.filename or None,
-            request_hash=request_hash,
+            prompt=None, request_data=request_data, filename=args.filename or None,
+            request_hash=request_hash, admit_new=admit,
         )
-    except RuntimeError as exc:
-        return ToolResult(title="Composition refused", output=str(exc))
+    except Exception as exc:
+        return ToolResult(title="Composition refused", output=_public(exc), metadata={"error": True})
+    if not created and compose_receipts.expired(job):
+        reclaimed = await compose_receipts.transition(job, status="dispatching", asset_status="pending",
+            attempt=job.attempt + 1, request_data=request_data, result_data={}, completed_at=None, error=None)
+        if reclaimed:
+            job, created = reclaimed, True
+        else:
+            job = await video_jobs.owned_job(job.id, ctx, KIND)
     if not created:
         return await _status_result(job, asset, ctx, is_wait=False, args=args,
-                                    title="Composition already submitted with this idempotency_key")
+                                    title="Existing composition")
 
     try:
         compiled = _compile(timeline, output_url=f"https://{oss.host}/{asset.oss_key}")
     except Exception as exc:
-        await video_jobs.update_job(job.id, status="failed", error=_public(exc), completed_at=_now())
-        await video_jobs.mark_asset(asset.id, status="failed")
-        return ToolResult(title="Composition refused", output=_public(exc))
+        await compose_receipts.transition(job, status="failed", error=_public(exc), completed_at=_now(), asset_status="failed")
+        return ToolResult(title="Composition refused", output=_public(exc), metadata={"error": True})
 
     try:
         from autopilot import ledger as _autopilot
@@ -467,10 +682,8 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
                                     exclude_job_id=job.id), \
                 _credit_cap.reserve(ctx.session_id, step="compose", credits=_price.credits,
                                     note=f"{compiled.duration_sec}s {_price.tier}", exclude_job_id=job.id):
-            await video_jobs.update_job(job.id, request_data={
-                "timeline": resolved,
-                "submit_run_id": getattr(ctx, "run_id", ""),
-                **music_data,
+            claimed = await compose_receipts.transition(job, status="submitting", started_at=_now(), request_data={
+                **request_data,
                 "ims_timeline": compiled.timeline,
                 "output_media_config": compiled.output_media_config,
                 "client_token": compiled.client_token,
@@ -482,14 +695,19 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
                     "snapshot": _price.snapshot,
                 },
             })
+            if claimed is None:
+                current = await video_jobs.owned_job(job.id, ctx, KIND)
+                return await _status_result(current, asset, ctx, is_wait=False, args=args)
+            job = claimed
     except Exception as exc:
-        await video_jobs.update_job(job.id, status="failed", error=_public(exc), completed_at=_now())
-        await video_jobs.mark_asset(asset.id, status="failed")
-        return ToolResult(title="Composition refused", output=_public(exc), metadata={"job_id": job.id, "budget_stop": True})
+        await compose_receipts.transition(job, status="failed", error=_public(exc), completed_at=_now(), asset_status="failed")
+        return ToolResult(title="Composition refused", output=_public(exc), metadata={"job_id": job.id, "budget_stop": True, "error": True})
+    dispatched = False
     try:
         from trajectory.capture import service_scope, register_owned_media_inputs
         asset_urls = await register_owned_media_inputs(ctx, [shot.asset for shot in timeline.shots])
         async with service_scope(ctx, job=job, asset_urls=asset_urls):
+            dispatched = True
             provider_job_id = await ims_client.submit_media_producing_job(
                 timeline=json.dumps(compiled.timeline, ensure_ascii=False, separators=(",", ":")),
                 output_media_config=json.dumps(compiled.output_media_config, separators=(",", ":")),
@@ -501,10 +719,16 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
         await video_jobs.close_refused_submit(job.id, exc)
         raise
     except Exception as exc:
-        await video_jobs.update_job(job.id, status="failed", error=_public(exc), completed_at=_now())
-        await video_jobs.mark_asset(asset.id, status="failed")
-        return ToolResult(title="Composition submit failed", output=_public(exc), metadata={"job_id": job.id})
-    await video_jobs.update_job(job.id, status="in_progress", provider_task_id=provider_job_id, started_at=_now(), attempt=1)
+        outcome = "not_sent"
+        if dispatched:
+            outcome = "rejected" if ims_client.submission_refused(exc) else "ambiguous"
+        await compose_receipts.transition(job, status="failed", error=_public(exc), completed_at=_now(),
+            asset_status="pending" if outcome == "ambiguous" else "failed",
+            result_data={"submit_error": {"submission_outcome": outcome}})
+        job = await video_jobs.owned_job(job.id, ctx, KIND)
+        return await _status_result(job, asset, ctx, is_wait=False, args=args, title="Composition submit failed")
+    await compose_receipts.transition(job, status="in_progress", provider_task_id=provider_job_id,
+                                      attempt=max(job.attempt, 1))
     job = await video_jobs.owned_job(job.id, ctx, KIND)
     extra = [f"warning={w}" for w in compiled.warnings]
     from billing.footage import is_footage_session
@@ -525,20 +749,28 @@ async def _execute_job_action(args: VideoComposeArgs, ctx: ToolContext) -> ToolR
 
     job = await video_jobs.owned_job(args.job_id or "", ctx, KIND)
     if not job:
-        return ToolResult(title="Composition job not found", output="No owned composition job has that job_id.")
+        return ToolResult(title="Composition job not found", output="No owned composition job has that job_id.", metadata={"error": True})
     asset = await video_jobs.job_asset(job)
 
+    if video_jobs.submission_unknown(job):
+        return await _status_result(job, asset, ctx, is_wait=False, args=args)
+
+    if args.action == "cancel" and job.status == "dispatching":
+        return ToolResult(title="Composition dispatch in progress", output=f"Keep job_id={job.id} until dispatch settles.",
+                          metadata={"job_id": job.id, "status": job.status, "do_not_resubmit": True})
     if args.action == "cancel":
         if job.status in _TERMINAL:
             return ToolResult(title="Composition already finished", output="\n".join(job_lines(job, asset)),
                               metadata={"job_id": job.id, "status": job.status})
         # IMS has no cancel for producing jobs; the render may still complete
         # and land in OSS, but the job is closed and the asset stays hidden.
-        await video_jobs.update_job(job.id, status="cancelled", completed_at=_now(),
-                             error="cancelled locally; IMS cannot cancel a running composition")
-        await video_jobs.mark_asset(job.output_asset_id, status="failed")
+        cancelled = await compose_receipts.transition(job, status="cancelled", completed_at=_now(),
+            error="cancelled locally; IMS cannot cancel a running composition", asset_status="failed",
+            result_data={**(job.result_data or {}), "ims_settlement_pending": bool(job.provider_task_id)})
+        if cancelled:
+            return ToolResult(title="Composition cancelled", output="\n".join(job_lines(cancelled)))
         job = await video_jobs.owned_job(job.id, ctx, KIND)
-        return ToolResult(title="Composition cancelled", output="\n".join(job_lines(job)))
+        return await _status_result(job, await video_jobs.job_asset(job), ctx, is_wait=False, args=args)
 
     is_wait = args.action == "wait"
     from core.config import get_config
@@ -554,7 +786,7 @@ async def _execute_job_action(args: VideoComposeArgs, ctx: ToolContext) -> ToolR
             job = await poll_compose_job(job)
         except Exception as exc:
             return ToolResult(title="Composition status unavailable", output=_public(exc),
-                              metadata={"job_id": job.id, "status": job.status})
+                              metadata={"job_id": job.id, "status": job.status, "error": True})
         version = video_jobs.job_snapshot_version(job)
         if job.status in _TERMINAL or not is_wait:
             break
@@ -577,44 +809,60 @@ async def poll_compose_job(job):
     from video.job_recovery import _recovery_context
     async with service_scope(_recovery_context(job), job=job):
         state = await ims_client.get_media_producing_job(job.provider_task_id)
-    if state.status == "completed":
-        asset = await video_jobs.job_asset(job)
-        size = None
-        if asset:
-            try:
-                head = await get_oss().head(asset.oss_key)
-                size = int(head.get("size") or head.get("content_length") or 0) if head else None
-            except Exception as exc:  # the object is there per IMS; size is a nicety
-                log.info(f"compose {job.id}: head after IMS success failed: {type(exc).__name__}")
-            await video_jobs.mark_asset(asset.id, status="ready", size=size)
-        planned = (job.request_data or {}).get("duration_sec")
-        duration = state.duration_sec if state.duration_sec is not None else planned
-        credits = None
-        try:
-            from billing.media import settle_compose
-            canvas = ((job.request_data or {}).get("timeline") or {}).get("canvas") or {}
-            credits = await settle_compose(job, asset, width=int(canvas.get("width") or 720),
-                                           height=int(canvas.get("height") or 1280), duration_sec=duration)
-        except Exception as exc:  # billing must never strand a finished video
-            log.warning(f"compose {job.id}: settlement failed: {type(exc).__name__}: {exc}")
-        await video_jobs.update_job(job.id, expected_statuses={"in_progress"}, status="completed", completed_at=_now(),
-                             result_data={"media_url": state.media_url, "duration_sec": state.duration_sec,
-                                          "ims_status": state.raw_status,
-                                          "completion_delivery_pending": video_ready.managed(job),
-                                          "credits": _credits(credits) if credits is not None else None})
-    elif state.status == "failed":
-        changed = await video_jobs.update_job(job.id, expected_statuses={"in_progress"}, status="failed", completed_at=_now(),
-                             error=f"IMS {state.code or 'Failed'}: {(state.message or '')[:300]}",
-                             result_data={"ims_status": state.raw_status, "completion_delivery_pending": video_ready.managed(job)})
-        if changed:
-            await video_jobs.mark_asset(job.output_asset_id, status="failed")
-    else:
-        await video_jobs.update_job(job.id, expected_statuses={"in_progress"}, status="in_progress", result_data={"ims_status": state.raw_status})
-    if state.status in ("completed", "failed"):
-        await _notify_footage(job, state.status)
     from db.base import get_db_session
     from db.models.video_job import VideoJob
 
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, job.id)
+    pending = (job.result_data or {}).get("ims_settlement_pending")
+    if job.status != "in_progress" and not pending:
+        return job
+    if state.status not in {"completed", "failed"}:
+        if job.status == "in_progress" or pending:
+            await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,), result_data={**(job.result_data or {}), "ims_status": state.raw_status})
+        return job
+    asset = await video_jobs.job_asset(job)
+    size = None
+    completed = state.status == "completed"
+    if completed and asset and job.status == "in_progress":
+        try:
+            head = await get_oss().head(asset.oss_key)
+            size = int(head.get("size") or head.get("content_length") or 0) if head else None
+        except Exception as exc:
+            log.info(f"compose {job.id}: head after IMS success failed: {type(exc).__name__}")
+    if job.status == "in_progress":
+        result = {"media_url": state.media_url, "duration_sec": state.duration_sec, "ims_status": state.raw_status,
+                  "completion_delivery_pending": video_ready.managed(job), "ims_settlement_pending": completed}
+        changed = await compose_receipts.transition(job, status=state.status, completed_at=_now(), result_data=result,
+            error=None if completed else f"IMS {state.code or 'Failed'}: {(state.message or '')[:300]}",
+            asset_status="ready" if completed else "failed", size=size)
+        if changed:
+            await _notify_footage(changed, state.status)
+            job = changed
+        else:
+            async with get_db_session() as db:
+                job = await db.get(VideoJob, job.id)
+    if (job.result_data or {}).get("ims_settlement_pending"):
+        # IMS cannot stop an accepted render. A cancelled delivery stays hidden,
+        # while the original provider job is settled once by its billing key.
+        credits = None
+        if completed:
+            try:
+                from billing.media import settle_compose
+                canvas = ((job.request_data or {}).get("timeline") or {}).get("canvas") or {}
+                duration = state.duration_sec if state.duration_sec is not None else job.request_data.get("duration_sec")
+                credits = await settle_compose(job, asset, width=int(canvas.get("width") or 720),
+                                               height=int(canvas.get("height") or 1280), duration_sec=duration)
+            except Exception as exc:
+                log.warning(f"compose {job.id}: settlement pending: {type(exc).__name__}")
+                await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,))
+                return job
+        from sqlalchemy import JSON, type_coerce
+        data = {**(job.result_data or {}), "ims_settlement_pending": False, "ims_status": state.raw_status,
+                "credits": _credits(credits) if credits is not None else None}
+        await compose_receipts.transition(job, result_data=data, conditions=(
+            VideoJob.updated_at == job.updated_at,
+            type_coerce(VideoJob.result_data, JSON)["ims_settlement_pending"].as_boolean().is_(True),))
     async with get_db_session() as db:
         return await db.get(VideoJob, job.id)
 
@@ -643,6 +891,12 @@ async def _notify_footage(job, status: str) -> None:
 async def _status_result(job, asset, ctx: ToolContext, *, is_wait: bool, args: VideoComposeArgs,
                          title: str | None = None, extra: list[str] | None = None) -> ToolResult:
 
+    if video_jobs.submission_unknown(job):
+        return ToolResult(title="Composition needs reconciliation",
+                          output=f"job_id={job.id}\nsubmission_outcome=ambiguous\n"
+                                 "IMS acceptance is unconfirmed. Keep this job for reconciliation; do not resubmit.",
+                          metadata={"job_id": job.id, "status": job.status, "error": True, "outcome_unknown": True,
+                                    "submission_outcome": "ambiguous", "do_not_retry": True, "do_not_resubmit": True})
     workspace_path = None
     attached = False
     if job.status == "failed":
@@ -697,6 +951,13 @@ async def _status_result(job, asset, ctx: ToolContext, *, is_wait: bool, args: V
         "attached": attached, "still_running": still_running, "version": version,
         "retry_after_seconds": interval,
     }
+    if job.status == "completed" and metadata["asset_id"] and (attached or job.attached_message_id):
+        from agent.extensions import plugin_state
+        final_key = plugin_state(ctx, "video.guided_final_key")
+        if final_key and job.idempotency_key == final_key:
+            metadata["guided_action_finished"] = "render"
+    if job.status == "failed":
+        metadata["error"] = True
     if polling_paused:
         metadata.update({"polling_paused": True, "next_check_after_seconds": _DEFERRED_RECHECK_SECONDS, "do_not_resubmit": True})
     return ToolResult(title=title, output="\n".join(lines), metadata=metadata)
@@ -704,11 +965,10 @@ async def _status_result(job, asset, ctx: ToolContext, *, is_wait: bool, args: V
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
-async def _check_budget(ctx: ToolContext) -> None:
+async def _check_budget(ctx: ToolContext, db) -> None:
     from sqlalchemy import func, select
 
     from core.config import get_config
-    from db.base import get_db_session
     from db.models.video_job import VideoJob
 
     limit = int(get_config().video_compose.daily_job_limit or 0)
@@ -717,11 +977,10 @@ async def _check_budget(ctx: ToolContext) -> None:
     from datetime import timedelta
 
     since = _now() - timedelta(days=1)
-    async with get_db_session() as db:
-        used = int((await db.execute(
-            select(func.count()).select_from(VideoJob).where(
-                VideoJob.user_id == ctx.user_id, VideoJob.kind == KIND, VideoJob.created_at >= since)
-        )).scalar_one() or 0)
+    used = int((await db.execute(
+        select(func.count()).select_from(VideoJob).where(
+            VideoJob.user_id == ctx.user_id, VideoJob.kind == KIND, VideoJob.created_at >= since)
+    )).scalar_one() or 0)
     if used >= limit:
         raise ComposeRefusal(f"daily composition limit reached ({used}/{limit} in the last 24h); tell the user rather than retrying")
 
@@ -754,7 +1013,10 @@ async def execute_compose(args: VideoComposeArgs, ctx: ToolContext, *, inherited
     if args.action in {"submit", "replace_music"}:
         return await _execute_submit(args, ctx, inherited_music=inherited_music)
     if args.action == "await_ready":
-        jobs = await video_ready.wait_for_ready(KIND, [args.job_id], ctx, wait_seconds=args.wait_seconds)
+        ids = [args.job_id] if args.job_id else await video_ready.current_batch(KIND, ctx)
+        if isinstance(ids, ToolResult):
+            return ids
+        jobs = await video_ready.wait_for_ready(KIND, ids, ctx, wait_seconds=args.wait_seconds)
         if isinstance(jobs, ToolResult):
             return jobs
         job = jobs[0]
@@ -762,17 +1024,10 @@ async def execute_compose(args: VideoComposeArgs, ctx: ToolContext, *, inherited
     return await _execute_job_action(args, ctx)
 
 
-VIDEO_COMPOSE_DESCRIPTION = """\
-Compose a finished MP4 from shots you already own — transitions, styled \
-captions, animated banners — rendered on Aliyun IMS. Pass an OpenBox timeline (action="schema" gives the \
-exact format and the verified effect names) plus an idempotency_key. Set \
-music={track_id, cut_after, in_sec, volume} with the ID from music_search; \
-only track_id is required. Use action="replace_music" with music and an \
-idempotency_key to preserve all cuts of a completed composition in this chat. \
-job_id may be omitted to use the latest completed cut. Shots \
-reference asset_ids from video_generate or share_file; assets never leave the \
-account. Use action="validate" first: it is free and reports duration and \
-warnings. Then submit and use await_ready(job_id) once for the finished playable cut."""
+VIDEO_COMPOSE_DESCRIPTION = """Compose a finished MP4 from shots you already own — transitions, styled captions, animated banners — rendered on Aliyun IMS. validate is free; submit requires idempotency_key. \
+schema gives full timeline fields and examples. To edit a saved cut send only the requested changes: timeline={shot_trims?:[{shot,in_sec?,duration_sec?,volume?}], \
+caption_times?:[{caption,from_sec,to_sec}],remove_music?:bool}; numbers start at 1 on the current finished cut. \
+replace_music takes music.track_id. job_id selects an earlier cut. After submission await_ready() waits for this run’s cut."""
 
 video_compose_tool = define_tool(
     "video_compose",

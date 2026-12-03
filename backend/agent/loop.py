@@ -102,7 +102,7 @@ from agent.tools.runtime import (
 )
 from agent.tools.exposure_signals import collect_exposure_signals
 from agent.tools.exposure import continuation_ids, preferred_editor_id
-from agent.tools.step_catalogue import StepCatalogue, StepToolScope
+from agent.tools.step_catalogue import StepCatalogue, StepToolScope, TurnToolState
 from agent.tools.prompt_visibility import StepToolPrompt, build_tool_visibility_fragment
 from agent.model.retry import ContextOverflowError, is_context_overflow, is_retryable, retry_delay
 from agent.context.history import to_llm_messages as _to_llm_messages
@@ -319,8 +319,8 @@ class _Run:
         "step", "follow_through_nudge", "last_assistant_msg",
         "last_finished", "config", "device_locales",
         "inbox_accepted_at", "retry_choice", "session_model_id", "model_id",
-        "doom_loop_history", "fresh_reveals", "continued_tools", "reuse_tool_scope",
-        "used_tool_ids", "exposure_user", "context_stall", "run_id",
+        "doom_loop_history", "fresh_reveals", "continued_tools", "turn_tools",
+        "exposure_user", "context_stall", "run_id",
         "pressure",  # agent.context_pressure.ContextPressure: compaction counters and band
         "last_step_info", "inbox_turn_boundary_closed", "continuation",
         # set by _run_steps for each step
@@ -692,9 +692,8 @@ async def _start_run(r: _Run) -> bool:
             log.debug(f"Could not persist model fallback: {e}")
     r.doom_loop_history = []  # Track tool parts across steps for doom loop detection
     r.fresh_reveals = frozenset()
+    r.turn_tools = TurnToolState()
     r.continued_tools = frozenset()
-    r.reuse_tool_scope = None
-    r.used_tool_ids = set()
     r.exposure_user = None
     r.context_stall = ContextStallDetector()
     r.run_id = r.lease.run_id
@@ -1088,6 +1087,7 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
         run_id=r.lease.run_id, generation=r.lease.generation))
     allowed = r.kind_policy.view_tools(r.assistant_view) if r.assistant_view is not None else None
     scope = StepToolScope.for_step(r.session, r.last_user, r.inherited_authority, allowed, r.doom_loop_history)
+    scope = await scope.prepare_turn(r.last_user.id, r.turn_tools.workflows, r.step_request.msgs, run_fence=r.run_fence)
     eligible_tools = scope.tools(resolved.tools)
     portable = r.exposure_mode in {"portable", "native_auto"}
     prompt = await StepToolPrompt.prepare(
@@ -1124,6 +1124,8 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
             # Workspace scope for resident_tool_promotion.
             workspace_id=r.session.workspace_id,
         )
+    if getattr(scope.workflow, "initial_tool_ids", None) is not None:
+        signals = replace(signals, workflow_direct=scope.workflow.initial_tool_ids)
     if (portable and r.agent_name == "build" and len(r.step_request.msgs) == 1
             and is_plain_greeting(r.last_user) and r.session.kind == "normal"
             and not r.session.parent_id and not r.session.light_entry and not r.session.light_production):
@@ -1131,12 +1133,10 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
     reuse_scope = ((r.exposure_user.id, r.model_id)
                   if r.session.kind == "normal" and r.agent_name == "build" and r.exposure_mode == "portable"
                   else None)
-    if reuse_scope != r.reuse_tool_scope:
-        r.used_tool_ids.clear()
-        r.reuse_tool_scope = reuse_scope
+    r.turn_tools.reuse_for(reuse_scope)
     plan = functools.partial(
         assemble_tool_runtime, mode=r.exposure_mode, agent_name=r.agent_name, signals=signals,
-        used_tool_ids=frozenset(r.used_tool_ids), editor_id=preferred_editor_id(r.model_id, eligible_tools),
+        used_tool_ids=frozenset(r.turn_tools.used_ids), editor_id=preferred_editor_id(r.model_id, eligible_tools),
         synthetic_tools=synthetic_tools, exposure_config=r.config.tool_exposure,
     )
     catalogue = await StepCatalogue.prepare(
@@ -1258,6 +1258,8 @@ def _step_read_scope(r: _Run):
     """The step's read scope: a hard gate on history, logged whenever it changes within the step."""
     from agent.extensions import context_read_scope
     scope = context_read_scope(r.step_request.contributions)
+    if scope.history and (workflow := getattr(r.provider_step.catalogue.scope.workflow, "read_scope", None)):
+        scope = workflow
     if scope != r.step_request.read_scope_logged:
         r.step_request.read_scope_logged = scope
         (log.debug if scope.history else log.info)(
@@ -2374,11 +2376,11 @@ async def _apply_step_result(r: _Run) -> None:
     r.continued_tools = continuation_ids(
         provider_step.result.completed_tool_parts, (tool.id for tool in provider_step.tools.values()), r.continued_tools,
     )
-    if r.reuse_tool_scope is not None:
+    if r.turn_tools.reuse_scope is not None:
         for part in provider_step.result.completed_tool_parts:
             tool_id = getattr(part, "canonical_tool_id", None) or getattr(part, "tool", None)
             if tool_id in provider_step.catalogue.runtime.step_executable_ids:
-                r.used_tool_ids.add(tool_id)
+                r.turn_tools.used_ids.add(tool_id)
     # Older searches are still in the persisted reveal set, at ordinary priority.
     r.fresh_reveals = frozenset(r.ctx._capability_revealed_ids).difference(
         part.tool for part in provider_step.result.completed_tool_parts if getattr(part, "tool", None)

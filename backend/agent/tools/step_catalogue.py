@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from agent.extensions import ToolRestriction, reserved_tools, tool_restrictions, withheld_tools
@@ -17,6 +17,19 @@ from core.log import create_logger
 from tool.framework.tool import ToolContext, ToolInfo
 
 log = create_logger("agent.step_catalogue")
+
+
+@dataclass(slots=True)
+class TurnToolState:
+    """Reusable tool material for a run; owner input or model changes invalidate the respective scope."""
+    workflows: dict = field(default_factory=dict)
+    reuse_scope: tuple[str, str] | None = None
+    used_ids: set[str] = field(default_factory=set)
+
+    def reuse_for(self, scope):
+        if scope != self.reuse_scope:
+            self.used_ids.clear()
+            self.reuse_scope = scope
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +48,20 @@ class StepToolScope:
         active = tuple((rule, state) for rule in tool_restrictions() if (state := rule.state(history)))
         return cls(step_workflow(session, last_user), inherited, reserved_tools(session.kind),
                    withheld_tools(session), allowed, active)
+
+    async def prepare_turn(self, turn_id, cache, history=(), *, run_fence=None):
+        """Pin a product's chosen source/version through this input; steer opens a new scope."""
+        prepare = getattr(self.workflow, "prepare_turn", None)
+        if prepare is None:
+            return self
+        if turn_id not in cache:
+            cache.clear()
+            # The last user message alone is not the full request when the Inbox
+            # delivers two owner messages back-to-back before this model step.
+            index = next((i for i in range(len(history) - 1, -1, -1) if history[i].id == turn_id), None)
+            grouped = index is not None and index > 0 and history[index - 1].role == "user"
+            cache[turn_id] = await prepare(run_fence=run_fence, grouped=grouped)
+        return replace(self, workflow=cache[turn_id]) if cache[turn_id] is not None else self
 
     def tools(self, definitions: Mapping[str, ToolInfo], *, for_prompt: bool = False) -> dict[str, ToolInfo]:
         static = restrict_tools(definitions, self.inherited)
@@ -67,6 +94,10 @@ class StepCatalogue:
         with span("context.assemble_catalogue"):
             runtime = plan(eligible, resident_prompt_chars=prompt.chars)
         revealed = frozenset()
+        source_turn_id = getattr(scope.workflow, "source_turn_id", None)
+        if source_turn_id:
+            # A bounded edit inherits no continuation hints from a preceding workflow.
+            continued = ()
         if portable and not resolved.deferred:
             from session.internal_parts import get_valid_revealed_ids
 
@@ -78,6 +109,7 @@ class StepCatalogue:
                         catalog_generation=catalog.generation,
                         schema_digests={key: entry.schema_digest for key, entry in catalog.entries.items()},
                         catalogue_availability=resolved.catalogue_availability,
+                        **({"source_turn_id": source_turn_id} if source_turn_id else {}),
                     )
             except Exception as exc:
                 log.warning("Could not restore tool reveal state error_type=%s", type(exc).__name__)

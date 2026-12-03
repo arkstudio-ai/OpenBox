@@ -911,3 +911,35 @@ async def test_delivered_template_cut_consumes_only_its_own_late_receipt():
     assert await accept(scope) == (None, False)
     receipt, pending = await accept("another-project")
     assert receipt.created and pending
+
+
+async def test_await_current_batch_uses_owner_session_run_and_waits_for_all_segments(monkeypatch):
+    import asyncio
+    from tool.tool import ToolContext
+    from video import ready
+    from video.jobs import update_job
+    from video.tools.production import VideoGenerateArgs, execute_generate
+
+    ctx = ToolContext(user_id="owner", session_id="batch", run_id="run123")
+    owned = dict(session_id=ctx.session_id, user_id=ctx.user_id, request_data={"submit_run_id": ctx.run_id})
+    finished = await _insert_job(age_seconds=5, **owned, status="completed")
+    pending = await _insert_job(age_seconds=1, **owned)
+    for overrides in ({"session_id": "another-chat"}, {"user_id": "another-owner"},
+                      {"request_data": {"submit_run_id": "earlier"}}, {"kind": "compose"}):
+        await _insert_job(age_seconds=1, **{**owned, **overrides})
+    event = asyncio.Event()
+    monkeypatch.setattr(ready, "watch", lambda job: event.set())
+    monkeypatch.setattr(ready, "POLL_SECONDS", 0.01)
+    async def attached(*args, **kwargs):
+        return True
+    monkeypatch.setattr("video.jobs.attach_completed", attached)
+    args = VideoGenerateArgs(action="await_ready")
+    task = asyncio.create_task(execute_generate(args, ctx))
+    await asyncio.wait_for(event.wait(), 2)
+    assert not task.done()
+    await update_job(pending, status="completed")
+    result = await asyncio.wait_for(task, 2)
+    assert [r["job_id"] for r in result.metadata["jobs"]] == [finished, pending]
+    assert result.metadata["pending_job_ids"] == [] and not result.metadata.get("error")
+    ctx.run_id = ""
+    assert (await execute_generate(args, ctx)).metadata["error"]

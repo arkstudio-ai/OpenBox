@@ -108,7 +108,7 @@ async def example_preview(example_id: str, current_user: dict = Depends(get_curr
         except light_mode.LightError as exc:
             _raise(exc)
     row = await examples.get_active(example_id)
-    shown = examples.preview(row) if row is not None else None
+    shown = await examples.preview(row) if row is not None else None
     if shown is None:
         raise HTTPException(404, detail={"code": "LIGHT_EXAMPLE_NOT_FOUND", "message": "No such example"})
     return shown

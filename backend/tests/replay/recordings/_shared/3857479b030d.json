@@ -60,7 +60,7 @@
   "type": "function",
   "function": {
    "name": "capability_search",
-   "description": "Find eligible OpenBox capabilities whose full schemas are not visible yet. Search once with a concise task phrase or exact names; returned typed tools appear next step.",
+   "description": "Fetch OpenBox capabilities whose definitions are not supplied yet. When you know the names (for example from the built-in tool list), pass the tools the task will need in names, up to 5 in one call; each name is answered in one line and fetched definitions are supplied on the next step. Otherwise describe the capability in query.",
    "parameters": {
     "properties": {
      "query": {
@@ -78,6 +78,79 @@
       "type": "array"
      }
     },
+    "type": "object"
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "cron",
+   "description": {
+    "$lines": [
+     "Create, list, or manage scheduled tasks (cron jobs) for the current project.",
+     "",
+     "Actions:",
+     "  - add: Show a confirmation card for the exact name, schedule, task and optional template. A user approval creates it.",
+     "  - list: Show all cron jobs for this project",
+     "  - remove: Delete a cron job (requires job_id)",
+     "  - enable/disable: Toggle a cron job (requires job_id)",
+     "",
+     "Schedule formats:",
+     "  - Cron expression: \"0 9 * * *\" (daily at 9am), \"*/30 * * * *\" (every 30 min)",
+     "  - Interval: \"every 30m\", \"every 1h\", \"every 6h\"",
+     "",
+     "Recurring jobs may not fire more often than every 5 minutes. The job executes",
+     "automatically at the scheduled time and its result appears in this conversation;",
+     "runs that produce nothing noteworthy stay silent."
+    ]
+   },
+   "parameters": {
+    "properties": {
+     "action": {
+      "description": "Action to perform: add, list, remove, enable, or disable",
+      "enum": [
+       "add",
+       "list",
+       "remove",
+       "enable",
+       "disable"
+      ],
+      "type": "string"
+     },
+     "name": {
+      "default": "",
+      "description": "Name for the cron job",
+      "type": "string"
+     },
+     "schedule": {
+      "default": "",
+      "description": "Cron expression (e.g. '0 9 * * *') or interval like 'every 30m'",
+      "type": "string"
+     },
+     "timezone": {
+      "type": "string",
+      "description": "IANA timezone of the cron expression. Omit for the person's local time."
+     },
+     "task": {
+      "default": "",
+      "description": "The task prompt to execute on schedule",
+      "type": "string"
+     },
+     "template": {
+      "additionalProperties": true,
+      "type": "object",
+      "description": "marketing-autopilot budget authorisation (see autopilot/template.py); omit for ordinary tasks"
+     },
+     "job_id": {
+      "default": "",
+      "description": "Job ID to operate on",
+      "type": "string"
+     }
+    },
+    "required": [
+     "action"
+    ],
     "type": "object"
    }
   }
@@ -537,7 +610,7 @@
       "type": "string"
      },
      "job_ids": {
-      "description": "await_ready: outstanding shots in this conversation.",
+      "description": "await_ready: omit to wait for this run’s entire batch.",
       "items": {
        "maxLength": 96,
        "minLength": 1,
@@ -700,6 +773,120 @@
     },
     "required": [
      "action"
+    ],
+    "type": "object"
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "web_fetch",
+   "description": {
+    "$lines": [
+     "Fetches content from a specified URL and returns it in the requested format.",
+     "",
+     "- Takes a URL and optional format (text, markdown, html) as input",
+     "- Fetches the URL content and converts to requested format (text by default)",
+     "- Returns the content in the specified format",
+     "- Use this tool when you need to retrieve and analyze web content",
+     "",
+     "Usage notes:",
+     "  - The URL must be a fully-formed valid URL",
+     "  - Format options: \"text\" (default), \"markdown\", or \"html\"",
+     "  - This tool is read-only and does not modify any files",
+     "  - Results may be truncated if the content is very large (>50KB)",
+     "  - Redirects are followed; use the final URL when citing the page."
+    ]
+   },
+   "parameters": {
+    "properties": {
+     "url": {
+      "description": "URL to fetch",
+      "type": "string"
+     },
+     "format": {
+      "default": "text",
+      "description": "Output format: text, markdown, or html",
+      "type": "string"
+     },
+     "timeout": {
+      "default": 30,
+      "description": "Timeout in seconds",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "url"
+    ],
+    "type": "object"
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "web_search",
+   "description": {
+    "$lines": [
+     "Search the web for information. Returns search results with titles, URLs, and snippets.",
+     "",
+     "Usage tips:",
+     "- Use search_depth=\"basic\" (default) for everyday queries. Use \"advanced\" for complex research needing high relevance (costs 2x).",
+     "- Set topic=\"news\" for real-time events (politics, sports, breaking news). Use \"finance\" for market/financial data.",
+     "- Set time_range=\"day\" or \"week\" to find only recent results.",
+     "- Set include_answer=true when you need a quick summarized answer in addition to source links.",
+     "- For simple factual lookups, include_answer=true with max_results=3 is usually sufficient.",
+     "- For deep research, use search_depth=\"advanced\" with max_results=10 and review the full results."
+    ]
+   },
+   "parameters": {
+    "properties": {
+     "query": {
+      "anyOf": [
+       {
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "items": {
+         "minLength": 1,
+         "type": "string"
+        },
+        "maxItems": 6,
+        "minItems": 1,
+        "type": "array"
+       }
+      ],
+      "description": "One query, or up to six related queries searched together with a shared source limit."
+     },
+     "max_results": {
+      "default": 5,
+      "description": "Maximum distinct sources across the queries (1 to 20)",
+      "type": "integer"
+     },
+     "search_depth": {
+      "default": "basic",
+      "description": "Search depth: 'basic' (balanced), 'advanced' (highest relevance, 2x cost), 'fast' (lower latency), 'ultra-fast' (minimum latency). Only used with Tavily provider.",
+      "type": "string"
+     },
+     "topic": {
+      "default": "general",
+      "description": "Search topic: 'general', 'news' (real-time events), or 'finance'. Only used with Tavily provider.",
+      "type": "string"
+     },
+     "time_range": {
+      "type": "string",
+      "description": "Filter results by recency: 'day', 'week', 'month', or 'year'. Only used with Tavily provider."
+     },
+     "include_answer": {
+      "default": false,
+      "description": "Include an LLM-generated answer summarizing results. Only used with Tavily provider.",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "query"
     ],
     "type": "object"
    }

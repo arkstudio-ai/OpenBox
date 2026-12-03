@@ -39,6 +39,11 @@ from light.example_gate import skill_loaded as _real_skill_loaded  # noqa: E402 
 
 
 class _Oss:
+    host = "examples.invalid"
+
+    async def head_object_info(self, key):
+        return {"size": 100}
+
     def presign_get(self, key, expires_sec=3600, download_name=None, *, internal=False):
         return f"https://signed/{key}"
 
@@ -192,12 +197,12 @@ async def test_pick_prefers_the_conversations_scene_within_a_level():
 async def test_preview_signs_the_piece_and_a_still_of_it():
     image = await _example("poster", "海报样例")
     clip = await _example("footage_edit", "剪辑样例", mime="video/mp4")
-    shown = examples.preview(image)
+    shown = await examples.preview(image)
     assert shown["example_id"] == image.id and shown["title"] == "海报样例" and shown["mime"] == "image/png"
     assert shown["media_url"] == f"https://signed/assets/u/{image.id}/final.png"
     assert shown["poster_url"].endswith("?image/resize,w_720/format,jpg/quality,q_85")
-    assert examples.preview(clip)["poster_url"].endswith("?video/snapshot,t_1000,f_jpg,w_720,m_fast,ar_auto")
-    assert examples.preview(await _example("poster", "空", outputs=[])) is None
+    assert (await examples.preview(clip))["poster_url"].endswith("?video/snapshot,t_1000,f_jpg,w_720,m_fast,ar_auto")
+    assert await examples.preview(await _example("poster", "空", outputs=[])) is None
 
 
 def test_last_pick_is_remembered_per_entry_and_scene():
@@ -806,7 +811,7 @@ async def test_an_example_counts_for_its_entry_only_with_a_piece_of_the_entrys_k
     # The card shows clips only; the prompt's own pick leaves the misfiled picture out too.
     assert [r.id for r in await examples.candidates("video", "dish", "food", "noodle")] == [clip.id, mixed.id]
     assert [r.id for r in await examples.pick("video", "food", "noodle", scene="dish")] == [clip.id, text_only.id, mixed.id]
-    assert examples.preview(clip)["poster_url"].endswith("?video/snapshot,t_1000,f_jpg,w_720,m_fast,ar_auto")
+    assert (await examples.preview(clip))["poster_url"].endswith("?video/snapshot,t_1000,f_jpg,w_720,m_fast,ar_auto")
     # The other way round: a clip filed under 做菜单 is not a menu example.
     assert examples.fits_entry(await _example("menu", "视频误放", mime="video/mp4")) is False
 

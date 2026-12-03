@@ -33,7 +33,11 @@ from tool.tool import ToolContext
 
 class FixtureObjects:
     def __init__(self):
+        self.host = f"{uuid4().hex}.invalid"
         self.keys = {}
+
+    async def head_object_info(self, key):
+        return {"size": self.keys[key]} if key in self.keys else None
 
     def presign_get(self, key, *_):
         return f"https://media.invalid/{key}"
@@ -308,9 +312,27 @@ async def test_historical_examples_remain_classified_and_selectable(scenario):
         await db.flush()
         db.add(MediaTemplateImport(id=example_id, example_id=example_id))
     client = scenario.client
-    response = await client.get("/api/media-templates?entry_id=poster&scene=opening")
+    # An imported active example without its object must also reject a stale selection.
+    root = "/api/media-templates?entry_id=poster&scene=opening"
+    assert example_id not in (await client.get(root)).text
+    assert (await client.get(f"/api/light/examples/{example_id}/preview")).status_code == 404
+    session = (await client.post("/api/light/productions", json={"entry_id": "poster"})).json()
+    stale = await client.patch(f"/api/light/productions/{session['session_id']}",
+                               json={"revision": session["revision"], "reference_example_id": example_id})
+    assert stale.status_code == 409
+    # A repaired example is checked under its new object key immediately.
+    async with get_db_session() as db:
+        row = await db.get(LightExample, example_id)
+        row.outputs = [{"oss_key": "legacy/fixed.png", "mime": "image/png"}]
+    scenario.objects.keys["legacy/fixed.png"] = 200
+    response = await client.get(root)
     assert response.status_code == 200
     assert example_id in response.text
+    # Removing the preview after the buyer loaded the list must fail on selection.
+    del scenario.objects.keys["legacy/fixed.png"]
+    stale = await client.patch(f"/api/light/productions/{session['session_id']}",
+                               json={"revision": session["revision"], "reference_example_id": example_id})
+    assert stale.status_code == 409
     response = await client.get("/api/media-templates?entry_id=menu")
     assert example_id not in response.text
 
@@ -335,3 +357,23 @@ async def test_admin_can_create_children_for_all_entries(scenario):
     reset = {"scenes": {entry["id"]: entry["scenes"] for entry in original["entries"]},
              "industries": original["industries"]}
     assert (await client.put("/api/admin/examples/taxonomy", json=reset, headers=admin)).status_code == 200
+
+
+async def test_temporary_storage_outage_does_not_hide_or_cache_a_valid_preview(monkeypatch):
+    from unittest.mock import AsyncMock
+    from core.oss import OssError
+    from light import examples
+
+    objects = FixtureObjects()
+    probe = AsyncMock(side_effect=[OssError(503, "ServiceUnavailable"), {"size": 100}, None])
+    monkeypatch.setattr(objects, "head_object_info", probe)
+    monkeypatch.setattr("core.oss.get_oss", lambda: objects)
+    row = SimpleNamespace(id="poster", entry_id="poster", title="Poster",
+                          outputs=[{"oss_key": "poster.png", "mime": "image/png"}])
+    assert await examples.preview(row)
+    assert await examples.preview(row)
+    assert await examples.preview(row)
+    assert probe.await_count == 2
+    assert await examples.preview(row, refresh=True) is None
+    assert await examples.preview(row) is None
+    assert probe.await_count == 3

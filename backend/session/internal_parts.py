@@ -1034,6 +1034,7 @@ async def get_valid_revealed_ids(
         "available", "stale", "unavailable"
     ] = "available",
     now: datetime | None = None,
+    source_turn_id: str | None = None,
 ) -> frozenset[str]:
     """Validate and prune semantic reveals against the current eligible set.
 
@@ -1065,7 +1066,7 @@ async def get_valid_revealed_ids(
                 # Ownership is still checked, but no ledger/projection write is
                 # allowed while the remote catalogue is unknown.
                 return frozenset()
-            if catalogue_availability == "stale":
+            if catalogue_availability == "stale" or source_turn_id:
                 # A last-known-good snapshot may safely restore only the
                 # intersection already present in the durable projection. It
                 # must not delete a newer generation written by another
@@ -1081,6 +1082,13 @@ async def get_valid_revealed_ids(
                 revealed = agent_state.get("revealed")
                 if not isinstance(revealed, dict):
                     return frozenset()
+                # A scoped workflow reads only its own discoveries. Its small catalogue must
+                # never prune the ledger of the wider conversation or recall a prior edit.
+                origin_ids = None
+                if source_turn_id:
+                    origin_ids = set(await db.scalars(select(Message.id).where(
+                        Message.parent_id == source_turn_id, Message.session_id == session_id,
+                        Message.user_id == user_id, Message.role == "assistant")))
                 valid = set()
                 for tool_id, record in revealed.items():
                     expected_digest = normalized_digests.get(tool_id)
@@ -1093,6 +1101,7 @@ async def get_valid_revealed_ids(
                         expected_digest is not None
                         and expires is not None
                         and expires > current
+                        and (origin_ids is None or record.get("origin_message_id") in origin_ids)
                         and record.get("schema_digest") == expected_digest
                     ):
                         valid.add(tool_id)

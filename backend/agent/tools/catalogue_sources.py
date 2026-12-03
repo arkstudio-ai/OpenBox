@@ -11,6 +11,9 @@ class StepWorkflow:
 
     active = False
     compact_generated = False
+    # An explicitly bound workflow may narrow the history and initial tool catalogue.
+    read_scope = None
+    initial_tool_ids = None
 
     def tools(self, tools, *, for_prompt=False):
         return tools

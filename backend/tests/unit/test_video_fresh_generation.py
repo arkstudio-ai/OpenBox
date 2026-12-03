@@ -353,3 +353,26 @@ async def test_final_clip_is_a_durable_delivery_choice_outside_the_paid_request(
     retry = await vp.execute_generate(generation.args, ctx)
     assert retry.metadata["job_id"] == job.id and retry.metadata["idempotent_reuse"]
     assert len(generation.calls) == 1 and b"final_clip" not in generation.calls[0].content
+
+
+async def test_explicit_ambience_is_local_edit_metadata_with_the_legacy_request_identity(generation):
+    from video import jobs
+
+    ctx = await _context()
+    silent = generation.args.model_copy(update={"no_speech": True})
+    first = await vp.execute_generate(silent, ctx)
+    job = await jobs.owned_job(first.metadata["job_id"], ctx, "segment")
+    assert job.request_data["no_speech"] is True
+    await _complete(first, ctx)
+    plain = generation.args.model_copy(update={"idempotency_key": "second:take1:shot1"})
+    second = await vp.execute_generate(plain, ctx)
+    ordinary = await jobs.owned_job(second.metadata["job_id"], ctx, "segment")
+    assert "no_speech" not in ordinary.request_data
+    assert job.request_hash == ordinary.request_hash and job.prompt_hash == ordinary.prompt_hash
+    assert generation.calls[0].content == generation.calls[1].content
+
+    # A deployed caller retrying an older key cannot retroactively invent an editorial policy.
+    reused = await vp.execute_generate(plain.model_copy(update={"no_speech": True}), ctx)
+    assert reused.metadata["job_id"] == ordinary.id
+    assert len(generation.calls) == 2
+    assert "no_speech" not in (await jobs.owned_job(ordinary.id, ctx, "segment")).request_data

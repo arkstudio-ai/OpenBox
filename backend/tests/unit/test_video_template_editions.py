@@ -244,6 +244,9 @@ def test_gallery_pace_is_scoped_to_the_selected_reference_pack(monkeypatch):
     assert "h3_profile=poster" in render and "3 个 image_gen" in render and "word_times=true" in render
     assert "input_assets 只传这些关键帧" in render
     assert "reference_video、reference_audio 或 reference_image" in render
+    form["run"]["video_model"] = "JusuanHub-MiniMax-H3"
+    cloud = production_form.edition_instruction(form, "render")
+    assert "星海云" in cloud and "comfyui-h3" not in cloud and "h3_profile" not in cloud
     form["run"]["video_model"] = "other-model"
     assert "input_assets 只传这些关键帧" not in production_form.edition_instruction(form, "render")
 

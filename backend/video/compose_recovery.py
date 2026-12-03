@@ -37,34 +37,67 @@ async def sweep() -> int:
 
     if db_base._engine is None:
         return 0
-    from sqlalchemy import select
+    from sqlalchemy import JSON, and_, func, or_, select, type_coerce
 
     from db.base import get_db_session
     from db.models.video_job import VideoJob
     from video.tools.compose import KIND, poll_compose_job
 
     now = datetime.now(timezone.utc)
+    from video import compose_receipts, ims_client
+    request = type_coerce(VideoJob.request_data, JSON)
+    result = type_coerce(VideoJob.result_data, JSON)
+    cutoff = now - timedelta(seconds=STALE_AFTER_SECONDS)
+    advanced = 0
+    async with get_db_session() as db:
+        reservations = (await db.scalars(select(VideoJob).where(
+            VideoJob.kind == KIND, VideoJob.status == "dispatching", VideoJob.provider_task_id.is_(None),
+            request["client_token"].as_string().is_(None), VideoJob.updated_at < cutoff,
+        ).order_by(VideoJob.updated_at).limit(MAX_JOBS_PER_SWEEP))).all()
+        uncertain = (await db.scalars(select(VideoJob).where(
+            VideoJob.kind == KIND, VideoJob.provider_task_id.is_(None), VideoJob.updated_at < cutoff,
+            func.coalesce(VideoJob.started_at, VideoJob.created_at) >= now - timedelta(days=LOOKBACK_DAYS),
+            request["client_token"].as_string().is_not(None),
+            or_(VideoJob.status.in_(("dispatching", "submitting")),
+                and_(VideoJob.status.in_(("failed", "cancelled")), or_(
+                    result["submit_error"]["submission_outcome"].as_string() == "ambiguous",
+                    result["submit_error"]["submission_outcome"].as_string().is_(None)))),
+        ).order_by(VideoJob.updated_at).limit(MAX_JOBS_PER_SWEEP))).all()
+    for job in reservations:
+        if await compose_receipts.expire_reservation(job, cutoff):
+            advanced += 1
+    for job in uncertain:
+        # One sweep owns the lookup interval. A miss never authorizes another POST.
+        claimed = await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,))
+        if claimed and video_jobs.submission_unknown(claimed):
+            try:
+                task_id = await ims_client.find_receipt(claimed)
+                if task_id and await compose_receipts.recover_identity(claimed, task_id):
+                    advanced += 1
+            except Exception as exc:
+                log.warning("IMS receipt lookup %s: %s", job.id, type(exc).__name__)
     async with get_db_session() as db:
         rows = (await db.execute(
             select(VideoJob).where(
                 VideoJob.kind == KIND,
-                VideoJob.status == "in_progress",
+                or_(VideoJob.status == "in_progress",
+                    result["ims_settlement_pending"].as_boolean().is_(True)),
                 VideoJob.provider_task_id.isnot(None),
                 VideoJob.updated_at < now - timedelta(seconds=STALE_AFTER_SECONDS),
                 VideoJob.updated_at >= now - timedelta(days=LOOKBACK_DAYS),
             ).order_by(VideoJob.updated_at.asc()).limit(MAX_JOBS_PER_SWEEP)
         )).scalars().all()
 
-    advanced = 0
     for job in rows:
         try:
             refreshed = await poll_compose_job(job)
-            if refreshed is not None and refreshed.status != "in_progress":
+            if job.status == "in_progress" and refreshed is not None and refreshed.status in {"completed", "failed"}:
                 advanced += 1
                 log.info(f"Recovered stranded composition {job.id} to {refreshed.status}")
                 await wake_for(refreshed)
         except Exception as exc:
             log.debug(f"compose recovery for {job.id} failed: {type(exc).__name__}")
+            await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,))
     # A crash after IMS settled but before the grouped tool attached its output
     # leaves a completed job outside the in-progress scan. Only recover an approved full cut.
     from light.wan_story import VERSION

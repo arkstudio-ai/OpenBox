@@ -49,7 +49,8 @@ def _create_current_schema(connection, *, missing_internal_column: str | None = 
     connection.exec_driver_sql("CREATE TABLE kv_store (key VARCHAR PRIMARY KEY, value TEXT, updated_at DATETIME)")
     from db.models.memory_protocol import MemoryChangeClock, MemoryWriteReceipt, MemoryExperience
     from db.models.file_asset import FileAsset
-    for model in (MemoryChangeClock, MemoryWriteReceipt, MemoryExperience, FileAsset):
+    from db.models.video_job import VideoComposeAlias
+    for model in (MemoryChangeClock, MemoryWriteReceipt, MemoryExperience, FileAsset, VideoComposeAlias):
         model.__table__.create(connection)
     from db.models.media_template import (
         MediaTemplate, MediaTemplateEdition, MediaTemplateImport, MediaTemplateReview,

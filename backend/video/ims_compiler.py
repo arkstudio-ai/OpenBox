@@ -348,11 +348,16 @@ def _audio_clips(index: int, item: AudioClip, timeline: Timeline, total: float |
 
     period = (item.source_sec - item.in_sec) if item.source_sec else None
     seams: list[float] = []
-    if period:
-        at = item.from_sec + period
-        while at < end - _EPS:
+    if period is not None:
+        # IMS needs one clip per repetition. Bound both precision and expansion
+        # here because a library lookup can fill in the length after parsing.
+        if period <= 0 or (end - item.from_sec) / period > 1000:
+            problems.append(f"{where}: choose an in point and a loop length that fits the recording")
+            return []
+        n = 1
+        while (at := item.from_sec + n * period) < end - _EPS:
             seams.append(at)
-            at += period
+            n += 1
         if seams and end - seams[-1] < _LOOP_MIN_TAIL_SEC:
             end = seams.pop()  # a few seconds of the song again sound like a mistake: end it there
     ducks = _duck_spans(timeline.captions, item.from_sec, end) if item.duck_under_captions else []
@@ -383,9 +388,16 @@ def _audio_clips(index: int, item: AudioClip, timeline: Timeline, total: float |
         clip = {**media, "TimelineIn": _sec(a), "TimelineOut": _sec(b), "Out": _sec(src_in + b - a)}
         if src_in:
             clip["In"] = _sec(src_in)
-        effects = _audio_effects(item.duck_volume if ducked else item.volume, min(fade_in, half), min(fade_out, half))
+        effects = _audio_effects(min(item.volume, item.duck_volume) if ducked else item.volume, min(fade_in, half), min(fade_out, half))
         clips.append({**clip, "Effects": effects} if effects else clip)
     return clips
+
+
+def audible_audio_windows(item: AudioClip, timeline: Timeline):
+    """Source intervals that IMS will play, including its loop, trim and ducking rules."""
+    for clip in _audio_clips(0, item, timeline, timeline.duration_sec, None, [], []):
+        if not any(e.get("Type") == "Volume" and e.get("Gain") == 0 for e in clip.get("Effects", [])):
+            yield float(clip.get("In", 0)), float(clip.get("Out", "inf"))
 
 
 def _audio_effects(volume: float, fade_in: float, fade_out: float) -> list[dict[str, Any]]:

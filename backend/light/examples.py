@@ -14,6 +14,8 @@ prompt section holds that one example only (docs/plans/LIGHT_EXAMPLE_PICK_PLAN.m
 """
 from __future__ import annotations
 
+import asyncio
+import time
 from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Iterable
@@ -273,7 +275,33 @@ def title_translations(row) -> dict[str, str]:
             if lang in {"zh-CN", "en-US", "vi-VN"} and isinstance(value, str) and value.strip()}
 
 
-def preview(row) -> dict | None:
+_preview_objects: OrderedDict[tuple[str, str], tuple[float, bool]] = OrderedDict()
+
+
+async def _preview_exists(oss, key: str, *, refresh: bool) -> bool:
+    from core.oss import OssError
+
+    identity = (oss.host, key)
+    cached = _preview_objects.get(identity)
+    if not refresh and cached and time.monotonic() < cached[0]:
+        return cached[1]
+    try:
+        exists = await oss.head_object_info(key) is not None
+    except OssError as exc:
+        if exc.status and exc.status < 500 and exc.status != 429:
+            raise
+        log.warning("light examples: transient preview check failure: %s", exc.code)
+        return cached[1] if cached else True
+    # A repaired object reappears after a short interval; signed links are still
+    # issued fresh. Storage errors are never cached as a missing object.
+    _preview_objects[identity] = (time.monotonic() + (300 if exists else 30), exists)
+    _preview_objects.move_to_end(identity)
+    if len(_preview_objects) > 1024:
+        _preview_objects.popitem(last=False)
+    return exists
+
+
+async def preview(row, *, refresh=False) -> dict | None:
     """``{example_id, title, mime, media_url, poster_url}`` for the card; None without a piece or without OSS.
 
     ``poster_url`` is a still the bucket renders on the signed GET itself: the
@@ -288,10 +316,12 @@ def preview(row) -> dict | None:
     try:
         from core.oss import get_oss
         oss = get_oss()
+        if not await _preview_exists(oss, key, refresh=refresh):
+            return None
         media = oss.presign_get(key, PREVIEW_SECONDS)
         poster = oss._presign("GET", key, PREVIEW_SECONDS, subresource={"x-oss-process": process})
     except Exception as exc:
-        log.warning("light examples: preview not signed example=%s error=%s", row.id, type(exc).__name__)
+        log.warning("light examples: preview unavailable example=%s error=%s", row.id, type(exc).__name__)
         return None
     return {"example_id": row.id, "title": row.title, "mime": mime, "media_url": media, "poster_url": poster,
             **({"duration_sec": duration} if (duration := video_duration(row)) else {}),
@@ -313,29 +343,37 @@ def is_production_reference(row, entry_id: str) -> bool:
     return bool(row is not None and row.status == "active" and row.entry_id == entry_id and _shown_output(row))
 
 
+async def previews(rows):
+    items = []
+    for offset in range(0, len(rows), 8):
+        batch = rows[offset:offset + 8]
+        shown = await asyncio.gather(*(preview(row) for row in batch))
+        items.extend((row, card) for row, card in zip(batch, shown, strict=True) if card is not None)
+    return items
+
+
 async def production_previews(entry_id: str) -> list[dict]:
     from light.taxonomy import refresh
 
     tax = await refresh()
     rows = sorted(await _active(entry_id), key=lambda row: (row.rating, row.created_at, row.id), reverse=True)
     if entry_id not in {"menu", "poster", "video"}:
-        return [shown for row in rows if (shown := preview(row)) is not None]
+        return [shown for _, shown in await previews(rows)]
 
     order = {scene: index for index, scene in enumerate(tax.scene_ids(entry_id))}
     rows.sort(key=lambda row: order.get(row.scene, len(order)))
-    previews = []
-    for row in rows:
-        shown = preview(row)
-        if shown is None or (entry_id == "video" and row.scene not in order):
+    result = []
+    for row, shown in await previews(rows):
+        if entry_id == "video" and row.scene not in order:
             continue
         scene = row.scene if row.scene in order else None
-        previews.append({
+        result.append({
             **shown,
             "scene": scene,
             "scene_label": tax.scene_label(entry_id, scene) if scene else "",
             "tags": row.tags or [],
         })
-    return previews
+    return result
 
 
 async def production_fragment(session, *, look_context=None) -> str:

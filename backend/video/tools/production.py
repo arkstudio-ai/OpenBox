@@ -158,7 +158,7 @@ class VideoGenerateArgs(BaseModel):
     template_id: str | None = Field(default=None, min_length=1, max_length=64)
     job_id: str | None = Field(default=None, max_length=96)
     job_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=96)]] = Field(
-        default_factory=list, max_length=200, description="await_ready: outstanding shots in this conversation.")
+        default_factory=list, max_length=200, description="await_ready: omit to wait for this run’s entire batch.")
     idempotency_key: str | None = Field(default=None, min_length=3, max_length=180, description=(
         "Reuse on retry; change only for a requested fresh take."
     ))
@@ -229,11 +229,7 @@ class VideoGenerateArgs(BaseModel):
 
     @model_validator(mode="after")
     def _required_by_action(self):
-        if self.action == "models":
-            return self
-        if self.action == "await_ready":
-            if not (self.job_ids or self.job_id):
-                raise ValueError("await_ready requires outstanding job_ids or one job_id")
+        if self.action in {"models", "await_ready"}:
             return self
         if self.action == "prepare_template":
             if not self.template_id:
@@ -704,7 +700,14 @@ async def _resolve_open_submission(
     requested_model = (args.model or "").strip()
     requested_resolution = (args.resolution or "").strip()
     session_row, selected_model, selected_resolution = await video_model_card.session_state(ctx)
-    if video_model_card.unattended(session_row, getattr(ctx, "session_id", "")):
+    from agent.extensions import plugin_state
+    guided_choice = plugin_state(ctx, "video.guided_cloud_route")
+    if guided_choice:
+        model, resolution = guided_choice
+        if ((requested_model and requested_model != model)
+                or (requested_resolution and requested_resolution != resolution)):
+            raise _RequestError("This render uses the model and resolution confirmed in the App. Omit both.")
+    elif video_model_card.unattended(session_row, getattr(ctx, "session_id", "")):
         # Nobody can answer a card: the session's pick if any, else the caller's.
         if selected_model and requested_model and requested_model != selected_model:
             raise _RequestError(
@@ -777,27 +780,40 @@ async def _resolve_open_submission(
     if getattr(declared, "channel", "") == "runninghub" and args.input_assets and not args.ratio:
         ratio = "adaptive"
     duration = settings.default_duration if duration_arg is None else duration_arg
-    generate_audio = (
-        settings.default_generate_audio if args.generate_audio is None else args.generate_audio
-    )
-    watermark = settings.default_watermark if args.watermark is None else args.watermark
+    audio_default = True if guided_choice else settings.default_generate_audio
+    watermark_default = False if guided_choice else settings.default_watermark
+    generate_audio = audio_default if args.generate_audio is None else args.generate_audio
+    watermark = watermark_default if args.watermark is None else args.watermark
     prompt, spoken_line = resolve_spoken_line(
         args.prompt or "", spoken_line=args.spoken_line, no_speech=args.no_speech,
         generate_audio=bool(generate_audio),
         native_dialogue=getattr(declared, "channel", "") == "comfyui",
     )
-    run = ((getattr(session_row, "light_production", None) or {}).get("run") or {}) if getattr(ctx, "guided_video_render", False) else {}
+    form = (getattr(session_row, "light_production", None) or {}) if getattr(ctx, "guided_video_render", False) else {}
+    run = form.get("run") or {}
     output_language = getattr(ctx, "production_output_language", "") or run.get("output_language")
     if output_language:
         language_value = json.dumps(output_language, ensure_ascii=False)
-        direction = f"Language of all visible copy and any spoken lines: {language_value}. "
-        marker = "integrated_multimodal_description:"
-        if marker in prompt:
+        if run and not any(form.get(k) for k in ("template", "template_ref", "builtin_h3", "agent_recipe")):
+            # Editorial captions belong to the IMS timeline. A language name in a
+            # silent reference shot can itself be rendered as lettering by H3.
+            direction = "Preserve lettering in the reference artwork. Do not add subtitles, titles or other lettering. "
+            if spoken_line:
+                direction += f"Spoken dialogue language: {language_value}. "
+        else:
+            direction = f"Language of all visible copy and any spoken lines: {language_value}. "
+        marker = next((field for field in ("integrated_multimodal_description:", "detailed_description:")
+                       if field in prompt), None)
+        if marker:
             prompt = prompt.replace(marker, marker + " " + direction, 1)
         else:
             prompt = direction + prompt
     if args.final_clip and (args.shot is not None or getattr(ctx, "guided_video_render", False)):
         raise _RequestError("A production shot is source material. Omit final_clip and continue with the approved edit.")
+    active_run = (getattr(session_row, "light_production", None) or {}).get("run") or {}
+    if (not run and active_run.get("job_prefix")
+            and (args.idempotency_key or "").startswith(active_run["job_prefix"] + ":shot")):
+        run = active_run
     if run.get("perfect_film") is False and args.action == "submit" and run.get("job_prefix"):
         # One stable slot per shot makes concurrent/resumed direct submissions idempotent.
         suffix = (args.idempotency_key or "").removeprefix(run["job_prefix"] + ":")
@@ -805,11 +821,23 @@ async def _resolve_open_submission(
         if (not (args.idempotency_key or "").startswith(run["job_prefix"] + ":") or not match
                 or (args.shot and args.shot != int(match[1]))):
             raise _RequestError(f"Direct assembly uses {run['job_prefix']}:shotN (N is the shot number). Reuse its existing job.")
+        base = f"{run['job_prefix']}:shot{match[1]}"
         if match[2]:
+            from db.base import get_db_session
+            from db.models.video_job import VideoJob
+            from sqlalchemy import or_
+
             attempt = int(match[2])
-            previous = run["job_prefix"] + ":shot" + match[1] + (f":retry:{attempt-1}" if attempt > 1 else "")
-            prior = await video_jobs.existing_job_for_key(ctx, "segment", previous)
-            if not prior or prior.status not in {"failed", "cancelled"}:
+            previous = base if attempt == 1 else f"{base}:retry:{attempt-1}"
+            async with get_db_session() as db:
+                attempts = (await db.scalars(select(VideoJob).where(
+                    VideoJob.user_id == ctx.user_id, VideoJob.session_id == ctx.session_id, VideoJob.kind == "segment",
+                    or_(VideoJob.idempotency_key == base, VideoJob.idempotency_key.startswith(base + ":retry:", autoescape=True)),
+                ))).all()
+            for job in attempts:
+                if video_jobs.submission_unknown(job):
+                    raise _UncertainShot(job)
+            if not any(job.idempotency_key == previous and job.status in {"failed", "cancelled"} for job in attempts):
                 raise _RequestError("A technical retry requires the preceding shot attempt to have failed. Reuse the existing shot.")
     h3_profile = None
     if getattr(declared, "channel", "") == "comfyui":
@@ -1088,11 +1116,16 @@ async def _execute_models(ctx: ToolContext, scope: str) -> ToolResult:
     config = get_config()
     unavailable = await _recently_unavailable_models(config)
     from video.tools.model_card import default_choice
-    chosen = await _session_video_model_id(ctx)
+    from agent.extensions import plugin_state
+    guided_choice = plugin_state(ctx, "video.guided_cloud_route")
+    chosen = guided_choice[0] if guided_choice else await _session_video_model_id(ctx)
     default = None if chosen else default_choice(config)
-    only_model = (chosen or default.model) if scope == "selected" else None
+    only_model = (chosen or default.model) if guided_choice or scope == "selected" else None
     lines = _model_capability_lines(config, unavailable, only_model=only_model)
-    if chosen:
+    if guided_choice:
+        lines = [line for line in lines if not line.startswith("default_model=")]
+        lines.insert(0, f"person_selected_model={chosen} resolution={guided_choice[1] or 'provider default'}")
+    elif chosen:
         lines.insert(1, f"person_selected_model={chosen}")
     else:
         lines.insert(1, f"conversation_video_model={default.model} {default.resolution} (default; the first "
@@ -1186,7 +1219,7 @@ async def _execute_validate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRe
         return ToolResult(
             title="This request would be rejected",
             output=generation.public_error(exc),
-            metadata={"valid": False, **({"frame_validation": True} if isinstance(exc, FrameValidationError) else {})},
+            metadata={"valid": False, "error": True, **({"frame_validation": True} if isinstance(exc, FrameValidationError) else {})},
         )
 
     duration = approved["duration"]
@@ -1333,7 +1366,19 @@ async def _execute_attach(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResu
     return result
 
 
-async def _run_rejected_submission(ctx: ToolContext, target: Any):
+class _UncertainShot(Exception):
+    def __init__(self, job):
+        self.job = job
+
+
+def _direct_shot_key(key, session_id):
+    match = re.fullmatch(r"(light:.+:shot[1-9]\d*)(?::retry:[1-9]\d*)?", key or "")
+    if match and match[1].startswith(f"light:{session_id}:"):
+        return match[1]
+    return None
+
+
+async def _run_rejected_submission(ctx: ToolContext, target: Any, key: str = ""):
     """Stop key/parameter retries after rejection or an uncertain RunningHub POST.
 
     This is scoped to the server-owned run, user, session, model and route.
@@ -1343,11 +1388,21 @@ async def _run_rejected_submission(ctx: ToolContext, target: Any):
     from db.base import get_db_session
     from db.models.video_job import VideoJob
     from video.providers.router import provider_route_fingerprint
-    from sqlalchemy import JSON, type_coerce
+    from sqlalchemy import JSON, and_, or_, type_coerce
 
     run_id = getattr(ctx, "run_id", "")
     if not run_id or not ctx.session_id:
         return None
+    outcome = type_coerce(VideoJob.result_data, JSON)["submit_error"]["submission_outcome"].as_string()
+    blocks = outcome.in_(["rejected", "ambiguous"])
+    # Direct assembly assigns a separate paid operation to every storyboard slot.
+    shot_key = _direct_shot_key(key, ctx.session_id)
+    if shot_key:
+        same_shot = or_(VideoJob.idempotency_key == shot_key,
+                        VideoJob.idempotency_key.startswith(shot_key + ":retry:", autoescape=True))
+        unavailable = type_coerce(VideoJob.result_data, JSON)["submit_error"]["unavailable"].as_string()
+        blocks = or_(and_(outcome == "rejected", unavailable.is_not(None)),
+                     and_(outcome.in_(["rejected", "ambiguous"]), same_shot))
     async with get_db_session() as db:
         return (await db.execute(select(VideoJob).where(
             VideoJob.user_id == ctx.user_id,
@@ -1358,7 +1413,7 @@ async def _run_rejected_submission(ctx: ToolContext, target: Any):
             VideoJob.provider_task_id.is_(None),
             type_coerce(VideoJob.request_data, JSON)["submit_run_id"].as_string() == run_id,
             type_coerce(VideoJob.request_data, JSON)["provider_route_fingerprint"].as_string() == provider_route_fingerprint(target),
-            type_coerce(VideoJob.result_data, JSON)["submit_error"]["submission_outcome"].as_string().in_(["rejected", "ambiguous"]),
+            blocks,
         ).order_by(VideoJob.created_at.desc()).limit(1))).scalar_one_or_none()
 
 
@@ -1461,7 +1516,8 @@ def _unavailable_lines(detail: dict) -> list[str]:
     return lines
 
 
-def _rejected_submission_result(job_id: str, detail: dict, *, blocked: bool = False) -> ToolResult:
+def _rejected_submission_result(job, detail: dict, *, blocked: bool = False) -> ToolResult:
+    job_id = job.id
     ambiguous = detail.get("submission_outcome") == "ambiguous"
     unavailable = bool(detail.get("unavailable")) and not ambiguous
     lines = [f"job_id={job_id}", "status=failed",
@@ -1470,9 +1526,11 @@ def _rejected_submission_result(job_id: str, detail: dict, *, blocked: bool = Fa
         lines += _unavailable_lines(detail)
     else:
         lines.append(
-            "do_not_resubmit=true; stop this assistant run and report the error. "
-            "Do not change the prompt, model or idempotency key to retry. "
-            + ("An operator must check the RunningHub task history before a new paid attempt."
+            ("do_not_resubmit=true; stop this shot and report the error. Other approved shots may continue. "
+             if _direct_shot_key(job.idempotency_key, job.session_id) else
+             "do_not_resubmit=true; stop this assistant run and report the error. ")
+            + "Do not change the prompt, model or idempotency key to retry. "
+            + ("An operator must check the provider task history before a new paid attempt."
                if ambiguous else "A new user turn may retry after the configuration or request is corrected.")
         )
     return ToolResult(
@@ -1522,6 +1580,8 @@ async def _execute_list(ctx: ToolContext) -> ToolResult:
         fields.append(f"shown_in_chat={'true' if shown else 'false'}")
         if ready and request.get("final_clip"):
             fields.append("delivery=final_card_shown" if shown else "delivery=final_card_pending")
+        if video_jobs.submission_unknown(job):
+            fields.extend(["submission_outcome=ambiguous", "do_not_resubmit=true"])
         lines.append(" ".join(fields))
         lines.extend(_reuse_origin_lines(job))
         prompt = " ".join(str(job.prompt or "").split())
@@ -1531,7 +1591,7 @@ async def _execute_list(ctx: ToolContext) -> ToolResult:
         if job.status == "failed" and job.error:
             lines.append("  error=" + str(job.error)[:200])
         rows.append({"job_id": job.id, "status": job.status, "shot": request.get("shot"),
-                     "asset_id": asset.id if ready else None})
+                     "asset_id": asset.id if ready else None, **_job_flags(job)})
     lines.append(
         "instruction=These are the real jobs of this conversation. During recovery, a completed job holds its "
         "output: show it with action=attach (asset_id) unless shown_in_chat=true (already shown; do not attach it "
@@ -1555,11 +1615,7 @@ def _submission_flags(status: str, *, ambiguous: bool) -> dict:
 
 
 def _job_flags(job):
-    rejected = (job.result_data or {}).get("submit_error") or {}
-    ambiguous = (job.status == "submitting" and not job.provider_task_id
-                 or rejected.get("submission_outcome") == "ambiguous"
-                 or (job.error or "").startswith("Submission outcome may be ambiguous;"))
-    return _submission_flags(job.status, ambiguous=ambiguous)
+    return _submission_flags(job.status, ambiguous=video_jobs.submission_unknown(job))
 
 
 async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResult:
@@ -1583,7 +1639,13 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         return await _execute_list(ctx)
     if args.action == "await_ready":
         ids = list(dict.fromkeys(args.job_ids + ([args.job_id] if args.job_id else [])))
-        jobs = await video_ready.wait_for_ready("segment", ids, ctx, wait_seconds=args.wait_seconds)
+        wait_options = {}
+        if not ids:
+            ids = await video_ready.current_batch("segment", ctx)
+            if isinstance(ids, ToolResult):
+                return ids
+            wait_options["wait_all"] = True
+        jobs = await video_ready.wait_for_ready("segment", ids, ctx, wait_seconds=args.wait_seconds, **wait_options)
         if isinstance(jobs, ToolResult):
             return jobs
         from video import shot_review
@@ -1609,11 +1671,13 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             else:
                 receipt["error"] = job.error or job.status
                 await video_ready.acknowledge_failure(job)
+            if video_jobs.submission_unknown(job):
+                receipt.update(submission_outcome="ambiguous", do_not_resubmit=True, outcome_unknown=True)
             receipts.append(receipt)
         received = {job.id for job in jobs}
         batch = {"jobs": receipts, "pending_job_ids": [key for key in ids if key not in received]}
         return ToolResult(title="Shot results ready for review", output=json.dumps(batch, ensure_ascii=False, separators=(",", ":")),
-                          metadata=batch)
+                          metadata={**batch, "error": any("error" in receipt for receipt in receipts)})
     if args.action == "validate":
         return await _execute_validate(args, ctx)
     if args.action == "fetch":
@@ -1624,6 +1688,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         from billing.media import InsufficientMediaCredits, hold_for_submit
 
         accepted_task_id = ""
+        dispatched = False
         rate_limit_retried = False
         try:
             target, settings = generation.configured_target(None)
@@ -1634,7 +1699,11 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             )
         try:
             approved = await _resolve_open_submission(args, ctx)
-            await _check_submit_budget(ctx)
+            admitted = await video_jobs.existing_job_for_key(ctx, "segment", args.idempotency_key or "")
+            if admitted is None:
+                await _check_submit_budget(ctx)
+            elif admitted.session_id == (ctx.session_id or None) and video_jobs.submission_unknown(admitted):
+                raise _UncertainShot(admitted)
             prompt = approved["prompt"]
             resolution = approved["resolution"]
             ratio = approved["ratio"]
@@ -1657,10 +1726,10 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 raise _RequestError("RunningHub video has no verified price for these parameters; no paid request was submitted")
             if getattr(target, "channel", "ark") == "jusuanhub" and _quote.credits is None:
                 raise _RequestError("星海云 H3 尚未配置此规格的积分价格，当前请求未提交。")
-            rejected = await _run_rejected_submission(ctx, target)
+            rejected = await _run_rejected_submission(ctx, target, args.idempotency_key or "")
             if rejected is not None:
                 return _rejected_submission_result(
-                    rejected.id, rejected.result_data["submit_error"], blocked=True
+                    rejected, rejected.result_data["submit_error"], blocked=True
                 )
             seed = approved.get("seed")
             if ratio not in _RATIOS:
@@ -1742,6 +1811,9 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             # its original receipt, including its originally agreed presentation.
             if args.final_clip:
                 request_data["final_clip"] = True
+            if args.no_speech:
+                # Editorial intent belongs to the reserved take, not the provider payload or its hash.
+                request_data["no_speech"] = True
             prompt_hash = None
             if getattr(settings, "dedupe", False):
                 input_digests = await _input_content_digests(inputs, get_oss())
@@ -1767,7 +1839,6 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     )
             # Same-key reconciliation takes precedence over a different take
             # still running with identical content (possibly in another chat).
-            admitted = await video_jobs.existing_job_for_key(ctx, "segment", args.idempotency_key or "")
             if admitted is None and ctx.run_id:
                 earlier = await video_jobs.interrupted_batch_generations(ctx, request_hash)
                 if earlier:
@@ -1827,12 +1898,12 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             if not created:
                 attached = await video_jobs.attach_completed(job, ctx) if job.status == "completed" else False
                 lines = _job_lines(job, asset, attached=attached)
-                ambiguous_submit = job.status == "submitting" and not job.provider_task_id
+                ambiguous_submit = video_jobs.submission_unknown(job)
                 if ambiguous_submit:
                     lines.extend(
                         [
                             "recovery=ambiguous_submit_without_provider_task_id",
-                            "instruction=do_not_resubmit; cancel or obtain operator review before creating a revision",
+                            "instruction=do_not_resubmit; reconcile this job with the provider before creating a revision",
                         ]
                     )
                 return ToolResult(
@@ -1864,7 +1935,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     await video_jobs.update_job(job.id, status="failed", error=str(exc), completed_at=datetime.now(timezone.utc))
                     await video_jobs.mark_asset(job.output_asset_id, status="failed")
                     return ToolResult(title="视频执行机暂不可用", output=str(exc),
-                                      metadata={"job_id": job.id, "status": "failed", "submission_outcome": "not_sent"})
+                                      metadata={"job_id": job.id, "status": "failed", "submission_outcome": "not_sent", "error": True})
 
             submit_path, payload = generation.build_request(
                 target, prompt=prompt, refs=refs, resolution=resolution, ratio=ratio, duration=duration,
@@ -1882,6 +1953,8 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     raise RuntimeError("ComfyUI 作业已变更，停止本次提交。")
 
             async def send_once():
+                nonlocal dispatched
+                dispatched = True
                 return await generation.dispatch(target, submit_path, payload, job_id=job.id,
                                                  before_post=record_pool_dispatch if pool_prompt else None)
 
@@ -1966,7 +2039,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     if (job.request_data or {}).get("final_clip"):
                         lines.append("background=true; await_ready(job_id) delivers the final playable card.")
                     else:
-                        lines.append("background=true; submit other ready shots and check completed assets. When blocked use await_ready(job_ids=[outstanding IDs]) once.")
+                        lines.append("background=true; submit other ready shots and check completed assets. When blocked use await_ready() once for the current batch.")
             if approved.get("dropped"):
                 # Degrading must stay visible: a caller who asked for a seed
                 # deserves to know it was not honoured, even though the shot
@@ -2005,6 +2078,14 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     "shortfall_credits": str(exc.shortfall) if exc.shortfall is not None else None,
                 },
             )
+        except _UncertainShot as exc:
+            prior = exc.job
+            message = prior.error or "Provider acceptance has not been confirmed."
+            return ToolResult(title="Existing shot needs reconciliation",
+                              output=f"job_id={prior.id}\nsubmission_outcome=ambiguous\n{message}\n"
+                                     "Do not submit another take. Verify the provider receipt or reuse an approved asset.",
+                              metadata={"job_id": prior.id, "status": prior.status, "submission_outcome": "ambiguous",
+                                        "do_not_resubmit": True, "idempotent_reuse": True, **_job_flags(prior)})
         except QuestionSuspended:
             # The switch card was filed before any job existed; the call waits for it.
             raise
@@ -2048,13 +2129,13 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                             },
                         )
                 rejection = video_providers.submission_rejection(exc, channel=getattr(target, "channel", None))
-                if rejection is None and getattr(target, "channel", "ark") == "runninghub" and "critical_submit" in locals():
+                if rejection is None and getattr(target, "channel", "ark") == "runninghub" and dispatched:
                     rejection = {
                         "http_status": None, "code": "runninghub_ambiguous_submit",
                         "submission_outcome": "ambiguous", "retryable": False,
                         "message": "RunningHub 提交结果未确认，可能已创建付费任务；请核对渠道任务记录，勿自动重复提交。",
                     }
-                if rejection is not None and "critical_submit" in locals():
+                if rejection is not None and dispatched:
                     if rejection.get("unavailable") and rejection.get("submission_outcome") == "rejected":
                         rejection = await _with_unavailable_guidance(
                             rejection, target, approved, inputs, roles, ctx,
@@ -2072,18 +2153,18 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                         result_data={"submit_error": rejection}, completed_at=datetime.now(timezone.utc),
                     )
                     await video_jobs.mark_asset(job.output_asset_id, status="failed")
-                    return _rejected_submission_result(job.id, rejection)
+                    return _rejected_submission_result(job, rejection)
                 await video_jobs.update_job(
                     job.id,
                     status="failed",
-                    error=(
-                        "Submission outcome may be ambiguous; do not automatically submit a second paid task. "
-                        + generation.public_error(exc)
-                    ),
+                    error=(("Submission outcome may be ambiguous; do not automatically submit a second paid task. "
+                            if dispatched else "") + generation.public_error(exc)),
+                    result_data={"submit_error": {"submission_outcome": "ambiguous" if dispatched
+                                                   else "not_sent", "message": generation.public_error(exc)}},
                     completed_at=datetime.now(timezone.utc),
                 )
                 await video_jobs.mark_asset(job.output_asset_id, status="failed")
-                if "critical_submit" in locals():
+                if dispatched:
                     return ToolResult(
                         title="Video generation submit failed",
                         output=(
@@ -2096,11 +2177,16 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                                   "failure_code": "video_submit_outcome_unknown", "outcome_unknown": True, "do_not_retry": True,
                                   "submission_outcome": "ambiguous", "do_not_resubmit": True},
                     )
-            return ToolResult(title="Video generation submit failed", output=generation.public_error(exc))
+            return ToolResult(title="Video generation submit failed", output=generation.public_error(exc), metadata={"error": True})
 
     job = await video_jobs.owned_job(args.job_id or "", ctx, "segment")
     if not job:
-        return ToolResult(title="Video job not found", output="No owned segment job has that job_id.")
+        return ToolResult(title="Video job not found", output="No owned segment job has that job_id.", metadata={"error": True})
+    if args.action == "cancel" and video_jobs.submission_unknown(job):
+        return ToolResult(title="Video submission needs reconciliation",
+                          output=f"job_id={job.id}\nThe provider has not confirmed acceptance or cancellation.",
+                          metadata={"job_id": job.id, "status": job.status, "submission_outcome": "ambiguous",
+                                    "do_not_resubmit": True, **_job_flags(job)})
     if args.action == "cancel" and job.status in _SEGMENT_TERMINAL:
         asset = await video_jobs.job_asset(job)
         return ToolResult(
@@ -2142,7 +2228,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 async with service_scope(ctx, job=job):
                     await generation.provider_cancel(target, job.provider_task_id)
             except Exception as exc:
-                return ToolResult(title="Video cancellation failed", output=generation.public_error(exc))
+                return ToolResult(title="Video cancellation failed", output=generation.public_error(exc), metadata={"error": True})
         cancel_note = (
             "cancelled locally; the gateway channel has no upstream cancel and the provider task may still complete"
             if getattr(target, "channel", "ark") != "ark"
@@ -2266,7 +2352,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 timed_out = True
                 job = await video_jobs.owned_job(job.id, ctx, "segment")
                 break
-            return ToolResult(title="Video status check failed", output=generation.public_error(exc))
+            return ToolResult(title="Video status check failed", output=generation.public_error(exc), metadata={"error": True})
         if not is_wait or job.status in _SEGMENT_TERMINAL:
             break
         if args.after_version and version > args.after_version:
@@ -2341,12 +2427,12 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 ),
             ]
         )
-    ambiguous_submit = job.status == "submitting" and not job.provider_task_id
+    ambiguous_submit = video_jobs.submission_unknown(job)
     if ambiguous_submit:
         lines.extend(
             [
                 "recovery=ambiguous_submit_without_provider_task_id",
-                "instruction=do_not_resubmit; cancel or obtain operator review before creating a revision",
+                "instruction=do_not_resubmit; reconcile this job with the provider before creating a revision",
             ]
         )
     metadata = {
@@ -2355,6 +2441,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         "asset_id": asset.id if asset and asset.status == "ready" else None,
         "attached": attached,
         "ambiguous_submit": ambiguous_submit,
+        **({"submission_outcome": "ambiguous", "do_not_resubmit": True, **_job_flags(job)} if ambiguous_submit else {}),
         "still_running": still_running,
         "timed_out": timed_out,
         "version": version,

@@ -166,6 +166,8 @@ class AgentTuningConfig(BaseModel):
     #: A1: drop the one-tool-per-message, line-count, minimise-output and
     #: ask-first rules from the QWEN and GEMINI prompt variants.
     relaxed_prompt: bool = False
+    #: Project a self-contained edit of a finished Light video onto its saved composition.
+    light_finecut: bool = False
     #: A2: drop prompt rules that contradict kernel behaviour (absolute paths
     #: only; instructions naming tools the model cannot see or fetch).
     consistent_prompt_rules: bool = False

@@ -465,7 +465,7 @@
     "phase": {
       "copy": "正在写文案",
       "recognize": "正在识别菜品",
-      "video": "正在生成新画面",
+      "video": "正在制作视频",
       "silk_shots": "正在生成参考镜头",
       "silk_edit": "正在按参考节奏选剪点",
       "silk_delivery": "正在核对完整成片",

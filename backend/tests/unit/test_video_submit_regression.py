@@ -653,3 +653,51 @@ async def test_concurrent_job_reservations_validate_the_winning_request(monkeypa
     else:
         with pytest.raises(providers.VideoRequestError, match="idempotency key conflict"):
             await jobs.create_pending_job(**params, request_hash="different")
+
+
+@pytest.mark.parametrize(("status", "blocks_other"), [(422, False), (403, True)])
+async def test_guided_rejection_scope_uses_shot_or_route(monkeypatch, status, blocks_other):
+    from datetime import datetime, timezone
+    from agent.extensions import set_plugin_state
+    from db.base import get_db_session
+    from db.models.session import Session
+
+    calls = []
+    def handler(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(status, json={"error": {"message": "model request rejected"}})
+        return httpx.Response(202, json={"task_id": "accepted-shot-10"})
+
+    _gateway_env(monkeypatch, handler)
+    model = "JusuanHub-MiniMax-H3"
+    cfg = OpenBoxConfig(provider={"jusuanhub": {"api_key": "test", "base_url": "https://mock.invalid"}},
+                        video_generation={"model": model, "dedupe": False, "models": [
+                            {"id": model, "channel": "jusuanhub", "provider": "jusuanhub",
+                             "resolutions": ["768p"], "duration_range": [5, 15]}]})
+    monkeypatch.setattr("core.config.get_config", lambda: cfg)
+    ctx = await new_context()
+    ctx.guided_video_render = True
+    set_plugin_state(ctx, "video.guided_cloud_route", (model, "768p"))
+    prefix = f"light:{ctx.session_id}:1"
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        db.add(Session(id=ctx.session_id, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
+                       project_id=ctx.project_id, created_at=now, updated_at=now, light_entry="video",
+                       video_model=model, video_resolution="768p", light_production={"template": "ad", "run": {
+                           "action": "render", "perfect_film": False, "job_prefix": prefix}}))
+
+    async def shot(number):
+        args = vp.VideoGenerateArgs(**{**SHOT, "model": model, "resolution": "768p", "shot": number,
+                                      "prompt": f"Nature scene {number}", "idempotency_key": f"{prefix}:shot{number}"})
+        return await vp.execute_generate(args, ctx)
+
+    first, second = await shot(9), await shot(10)
+    assert first.metadata["submission_outcome"] == "rejected"
+    if blocks_other:
+        assert second.metadata["submission_blocked"] and second.metadata["job_id"] == first.metadata["job_id"]
+        assert len(calls) == 1
+    else:
+        assert "Other approved shots may continue" in first.output
+        assert second.metadata["job_id"] != first.metadata["job_id"] and not second.metadata.get("error")
+        assert len(calls) == 2

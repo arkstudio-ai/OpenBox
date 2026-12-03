@@ -213,3 +213,26 @@ async def test_recovered_guided_retake_does_not_start_an_agent_turn(monkeypatch)
                           idempotency_key=f"{shot_editor.KEY_PREFIX}master:retake:4:request")
     assert await job_recovery.resume_conversation(job) is False
     wake.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_finished_shot_without_metadata_gets_measured_tail_in_editor(monkeypatch):
+    from db.models.file_asset import FileAsset
+
+    form = {"run": {"action": "render", "job_prefix": "light:s"}}
+    row = SimpleNamespace(id="s", user_id="u", workspace_id="w", title="Film", light_entry="video",
+                          light_production=form, video_model="model")
+    asset = FileAsset(id="clip", name="clip.mp4", oss_key="path/clip.mp4", mime="video/mp4", meta={})
+    job = SimpleNamespace(id="job", kind="segment", model="model", status="completed", output_asset_id="clip",
+                          prompt="close-up", created_at=datetime.now(timezone.utc), completed_at=None,
+                          idempotency_key="light:s:shot1", attached_message_id=None, request_data={"shot": 1, "duration": 4}, result_data={})
+    db = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [asset])))
+    oss = SimpleNamespace(_presign=lambda *args, subresource, **kw: subresource["x-oss-process"])
+    measure = AsyncMock(return_value={"duration_sec": 4.5, "fps": 20})
+    monkeypatch.setattr("video.media_probe.ensure_meta", measure)
+    for _ in range(2):
+        editor = await shot_editor.project(db, row, [job], [], oss)
+        version = editor["shots"][0]["version"]
+        assert version["duration_sec"] == 4.5
+        assert "t_4450," in version["last_frame"]["url"]
+        assert version["last_frame"]["source"] == "video"
+    measure.assert_awaited_once_with("clip", user_id="u")

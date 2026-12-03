@@ -144,14 +144,17 @@ async def spent_breakdown(session_id: str, since: datetime, *, exclude_job_id: s
     from db.models.billing import UsageEvent
     from db.models.video_job import VideoJob
 
+    from billing.media import HOLD_WINDOW, holds_unsettled_job
+    recent_since = datetime.now(timezone.utc) - HOLD_WINDOW
+
     async def _compute(conn) -> tuple[Decimal, Decimal]:
         total = await conn.scalar(select(func.sum(UsageEvent.credits)).where(
             UsageEvent.session_id == session_id, UsageEvent.created_at >= since,
             UsageEvent.kind.in_(MEDIA_KINDS), UsageEvent.status.in_(("charged", "shadow", "pending"))))
         settled = Decimal(str(total)) if total is not None else Decimal(0)
         jobs = (await conn.execute(select(VideoJob).where(
-            VideoJob.session_id == session_id, VideoJob.created_at >= since,
-            VideoJob.kind.in_(IN_FLIGHT_JOB_KINDS), VideoJob.status.not_in(FAILED_JOB_STATUSES)))).scalars().all()
+            VideoJob.session_id == session_id, func.coalesce(VideoJob.started_at, VideoJob.created_at) >= since,
+            VideoJob.kind.in_(IN_FLIGHT_JOB_KINDS), holds_unsettled_job(FAILED_JOB_STATUSES, recent_since)))).scalars().all()
         jobs = [job for job in jobs if job.id != exclude_job_id]
         if not jobs:
             return settled, Decimal(0)

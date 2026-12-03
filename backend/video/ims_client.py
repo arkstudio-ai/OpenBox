@@ -32,13 +32,22 @@ class ImsError(Exception):
 
     public_message = True
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, status_code=None):
+        self.status_code = status_code
         self.code = code
         super().__init__(f"IMS {code}: {message[:300]}")
 
 
 class ImsNotActivated(ImsError):
     """403 Forbidden from IMS = the service is not activated for this account."""
+
+
+def submission_refused(exc: Exception) -> bool:
+    """Only definite client/configuration refusals permit a new paid submit."""
+    if not isinstance(exc, ImsError):
+        return False
+    return (isinstance(exc, ImsNotActivated) or exc.code == "NotConfigured"
+            or str(exc.status_code) in {"400", "401", "403", "404", "413", "422"})
 
 
 @dataclass(frozen=True)
@@ -114,7 +123,7 @@ async def _rpc(action: str, params: dict[str, str]) -> dict[str, Any]:
         log.warning(f"IMS {action} failed: {code} (http {status_code})")
         if code == "Forbidden" or status_code == 403:
             raise ImsNotActivated("Forbidden", "IMS is not activated or not authorised for this account") from exc
-        raise ImsError(code, message) from exc
+        raise ImsError(code, message, status_code) from exc
     body = response.get("body") if isinstance(response, dict) else None
     return body if isinstance(body, dict) else (response or {})
 
@@ -178,3 +187,48 @@ async def list_public_bgm(page_size: int = 100) -> list[dict[str, Any]]:
         if len(batch) < page_size or (isinstance(total, int) and len(items) >= total):
             break
     return items
+
+
+def _matches_receipt(row, job_id, output_url):
+    """Correlate the server-issued UserData and the specific reserved OSS object."""
+    import json
+    from urllib.parse import urlsplit
+
+    data = row.get("UserData")
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except ValueError:
+            return False
+    expected, observed = urlsplit(output_url), urlsplit(str(row.get("MediaURL") or ""))
+    return (isinstance(data, dict) and data.get("openbox_job") == job_id
+            and bool(expected.hostname and expected.path)
+            and (expected.hostname, expected.path) == (observed.hostname, observed.path))
+
+
+async def find_receipt(job, *, task_id=None):
+    """Read-only IMS lookup. Missing, conflicting or truncated evidence stays unresolved."""
+    from datetime import timedelta, timezone
+
+    output_url = ((job.request_data or {}).get("output_media_config") or {}).get("MediaURL")
+    if not output_url:
+        return None
+    if task_id:
+        result = await _rpc("GetMediaProducingJob", {"JobId": task_id})
+        row = result.get("MediaProducingJob") or {}
+        return task_id if row.get("JobId") == task_id and _matches_receipt(row, job.id, output_url) else None
+    created = job.started_at or job.created_at
+    created = created.replace(tzinfo=timezone.utc) if created.tzinfo is None else created.astimezone(timezone.utc)
+    params = {"MaxResults": "100", "StartTime": (created - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "EndTime": (created + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    matches = set()
+    for _ in range(10):
+        result = await _rpc("ListMediaProducingJobs", params)
+        for row in result.get("MediaProducingJobList") or []:
+            if row.get("JobId") and _matches_receipt(row, job.id, output_url):
+                matches.add(row["JobId"])
+        token = result.get("NextToken")
+        if not token:
+            return matches.pop() if len(matches) == 1 else None
+        params["NextToken"] = token
+    return None

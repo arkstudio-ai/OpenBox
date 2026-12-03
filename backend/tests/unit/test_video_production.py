@@ -108,7 +108,11 @@ async def test_dashscope_transcription_submit_poll_and_result(monkeypatch):
             return FakeResponse(
                 {
                     "properties": {"original_duration_in_milliseconds": 6123},
-                    "transcripts": [{"text": "上海的早晨"}, {"text": "从外滩开始。"}],
+                    "transcripts": [{"text": "上海的早晨", "sentences": [{
+                        "text": "上海的早晨", "begin_time": 400, "end_time": 1550,
+                        "words": [{"text": "上海", "begin_time": 470, "end_time": 800}]}]},
+                        {"text": "从外滩开始。", "sentences": [{
+                            "text": "从外滩开始。", "begin_time": 2300, "end_time": 4700}]}],
                 }
             )
 
@@ -128,6 +132,9 @@ async def test_dashscope_transcription_submit_poll_and_result(monkeypatch):
     assert result == {
         "text": "上海的早晨\n从外滩开始。",
         "duration_ms": 6123,
+        "sentences": [{"text": "上海的早晨", "from_sec": 0.4, "to_sec": 1.55},
+                      {"text": "从外滩开始。", "from_sec": 2.3, "to_sec": 4.7}],
+        "words": [{"text": "上海", "from_sec": 0.47, "to_sec": 0.8}],
         "model": "fun-asr",
         "provider": "dashscope",
     }

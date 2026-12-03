@@ -154,8 +154,7 @@ async def show(ctx: ToolContext, *, scene: str | None, again: bool = False, via:
     extra = ((await PgPreferenceRepo().get(ctx.user_id)) or {}).get("extra") or {}
     last = examples.last_pick(extra if isinstance(extra, dict) else {}, entry_id, scene)
     rows = await examples.candidates(entry_id, scene, shop["industry"], shop["shop_type"], limit=LIMIT, first=last)
-    previews = [(row, examples.preview(row)) for row in rows]
-    previews = [(row, shown) for row, shown in previews if shown is not None]
+    previews = await examples.previews(rows)
     if not previews:
         # Recorded, so the server does not look again before every later card (light/example_gate.py).
         if not session.light_example_id:

@@ -122,3 +122,34 @@ async def test_paid_tool_reuses_the_job_key_and_polls_the_owned_task(route, monk
     status = await video_generate_tool.execute(VideoGenerateArgs(action="status", job_id=job.id), ctx)
     assert status.metadata.get("status") == "in_progress", status.output
     assert submissions == [job.id]
+
+
+@pytest.mark.asyncio
+async def test_confirmed_cloud_render_scopes_model_listing_and_refuses_switch_without_a_card(route, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from light.workflow import ProductionTurn
+    from models.message import TextPart
+    from tool.framework.tool import ToolContext
+    from video.tools import model_card, production
+
+    session = SimpleNamespace(id="test-guided", light_entry="video", video_resolution="768p", light_production={
+        "run": {"action": "render", "video_model": route.model, "video_resolution": "768p"}})
+    message = SimpleNamespace(parts=[TextPart(text="生成", origin="human", origin_ref={
+        "entrypoint": "light_production", "action": "render"})])
+    ctx = ToolContext(session_id=session.id, user_id="owner")
+    ProductionTurn(session, message).bind_context(ctx)
+    monkeypatch.setattr(production, "_recently_unavailable_models", AsyncMock(return_value={}))
+    monkeypatch.setattr(model_card, "session_state", AsyncMock(return_value=(session, "other-model", "720p")))
+    switch = AsyncMock()
+    monkeypatch.setattr(model_card, "ask_switch", switch)
+    result = await production.execute_generate(VideoGenerateArgs(action="models"), ctx)
+    assert result.metadata["models"] == [route.model] and "default_model=" not in result.output
+    approved = await production._resolve_open_submission(VideoGenerateArgs(action="validate", prompt="小猫散步", duration=5), ctx)
+    assert approved["model"] == route.model and approved["resolution"] == "768p"
+    assert approved["generate_audio"] and not approved["watermark"]
+    for invalid in ({"h3_profile": "poster"}, {"model": "another-provider"}, {"resolution": "1080p"}):
+        with pytest.raises(RuntimeError):
+            await production._resolve_open_submission(VideoGenerateArgs(action="validate", prompt="小猫散步", **invalid), ctx)
+    switch.assert_not_awaited()

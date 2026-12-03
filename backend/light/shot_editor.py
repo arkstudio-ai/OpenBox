@@ -13,6 +13,7 @@ from urllib.parse import unquote, urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import select
+from sqlalchemy.orm.attributes import set_committed_value
 
 from assets.service import owned_ready_query
 from db.base import get_db_session
@@ -459,6 +460,18 @@ async def project(db, row, jobs, output_ids, oss, *, advanced_turns=None):
     assets = {asset.id: asset for asset in (await db.scalars(owned_ready_query(row.user_id, row.workspace_id)
                                              .where(FileAsset.id.in_(asset_ids)))).all()} if asset_ids else {}
     by_asset = {job.output_asset_id: job for job in all_versions if _finished(job)}
+    # Old and newly transferred segments can both lack media facts. Probe the
+    # owned object once; the requested provider duration can differ from the file.
+    from video.media_probe import ensure_meta
+    unmeasured = [key for key, job in by_asset.items() if key in assets and not _duration(job, assets[key])]
+    for start in range(0, len(unmeasured), 4):
+        batch = unmeasured[start:start + 4]
+        facts = await asyncio.gather(*(ensure_meta(key, user_id=row.user_id) for key in batch))
+        for key, meta in zip(batch, facts, strict=True):
+            if meta:
+                # ensure_meta persisted this in its own session. Use it for both
+                # duration and fps without writing a stale copy during this GET.
+                set_committed_value(assets[key], "meta", meta)
     used = _used(timeline, by_asset)
     current_sources = film_sources.get(output_ids[0], used) if output_ids else used
     frame_drafts = await read_drafts(db, row, now=_now().isoformat())

@@ -47,6 +47,8 @@ void main() {
       LinearProgressIndicator bar() => tester.widget<LinearProgressIndicator>(
         find.byKey(const Key('production-progress')),
       );
+      await show('video');
+      expect(find.text('正在制作视频'), findsOneWidget);
       await show('wan_shots', {
         'phase': 'wan_shots',
         'total': 10,

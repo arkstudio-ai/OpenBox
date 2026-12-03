@@ -17,6 +17,7 @@ one index file. Two concurrent `git add -A` runs against one index corrupt it;
 every command here is therefore serialised per store.
 """
 import asyncio
+import shlex
 from dataclasses import dataclass
 
 from core.log import create_logger
@@ -80,12 +81,17 @@ async def _ensure_store(sandbox, store: Store) -> bool:
     cache_key = (getattr(sandbox, "desktop_id", None) or getattr(sandbox, "base_url", None) or id(sandbox), store.gitdir)
     if cache_key in _ready:
         return True
-    excludes = "\n".join(EXCLUDE)
+    # Migrated desktops grant the execution user directory ACLs; an inherited
+    # root-owned exclude file may only be readable. Replace the managed file
+    # atomically in its directory so old snapshot objects and ACLs stay intact.
+    excludes = shlex.quote("\n".join(EXCLUDE) + "\n")
+    info = shlex.quote(store.gitdir + "/info")
     script = (
-        f"mkdir -p {store.gitdir} {store.workdir} && "
-        f"git --git-dir={store.gitdir} init -q && "
-        f"mkdir -p {store.gitdir}/info && "
-        f"printf '{excludes}\n' > {store.gitdir}/info/exclude"
+        f"mkdir -p {shlex.quote(store.gitdir)} {shlex.quote(store.workdir)} && "
+        f"git --git-dir={shlex.quote(store.gitdir)} init -q && mkdir -p {info} && "
+        f"cd {info} && if ! printf %s {excludes} | cmp -s - exclude; then "
+        f'tmp=$(mktemp .openbox-exclude.XXXXXX) && '
+        f'printf %s {excludes} > "$tmp" && mv -f "$tmp" exclude; fi'
     )
     try:
         result = await sandbox.execute(script, workdir=store.workdir, timeout=60)

@@ -1,6 +1,7 @@
 """Guided form writes, inbox receipts, and same-session result projection."""
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -189,7 +190,7 @@ async def test_production_uses_only_the_selected_active_example(monkeypatch):
                 outputs=[{"oss_key": f"samples/{example_id}",
                           "mime": "image/jpeg" if entry == "menu" else "video/mp4"}],
             ))
-    monkeypatch.setattr(examples, "preview", lambda row: {"example_id": row.id})
+    monkeypatch.setattr(examples, "preview", AsyncMock(side_effect=lambda row, **kw: {"example_id": row.id}))
     async with _client(owner) as client:
         items = (await client.get("/api/light/examples", params={"entry_id": "menu"})).json()["items"]
         assert items == [{
@@ -251,9 +252,9 @@ async def test_poster_draft_uses_library_sample_and_queues_image_render_in_same_
                 source={"title_translations": {"en-US": "Fresh and spicy", "vi-VN": "Món cay mới"}},
                 outputs=[{"oss_key": f"samples/{example_id}", "mime": "image/png"}],
             ))
-    monkeypatch.setattr(examples, "preview", lambda row: {
+    monkeypatch.setattr(examples, "preview", AsyncMock(side_effect=lambda row, **kw: {
         "example_id": row.id, "title_translations": examples.title_translations(row),
-    })
+    }))
     async with _client(owner) as client:
         items = (await client.get("/api/light/examples", params={"entry_id": "poster"})).json()["items"]
         assert [item["example_id"] for item in items] == [active]
@@ -490,6 +491,7 @@ async def test_video_template_first_preserves_draft_until_duration_conflict_is_c
     config = OpenBoxConfig()
     monkeypatch.setattr("core.config.get_config", lambda: config)
     monkeypatch.setattr(production, "schedule_inbox_wake", lambda *_: None)
+    monkeypatch.setattr("light.examples.preview", AsyncMock(return_value={"mime": "video/mp4"}))
     first, second = uuid4().hex, uuid4().hex
     now = datetime.now(timezone.utc)
     async with get_db_session() as db:

@@ -93,3 +93,25 @@ async def test_failed_staging_does_not_return_a_tree(tmp_path, monkeypatch):
     sandbox = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(
         exit_code=128, stdout="", stderr="staging failed")))
     assert await snapshot.track("session-a", sandbox) is None
+
+
+async def test_migrated_read_only_exclude_is_replaced_at_its_writable_parent(tmp_path):
+    workdir = tmp_path / "project"
+    workdir.mkdir()
+    store = snapshot.Store(str(tmp_path / "snapshots"), str(workdir))
+
+    async def execute(command, *, workdir, **kwargs):
+        process = await asyncio.create_subprocess_shell(command, cwd=workdir, stderr=asyncio.subprocess.PIPE)
+        _, stderr = await process.communicate()
+        return SimpleNamespace(exit_code=process.returncode, stderr=stderr.decode())
+
+    sandbox = SimpleNamespace(execute=execute)
+    assert await snapshot._ensure_store(sandbox, store)
+    exclude = tmp_path / "snapshots" / "info" / "exclude"
+    exclude.write_text("outdated exclusions\n")
+    exclude.chmod(0o444)
+    old_inode = exclude.stat().st_ino
+    snapshot._ready.discard((id(sandbox), store.gitdir))
+    assert await snapshot._ensure_store(sandbox, store)
+    assert exclude.stat().st_ino != old_inode
+    assert exclude.read_text().splitlines() == snapshot.EXCLUDE

@@ -50,6 +50,52 @@ void _cacheImage(String url) {
 }
 
 void main() {
+  test('reopening a preview retries a failed signed URL lookup', () async {
+    var requests = 0;
+    final dio = Dio()
+      ..interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            requests++;
+            if (requests == 1) {
+              handler.reject(DioException(requestOptions: options));
+            } else {
+              handler.resolve(
+                Response(
+                  requestOptions: options,
+                  data: {'url': 'https://assets.example/ready.png'},
+                ),
+              );
+            }
+          },
+        ),
+      );
+    final container = ProviderContainer(
+      overrides: [lightApiProvider.overrideWithValue(LightApi(dio))],
+    );
+    addTearDown(container.dispose);
+    final provider = lightAssetUrlProvider('poster');
+    final first = container.listen(provider, (_, _) {});
+    await expectLater(
+      container.read(provider.future),
+      throwsA(isA<DioException>()),
+    );
+    first.close();
+    await container.pump();
+    final second = container.listen(provider, (_, _) {});
+    expect(
+      await container.read(provider.future),
+      'https://assets.example/ready.png',
+    );
+    second.close();
+    await container.pump();
+    expect(
+      await container.read(provider.future),
+      'https://assets.example/ready.png',
+    );
+    expect(requests, 2);
+  });
+
   late I18nBundle bundle;
   late SharedPreferences prefs;
 

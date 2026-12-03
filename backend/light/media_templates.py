@@ -250,14 +250,6 @@ async def catalog(entry_id, scene=None):
         legacy = (await db.scalars(select(LightExample).join(Import, Import.example_id == LightExample.id)
                                   .where(LightExample.entry_id == entry_id, LightExample.status == "active")
                                   .order_by(LightExample.rating.desc(), LightExample.created_at.desc()))).all()
-        legacy_cards = []
-        for row in legacy:
-            if scene and row.scene != scene:
-                continue
-            if shown := examples.preview(row):
-                legacy_cards.append({**shown, "id": row.id, "entry_id": entry_id, "scene": row.scene,
-                                     "scene_label": taxonomy.taxonomy().scene_label(entry_id, row.scene),
-                                     "tags": row.tags or [], "status": "listed", "source": "example"})
         video_cards = []
         if entry_id == "video" and scene in {None, "story"}:
             rows = (await db.scalars(video_templates._visible().join(
@@ -266,6 +258,11 @@ async def catalog(entry_id, scene=None):
             video_cards = [{**video_templates.card(row), "id": row.id, "entry_id": entry_id, "scene": "story",
                             "scene_label": taxonomy.taxonomy().scene_label("video", "story"),
                             "status": "listed", "source": "legacy_video"} for row in rows]
+    legacy_cards = []
+    for row, shown in await examples.previews([row for row in legacy if not scene or row.scene == scene]):
+        legacy_cards.append({**shown, "id": row.id, "entry_id": entry_id, "scene": row.scene,
+                             "scene_label": taxonomy.taxonomy().scene_label(entry_id, row.scene),
+                             "tags": row.tags or [], "status": "listed", "source": "example"})
     builtin = [builtin_card(key) for key in BUILTIN_VIDEO] if entry_id == "video" and scene in {None, "story"} else []
     return builtin + created + video_cards + legacy_cards
 

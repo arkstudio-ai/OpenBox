@@ -22,6 +22,9 @@ class FakeOss:
     def __init__(self):
         self.heads: dict[str, dict] = {}
 
+    def _presign(self, method, key, expires_sec, *, subresource):
+        return f"https://{HOST}/{key}"
+
     async def head(self, key):
         return self.heads.get(key)
 
@@ -156,7 +159,7 @@ async def test_guided_duration_rejects_timeline_before_submission(env):
     timeline = _timeline(aid)
     result = await execute_compose(VideoComposeArgs(action="validate", timeline=timeline), ctx)
     assert result.metadata["valid"] is False and "15 seconds" in result.output
-    result = await execute_compose(VideoComposeArgs(action="submit", timeline=timeline, idempotency_key="guided-length"), ctx)
+    result = await execute_compose(VideoComposeArgs(action="submit", timeline=timeline, idempotency_key="clip:final"), ctx)
     assert result.title == "Composition refused" and not env[1].submits
     ProductionTurn(session, None).bind_context(ctx)  # A later free edit has its own duration.
     result = await execute_compose(VideoComposeArgs(action="validate", timeline=timeline), ctx)
@@ -376,6 +379,41 @@ async def test_daily_limit_is_back_pressure(env, monkeypatch):
 
 # ── status / wait / cancel ───────────────────────────────────────────────────
 
+async def test_only_delivery_of_the_authorized_final_settles_guided_render(env, monkeypatch):
+    from agent.extensions import set_plugin_state
+    from types import SimpleNamespace
+    from light.production_form import finished_guided_action
+
+    oss, ims = env
+    ctx, aid = await _user_with_asset()
+    set_plugin_state(ctx, "video.guided_final_key", "confirmed-final")
+    session = SimpleNamespace(light_entry="video", light_production={"agent_recipe": True})
+    result = await execute_compose(VideoComposeArgs(action="submit", idempotency_key="confirmed-final",
+                                                    timeline=_timeline(aid)), ctx)
+    job_id = result.metadata["job_id"]
+    assert "guided_action_finished" not in result.metadata
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from db.models.video_job import VideoJob
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, job_id)
+        asset = await db.get(FileAsset, job.output_asset_id)
+    oss.heads[asset.oss_key] = {"size": 12345}
+    ims.finish("ims-1")
+    wait = VideoComposeArgs(action="wait", job_id=job_id, wait_seconds=1)
+    ready = await execute_compose(wait, ctx)
+    assert ready.metadata["asset_id"] and "guided_action_finished" not in ready.metadata
+
+    async def attached(*args):
+        return True
+    monkeypatch.setattr("video.jobs.attach_completed", attached)
+    delivered = await execute_compose(wait, ctx)
+    part = SimpleNamespace(canonical_tool_id="video_compose", status="completed", metadata=delivered.metadata)
+    assert finished_guided_action("render", [part], session=session) is part
+    set_plugin_state(ctx, "video.guided_final_key", "different-final")
+    assert "guided_action_finished" not in (await execute_compose(wait, ctx)).metadata
+
+
 async def test_wait_completes_marks_asset_ready_with_size(env):
     oss, ims = env
     ctx, aid = await _user_with_asset()
@@ -542,7 +580,7 @@ async def test_voiceover_over_a_spoken_take_is_refused_with_the_line_named(env):
     timeline = _timeline(aid)
     timeline["audio"] = [{"voiceover": {"text": "另一套旁白"}, "from_sec": 0, "to_sec": 4}]
     result = await execute_compose(VideoComposeArgs(action="validate", timeline=timeline), ctx)
-    assert result.metadata == {"valid": False}
+    assert result.metadata == {"valid": False, "error": True}
     assert "今天教你三招" in result.output and "no_speech=true" in result.output
 
 
@@ -563,3 +601,650 @@ async def test_voiceover_only_over_silent_shots_passes_beside_a_spoken_take(env)
     # No voiceover at all: the spoken take composes as before.
     plain = await execute_compose(VideoComposeArgs(action="validate", timeline=_timeline(aid)), ctx)
     assert plain.metadata.get("valid") is True, plain.output
+
+
+@pytest.mark.parametrize("reuse_owned_take", [False, True])
+async def test_guided_dialogue_cut_uses_owned_timing_and_preserves_total(env, reuse_owned_take):
+    from db.base import get_db_session
+    from db.models.video_job import VideoJob
+
+    _oss, ims = env
+    ctx, aid = await _user_with_asset()
+    from agent.extensions import set_plugin_state
+    set_plugin_state(ctx, "video.protect_template_dialogue", True)
+    from dataclasses import replace
+    from db.models.session import Session
+    from sqlalchemy import func, select
+
+    now = datetime.now(timezone.utc)
+    source_session = "source-" + aid if reuse_owned_take else ctx.session_id
+    other_workspace_session = "outside-" + aid
+    async with get_db_session() as db:
+        db.add(Session(id=other_workspace_session, user_id=ctx.user_id, project_id="p",
+                       workspace_id="other-workspace", created_at=now, updated_at=now))
+        if reuse_owned_take:
+            db.add(Session(id=source_session, user_id=ctx.user_id, project_id="p",
+                           workspace_id=ctx.workspace_id, created_at=now, updated_at=now))
+    await _spoken_take(replace(ctx, session_id=source_session), aid, "就这副，奶油白。")
+    raw = {"shots": [{"asset": aid, "duration_sec": 2.5}],
+           "captions": [{"text": "就这副，奶油白。", "from_sec": 0.1, "to_sec": 2.1}]}
+    opts = {"timeline": raw, "idempotency_key": "dialogue-final"}
+    transcript = {"duration_ms": 5175, "sentences": [{"from_sec": 2.22, "to_sec": 4.0, "text": "就这副奶油白"}]}
+    async with get_db_session() as db:
+        for user, scope, source_id in ((ctx.user_id, other_workspace_session, aid),
+                                       ("other-owner", source_session, aid),
+                                       (ctx.user_id, source_session, "unrelated-" + aid)):
+            db.add(VideoJob(id="stt_" + uuid.uuid4().hex, user_id=user, session_id=scope, kind="stt",
+                            idempotency_key=uuid.uuid4().hex, status="completed", model="asr",
+                            request_data={"source_asset_id": source_id}, result_data={"transcript": transcript},
+                            created_at=now, updated_at=now))
+    refused = await execute_compose(VideoComposeArgs(action="submit", **opts), ctx)
+    assert f"idempotency_key=dialogue:{aid}" in refused.output
+    assert not ims.submits
+    async with get_db_session() as db:
+        db.add(VideoJob(id="stt_"+uuid.uuid4().hex, user_id=ctx.user_id, session_id=source_session,
+                        kind="stt", idempotency_key="dialogue:"+aid, status="completed", model="asr",
+                        request_data={"source_asset_id": aid}, result_data={"transcript": transcript},
+                        created_at=now, updated_at=now))
+    valid = await execute_compose(VideoComposeArgs(action="validate", timeline=raw), ctx)
+    assert valid.metadata["valid"] is True
+    result = await execute_compose(VideoComposeArgs(action="submit", **opts), ctx)
+    assert len(ims.submits) == 1, result.output
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, result.metadata["job_id"])
+        edit = job.request_data["timeline"]
+    assert edit["shots"][0]["in_sec"] == pytest.approx(1.54)
+    assert edit["shots"][0]["duration_sec"] == 2.5
+    assert edit["captions"][0]["from_sec"] == pytest.approx(0.68)
+    assert edit["captions"][0]["to_sec"] == pytest.approx(2.46)
+    await execute_compose(VideoComposeArgs(action="submit", **opts), ctx)
+    assert len(ims.submits) == 1
+    async with get_db_session() as db:
+        assert await db.scalar(select(func.count(VideoJob.id)).where(VideoJob.user_id == ctx.user_id,
+                               VideoJob.kind == "segment")) == 1
+
+
+@pytest.mark.parametrize("voiceover", [False, True])
+async def test_guided_source_must_be_ready_in_owner_workspace_even_via_oss(env, voiceover):
+    from dataclasses import replace
+    from agent.extensions import set_plugin_state
+
+    ctx, aid = await _user_with_asset()
+    await _spoken_take(ctx, aid, "private-line-from-source-workspace")
+    set_plugin_state(ctx, "video.protect_template_dialogue", True)
+    key = f"assets/{ctx.user_id}/{aid}/shot1.mp4"
+    audio = [{"voiceover": {"text": "narrator"}, "from_sec": 0, "to_sec": 2}] if voiceover else []
+    other_workspace = replace(ctx, workspace_id="different")
+    set_plugin_state(other_workspace, "video.protect_template_dialogue", True)
+    for ref in (aid, f"https://{HOST}/{key}"):
+        timeline = {"shots": [{"asset": ref, "duration_sec": 2}], "audio": audio}
+        result = await execute_compose(VideoComposeArgs(action="submit", idempotency_key="outside", timeline=timeline),
+                                       other_workspace)
+        assert "this workspace" in result.output and "private-line" not in result.output
+    stranger = replace(ctx, user_id="stranger")
+    set_plugin_state(stranger, "video.protect_template_dialogue", True)
+    result = await execute_compose(VideoComposeArgs(action="submit", idempotency_key="outside",
+                                  timeline={"shots": [{"asset": aid, "duration_sec": 2}]}), stranger)
+    assert result.metadata.get("error") and "private-line" not in result.output
+    assert not env[1].submits
+
+
+def test_too_short_native_dialogue_requires_time_from_silent_take():
+    from video.dialogue_cuts import DialogueCutError, Take, align
+    from video.timeline import Timeline
+
+    timeline = Timeline.model_validate({"shots": [{"asset": "https://media/one", "duration_sec": 3.5},
+                                                  {"asset": "https://media/two", "duration_sec": 5}]})
+    take = Take("bill2", "是脆。那这单……你买。", 5,
+                {"words": [{"text": "是脆", "from_sec": 0, "to_sec": 1.06},
+                           {"text": "你买", "from_sec": 3.54, "to_sec": 4.48}]})
+    with pytest.raises(DialogueCutError, match=r"at least 4\.480s"):
+        align(timeline, {"one": take})
+
+
+async def test_numbered_trim_reuses_the_owned_cut_and_pins_its_base_on_retry(env):
+    from db.base import get_db_session
+    from db.models.video_job import VideoJob
+
+    ctx, aid = await _user_with_asset()
+    ims = env[1]
+    master = await execute_compose(VideoComposeArgs(action="submit", timeline=_timeline(aid), idempotency_key="master"), ctx)
+    source = master.metadata["job_id"]
+    async with get_db_session() as db:
+        (await db.get(VideoJob, source)).status = "completed"
+    args = VideoComposeArgs(action="submit", idempotency_key="trim-first", timeline={
+        "shot_trims": [{"shot": 1, "in_sec": 0.5}],
+        "caption_times": [{"caption": 1, "from_sec": 0, "to_sec": 2.0}],
+    })
+    cut = await execute_compose(args, ctx)
+    assert cut.metadata["status"] == "in_progress", cut.output
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, cut.metadata["job_id"])
+        job.status = "completed"
+        timeline = job.request_data["timeline"]
+        assert job.request_data["edit_parent_id"] == source
+        assert [s["in_sec"] for s in timeline["shots"]] == [0.5, 0]
+        assert timeline["captions"] == [{"text": "第一句", "from_sec": 0, "to_sec": 2}]
+        assert timeline["texts"][0]["text"] == "钩子"
+    retry = await execute_compose(args, ctx)
+    assert retry.metadata["job_id"] == cut.metadata["job_id"] and len(ims.submits) == 2
+
+    other, _ = await _user_with_asset()
+    for invalid, caller in [
+        (args.model_copy(update={"job_id": source, "idempotency_key": "foreign"}), other),
+        (args.model_copy(update={"action": "validate", "timeline": {"shot_trims": [{"shot": 99, "in_sec": 1}]}}), ctx),
+        (args.model_copy(update={"timeline": {"shot_trims": [{"shot": 1, "in_sec": 0.25}]}}), ctx),
+        (args.model_copy(update={"timeline": {"shot_trims": [{"shot": 1, "in_sec": 0.25, "asset": aid}]}}), ctx),
+    ]:
+        refused = await execute_compose(invalid, caller)
+        assert refused.metadata.get("error") is True, refused.output
+    assert len(ims.submits) == 2
+
+
+@pytest.mark.parametrize("change", [
+    {"caption_times": [{"caption": 1, "from_sec": 0.25, "to_sec": 1.75}]},
+    {"remove_music": True},
+])
+async def test_advanced_edit_requires_no_dummy_shot_for_caption_or_music(env, change):
+    from db.base import get_db_session
+    from db.models.video_job import VideoJob
+
+    ctx, asset = await _user_with_asset()
+    original = await execute_compose(VideoComposeArgs(
+        action="submit", timeline=_timeline(asset), idempotency_key="original"), ctx)
+    source = original.metadata["job_id"]
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, source)
+        original_shots = job.request_data["timeline"]["shots"]
+    env[1].finish("ims-1")
+    await execute_compose(VideoComposeArgs(action="status", job_id=source), ctx)
+    edited = await execute_compose(VideoComposeArgs(
+        action="submit", job_id=source, timeline=change, idempotency_key="edit"), ctx)
+    async with get_db_session() as db:
+        result = (await db.get(VideoJob, edited.metadata["job_id"])).request_data
+    assert result["timeline"]["shots"] == original_shots
+    if "remove_music" in change:
+        assert edited.metadata["job_id"] == source
+    else:
+        assert result["edit_parent_id"] == source
+        assert result["timeline"]["captions"][0] == {"text": "第一句", "from_sec": 0.25, "to_sec": 1.75}
+    refused = await execute_compose(VideoComposeArgs(
+        action="submit", job_id=source, timeline={"shot_trims": []}, idempotency_key="empty"), ctx)
+    assert refused.metadata.get("error") and len(env[1].submits) == (1 if "remove_music" in change else 2)
+
+
+def test_mute_one_insert_keeps_its_picture_and_the_other_native_audio():
+    from video.trim import SavedCutEdit
+    from video.timeline import Timeline
+
+    base = Timeline.model_validate({"shots": [{"asset": "voice", "duration_sec": 3},
+                                             {"asset": "insert", "duration_sec": 2, "in_sec": 1}]})
+    edit = SavedCutEdit(shot_trims=[{"shot": 2, "volume": 0}]).apply(base.model_dump())
+    assert edit.shots == [base.shots[0], base.shots[1].model_copy(update={"volume": 0})]
+
+
+def test_repeat_dialogue_captions_align_to_successive_spoken_words():
+    from video.dialogue_cuts import Take, align
+    from video.timeline import Timeline
+
+    timeline = Timeline.model_validate({
+        "shots": [{"asset": "https://media/one", "duration_sec": 3}],
+        "captions": [{"text": "你买。", "from_sec": 0.1, "to_sec": 1},
+                     {"text": "你买！", "from_sec": 1.3, "to_sec": 2.5}]})
+    take = Take("exchange", "你买。\n你买！", 5, {"words": [
+        {"text": "你", "from_sec": 2.05, "to_sec": 2.37}, {"text": "买", "from_sec": 2.4, "to_sec": 2.8},
+        {"text": "你买", "from_sec": 3.66, "to_sec": 4.11}]})
+    cut = align(timeline, {"one": take})
+    begin = cut.shots[0].in_sec
+    assert [(cue.from_sec, cue.to_sec) for cue in cut.captions] == [
+        (round(2.05-begin, 4), round(2.8-begin, 4)), (round(3.66-begin, 4), round(4.11-begin, 4))]
+
+
+def test_duration_edit_keeps_caption_with_its_shot_and_refuses_a_clipped_cue():
+    from video.trim import SavedCutEdit
+
+    saved = {"shots": [{"asset": "a", "duration_sec": 2}, {"asset": "b", "duration_sec": 4}],
+             "captions": [{"from_sec": 2.2, "to_sec": 3.4, "text": "你好"}]}
+    result = SavedCutEdit(shot_trims=[{"shot": 1, "duration_sec": 3}]).apply(saved)
+    assert (result.captions[0].from_sec, result.captions[0].to_sec) == (3.2, 4.4)
+    with pytest.raises(ValueError, match="caption_times for caption 1"):
+        SavedCutEdit(shot_trims=[{"shot": 2, "duration_sec": 1}]).apply(saved)
+
+
+def test_template_can_carry_the_same_native_line_on_a_separate_audio_track():
+    from video.dialogue_cuts import Take, align
+    from video.timeline import Timeline
+
+    timeline = Timeline.model_validate({"shots": [{"asset": "https://media/one", "duration_sec": 2, "volume": 0},
+                                                  {"asset": "https://media/two", "duration_sec": 2}],
+        "audio": [{"asset": "https://media/one", "from_sec": 0.1, "to_sec": 3.9, "in_sec": 0.2}]})
+    take = Take("one", "这单你买", 5, {"sentences": [{"text": "这单你买", "from_sec": 1.9, "to_sec": 3.8}]})
+    assert align(timeline, {"one": take}) == timeline
+
+
+def test_trim_only_the_approved_line_from_real_fun_asr_word_groups():
+    from video.dialogue_cuts import DialogueCutError, Take, align
+    from video.timeline import Timeline
+
+    line = "最后一块，刚离炭火。"
+    transcript = "这单你买，最后一块，刚离炭火。"
+    timed = [("这", .16, .32), ("单", .32, .52), ("你", .52, .68), ("买", .68, 1.0),
+             ("最后一", 1.92, 2.36), ("块", 2.36, 2.64), ("刚", 2.88, 3.08), ("离", 3.08, 3.32),
+             ("炭", 3.32, 3.52), ("火", 3.52, 3.84)]
+    timing = {"text": transcript,
+              "words": [{"text": w, "from_sec": a, "to_sec": b} for w, a, b in timed],
+              "sentences": [{"text": transcript, "from_sec": .16, "to_sec": 3.84}]}
+    timeline = Timeline.model_validate({"shots": [{"asset": "https://media/bill3", "duration_sec": 4}],
+        "captions": [{"text": line, "from_sec": .2, "to_sec": 3.8}]})
+    take = Take("bill3", line, 5.184, timing)
+    fixed = align(timeline, {"bill3": take})
+    assert fixed.shots[0].in_sec == 1
+    assert fixed.shots[0].duration_sec == 4
+    assert [(cue.from_sec, cue.to_sec) for cue in fixed.captions] == [(.92, 2.84)]
+    assert align(fixed, {"bill3": take}) == fixed
+
+    # Words after the approved line also constrain the available clean footage.
+    suffix = dict(timing, text=transcript+"不要。", sentences=[],
+                  words=[*timing["words"], {"text": "不要", "from_sec": 4.12, "to_sec": 4.60}])
+    with pytest.raises(DialogueCutError, match="at most 3.120s"):
+        align(timeline, {"bill3": Take("bill3", line, 5.184, suffix)})
+
+
+@pytest.mark.parametrize("heard,spoken,word_texts", [
+    ("你买你买", "你买", ["你买", "你买"]),  # both occurrences are plausible
+    ("最后一块刚离碳火", "最后一块刚离炭火", ["最后一块", "刚离碳火"]),  # homophone
+    ("乱入最后一块", "最后一块", ["最后", "一块"]),  # missing word times for the prefix
+    ("最后一块", "后一", ["最后", "一块"]),  # match would slice an ASR word
+])
+def test_uncertain_word_alignment_preserves_the_sentence_envelope(heard, spoken, word_texts):
+    from video.dialogue_cuts import DialogueCutError, Take, align
+    from video.timeline import Timeline
+
+    take = Take("bill", spoken, 5, {"text": heard,
+        "words": [{"text": text, "from_sec": i+1, "to_sec": i+1.5} for i, text in enumerate(word_texts)],
+        "sentences": [{"text": heard, "from_sec": .1, "to_sec": 4.1}]})
+    edit = Timeline.model_validate({"shots": [{"asset": "https://media/bill", "duration_sec": 2}]})
+    with pytest.raises(DialogueCutError, match="at least 4.000s"):
+        align(edit, {"bill": take})
+
+
+def test_explicit_no_speech_uses_only_the_audible_source_window():
+    from video.dialogue_cuts import DialogueCutError, Take, align
+    from video.timeline import Timeline
+
+    key = "https://media/food"
+    def edit(start, volume=1):
+        return Timeline.model_validate({"shots": [{"asset": key, "duration_sec": 2, "in_sec": start,
+                                                   "volume": volume}]})
+    unknown = Take("rack", None, 5, {})
+    with pytest.raises(DialogueCutError, match="volume=0.*idempotency_key=dialogue:rack"):
+        align(edit(0), {"food": unknown})
+    assert align(edit(0, 0), {"food": unknown}) == edit(0, 0)
+    silence = Take("rack", None, 5, {"speech_checked": True, "text": ""})
+    assert align(edit(1), {"food": silence}) == edit(1)
+    measured = Take("rack", None, 5, {"text": "不要配乐",
+        "words": [{"text": "不要配乐", "from_sec": .4, "to_sec": 1.2}],
+        "sentences": [{"text": "不要配乐", "from_sec": .3, "to_sec": 1.5}]})
+    assert align(edit(1.2), {"food": measured}) == edit(1.2)
+    with pytest.raises(DialogueCutError, match="shot 1.*recorded words"):
+        align(edit(.8), {"food": measured})
+    # A successful transcription can report text without timestamps.
+    with pytest.raises(DialogueCutError, match="without full timings"):
+        align(edit(3), {"food": Take("rack", None, 5, {"speech_checked": True, "text": "不要配乐"})})
+
+
+async def test_separate_native_audio_cannot_restore_an_explicitly_unvoiced_shots_voice(env):
+    from agent.extensions import set_plugin_state
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from db.models.video_job import VideoJob
+
+    ctx, aid = await _user_with_asset()
+    async with get_db_session() as db:
+        now = datetime.now(timezone.utc)
+        job = VideoJob(id="quiet_"+uuid.uuid4().hex, user_id=ctx.user_id, session_id=ctx.session_id,
+                       kind="segment", status="completed", model="m", idempotency_key="quiet:"+aid,
+                       output_asset_id=aid, request_data={"no_speech": True}, created_at=now, updated_at=now)
+        db.add(job)
+        asset = await db.get(FileAsset, aid)
+        asset.meta = {"duration_sec": 5, "reading": {"speech_checked": True, "transcript": "镜头拉近",
+            "sentences": [{"text": "镜头拉近", "from_sec": .2, "to_sec": 1.4}]}}
+    def validate(start, volume):
+        return VideoComposeArgs(action="validate", timeline={
+            "shots": [{"asset": aid, "volume": 0, "duration_sec": 3}],
+            "audio": [{"asset": aid, "in_sec": start, "from_sec": 0, "to_sec": 2, "volume": volume}]})
+    assert (await execute_compose(validate(0, 1), ctx)).metadata["valid"] is True
+    set_plugin_state(ctx, "video.protect_template_dialogue", True)
+    refused = await execute_compose(validate(0, 1), ctx)
+    assert not refused.metadata["valid"] and "audio[0]" in refused.output
+    for args in (validate(1.4, 1), validate(0, 0)):
+        assert (await execute_compose(args, ctx)).metadata["valid"] is True
+    async with get_db_session() as db:
+        (await db.get(VideoJob, job.id)).request_data = {}  # legacy segment with no declared intent
+    assert (await execute_compose(validate(0, 1), ctx)).metadata["valid"] is True
+
+
+def test_zero_volume_and_ducked_intervals_do_not_leak_the_providers_voice():
+    from video.dialogue_cuts import Take, align
+    from video.ims_compiler import audible_audio_windows
+    from video.timeline import Timeline
+
+    timeline = Timeline.model_validate({"shots": [{"asset": "https://example.test/food", "duration_sec": 5, "volume": 0}],
+        "captions": [{"from_sec": 1, "to_sec": 3, "text": "环境声"}],
+        "audio": [{"asset": "https://example.test/food", "volume": 1, "duck_under_captions": True, "duck_volume": 0}]})
+    take = Take("food", None, 5, {"text": "拉近", "words": [{"from_sec": 1.5, "to_sec": 2.5, "text": "拉近"}]})
+    assert align(timeline, {"food": take}) == timeline
+    muted = timeline.audio[0].model_copy(update={"volume": 0, "duck_volume": .2})
+    assert list(audible_audio_windows(muted, timeline)) == []
+
+
+async def test_existing_receipt_precedes_quota_and_balance(env, monkeypatch):
+    from core.config import get_config
+    from unittest.mock import AsyncMock
+
+    ctx, aid = await _user_with_asset()
+    monkeypatch.setattr(get_config().video_compose, "daily_job_limit", 1)
+    args = VideoComposeArgs(action="submit", timeline=_timeline(aid), idempotency_key="same-edit")
+    first = await execute_compose(args, ctx)
+    balance_check = AsyncMock(side_effect=AssertionError("Existing job reached billing"))
+    monkeypatch.setattr("billing.media.precheck_compose_in_tx", balance_check)
+    replay = await execute_compose(args, ctx)
+    assert replay.metadata["job_id"] == first.metadata["job_id"]
+    conflict = await execute_compose(args.model_copy(update={"timeline": {"shots": [{"asset": aid}]}}), ctx)
+    assert "conflict" in conflict.output and len(env[1].submits) == 1
+    balance_check.assert_not_awaited()
+
+
+async def test_ims_lost_ack_blocks_equivalent_keys_across_runs(env, monkeypatch):
+    from dataclasses import replace
+    from db.base import get_db_session
+    from db.models.video_job import VideoJob
+
+    ctx, aid = await _user_with_asset()
+    _, ims = env
+    async def lose_ack(**kwargs):
+        await ims.submit(**kwargs)
+        raise TimeoutError("response lost")
+    monkeypatch.setattr(vc.ims_client, "submit_media_producing_job", lose_ack)
+    args = VideoComposeArgs(action="submit", timeline=_timeline(aid), idempotency_key="original")
+    first = await execute_compose(args, ctx)
+    job_id = first.metadata["job_id"]
+    resumed = replace(ctx, run_id="restarted")
+    for action in ["status", "wait", "cancel", "await_ready"]:
+        result = await execute_compose(VideoComposeArgs(action=action, job_id=job_id), resumed)
+        assert result.metadata["outcome_unknown"] and result.metadata["do_not_resubmit"]
+    for key in ["original", "new-edit-key"]:
+        result = await execute_compose(args.model_copy(update={"idempotency_key": key}), resumed)
+        assert result.metadata["job_id"] == job_id and result.metadata["outcome_unknown"]
+    assert len(ims.submits) == 1
+    async with get_db_session() as db:
+        row = await db.get(VideoJob, job_id)
+        assert row.request_data["client_token"] == ims.submits[0]["client_token"]
+        assert row.result_data["submit_error"]["submission_outcome"] == "ambiguous"
+    # A different edit in the same conversation is independent.
+    monkeypatch.setattr(vc.ims_client, "submit_media_producing_job", ims.submit)
+    changed = await execute_compose(args.model_copy(update={
+        "idempotency_key": "different-cut", "timeline": {"shots": [{"asset": aid, "duration_sec": 1}]},
+    }), resumed)
+    assert changed.metadata["job_id"] != job_id and len(ims.submits) == 2
+
+
+@pytest.mark.parametrize("action", ["validate", "submit"])
+async def test_known_source_duration_bounds_raw_and_saved_edits(env, action):
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from db.models.video_job import VideoJob
+
+    ctx, aid = await _user_with_asset()
+    async with get_db_session() as db:
+        asset = await db.get(FileAsset, aid)
+        asset.meta = {"duration_sec": 5}
+    master = await execute_compose(VideoComposeArgs(action="submit", idempotency_key="master",
+                                   timeline={"shots": [{"asset": aid, "duration_sec": 3}]}), ctx)
+    master_id = master.metadata["job_id"]
+    async with get_db_session() as db:
+        (await db.get(VideoJob, master_id)).status = "completed"
+    for opts in [
+        {"timeline": {"shots": [{"asset": aid}, {"asset": aid, "in_sec": 4, "duration_sec": 3, "speed": 2}]}},
+        {"job_id": master_id, "timeline": {"shot_trims": [{"shot": 1, "in_sec": 7}]}},
+        {"timeline": {"shots": [{"asset": aid, "in_sec": 5}]}},
+    ]:
+        result = await execute_compose(VideoComposeArgs(action=action, idempotency_key="outside", **opts), ctx)
+        assert result.metadata["error"] and "measured 5s" in result.output
+    valid = await execute_compose(VideoComposeArgs(action="validate",
+                                  timeline={"shots": [{"asset": aid, "in_sec": 4, "duration_sec": 1}]}), ctx)
+    assert valid.metadata["valid"] and len(env[1].submits) == 1
+
+
+@pytest.mark.parametrize(("gain", "passes"), [(0.0, False), (0.12, True)])
+def test_split_dialogue_follows_compiled_duck_gain(gain, passes):
+    from video.dialogue_cuts import DialogueCutError, Take, align
+    from video.timeline import Timeline
+
+    asset = f"https://{HOST}/assets/u/v.mp4"
+    line = "今天戴哪副"
+    cut = Timeline.model_validate({
+        "shots": [{"asset": asset, "duration_sec": 4, "volume": 0}],
+        "captions": [{"text": line, "from_sec": 1.5, "to_sec": 2.2}],
+        "audio": [{"asset": asset, "from_sec": 0, "to_sec": 4, "volume": 1,
+                   "duck_under_captions": True, "duck_volume": gain}],
+    })
+    takes = {"assets/u/v.mp4": Take("asset", line, 4, {"words": [{"text": line, "from_sec": 1, "to_sec": 3}]})}
+    if passes:
+        assert align(cut, takes).shots[0].volume == 0
+    else:
+        with pytest.raises(DialogueCutError, match="mutes required dialogue"):
+            align(cut, takes)
+
+
+@pytest.mark.parametrize("legacy_receipt", [False, True])
+async def test_lost_shot_ack_restart_reuses_owned_take_for_official_cut(env, monkeypatch, legacy_receipt):
+    from dataclasses import replace
+    import httpx
+    from agent.extensions import set_plugin_state
+    from core.config import OpenBoxConfig
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from db.models.session import Session
+    from db.models.video_job import VideoJob
+    from light.production import get
+    from light.production_form import initial_form
+    from tests.unit import test_video_submit_regression as gateway
+
+    calls = []
+    def post(request):
+        assert request.method == "POST"
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(503, json={"error": {"message": "response unavailable"}})
+        return httpx.Response(202, json={"task_id": "next-shot"})
+
+    gateway._gateway_env(monkeypatch, post)
+    name = "JusuanHub-MiniMax-H3"
+    config = OpenBoxConfig(provider={"jusuanhub": {"api_key": "test", "base_url": "https://jusuanhub.invalid"}},
+                           video_generation={"model": name, "dedupe": False, "models": [
+                               {"id": name, "channel": "jusuanhub", "provider": "jusuanhub",
+                                "resolutions": ["768p"], "duration_range": [5, 15]}]})
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    ctx = await gateway.new_context()
+    prefix = f"light:{ctx.session_id}:4"
+    now = datetime.now(timezone.utc)
+    aid = "asset-" + uuid.uuid4().hex
+    async with get_db_session() as db:
+        db.add(Session(id=ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id, project_id=ctx.project_id,
+                       created_at=now, updated_at=now, light_entry="video", video_model=name, video_resolution="768p",
+                       light_production={**initial_form("video", "", ""), "template": "ad",
+                                         "template_ref": {"title": "Ad"}, "run": {
+                           "id": "official-render",
+                           "action": "render", "job_prefix": prefix, "perfect_film": False,
+                           "video_model": name, "video_resolution": "768p"}}))
+        db.add(FileAsset(id=aid, user_id=ctx.user_id, workspace_id=ctx.workspace_id, session_id=ctx.session_id,
+                         name="previous-shot9.mp4", oss_key=f"assets/{ctx.user_id}/{aid}/previous-shot9.mp4",
+                         mime="video/mp4", status="ready", meta={"duration_sec": 5}, created_at=now))
+        db.add(VideoJob(id="previous-" + aid, user_id=ctx.user_id, session_id=ctx.session_id, kind="segment",
+                        idempotency_key=f"light:{ctx.session_id}:3:shot9", output_asset_id=aid, status="completed",
+                        request_data={"shot": 9}, model=name, created_at=now, updated_at=now))
+    ctx.guided_video_render = True
+    set_plugin_state(ctx, "video.guided_cloud_route", (name, "768p"))
+    async def shot(number, key, context):
+        args = gateway.vp.VideoGenerateArgs(**{**gateway.SHOT, "model": name, "resolution": "768p",
+                                                "shot": number, "idempotency_key": prefix + ":" + key})
+        return await gateway.vp.execute_generate(args, context)
+    missing = await shot(9, "shot9", ctx)
+    assert missing.metadata["outcome_unknown"]
+    async with get_db_session() as db:
+        lost = await db.get(VideoJob, missing.metadata["job_id"])
+        assert lost.result_data["submit_error"]["submission_outcome"] == "ambiguous"
+        if legacy_receipt:
+            lost.result_data = {}
+    resumed = replace(ctx, run_id="new-run")
+    retry = await shot(9, "shot9:retry:1", resumed)
+    assert retry.metadata["job_id"] == missing.metadata["job_id"] and retry.metadata["outcome_unknown"]
+    assert len(calls) == 1
+    other = await shot(10, "shot10", ctx)
+    assert not other.metadata.get("error"), other.output
+    assert other.metadata["job_id"] != missing.metadata["job_id"] and len(calls) == 2
+
+    final = prefix + ":final"
+    set_plugin_state(resumed, "video.guided_final_key", final)
+    args = VideoComposeArgs(action="submit", timeline={"shots": [{"asset": aid, "duration_sec": 5}]},
+                            idempotency_key=final)
+    result = await execute_compose(args, resumed)
+    assert result.metadata.get("job_id"), result.output
+    _, ims = env
+    ims.finish("ims-1")
+    ready = await execute_compose(VideoComposeArgs(action="status", job_id=result.metadata["job_id"]), resumed)
+    assert ready.metadata["status"] == "completed"
+    again = await execute_compose(args, replace(resumed, run_id="after-delivery"))
+    assert again.metadata["job_id"] == result.metadata["job_id"] and len(ims.submits) == 1
+    work = await get(ctx.user_id, ctx.workspace_id, ctx.session_id)
+    assert work["output"]["id"] == ready.metadata["asset_id"]
+    assert aid in ims.submits[0]["timeline"] and len(calls) == 2
+
+
+async def test_concurrent_alternate_key_during_unknown_dispatch(env, monkeypatch):
+    import asyncio
+    ctx, aid = await _user_with_asset()
+    entered, resume = asyncio.Event(), asyncio.Event()
+    ims = env[1]
+    async def dispatch(**kwargs):
+        await ims.submit(**kwargs)
+        entered.set()
+        await resume.wait()
+        raise TimeoutError("ack lost")
+    monkeypatch.setattr(vc.ims_client, "submit_media_producing_job", dispatch)
+    args = VideoComposeArgs(action="submit", timeline=_timeline(aid), idempotency_key="parallel-a")
+    first = asyncio.create_task(execute_compose(args, ctx))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        other = await asyncio.wait_for(execute_compose(args.model_copy(update={"idempotency_key": "parallel-b"}), ctx), 5)
+    finally:
+        resume.set()
+        receipt = await first
+    assert other.metadata["job_id"] == receipt.metadata["job_id"] and other.metadata["outcome_unknown"]
+    assert len(ims.submits) == 1
+
+
+async def test_alias_race_creates_one_ims_reservation(env, monkeypatch):
+    import asyncio
+    ctx, aid = await _user_with_asset()
+    arrived = asyncio.Barrier(2)
+    original = vc.video_jobs.create_pending_job
+    async def simultaneous(**kwargs):
+        await arrived.wait()
+        return await original(**kwargs)
+    monkeypatch.setattr(vc.video_jobs, "create_pending_job", simultaneous)
+    async def timeout(**kwargs):
+        await env[1].submit(**kwargs)
+        raise TimeoutError("acknowledgement lost")
+    monkeypatch.setattr(vc.ims_client, "submit_media_producing_job", timeout)
+    async def attempt(key):
+        return await execute_compose(VideoComposeArgs(action="submit", timeline=_timeline(aid), idempotency_key=key), ctx)
+    a, b = await asyncio.wait_for(asyncio.gather(attempt("key-a"), attempt("key-b")), 5)
+    assert "job_id" in a.metadata and "job_id" in b.metadata, (a.output, b.output)
+    assert a.metadata["job_id"] == b.metadata["job_id"] and len(env[1].submits) == 1
+
+
+async def test_definite_ims_refusal_allows_new_attempt(env, monkeypatch):
+    from video.ims_client import ImsError
+
+    ctx, aid = await _user_with_asset()
+    args = VideoComposeArgs(action="submit", timeline=_timeline(aid), idempotency_key="bad-config")
+    async def rejected(**kwargs):
+        raise ImsError("InvalidParameter", "invalid config", 400)
+    monkeypatch.setattr(vc.ims_client, "submit_media_producing_job", rejected)
+    first = await execute_compose(args, ctx)
+    assert first.metadata["error"] and not first.metadata.get("outcome_unknown")
+    monkeypatch.setattr(vc.ims_client, "submit_media_producing_job", env[1].submit)
+    fresh = await execute_compose(args.model_copy(update={"idempotency_key": "corrected-config"}), ctx)
+    assert fresh.metadata["job_id"] != first.metadata["job_id"] and fresh.metadata["status"] == "in_progress"
+
+
+async def test_legacy_ims_timeout_and_conversation_isolation(env, monkeypatch):
+    from dataclasses import replace
+    from db.base import get_db_session
+    from db.models.video_job import VideoJob
+
+    ctx, aid = await _user_with_asset()
+    key = f"light:{ctx.session_id}:1:final"
+    args = VideoComposeArgs(action="submit", timeline=_timeline(aid), idempotency_key=key)
+    original = await execute_compose(args, ctx)
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, original.metadata["job_id"])
+        job.provider_task_id, job.status, job.error = None, "failed", "TimeoutError: operation failed"
+        job.result_data = {}
+        job.request_data = {k: v for k, v in job.request_data.items() if k != "intent_hash"}
+    changed = args.model_copy(update={"idempotency_key": key + ":retry:1",
+                                      "timeline": {"shots": [{"asset": aid, "duration_sec": 1}]}})
+    retry = await execute_compose(changed, ctx)
+    assert retry.metadata["job_id"] == original.metadata["job_id"] and retry.metadata["outcome_unknown"]
+    foreign = await execute_compose(args, replace(ctx, session_id="another"))
+    assert foreign.metadata.get("error") and "job_id" not in foreign.metadata
+    assert len(env[1].submits) == 1
+
+
+@pytest.mark.parametrize("action", ["validate", "submit"])
+async def test_measured_silent_dialogue_and_independent_audio_bounds(env, action):
+    from agent.extensions import set_plugin_state
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+
+    ctx, asset = await _user_with_asset()
+    await _spoken_take(ctx, asset, "请听我说")
+    async with get_db_session() as db:
+        (await db.get(FileAsset, asset)).meta = {"duration_sec": 5, "has_audio": False}
+    set_plugin_state(ctx, "video.protect_template_dialogue", True)
+    shot = {"asset": asset, "duration_sec": 5}
+    silent = await execute_compose(VideoComposeArgs(action=action, idempotency_key="silent",
+                                   timeline={"shots": [shot]}), ctx)
+    assert silent.metadata["error"] and "no audio track" in silent.output
+
+    set_plugin_state(ctx, "video.protect_template_dialogue", False)
+    raw = {"shots": [shot], "audio": [{"asset": asset, "in_sec": 7, "from_sec": 0, "to_sec": 3}]}
+    outside = await execute_compose(VideoComposeArgs(action=action, idempotency_key="outside", timeline=raw), ctx)
+    assert outside.metadata["error"] and "audio[0]" in outside.output and "measured 5s" in outside.output
+    raw["audio"][0]["in_sec"] = 2
+    empty = await execute_compose(VideoComposeArgs(action=action, idempotency_key="empty", timeline=raw), ctx)
+    assert empty.metadata["error"] and "audio[0]" in empty.output and "no audio track" in empty.output
+    assert not env[1].submits
+    async with get_db_session() as db:
+        (await db.get(FileAsset, asset)).meta = {"duration_sec": 5, "has_audio": True}
+    valid = await execute_compose(VideoComposeArgs(action="validate", timeline=raw), ctx)
+    assert valid.metadata["valid"]
+
+
+@pytest.mark.parametrize("start", [4, 5])
+async def test_library_loop_validates_catalog_duration_before_compile(env, monkeypatch, start):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    ctx, asset = await _user_with_asset()
+    monkeypatch.setattr("video.bgm_library.track", AsyncMock(return_value=SimpleNamespace(sec=4)))
+    timeline = {"shots": [{"asset": asset, "duration_sec": 6}],
+                "audio": [{"library_id": "icepublic-123", "in_sec": start, "from_sec": 0, "to_sec": 6}]}
+    for action in ("validate", "submit"):
+        result = await execute_compose(VideoComposeArgs(action=action, timeline=timeline, idempotency_key="song"), ctx)
+        assert result.metadata["error"] and "inside the library recording" in result.output
+    assert not env[1].submits
+    timeline["audio"][0]["in_sec"] = 1
+    assert (await execute_compose(VideoComposeArgs(action="validate", timeline=timeline), ctx)).metadata["valid"]

@@ -983,3 +983,15 @@ async def test_fork_drops_private_state_and_session_delete_clears_it():
         ).scalar_one()
     assert source_internal == 0
     assert source_state["agents"] == {}
+
+
+@pytest.mark.asyncio
+async def test_edit_scope_restores_only_this_inputs_searches_without_pruning_conversation():
+    user_id, session_id, messages, parts = await _seed_scope(message_count=2, reveal_origins=True)
+    for index, name in enumerate(("music_search", "video_transcribe")):
+        await commit_tool_reveal(_event(user_id, session_id, messages[index], parts[index], name))
+    scope = dict(session_id=session_id, user_id=user_id, agent_id="build", catalog_generation="generation-1",
+                 schema_digests={name: _digest("schema:" + name) for name in ("music_search", "video_transcribe")})
+    assert await get_valid_revealed_ids(**scope, source_turn_id=messages[0]) == {"video_transcribe"}
+    assert not await get_valid_revealed_ids(**scope, source_turn_id="another-turn")
+    assert await get_valid_revealed_ids(**scope) == {"music_search", "video_transcribe"}

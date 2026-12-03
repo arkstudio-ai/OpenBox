@@ -175,9 +175,8 @@ def test_validate_needs_no_idempotency_key():
 def test_model_schema_tells_the_agent_not_to_pick_a_model_itself():
     model_schema = VideoGenerateArgs.model_json_schema()["properties"]["model"]
 
-    assert "conversation's video model decides" in model_schema["description"]
-    assert "switch card" in model_schema["description"]
-    assert "Never pick a different model yourself" in model_schema["description"]
+    assert "Defaults to the selected model" in model_schema["description"]
+    assert "switch only at the user’s direction" in model_schema["description"]
 
 
 def _video_config():
@@ -204,12 +203,12 @@ def _video_config():
     )()
 
 
-def _selected_preferences(monkeypatch, *, model="MiniMax-H3", resolution="720p", kind="normal"):
+def _selected_preferences(monkeypatch, *, model="MiniMax-H3", resolution="720p", kind="normal", form=None):
     from types import SimpleNamespace
     from tool import video_model_card
 
     config = _video_config()
-    row = SimpleNamespace(kind=kind, parent_id=None)
+    row = SimpleNamespace(kind=kind, parent_id=None, light_production=form)
 
     async def state(_ctx):
         return row, model or "", resolution or ""
@@ -230,6 +229,23 @@ def _selected_preferences(monkeypatch, *, model="MiniMax-H3", resolution="720p",
     monkeypatch.setattr(video_model_card, "ask_switch", ask_switch)
     return SimpleNamespace(session_id="s1", user_id="u1", part_id="p1", message_id="m1",
                            locked=locked, asked=asked)
+
+
+@pytest.mark.parametrize("line", [None, "欢迎光临"])
+async def test_freeform_source_keeps_editorial_copy_out_of_generated_picture(monkeypatch, line):
+    ctx = _selected_preferences(monkeypatch, form={"run": {"action": "render", "output_language": "普通话"}})
+    ctx.guided_video_render = True
+    prompt = "subject_definitions:\n<Picture 1> is the bag.\ndetailed_description:\nTrack the bag over the counter."
+    args = VideoGenerateArgs(action="validate", prompt=prompt, spoken_line=line,
+                             no_speech=not line, generate_audio=bool(line))
+    resolved = await video_production._resolve_open_submission(args, ctx)
+    assert resolved["output_language"] == "普通话"
+    assert resolved["prompt"].startswith("subject_definitions:")
+    assert "detailed_description: Preserve lettering" in resolved["prompt"]
+    assert "Do not add subtitles" in resolved["prompt"]
+    assert ("普通话" in resolved["prompt"]) == bool(line)
+    if line:
+        assert line in resolved["prompt"]
 
 
 @pytest.mark.asyncio

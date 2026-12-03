@@ -78,3 +78,13 @@ class VideoShotReview(Base):
         Index("ix_shot_reviews_due", "state", "available_at"),
         Index("ix_shot_reviews_group", "session_id", "group_key", "state"),
     )
+
+
+class VideoComposeAlias(Base):
+    """A client key that already received another composition's durable receipt."""
+    __tablename__ = "video_compose_aliases"
+
+    user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    key: Mapped[str] = mapped_column(String(180), primary_key=True)
+    job_id: Mapped[str] = mapped_column(ForeignKey("video_jobs.id", ondelete="CASCADE"), nullable=False)
+    intent_hash: Mapped[str] = mapped_column(String(64), nullable=False)

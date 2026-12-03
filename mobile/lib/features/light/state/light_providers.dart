@@ -43,19 +43,18 @@ final lightEntryProvider = Provider.family<LightEntry?, String>(
 
 /// Presigned URL of a result for its thumbnail; cached well inside the
 /// hour the link lives.
-final lightAssetUrlProvider = FutureProvider.family<String?, String>((
-  ref,
-  assetId,
-) async {
-  final link = ref.keepAlive();
-  final expiry = Timer(const Duration(minutes: 40), link.close);
-  ref.onDispose(expiry.cancel);
-  try {
-    return await ref.watch(lightApiProvider).assetUrl(assetId);
-  } catch (_) {
-    return null;
-  }
-});
+final lightAssetUrlProvider = FutureProvider.autoDispose
+    .family<String?, String>((ref, assetId) async {
+      var disposed = false;
+      ref.onDispose(() => disposed = true);
+      final url = await ref.watch(lightApiProvider).assetUrl(assetId);
+      if (url != null && url.isNotEmpty && !disposed) {
+        final link = ref.keepAlive();
+        final expiry = Timer(const Duration(minutes: 40), link.close);
+        ref.onDispose(expiry.cancel);
+      }
+      return url;
+    });
 
 /// What `POST /api/light/start` returned, by session id, so the topic page
 /// that opens right after has the entry, steps and opening chips without

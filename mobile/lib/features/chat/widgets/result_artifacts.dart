@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -7,16 +5,16 @@ import 'package:go_router/go_router.dart';
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/appearance/type_scale.dart';
 import '../../../shared/i18n/i18n.dart';
+import '../../../shared/models/message_part.dart';
 import '../../../shared/router/paths.dart';
 import '../../../shared/widgets/fold.dart';
 import '../utils/content_view.dart';
+import 'artifact_browser.dart';
 import 'attachment_gallery.dart';
 import 'audio_preview.dart';
 import 'light_chat_scope.dart';
 import 'traces/douyin_tool_actions.dart';
 
-/// Materials precede the final deliverable. Only an attached final video
-/// folds the materials; pending/failed renders leave them visible.
 class ResultArtifacts extends ConsumerWidget {
   const ResultArtifacts({
     super.key,
@@ -29,46 +27,34 @@ class ResultArtifacts extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    if (groups.isEmpty && verification == null) {
-      return const SizedBox.shrink();
-    }
-    final finals = groups
-        .where((g) => g.role == 'final' && g.artifactKind != 'video_segment')
+    if (groups.isEmpty && verification == null) return const SizedBox.shrink();
+    // Publishing QR codes must remain immediately accessible in the thread.
+    final collectable = groups
+        .where((group) => group.artifactKind != 'qr_code')
         .toList();
-    final segments = groups
-        .where((g) => g.artifactKind == 'video_segment')
-        .toList();
-    final ordinary = groups
-        .where((g) => g.role != 'final' && g.artifactKind != 'video_segment')
-        .toList();
-    final finalVideoAssets =
-        groups
-            .where(isFinalVideoArtifact)
-            .expand((g) => g.parts)
-            .where(
-              (p) =>
-                  (p.assetId?.isNotEmpty ?? false) &&
-                  (p.mimeType?.startsWith('video/') ?? false),
-            )
-            .map((p) => p.assetId!)
-            .toList()
-          ..sort();
-
+    final parts = collectable.expand((group) => group.parts).toList();
+    final images = parts.where(
+      (part) =>
+          (part.mimeType?.startsWith('image/') ?? false) &&
+          isGalleryMedia(part),
+    );
+    final collect = images.length > 1 || parts.length > 3;
+    final inline = collect
+        ? groups.where((group) => group.artifactKind == 'qr_code')
+        : groups;
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (segments.isNotEmpty)
-            _SegmentCollection(
-              key: ValueKey(jsonEncode(finalVideoAssets)),
-              groups: segments,
-              collapsible: finalVideoAssets.isNotEmpty,
+          if (collect)
+            _ResultCollection(groups: collectable, count: parts.length),
+          for (final group in inline)
+            _ArtifactCard(
+              key: ValueKey(group.id),
+              group: group,
+              hero: group.role == 'final',
             ),
-          for (final group in finals)
-            _ArtifactCard(key: ValueKey(group.id), group: group, hero: true),
-          for (final group in ordinary)
-            _ArtifactCard(key: ValueKey(group.id), group: group),
           if (verification != null) _VerificationCard(group: verification!),
         ],
       ),
@@ -76,93 +62,424 @@ class ResultArtifacts extends ConsumerWidget {
   }
 }
 
-class _SegmentCollection extends ConsumerStatefulWidget {
-  const _SegmentCollection({
-    super.key,
+class _ResultCollection extends ConsumerWidget {
+  const _ResultCollection({
     required this.groups,
-    required this.collapsible,
+    required this.count,
+    this.production = false,
+    this.renderGroup,
   });
 
   final List<ArtifactGroup> groups;
-  final bool collapsible;
+  final int count;
+  final bool production;
+  final Widget Function(ArtifactGroup group)? renderGroup;
 
   @override
-  ConsumerState<_SegmentCollection> createState() => _SegmentCollectionState();
-}
-
-class _SegmentCollectionState extends ConsumerState<_SegmentCollection> {
-  bool _expanded = false;
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final t = context.tokens;
     final i18n = ref.watch(i18nProvider);
-    final open = !widget.collapsible || _expanded;
     final title = i18n.t(
-      'chat:artifacts.segmentCollection',
-      count: widget.groups.length,
+      production
+          ? 'chat:artifacts.productionResults'
+          : 'chat:artifacts.turnResults',
     );
-    final titleStyle = TextStyle(
-      fontSize: FontSizes.xs,
-      fontWeight: FontWeight.w500,
-      color: t.n600,
+    final countLabel = i18n.t(
+      production
+          ? 'chat:artifacts.productionCount'
+          : 'chat:artifacts.materialCount',
+      count: count,
     );
+    final previews = groups
+        .expand(
+          (group) =>
+              group.parts.where(isGalleryMedia).map((part) => (group, part)),
+        )
+        .take(5)
+        .toList();
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(9),
+      decoration: BoxDecoration(
+        color: t.card.withValues(alpha: 0.45),
+        border: Border.all(color: t.hair),
+        borderRadius: BorderRadius.circular(Radii.lg),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.layers_outlined, size: 16, color: t.n600),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: t.ink,
+                          fontSize: FontSizes.sm,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        countLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: t.n600, fontSize: FontSizes.xs),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              ArtifactBrowserTrigger(
+                title: title,
+                groups: groups,
+                searchable: true,
+                grid: !production,
+                trigger: (open) => TextButton(
+                  onPressed: open,
+                  style: TextButton.styleFrom(
+                    foregroundColor: t.n700,
+                    minimumSize: const Size(0, 44),
+                  ),
+                  child: Text(i18n.t('chat:artifacts.viewResults')),
+                ),
+                renderGroup:
+                    renderGroup ??
+                    (group) => _ArtifactCard(group: group, tile: true),
+              ),
+            ],
+          ),
+          if (previews.isNotEmpty)
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final firstRow = switch (previews.length) {
+                  5 when constraints.maxWidth < 512 => 3,
+                  4 when constraints.maxWidth < 416 => 2,
+                  _ => previews.length,
+                };
+                Widget row(int start, int end) => Row(
+                  children: [
+                    for (final (index, (group, part))
+                        in previews.sublist(start, end).indexed) ...[
+                      if (index > 0) const SizedBox(width: 7),
+                      Expanded(
+                        child: AttachmentGallery(
+                          key: ValueKey(part.id),
+                          parts: [part],
+                          artifactKind: group.artifactKind,
+                          compact: true,
+                          coverVideo: production,
+                        ),
+                      ),
+                    ],
+                  ],
+                );
+                if (previews.length == 1) {
+                  return Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 288),
+                      child: row(0, 1),
+                    ),
+                  );
+                }
+                return Column(
+                  children: [
+                    row(0, firstRow),
+                    if (firstRow < previews.length) ...[
+                      const SizedBox(height: 7),
+                      row(firstRow, previews.length),
+                    ],
+                  ],
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
+}
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (widget.collapsible)
-          Semantics(
-            expanded: open,
-            child: TextButton(
-              onPressed: () => setState(() => _expanded = !_expanded),
+({ArtifactGroup group, FilePart video})? _productionPreview(
+  VideoProductionResult production,
+) {
+  final group = production.finals.where(isFinalVideoArtifact).lastOrNull;
+  final video = group?.parts
+      .where(
+        (p) =>
+            (p.mimeType?.startsWith('video/') ?? false) &&
+            p.assetId?.isNotEmpty == true,
+      )
+      .firstOrNull;
+  return group == null || video == null ? null : (group: group, video: video);
+}
+
+class ProductionResults extends ConsumerWidget {
+  const ProductionResults({super.key, required this.productions});
+
+  final List<VideoProductionResult> productions;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (productions.isEmpty) return const SizedBox.shrink();
+    final t = context.tokens;
+    final i18n = ref.watch(i18nProvider);
+    final titles = [
+      for (final (index, production) in productions.indexed)
+        production.title ??
+            i18n.t(
+              'chat:artifacts.productionNumber',
+              vars: {'number': index + 1},
+            ),
+    ];
+    final previews = [
+      for (final production in productions)
+        if (production.status == VideoProductionStatus.delivered)
+          _productionPreview(production),
+    ].nonNulls.toList();
+    if (previews.length > 1 && previews.length == productions.length) {
+      final groups = [
+        for (final preview in previews)
+          preview.group.withParts([preview.video]),
+      ];
+      final byId = {
+        for (final (index, group) in groups.indexed) group.id: index,
+      };
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 2),
+        child: _ResultCollection(
+          groups: groups,
+          count: groups.length,
+          production: true,
+          renderGroup: (group) {
+            final index = byId[group.id];
+            if (index == null) return _ArtifactCard(group: group, hero: true);
+            return _ProductionCard(
+              production: productions[index],
+              title: titles[index],
+            );
+          },
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 7),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    i18n.t('chat:artifacts.productionResults'),
+                    style: TextStyle(
+                      fontSize: FontSizes.xs,
+                      fontWeight: FontWeight.w600,
+                      color: t.ink,
+                    ),
+                  ),
+                ),
+                Flexible(
+                  child: Text(
+                    i18n.t(
+                      'chat:artifacts.productionCount',
+                      count: productions.length,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
+                    style: TextStyle(fontSize: FontSizes.xs, color: t.n600),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          for (final (index, production) in productions.indexed)
+            Padding(
+              key: ValueKey(production.id),
+              padding: const EdgeInsets.only(bottom: 7),
+              child: _ProductionCard(
+                production: production,
+                title: titles[index],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ProductionCard extends ConsumerWidget {
+  const _ProductionCard({required this.production, required this.title});
+
+  final VideoProductionResult production;
+  final String title;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = context.tokens;
+    final i18n = ref.watch(i18nProvider);
+    final preview = _productionPreview(production);
+    final video = preview?.video;
+    final count = production.materials.fold<int>(
+      0,
+      (total, group) => total + group.parts.length,
+    );
+    final statusColor = switch (production.status) {
+      VideoProductionStatus.delivered => t.n700,
+      VideoProductionStatus.failed => t.dangerInk,
+      _ => t.n600,
+    };
+    return Material(
+      color: t.card.withValues(alpha: 0.45),
+      shape: RoundedRectangleBorder(
+        side: BorderSide(color: t.hair),
+        borderRadius: BorderRadius.circular(Radii.lg),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(9),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 104,
+                  child: video == null
+                      ? AspectRatio(
+                          aspectRatio: 16 / 9,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: t.n200.withValues(alpha: 0.5),
+                              border: Border.all(color: t.hair),
+                              borderRadius: BorderRadius.circular(Radii.md),
+                            ),
+                            child: Icon(
+                              Icons.movie_outlined,
+                              size: 20,
+                              color: t.n600,
+                            ),
+                          ),
+                        )
+                      : AttachmentGallery(
+                          key: ValueKey(video.id),
+                          parts: [video],
+                          compact: true,
+                          artifactKind: preview?.group.artifactKind,
+                        ),
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: t.ink,
+                          fontSize: FontSizes.sm,
+                        ),
+                      ),
+                      Text(
+                        i18n.t(
+                          'chat:artifacts.productionStatus.${production.status.name}',
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: statusColor,
+                          fontSize: FontSizes.xs,
+                        ),
+                      ),
+                      ArtifactBrowserTrigger(
+                        title: i18n.t('chat:artifacts.deliveryDetails'),
+                        description: title,
+                        groups: production.finals,
+                        trigger: (open) => Visibility(
+                          visible: video != null,
+                          maintainSize: true,
+                          maintainAnimation: true,
+                          maintainState: true,
+                          child: TextButton(
+                            onPressed: video == null ? null : open,
+                            style: TextButton.styleFrom(
+                              padding: EdgeInsets.zero,
+                              alignment: AlignmentDirectional.centerStart,
+                              minimumSize: const Size(0, 36),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: Text(
+                              i18n.t('chat:artifacts.deliveryDetails'),
+                              style: const TextStyle(fontSize: FontSizes.xs),
+                            ),
+                          ),
+                        ),
+                        renderGroup: (group) =>
+                            _ArtifactCard(group: group, hero: true),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, thickness: 1, color: t.hair),
+          ArtifactBrowserTrigger(
+            title: i18n.t('chat:artifacts.turnMaterials'),
+            description: title,
+            groups: production.materials,
+            searchable: true,
+            trigger: (open) => TextButton(
+              onPressed: count == 0 ? null : open,
               style: TextButton.styleFrom(
-                foregroundColor: t.n600,
                 minimumSize: const Size(0, 44),
-                padding: const EdgeInsets.symmetric(horizontal: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                foregroundColor: t.n700,
+                shape: const RoundedRectangleBorder(),
               ),
               child: Row(
                 children: [
-                  AnimatedRotation(
-                    turns: open ? 0 : -0.25,
-                    duration: const Duration(milliseconds: 150),
-                    child: const Icon(Icons.expand_more, size: 18),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(child: Text(title, style: titleStyle)),
-                  const SizedBox(width: 8),
-                  Text(
-                    i18n.t(
-                      open
-                          ? 'chat:toolDetail.collapse'
-                          : 'chat:toolDetail.expand',
+                  const Icon(Icons.layers_outlined, size: 16),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      i18n.t('chat:artifacts.turnMaterials'),
+                      style: const TextStyle(fontSize: FontSizes.xs),
                     ),
-                    style: titleStyle,
                   ),
+                  Flexible(
+                    child: Text(
+                      i18n.t('chat:artifacts.materialCount', count: count),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.end,
+                      style: TextStyle(fontSize: FontSizes.xs, color: t.n600),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  const Icon(Icons.chevron_right, size: 17),
                 ],
               ),
             ),
-          )
-        else
-          Padding(
-            padding: const EdgeInsets.only(top: 2, bottom: 6),
-            child: Text(title, style: titleStyle),
+            renderGroup: (group) => _ArtifactCard(group: group, tile: true),
           ),
-        Fold(
-          open: open,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final (index, group) in widget.groups.indexed)
-                _ArtifactCard(
-                  key: ValueKey(group.id),
-                  group: group,
-                  segmentNumber: index + 1,
-                ),
-            ],
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -172,12 +489,12 @@ class _ArtifactCard extends ConsumerStatefulWidget {
     super.key,
     required this.group,
     this.hero = false,
-    this.segmentNumber,
+    this.tile = false,
   });
 
   final ArtifactGroup group;
   final bool hero;
-  final int? segmentNumber;
+  final bool tile;
 
   @override
   ConsumerState<_ArtifactCard> createState() => _ArtifactCardState();
@@ -201,7 +518,7 @@ class _ArtifactCardState extends ConsumerState<_ArtifactCard> {
       case 'video_final':
         return group.label ?? i18n.t('chat:artifacts.finalVideo');
       case 'video_segment':
-        final number = group.ordinal ?? widget.segmentNumber;
+        final number = group.ordinal;
         return number == null
             ? i18n.t('chat:artifacts.videoSegment')
             : i18n.t('chat:artifacts.segment', vars: {'number': number});
@@ -240,7 +557,13 @@ class _ArtifactCardState extends ConsumerState<_ArtifactCard> {
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
-      padding: EdgeInsets.all(widget.hero ? 14 : 11),
+      padding: EdgeInsets.all(
+        widget.hero
+            ? 14
+            : widget.tile
+            ? 7
+            : 11,
+      ),
       decoration: BoxDecoration(
         border: Border.all(color: t.hair),
         borderRadius: BorderRadius.circular(Radii.lg),
@@ -273,7 +596,7 @@ class _ArtifactCardState extends ConsumerState<_ArtifactCard> {
                   ),
                 ),
               ),
-              if (revision != null && revision > 1)
+              if (!widget.tile && revision != null && revision > 1)
                 _Pill(
                   text: i18n.t(
                     'chat:artifacts.revision',
@@ -282,11 +605,28 @@ class _ArtifactCardState extends ConsumerState<_ArtifactCard> {
                   background: t.n200,
                   foreground: t.n600,
                 ),
-              _QaBadge(group: group),
+              if (!widget.tile) _QaBadge(group: group),
             ],
           ),
           _ProjectSource(group: group),
-          if (group.caption != null) ...[
+          if (widget.tile &&
+              (group.caption != null ||
+                  transcript != null ||
+                  group.metadataString('stt_verdict') != null))
+            TextButton(
+              style: TextButton.styleFrom(
+                padding: EdgeInsets.zero,
+                minimumSize: const Size(0, 36),
+              ),
+              onPressed: () =>
+                  setState(() => _transcriptOpen = !_transcriptOpen),
+              child: Text(
+                i18n.t('chat:artifacts.materialDetails'),
+                style: const TextStyle(fontSize: FontSizes.xs),
+              ),
+            ),
+          if (widget.tile && _transcriptOpen) _QaBadge(group: group),
+          if (group.caption != null && (!widget.tile || _transcriptOpen)) ...[
             const SizedBox(height: 8),
             RichText(
               text: TextSpan(
@@ -308,7 +648,17 @@ class _ArtifactCardState extends ConsumerState<_ArtifactCard> {
               ),
             ),
           ],
-          if (transcript != null && transcript != group.caption) ...[
+          if (widget.tile &&
+              _transcriptOpen &&
+              transcript != null &&
+              transcript != group.caption)
+            Text(
+              transcript,
+              style: TextStyle(fontSize: FontSizes.xs, color: t.n700),
+            ),
+          if (!widget.tile &&
+              transcript != null &&
+              transcript != group.caption) ...[
             const SizedBox(height: 6),
             GestureDetector(
               onTap: () => setState(() => _transcriptOpen = !_transcriptOpen),

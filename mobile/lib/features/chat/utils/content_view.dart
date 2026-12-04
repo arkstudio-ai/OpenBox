@@ -12,6 +12,7 @@ import '../../../shared/models/message_part.dart';
 import 'compaction_view.dart';
 
 part 'video_delivery.dart';
+part 'production_results.dart';
 
 typedef ArtifactRole =
     String; // input | evidence | intermediate | result | final
@@ -66,6 +67,21 @@ class ArtifactGroup extends WorkEvent {
     final value = metadata[key];
     return value is num && value.isFinite ? value.toDouble() : null;
   }
+
+  ArtifactGroup withParts(List<FilePart> parts, {int? ordinal}) =>
+      ArtifactGroup(
+        id: id,
+        order: order,
+        artifactKind: artifactKind,
+        role: role,
+        label: label,
+        caption: caption,
+        ordinal: ordinal ?? this.ordinal,
+        revision: revision,
+        metadata: metadata,
+        sourceTool: sourceTool,
+        parts: parts,
+      );
 }
 
 class AssistantContentView {
@@ -76,6 +92,7 @@ class AssistantContentView {
     required this.progress,
     required this.workEvents,
     required this.resultGroups,
+    required this.productionResults,
     required this.verification,
     required this.incomplete,
     required this.awaitingInput,
@@ -87,6 +104,7 @@ class AssistantContentView {
   final List<WorkNarration> progress;
   final List<WorkEvent> workEvents;
   final List<ArtifactGroup> resultGroups;
+  final ProductionResultsView productionResults;
   final ArtifactGroup? verification;
 
   /// The run stopped without ever producing an answer, yet it did work.
@@ -358,6 +376,18 @@ int _resultOrder(ArtifactGroup group) {
   return 3;
 }
 
+String _artifactPartKey(FilePart part) => part.assetId?.isNotEmpty == true
+    ? 'asset:${part.assetId}'
+    : 'part:${part.id}';
+
+List<String> _evidenceKeys(FilePart part) {
+  final fingerprint = _asText(part.relation?.metadata['content_fingerprint']);
+  return [
+    _artifactPartKey(part),
+    if (fingerprint != null) 'content:$fingerprint',
+  ];
+}
+
 /// Build the assistant view over a turn's messages.
 AssistantContentView buildAssistantContentView(
   List<ChatMessage> messages,
@@ -391,13 +421,18 @@ AssistantContentView buildAssistantContentView(
 
   final progress = <WorkNarration>[];
   final groups = <String, ArtifactGroup>{};
+  final partsByGroup = <String, Set<String>>{};
+  final positionedTools = <(ToolPart, int)>[];
   var order = 0;
 
   for (final (messageIndex, message) in messages.indexed) {
     final precedingTools = <ToolPart>[];
     for (final part in message.parts) {
       order += 1;
-      if (part is ToolPart) precedingTools.add(part);
+      if (part is ToolPart) {
+        precedingTools.add(part);
+        positionedTools.add((part, order));
+      }
       if (part is TextPart) {
         final isFinalPart =
             messageIndex == finalIndex &&
@@ -431,28 +466,42 @@ AssistantContentView buildAssistantContentView(
           metadata['stt_similarity'] == null) {
         metadata['stt_similarity'] = segment!.sttSimilarity;
       }
-      final toolOutput = _toolOutput(sourceTool);
+      final owner =
+          sourceTool != null &&
+              (part.relation?.sourcePartId == sourceTool.id ||
+                  toolsByAsset[part.assetId]?.id == sourceTool.id)
+          ? sourceTool
+          : null;
+      final toolOutput = _toolOutput(owner);
       final segmentId =
           _asText(metadata['segment_id']) ??
-          _toolInputValue(sourceTool, 'segment_id') ??
+          _asText(owner?.metadata['segment_id']) ??
+          _toolInputValue(owner, 'segment_id') ??
           _outputValue(toolOutput, 'segment_id');
       final productionId =
           _asText(metadata['production_id']) ??
-          _toolInputValue(sourceTool, 'production_id') ??
+          _asText(owner?.metadata['production_id']) ??
+          _toolInputValue(owner, 'production_id') ??
           _outputValue(toolOutput, 'production_id');
+      if (productionId != null) metadata['production_id'] = productionId;
       final groupId =
           _asText(part.relation?.groupId) ??
-          (artifactKind == 'video_segment' && segmentId != null
-              ? 'video:${productionId ?? "unknown"}:segment:$segmentId'
+          (artifactKind == 'video_segment'
+              ? (segmentId != null
+                    ? 'video:${productionId ?? "unknown"}:segment:$segmentId'
+                    : 'file:${part.id}')
               : artifactKind == 'video_final' && productionId != null
               ? 'video:$productionId:final'
               : sourceTool != null
               ? 'tool:${sourceTool.id}'
               : 'file:${part.id}');
 
+      final unseen = partsByGroup
+          .putIfAbsent(groupId, () => {})
+          .add(_artifactPartKey(part));
       final existing = groups[groupId];
       if (existing != null) {
-        existing.parts.add(part);
+        if (unseen) existing.parts.add(part);
         if (order < existing.order) existing.order = order;
         continue;
       }
@@ -504,19 +553,50 @@ AssistantContentView buildAssistantContentView(
           return a.order.compareTo(b.order);
         });
 
-  // Computer-use produces one screenshot per action. Keep checkpoints in the
-  // work log, but surface the last frame as final verification only when the
-  // turn has no richer deliverable of its own.
+  final productionResults = _buildProductionResults(
+    results,
+    positionedTools,
+    streaming,
+  );
   final computerEvidence = evidence
       .where((g) => g.artifactKind == 'computer_screenshot')
       .toList();
-  final verification =
-      hasFinal && results.isEmpty && computerEvidence.isNotEmpty
+  final verificationCandidate =
+      hasFinal &&
+          !streaming &&
+          results.isEmpty &&
+          productionResults.productions.isEmpty &&
+          computerEvidence.isNotEmpty
       ? computerEvidence.last
       : null;
-  final workEvidence = verification == null
-      ? evidence
-      : evidence.where((g) => g.id != verification.id).toList();
+  final seen = results
+      .expand((group) => group.parts)
+      .expand(_evidenceKeys)
+      .toSet();
+  for (final group in evidence) {
+    for (final part in group.parts) {
+      if (part.assetId != null && seen.contains('asset:${part.assetId}')) {
+        seen.addAll(_evidenceKeys(part));
+      }
+    }
+  }
+  ArtifactGroup? uniqueEvidence(ArtifactGroup group) {
+    final parts = group.parts.where((part) {
+      final keys = _evidenceKeys(part);
+      final duplicate = keys.any(seen.contains);
+      seen.addAll(keys);
+      return !duplicate;
+    }).toList();
+    return parts.isEmpty ? null : group.withParts(parts);
+  }
+
+  final verification = verificationCandidate == null
+      ? null
+      : uniqueEvidence(verificationCandidate);
+  final workEvidence = evidence
+      .where((group) => group != verificationCandidate)
+      .map(uniqueEvidence)
+      .whereType<ArtifactGroup>();
   final workEvents = <WorkEvent>[...progress, ...workEvidence]
     ..sort((a, b) => a.order.compareTo(b.order));
   final hasWork = progress.isNotEmpty || tools.isNotEmpty || ordered.isNotEmpty;
@@ -527,6 +607,7 @@ AssistantContentView buildAssistantContentView(
     progress: progress,
     workEvents: workEvents,
     resultGroups: results,
+    productionResults: productionResults,
     verification: verification,
     incomplete: !streaming && !hasFinal && hasWork && !suspended,
     awaitingInput: suspended,

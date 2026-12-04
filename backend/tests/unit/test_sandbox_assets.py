@@ -58,7 +58,12 @@ def test_relation_ordinal_reaches_the_file_relation():
 
 
 @pytest.mark.asyncio
-async def test_attach_runs_end_to_end_and_carries_the_relation(monkeypatch):
+@pytest.mark.parametrize(("mime", "etag", "fingerprint"), [
+    ("video/mp4", None, None),
+    ("image/png", '"0123456789abcdef0123456789ABCDEF"', "oss:1234:0123456789abcdef0123456789abcdef"),
+    ("image/png", "0123456789abcdef0123456789abcdef-2", None),
+])
+async def test_attach_runs_end_to_end_and_carries_the_relation(monkeypatch, mime, etag, fingerprint):
     """Execute the body, not just its signature.
 
     Three tools share this function — share_file, view_image and the computer
@@ -83,7 +88,7 @@ async def test_attach_runs_end_to_end_and_carries_the_relation(monkeypatch):
             return "https://oss.test/put"
 
         async def head(self, key):
-            return {"size": 1234}
+            return {"size": 1234, "etag": etag}
 
     class _Sandbox:
         base_url = "http://desktop"
@@ -120,7 +125,7 @@ async def test_attach_runs_end_to_end_and_carries_the_relation(monkeypatch):
                           part_id="p1", sandbox=_Sandbox())
 
     asset_id, size = await module.attach_sandbox_image(
-        ctx, "/workspace/shot1.mp4", "video/mp4", 1234, name="shot1.mp4",
+        ctx, "/workspace/shot1", mime, 1234, name="shot1",
         relation_kind="video_segment", relation_role="intermediate",
         relation_ordinal=7, relation_label="第 7 段",
     )
@@ -131,6 +136,7 @@ async def test_attach_runs_end_to_end_and_carries_the_relation(monkeypatch):
     # order, so without it the chat labels the last shot "第 2 段".
     assert saved["part"].relation.ordinal == 7
     assert saved["part"].relation.kind == "video_segment"
+    assert (saved["part"].relation.metadata or {}).get("content_fingerprint") == fingerprint
 
 
 async def _noop():

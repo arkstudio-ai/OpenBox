@@ -296,7 +296,9 @@
       "titleActive": "Đang làm",
       "titleDone": "Nhật ký làm việc",
       "checkpoint": "Điểm kiểm tra trang",
-      "omitted": "Đã thu gọn {{count}} ảnh chụp quá trình lặp lại"
+      "omitted": "Đã thu gọn {{count}} ảnh chụp quá trình lặp lại",
+      "captures": "Ảnh chụp quá trình",
+      "captureCount": "{{count}} ảnh"
     }
   },
   "final": {
@@ -317,7 +319,32 @@
     "transcript": "Xem bản chép lời",
     "sttOk": "Kiểm tra lời đọc đạt",
     "sttReview": "Lời đọc cần xem lại",
-    "verification": "Trạng thái trang cuối cùng"
+    "verification": "Trạng thái trang cuối cùng",
+    "productionResults": "Kết quả sản xuất",
+    "productionCount": "{{count}} video",
+    "productionNumber": "Video {{number}}",
+    "deliveryDetails": "Chi tiết bàn giao",
+    "materialDetails": "Chi tiết tư liệu",
+    "turnResults": "Kết quả của lượt này",
+    "viewResults": "Xem tất cả",
+    "turnMaterials": "Tư liệu sản xuất",
+    "materialCount": "{{count}} mục",
+    "searchMaterials": "Tìm theo tên hoặc số đoạn",
+    "noMatches": "Không có tư liệu phù hợp",
+    "previousPage": "Trang trước",
+    "nextPage": "Trang sau",
+    "productionStatus": {
+      "working": "Đang sản xuất",
+      "failed": "Sản xuất thất bại",
+      "materials": "Tư liệu đã sẵn sàng",
+      "delivered": "Đã bàn giao video thành phẩm"
+    },
+    "filters": {
+      "all": "Tất cả",
+      "videos": "Video",
+      "images": "Hình ảnh",
+      "files": "Tệp"
+    }
   },
   "message": {
     "sentByAssistant": "Do {{name}} gửi",

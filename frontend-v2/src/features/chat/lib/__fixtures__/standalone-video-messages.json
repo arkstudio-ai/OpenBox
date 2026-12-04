@@ -1,0 +1,114 @@
+[
+  {
+    "id": "beach-preview-message",
+    "session_id": "fixture-session",
+    "role": "assistant",
+    "created_at": "2026-12-04T02:37:01Z",
+    "finish": "tool_calls",
+    "parts": [
+      {
+        "type": "tool", "id": "beach-wait", "tool": "video_generate", "status": "completed",
+        "input": { "action": "await_ready", "job_id": "video_beach" },
+        "output": "job_id=video_beach\nstatus=completed\nasset_id=asset-beach"
+      },
+      {
+        "type": "file", "id": "beach-preview", "path": "/workspace/generated_videos/beach.mp4",
+        "asset_id": "asset-beach", "mime_type": "video/mp4",
+        "relation": {
+          "kind": "video_segment", "role": "intermediate", "group_id": "video:video_beach:final",
+          "source_part_id": "beach-wait", "metadata": { "job_id": "video_beach", "production_id": null, "segment_id": null }
+        }
+      }
+    ]
+  },
+  {
+    "id": "beach-attach-message",
+    "session_id": "fixture-session",
+    "role": "assistant",
+    "created_at": "2026-12-04T02:37:02Z",
+    "finish": "tool_calls",
+    "parts": [
+      {
+        "type": "tool", "id": "beach-attach", "tool": "video_generate", "status": "completed",
+        "input": { "action": "attach", "job_id": "video_beach" }
+      },
+      {
+        "type": "file", "id": "beach-delivery", "path": "beach.mp4", "asset_id": "asset-beach", "mime_type": "video/mp4",
+        "relation": {
+          "kind": "video_final", "role": "final", "group_id": "asset:asset-beach:delivery:beach-attach-message",
+          "source_part_id": "beach-attach", "label": "Beach dog", "metadata": { "job_id": "video_beach" }
+        }
+      }
+    ]
+  },
+  {
+    "id": "park-preview-message",
+    "session_id": "fixture-session",
+    "role": "assistant",
+    "created_at": "2026-12-04T02:37:03Z",
+    "finish": "tool_calls",
+    "parts": [
+      {
+        "type": "tool", "id": "park-wait", "tool": "video_generate", "status": "completed",
+        "input": { "action": "await_ready", "job_id": "video_park" },
+        "output": "job_id=video_park\nstatus=completed\nasset_id=asset-park"
+      },
+      {
+        "type": "file", "id": "park-preview", "path": "/workspace/generated_videos/park.mp4",
+        "asset_id": "asset-park", "mime_type": "video/mp4",
+        "relation": {
+          "kind": "video_segment", "role": "intermediate", "group_id": "video:video_park:final",
+          "source_part_id": "park-wait", "metadata": { "job_id": "video_park", "production_id": null, "segment_id": null }
+        }
+      }
+    ]
+  },
+  {
+    "id": "park-attach-message",
+    "session_id": "fixture-session",
+    "role": "assistant",
+    "created_at": "2026-12-04T02:37:04Z",
+    "finish": "tool_calls",
+    "parts": [
+      {
+        "type": "tool", "id": "park-attach", "tool": "video_generate", "status": "completed",
+        "input": { "action": "attach", "job_id": "video_park" }
+      },
+      {
+        "type": "file", "id": "park-delivery", "path": "park.mp4", "asset_id": "asset-park", "mime_type": "video/mp4",
+        "relation": {
+          "kind": "video_final", "role": "final", "group_id": "asset:asset-park:delivery:park-attach-message",
+          "source_part_id": "park-attach", "label": "Park dog", "metadata": { "job_id": "video_park" }
+        }
+      }
+    ]
+  },
+  {
+    "id": "redelivery-message",
+    "session_id": "fixture-session",
+    "role": "assistant",
+    "created_at": "2026-12-04T02:37:05Z",
+    "finish": "tool_calls",
+    "parts": [
+      {
+        "type": "tool", "id": "beach-reattach", "tool": "video_generate", "status": "completed",
+        "input": { "action": "attach", "asset_id": "asset-beach" }
+      },
+      {
+        "type": "file", "id": "beach-redelivery", "path": "beach.mp4", "asset_id": "asset-beach", "mime_type": "video/mp4",
+        "relation": {
+          "kind": "video_final", "role": "final", "group_id": "asset:asset-beach:delivery:redelivery-message",
+          "source_part_id": "beach-reattach", "label": "Beach dog"
+        }
+      }
+    ]
+  },
+  {
+    "id": "final-message",
+    "session_id": "fixture-session",
+    "role": "assistant",
+    "created_at": "2026-12-04T02:37:06Z",
+    "finish": "stop",
+    "parts": [{ "type": "text", "id": "answer", "channel": "final", "text": "两段视频已交付。" }]
+  }
+]

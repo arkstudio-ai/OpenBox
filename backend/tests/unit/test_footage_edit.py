@@ -161,6 +161,8 @@ async def test_one_batch_is_one_charge_by_total_minutes(monkeypatch):
 
 
 async def test_exact_footage_frames_are_owned_image_assets(monkeypatch):
+    import hashlib
+
     import httpx
 
     from tool.footage_analyze import FootageAnalyzeArgs, execute
@@ -169,6 +171,10 @@ async def test_exact_footage_frames_are_owned_image_assets(monkeypatch):
     user, session, [clip] = await _owner_with_clips([5], audio=[False])
     _, _, [foreign] = await _owner_with_clips([5], audio=[False])
     captured = []
+    attached = []
+
+    async def save_frame(part, **kwargs):
+        attached.append(part)
 
     class Oss:
         def _presign(self, method, key, expires, subresource):
@@ -185,8 +191,10 @@ async def test_exact_footage_frames_are_owned_image_assets(monkeypatch):
     client = httpx.AsyncClient
     monkeypatch.setattr("core.oss.get_oss", lambda: Oss())
     monkeypatch.setattr("light.remake.get_oss", lambda: Oss())
+    monkeypatch.setattr("session.session.save_part", save_frame)
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(snapshot), **kw))
-    ctx = ToolContext(session_id=session.id, user_id=user["id"], workspace_id=user["default_workspace_id"])
+    ctx = ToolContext(session_id=session.id, user_id=user["id"], workspace_id=user["default_workspace_id"],
+                      message_id="frame-message", part_id="frame-tool")
     result = await execute(FootageAnalyzeArgs(frames=[
         {"asset_id": clip, "at_sec": 1.25}, {"asset_id": clip, "at_sec": 1.25},
         {"asset_id": clip, "at_sec": 5}, {"asset_id": foreign, "at_sec": 1},
@@ -194,6 +202,8 @@ async def test_exact_footage_frames_are_owned_image_assets(monkeypatch):
     ready, outside, denied = result.metadata["frames"]
     assert ready["source_id"] == clip and ready["at_sec"] == 1.25
     assert "error" in outside and "error" in denied
+    assert len(attached) == 1 and attached[0].relation.source_part_id == "frame-tool"
+    assert attached[0].relation.metadata["content_fingerprint"] == f"sha256:{hashlib.sha256(b'test-jpeg').hexdigest()}"
     async with get_db_session() as db:
         asset = await db.get(FileAsset, ready["asset_id"])
         assert asset.status == "ready" and asset.mime == "image/jpeg"

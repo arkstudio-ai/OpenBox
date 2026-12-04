@@ -175,7 +175,12 @@ class AssistantTurn extends ConsumerWidget {
               ],
             ),
           ),
-        WorkLogTrace(events: content.workEvents, active: preAnswer),
+        WorkLogTrace(
+          events: content.workEvents,
+          active: preAnswer,
+          compact: content.productionResults.productions.isNotEmpty,
+        ),
+        ProductionResults(productions: content.productionResults.productions),
         if (streaming && !hasActivity)
           Align(
             alignment: Alignment.centerLeft,
@@ -209,7 +214,7 @@ class AssistantTurn extends ConsumerWidget {
             onDismiss: () => onDismiss(turn.lastMessageId),
           ),
         ResultArtifacts(
-          groups: content.resultGroups,
+          groups: content.productionResults.other,
           verification: content.verification,
         ),
         if (!immutableHistory)

@@ -475,7 +475,7 @@ def portable_plan(
     reasons: dict[str, str] = {tool_id: "resident" for tool_id in direct}
 
     # The mobile button has already selected this workflow and fenced out every other tool.
-    if len(eligible) == 1 and eligible <= {"light_wan_story", "light_gallery"}:
+    if len(eligible) == 1 and eligible <= {"light_wan_story", "light_gallery", "light_production_form"}:
         direct.update(eligible)
         reasons.update(dict.fromkeys(eligible, "resident"))
 

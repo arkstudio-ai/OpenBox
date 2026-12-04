@@ -1588,8 +1588,9 @@ async def run_loop(
                 resolved_step_tools.tools,
                 inherited_authority,
             )
-            from light.production_form import restrict_guided_tools, turn_action, turn_instruction
+            from light.production_form import refresh_copy_check, restrict_guided_tools, turn_action, turn_instruction
             guided_action = turn_action(session, last_user)
+            copy_check_pending = await refresh_copy_check(session, guided_action)
             eligible_tools = restrict_guided_tools(eligible_tools, session, guided_action)
             assistant_view = None
             if session.kind == "assistant":
@@ -2657,7 +2658,7 @@ async def run_loop(
             provider_attempt_number = 0
             budget_attempt_number = 0
             prepared_attempt: FrozenProviderAttempt | None = None
-            provider_tool_choice = "required" if output_schema else None
+            provider_tool_choice = "required" if output_schema or copy_check_pending else None
             request_admitted = False
             candidate_compaction = False
             candidate_error = None

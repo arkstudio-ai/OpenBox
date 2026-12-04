@@ -10,7 +10,6 @@ interface LoginRow {
   at: string
   login: string
   seat: number
-  ip: string | null
   user_agent: string | null
 }
 
@@ -63,13 +62,12 @@ export function LoginLogPage() {
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <div className="border-hair bg-card scr min-w-0 overflow-x-auto rounded-xl border">
-        <table className="w-full min-w-[560px] text-left text-sm">
+        <table className="w-full min-w-[480px] text-left text-sm">
           <thead className="text-n600 text-xs">
             <tr>
               <th className="px-4 py-3 font-medium">登录时间</th>
               <th className="px-4 py-3 font-medium">账号</th>
               <th className="px-4 py-3 font-medium">席位</th>
-              <th className="px-4 py-3 font-medium">登录地址</th>
               <th className="px-4 py-3 font-medium">设备</th>
             </tr>
           </thead>
@@ -79,13 +77,12 @@ export function LoginLogPage() {
                 <td className="px-4 py-3 whitespace-nowrap tabular-nums">{timeLabel(row.at)}</td>
                 <td className="px-4 py-3 whitespace-nowrap">{row.login}</td>
                 <td className="px-4 py-3 whitespace-nowrap">{seatLabel(row.seat)}</td>
-                <td className="text-n700 px-4 py-3 whitespace-nowrap tabular-nums">{row.ip || "—"}</td>
                 <td className="text-n700 px-4 py-3 whitespace-nowrap">{deviceLabel(row.user_agent)}</td>
               </tr>
             ))}
             {rows.length === 0 && (
               <tr className="border-hair border-t">
-                <td colSpan={5} className="text-n600 px-4 py-8 text-center">
+                <td colSpan={4} className="text-n600 px-4 py-8 text-center">
                   {isLoading ? "正在加载…" : isError ? "登录日志暂时读取不到，请稍后再试。" : "还没有登录记录。"}
                 </td>
               </tr>

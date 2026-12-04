@@ -533,7 +533,7 @@ def _output_candidates(row: Session, jobs: list, files: list, *, advanced_messag
     return list(dict.fromkeys(asset_id for _, asset_id in sorted(results, reverse=True)))
 
 
-async def _views(db, rows: list[Session], *, include_shots: bool = False, guided_only: bool = False,
+async def _views(db, rows: list[Session], *, include_shots: bool = False, include_advanced_trial_output: bool = False,
                  delivered_only: bool = False) -> list[dict]:
     if not rows:
         return []
@@ -554,7 +554,7 @@ async def _views(db, rows: list[Session], *, include_shots: bool = False, guided
     for part in (await db.scalars(select(Part).where(Part.session_id.in_(ids), Part.type == "file"))).all():
         files_by_session[part.session_id].append(part)
 
-    from light.production_outputs import advanced_result_messages
+    from light.production_outputs import advanced_result_messages, guided_evidence
     advanced_messages = await advanced_result_messages(db, rows, files_by_session, receipts)
 
     saved_assets = set()
@@ -566,9 +566,9 @@ async def _views(db, rows: list[Session], *, include_shots: bool = False, guided
         jobs = [job for job in jobs_by_session[row.id] if job.user_id == row.user_id and _utc(job.created_at) >= since]
         relevant_jobs[row.id] = jobs
         files = files_by_session[row.id]
-        if guided_only:
+        if form.get("media_template_trial") and not include_advanced_trial_output:
+            # The trial page and confirmation must resolve the same guided render.
             receipt = receipts.get((form.get("run") or {}).get("id"))
-            from light.production_outputs import guided_evidence
             files, jobs = await guided_evidence(db, receipt, form, files, jobs)
         output_ids[row.id] = _output_candidates(row, jobs, files, advanced_messages=advanced_messages)
         saved_assets.update(output_ids[row.id])
@@ -673,12 +673,12 @@ async def _views(db, rows: list[Session], *, include_shots: bool = False, guided
     return result
 
 
-async def get(user_id: str, workspace_id: str, session_id: str) -> dict:
+async def get(user_id: str, workspace_id: str, session_id: str, *, include_advanced_trial_output: bool = False) -> dict:
     async with get_db_session() as db:
         row = await db.scalar(_owned(user_id, workspace_id).where(Session.id == session_id))
         if row is None:
             raise _not_found()
-        return (await _views(db, [row], include_shots=True))[0]
+        return (await _views(db, [row], include_shots=True, include_advanced_trial_output=include_advanced_trial_output))[0]
 
 
 async def history(user_id: str, workspace_id: str, limit: int, offset: int, *, entry_id: str | None = None) -> dict:

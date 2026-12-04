@@ -25,6 +25,7 @@ from db.models.user import User
 from db.models.video_job import VideoJob
 from db.models.workspace import Workspace
 from light import production, taxonomy
+from light.production_outputs import current_result_context
 from notifications.testing import live_admin
 from question import question
 from question.continuation import apply_answers
@@ -436,7 +437,22 @@ async def test_create_trial_review_and_reuse(scenario, entry, scene, mime):
     assert draft.recipe in production.forms.turn_instruction(row, "render")
     output = await asset(scenario, row, mime)
     await deliver(scenario, row, output, mime, guided=True)
-    confirmation["output_asset_id"] = output
+    if entry == "video":
+        recut = await asset(scenario, row, mime)
+        await deliver(scenario, row, recut, mime, guided=False)
+        stamp = datetime.now(timezone.utc)
+        async with get_db_session() as db:
+            db.add(VideoJob(id=f"job_{uuid4().hex}", session_id=session_id, user_id=row.user_id,
+                            kind="compose", status="completed", idempotency_key=f"edit:{output}:recut",
+                            output_asset_id=recut, created_at=stamp, updated_at=stamp, completed_at=stamp,
+                            request_data={"timeline": {"shots": [{"asset": output}]}}))
+        assert recut in await current_result_context(row)
+        stale = await client.post(edition + "/confirm", json={"session_id": session_id, "output_asset_id": recut})
+        assert stale.status_code == 409
+    displayed = await client.get(url)
+    assert displayed.status_code == 200 and displayed.json()["status"] == "completed", displayed.text
+    assert displayed.json()["output"]["id"] == output
+    confirmation["output_asset_id"] = displayed.json()["output"]["id"]
     submission = {"session_id": session_id, "scene": scene, "share_finished_preview": True}
     assert (await client.post(edition + "/submit", json=submission)).status_code == 409
     confirmed = await client.post(edition + "/confirm", json=confirmation)

@@ -351,10 +351,6 @@ async def _trial_evidence(db, family, edition, session_id):
     ))
     if not asset or not _media_matches(family.entry_id, asset.mime):
         raise conflict("试做的成品已不可用。")
-    # A later advanced result cannot replace the guided render as trial evidence.
-    guided_view = (await production._views(db, [row], guided_only=True))[0]
-    if (guided_view.get("output") or {}).get("id") != asset.id:
-        raise conflict("请在精简版确认本次生成的成品。")
     if family.entry_id == "video" and "template_video_spec" not in run:
         restored = await restore_pin(db, form)
         if production._review_old_script(restored):

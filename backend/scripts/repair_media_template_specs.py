@@ -2,7 +2,9 @@
 import argparse
 import asyncio
 from collections import Counter
+import hashlib
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 from sqlalchemy import JSON, select, type_coerce
@@ -39,9 +41,12 @@ async def probe(asset):
     return {"duration_sec": float(info["format"]["duration"]), "width": width, "height": height}
 
 
-async def repair(db, *, apply=False, measure=False):
+async def repair(db, *, apply=False, measure=False, reviewed=()):
     counts = Counter()
     users, sources, specs = set(), {}, {}
+    revisions = {item["id"]: item for item in reviewed}
+    if len(revisions) != len(reviewed):
+        raise ValueError("Duplicate edition in reviewed recovery file")
     query = (select(MediaTemplateEdition, MediaTemplate, FileAsset)
              .join(MediaTemplate, MediaTemplate.id == MediaTemplateEdition.template_id)
              .join(FileAsset, FileAsset.id == MediaTemplateEdition.source_asset_id)
@@ -53,6 +58,24 @@ async def repair(db, *, apply=False, measure=False):
         if (asset.user_id, asset.session_id) != (family.owner_id, edition.source_session_id):
             raise ValueError(f"Source ownership mismatch for edition {edition.id}")
         spec = edition.video_spec
+        review = revisions.get(edition.id)
+        if review:
+            if hashlib.sha256(edition.recipe.encode()).hexdigest() != review["recipe_sha256"]:
+                raise ValueError(f"Recipe changed for {edition.id}")
+            before, after = review["before"], review["after"]
+            allowed = {"shot_spans", "needs_confirmation"}
+            if any(before.get(k) != after.get(k) for k in (before.keys() | after.keys()) - allowed):
+                raise ValueError("Timing review only changes the cut list and source confirmation")
+            media_video_spec.VideoSpec.model_validate({k: v for k, v in after.items()
+                                                       if k in media_video_spec.VideoSpec.model_fields})
+            if spec != before and spec != after:
+                raise ValueError(f"Stored specification changed for {edition.id}")
+            if spec != after:
+                spec = after
+                counts["editions_to_update"] += 1
+                users.add(family.owner_id)
+                if apply:
+                    edition.video_spec = spec
         if spec is None:
             source = asset
             if measure:
@@ -71,6 +94,8 @@ async def repair(db, *, apply=False, measure=False):
         if spec.get("needs_confirmation"):
             counts["editions_with_source_conflict"] += 1
         specs[edition.id] = (spec, family)
+    if revisions.keys() - specs.keys():
+        raise ValueError("Unknown video edition in reviewed recovery file")
     # Include archived sessions and every public reuse. Only touch forms with a video edition pin.
     query = (select(Session).where(Session.light_entry == "video",
                                    type_coerce(Session.light_production, JSON)[("media_template", "id")].as_string().is_not(None))
@@ -87,8 +112,12 @@ async def repair(db, *, apply=False, measure=False):
                     or (row.user_id, row.workspace_id) != (family.owner_id, family.workspace_id)):
                 raise ValueError(f"Invalid trial binding for {row.id}")
         counts["sessions_checked"] += 1
-        if pinned.get("video_spec") is not None:
+        prior = pinned.get("video_spec")
+        review = revisions.get(pinned["id"])
+        if prior is not None and (not review or prior == spec):
             continue
+        if prior is not None and prior != review["before"]:
+            raise ValueError(f"Session specification changed for {row.id}")
         restored = {**form, "media_template": {**pinned, "video_spec": spec}}
         if form.get("video_duration") and (form.get("media_template_trial") or spec["mode"] == "replace"):
             restored["video_duration"] = 0
@@ -107,7 +136,8 @@ async def main(args):
     init_engine(get_config().database_url)
     try:
         async with get_db_session() as db:
-            counts = await repair(db, apply=args.apply, measure=args.measure_sources)
+            reviewed = json.loads(args.reviewed.read_text()) if args.reviewed else []
+            counts = await repair(db, apply=args.apply, measure=args.measure_sources, reviewed=reviewed)
         print(json.dumps(counts, sort_keys=True))
     finally:
         await close_engine()
@@ -117,4 +147,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--measure-sources", action="store_true", help="Read original video headers with ffprobe.")
+    parser.add_argument("--reviewed", type=Path, help="Apply reviewed legacy cut lists to matching editions and pins.")
     asyncio.run(main(parser.parse_args()))

@@ -296,6 +296,16 @@ async def test_old_trial_restores_spec_and_preserves_script_until_owner_decides(
             assert (await repair(db, apply=True))["users_to_update"] == 0
             stored = (await db.get(Session, trial["session_id"])).light_production
             assert stored["run"]["target_duration"] == 15 and stored["script"] == "Keep my revised ending"
+            import hashlib
+
+            edition_row = await db.get(MediaTemplateEdition, edition["id"])
+            before = edition_row.video_spec
+            reviewed = [{"id": edition_row.id, "recipe_sha256": hashlib.sha256(edition_row.recipe.encode()).hexdigest(),
+                         "before": before, "after": {**before, "shot_spans": [[0, 11], [11, 22], [22, 25]]}}]
+            assert (await repair(db, apply=True, reviewed=reviewed))["sessions_to_update"] == 1
+            assert (await repair(db, apply=True, reviewed=reviewed))["users_to_update"] == 0
+            with pytest.raises(ValueError, match="Recipe changed"):
+                await repair(db, apply=True, reviewed=[{**reviewed[0], "recipe_sha256": "invalid"}])
     client = scenario.client
     view = (await client.get(url)).json()
     assert (view["duration_source"], view["template_aspect_ratio"], view["template_script_review"]) == ("template", "4:3", True)

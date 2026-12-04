@@ -12,6 +12,16 @@ Skill 生成会话权限过滤后的说明和索引。MCP 负责目录可用性�
 
 `read` 在本步的 `ctx.files` 上查找所读文件的目录指令，向上止于工作区根，读取记录按回合、消息及文件后端隔离。部署显式配置的指令仍由服务端加载。MCP 的普通工具和动态工具共用结果处理。超长 JSON 保存到同一文件后端的会话目录，过长的单行另提供可分段读取的文本视图。保存失败时保留有界预览，轨迹录制继续遵循独立策略。[目录指令](../../backend/session/instruction.py) · [MCP 结果处理](../../backend/mcp/mcp_tool.py)
 
+### 同一响应中的调用边界
+
+显式 `batch` 接受 1 至 25 个独立子调用。派发前逐项校验外层权限、参数，以及 MCP 实际工具的规范 ID 和规范化参数所需的权限。任一项被拒时，新子调用的派发次数为零。执行器使用预检通过的参数，动态 MCP 在发送前仍核对当前发现凭据。调用内的授权只对相同规范 ID 和参数生效。工具声明中的对象数组和本地引用按服务端契约向模型公布。外部服务在派发后仍可能失败，批次按子调用保存和返回结果。[MCP 回归](../../backend/tests/unit/test_mcp_security.py) · [事件回归](../../backend/tests/unit/test_tool_pipeline.py)
+
+持久化批次在执行守卫和预算准入通过后才写入 `running`，然后发布 `tool.running` 并交给工具执行。中断时，恢复代码用 `recovery_code=tool_not_started` 标记已证明未派发的位置，下次接管仍需重新授权。可能已经派发的位置继续核对业务回执。已有结果和结果未知的位置都不会再次提交。已发布运行事件的子调用，在当前代次仍有效时按实际回执发布完成或错误事件。[中断与恢复回归](../../backend/tests/unit/test_tool_pipeline.py) · [付费回执回归](../../backend/tests/unit/test_image_batch_recovery.py)
+
+模型在一个响应中原生发出的多个独立调用，各自校验和提交。一个调用参数无效时，另一个有效调用仍可成功。要在本地参数全部通过后才开始一组操作，使用显式 `batch`。后一个操作依赖前一个的结果时，分步调用。[原生调度回归](../../backend/tests/unit/test_processor_tool_concurrency.py)
+
+恢复已持久化的图片批次时，调度器按原用户、会话、消息和父调用定位子调用，再核对工具、位置及输入。已经返回的回执沿用原结果，运行中或结果未知的条目通过已有业务记录对账。图片上限收紧时，仅待派发的条目进入本次限额计算。相同位置的输入发生变化会报冲突。[图片批次恢复回归](../../backend/tests/unit/test_image_batch_recovery.py)
+
 ## 审批和实际执行
 
 工具调用选择一次 `BoundExecutionSpace`。路径检查、读取、写入、修改时间和补丁使用同一文件后端。命令执行、输出流、取消和终止使用绑定的进程后端。物理桌面通过沙箱插件提供对应适配器，继续记录路径探测、资源与运行围栏；测试可绑定本地或内存实现且无需云桌面。[执行空间](../../backend/agent/execution_space.py) · [沙箱插件](../../backend/sandbox/plugin.py) · [执行空间守卫](../../backend/tests/unit/test_kernel_execution_space.py)

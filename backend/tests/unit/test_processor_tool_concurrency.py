@@ -63,6 +63,51 @@ async def until(predicate) -> None:
     raise AssertionError("condition did not become true")
 
 
+async def test_independent_native_calls_keep_the_valid_result_when_a_sibling_has_invalid_args(monkeypatch, processor_spy):
+    from pydantic import BaseModel
+    from tool.framework.tool import define_tool
+
+    class ReadArgs(BaseModel):
+        key: str
+
+    reads = []
+    async def read(args, ctx):
+        reads.append(args.key)
+        return ToolResult(title="Read", output=args.key)
+
+    tool = define_tool("read_item", description="test read", parameters=ReadArgs, execute=read, sandbox_required=False)
+    hooks = ToolHooks(session_id="session", user_id="user")
+    async def allow(*_args, **_kwargs):
+        return None
+    hooks.authorize_tool = allow
+    events = tool_events([("one", tool.id), ("two", tool.id)])
+    events[0]["args"], events[1]["args"] = {"key": "first"}, {}
+    await run_step(monkeypatch, tools={tool.id: tool}, hooks=hooks, ctx=ToolContext(),
+                   abort=asyncio.Event(), stream=stream_of(events))
+    assert reads == ["first"]
+    terminal = [part for part in processor_spy[0] if part["status"] in ("completed", "error")]
+    assert [(p["status"], p["metadata"].get("error_code")) for p in terminal] == [
+        ("completed", None), ("error", "invalid_arguments")]
+
+
+async def test_blocked_native_result_emits_error_and_persists_error(monkeypatch, processor_spy):
+    async def refused(_args, _ctx):
+        return ToolResult(title="Declined", output="Approval was declined.", metadata={"blocked": True})
+    async def allow(*_args, **_kwargs):
+        return None
+
+    tool = tool_info("sample", refused, parallel_safe=False)
+    hooks = ToolHooks("session", "user")
+    hooks.authorize_tool = allow
+    await run_step(monkeypatch, tools={tool.id: tool}, hooks=hooks, ctx=ToolContext(),
+                   abort=asyncio.Event(), stream=stream_of(tool_events([("call", tool.id)])))
+    saves, events = processor_spy
+    part = saves[-1]
+    assert part["status"] == "error" and part["error"] == "Approval was declined."
+    assert [kind for kind, payload in events if payload.get("partId") == part["id"]
+            and kind in {"tool.running", "tool.completed", "tool.error"}] == ["tool.running", "tool.error"]
+
+
 async def test_native_image_calls_over_limit_are_all_closed_before_dispatch(monkeypatch, processor_spy):
     monkeypatch.setenv("IMAGE_BATCH_MAX_CALLS", "2")
     async def body(_args, _ctx):

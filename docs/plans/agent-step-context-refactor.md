@@ -777,3 +777,34 @@ GPT 两组均轮换执行顺序。更早的一轮探索两边均未读到缓存�
 | 主机 Skill 正文读取 | 通过注册表或直接调用宿主提供者加载正文时，文件读取、摘要验证和前置元数据解析在工作线程完成，加载前后仍核验目录版本。并发编辑的回归继续要求拒绝过期正文。 |
 
 本地定向测试 356 项、独立 PostgreSQL 16 回归 4 项及 `make check-kernel` 190 项通过。图片部分通过本地工具验证准入、期限和派发次数。[批量回归](../../backend/tests/unit/test_batch_parallel_safety.py) · [工具执行回归](../../backend/tests/unit/test_tool_pipeline.py) · [独占调度回归](../../backend/tests/unit/test_ordered_tool_scheduler.py) · [数据库回归](../../backend/tests/unit/test_tool_exposure_state.py) · [Skill 回归](../../backend/tests/unit/test_skill_provider_lifecycle.py)
+
+#### 12 月 4 日批次恢复与目录复查
+
+| 复现场景 | 改动与验证 |
+|---|---|
+| 已执行的图片批次遇到更低的上限 | 恢复时核验原批次中每个子调用的位置、工具、输入和归属。测试先执行 7 个子调用（6 个成功，1 个失败），再把上限降到 1。重放返回原回执，追加 2 个调用时都被拒，单独追加 1 个时只提交一次。更换原位置的输入会报冲突。[图片恢复回归](../../backend/tests/unit/test_image_batch_recovery.py) |
+| 批次第二个 MCP 调用参数有误 | 直接注册与通过搜索发现的 MCP 工具都用服务端声明的 JSON Schema 预检。第二个调用缺必填值、类型错误或枚举越界时，两个子调用的派发次数均为 0。必填可空字段及同文档引用覆盖成功路径。[MCP 回归](../../backend/tests/unit/test_mcp_security.py) |
+| 批次在准备阶段被拒，界面仍显示运行中 | 将子调用的 `tool.running` 移到实际派发前。直接批次和持久化批次拒绝时均发出 0 个运行事件。成功用例校验同一调用对应的运行与完成事件。[事件回归](../../backend/tests/unit/test_tool_pipeline.py) |
+| 主机 Skill 因无关目录变化而过期 | 目录版本按安装根优先级、根内排序后的清单路径和内容摘要计算。增加 README、反转目录遍历顺序后，原先点选的 Skill 仍可加载。删除清单或改动正文会使原版本失效。[Skill 回归](../../backend/tests/unit/test_skill_provider_lifecycle.py) |
+| 批量写入工具发现记录时重复查询最大序号 | 在已有会话写锁和事务内，为去重后的新记录一次分配连续序号。全部重试时查询最大序号 0 次，混合新旧记录时 1 次。覆盖插入失败回滚、重复写入及并发读取。[数据库回归](../../backend/tests/unit/test_tool_exposure_state.py) |
+
+SQLite 定向计数包含整个发现记录写入操作。一次新增 1、5、10、32 条记录，修复前分别执行 8、16、26、70 条 SQL，修复后分别执行 8、12、17、39 条。32 条记录的 `MAX(origin_seq)` 从 32 次降至 1 次。
+
+模型原生发出的独立调用保留逐项提交语义。一个有效、一个参数错误时，结果分别是完成和失败。要求整组通过本地预检的场景使用显式 `batch`，外部服务错误按每项回执处理。[原生调用回归](../../backend/tests/unit/test_processor_tool_concurrency.py) · [工具流水线](../kernel-refactor/tool-pipeline.md)
+
+本地 16 个相关测试文件共 369 项通过，原审查场景 8 项复测通过，独立 PostgreSQL 16 回归 9 项通过，`make check-kernel` 190 项通过。图片测试在本地记录供应商派发次数和回执，未产生真实费用。
+
+#### 12 月 4 日批次授权与中断恢复
+
+| 变更 | 验收行为 |
+|---|---|
+| MCP 批次授权 | 普通批次和持久化批次都先检查每个底层操作的规范 ID 和实际参数。第二项拒绝时，第一项和第二项均未发送。允许时，每个操作获取一次底层授权。 |
+| 暂停与恢复 | 预检通过后、派发守卫生效时暂停，持久化记录标明未启动。解除暂停后，同一位置提交一次，再次恢复返回已保存结果。已经派发的位置保留未知状态或已有业务回执。 |
+| 参数修复 | 通过搜索发现的 MCP 工具在批次中复用已解码并校验的参数。授权记录的参数与沙箱实际收到的参数一致。 |
+| 模型侧工具定义 | MCP 对象数组的 `items.$ref` 在 Responses 与 LiteLLM 的最终请求中均展开为对象。合法对象数组能通过两端契约与实际调用。 |
+| 工具终态 | 工具返回拒绝时按错误结算。批次中的工具启动后被取消，在有效运行代次中，每条已发出的 `tool.running` 都有同一 ID 的终态。落库先于持久化批次的中断终态通知。 |
+| 批次数量 | 输入模型统一声明 1 至 25 项，0 项及 26 项在响应预检和执行入口均拒绝。 |
+
+[授权与模型定义回归](../../backend/tests/unit/test_mcp_security.py) · [暂停和取消回归](../../backend/tests/unit/test_tool_pipeline.py) · [批次数量回归](../../backend/tests/unit/test_batch_parallel_safety.py) · [工具流水线](../kernel-refactor/tool-pipeline.md)
+
+本轮 20 个相关测试文件在本地通过 447 项。SQLite 跳过的暂停行锁竞争用例已在独立 PostgreSQL 16 中通过，该数据库共通过 9 项定向回归。原审查的 11 个边界用例和 `make check-kernel` 的 190 项全部通过。媒体验证使用本地供应商替身统计派发、计费与回执。文件系统契约测试同时验证无影客户端接受全部通用参数，允许其增加可选的关键字参数。

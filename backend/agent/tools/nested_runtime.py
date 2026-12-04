@@ -45,12 +45,13 @@ class _NestedCall:
     persisted: bool = False
     committed: bool = False
     timeout_seconds: float = 600.0
+    recovery_code: str | None = None
 
 
-def _call_id(ctx: ToolContext, index: int) -> str:
+def _call_id(ctx: ToolContext, parent_part_id: str, index: int) -> str:
     # The parent call/slot owns identity across Driver recovery. A changed
     # tool or arguments at the same slot must conflict, not create a new call.
-    seed = f"{ctx.session_id}\0{ctx.message_id}\0{ctx.part_id}\0{index}"
+    seed = f"{ctx.session_id}\0{ctx.message_id}\0{parent_part_id}\0{index}"
     return f"nested_{hashlib.sha256(seed.encode('utf-8')).hexdigest()[:48]}"
 
 
@@ -113,7 +114,7 @@ class NestedToolRuntime:
         )
 
     def _new_call(self, index, tool_id, args):
-        call_id = _call_id(self.ctx, index)
+        call_id = _call_id(self.ctx, self.parent_part_id, index)
         if self._lookup is None:
             from tool.framework.registry import get_tool
             tool = get_tool(tool_id)
@@ -127,36 +128,50 @@ class NestedToolRuntime:
         ))
 
     async def _claim_slot(self, call: _NestedCall) -> None:
-        await self.ctx.assert_run_current()
-        from agent.effect_ledger import EffectConflictError, request_hash
         from db.base import get_db_session
         from db.models.part import Part
-        from session.tool_part_identity import tool_part_identity_values
-        async with get_db_session() as db:
+
+        await self.ctx.assert_run_current()
+        async with get_db_session(read_only=True) as db:
             previous = await db.get(Part, call.part.id)
-            if previous is not None:
-                if (previous.user_id != self.ctx.user_id or previous.session_id != self.ctx.session_id
-                        or previous.message_id != self.ctx.message_id or previous.type != "tool"
-                        or request_hash(previous.data.get("input")) != request_hash(call.args)
-                        or previous.data.get("call_id") != call.part.call_id
-                        or any(getattr(previous, key) != value
-                            for key, value in tool_part_identity_values(call.part).items())):
-                    raise EffectConflictError("Nested call conflicts with its original slot")
-                if previous.data.get("status") in {ToolStatus.COMPLETED, ToolStatus.ERROR}:
-                    call.direct_result = ToolResult(title=previous.data.get("title") or "",
-                        output=previous.data.get("output") or previous.data.get("error") or "",
-                        metadata={**(previous.data.get("metadata") or {}),
-                            "error": previous.data.get("status") == ToolStatus.ERROR})
-                    call.persisted = call.committed = True
-                    metadata = call.direct_result.metadata
-                    if not (metadata.get("outcome_unknown") or metadata.get("pending")
-                            or metadata.get("recovery_code") == "tool_outcome_unknown"):
-                        return
-                if previous.data.get("status") == ToolStatus.RUNNING:
-                    # The original attempt may already have submitted an external
-                    # effect. Leave its durable status intact during readmission.
-                    call.part.status = ToolStatus.RUNNING
-                    call.persisted = True
+        if previous is not None:
+            await self._restore_slot(call, previous)
+        if not call.committed:
+            await self._save(call, is_new=previous is None)
+            call.persisted = True
+
+    async def _restore_slot(self, call: _NestedCall, previous) -> None:
+        from agent.effect_ledger import EffectConflictError, request_hash
+        from session.tool_part_identity import tool_part_identity_values
+
+        if (previous.user_id != self.ctx.user_id or previous.session_id != self.ctx.session_id
+                or previous.message_id != self.ctx.message_id or previous.type != "tool"
+                or request_hash(previous.data.get("input")) != request_hash(call.args)
+                or previous.data.get("call_id") != call.part.call_id
+                or any(getattr(previous, key) != value
+                    for key, value in tool_part_identity_values(call.part).items())):
+            raise EffectConflictError("Nested call conflicts with its original slot")
+        # Only recovery writes this marker after proving the body never started.
+        # Tool-supplied failure codes and historical unknown outcomes cannot reopen a slot.
+        from session.agent_event_log import TOOL_NOT_STARTED
+        if (previous.data.get("status") == ToolStatus.ERROR
+                and (previous.data.get("metadata") or {}).get("recovery_code") == TOOL_NOT_STARTED):
+            return
+        if previous.data.get("status") in {ToolStatus.COMPLETED, ToolStatus.ERROR}:
+            call.direct_result = ToolResult(title=previous.data.get("title") or "",
+                output=previous.data.get("output") or previous.data.get("error") or "",
+                metadata={**(previous.data.get("metadata") or {}),
+                    "error": previous.data.get("status") == ToolStatus.ERROR})
+            call.persisted = call.committed = True
+            metadata = call.direct_result.metadata
+            if not (metadata.get("outcome_unknown") or metadata.get("pending")
+                    or metadata.get("recovery_code") == "tool_outcome_unknown"):
+                return
+        if previous.data.get("status") == ToolStatus.RUNNING:
+            # The original attempt may already have submitted an external
+            # effect. Leave its durable status intact during readmission.
+            call.part.status = ToolStatus.RUNNING
+            call.persisted = True
         if call.committed or call.part.status == ToolStatus.RUNNING:
             receipt = await self._interrupted_receipt(call)
             if receipt is not None:
@@ -169,11 +184,10 @@ class NestedToolRuntime:
                     "nested_outcome_unknown")
                 call.direct_result.metadata.update(outcome_unknown=True, do_not_retry=True)
                 call.committed = True  # Fenced recovery still owns the running slot.
-            return
-        await self._save(call, is_new=previous is None)
-        call.persisted = True
 
     async def _prepare(self, call: _NestedCall) -> None:
+        if call.committed:
+            return
         await self._claim_slot(call)
         if call.committed:
             return
@@ -197,13 +211,20 @@ class NestedToolRuntime:
             call.direct_result = call.hook_prepared.blocked_result
 
     async def _dispatch(self, call: _NestedCall) -> _NestedCall:
-        call.part.status = ToolStatus.RUNNING
-        await self._save(call, is_new=False)
+        async def mark_running():
+            call.part.status = ToolStatus.RUNNING
+            await self._save(call, is_new=False)
+
+        call.hook_prepared.before_dispatch = mark_running
         call.hook_outcome = await self.hooks.dispatch_execute(call.hook_prepared)
         return call
 
     async def _timed_out(self, call, timeout):
         call.hook_outcome = await self.hooks.timeout_execute(call.hook_prepared, timeout)
+        if call.part.status == ToolStatus.PENDING:
+            from session.agent_event_log import TOOL_NOT_STARTED
+            call.recovery_code = TOOL_NOT_STARTED
+            call.hook_outcome.result.metadata.update(outcome_unknown=False, do_not_retry=False)
         return call
 
     async def _aborted_before_dispatch(self, call):
@@ -271,6 +292,8 @@ class NestedToolRuntime:
         call.part.title = result.title
         call.part.error = result.output if failed else None
         call.part.metadata = persisted_tool_metadata(result.metadata)
+        if call.recovery_code:
+            call.part.metadata["recovery_code"] = call.recovery_code
         await self._save(call, is_new=False)
         call.direct_result = result
         call.committed = True
@@ -300,6 +323,7 @@ class NestedToolRuntime:
                     result = await self._interrupted_receipt(call)
                 if result is None:
                     code = TOOL_OUTCOME_UNKNOWN if started else TOOL_NOT_STARTED
+                    call.recovery_code = code
                     result = ToolResult(title="Tool outcome unknown" if started else "Tool call not started",
                         output=RECOVERY_ERRORS[code], metadata={"error": True, "failure_code": code,
                             "outcome_unknown": started, "do_not_retry": started})
@@ -307,6 +331,8 @@ class NestedToolRuntime:
                 if batch:
                     result.metadata["interrupted_batch"] = True
                 await self._save_result(call, result)
+                if call.hook_prepared is not None and call.hook_prepared.running_event_open:
+                    await self._finalize(call.hook_prepared, ToolDispatchOutcome.for_result(result))
             except Exception as exc:
                 # An expired fence leaves the slot with run-scoped tail repair.
                 log.warning("Interrupted child %s deferred to recovery: %s", call.part.id, type(exc).__name__)
@@ -379,11 +405,47 @@ class NestedToolRuntime:
         invocations: Sequence[tuple[str, dict[str, Any]]],
     ) -> list[ToolResult]:
         """Prepare in order, run safe bodies concurrently, commit in order."""
-        from tool.framework.batch import batch_counts, batch_progress, batch_rejection
+        from tool.framework.batch import batch_rejection
         rejected = batch_rejection(invocations, self._lookup)
         if rejected is not None:
-            return [rejected for _ in invocations]
-        calls = [self._new_call(index, tool_id, args) for index, (tool_id, args) in enumerate(invocations)]
+            recovered = await self.resume_rejected_batch(invocations)
+            return recovered if recovered is not None else [rejected for _ in invocations]
+        return await self._run_batch(self._batch_slots(invocations))
+
+    def _batch_slots(self, invocations):
+        return [self._new_call(index, name, args) for index, (name, args) in enumerate(invocations)]
+
+    async def resume_rejected_batch(self, invocations) -> list[ToolResult] | None:
+        """Only new slots need admission. Restored slots retain their identity and receipt."""
+        from sqlalchemy import select
+        from db.base import get_db_session
+        from db.models.part import Part
+        from tool.framework.batch import batch_rejection
+
+        await self.ctx.assert_run_current()
+        calls = self._batch_slots(invocations)
+        async with get_db_session(read_only=True) as db:
+            rows = await db.scalars(select(Part).where(
+                Part.id.in_([call.part.id for call in calls]),
+                Part.session_id == self.ctx.session_id, Part.user_id == self.ctx.user_id,
+                Part.message_id == self.ctx.message_id))
+            previous = {row.id: row for row in rows}
+        if not previous:
+            return None
+        for call in calls:
+            if call.part.id in previous:
+                await self._restore_slot(call, previous[call.part.id])
+        pending = [(call.tool_id, call.args) for call in calls if not call.committed]
+        if len(pending) == len(calls):
+            return None
+        if pending:
+            rejected = batch_rejection(pending, self._lookup)
+            if rejected is not None:
+                return [call.direct_result if call.committed else rejected for call in calls]
+        return await self._run_batch(calls)
+
+    async def _run_batch(self, calls: list[_NestedCall]) -> list[ToolResult]:
+        from tool.framework.batch import batch_counts, batch_progress
         results = []
 
         async def commit(call):

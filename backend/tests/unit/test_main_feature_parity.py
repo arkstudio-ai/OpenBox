@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import BaseModel
 
 from agent import driver
 from api import sessions as api
@@ -16,6 +17,10 @@ from session.session import (
 from tests.unit.test_durable_questions import checkpoint, state  # noqa: F401
 from tests.unit.test_run_fencing_api import loop_harness  # noqa: F401
 from tool.tool import ToolContext, ToolResult, define_tool
+
+
+class NoArgs(BaseModel):
+    pass
 
 
 async def _answer(prompt, text, finish=None):
@@ -404,11 +409,11 @@ async def test_batch_keeps_legacy_tools_and_runs_unknown_mutations_in_order(monk
         order.append("finish")
         return ToolResult(title="saved", output="ok")
 
-    tool = define_tool("legacy-write", description="legacy", parameters=BatchArgs,
+    tool = define_tool("legacy-write", description="legacy", parameters=NoArgs,
                        execute=legacy, sandbox_required=False)
     monkeypatch.setitem(registry._tools, tool.id, tool)
     result = await execute(BatchArgs(invocations=[
-        Invocation(tool=tool.id, parameters={"invocations": []})] * 2),
+        Invocation(tool=tool.id, parameters={})] * 2),
         ToolContext(available_tools=frozenset({"batch", tool.id}),
                     _authorize_tool=AsyncMock(return_value=None)))
     assert order == ["start", "finish", "start", "finish"]
@@ -454,14 +459,14 @@ async def test_batch_uses_advertised_tool_and_cancels_peers_when_run_is_lost(mon
         raise driver.LeaseLostError("replaced run")
 
     selected = {
-        name: define_tool(name, description="test", parameters=BatchArgs,
+        name: define_tool(name, description="test", parameters=NoArgs,
                           execute=body, sandbox_required=False, parallel_safe=True)
         for name, body in (("slow", slow), ("expired", expired))
     }
     monkeypatch.setattr(registry, "get_tool", lambda *_args: pytest.fail("live registry bypassed frozen tools"))
     with pytest.raises(driver.LeaseLostError, match="replaced run"):
         await execute(BatchArgs(invocations=[
-            Invocation(tool=name, parameters={"invocations": []}) for name in selected]),
+            Invocation(tool=name, parameters={}) for name in selected]),
             ToolContext(available_tools=frozenset({"batch", *selected}),
                         _tool_execution_lookup=selected,
                         _authorize_tool=AsyncMock(return_value=None)))

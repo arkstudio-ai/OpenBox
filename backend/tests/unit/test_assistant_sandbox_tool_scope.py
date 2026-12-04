@@ -71,7 +71,7 @@ async def test_actual_standalone_tools_bind_one_effect_and_cannot_replay(standal
     if kind == "mcp":
         from tool.mcp_tool import _make_mcp_executor
         tool = ToolInfo(id="mcp_fixture_echo", description="fixture", parameters=EmptyArgs,
-            execute=_make_mcp_executor("fixture", "echo", "mcp_fixture_echo"))
+            execute=_make_mcp_executor("fixture", "echo", "mcp_fixture_echo", EmptyArgs))
         args = {}
     else:
         tool, args = {

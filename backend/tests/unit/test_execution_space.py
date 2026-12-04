@@ -19,12 +19,19 @@ def _parameters(function):
 
 
 @pytest.mark.parametrize("protocol", [es.FileSystem, es.ProcessRunner])
-def test_the_sandbox_client_has_every_operation_with_the_same_arguments(protocol):
+def test_the_sandbox_client_accepts_every_protocol_operation_and_argument(protocol):
     for name, member in vars(protocol).items():
         if name.startswith("_") or not callable(member):
             continue
         implementation = getattr(sandbox_client.SandboxClient, name)
-        assert _parameters(implementation) == _parameters(member), name
+        # Sandbox-only features may add optional keyword arguments, e.g. the
+        # instruction_root probe on resolve_paths. Portable callers omit them.
+        expected = _parameters(member)
+        expected_names = {key for key, _, _ in expected}
+        actual = _parameters(implementation)
+        assert [parameter for parameter in actual if parameter[0] in expected_names] == expected, name
+        assert all(kind == inspect.Parameter.KEYWORD_ONLY and default is not inspect.Parameter.empty
+                   for key, kind, default in actual if key not in expected_names), name
         assert inspect.iscoroutinefunction(implementation) == inspect.iscoroutinefunction(member), name
         assert inspect.isasyncgenfunction(implementation) or not name.endswith("_stream"), name
     client = sandbox_client.SandboxClient("desktop.invalid", 80, "test")

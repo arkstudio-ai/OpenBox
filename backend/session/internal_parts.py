@@ -442,7 +442,7 @@ async def _require_origin_part(
         raise ValueError("invalid reveal origin part")
 
 
-async def _allocate_origin_seq(db: AsyncSession, session_row: Session, state: dict) -> int:
+async def _allocate_origin_seq(db: AsyncSession, session_row: Session, state: dict, count: int = 1) -> int:
     max_stored = (
         await db.execute(
             select(func.max(InternalPart.origin_seq)).where(
@@ -451,7 +451,7 @@ async def _allocate_origin_seq(db: AsyncSession, session_row: Session, state: di
         )
     ).scalar_one_or_none()
     candidate = max(state["next_origin_seq"], (max_stored or 0) + 1)
-    state["next_origin_seq"] = candidate + 1
+    state["next_origin_seq"] = candidate + count
     return candidate
 
 
@@ -799,13 +799,15 @@ async def commit_tool_reveals(
             state = _normalize_state(session_row.tool_exposure_state)
             now = datetime.now(timezone.utc)
             new_by_key: dict[str, tuple[InternalPart, dict[str, Any]]] = {}
+            new_count = len(unique_descriptors) - len(existing_by_key)
+            first_seq = await _allocate_origin_seq(db, session_row, state, new_count) if new_count else 0
             for item_index, (evidence_key, descriptor) in enumerate(
                 unique_descriptors.items()
             ):
                 if evidence_key in existing_by_key:
                     continue
                 event = descriptor["event"]
-                origin_seq = await _allocate_origin_seq(db, session_row, state)
+                origin_seq = first_seq + len(new_by_key)
                 event_data = {
                     **descriptor["expected_fields"],
                     "occurred_at": _iso(now),

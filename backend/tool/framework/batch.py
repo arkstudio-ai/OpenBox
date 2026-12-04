@@ -15,7 +15,7 @@ class Invocation(BaseModel):
 
 
 class BatchArgs(BaseModel):
-    invocations: list[Invocation] = Field(description="List of tool calls to execute in parallel (max 25)")
+    invocations: list[Invocation] = Field(min_length=1, max_length=25, description="List of tool calls to execute in parallel (max 25)")
 
 
 def _bound_name(name, wire_names):
@@ -70,7 +70,7 @@ def batch_rejection(calls, lookup, wire_names=None) -> ToolResult | None:
     except ValidationError:
         return ToolResult(
             title="Invalid input for batch",
-            output="Expected a list of invocations with a tool name and an optional parameters object.",
+            output="Expected 1 to 25 invocations with a tool name and an optional parameters object.",
             metadata={"error": True, "blocked": True, "failure_code": "invalid_batch_arguments"},
         )
     return _check_members(members)
@@ -139,26 +139,27 @@ def _blocked_child(reason):
 
 async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
     """Execute multiple tool calls in parallel."""
-    if len(args.invocations) > 25:
-        return ToolResult(title="Error", output="Maximum 25 invocations allowed.", metadata={"error": True, "blocked": True})
     # A child can name its canonical ID or the provider alias from this attempt.
     # Resolve the alias before applying recursion, billing and permission checks.
     invocations, lookup = _bound_invocations(args, *_batch_binding(ctx))
+    from agent.tools.nested_runtime import NestedToolRuntime, batch_child_rejection
+
+    runtime = ctx._nested_tool_runtime
+    children = [(inv.tool, inv.parameters) for inv in invocations]
     rejected = _check_members(_child_calls(invocations, lookup))
     if rejected is not None:
+        if isinstance(runtime, NestedToolRuntime):
+            recovered = await runtime.resume_rejected_batch(children)
+            if recovered is not None:
+                return _batch_result(invocations, recovered)
         return rejected
 
-    if ctx._nested_tool_runtime is not None:
-        results = await ctx._nested_tool_runtime.execute_batch([
-            (inv.tool, inv.parameters) for inv in invocations
-        ])
-        return _batch_result(invocations, results)
+    if runtime is not None:
+        return _batch_result(invocations, await runtime.execute_batch(children))
     if ctx.run_fence is not None:
         return ToolResult(title="Batch unavailable",
             output="The current run has no durable nested tool dispatcher.",
             metadata={"error": True, "blocked": True})
-
-    from agent.tools.nested_runtime import batch_child_rejection
 
     get_tool = lookup.get
 
@@ -262,9 +263,15 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
     except BaseException as error:
         # The scheduler drained all bodies. A later slot can already have a
         # receipt even when an earlier slot raised before its ordered commit.
-        for index in sorted(pending_outcomes):
+        from agent.tools.result_metadata import ToolDispatchOutcome
+        for index, (hooks, prepared) in prepared_hooks.items():
             try:
-                await finalize(index)
+                if index in pending_outcomes:
+                    await finalize(index)
+                elif prepared.running_event_open:
+                    result = ToolResult(title="Tool interrupted", output="The tool was interrupted after dispatch.",
+                                        metadata={"error": True, "outcome_unknown": True, "do_not_retry": True})
+                    await hooks.finalize_execute(prepared, ToolDispatchOutcome.for_result(result))
             except Exception as terminal_error:
                 error.add_note(f"Batch child {index} terminal hook failed: {type(terminal_error).__name__}")
         raise
@@ -288,8 +295,6 @@ def _batch_body_timeout(args: dict, ctx: ToolContext) -> float:
     try:
         invocations, lookup = _bound_invocations(args, *_batch_binding(ctx))
     except ValidationError:
-        return DEFAULT_TOOL_BODY_TIMEOUT_SECONDS
-    if len(invocations) > 25:
         return DEFAULT_TOOL_BODY_TIMEOUT_SECONDS
     # Include serial barriers and time spent waiting for provider capacity.
     timeout = 60.0

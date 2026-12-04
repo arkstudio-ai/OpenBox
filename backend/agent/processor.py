@@ -1545,16 +1545,11 @@ async def _commit_tool_call(s: _Step, state: _ToolCallSlot, outcome: _ToolCallOu
             except ValueError:
                 log.warning(f"Unknown agent for switch: {requested_switch}")
 
-        outcome.tool_part.status = (
-            ToolStatus.COMPLETED
-            if not result.metadata.get("error")
-            else ToolStatus.ERROR
-        )
+        failed = bool(result.metadata.get("error") or result.metadata.get("blocked"))
+        outcome.tool_part.status = ToolStatus.ERROR if failed else ToolStatus.COMPLETED
         outcome.tool_part.output = result.output
         outcome.tool_part.title = result.title
-        outcome.tool_part.error = (
-            result.output if result.metadata.get("error") else None
-        )
+        outcome.tool_part.error = result.output if failed else None
         outcome.tool_part.metadata = persisted_tool_metadata(result.metadata)
         if outcome.track_completed:
             s.completed_tool_parts.append(outcome.tool_part)

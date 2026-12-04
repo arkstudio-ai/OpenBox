@@ -12,6 +12,13 @@ class ToolDispatchOutcome:
     terminal_event: str | None = None  # completed | error | None
     terminal_error: str = ""
 
+    @classmethod
+    def for_result(cls, result: ToolResult) -> "ToolDispatchOutcome":
+        if result.metadata.get("error") or result.metadata.get("blocked"):
+            code = result.metadata.setdefault("failure_code", "tool_reported_error")
+            return cls(result, terminal_event="error", terminal_error=f"{code}: {result.output}")
+        return cls(result, terminal_event="completed")
+
 
 PERSISTED_TOOL_METADATA_KEYS = frozenset({
     "guided_action_finished",

@@ -1209,18 +1209,18 @@ def _host_skill_paths(root: Path) -> Iterator[Path]:
 def _host_fingerprint(
     roots: Sequence[Path], *, fixed_root: bool, files_by_root: list[list[tuple[Path, str]]] | None = None,
 ) -> tuple[str, tuple[SkillDiagnostic, ...], bool]:
-    entries: list[tuple[str, int, int, str]] = []
+    entries: list[tuple[str, list[tuple[str, str]]]] = []
     diagnostics: list[SkillDiagnostic] = []
     complete = True
     file_count = 0
     for root in roots:
         try:
+            manifests: list[tuple[str, str]] = []
+            entries.append((str(root), manifests))
             try:
-                stat = root.stat()
+                root.stat()
             except FileNotFoundError:
-                entries.append((str(root), 0, 0, ""))
                 continue
-            entries.append((str(root), stat.st_mtime_ns, stat.st_size, ""))
             files = []
             if files_by_root is not None:
                 files_by_root.append(files)
@@ -1243,7 +1243,8 @@ def _host_fingerprint(
                 digest = host_file_digest(md, md_stat, fixed_root=fixed_root)
                 if files_by_root is not None:
                     files.append((md, digest))
-                entries.append((str(md), md_stat.st_mtime_ns, md_stat.st_size, digest))
+                manifests.append((md.relative_to(root).as_posix(), digest))
+            manifests.sort()
         except OSError as exc:
             complete = False
             diagnostics.append(

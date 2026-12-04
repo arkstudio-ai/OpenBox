@@ -165,8 +165,28 @@ async def test_independent_images_overlap_and_replay_without_new_dispatch(fenced
         async with get_db_session() as db:
             parts = (await db.execute(select(Part).where(Part.session_id == ctx.session_id))).scalars().all()
         assert len(parts) == 7 and all(p.data["status"] in {"completed", "error"} for p in parts)
-        await runtime.execute_batch(invocations)
+        from agent.effect_ledger import EffectConflictError
+        from tool.framework.batch import BatchArgs, execute as execute_batch
+
+        monkeypatch.setenv("IMAGE_BATCH_MAX_CALLS", "1")
+        replay = await runtime.execute_batch(invocations)
+        assert [r.title for r in replay] == [r.title for r in results]
+        assert [r.metadata.get("asset_ids") for r in replay] == [r.metadata.get("asset_ids") for r in results]
+        ctx._nested_tool_runtime = runtime
+
+        async def replay_with(*prompts):
+            batch = [*invocations, *(("image_gen", {"prompt": prompt}) for prompt in prompts)]
+            return await execute_batch(BatchArgs(invocations=[{"tool": name, "parameters": args}
+                                                              for name, args in batch]), ctx)
+
+        denied = await replay_with("extra A", "extra B")
+        assert (denied.metadata["completed_count"], denied.metadata["failed_count"]) == (6, 3)
         assert len(calls) == 7
+        allowed = await replay_with("extra A")
+        assert (allowed.metadata["completed_count"], allowed.metadata["failed_count"]) == (7, 1)
+        with pytest.raises(EffectConflictError):
+            await runtime.execute_batch([("image_gen", {"prompt": "changed slot"}), *invocations[1:]])
+        assert len(calls) == 8
     finally:
         await lease.release(session_status="idle")
 
@@ -446,6 +466,7 @@ async def test_interrupted_batch_preserves_out_of_order_paid_receipt_and_new_slo
     ctx._tool_execution_lookup = {"image_gen": image_gen_tool}
     hooks = ToolHooks(ctx.session_id, user)
     done = asyncio.Event()
+    waiting = asyncio.Event()
     canceled = asyncio.Event()
     calls, charges = [], []
 
@@ -465,15 +486,22 @@ async def test_interrupted_batch_preserves_out_of_order_paid_receipt_and_new_slo
     async def dispatch_child(prepared):
         prompt = prepared.args["prompt"]
         if prompt == "wait":
-            try:
-                await asyncio.Event().wait()
-            finally:
-                canceled.set()
-        if prompt == "hold":
-            await done.wait()
-            raise TaskSchedulingHeld(TaskHold("task", "paused", 1))
+            async def wait_body(_args, _ctx):
+                waiting.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    canceled.set()
+            prepared.execute_fn = wait_body
+        elif prompt == "hold":
+            async def hold_body(_args, _ctx):
+                await waiting.wait()
+                await done.wait()
+                raise TaskSchedulingHeld(TaskHold("task", "paused", 1))
+            prepared.execute_fn = hold_body
         outcome = await dispatch(prepared)
-        done.set()
+        if prompt == "a red chair":
+            done.set()
         return outcome
 
     monkeypatch.setattr(hooks, "dispatch_execute", dispatch_child)

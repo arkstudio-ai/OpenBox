@@ -885,6 +885,31 @@ async def test_reveal_batch_retry_and_in_batch_duplicate_are_idempotent():
     assert state["next_origin_seq"] == 3
 
 
+async def test_batch_reserves_one_origin_range_even_with_retried_and_duplicate_items():
+    from sqlalchemy import event
+    from db.base import get_engine
+
+    user, session, messages, parts = await _seed_scope(reveal_origins=True)
+    events = [_event(user, session, messages[0], parts[0], f"tool_{i}", stream_seq=i) for i in range(5)]
+    first = await commit_tool_reveal(events[0])
+    lookups = []
+    def count(conn, cursor, sql, params, context, many):
+        if "max(internal_parts.origin_seq)" in sql.lower():
+            lookups.append(sql)
+    engine = get_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        saved = await commit_tool_reveals([*events, events[-1]])
+        assert [r.origin_seq for r in saved] == [first.origin_seq + i for i in (0, 1, 2, 3, 4, 4)]
+        assert [r.created for r in saved] == [False, True, True, True, True, False]
+        assert len(lookups) == 1
+        lookups.clear()
+        assert not any(r.created for r in await commit_tool_reveals(events))
+        assert not lookups
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+
+
 @pytest.mark.asyncio
 async def test_reveal_batch_conflict_or_invalid_second_origin_writes_nothing():
     user_id, session_id, messages, parts = await _seed_scope(reveal_origins=True)

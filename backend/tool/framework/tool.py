@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import posixpath
 from dataclasses import InitVar, dataclass, field
@@ -41,6 +42,17 @@ PLUGIN_FIELDS: dict[str, tuple[str, Any]] = {
     "transient_output": ("media.transient_output", False),
 }
 _UNSET: Any = object()
+
+
+def permission_arguments_key(arguments: dict) -> str:
+    return json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+
+
+class DelegatedToolArguments(BaseModel):
+    """Validated arguments for a tool which delegates to a separately authorized operation."""
+
+    def permission_target(self) -> tuple[str, dict]:
+        raise NotImplementedError
 
 
 class ToolResult(BaseModel):

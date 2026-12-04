@@ -14,10 +14,13 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
-from pydantic import BaseModel, Field
+from jsonschema.validators import validator_for
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 
 from core.log import create_logger
-from tool.framework.tool import ToolInfo, ToolResult, ToolContext
+from tool.framework.tool import DelegatedToolArguments, ToolInfo, ToolResult, ToolContext, permission_arguments_key
 
 log = create_logger("tool.mcp")
 
@@ -550,18 +553,8 @@ def _has_evidence(
 async def _authorize_underlying(
     ctx: ToolContext, canonical_id: str, arguments: dict
 ) -> ToolResult | None:
-    arguments_key = json.dumps(
-        arguments,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        default=str,
-    )
-    # Direct MCP definitions have already passed ToolHooks under the exact
-    # canonical identity. Keep the explicit inner check as a security
-    # boundary, but do not prompt twice for the same normalized call. Meta
-    # dispatch uses a different outer identity and therefore still performs
-    # the required underlying authorization here.
+    # Reuse the call-local grant only for the exact canonical operation and wire arguments.
+    arguments_key = permission_arguments_key(arguments)
     if (
         ctx._authorized_tool_id == canonical_id
         and ctx._authorized_tool_args_key == arguments_key
@@ -721,7 +714,7 @@ def _sanitize_schema(schema: Any) -> Any:
     if result.get("type") == "array":
         if "items" not in result or result["items"] is None:
             result["items"] = {"type": "string"}
-        elif isinstance(result["items"], dict) and not result["items"].get("type"):
+        elif result["items"] == {}:
             result["items"]["type"] = "string"
 
     # Fix: required references non-existent properties
@@ -731,22 +724,51 @@ def _sanitize_schema(schema: Any) -> Any:
     return result
 
 
-def _make_raw_schema_model(input_schema: dict) -> type[BaseModel]:
-    """Create a Pydantic BaseModel subclass that returns the raw MCP input_schema
-    from model_json_schema().
+def _input_validator(schema):
+    # Resolve local references against the supplied schema, without fetching external documents.
+    return validator_for(schema)(schema, registry=Registry())
 
-    This lets the LLM see the full JSON Schema (including const, enum, anyOf,
-    default values, etc.) instead of a lossy Pydantic-generated schema.
-    The actual validation is done by the MCP server, not locally.
-    """
+
+def _checked_arguments(validator, arguments):
+    if not isinstance(arguments, dict):
+        raise ValueError("MCP arguments must be an object")
+    try:
+        required = validator.schema.get("required", ())
+        wire = {key: value for key, value in arguments.items() if value is not None or key in required}
+        error = next(validator.iter_errors(wire), None)
+        if error is None:
+            return wire
+        # Composition and local references can also make a nullable field required.
+        if len(wire) != len(arguments) and validator.is_valid(arguments):
+            return arguments
+    except Unresolvable as exc:
+        raise ValueError("MCP input schema contains an unresolved reference") from exc
+    except Exception as exc:
+        # A malformed server contract can raise inside its keyword implementation.
+        raise ValueError("MCP tool declares an invalid input schema") from exc
+    raise ValueError(f"MCP arguments do not satisfy the declared {error.validator} constraint")
+
+
+def _make_raw_schema_model(input_schema: dict, canonical_id: str) -> type[BaseModel]:
+    """Expose the provider-facing schema and check wire arguments against the MCP contract."""
+    validator = _input_validator(input_schema)
     # Ensure it's a proper object schema and sanitize
     schema = dict(input_schema)
     schema.setdefault("type", "object")
     schema.setdefault("properties", {})
     schema = _sanitize_schema(schema)
 
-    class McpRawSchemaModel(BaseModel):
+    class McpRawSchemaModel(DelegatedToolArguments):
+        model_config = ConfigDict(extra="allow", hide_input_in_errors=True)
         _raw_schema: ClassVar[dict] = schema
+
+        def permission_target(self):
+            return canonical_id, self.model_dump()
+
+        @model_validator(mode="before")
+        @classmethod
+        def check_arguments(cls, value):
+            return _checked_arguments(validator, value)
 
         @classmethod
         def model_json_schema(cls, **_kwargs: Any) -> dict:
@@ -904,7 +926,7 @@ def _get_cached_schema_models(
         if binding.canonical_id in existing:
             continue
         try:
-            built[binding.canonical_id] = _make_raw_schema_model(binding.input_schema)
+            built[binding.canonical_id] = _make_raw_schema_model(binding.input_schema, binding.canonical_id)
         except Exception as exc:
             # Never negative-cache malformed or transient normalization
             # failures; a later call may recover, while this call fails the
@@ -979,12 +1001,8 @@ async def _render_mcp_result(result: dict, canonical_id: str, ctx: ToolContext) 
     return ToolResult(title=title, output=preview + note, metadata={"truncated": True, "error": is_error})
 
 
-def _make_mcp_executor(server_name: str, tool_name: str, canonical_id: str):
-    """Create an executor function for a specific MCP tool.
-
-    Arguments from the LLM are forwarded directly to the MCP server
-    without local Pydantic validation — the MCP server handles validation.
-    """
+def _make_mcp_executor(server_name: str, tool_name: str, canonical_id: str, parameter_model: type[BaseModel]):
+    """Authorize and dispatch the exact arguments accepted by the advertised tool."""
 
     async def executor(args, ctx: ToolContext) -> ToolResult:
         if not ctx.sandbox:
@@ -994,16 +1012,15 @@ def _make_mcp_executor(server_name: str, tool_name: str, canonical_id: str):
                 metadata={"identity_redacted": True},
             )
         try:
-            # args is a raw dict from the agent loop
-            if hasattr(args, "model_dump"):
-                arguments = args.model_dump()
-            elif isinstance(args, dict):
-                arguments = args
-            else:
-                arguments = dict(args)
-
-            # Remove None values but keep False, 0, empty string, etc.
-            arguments = {k: v for k, v in arguments.items() if v is not None}
+            try:
+                if isinstance(args, parameter_model):
+                    arguments = args.model_dump()
+                else:
+                    raw = args.model_dump() if isinstance(args, BaseModel) else args
+                    arguments = parameter_model.model_validate(raw).model_dump()
+            except ValidationError as exc:
+                return ToolResult(title="Invalid MCP arguments", output=str(exc),
+                                  metadata={"error": True, "error_code": "invalid_arguments"})
 
             blocked = await _authorize_underlying(ctx, canonical_id, arguments)
             if blocked is not None:
@@ -1066,7 +1083,7 @@ def _create_direct_tools(
         try:
             param_model = (schema_models or {}).get(binding.canonical_id)
             if param_model is None:
-                param_model = _make_raw_schema_model(binding.input_schema)
+                param_model = _make_raw_schema_model(binding.input_schema, binding.canonical_id)
         except Exception as exc:
             log.warning(
                 "Failed to create MCP schema %s error_type=%s",
@@ -1075,11 +1092,7 @@ def _create_direct_tools(
             )
             continue
 
-        executor = _make_mcp_executor(
-            binding.server,
-            binding.name,
-            binding.canonical_id,
-        )
+        executor = _make_mcp_executor(binding.server, binding.name, binding.canonical_id, param_model)
         tools[binding.provider_name] = ToolInfo(
             id=binding.provider_name,
             description=f"[MCP:{binding.server}] {binding.description}",
@@ -1329,10 +1342,40 @@ def _create_meta_tools(
         same_response_safe=False,
     )
 
-    # --- mcp_call_tool ---
-    class CallToolParams(BaseModel):
+    # Compile a discovered tool's schema on first use, scoped to this catalogue generation.
+    validators = {}
+
+    def is_discovered(binding, ctx):
+        return _has_evidence(ctx, agent_id=agent_id, sandbox_id=sandbox_id, generation=generation, binding=binding)
+
+    def checked_meta_arguments(canonical_id, arguments):
+        binding = tool_index.get(canonical_id)
+        if binding is None:
+            raise ValueError("MCP tool is unavailable")
+        if canonical_id not in validators:
+            validators[canonical_id] = _input_validator(binding.input_schema)
+        return _checked_arguments(validators[canonical_id], arguments)
+
+    class CallToolParams(DelegatedToolArguments):
+        model_config = ConfigDict(hide_input_in_errors=True)
+
         canonical_id: str = Field(description="Exact canonical_id returned by mcp_find_tool")
         arguments: dict = Field(default_factory=dict, description="Tool arguments as JSON object")
+
+        def permission_target(self):
+            return self.canonical_id, self.arguments
+
+        @model_validator(mode="after")
+        def validate_discovered_arguments(self):
+            from agent.hooks import current_tool_context
+
+            ctx = current_tool_context()
+            if ctx is not None:
+                binding = tool_index.get(self.canonical_id)
+                if binding is None or not is_discovered(binding, ctx):
+                    raise ValueError("Use mcp_find_tool first to discover this tool")
+            self.arguments = checked_meta_arguments(self.canonical_id, self.arguments)
+            return self
 
     async def call_executor(args, ctx: ToolContext) -> ToolResult:
         if not ctx.sandbox:
@@ -1341,16 +1384,6 @@ def _create_meta_tools(
         canonical_id = params.get("canonical_id", "")
         arguments = params.get("arguments", {})
 
-        # Remove None values
-        if isinstance(arguments, dict):
-            arguments = {k: v for k, v in arguments.items() if v is not None}
-        else:
-            return ToolResult(
-                title="Invalid MCP arguments",
-                output="MCP arguments must be a JSON object.",
-                metadata={"blocked": True},
-            )
-
         binding = tool_index.get(canonical_id)
         if binding is None:
             return ToolResult(
@@ -1358,19 +1391,20 @@ def _create_meta_tools(
                 output="That exact MCP canonical_id is not available. Use mcp_find_tool again.",
                 metadata={"blocked": True},
             )
-        if not _has_evidence(
-            ctx,
-            agent_id=agent_id,
-            sandbox_id=sandbox_id,
-            generation=generation,
-            binding=binding,
-        ):
+        if not is_discovered(binding, ctx):
             return ToolResult(
                 title="MCP discovery required",
                 output="This MCP tool is not authorized by current discovery evidence. Use mcp_find_tool first.",
                 metadata={"blocked": True},
             )
 
+        try:
+            if not isinstance(args, CallToolParams):
+                from tool.framework.argument_repair import validate
+                arguments = validate(CallToolParams, params, tool_id="mcp_call_tool").arguments
+        except ValueError as exc:
+            return ToolResult(title="Invalid MCP arguments", output=str(exc),
+                              metadata={"error": True, "error_code": "invalid_arguments"})
         blocked = await _authorize_underlying(ctx, binding.canonical_id, arguments)
         if blocked is not None:
             return blocked

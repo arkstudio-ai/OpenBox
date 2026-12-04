@@ -806,6 +806,28 @@ async def test_host_observe_rechecks_revision_after_reading_candidates(
     assert any(item.code == "host_revision_raced" for item in observed.diagnostics)
 
 
+async def test_host_revision_tracks_manifests_independently_of_enumeration_order(tmp_path, monkeypatch):
+    import skill.provider as module
+    _write_skill(tmp_path, "first")
+    root = tmp_path / ".openbox" / "skills"
+    other = root / "second" / "SKILL.md"
+    other.parent.mkdir()
+    other.write_text("---\nname: second\ndescription: second\n---\nbody")
+    provider = HostFilesystemSkillProvider("host", 1, roots=[root])
+    scope = ScopeKey()
+    before = await provider.observe(scope)
+    paths = list(module._host_skill_paths(root))
+    (root / "README.md").write_text("docs")
+    monkeypatch.setattr(module, "_host_skill_paths", lambda _: reversed(paths))
+    after = await provider.observe(scope)
+    assert after.complete and after.revision == before.revision and after.candidates == before.candidates
+    assert await provider.load(scope, before.candidates[0], revision=before.revision)
+    paths.remove(other)
+    other.unlink()
+    with pytest.raises(SkillSnapshotStale):
+        await provider.load(scope, before.candidates[0], revision=before.revision)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fixed", [True, False])
 async def test_host_revision_detects_same_size_edit_with_preserved_mtime(tmp_path, fixed, monkeypatch):

@@ -553,7 +553,7 @@ async def test_a_batch_child_runs_each_stage_once(counted):
 
 
 @pytest.mark.parametrize("durable", [False, True])
-async def test_batch_validates_every_child_before_dispatch_and_reuses_repaired_arguments(state, durable):
+async def test_batch_validates_every_child_before_dispatch_and_reuses_repaired_arguments(state, durable, monkeypatch):
     from pydantic import field_validator
     from agent.tools.nested_runtime import NestedToolRuntime
     from db.base import get_db_session
@@ -561,7 +561,18 @@ async def test_batch_validates_every_child_before_dispatch_and_reuses_repaired_a
     from question import runtime
     from tool.framework.batch import batch_tool
 
-    validations, executed = [], []
+    from bus import bus
+    from bus.events import TOOL_RUNNING, TOOL_COMPLETED
+
+    validations, executed, lifecycle = [], [], []
+    publish = bus.publish
+
+    def record(event, data):
+        if event in (TOOL_RUNNING, TOOL_COMPLETED):
+            lifecycle.append((event, data["partId"]))
+        return publish(event, data)
+
+    monkeypatch.setattr(bus, "publish", record)
 
     class Values(BaseModel):
         items: list[int]
@@ -593,9 +604,108 @@ async def test_batch_validates_every_child_before_dispatch_and_reuses_repaired_a
 
     assert (await run([{"items": [1]}, {}], "invalid")).metadata["failed_count"] == 2
     assert executed == []
+    assert lifecycle == []
     validations.clear()
     assert (await run([{"items": "[2]"}], "valid")).metadata["completed_count"] == 1
     assert validations == executed == [[2]]
+    assert [event for event, _ in lifecycle] == [TOOL_RUNNING, TOOL_COMPLETED]
+    assert lifecycle[0][1] == lifecycle[1][1]
+
+
+@pytest.mark.parametrize("interruption", ["hold", "timeout"])
+async def test_nested_hold_before_dispatch_can_resume_the_same_slot_once(state, monkeypatch, interruption):
+    from agent.tools.nested_runtime import NestedToolRuntime
+    from db.base import get_db_session
+    from db.models.message import Message
+    from db.models.part import Part
+    from question.runtime import now
+    from sqlalchemy import select
+
+    ctx = ToolContext(session_id="s1", user_id="u1", message_id="m-held", part_id="parent")
+    async with get_db_session() as db:
+        db.add(Message(id=ctx.message_id, session_id="s1", user_id="u1", role="assistant", created_at=now()))
+    bodies = []
+    tool = _echo_tool(bodies)
+    ctx._tool_execution_lookup = {tool.id: tool}
+    calls = [(tool.id, {"text": "once"})]
+    guards = []
+
+    async def hold_on_dispatch(session_id, user_id, *, abort):
+        guards.append(session_id)
+        if len(guards) == 2:
+            if interruption == "timeout":
+                await asyncio.Event().wait()
+            abort.set()
+            raise TaskSchedulingHeld(TaskHold("task", "paused", 1))
+
+    with monkeypatch.context() as patch:
+        patch.setattr("assistant.scheduling.require_runnable", hold_on_dispatch)
+        if interruption == "hold":
+            with pytest.raises(TaskSchedulingHeld):
+                await NestedToolRuntime(_hooks(), ctx).execute_batch(calls)
+        else:
+            patch.setattr(tool, "body_timeout", lambda *_: 0.1)
+            stopped, = await NestedToolRuntime(_hooks(), ctx).execute_batch(calls)
+            assert stopped.metadata["failure_code"] == "tool_timeout"
+            assert not stopped.metadata["outcome_unknown"]
+    assert len(guards) == 2 and not bodies
+    async with get_db_session(read_only=True) as db:
+        part = (await db.scalars(select(Part).where(Part.message_id == ctx.message_id))).one()
+        assert part.data["metadata"]["recovery_code"] == "tool_not_started"
+        assert not part.data["metadata"]["outcome_unknown"]
+
+    ctx.abort.clear()
+    for _ in range(2):
+        result, = await NestedToolRuntime(_hooks(), ctx).execute_batch(calls)
+        assert result.output == "once"
+    assert len(bodies) == 1
+
+
+@pytest.mark.parametrize("durable", [False, True])
+async def test_interrupted_batch_body_closes_its_running_event(state, monkeypatch, durable):
+    from agent.tools.nested_runtime import NestedToolRuntime
+    from bus import bus
+    from db.base import get_db_session
+    from db.models.message import Message
+    from db.models.part import Part
+    from question.runtime import now
+    from tool.framework.batch import batch_tool
+
+    started = asyncio.Event()
+    async def wait_body(_args, _ctx):
+        started.set()
+        await asyncio.Event().wait()
+
+    tool = define_tool("waiting", description="test", parameters=Args, execute=wait_body, sandbox_required=False)
+    hooks = _hooks()
+    ctx = ToolContext(session_id="s1", user_id="u1", _tool_execution_lookup={tool.id: tool},
+                      _authorize_tool=hooks.authorize_tool)
+    if durable:
+        ctx.message_id, ctx.part_id = "m-cancel", "parent"
+        async with get_db_session() as db:
+            db.add(Message(id=ctx.message_id, session_id="s1", user_id="u1", role="assistant", created_at=now()))
+        ctx._nested_tool_runtime = NestedToolRuntime(hooks, ctx)
+    events = []
+    publish = bus.publish
+    def observe(event, data):
+        if event in {"tool.running", "tool.error", "tool.completed"}:
+            events.append((event, data["partId"]))
+        return publish(event, data)
+    monkeypatch.setattr(bus, "publish", observe)
+    task = asyncio.create_task(batch_tool.execute({"invocations": [{"tool": tool.id}]}, ctx))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert [event for event, _ in events] == ["tool.running", "tool.error"]
+    assert events[0][1] == events[1][1]
+    if durable:
+        async with get_db_session(read_only=True) as db:
+            row = await db.get(Part, events[0][1])
+            assert row.data["status"] == "error"
+            assert row.data["metadata"]["outcome_unknown"]
 
 
 async def test_a_nested_durable_call_runs_each_stage_once(state, counted):

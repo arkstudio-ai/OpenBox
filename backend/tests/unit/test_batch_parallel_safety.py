@@ -1,10 +1,34 @@
 """The generic parallel dispatcher must not corrupt shared desktop state."""
 
 import pytest
+from pydantic import BaseModel
 
 from tool.batch import BatchArgs, Invocation, execute as execute_batch
 from tool.computer import computer_tool
 from tool.tool import ToolContext, ToolResult, define_tool
+
+
+class NoArgs(BaseModel):
+    pass
+
+
+@pytest.mark.parametrize("count", [0, 26])
+async def test_batch_length_is_validated_before_any_child_dispatch(count):
+    from tool.framework.batch import batch_tool, batch_rejection
+
+    invoked = []
+    async def child(_args, _ctx):
+        invoked.append(True)
+        return ToolResult(title="unexpected")
+
+    tool = define_tool("child", description="test", parameters=NoArgs, execute=child, sandbox_required=False)
+    ctx = ToolContext(_tool_execution_lookup={tool.id: tool})
+    args = {"invocations": [{"tool": tool.id}] * count}
+    assert batch_rejection([("batch", args)], {"batch": batch_tool, tool.id: tool}).metadata["blocked"]
+    assert (await batch_tool.execute(args, ctx)).metadata["error_code"] == "invalid_arguments"
+    assert not invoked
+    schema = BatchArgs.model_json_schema()["properties"]["invocations"]
+    assert (schema["minItems"], schema["maxItems"]) == (1, 25)
 
 
 @pytest.mark.asyncio
@@ -39,7 +63,7 @@ async def test_nested_tool_cannot_escape_agent_allowlist(monkeypatch):
     tool = define_tool(
         "not_exposed",
         description="test",
-        parameters=BatchArgs,
+        parameters=NoArgs,
         execute=dangerous,
     )
     monkeypatch.setitem(registry._tools, "not_exposed", tool)
@@ -68,7 +92,7 @@ async def test_nested_tool_runs_permission_callback(monkeypatch):
     tool = define_tool(
         "nested_test",
         description="test",
-        parameters=BatchArgs,
+        parameters=NoArgs,
         execute=harmless,
     )
     monkeypatch.setitem(registry._tools, "nested_test", tool)
@@ -101,12 +125,12 @@ async def test_nested_pause_propagates_to_the_parent_execution(monkeypatch):
     async def allow(*_args):
         return None
 
-    nested = define_tool("nested_test", description="test", parameters=BatchArgs,
+    nested = define_tool("nested_test", description="test", parameters=NoArgs,
         execute=interrupted, sandbox_required=False, parallel_safe=True)
     monkeypatch.setitem(registry._tools, "nested_test", nested)
     ctx = ToolContext(available_tools=frozenset({"batch", "nested_test"}), _authorize_tool=allow)
     with pytest.raises(TaskSchedulingHeld):
-        await execute_batch(BatchArgs(invocations=[Invocation(tool="nested_test", parameters={"invocations": []})]), ctx)
+        await execute_batch(BatchArgs(invocations=[Invocation(tool="nested_test", parameters={})]), ctx)
 
 
 async def test_batch_uses_the_frozen_alias_for_deadline_payment_limit_and_dispatch(monkeypatch):
@@ -228,7 +252,7 @@ async def test_unfenced_batch_commits_terminal_hooks_in_model_order(monkeypatch)
         second_returned.set()
         return ToolResult(title="second")
 
-    tools = {name: define_tool(name, description=name, parameters=BatchArgs, execute=body,
+    tools = {name: define_tool(name, description=name, parameters=NoArgs, execute=body,
                                sandbox_required=False, parallel_safe=True)
              for name, body in (("first", first), ("second", second))}
     finalize = ToolHooks.finalize_execute
@@ -240,7 +264,7 @@ async def test_unfenced_batch_commits_terminal_hooks_in_model_order(monkeypatch)
     monkeypatch.setattr(ToolHooks, "finalize_execute", observe)
     ctx = ToolContext(available_tools=frozenset(tools), _tool_execution_lookup=tools,
                       _authorize_tool=AsyncMock(return_value=None))
-    args = BatchArgs(invocations=[Invocation(tool=name, parameters={"invocations": []}) for name in tools])
+    args = BatchArgs(invocations=[Invocation(tool=name, parameters={}) for name in tools])
     result = await execute_batch(args, ctx)
     assert body_order == ["second", "first"]
     assert commits == ["first", "second"]
@@ -255,7 +279,7 @@ async def test_unfenced_batch_timeout_uses_terminal_hook_and_preserves_uncertain
     async def waiting(_args, _ctx):
         await asyncio.Event().wait()
 
-    tool = define_tool("waiting", description="wait", parameters=BatchArgs, execute=waiting,
+    tool = define_tool("waiting", description="wait", parameters=NoArgs, execute=waiting,
                        sandbox_required=False, body_timeout=lambda *_: 0.02)
     finalize = ToolHooks.finalize_execute
     terminals = []
@@ -267,7 +291,7 @@ async def test_unfenced_batch_timeout_uses_terminal_hook_and_preserves_uncertain
     monkeypatch.setattr(ToolHooks, "finalize_execute", observe)
     ctx = ToolContext(available_tools=frozenset({"waiting"}), _tool_execution_lookup={"waiting": tool},
                       _authorize_tool=AsyncMock(return_value=None))
-    result = await execute_batch(BatchArgs(invocations=[Invocation(tool="waiting", parameters={"invocations": []})]), ctx)
+    result = await execute_batch(BatchArgs(invocations=[Invocation(tool="waiting", parameters={})]), ctx)
     assert terminals == [("waiting", "error", "tool_timeout")]
     assert result.metadata["unknown_count"] == 1
     assert result.metadata["do_not_retry"]
@@ -288,7 +312,7 @@ async def test_unfenced_batch_preserves_a_finished_sibling_when_an_earlier_slot_
     async def charged(_args, _ctx):
         return ToolResult(title="paid receipt")
 
-    tools = {name: define_tool(name, description=name, parameters=BatchArgs, execute=body,
+    tools = {name: define_tool(name, description=name, parameters=NoArgs, execute=body,
                                sandbox_required=False, parallel_safe=True)
              for name, body in (("held", held), ("charged", charged))}
     dispatch = ToolHooks.dispatch_execute
@@ -308,7 +332,7 @@ async def test_unfenced_batch_preserves_a_finished_sibling_when_an_earlier_slot_
     monkeypatch.setattr(ToolHooks, "dispatch_execute", signal_receipt)
     monkeypatch.setattr(ToolHooks, "finalize_execute", observe)
     ctx = ToolContext(_tool_execution_lookup=tools, _authorize_tool=AsyncMock(return_value=None))
-    calls = BatchArgs(invocations=[Invocation(tool=name, parameters={"invocations": []}) for name in tools])
+    calls = BatchArgs(invocations=[Invocation(tool=name, parameters={}) for name in tools])
     with pytest.raises(TaskSchedulingHeld):
         await execute_batch(calls, ctx)
-    assert terminals == [("charged", "paid receipt")]
+    assert terminals == [("held", "Tool interrupted"), ("charged", "paid receipt")]

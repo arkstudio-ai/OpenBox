@@ -4,10 +4,9 @@ The permission decision is ``agent/tool_permission.py``.
 """
 import asyncio
 import copy
-import json
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Awaitable, Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
@@ -20,7 +19,9 @@ from agent.tools.permission import ToolPermissionPolicy
 from agent.tools.result_metadata import ToolDispatchOutcome
 from bus import bus
 from bus.events import TOOL_RUNNING, TOOL_COMPLETED, TOOL_ERROR
-from tool.framework.tool import ToolResult, ToolContext, validate_tool_arguments
+from tool.framework.tool import (
+    DelegatedToolArguments, ToolContext, ToolResult, permission_arguments_key, validate_tool_arguments,
+)
 from core.log import create_logger
 
 log = create_logger("agent.hooks")
@@ -103,6 +104,8 @@ class PreparedToolExecution:
     baseline_revealed_ids: frozenset[str] = frozenset()
     blocked_result: ToolResult | None = None
     validated_arguments: BaseModel | None = None
+    before_dispatch: Callable[[], Awaitable[None]] | None = None
+    running_event_open: bool = False
     cleaned: bool = False
     execution_space: BoundExecutionSpace | None = None
 
@@ -165,6 +168,7 @@ class ToolHooks(ToolPermissionPolicy):
                 outcome = await self._dispatch_execute_body(prepared)
                 result = outcome.result
             except BaseException as exc:
+                self._cleanup_prepared(prepared)
                 from question.question import QuestionSuspended
                 from question.runtime import RunRevoked
                 from agent.extensions import stops_tool_call
@@ -281,7 +285,8 @@ class ToolHooks(ToolPermissionPolicy):
         await ctx.assert_dispatch_allowed()
         await ctx.assert_run_current()
         start_time = time.time()
-        authorizer = self.authorize_tool
+        authorized_id, authorized_key = tool_id, permission_arguments_key(args)
+        validated = None
         blocked = None
         if tool_id == "computer" and ctx.sandbox is not None:
             from agent.execution_space import DesktopInputPreparation
@@ -296,17 +301,26 @@ class ToolHooks(ToolPermissionPolicy):
             authorization_ctx = copy.copy(ctx)
             authorization_ctx.part_id = part_id
             with _bind_tool_context(authorization_ctx), using_execution_space(authorization_ctx) as space:
-                if getattr(authorizer, "__func__", None) is ToolHooks.authorize_tool:
-                    blocked = await authorizer(tool_id, args, ctx=authorization_ctx)
-                else:
-                    # Preserve the historical two-argument callback contract.
-                    blocked = await authorizer(tool_id, args)
+                async def authorize(callback, identity, arguments):
+                    if callback is None:
+                        return ToolResult(title="Permission unavailable", metadata={"blocked": True},
+                                          output="The underlying tool permission could not be checked.")
+                    if getattr(callback, "__func__", None) is ToolHooks.authorize_tool:
+                        return await callback(identity, arguments, ctx=authorization_ctx)
+                    return await callback(identity, arguments)
+
+                blocked = await authorize(self.authorize_tool, tool_id, args)
+                if blocked is None and argument_schema is not None:
+                    validated = validate_tool_arguments(tool_id, argument_schema, args)
+                    if isinstance(validated, ToolResult):
+                        blocked = validated
+                    elif isinstance(validated, DelegatedToolArguments):
+                        target, target_args = validated.permission_target()
+                        target_key = permission_arguments_key(target_args)
+                        if (target, target_key) != (authorized_id, authorized_key):
+                            blocked = await authorize(ctx._authorize_tool, target, target_args)
+                            authorized_id, authorized_key = target, target_key
         await ctx.assert_run_current()
-        validated = None
-        if blocked is None and argument_schema is not None:
-            validated = validate_tool_arguments(tool_id, argument_schema, args)
-            if isinstance(validated, ToolResult):
-                blocked = validated
         if blocked is not None:
             return PreparedToolExecution(
                 tool_id=tool_id,
@@ -337,18 +351,12 @@ class ToolHooks(ToolPermissionPolicy):
         ):
             async def _authorize_nested(nested_tool_id: str, nested_args: dict, *, check_only: bool = False):
                 return await self.authorize_tool(
-                    nested_tool_id, nested_args, ctx=run_ctx, check_only=check_only
+                    nested_tool_id, nested_args, ctx=current_tool_context() or run_ctx, check_only=check_only
                 )
 
             run_ctx._authorize_tool = _authorize_nested
-        run_ctx._authorized_tool_id = tool_id
-        run_ctx._authorized_tool_args_key = json.dumps(
-            args,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-            default=str,
-        )
+        run_ctx._authorized_tool_id = authorized_id
+        run_ctx._authorized_tool_args_key = authorized_key
 
         # Set part_id on the call-local context so tools can reference their
         # own card even while a sibling body is running.
@@ -357,15 +365,6 @@ class ToolHooks(ToolPermissionPolicy):
             from agent.tools.nested_runtime import NestedToolRuntime
 
             run_ctx._nested_tool_runtime = NestedToolRuntime(self, run_ctx)
-
-        # Publish tool.running event
-        bus.publish(TOOL_RUNNING, _generation_payload(run_ctx, {
-            "userId": self.user_id,
-            "sessionId": self.session_id,
-            "partId": part_id,
-            "tool": tool_id,
-            "input": args,
-        }))
 
         # Set up incremental output callback for real-time streaming
         from bus.events import PART_UPDATED
@@ -442,9 +441,22 @@ class ToolHooks(ToolPermissionPolicy):
         call = ToolCall(tool_id, args, ctx, part_id)
         await admit_tool_call(call)
 
+        await assert_current("tool", progress=True)
+        if prepared.before_dispatch is not None:
+            # Failure to persist the dispatch boundary belongs to recovery.
+            await prepared.before_dispatch()
+
         # Execute. A capable sandbox adds end-to-end trace headers here.
         try:
-            await assert_current("tool", progress=True)
+            prepared.running_event_open = True
+            bus.publish(TOOL_RUNNING, _generation_payload(ctx, {
+                "userId": self.user_id,
+                "sessionId": self.session_id,
+                "partId": part_id,
+                "tool": tool_id,
+                "input": args,
+            }))
+
             from agent.recording import context_of, public_value, record
             if not getattr(execute_fn, "_validates_arguments", False):
                 await record("tool.started", {"tool": tool_id, "effective_arguments": public_value(args),
@@ -456,9 +468,13 @@ class ToolHooks(ToolPermissionPolicy):
 
             with staged_tool_call(ctx, part_id) as staged:
                 async def run_body():
-                    invoke = partial(execute_fn, args, ctx)
-                    if prepared.validated_arguments is not None and getattr(execute_fn, "_validates_arguments", None) is execute_fn:
-                        invoke = partial(invoke, _validated=prepared.validated_arguments)
+                    validated = prepared.validated_arguments
+                    if isinstance(validated, DelegatedToolArguments):
+                        invoke = partial(execute_fn, validated, ctx)
+                    elif validated is not None and getattr(execute_fn, "_validates_arguments", None) is execute_fn:
+                        invoke = partial(execute_fn, args, ctx, _validated=validated)
+                    else:
+                        invoke = partial(execute_fn, args, ctx)
                     result = await run_tool_call(call, invoke)
                     # A body with its own pipeline (define_tool) finished its result itself.
                     return result if staged.claimed else await finish_tool_call(call, result)
@@ -554,15 +570,7 @@ class ToolHooks(ToolPermissionPolicy):
         finally:
             self._cleanup_prepared(prepared)
 
-        if result.metadata.get("error"):
-            failure_code = str(result.metadata.get("failure_code") or "tool_reported_error")
-            result.metadata.setdefault("failure_code", failure_code)
-            return ToolDispatchOutcome(
-                result,
-                terminal_event="error",
-                terminal_error=f"{failure_code}: {result.output}",
-            )
-        return ToolDispatchOutcome(result, terminal_event="completed")
+        return ToolDispatchOutcome.for_result(result)
 
     async def abandon_execute(self, prepared: PreparedToolExecution) -> None:
         """Release a prepared call whose body was cancelled before dispatch."""
@@ -607,6 +615,7 @@ class ToolHooks(ToolPermissionPolicy):
         """Commit context and terminal SSE for one model-order result slot."""
         await prepared.run_ctx.assert_run_current()
         self._merge_context(prepared)
+        prepared.running_event_open = False
         result = outcome.result
         if outcome.terminal_event == "error":
             bus.publish(TOOL_ERROR, _generation_payload(prepared.run_ctx, {

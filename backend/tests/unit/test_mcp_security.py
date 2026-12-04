@@ -17,6 +17,7 @@ from agent.tool_resolution import (
     resolve_step_tools,
 )
 from permission.permission import Rule
+from tests.unit.test_durable_questions import state  # noqa: F401
 from tool.mcp_tool import (
     MCP_CANONICAL_PREFIX,
     MCP_FAILURE_IDENTITY_CHARS,
@@ -491,12 +492,12 @@ async def test_stale_projection_keeps_revealed_mcp_binding_and_executes_once(
     assert target_id in runtime.provider_to_canonical.values()
 
     result = await runtime.execution_lookup[target_id].execute(
-        {"value": 3},
+        {"value": "3"},
         _ctx(sandbox),
     )
 
     assert "Could not reach the MCP server" in result.output
-    assert sandbox.calls == [("srv", "get_sum", {"value": 3})]
+    assert sandbox.calls == [("srv", "get_sum", {"value": "3"})]
 
 
 @pytest.mark.asyncio
@@ -1043,6 +1044,110 @@ async def test_meta_index_never_leaks_or_executes_denied_tool():
     assert sandbox.calls == []
 
 
+@pytest.mark.parametrize("meta", [False, True], ids=["direct", "discovered"])
+async def test_declared_mcp_schema_blocks_the_entire_batch_before_dispatch(meta):
+    from tool.framework.batch import batch_tool
+
+    target = _raw_tool(0)
+    target["input_schema"] = {
+        "type": "object",
+        "properties": {"value": {"$ref": "#/$defs/choice"}, "note": {"type": ["null", "string"]}},
+        "$defs": {"choice": {"type": "integer", "enum": [1, 2]}},
+        "required": ["value", "note"],
+    }
+    sandbox = Sandbox([target, *([_raw_tool(i) for i in range(1, 41)] if meta else [])])
+    tools = await create_mcp_tools(sandbox, [], agent_id="build")
+    ctx = _ctx(sandbox, _tool_execution_lookup=tools)
+    identity = _canonical_tool_id("srv", target["name"])
+    name = "mcp_call_tool" if meta else next(iter(tools))
+
+    def invocation(arguments):
+        params = {"canonical_id": identity, "arguments": arguments} if meta else arguments
+        return {"tool": name, "parameters": params}
+
+    valid = {"value": 1, "note": None}
+    if meta:
+        guessed = await batch_tool.execute({"invocations": [invocation({})]}, ctx)
+        assert "Use mcp_find_tool first" in guessed.output
+        assert sandbox.calls == []
+        found = await tools["mcp_find_tool"].execute({"query": target["name"]}, ctx)
+        assert identity in found.output
+    for invalid in ({"note": None}, {"value": "1", "note": None}, {"value": 3, "note": None}):
+        result = await batch_tool.execute({"invocations": [invocation(valid), invocation(invalid)]}, ctx)
+        assert result.metadata["failed_count"] == 2
+        assert "Invalid input" in result.output
+        assert sandbox.calls == []
+    result = await batch_tool.execute({"invocations": [invocation(valid)]}, ctx)
+    assert result.metadata["completed_count"] == 1
+    assert sandbox.calls == [("srv", target["name"], valid)]
+
+
+@pytest.mark.parametrize("durable", [False, True])
+@pytest.mark.parametrize("deny_second", [False, True])
+async def test_batch_grants_exact_mcp_arguments_before_first_send(state, durable, deny_second):
+    from agent.tools.nested_runtime import NestedToolRuntime
+    from db.base import get_db_session
+    from db.models.message import Message
+    from question.runtime import now
+    from tool.framework.batch import batch_tool
+
+    sandbox = Sandbox([_raw_tool(i) for i in range(41)])
+    tools = await create_mcp_tools(sandbox, [], agent_id="build")
+    names = ["search_fixture_12", "search_fixture_30"]
+    ids = [_canonical_tool_id("srv", name) for name in names]
+    grants = []
+
+    async def authorize(tool_id, args):
+        if tool_id in ids:
+            assert sandbox.calls == []
+            grants.append((tool_id, args))
+            if deny_second and tool_id == ids[1]:
+                return ToolResult(title="Permission denied", metadata={"blocked": True})
+        return None
+
+    ctx = _ctx(sandbox, authorize, session_id="s1", user_id="u1", _tool_execution_lookup=tools)
+    if durable:
+        ctx.message_id, ctx.part_id = "m-mcp-batch", "parent"
+        async with get_db_session() as db:
+            db.add(Message(id=ctx.message_id, session_id="s1", user_id="u1", role="assistant", created_at=now()))
+        hooks = ToolHooks("s1", "u1")
+        hooks.authorize_tool = authorize
+        ctx._nested_tool_runtime = NestedToolRuntime(hooks, ctx)
+    children = []
+    for name, identity in zip(names, ids, strict=True):
+        found = await tools["mcp_find_tool"].execute({"query": name}, ctx)
+        assert identity in found.output
+        children.append({"tool": "mcp_call_tool", "parameters": {
+            "canonical_id": identity, "arguments": json.dumps({"value": name})}})
+    result = await batch_tool.execute({"invocations": children}, ctx)
+    assert grants == [(identity, {"value": name}) for name, identity in zip(names, ids, strict=True)]
+    assert sandbox.calls == ([] if deny_second else [("srv", name, {"value": name}) for name in names])
+    assert result.metadata["failed_count"] == (2 if deny_second else 0)
+
+
+@pytest.mark.parametrize("dialect", ["responses", "litellm"])
+async def test_direct_mcp_advertises_the_array_item_schema_it_executes(dialect):
+    from agent.model.tool_payload import build_tool_definitions
+    from jsonschema import Draft202012Validator
+
+    tool = _raw_tool(0)
+    tool["input_schema"] = {
+        "type": "object", "$defs": {"record": {"type": "object", "required": ["n"],
+                                               "properties": {"n": {"type": "integer"}}}},
+        "properties": {"values": {"type": "array", "items": {"$ref": "#/$defs/record"}}},
+        "required": ["values"],
+    }
+    sandbox = Sandbox([tool])
+    tools = await create_mcp_tools(sandbox, [], agent_id="build")
+    definition, = build_tool_definitions(tools, dialect)
+    schema = definition.get("function", definition)["parameters"]
+    payload = {"values": [{"n": 7}]}
+    assert Draft202012Validator(schema).is_valid(payload)
+    assert not Draft202012Validator(schema).is_valid({"values": ["wrong"]})
+    await next(iter(tools.values())).execute(payload, _ctx(sandbox))
+    assert sandbox.calls == [("srv", tool["name"], payload)]
+
+
 @pytest.mark.asyncio
 async def test_meta_call_requires_exact_discovery_and_authorizes_canonical_args():
     raw = [_raw_tool(i) for i in range(41)]
@@ -1129,7 +1234,7 @@ async def test_discovery_evidence_unwraps_snapshot_but_isolates_real_sandboxes()
     }
     real = RuntimeSandbox()
     first_step = await create_mcp_tools(
-        _CatalogueSnapshotSandbox(real, snapshot), [], agent_id="build"
+        _CatalogueSnapshotSandbox(real, snapshot, skills_confirmed=True), [], agent_id="build"
     )
     target_id = _canonical_tool_id("srv", "search_fixture_17")
     ctx = _ctx(real)
@@ -1142,7 +1247,7 @@ async def test_discovery_evidence_unwraps_snapshot_but_isolates_real_sandboxes()
     # A new per-step snapshot wrapper around the same real client must retain
     # the evidence recorded by the preceding search.
     second_step = await create_mcp_tools(
-        _CatalogueSnapshotSandbox(real, snapshot), [], agent_id="build"
+        _CatalogueSnapshotSandbox(real, snapshot, skills_confirmed=True), [], agent_id="build"
     )
     called = await second_step["mcp_call_tool"].execute(
         {"canonical_id": target_id, "arguments": {"value": "same-client"}},

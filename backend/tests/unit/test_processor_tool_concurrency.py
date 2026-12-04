@@ -191,10 +191,18 @@ async def run_step(
 @pytest.mark.parametrize("stage", ["prepare", "dispatch", "body"])
 async def test_task_hold_preserves_whether_tool_body_started(monkeypatch, processor_spy, stage):
     from assistant.scheduling import TaskHold, TaskSchedulingHeld
-    saves, _ = processor_spy
+    saves, events = processor_spy
     abort = asyncio.Event()
     ctx = ToolContext(abort=abort)
     checks, bodies = [], []
+    publish = processor_mod.bus.publish
+
+    def publish_after_save(event, payload):
+        if event == "tool.error":
+            assert any(part["id"] == payload["partId"] and part["status"] == "error" for part in saves)
+        publish(event, payload)
+
+    monkeypatch.setattr(processor_mod.bus, "publish", publish_after_save)
 
     async def allowed():
         checks.append(True)
@@ -217,6 +225,9 @@ async def test_task_hold_preserves_whether_tool_body_started(monkeypatch, proces
     terminal = [save for save in saves if save["status"] == "error"]
     assert len(terminal) == 1
     assert terminal[0]["metadata"].get("execution_outcome") == ("unknown" if stage == "body" else "not_started")
+    lifecycle = [event for event, payload in events if payload.get("partId") == terminal[0]["id"]
+                 and event in {"tool.running", "tool.completed", "tool.error"}]
+    assert lifecycle == (["tool.running", "tool.error"] if stage == "body" else [])
     assert len(bodies) == (1 if stage == "body" else 0)
     assert abort.is_set()
 

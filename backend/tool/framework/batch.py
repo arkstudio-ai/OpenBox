@@ -42,10 +42,12 @@ def _bound_invocations(arguments, lookup, wire_names):
     return invocations, lookup
 
 
-def _child_calls(invocations, lookup):
-    for inv in invocations:
-        tool = lookup.get(inv.tool)
-        yield getattr(tool, "id", inv.tool), inv.parameters, tool
+def _child_calls(calls, lookup):
+    from tool.framework.registry import get_tool
+    resolve = lookup.get if lookup is not None else get_tool
+    for name, arguments in calls:
+        tool = resolve(name)
+        yield getattr(tool, "id", name), arguments, tool
 
 
 def canonical_batch_calls(calls, lookup, wire_names=None):
@@ -60,7 +62,7 @@ def canonical_batch_calls(calls, lookup, wire_names=None):
             yield canonical, arguments, tool
             continue
         invocations, children = _bound_invocations(arguments, lookup, wire_names)
-        yield from _child_calls(invocations, children)
+        yield from _child_calls(((inv.tool, inv.parameters) for inv in invocations), children)
 
 
 def batch_rejection(calls, lookup, wire_names=None) -> ToolResult | None:
@@ -74,6 +76,11 @@ def batch_rejection(calls, lookup, wire_names=None) -> ToolResult | None:
             metadata={"error": True, "blocked": True, "failure_code": "invalid_batch_arguments"},
         )
     return _check_members(members)
+
+
+def check_batch_children(calls, lookup) -> ToolResult | None:
+    """Apply the bound rules to exactly the child slots of an explicit batch."""
+    return _check_members(_child_calls(calls, lookup))
 
 
 def _check_members(members):
@@ -146,14 +153,13 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
 
     runtime = ctx._nested_tool_runtime
     children = [(inv.tool, inv.parameters) for inv in invocations]
-    rejected = _check_members(_child_calls(invocations, lookup))
-    if rejected is not None:
-        if isinstance(runtime, NestedToolRuntime):
-            recovered = await runtime.resume_rejected_batch(children)
-            if recovered is not None:
-                return _batch_result(invocations, recovered)
-        return rejected
+    if isinstance(runtime, NestedToolRuntime):
+        outcome = await runtime.dispatch_batch(children)
+        return outcome if isinstance(outcome, ToolResult) else _batch_result(invocations, outcome)
 
+    rejected = check_batch_children(children, lookup)
+    if rejected is not None:
+        return rejected
     if runtime is not None:
         return _batch_result(invocations, await runtime.execute_batch(children))
     if ctx.run_fence is not None:

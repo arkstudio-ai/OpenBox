@@ -44,7 +44,7 @@ from agent.tools.runtime import StepToolBinding
 from agent.model.stream import iter_until_abort as _iter_until_abort
 from agent.model.provider_retry import InterruptedStream, provider_events
 from agent.model.retry import ContextOverflowError, is_context_overflow, is_retryable
-from agent.tools.result_metadata import PERSISTED_TOOL_METADATA_KEYS, persisted_tool_metadata
+from agent.tools.result_metadata import PERSISTED_TOOL_METADATA_KEYS, ToolDispatchOutcome, persisted_tool_metadata
 from agent.step_result import StepOutcome, StepResult  # noqa: F401 - re-exported for the loop and tests
 from agent.tools.scheduler import (
     DEFAULT_TOOL_BODY_TIMEOUT_SECONDS,
@@ -1562,6 +1562,13 @@ async def _commit_tool_call(s: _Step, state: _ToolCallSlot, outcome: _ToolCallOu
         user_id=s.user_id,
         run_fence=s.run_fence,
     )
+    # A scheduling hold can close a running card without returning a body result.
+    # Publish only after the fenced save of that card.
+    part = outcome.tool_part
+    if result is None and part.status == ToolStatus.ERROR and getattr(state.hook_prepared, "running_event_open", False):
+        error = ToolResult(title=part.title or "", output=part.error or "",
+                           metadata={**(part.metadata or {}), "error": True})
+        await s.hooks.finalize_execute(state.hook_prepared, ToolDispatchOutcome.for_result(error))
 
 
 async def _on_context_overflow(s: _Step) -> None:

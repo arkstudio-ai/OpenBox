@@ -708,6 +708,42 @@ async def test_interrupted_batch_body_closes_its_running_event(state, monkeypatc
             assert row.data["metadata"]["outcome_unknown"]
 
 
+@pytest.mark.parametrize("durable", [False, True])
+@pytest.mark.parametrize("reject", [False, True])
+async def test_explicit_batch_checks_the_bound_policy_once(state, durable, reject):
+    from agent.tools.nested_runtime import NestedToolRuntime
+    from db.base import get_db_session
+    from db.models.message import Message
+    from question.runtime import now
+    from tool.framework.batch import batch_tool
+
+    checks, bodies = [], []
+    def check(calls):
+        checks.append(calls)
+        if reject:
+            return ToolResult(title="Batch denied", metadata={"blocked": True, "failure_code": "test_limit"})
+
+    tool = _echo_tool(bodies)
+    tool.check_batch = check
+    hooks = _hooks()
+    ctx = ToolContext(session_id="s1", user_id="u1", _tool_execution_lookup={tool.id: tool},
+                      _authorize_tool=hooks.authorize_tool)
+    if durable:
+        ctx.message_id, ctx.part_id = "m-admission", "parent"
+        async with get_db_session() as db:
+            db.add(Message(id=ctx.message_id, session_id="s1", user_id="u1", role="assistant", created_at=now()))
+        ctx._nested_tool_runtime = NestedToolRuntime(hooks, ctx)
+    children = [{"tool": tool.id, "parameters": {"text": text}} for text in ("A", "B")]
+    result = await batch_tool.execute({"invocations": children}, ctx)
+    assert checks == [tuple((tool.id, child["parameters"]) for child in children)]
+    if reject:
+        assert result.metadata["failure_code"] == "test_limit"
+        assert bodies == []
+        return
+    assert result.metadata["completed_count"] == 2
+    assert [text for _, text, _ in bodies] == ["A", "B"]
+
+
 async def test_a_nested_durable_call_runs_each_stage_once(state, counted):
     import db.base as database
     from agent.nested_tool_runtime import NestedToolRuntime

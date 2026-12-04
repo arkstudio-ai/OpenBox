@@ -404,23 +404,30 @@ class NestedToolRuntime:
         self,
         invocations: Sequence[tuple[str, dict[str, Any]]],
     ) -> list[ToolResult]:
-        """Prepare in order, run safe bodies concurrently, commit in order."""
-        from tool.framework.batch import batch_rejection
-        rejected = batch_rejection(invocations, self._lookup)
+        """Return one result per child for callers consuming individual slots."""
+        outcome = await self.dispatch_batch(invocations)
+        return [outcome for _ in invocations] if isinstance(outcome, ToolResult) else outcome
+
+    async def dispatch_batch(
+        self, invocations: Sequence[tuple[str, dict[str, Any]]],
+    ) -> ToolResult | list[ToolResult]:
+        """Return a whole-batch rejection or the ordered results of its durable slots."""
+        from tool.framework.batch import check_batch_children
+        rejected = check_batch_children(invocations, self._lookup)
         if rejected is not None:
-            recovered = await self.resume_rejected_batch(invocations)
-            return recovered if recovered is not None else [rejected for _ in invocations]
+            recovered = await self._resume_rejected_batch(invocations)
+            return recovered if recovered is not None else rejected
         return await self._run_batch(self._batch_slots(invocations))
 
     def _batch_slots(self, invocations):
         return [self._new_call(index, name, args) for index, (name, args) in enumerate(invocations)]
 
-    async def resume_rejected_batch(self, invocations) -> list[ToolResult] | None:
+    async def _resume_rejected_batch(self, invocations) -> list[ToolResult] | None:
         """Only new slots need admission. Restored slots retain their identity and receipt."""
         from sqlalchemy import select
         from db.base import get_db_session
         from db.models.part import Part
-        from tool.framework.batch import batch_rejection
+        from tool.framework.batch import check_batch_children
 
         await self.ctx.assert_run_current()
         calls = self._batch_slots(invocations)
@@ -439,7 +446,7 @@ class NestedToolRuntime:
         if len(pending) == len(calls):
             return None
         if pending:
-            rejected = batch_rejection(pending, self._lookup)
+            rejected = check_batch_children(pending, self._lookup)
             if rejected is not None:
                 return [call.direct_result if call.committed else rejected for call in calls]
         return await self._run_batch(calls)

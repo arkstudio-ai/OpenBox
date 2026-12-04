@@ -1,7 +1,7 @@
 """Durable edit-key bindings and compare-and-swap transitions for IMS jobs."""
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, select, text, type_coerce, update
+from sqlalchemy import JSON, or_, select, text, type_coerce, update
 
 from db.base import get_db_session
 from db.models.file_asset import FileAsset
@@ -9,7 +9,7 @@ from db.models.video_job import VideoComposeAlias, VideoJob
 from video import jobs
 
 
-async def alias_job(db, ctx, key, intent_hash):
+async def alias_job(db, ctx, key, intent_hash, *, legacy_key=None, request_hash=None):
     alias = await db.get(VideoComposeAlias, (ctx.user_id, key))
     if alias is None:
         return None
@@ -20,6 +20,14 @@ async def alias_job(db, ctx, key, intent_hash):
         raise ValueError("This edit key belongs to a different conversation")
     if alias.intent_hash != intent_hash:
         raise jobs.idempotency_conflict_error(key, original)
+    if legacy_key == original.idempotency_key and (original.request_data or {}).get("intent_hash") != intent_hash:
+        # An older server could bind a revision solely by its key suffix. Validate the
+        # resolved timeline under the reservation lock before trusting that old alias.
+        if request_hash is None:
+            return None
+        if original.request_hash != request_hash:
+            await db.delete(alias)
+            return None
     return original
 
 
@@ -51,12 +59,18 @@ async def transition(job, *, conditions=(), asset_status=None, size=None, check_
             task_id = values["provider_task_id"]
             if db.get_bind().dialect.name == "postgresql":
                 await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:scope, 0))"),
-                                 {"scope": f"video-receipt:{job.kind}:{job.model}:{task_id}"})
+                                 {"scope": f"video-receipt:{job.kind}:{task_id}"})
             # Evaluate in the write itself for SQLite as well as under the PostgreSQL lock.
             other = VideoJob.__table__.alias("other_receipt")
             assigned = select(other.c.id).where(other.c.id != job.id, other.c.kind == job.kind,
-                other.c.model == job.model, other.c.provider_task_id == task_id).exists()
-            conditions = (*conditions, ~assigned)
+                                                  other.c.provider_task_id == task_id)
+            route = (job.request_data or {}).get("provider_route_fingerprint")
+            if job.kind == "segment" and route:
+                # Models on one upstream account share a task namespace. A legacy receipt
+                # without a route cannot safely establish an independent namespace.
+                previous = type_coerce(other.c.request_data, JSON)["provider_route_fingerprint"].as_string()
+                assigned = assigned.where(or_(previous.is_(None), previous == "", previous == route))
+            conditions = (*conditions, ~assigned.exists())
         changed = await db.execute(update(VideoJob).where(
             VideoJob.id == job.id, VideoJob.status == job.status, VideoJob.attempt == job.attempt,
             *conditions,

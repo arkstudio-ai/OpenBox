@@ -79,8 +79,10 @@ def _create_current_schema(connection, *, missing_internal_column: str | None = 
     from db.models.cron import CronJob, CronRun
     CronJob.__table__.create(connection)
     CronRun.__table__.create(connection)
-    from db.models.billing import BillingSubscription, CreditBalance, CreditLedger, PaymentOrder, PaymentOrderRequest, UsageEvent
-    for model in (CreditBalance, CreditLedger, PaymentOrder, UsageEvent, BillingSubscription, PaymentOrderRequest):
+    from db.models.billing import (BillingSubscription, CreditBalance, CreditLedger, ImageChargeReservation,
+                                   PaymentOrder, PaymentOrderRequest, UsageEvent)
+    for model in (CreditBalance, CreditLedger, PaymentOrder, UsageEvent, BillingSubscription, PaymentOrderRequest,
+                  ImageChargeReservation):
         model.__table__.create(connection)
     connection.exec_driver_sql(
         "CREATE TABLE sessions (id VARCHAR PRIMARY KEY, tool_exposure_state TEXT, variant VARCHAR, "
@@ -185,7 +187,8 @@ def test_readiness_requires_the_durable_question_migration(table):
     engine.dispose()
 
 
-@pytest.mark.parametrize("table", ["credit_balances", "usage_events", "credit_ledger", "payment_orders", "billing_subscriptions", "payment_order_requests"])
+@pytest.mark.parametrize("table", ["credit_balances", "usage_events", "credit_ledger", "payment_orders", "billing_subscriptions",
+                                   "payment_order_requests", "image_charge_reservations"])
 def test_readiness_rejects_missing_billing_migration(table):
     engine = sa.create_engine("sqlite:///:memory:")
     with engine.begin() as connection:

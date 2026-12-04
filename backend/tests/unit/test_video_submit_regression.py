@@ -547,30 +547,65 @@ async def test_only_recent_account_refusals_on_the_current_route_mark_a_model():
 
 
 @pytest.mark.parametrize("initial_rate_limit", [False, True])
-@pytest.mark.parametrize("poll_failed", [False, True])
 @pytest.mark.parametrize("receipt", [{"task": {"id": "task_original"}}, {"id": "task_original", "task_id": "obsolete"}])
-async def test_rate_limit_with_task_identity_reconciles_without_another_paid_post(monkeypatch, initial_rate_limit, poll_failed, receipt):
+async def test_rate_limit_handle_is_only_a_reconciliation_hint(monkeypatch, initial_rate_limit, receipt):
     calls = []
 
     def handler(request):
-        calls.append(request)
+        calls.append(request.method)
         if initial_rate_limit and len(calls) == 1:
             return httpx.Response(429, json={})
-        if request.method == "POST":
-            return httpx.Response(429, json=receipt)
-        assert request.url.path.endswith("/task_original")
-        if poll_failed:
-            return httpx.Response(503, json={"error": "temporarily unavailable"})
-        return httpx.Response(200, json={"id": "task_original", "status": "queued"})
+        return httpx.Response(429, json=receipt)
 
     _gateway_env(monkeypatch, handler)
     monkeypatch.setattr(providers, "RATE_LIMIT_RETRY_SECONDS", 0.01)
     ctx = await new_context()
-    result = await vp.execute_generate(vp.VideoGenerateArgs(**SHOT, idempotency_key="task-on-429"), ctx)
+    args = vp.VideoGenerateArgs(**SHOT, idempotency_key="task-on-429")
+    result = await vp.execute_generate(args, ctx)
     job = await vp._owned_job(result.metadata["job_id"], ctx, "segment")
-    assert [r.method for r in calls] == (["POST"] if initial_rate_limit else []) + ["POST", "GET"]
-    assert job.provider_task_id == "task_original"
-    assert job.status == ("in_progress" if poll_failed else "queued")
+    assert calls == (["POST", "POST"] if initial_rate_limit else ["POST"])
+    assert job.provider_task_id is None and job.result_data["candidate_task_id"] == "task_original"
+    assert result.metadata["submission_outcome"] == "ambiguous"
+    assert "task_original" not in result.output
+    before = list(calls)
+    again = await vp.execute_generate(args, ctx)
+    assert again.metadata["job_id"] == job.id and calls == before
+
+
+@pytest.mark.parametrize("cancel_count", [1, 2])
+@pytest.mark.parametrize("acknowledged", [True, False])
+async def test_turn_cancellation_drains_only_the_admitted_generation(monkeypatch, cancel_count, acknowledged):
+    import asyncio
+    started, acknowledge = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def handler(request):
+        calls.append(request.method)
+        started.set()
+        await acknowledge.wait()
+        if acknowledged:
+            return httpx.Response(200, json={"id": "task_accepted", "status": "queued"})
+        return httpx.Response(429, json={"task": {"id": "unverified"}})
+
+    _gateway_env(monkeypatch, handler)
+    ctx = await new_context()
+    args = vp.VideoGenerateArgs(**SHOT, idempotency_key="cancel-during-post")
+    turn = asyncio.create_task(vp.execute_generate(args, ctx))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        for _ in range(cancel_count):
+            turn.cancel()
+            await asyncio.sleep(0)
+    finally:
+        acknowledge.set()
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    receipt = await vp.video_generate_tool.interrupted_receipt(args.model_dump(), ctx, "part")
+    job = await vp._owned_job(receipt.metadata["job_id"], ctx, "segment")
+    assert job.provider_task_id == ("task_accepted" if acknowledged else None)
+    assert job.status == ("queued" if acknowledged else "failed")
+    assert bool(receipt.metadata.get("outcome_unknown")) == (not acknowledged)
+    assert calls == ["POST"]
 
 
 @pytest.mark.parametrize("body", [

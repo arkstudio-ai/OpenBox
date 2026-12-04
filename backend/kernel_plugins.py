@@ -112,6 +112,7 @@ def _has_recovery_scanners(registry):
 REQUIRED = (
     ("the model meter that admits every model call by credit and meters it", "billing",
      lambda r: r.model_meter is not None),
+    ("the recovery of delivered image charges", "billing", _has("recovery_hooks", "billing.image_settlements")),
     ("the answer gate for priced plan confirmations", "billing", _has("answer_gates", "billing.plan_quote")),
     ("the Task hold check", "assistant", _has("hold_checks", "assistant.scheduling")),
     ("the transaction handlers for accepted inputs, claimed submissions and terminal results", "assistant",

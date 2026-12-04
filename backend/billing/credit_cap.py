@@ -86,18 +86,20 @@ def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-async def set_cap(session_id: str, max_credits: Decimal | None) -> None:
-    """Bind (or clear) the cap for the request that is about to run."""
-    from sqlalchemy import update
+def set_cap_locked(row, max_credits: Decimal | None) -> None:
+    """Bind the new request's cap inside its owner's transaction."""
+    row.credit_cap = None if max_credits is None else {"max": _text(max_credits), "since": _now().isoformat(), "hit": None}
 
+
+async def set_cap(session_id: str, max_credits: Decimal | None) -> None:
     from db.base import get_db_session
     from db.models.session import Session
 
-    value = None
-    if max_credits is not None:
-        value = {"max": _text(max_credits), "since": _now().isoformat(), "hit": None}
     async with get_db_session() as db:
-        await db.execute(update(Session).where(Session.id == session_id).values({Session.credit_cap: value}))
+        await lock_reservation(db, session_id)
+        row = await db.get(Session, session_id)
+        if row is not None:
+            set_cap_locked(row, max_credits)
 
 
 async def _load(session_id: str) -> dict | None:
@@ -156,12 +158,14 @@ async def spent_breakdown(session_id: str, since: datetime, *, exclude_job_id: s
             VideoJob.session_id == session_id, func.coalesce(VideoJob.started_at, VideoJob.created_at) >= since,
             VideoJob.kind.in_(IN_FLIGHT_JOB_KINDS), holds_unsettled_job(FAILED_JOB_STATUSES, recent_since)))).scalars().all()
         jobs = [job for job in jobs if job.id != exclude_job_id]
+        from billing.image_charges import in_flight
+        image_hold = await in_flight(conn, since=since, session_id=session_id)
         if not jobs:
-            return settled, Decimal(0)
+            return settled, image_hold
         keys = [SETTLE_KEY_PREFIX[job.kind] + job.id for job in jobs]
         settled_keys = set((await conn.execute(
             select(UsageEvent.idempotency_key).where(UsageEvent.idempotency_key.in_(keys)))).scalars().all())
-        in_flight = Decimal(0)
+        in_flight = image_hold
         for job in jobs:
             if SETTLE_KEY_PREFIX[job.kind] + job.id in settled_keys:
                 continue
@@ -174,6 +178,7 @@ async def spent_breakdown(session_id: str, since: datetime, *, exclude_job_id: s
     if db is not None:
         return await _compute(db)
     async with get_db_session() as conn:
+        await lock_reservation(conn, session_id)
         return await _compute(conn)
 
 
@@ -214,28 +219,48 @@ async def guard(session_id: str | None, *, step: str, credits: Decimal | None, n
     """
     if not session_id:
         return
-    from sqlalchemy import select, update
+    from sqlalchemy import select
 
     from db.base import get_db_session
     from db.models.session import Session
 
     async with get_db_session() as db:
+        await lock_reservation(db, session_id)
         row = await db.scalar(select(Session).where(Session.id == session_id).with_for_update())
-        cap = getattr(row, "credit_cap", None) if row is not None else None
-        if not isinstance(cap, dict) or not cap.get("max"):
-            return
-        limit = Decimal(cap["max"])
-        since = datetime.fromisoformat(cap["since"])
-        settled, in_flight = await spent_breakdown(session_id, since, exclude_job_id=exclude_job_id, db=db)
-        spent = settled + in_flight
-        expected = Decimal(credits) if credits is not None else Decimal(0)
-        if spent + expected <= limit:
-            return
-        hit = {"code": CODE, "step": step, "expected": _text(expected), "spent": _text(spent),
-               "settled": _text(settled), "in_flight": _text(in_flight),
-               "max": _text(limit), "at": _now().isoformat(), "note": note}
-        await db.execute(update(Session).where(Session.id == session_id).values({Session.credit_cap: {**cap, "hit": hit}}))
-    raise CreditCapExceeded(cap=limit, spent=spent, expected=expected, step=step, note=note)
+        refusal = await check_locked(db, row, step, credits, note, exclude_job_id)
+    if refusal:
+        raise refusal
+
+
+async def check_locked(db, row, step, credits, note="", exclude_job_id=None):
+    """Record any refusal with the already-locked session; caller commits before raising."""
+    from sqlalchemy import update
+    from db.models.session import Session
+
+    cap = getattr(row, "credit_cap", None) if row is not None else None
+    if not isinstance(cap, dict) or not cap.get("max"):
+        return
+    session_id = row.id
+    limit = Decimal(cap["max"])
+    since = datetime.fromisoformat(cap["since"])
+    settled, in_flight = await spent_breakdown(session_id, since, exclude_job_id=exclude_job_id, db=db)
+    spent = settled + in_flight
+    expected = Decimal(credits) if credits is not None else Decimal(0)
+    if spent + expected <= limit:
+        return
+    hit = {"code": CODE, "step": step, "expected": _text(expected), "spent": _text(spent),
+           "settled": _text(settled), "in_flight": _text(in_flight),
+           "max": _text(limit), "at": _now().isoformat(), "note": note}
+    await db.execute(update(Session).where(Session.id == session_id).values({Session.credit_cap: {**cap, "hit": hit}}))
+    return CreditCapExceeded(cap=limit, spent=spent, expected=expected, step=step, note=note)
+
+
+async def lock_reservation(db, session_id):
+    """Serialize media admissions across workers without locking rows the job writer needs."""
+    if session_id and db.get_bind().dialect.name == "postgresql":
+        from sqlalchemy import text
+        await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:scope, 0))"),
+                         {"scope": f"openbox:media-credit-cap:{session_id}"})
 
 
 @asynccontextmanager
@@ -251,10 +276,20 @@ async def reserve(session_id: str | None, *, step: str, credits: Decimal | None,
     if not session_id:
         yield
         return
-    async with _session_lock(session_id):
-        if not already_admitted:
-            await guard(session_id, step=step, credits=credits, note=note, exclude_job_id=exclude_job_id)
+    if already_admitted:
         yield
+        return
+    from db.base import get_db_session
+    from db.models.session import Session
+
+    async with _session_lock(session_id), get_db_session() as db:
+        await lock_reservation(db, session_id)
+        row = await db.get(Session, session_id)
+        refusal = await check_locked(db, row, step, credits, note, exclude_job_id)
+        if not refusal:
+            yield
+    if refusal:
+        raise refusal
 
 
 async def status(row: Any) -> dict | None:

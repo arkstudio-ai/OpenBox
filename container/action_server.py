@@ -2112,7 +2112,7 @@ _SKILL_DIGEST_MEMO_ENABLED = os.environ.get("OPENBOX_SKILL_DIGEST_MEMO", "1") !=
 _SKILL_DIGEST_MEMO_LIMIT = 512
 _SKILL_DIGEST_RACY_NS = 2_000_000_000
 _SKILL_DIGEST_MAX_AGE_SECONDS = 600.0
-_skill_digest_memo: "OrderedDict[str, tuple[tuple, str, int, float]]" = OrderedDict()
+_skill_digest_memo: "OrderedDict[str, tuple[tuple, tuple[str, int, dict | None], float]]" = OrderedDict()
 
 
 def _skill_package_files(root: Path) -> list[tuple[Path, Path, os.stat_result]]:
@@ -2134,19 +2134,27 @@ def _skill_package_files(root: Path) -> list[tuple[Path, Path, os.stat_result]]:
     return files
 
 
-def _hash_skill_package(files: list[tuple[Path, Path, os.stat_result]]) -> tuple[str, int]:
+def _hash_skill_package(files: list[tuple[Path, Path, os.stat_result]], *, include_members: bool) -> tuple[str, int, dict | None]:
     digest = hashlib.sha256()
+    # The detail endpoint can prove that adding a work file preserved every
+    # previously selected resource. Large packages keep exact-version checks.
+    members = {} if include_members else None
     for relative, resolved, _info in files:
         relative_bytes = relative.as_posix().encode("utf-8")
         digest.update(len(relative_bytes).to_bytes(8, "big"))
         digest.update(relative_bytes)
+        member = hashlib.sha256() if members is not None else None
         with resolved.open("rb") as stream:
             while chunk := stream.read(64 * 1024):
                 digest.update(chunk)
-    return digest.hexdigest(), len(files)
+                if member is not None:
+                    member.update(chunk)
+        if member is not None:
+            members[hashlib.sha256(relative_bytes).hexdigest()] = member.hexdigest()
+    return digest.hexdigest(), len(files), members
 
 
-def _skill_package_digest(skill: dict) -> tuple[str, int]:
+def _skill_package_digest(skill: dict, *, include_members: bool = False) -> tuple[str, int, dict | None]:
     """Hash addressable files in one skill while returning no file bodies.
 
     The projection must notice script/reference edits as well as SKILL.md
@@ -2162,8 +2170,9 @@ def _skill_package_digest(skill: dict) -> tuple[str, int]:
         if not root.is_dir():
             raise OSError("skill root is not a directory")
         files = _skill_package_files(root)
+        include_members = include_members and len(files) <= _SKILL_ARCHIVE_MAX_FILES
         if not _SKILL_DIGEST_MEMO_ENABLED:
-            return _hash_skill_package(files)
+            return _hash_skill_package(files, include_members=include_members)
         key = str(root)
         signature = tuple(
             (relative.as_posix(), info.st_size, info.st_mtime_ns, info.st_ino)
@@ -2172,19 +2181,20 @@ def _skill_package_digest(skill: dict) -> tuple[str, int]:
         now = time.monotonic()
         remembered = _skill_digest_memo.get(key)
         if (remembered is not None and remembered[0] == signature
-                and now - remembered[3] < _SKILL_DIGEST_MAX_AGE_SECONDS):
+                and now - remembered[2] < _SKILL_DIGEST_MAX_AGE_SECONDS
+                and (not include_members or remembered[1][2] is not None)):
             _skill_digest_memo.move_to_end(key)
-            return remembered[1], remembered[2]
-        package_digest, count = _hash_skill_package(files)
+            return remembered[1]
+        evidence = _hash_skill_package(files, include_members=include_members)
         settled = time.time_ns() - _SKILL_DIGEST_RACY_NS
         if all(info.st_mtime_ns < settled for _relative, _resolved, info in files):
-            _skill_digest_memo[key] = (signature, package_digest, count, now)
+            _skill_digest_memo[key] = (signature, evidence, now)
             _skill_digest_memo.move_to_end(key)
             while len(_skill_digest_memo) > _SKILL_DIGEST_MEMO_LIMIT:
                 _skill_digest_memo.popitem(last=False)
         else:
             _skill_digest_memo.pop(key, None)
-        return package_digest, count
+        return evidence
     except (OSError, ValueError):
         # A concurrently removed package still gets a deterministic fallback;
         # the next request rescans and publishes the stable post-mutation view.
@@ -2192,7 +2202,7 @@ def _skill_package_digest(skill: dict) -> tuple[str, int]:
             "content": str(skill.get("content") or ""),
             "files": sorted(str(item) for item in (skill.get("files") or [])),
         }
-        return _stable_catalogue_digest(fallback), len(fallback["files"]) + 1
+        return _stable_catalogue_digest(fallback), len(fallback["files"]) + 1, None
 
 
 def _skill_catalogue_projection(skills: list[dict] | None = None) -> dict:
@@ -2200,7 +2210,7 @@ def _skill_catalogue_projection(skills: list[dict] | None = None) -> dict:
     source = _scan_skills() if skills is None else skills
     projected = []
     for skill in source:
-        package_digest, file_count = _skill_package_digest(skill)
+        package_digest, file_count, _ = _skill_package_digest(skill)
         projected.append({
             "name": str(skill.get("name") or ""),
             "description": str(skill.get("description") or "")[:500],
@@ -2426,7 +2436,8 @@ async def get_skill(name: str):
     all_skills = _scan_skills()
     for skill in all_skills:
         if skill["name"] == name or skill.get("install_dir") == name:
-            return skill
+            digest, _, members = _skill_package_digest(skill, include_members=True)
+            return {**skill, "package_digest": digest, "package_members": members}
     raise HTTPException(status_code=404, detail=f"Skill '{name}' not found")
 
 

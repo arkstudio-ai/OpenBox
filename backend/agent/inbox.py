@@ -404,8 +404,6 @@ async def accept_inbox_item(
             video_resolution=video_resolution, variant=variant, output_format=output_format,
             origin=origin, origin_ref=origin_ref, system=system, voice_asset_id=voice_asset_id,
         )
-    if result.created:
-        _notify((result.id,))
     return result
 
 
@@ -427,6 +425,7 @@ async def accept_inbox_item_locked(
     origin_ref: dict | None = None,
     system: bool = False,
     voice_asset_id: str | None = None,
+    resume_paused: bool = True,
 ) -> InboxReceipt:
     """Accept input inside a caller-owned Session transaction and row lock.
 
@@ -510,7 +509,7 @@ async def accept_inbox_item_locked(
             attachment_ids=normalized_attachments,
             workspace_id=owner.workspace_id,
         )
-        if origin not in NON_HUMAN_ORIGINS and not system and delivery != "inject":
+        if resume_paused and origin not in NON_HUMAN_ORIGINS and not system and delivery != "inject":
             # A fresh human send explicitly starts work again after Stop. An
             # idempotent retry or a background recovery wake must not do so.
             await db.execute(update(AgentInboxItem).where(
@@ -590,6 +589,8 @@ async def accept_inbox_item_locked(
             idempotency_key=f"inbox:{row.id}:accepted",
         )
         result = _receipt(row, created=True)
+        from question.runtime import _after_commit
+        _after_commit(db, lambda: _notify((result.id,)))
     return result
 
 
@@ -2320,102 +2321,68 @@ async def settle_orphaned_claims() -> int:
         if identity in seen:
             continue
         seen.add(identity)
-        async with get_db_session() as db:
-            driver = (
-                await db.execute(
-                    select(AgentDriverState).where(
-                        AgentDriverState.session_id == item.session_id,
-                    )
-                )
-            ).scalar_one_or_none()
-            if driver is not None and driver.phase != "idle":
-                continue
-            trigger_ids = list(
-                (
-                    await db.execute(
-                        select(
-                            AgentInboxItem.message_id,
-                        ).where(
-                            AgentInboxItem.session_id == item.session_id,
-                            AgentInboxItem.user_id == item.user_id,
-                            AgentInboxItem.run_id == item.run_id,
-                            AgentInboxItem.generation == item.generation,
-                            AgentInboxItem.state == "claimed",
-                            AgentInboxItem.message_id.is_not(None),
-                        )
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            if not trigger_ids:
-                continue
-            terminal = (
-                await db.execute(
-                    select(MessageRow)
-                    .where(
-                        MessageRow.session_id == item.session_id,
-                        MessageRow.user_id == item.user_id,
-                        MessageRow.role == "assistant",
-                        MessageRow.parent_id.in_(trigger_ids),
-                        or_(
-                            MessageRow.finish.is_not(None),
-                            MessageRow.error.is_not(None),
-                        ),
-                    )
-                    .order_by(MessageRow.created_at.desc(), MessageRow.id.desc())
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
-        if terminal is None:
-            # A generation that start_run refused (a pending card owned the
-            # turn) was released without settling what it claimed. Nothing ran,
-            # so close it under its own fence; a maintenance generation would
-            # only move the generation cards and steering are bound to.
-            try:
-                settled += await _settle_unstarted_claims(item)
-            except Exception:
-                # One unusual claim must not stall the rest of the recovery pass.
-                log.exception("Unstarted claim settlement deferred session=%s generation=%s",
-                              item.session_id, item.generation)
-            continue
-        # There is no live fence left, so settle through a short exact
-        # maintenance generation instead of writing lifecycle evidence unfenced.
-        from agent.driver import (
-            DriverBusyError,
-            DriverRecoveryRequiredError,
-            reserve_run,
-        )
-
         try:
-            lease = await reserve_run(
-                item.session_id, item.user_id, initial_phase="finalizing"
-            )
-        except (DriverBusyError, DriverRecoveryRequiredError, LookupError):
-            continue
-        try:
-            # Rebind the old logical claim to the maintenance generation before
-            # the ordinary settle helper records its exact new fence.
-            old = SimpleNamespace(
-                session_id=item.session_id,
-                user_id=item.user_id,
-                run_id=item.run_id,
-                generation=item.generation,
-            )
-            await rebind_recovered_claims(old, lease)
-            settled += len(
-                await settle_claimed_inbox_items(
-                    lease,
-                    result_message_id=terminal.id,
-                    outcome="recovered",
-                    turn_completed=terminal.finish == "stop" and terminal.error is None,
-                )
-            )
-            await lease.release(session_status="idle")
-        except BaseException:
-            await lease.preserve_for_recovery(session_status="error")
-            raise
+            settled += await _settle_orphaned_generation(item)
+        except Exception:
+            log.exception("Orphaned claim settlement deferred session=%s generation=%s",
+                          item.session_id, item.generation)
     return settled
+
+
+async def _settle_orphaned_generation(item: AgentInboxItem) -> int:
+    async with get_db_session() as db:
+        driver = await db.get(AgentDriverState, item.session_id)
+        if driver is not None and driver.phase != "idle":
+            return 0
+        triggers = await db.scalars(select(AgentInboxItem.message_id).where(
+            AgentInboxItem.session_id == item.session_id, AgentInboxItem.user_id == item.user_id,
+            AgentInboxItem.run_id == item.run_id, AgentInboxItem.generation == item.generation,
+            AgentInboxItem.state == "claimed", AgentInboxItem.message_id.is_not(None),
+        ))
+        trigger_ids = triggers.all()
+        if not trigger_ids:
+            return 0
+        terminal = await db.scalar(select(MessageRow).where(
+            MessageRow.session_id == item.session_id, MessageRow.user_id == item.user_id,
+            MessageRow.role == "assistant", MessageRow.parent_id.in_(trigger_ids),
+            or_(MessageRow.finish.is_not(None), MessageRow.error.is_not(None)),
+        ).order_by(MessageRow.created_at.desc(), MessageRow.id.desc()).limit(1))
+    if terminal is None:
+        # A generation that start_run refused (a pending card owned the
+        # turn) was released without settling what it claimed. Nothing ran,
+        # so close it under its own fence; a maintenance generation would
+        # only move the generation cards and steering are bound to.
+        return await _settle_unstarted_claims(item)
+    # There is no live fence left, so settle through a short exact
+    # maintenance generation instead of writing lifecycle evidence unfenced.
+    from agent.driver import (
+        DriverBusyError,
+        DriverRecoveryRequiredError,
+        reserve_run,
+    )
+
+    try:
+        lease = await reserve_run(
+            item.session_id, item.user_id, initial_phase="finalizing"
+        )
+    except (DriverBusyError, DriverRecoveryRequiredError, LookupError):
+        return 0
+    try:
+        # Rebind the old logical claim to the maintenance generation before
+        # the ordinary settle helper records its exact new fence.
+        await rebind_recovered_claims(item, lease)
+        ids = await settle_claimed_inbox_items(
+            lease, result_message_id=terminal.id, outcome="recovered",
+            turn_completed=terminal.finish == "stop" and terminal.error is None,
+        )
+        await lease.release(session_status="idle")
+        return len(ids)
+    except BaseException:
+        try:
+            await lease.preserve_for_recovery(session_status="error")
+        except Exception:
+            log.exception("Orphaned generation could not preserve its recovery lease session=%s", item.session_id)
+        raise
 
 
 async def quiesce_inbox_tasks(*, timeout: float = 10.0) -> None:

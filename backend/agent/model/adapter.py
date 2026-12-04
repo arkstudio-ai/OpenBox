@@ -297,10 +297,16 @@ def parse_tool_arguments(arguments_raw: str) -> dict:
 
 
 def tool_call_event(tool_name: str, arguments_raw: str, call_id: str,
-                    tools: Mapping[str, Any]) -> dict:
-    """The final ``tool_call`` event: arguments parsed, the name repaired or marked invalid."""
-    args = parse_tool_arguments(arguments_raw)
-    repaired = repair_tool_name(tool_name, tools)
+                    tools: Mapping[str, Any] | None) -> dict:
+    """Turn a completed call into one dispatch decision, preserving its wire identity."""
+    try:
+        args = parse_tool_arguments(arguments_raw)
+    except ValueError:
+        return {"type": "tool_call", "tool": tool_name, "wire_tool": tool_name,
+                "args": {}, "arguments_raw": arguments_raw, "call_id": call_id,
+                "invalid": True, "malformed_arguments": True}
+    # Native Tool Search has already authorized the exact wire name.
+    repaired = tool_name if tools is None else repair_tool_name(tool_name, tools)
     if repaired is None:
         log.warning(f"Unknown tool call: {tool_name}")
         return {

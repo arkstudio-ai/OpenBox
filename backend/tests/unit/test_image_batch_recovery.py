@@ -91,6 +91,7 @@ async def test_cancel_after_send_closes_assets_and_notifies_once_without_replay(
         await db.execute(update(Session).where(Session.id == ctx.session_id).values(workspace_id=workspace_id))
         await db.execute(update(Project).where(Project.id == ctx.project_id).values(workspace_id=workspace_id))
         await db.flush()
+    ctx.workspace_id = workspace_id
     from notifications.store import can_receive
     async with get_db_session() as db:
         assert await can_receive(db, user, workspace_id, ctx.session_id)
@@ -345,7 +346,7 @@ async def test_provider_deadline_leaves_time_for_terminal_cleanup(fenced_image_e
         await lease.release(session_status="idle")
 
 
-@pytest.mark.parametrize("storage", ["ready", "partial", "tampered", "unavailable", "missing", "exhausted"])
+@pytest.mark.parametrize("storage", ["ready", "partial", "tampered", "unavailable", "missing", "exhausted", "no_part", "legacy_no_part"])
 async def test_recovery_uses_owned_uploaded_bytes_and_the_original_billing_key(
         fenced_image_env, monkeypatch, storage):
     from agent.effect_ledger import recover_effect_once
@@ -382,11 +383,19 @@ async def test_recovery_uses_owned_uploaded_bytes_and_the_original_billing_key(
     monkeypatch.setattr("billing.media.settle_image", charge)
     try:
         with pytest.raises(asyncio.CancelledError):
-            await execute(ImageGenArgs(prompt="a red mug", n=2 if storage == "partial" else 1), context("part-upload"))
+            await execute(ImageGenArgs(prompt="a red mug", n=2 if storage == "partial" else 1), context("" if storage.endswith("no_part") else "part-upload"))
         effects, _ = await _effect_and_assets(user, [])
     finally:
         await lease.release(session_status="idle")
     effect_id = effects[0].id
+    expected_key = "image:part-upload"
+    if storage.endswith("no_part"):
+        expected_key = "image:" + effects[0].safe_context["asset_ids"][0]
+        assert effects[0].safe_context["billing_key"] == expected_key
+    if storage == "legacy_no_part":
+        async with get_db_session() as db:
+            row = await db.get(ExternalEffect, effect_id)
+            row.safe_context = {**row.safe_context, "billing_key": "image:"}
     if storage == "exhausted":
         from agent.effect_ledger import MAX_RECONCILE_ATTEMPTS
         async with get_db_session() as db:
@@ -398,7 +407,7 @@ async def test_recovery_uses_owned_uploaded_bytes_and_the_original_billing_key(
         async with get_db_session() as db:
             assert await db.scalar(select(FileAsset.status).where(FileAsset.user_id == user)) != "manual_review"
             await db.execute(update(ExternalEffect).where(ExternalEffect.id == effect_id).values(reconcile_after=None))
-    recovered = storage in {"ready", "partial", "unavailable"}
+    recovered = storage in {"ready", "partial", "unavailable", "no_part", "legacy_no_part"}
     assert await recover_effect_once(effect_id) == ("reconciled" if recovered else "manual_review")
     async with get_db_session() as db:
         states = (await db.execute(select(FileAsset.status).where(FileAsset.user_id == user))).scalars().all()
@@ -409,7 +418,7 @@ async def test_recovery_uses_owned_uploaded_bytes_and_the_original_billing_key(
     assert sorted(states) == (["ready", "rejected"] if storage == "partial"
                               else ["ready" if recovered else "manual_review"])
     assert len(sent) == 1
-    assert [c["key"] for c in charged] == (["image:part-upload"] if recovered else [])
+    assert [c["key"] for c in charged] == ([expected_key] if recovered else [])
 
 
 @pytest.mark.parametrize("refused", [True, False], ids=["denied", "suspended"])
@@ -624,3 +633,113 @@ async def test_same_input_survives_fence_loss_after_payment_but_new_human_input_
         if second is not None:
             await second.release(session_status="idle")
         await first.release(session_status="idle")
+
+
+@pytest.mark.parametrize("limiting", ["balance", "session_cap"])
+async def test_image_quote_admits_once_against_in_flight_spend(fenced_image_env, monkeypatch, limiting):
+    from billing import credit_cap, media
+    from billing.service import lock_balance
+    from billing.subscriptions import ensure_period_allowance
+    from db.models.billing import ImageChargeReservation, UsageEvent
+    from decimal import Decimal
+
+    user, lease, context = await _seed_image_run("image-room")
+    ctx = context("quoted")
+    price = media.quote_image("gpt-image-2", 2).credits
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    async with get_db_session() as db:
+        account = await lock_balance(db, ctx.workspace_id)
+        await ensure_period_allowance(db, account)
+        account.balance = price if limiting == "balance" else price * 4
+    if limiting == "session_cap":
+        await credit_cap.set_cap(ctx.session_id, price)
+    accepted, release = asyncio.Event(), asyncio.Event()
+    sends = []
+    async def provider(*args, **kwargs):
+        sends.append(1)
+        accepted.set()
+        await release.wait()
+        return [b"png 1", b"png 2"]
+    monkeypatch.setattr(fenced_image_env, "_call_provider", provider)
+    first = asyncio.create_task(execute(ImageGenArgs(prompt="chair", n=2), ctx))
+    try:
+        await asyncio.wait_for(accepted.wait(), 5)
+        refused = await execute(ImageGenArgs(prompt="another chair"), context("different-quote"))
+        assert refused.metadata["failure_code"] == ("INSUFFICIENT_CREDITS" if limiting == "balance" else credit_cap.CODE)
+        async with get_db_session() as db:
+            assert await media.workspace_in_flight(db, ctx.workspace_id) == price
+        release.set()
+        result = await first
+        assert len(result.metadata["asset_ids"]) == 2 and len(sends) == 1
+        async with get_db_session() as db:
+            assert await db.get(ImageChargeReservation, "image:quoted") is None
+            assert await media.workspace_in_flight(db, ctx.workspace_id) == Decimal(0)
+            event = await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == "image:quoted"))
+            assert event.credits == price and event.status == "charged"
+    finally:
+        release.set()
+        await asyncio.gather(first, return_exceptions=True)
+        await lease.release(session_status="idle")
+
+
+async def test_image_charge_recovery_settles_only_delivered_outputs_once(fenced_image_env, monkeypatch):
+    from billing import media
+    from billing.image_charges import ImageChargeRecovery
+    from db.models.billing import ImageChargeReservation, UsageEvent
+    from datetime import timedelta
+    from unittest.mock import AsyncMock
+    user, lease, context = await _seed_image_run("image-settlement")
+    ctx = context("settlement")
+    real = media.settle_image
+    send = AsyncMock(return_value=[b"one image"])
+    monkeypatch.setattr(fenced_image_env, "_call_provider", send)
+    monkeypatch.setattr(media, "settle_image", AsyncMock(side_effect=RuntimeError("temporary outage")))
+    try:
+        result = await execute(ImageGenArgs(prompt="chair", n=2), ctx)
+        assert len(result.metadata["asset_ids"]) == 1
+        async with get_db_session() as db:
+            hold = await db.get(ImageChargeReservation, "image:settlement")
+            assert len(hold.asset_ids) == 2
+            hold.check_after = datetime.now(timezone.utc) - timedelta(seconds=1)
+        monkeypatch.setattr(media, "settle_image", real)
+        assert await ImageChargeRecovery().recover() == 1
+        assert await ImageChargeRecovery().recover() == 0
+        async with get_db_session() as db:
+            event = await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == "image:settlement"))
+            assert event.tokens["images"] == 1 and event.credits == media.quote_image("gpt-image-2", 1).credits
+        assert send.await_count == 1
+    finally:
+        await lease.release(session_status="idle")
+
+
+async def test_native_retry_reuses_unknown_receipt_until_a_new_human_input(fenced_image_env, monkeypatch):
+    from models.message import ToolPartData
+    from session.session import create_assistant_message, create_user_message, save_part
+    from unittest.mock import AsyncMock
+    import httpx
+    user, lease, context = await _seed_image_run("native-image")
+    ctx = context("initial")
+    request = ImageGenArgs(prompt="a chair")
+    provider = AsyncMock(side_effect=httpx.ReadTimeout("timeout after submit"))
+    monkeypatch.setattr(fenced_image_env, "_call_provider", provider)
+    try:
+        human = await create_user_message(ctx.session_id, "draw", user_id=user, run_fence=ctx.run_fence, bind_trigger=True)
+        msg = await create_assistant_message(ctx.session_id, human.id, user_id=user, run_fence=ctx.run_fence)
+        ctx.message_id = msg.id
+        await save_part(ToolPartData(tool="image_gen", id=ctx.part_id, canonical_tool_id="image_gen",
+            wire_tool_name="image_gen", provider_binding_digest="a"*64, provider_dialect="responses",
+            stream_seq=1, call_id="one", input={"prompt": request.prompt}, session_id=ctx.session_id, message_id=msg.id),
+            is_new=True, user_id=user, run_fence=ctx.run_fence)
+        assert (await execute(request, ctx)).metadata["outcome_unknown"]
+        msg = await create_assistant_message(ctx.session_id, human.id, user_id=user, run_fence=ctx.run_fence)
+        ctx.message_id, ctx.part_id = msg.id, "retry"
+        receipt = await execute(request.model_copy(update={"filename": "retry-name.png"}), ctx)
+        assert receipt.metadata["do_not_retry"] and provider.await_count == 1
+        human = await create_user_message(ctx.session_id, "a fresh take", user_id=user, run_fence=ctx.run_fence,
+                                         origin="human", origin_ref={"actor_user_id": user})
+        msg = await create_assistant_message(ctx.session_id, human.id, user_id=user, run_fence=ctx.run_fence)
+        ctx.message_id, ctx.part_id = msg.id, "new"
+        await execute(request, ctx)
+        assert provider.await_count == 2
+    finally:
+        await lease.release(session_status="idle")

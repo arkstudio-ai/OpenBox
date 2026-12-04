@@ -194,7 +194,7 @@ def _tool_call_payload_key(event: dict) -> str:
     return json.dumps(
         {
             "tool": event.get("tool", ""),
-            "args": event.get("args") or {},
+            "args": event.get("arguments_raw") if event.get("malformed_arguments") else event.get("args") or {},
             "invalid": bool(event.get("invalid", False)),
         },
         ensure_ascii=False,
@@ -1005,11 +1005,14 @@ async def _validate_tool_calls(s: _Step) -> None:
     s.pending_tool_calls, duplicate_indexes, has_call_id_conflict = (
         prepare_tool_call_batch(original_tool_calls)
     )
-    from tool.framework.batch import batch_rejection
-    batch_failure = batch_rejection(
-        ((event["tool"], event.get("args") or {}) for event in s.pending_tool_calls),
+    from tool.framework.batch import check_response_batch
+    candidates = [event for event in s.pending_tool_calls if not event.get("malformed_arguments")]
+    batch_failure, invalid_batches = check_response_batch(
+        ((event["tool"], event.get("args") or {}) for event in candidates),
         s.binding.execution_lookup, s.binding.provider_to_canonical,
     )
+    for index, failure in invalid_batches.items():
+        candidates[index]["_invalid_batch"] = failure
 
     if has_call_id_conflict or batch_failure is not None:
         reason = batch_failure.metadata["failure_code"] if batch_failure is not None else "conflicting_provider_call_id"
@@ -1072,7 +1075,7 @@ async def _validate_tool_calls(s: _Step) -> None:
     # A byte-for-byte duplicate event is an idempotent transport replay,
     # not a second execution.  Usually no second streaming card exists; if
     # one does, close it explicitly so no pending part is stranded.
-    if not has_call_id_conflict:
+    if not has_call_id_conflict and batch_failure is None:
         for duplicate_index in duplicate_indexes:
             duplicate_part_id = s.streaming_tool_parts.get(duplicate_index)
             if not duplicate_part_id:
@@ -1117,7 +1120,7 @@ async def _run_tool_calls(s: _Step) -> None:
             and any(_needs_runtime_preparation(
                 s.binding.execution_lookup.get(s.binding.provider_to_canonical.get(call["tool"])),
                 call["args"], s.binding.execution_lookup, s.binding.provider_to_canonical)
-                for call in s.pending_tool_calls)):
+                for call in s.pending_tool_calls if not (call.get("malformed_arguments") or call.get("_invalid_batch")))):
         await _assert_current(s)
         await s.before_tools()
     s.ctx.message_id = s.assistant_info.id
@@ -1242,6 +1245,16 @@ async def _prepare_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> 
         "schema_source": schema_source}, context=call_trace)
     s.ctx._requested_part_id = tool_part.id
     recording.note_tool_request(s.ctx, tool_info, tc_event.get("call_id"), tc_event.get("arguments_raw"))
+    failure = tc_event.get("_invalid_batch")
+    if tc_event.get("malformed_arguments"):
+        failure = ToolResult(title="Invalid tool arguments",
+            output="The completed call did not contain a valid JSON object. Send a corrected call.",
+            metadata={"blocked": True, "failure_code": "invalid_arguments"})
+    if failure is not None:
+        tool_part.status = ToolStatus.ERROR
+        tool_part.title, tool_part.error = failure.title, failure.output
+        tool_part.metadata = {**failure.metadata, "execution_outcome": "not_started"}
+        return ToolCallPreparation.ready(_ToolCallOutcome(tool_part, is_new=is_new))
     is_question = canonical_tool_id in {"question", "plan_enter", "plan_exit", "desktop_takeover"} or (
         canonical_tool_id == "creator_context" and tool_args.get("action") == "propose_memory"
     )
@@ -1252,18 +1265,6 @@ async def _prepare_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> 
         tool_part.metadata = {"blocked": True, "failure_code": "pending_question",
                               "execution_outcome": "not_started"}
         return ToolCallPreparation.ready(_ToolCallOutcome(tool_part, is_new=is_new))
-    from question import skip_gate
-    if skip_gate.spends(canonical_tool_id, tool_args):
-        from db.base import get_db_session
-        async with get_db_session() as gate_db:
-            skipped = await skip_gate.standing_skip(gate_db, s.session_id, s.user_id)
-        if skipped:
-            tool_part.status = ToolStatus.ERROR
-            tool_part.title = "Waiting for the user"
-            tool_part.error = skip_gate.MESSAGE
-            tool_part.metadata = {"blocked": True, "failure_code": skip_gate.FAILURE_CODE,
-                                  "question_id": skipped, "execution_outcome": "not_started"}
-            return ToolCallPreparation.ready(_ToolCallOutcome(tool_part, is_new=is_new))
     await save_part(
         tool_part,
         is_new=is_new,

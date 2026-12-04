@@ -203,8 +203,8 @@ async def test_send_message_accepts_through_the_inbox(default_config, monkeypatc
     calls = {}
     user_message_id = ascending("message")
 
-    async def accept(**kwargs):
-        calls["accept"] = kwargs
+    async def accept(db, owner, **kwargs):
+        calls["accept"] = {**kwargs, "user_id": owner.user_id}
         return SimpleNamespace(id="inbox_1", state="accepted", created=True, message_id=None)
 
     async def wake(session_id, user_id):
@@ -214,7 +214,7 @@ async def test_send_message_accepts_through_the_inbox(default_config, monkeypatc
     async def get_item(item_id, *, user_id, session_id=None):
         return SimpleNamespace(id=item_id, state="claimed", message_id=user_message_id)
 
-    monkeypatch.setattr("agent.inbox.accept_inbox_item", accept)
+    monkeypatch.setattr("agent.inbox.accept_inbox_item_locked", accept)
     monkeypatch.setattr("agent.inbox.wake_inbox_session", wake)
     monkeypatch.setattr("agent.inbox.get_inbox_item", get_item)
 
@@ -273,10 +273,10 @@ async def test_send_message_refusals(default_config, monkeypatch):
 
         from agent.inbox import InboxIdempotencyConflict
 
-        async def conflict(**kwargs):
+        async def conflict(db, owner, **kwargs):
             raise InboxIdempotencyConflict("inbox client id is already bound to different input")
 
-        monkeypatch.setattr("agent.inbox.accept_inbox_item", conflict)
+        monkeypatch.setattr("agent.inbox.accept_inbox_item_locked", conflict)
         dup = await http.post(f"/sessions/{session_id}/messages", json={"text": "hi", "client_message_id": "x"})
         assert dup.status_code == 409 and dup.json()["error"]["code"] == "DUPLICATE_CLIENT_MESSAGE_ID"
 
@@ -419,18 +419,90 @@ async def test_question_endpoints_map_outcomes(default_config, monkeypatch):
 
 
 async def test_abort_reports_whether_anything_stopped(default_config, monkeypatch):
+    from unittest.mock import AsyncMock
+    from agent import inbox
+    from api.v1.ids import internal_id
+    from db.models.agent_inbox import AgentInboxItem
+
     uid, wid = await seed_scope()
+    monkeypatch.setattr(inbox, "wake_inbox_session", AsyncMock(return_value=None))
+    monkeypatch.setattr("api.v1.messages._wait_for_user_message", AsyncMock(return_value=None))
     async with client(key_identity(uid, wid)) as http:
         session_id = await _session(http)
-        idle = await http.post(f"/sessions/{session_id}/abort")
+        route = f"/sessions/{session_id}"
+        idle = await http.post(f"{route}/abort")
         assert idle.status_code == 200 and idle.json() == {"ok": True, "aborted": False}
 
-        async def canceled(**kwargs):
-            return ["inbox_1"]
+        for text, cap in (("A", "1"), ("B", "7")):
+            sent = await http.post(f"{route}/messages", json={
+                "text": text, "client_message_id": text, "max_credits": cap,
+            })
+            assert sent.status_code == 202
+            if text == "A":
+                stopped = await http.post(f"{route}/abort")
+                assert stopped.json() == {"ok": True, "aborted": True}
+        sid = internal_id(session_id, "session")
+        lease, _ = await inbox._reserve_and_claim(sid, uid)
+        try:
+            async with get_db_session() as db:
+                rows = await db.execute(select(AgentInboxItem.prompt, AgentInboxItem.state)
+                                        .where(AgentInboxItem.session_id == sid))
+                assert dict(rows.all()) == {"A": "canceled", "B": "claimed"}
+            assert Decimal((await http.get(route)).json()["credit_cap"]["max_credits"]) == 7
+        finally:
+            await lease.release(session_status="idle")
 
-        monkeypatch.setattr("agent.inbox.cancel_inbox_items", canceled)
-        queued = await http.post(f"/sessions/{session_id}/abort")
-        assert queued.json() == {"ok": True, "aborted": True}
+
+async def test_api_message_keeps_legacy_paused_input_and_binds_only_the_new_cap(default_config, monkeypatch):
+    from unittest.mock import AsyncMock
+    from agent import inbox
+    from api.v1.ids import internal_id
+    from billing import credit_cap
+    from db.models.agent_inbox import AgentInboxItem
+
+    uid, wid = await seed_scope()
+    wake = AsyncMock(return_value=None)
+    monkeypatch.setattr(inbox, "wake_inbox_session", wake)
+    monkeypatch.setattr("api.v1.messages._wait_for_user_message", AsyncMock(return_value=None))
+    async with client(key_identity(uid, wid)) as http:
+        public = await _session(http)
+        sid = internal_id(public, "session")
+        route = f"/sessions/{public}/messages"
+
+        async def send(key, limit):
+            return await http.post(route, json={"text": key, "client_message_id": key, "max_credits": limit})
+
+        assert (await send("old", "1")).status_code == 202
+        await inbox.cancel_inbox_items(session_id=sid, user_id=uid, reason="user_stop", pause_human=True)
+
+        # Inject failure after modifying the cap in memory to verify rollback
+        # of both the new row and its quota under the real transaction.
+        with monkeypatch.context() as fault:
+            setter = credit_cap.set_cap_locked
+            def fail(row, limit):
+                setter(row, limit)
+                raise RuntimeError("cap write interrupted")
+            fault.setattr(credit_cap, "set_cap_locked", fail)
+            with pytest.raises(RuntimeError, match="cap write interrupted"):
+                await send("B", "7")
+        async with get_db_session() as db:
+            old, = (await db.scalars(select(AgentInboxItem).where(AgentInboxItem.session_id == sid))).all()
+            assert (old.prompt, old.state, old.outcome) == ("old", "accepted", "paused")
+            assert (await db.get(SessionRow, sid)).credit_cap["max"] == "1"
+        assert wake.await_count == 1
+        assert (await send("B", "7")).status_code == 202
+        assert (await send("B", "9")).status_code == 202
+        assert (await send("C", "11")).json()["error"]["code"] == "SESSION_BUSY"
+        assert wake.await_count == 2
+        lease, _ = await inbox._reserve_and_claim(sid, uid)
+        try:
+            async with get_db_session() as db:
+                states = {r.prompt: (r.state, r.outcome) for r in
+                          await db.scalars(select(AgentInboxItem).where(AgentInboxItem.session_id == sid))}
+                assert states == {"old": ("accepted", "paused"), "B": ("claimed", None)}
+                assert (await db.get(SessionRow, sid)).credit_cap["max"] == "7"
+        finally:
+            await lease.release(session_status="idle")
 
 
 class FakeOss:
@@ -561,9 +633,9 @@ async def test_replay_of_an_accepted_prompt_bypasses_the_busy_gate(default_confi
     async def accept(**kwargs):
         raise AssertionError("a replay must never enter the acceptance transaction")
 
-    monkeypatch.setattr("agent.inbox.accept_inbox_item", accept)
+    monkeypatch.setattr("agent.inbox.accept_inbox_item_locked", accept)
 
-    async def lookup(session_id, user_id, client_message_id):
+    async def lookup(session_id, user_id, client_message_id, **kwargs):
         return accepted if client_message_id == "t-1" else None
 
     monkeypatch.setattr("api.v1.messages._accepted_item", lookup)

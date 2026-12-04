@@ -880,6 +880,28 @@ async def _claim_step_inputs(r: _Run) -> "_StepFlow | None":
         prefetch_context(r.context_runs, _context_turn(r, r.last_user, request_material.msgs))
 
 
+async def _stop_before_provider(r: _Run, *, agent: str, model: str, code: str, message: str) -> _StepFlow:
+    """Give refusals before a provider call their own fenced, balanced terminal step."""
+    r.failed = True
+    info = await create_assistant_message(
+        r.session_id, r.last_user.id, agent=agent, model_id=model, user_id=r.user_id, run_fence=r.run_fence,
+        step_start=StepStartPart(id=ascending("part"), step=r.step, session_id=r.session_id, message_id=""),
+    )
+    r.last_step_info = info
+    r.run_message_ids.add(info.id)
+    error = await _close_failed_provider_step(
+        info, session_id=r.session_id, user_id=r.user_id, run_fence=r.run_fence, step=r.step,
+        start_snapshot=None, duration=0, code=code, message=message,
+    )
+    bus.publish(SESSION_ERROR, {"userId": r.user_id, "sessionId": r.session_id,
+                                "generation": r.lease.generation, "error": error})
+    r.last_assistant_msg = info
+    return _StepFlow.BREAK
+
+
+MAX_RUN_STEPS = 200
+
+
 async def _resolve_step_agent(r: _Run) -> "_StepFlow | None":
     """Open the session kind's turn budget, resolve this step's agent and model, open its trace."""
     from agent.extensions import TurnInputRefused, current_turn_budget
@@ -896,22 +918,9 @@ async def _resolve_step_agent(r: _Run) -> "_StepFlow | None":
             # surviving a deployment or recovery). Close it once without
             # model/tool dispatch; preserving the marker as a transient
             # failure would retry it indefinitely.
-            r.failed = True
             r.step += 1
-            r.last_step_info = await create_assistant_message(r.session_id, r.last_user.id,
-                agent=r.kind_policy.bound_agent or r.session.agent, model_id=r.session_model_id,
-                user_id=r.user_id, run_fence=r.run_fence)
-            r.run_message_ids.add(r.last_step_info.id)
-            await save_part(StepStartPart(id=ascending("part"), step=r.step,
-                session_id=r.session_id, message_id=r.last_step_info.id),
-                is_new=True, user_id=r.user_id, run_fence=r.run_fence)
-            public_error = await _close_failed_provider_step(r.last_step_info, session_id=r.session_id,
-                user_id=r.user_id, run_fence=r.run_fence, step=r.step, start_snapshot=None, duration=0,
-                code=refusal.code, message=refusal.message)
-            bus.publish(SESSION_ERROR, {"userId": r.user_id, "sessionId": r.session_id,
-                "generation": r.lease.generation, "error": public_error})
-            r.last_assistant_msg = r.last_step_info
-            return _StepFlow.BREAK
+            return await _stop_before_provider(r, agent=r.kind_policy.bound_agent or r.session.agent,
+                model=r.session_model_id, code=refusal.code, message=refusal.message)
         current_turn_budget.set(r.main_budget)
 
     # Get agent definition (copy to avoid mutating global).
@@ -992,10 +1001,10 @@ async def _resolve_step_agent(r: _Run) -> "_StepFlow | None":
         r.step_trace_scope = bind_trace(r.step_traces[r.step])
         r.step_trace_scope.__enter__()
 
-    if r.step > 200:
-        r.failed = True
-        log.warning(f"Session {r.session_id} exceeded max steps")
-        return _StepFlow.BREAK
+    if r.step > MAX_RUN_STEPS:
+        log.warning("Session %s exceeded %s steps", r.session_id, MAX_RUN_STEPS)
+        return await _stop_before_provider(r, agent=r.agent_name, model=r.model_id, code="STEP_LIMIT_REACHED",
+            message=f"本轮已达到 {MAX_RUN_STEPS} 步的上限。可以查看已完成的结果，再发消息继续。")
 
     # Generate title once — only if the user hasn't named it yet
     # (empty, or the legacy "New session - <iso>" default)
@@ -1590,22 +1599,10 @@ async def _measure_tool_payload(r: _Run) -> "_StepFlow | None":
         # provider request or tool execution.
         log.error("Tool definition budget refused session=%s agent=%s: %s",
                   r.session_id, r.agent_name, budget_error)
-        r.failed = True
-        r.last_step_info = await create_assistant_message(r.session_id, r.last_user.id,
-            agent=r.agent_name, model_id=r.model_id, user_id=r.user_id, run_fence=r.run_fence)
-        r.run_message_ids.add(r.last_step_info.id)
-        await save_part(StepStartPart(id=ascending("part"), step=r.step,
-            session_id=r.session_id, message_id=r.last_step_info.id),
-            is_new=True, user_id=r.user_id, run_fence=r.run_fence)
-        public_error = await _close_failed_provider_step(r.last_step_info, session_id=r.session_id,
-            user_id=r.user_id, run_fence=r.run_fence, step=r.step, start_snapshot=None, duration=0,
+        return await _stop_before_provider(r, agent=r.agent_name, model=r.model_id,
             code="TOOL_DEFINITION_BUDGET",
             message="这一步需要的工具说明超出了当前模型请求的上限，尚未发送给模型，也没有执行任何工具。"
                     "已完成的成果不受影响；请稍后继续，或联系管理员调整工具配置。")
-        bus.publish(SESSION_ERROR, {"userId": r.user_id, "sessionId": r.session_id,
-            "generation": r.lease.generation, "error": public_error})
-        r.last_assistant_msg = r.last_step_info
-        return _StepFlow.BREAK
     log_step_tool_payload(
         payload, tools=provider_step.tools, runtime=provider_step.catalogue.runtime, native_plan=provider_step.native_plan,
         exposure_mode=r.exposure_mode, requested_exposure_mode=r.config.tool_exposure.mode,
@@ -2335,6 +2332,13 @@ async def _record_step_reply(r: _Run) -> "_StepFlow | None":
         portable=r.provider_step.result.portable_fallback,
     )
     r.assistant_info.tokens = last_finished_tokens
+    stalled = (r.context_stall.observe(last_finished_tokens.input, last_finished_tokens.context_progress)
+               and reply.finish_reason not in {"stop", "aborted", "waiting_input", "compact", "error"})
+    if stalled:
+        log.error("Session %s stalled for %s steps", r.session_id, r.context_stall.repeats)
+        r.failed = True
+        r.assistant_info.finish = reply.finish_reason = "error"
+        r.assistant_info.error = {"code": "CONTEXT_STALLED", "message": CONTEXT_STALLED_MESSAGE}
     # The step's finish and its addition to the session-level token_usage (for
     # ContextPanel) commit in one fenced transaction: they were adjacent writes
     # at the step's end, and recovery reads neither counter.
@@ -2345,20 +2349,11 @@ async def _record_step_reply(r: _Run) -> "_StepFlow | None":
         session_tokens=last_finished_tokens if r.provider_step.result.usage else None,
     )
 
-    # Only a step that would carry on is stopped for stalling: a stop, a
-    # question or a compaction ends this iteration on its own.
-    if (r.context_stall.observe(last_finished_tokens.input, last_finished_tokens.context_progress)
-            and reply.finish_reason not in {"stop", "aborted", "waiting_input", "compact"}):
-        log.error(
-            "Session %s: repeated model-visible inputs and tool receipts for %s steps (%s input tokens)",
-            r.session_id, r.context_stall.repeats, last_finished_tokens.input,
-        )
-        r.failed = True
-        bus.publish(SESSION_ERROR, {
-            "userId": r.user_id, "sessionId": r.session_id,
-            "error": {"code": "CONTEXT_STALLED", "message": CONTEXT_STALLED_MESSAGE},
-        })
+    if stalled:
+        bus.publish(SESSION_ERROR, {"userId": r.user_id, "sessionId": r.session_id,
+                                    "generation": r.lease.generation, "error": r.assistant_info.error})
         return _StepFlow.BREAK
+
 
 
 async def _next_step(r: _Run) -> "_StepFlow | None":

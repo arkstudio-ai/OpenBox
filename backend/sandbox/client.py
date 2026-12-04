@@ -280,6 +280,7 @@ class CatalogueProjectionState:
     snapshot: dict | None
     # A successful single /skills listing is usable even without an aggregate ETag.
     skills_confirmed: bool = False
+    access_denied: bool = False
 
 
 @dataclass(frozen=True)
@@ -371,6 +372,7 @@ class SandboxClient:
         self._catalogue_cache: _CatalogueCacheEntry | None = None
         self._catalogue_inflight: asyncio.Task[_CatalogueLoad] | None = None
         self._catalogue_epoch = 0
+        self._catalogue_access_denied = False
         self._search_filter_support: dict[str, bool] | None = None
         # Only lifetime-managed clients opt in. Short-lived admin/diagnostic
         # clients continue closing their connections at the end of each call.
@@ -1141,7 +1143,12 @@ print(json.dumps(out))
                                 self._catalogue_clock() + self._catalogue_ttl_seconds
                             ),
                         )
-        except Exception:
+        except Exception as exc:
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {401, 403}:
+                if self._catalogue_epoch == load_epoch:
+                    self._catalogue_cache = None
+                    self._catalogue_access_denied = True
+                raise
             # A tunnel outage retains the last known good projection, but its
             # expired deadline is not extended. The very next request retries,
             # so failures never become a long negative cache.
@@ -1150,6 +1157,7 @@ print(json.dumps(out))
             raise
 
         if self._catalogue_epoch == load_epoch:
+            self._catalogue_access_denied = False
             self._catalogue_cache = entry
             return _CatalogueLoad(availability, entry.snapshot, skills_confirmed=True)
         # A local mutation raced this read. Its response is still a bounded,
@@ -1201,7 +1209,7 @@ print(json.dumps(out))
                 "Sandbox catalogue unavailable error_type=%s",
                 type(exc).__name__,
             )
-            return CatalogueProjectionState("unavailable", None)
+            return CatalogueProjectionState("unavailable", None, access_denied=self._catalogue_access_denied)
         return CatalogueProjectionState(
             loaded.availability,
             copy.deepcopy(loaded.snapshot),

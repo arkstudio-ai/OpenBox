@@ -472,6 +472,13 @@ async def test_summary_view_reads_the_workspace_only_when_the_switch_is_narrowed
     tuning(prune_stale_skill_copies=True, workspaces=["ws_other"])
     assert await compaction._stale_skill_switch_for_session("s1", "u1") is False
 
+    tuning(prune_stale_skill_copies=True, rollout={"prune_stale_skill_copies": ["ws_internal"]})
+    assert await compaction._stale_skill_switch_for_session("s1", "u1") is True
+    reads = len(calls)
+    tuning(prune_stale_skill_copies=True, workspaces=["ws_other"], rollout={"prune_stale_skill_copies": "all"})
+    assert await compaction._stale_skill_switch_for_session("s1", "u1") is True
+    assert len(calls) == reads
+
 
 @pytest.mark.parametrize("failure", [
     {"error": "skill_snapshot_stale"},

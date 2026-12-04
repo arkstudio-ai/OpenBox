@@ -32,6 +32,16 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 
 在 v2 中，本地 Docker 使用 `SANDBOX_PROVIDER=docker`（默认值），无影桌面使用 `wuying`。升级前请检查实际部署环境的配置。旧值 `kubernetes` 会在后端加载配置时触发校验错误。仍有工作区留在旧集群时，先用原版本导出并核对数据，再切换执行环境。
 
+发布 v2 前，在每个部署的后端进程环境核对以下三项。
+
+- 模型目录的 `models[].max_tokens` 用于限制单次输出。上游模型 ID 精确匹配时，旧的 4096、8192 等低值会缩短回复。单独用 `context_limit` 设置上下文窗口。Anthropic 启用思考预算时，实际输出额度还要给思考预留空间。可在已加载目标环境变量的 `backend/` 中查看默认请求额度，命令只打印模型 ID 和 token 数。
+- `SANDBOX_PROVIDER` 接受 `docker`、`wuying`，忽略首尾空白和大小写。空环境变量保留配置文件的选择。
+- `AGENT_TUNING_WORKSPACES` 如有设置，须至少列出一个工作区。要将已打开的某项开关放到所有工作区，可显式写 `AGENT_TUNING_ROLLOUT_<开关>=all`。单开关名单优先于全局名单。
+
+```sh
+python -c 'from core.config import get_config; from agent.model.llm import request_output_tokens; print(*[(m.id, request_output_tokens(m.id)) for m in get_config().models], sep="\n")'
+```
+
 ### 2026-09-08 19:30：A5 二期 P2（desktop_login 工具 + dev-browser 技能前置检查）
 
 - AWS：`20260908-a5p2-499e8a9`（backend + frontend）；gw2：backend `20260908-a5p2-499e8a9`，frontend 未动（同上一条）。无迁移。
@@ -298,3 +308,19 @@ docker rm recover
 ## 五、会话轨迹 worker
 
 生产发布、指标、恢复演练和保留策略见 [gw2 运行手册](../deploy/gw2/RUNBOOK.md)，轨迹架构见 [SPEC](trajectory-rearch/SPEC.md)。
+
+## 六、升级 v2 后恢复旧版视频补发占位
+
+旧版补发流程可能在已写入 `direct-delivery`、尚未交付成片时退出。占位中没有进程身份、领取时间或租约。先在使用部署数据库配置的 `backend/` 目录清点历史占位。
+
+```bash
+python -m video.reconcile_submission --legacy-direct-deliveries
+```
+
+将所有仍运行旧版补发代码的后端和恢复 worker 排空并停止，确认旧进程已退出后执行恢复。新版 worker 可以同时运行。可附加 `--owner <用户 ID>` 和 `--job <视频任务 ID>` 缩小处理范围。
+
+```bash
+python -m video.reconcile_submission --legacy-direct-deliveries --submitter-stopped
+```
+
+`recovered` 是本次修复数量。工具在同一事务中核对所属会话、视频任务、素材和旧消息。已交付的成片卡只回填回执，能确认归属的旧交换用于补齐缺失内容。忙碌会话或素材不可用时，任务列在 `pending`，条件恢复后可重跑。历史卡片或消息证据互相冲突时，原占位保留在 `conflicts`，供人工核对。已修复的任务再次运行时自动跳过。该入口只恢复聊天投递，扫描包含超过七天的历史占位。

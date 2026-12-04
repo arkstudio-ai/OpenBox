@@ -71,7 +71,7 @@ class AssistantTurnLimits(BaseModel):
 class AssistantConfig(BaseModel):
     # Proposal comparison includes edits, preserved constraints and actual
     # image pixels. It is not the lightweight memory-intent classification.
-    revision_review_model: str = "openai/qwen3.8-max"
+    revision_review_model: str = ""  # Inherit the deployment's main model unless explicitly overridden.
     ordinary: AssistantTurnLimits = Field(default_factory=AssistantTurnLimits)
     report_only: AssistantTurnLimits = Field(default_factory=lambda: AssistantTurnLimits(
         wall_time_seconds=120, model_requests=8, tool_calls=16))
@@ -156,9 +156,10 @@ class AgentTuningConfig(BaseModel):
 
     Environment overrides use the ``AGENT_TUNING_`` prefix, for example
     ``AGENT_TUNING_RELAXED_PROMPT=true`` and
-    ``AGENT_TUNING_WORKSPACES=ws_a,ws_b``. A ``rollout`` entry has one
-    variable per switch, ``AGENT_TUNING_ROLLOUT_<SWITCH>``, holding a
-    comma-separated list or ``all``, for example
+    ``AGENT_TUNING_WORKSPACES=ws_a,ws_b``. Leave this variable unset to
+    inherit the configuration file. A present, empty variable fails at startup.
+    A ``rollout`` entry has one variable per switch, ``AGENT_TUNING_ROLLOUT_<SWITCH>``, holding a
+    comma-separated list or case-insensitive ``all``, for example
     ``AGENT_TUNING_ROLLOUT_BATCH_TOOL_FETCH=ws_a`` (replaces that switch's
     entry from the config files and leaves the other entries alone).
     """
@@ -212,6 +213,9 @@ class AgentTuningConfig(BaseModel):
     #: Per-switch scope in place of ``workspaces`` (see the class docstring).
     rollout: dict[str, list[str] | Literal["all"]] = {}
 
+    def workspace_scope(self, name: str) -> list[str] | Literal["all"]:
+        return self.rollout.get(name, self.workspaces or "all")
+
     @field_validator("rollout", mode="before")
     @classmethod
     def _drop_retired_scopes(cls, value):
@@ -251,7 +255,7 @@ def agent_tuning_enabled(name: str, workspace_id: str | None = None) -> bool:
     tuning = get_config().agent_tuning
     if not getattr(tuning, name):
         return False
-    scope = tuning.rollout.get(name, tuning.workspaces or "all")
+    scope = tuning.workspace_scope(name)
     return scope == "all" or (bool(workspace_id) and workspace_id in scope)
 
 
@@ -892,6 +896,11 @@ class OpenBoxConfig(BaseModel):
     container_ready_timeout: int = 30
     container_ready_interval: float = 0.5
 
+    @field_validator("sandbox_provider", mode="before")
+    @classmethod
+    def _normalize_sandbox_provider(cls, value):
+        return value.strip().casefold() if isinstance(value, str) else value
+
     # -- WUYING cloud desktop (sandbox_provider="wuying") --
     # A long-lived Alibaba Cloud desktop running the action server, reached over
     # a tunnel. OpenBox never creates or destroys it.
@@ -1417,6 +1426,8 @@ def _apply_env_overrides(data: dict) -> dict:
     for field_name, env_var in env_map.items():
         value = os.environ.get(env_var)
         if value is not None:
+            if field_name == "sandbox_provider" and not value.strip():
+                continue
             if field_name == "port":
                 data[field_name] = int(value)
             elif field_name in {"db_pool_size", "db_pool_overflow", "jwt_access_expire_minutes",
@@ -1579,6 +1590,8 @@ def _prefixed_overrides(model: type[BaseModel], prefix: str) -> dict:
             overrides[name] = raw.lower() in {"true", "1"}
         elif definition.annotation == list[str]:
             overrides[name] = [item.strip() for item in raw.split(",") if item.strip()]
+            if model is AgentTuningConfig and name == "workspaces" and not overrides[name]:
+                raise ValueError("AGENT_TUNING_WORKSPACES must list at least one workspace when set")
         else:
             overrides[name] = raw
     return overrides
@@ -1599,7 +1612,7 @@ def _agent_tuning_rollout_overrides() -> dict:
         if key.startswith(prefix + "_"):
             value = raw.strip()
             entries[key[len(prefix) + 1:].lower()] = (
-                "all" if value == "all" else [item.strip() for item in value.split(",") if item.strip()])
+                "all" if value.casefold() == "all" else [item.strip() for item in value.split(",") if item.strip()])
     return entries
 
 

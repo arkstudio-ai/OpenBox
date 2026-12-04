@@ -397,6 +397,29 @@ async def test_client_transient_failure_keeps_snapshot_but_retries_immediately()
 
 
 @pytest.mark.asyncio
+async def test_catalogue_denial_retires_cached_view_until_desktop_confirms_access():
+    clock = FakeClock()
+    statuses = iter((200, 403, None, 200))
+
+    async def handler(request):
+        status = next(statuses)
+        if status is None:
+            raise httpx.ConnectError("offline", request=request)
+        if status == 200:
+            return httpx.Response(200, json=_payload(), headers={"etag": '"g1"'})
+        return httpx.Response(status)
+
+    client = _mock_client(handler, clock, ttl=1)
+    assert (await client.get_catalogue_projection_state()).availability == "available"
+    clock.advance(2)
+    for _ in range(2):
+        denied = await client.get_catalogue_projection_state()
+        assert denied.access_denied and denied.snapshot is None
+    renewed = await client.get_catalogue_projection_state()
+    assert renewed.availability == "available" and not renewed.access_denied
+
+
+@pytest.mark.asyncio
 async def test_client_does_not_negative_cache_first_connection_failure():
     clock = FakeClock()
     attempts = 0

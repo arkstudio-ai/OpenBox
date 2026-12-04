@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from video.providers import generation
 from video import jobs as video_jobs
-from video.jobs import DIRECT_CLAIM
 
 import asyncio
 import time
@@ -160,6 +159,8 @@ async def sweep() -> int:
                 _failed_once.add(job.id)
                 if len(_failed_once) > 500:
                     _failed_once.clear()
+    from video.jobs import retry_segment_settlements
+    await retry_segment_settlements(MAX_JOBS_PER_SWEEP)
     await resume_unattached_completions()
     try:
         await first_video.sweep_unfinished()
@@ -436,16 +437,80 @@ async def _wake_key(job) -> str:
     return f"vjob:{job.id}" if not unrun else f"vjob:{job.id}:{unrun}"
 
 
-async def deliver_superseded(job) -> bool:
+async def _legacy_exchange(db, session, job):
+    """Identify the old server-authored exchange and any already committed file card."""
+    from sqlalchemy import JSON, or_, select, type_coerce
+    from db.models.message import Message
+    from db.models.part import Part
+
+    data = type_coerce(Part.data, JSON)
+    parts = select(Part).where(Part.session_id == session.id, Part.user_id == job.user_id)
+    messages = select(Message).where(Message.session_id == session.id, Message.user_id == job.user_id)
+    cards = (await db.scalars(parts.where(Part.type == "file", or_(data["asset_id"].as_string() == job.output_asset_id,
+        data["relation"]["metadata"]["job_id"].as_string() == job.id)))).all()
+    if len(cards) > 1 or any(card.data.get("asset_id") != job.output_asset_id or
+            ((card.data.get("relation") or {}).get("metadata") or {}).get("job_id") != job.id for card in cards):
+        raise ValueError("conflicting file card evidence")
+    if cards and not await db.scalar(messages.where(Message.id == cards[0].message_id, Message.role == "assistant")):
+        raise ValueError("unowned assistant file card")
+    parents = (await db.scalars(parts.where(Part.type == "text",
+        data["origin_ref"]["job_id"].as_string() == job.id,
+        data["origin_ref"]["entrypoint"].as_string() == "superseded_delivery"))).all()
+    if not parents:
+        return None, None, cards[0].message_id if cards else None, False
+    if len(parents) != 1:
+        raise ValueError("multiple historical delivery exchanges")
+    part = parents[0]
+    if (not part.data.get("synthetic") or part.data.get("origin") != "human" or part.data.get("text") != SUPERSEDED_PROMPT
+            or part.data["origin_ref"].get("actor_user_id") != job.user_id
+            or not await db.scalar(messages.where(Message.id == part.message_id, Message.role == "user"))):
+        raise ValueError("historical input identity is incomplete")
+    children = (await db.scalars(messages.where(Message.parent_id == part.message_id))).all()
+    if len(children) > 1:
+        raise ValueError("multiple replies to the delivery input")
+    child = children[0] if children else None
+    if cards and (child is None or cards[0].message_id != child.id):
+        raise ValueError("file card belongs to a different exchange")
+    if child is None:
+        return part.message_id, None, None, False
+    if child.role != "assistant" or child.model_id is not None or child.finish not in (None, "stop") or child.error:
+        raise ValueError("historical reply is not a fixed delivery")
+    caption = False
+    for saved in await db.scalars(parts.where(Part.message_id == child.id)):
+        if cards and saved.id == cards[0].id:
+            continue
+        if saved.type != "text" or saved.data.get("text") not in (*SUPERSEDED_TEXT.values(), SUPERSEDED_PROMPT):
+            raise ValueError("unexpected content in historical reply")
+        caption |= saved.data["text"] != SUPERSEDED_PROMPT
+    return part.message_id, child, cards[0].message_id if cards else None, caption
+
+
+async def _finish_legacy_reply(db, session, child):
+    from bus import bus
+    from bus.events import MESSAGE_UPDATED
+    from question.runtime import _after_commit
+    from session.agent_event_log import append_message_events_locked
+    from session.session import record_projection_in_tx
+
+    child.finish = "stop"
+    await db.flush()
+    await append_message_events_locked(db, session, child, operation="updated", run_fence=None)
+    message = {"id": child.id, "role": "assistant", "finish": "stop"}
+    await record_projection_in_tx(db, session.id, session.user_id, "message.committed",
+        {"message": {**message, "session_id": session.id}, "operation": "updated"}, message_id=child.id)
+    _after_commit(db, lambda: bus.publish(MESSAGE_UPDATED, {
+        "userId": session.user_id, "sessionId": session.id, "message": message}))
+
+
+async def deliver_superseded(job, *, legacy_workers_stopped=False) -> bool:
     """Show a finished segment made for a goal its task has since left, without an agent turn.
 
     light-test 2026-11-09: two 45-second clips finished after the request went back to 30 seconds; nothing
     could take them up and they stayed invisible though paid for (docs/plans/VOICE_DISPATCH_PLAN_20261112.md §4.4).
-    Only into a conversation at rest — no live run, no card waiting, nothing queued: messages written into a
-    suspended turn break its transcript (2026-11-04). Otherwise it is swept again. Its own exchange, like
-    video/compose_recovery.py ``deliver``; the job is claimed first so two sweeps post it once.
+    Lock the resting conversation, then commit the exchange and its file card together.
+    Concurrent runs and a failed attachment cannot leave a synthetic exchange behind.
     """
-    from sqlalchemy import select, update
+    from sqlalchemy import select
 
     from assistant.blocking import blocked_by_locked
     from core.ui_language import ui_language_for
@@ -453,52 +518,71 @@ async def deliver_superseded(job) -> bool:
     from db.models.agent_inbox import AgentInboxItem
     from db.models.file_asset import FileAsset
     from db.models.question import SessionExecution
-    from db.models.session import Session
     from db.models.video_job import VideoJob
-    from light import chat
+    from light import remake_case
+    from models.message import TextPart
+    from question.runtime import _after_commit
     from session import session as session_mod
-
+    from session.agent_event_log import prepare_agent_event_write
     from tool.framework.tool import ToolContext
 
-    async with get_db_session() as db:
-        session = await db.get(Session, job.session_id)
-        if session is None or session.is_deleted or job.attached_message_id or not job.output_asset_id:
-            return False
-        execution = await db.get(SessionExecution, job.session_id)
-        waiting = await db.scalar(select(AgentInboxItem.id).where(
-            AgentInboxItem.session_id == job.session_id, AgentInboxItem.user_id == job.user_id,
-            AgentInboxItem.state.in_(("accepted", "claimed"))).limit(1))
-        if ((execution is not None and execution.run_id is not None) or waiting is not None
-                or await blocked_by_locked(db, session) is not None
-                or await db.get(FileAsset, job.output_asset_id) is None):
-            return False
-        claimed = await db.execute(update(VideoJob).where(
-            VideoJob.id == job.id, VideoJob.attached_message_id.is_(None)).values(attached_message_id=DIRECT_CLAIM))
-        if claimed.rowcount != 1:
-            return False
-    try:
-        lang = await ui_language_for(job.user_id)
-        user_message = await session_mod.create_user_message(
-            session_id=job.session_id, text=SUPERSEDED_PROMPT, agent=session.agent, model=None,
-            synthetic=True, user_id=job.user_id, origin="human",
-            origin_ref={"actor_user_id": job.user_id, "entrypoint": "superseded_delivery", "job_id": job.id})
-        assistant = await session_mod.create_assistant_message(
-            job.session_id, user_message.id, model_id=None, agent=session.agent, user_id=job.user_id)
-        ctx = ToolContext(session_id=job.session_id, user_id=job.user_id, workspace_id=session.workspace_id,
-                          project_id=session.project_id or "", message_id=assistant.id)
-        attached = await video_jobs.attach_completed(job, ctx, claimed_as=DIRECT_CLAIM)
-        await chat.say(job.session_id, assistant.id, job.user_id,
-                       SUPERSEDED_TEXT.get(lang, SUPERSEDED_TEXT["zh-CN"]) if attached else SUPERSEDED_PROMPT)
-        await chat.finish(job.session_id, assistant.id, job.user_id)
-    finally:
-        # A committed card owns the real message id even if its trailing text
-        # fails. Release only an unfulfilled claim so the next sweep can retry.
-        async with get_db_session() as db:
-            await db.execute(update(VideoJob).where(VideoJob.id == job.id,
-                VideoJob.attached_message_id == DIRECT_CLAIM).values(attached_message_id=None))
-    if not attached:
+    marker = video_jobs.DIRECT_CLAIM if legacy_workers_stopped else None
+    if (job.status != "completed" or job.attached_message_id != marker
+            or not job.output_asset_id or remake_case.owns_job(job)):
         return False
-    log.info(f"Delivered superseded video job {job.id} to {job.session_id} without an agent turn")
+    lang = await ui_language_for(job.user_id)
+    async with get_db_session() as db:
+        try:
+            session = await prepare_agent_event_write(db, session_id=job.session_id, user_id=job.user_id, run_fence=None)
+        except LookupError:
+            return False
+        if session.is_deleted:
+            return False
+        execution = await db.get(SessionExecution, session.id)
+        waiting = await db.scalar(select(AgentInboxItem.id).where(
+            AgentInboxItem.session_id == session.id, AgentInboxItem.user_id == job.user_id,
+            AgentInboxItem.state.in_(("accepted", "claimed"))).limit(1))
+        if (execution is not None and execution.run_id is not None) or waiting or await blocked_by_locked(db, session):
+            return False
+        stored = await db.scalar(select(VideoJob).where(VideoJob.id == job.id, VideoJob.user_id == job.user_id,
+            VideoJob.session_id == session.id, VideoJob.status == "completed",
+            VideoJob.attached_message_id == marker).with_for_update())
+        if stored is None or not stored.output_asset_id:
+            return False
+        parent_id = child = card = None
+        caption = False
+        if legacy_workers_stopped:
+            parent_id, child, card, caption = await _legacy_exchange(db, session, stored)
+            if card:
+                stored.attached_message_id = card
+                stored.updated_at = datetime.now(timezone.utc)
+                if child and not child.finish:
+                    await _finish_legacy_reply(db, session, child)
+                return True
+        asset = await db.scalar(select(FileAsset).where(FileAsset.id == stored.output_asset_id,
+            FileAsset.user_id == job.user_id, FileAsset.status == "ready", FileAsset.is_deleted.is_(False)).with_for_update())
+        if asset is None:
+            return False
+        if parent_id is None:
+            user = await session_mod._insert_user_message_locked(db, session_id=session.id, session_row=session,
+                text=SUPERSEDED_PROMPT, agent=session.agent, model=None, synthetic=True, user_id=job.user_id,
+                variant=None, client_message_id=None, output_format=None, run_fence=None, origin="human",
+                origin_ref={"actor_user_id": job.user_id, "entrypoint": "superseded_delivery", "job_id": job.id})
+            _after_commit(db, lambda: session_mod._publish_user_message(user, user_id=job.user_id, run_fence=None))
+            parent_id = user.id
+        assistant = child or await session_mod.create_assistant_message_locked(db, session, parent_id,
+            agent=session.agent, finish="stop")
+        if legacy_workers_stopped:
+            stored.attached_message_id = None
+        ctx = ToolContext(session_id=session.id, user_id=job.user_id, workspace_id=session.workspace_id,
+                          project_id=session.project_id or "", message_id=assistant.id)
+        await video_jobs.attach_completed_locked(db, session, stored, asset, ctx)
+        if not caption:
+            await session_mod.save_part_locked(db, session, TextPart(text=SUPERSEDED_TEXT.get(lang, SUPERSEDED_TEXT["zh-CN"]),
+                channel="final", session_id=session.id, message_id=assistant.id), is_new=True, user_id=job.user_id,
+                run_fence=None)
+        if child and not child.finish:
+            await _finish_legacy_reply(db, session, child)
     return True
 
 

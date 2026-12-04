@@ -174,7 +174,7 @@ async def test_prompt_sets_the_cap_and_the_session_view_shows_it(default_config,
     identity = key_identity(uid, wid)
     user_message_id = ascending("message")
 
-    async def accept(**kwargs):
+    async def accept(db, owner, **kwargs):
         return SimpleNamespace(id="inbox_1", state="accepted", created=True, message_id=None)
 
     async def wake(session_id, user_id):
@@ -183,7 +183,7 @@ async def test_prompt_sets_the_cap_and_the_session_view_shows_it(default_config,
     async def get_item(item_id, *, user_id, session_id=None):
         return SimpleNamespace(id=item_id, state="claimed", message_id=user_message_id)
 
-    monkeypatch.setattr("agent.inbox.accept_inbox_item", accept)
+    monkeypatch.setattr("agent.inbox.accept_inbox_item_locked", accept)
     monkeypatch.setattr("agent.inbox.wake_inbox_session", wake)
     monkeypatch.setattr("agent.inbox.get_inbox_item", get_item)
     async with client(identity) as http:

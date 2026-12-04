@@ -943,3 +943,27 @@ async def test_await_current_batch_uses_owner_session_run_and_waits_for_all_segm
     assert result.metadata["pending_job_ids"] == [] and not result.metadata.get("error")
     ctx.run_id = ""
     assert (await execute_generate(args, ctx)).metadata["error"]
+
+
+async def test_delivered_segment_retries_only_failed_settlement(monkeypatch):
+    from decimal import Decimal
+    from unittest.mock import AsyncMock
+    from video import jobs
+    calls = []
+    _patch_provider(monkeypatch, {"status": "completed", "video_url": "https://cdn.example/video"}, calls)
+    copy = AsyncMock(return_value=4096)
+    settle = AsyncMock(side_effect=[RuntimeError("temporary billing outage"), Decimal("0.6")])
+    monkeypatch.setattr(jobs, "copy_provider_video_to_oss", copy)
+    monkeypatch.setattr("billing.media.settle_generation", settle)
+    jid = await _insert_job(age_seconds=600)
+    try:
+        assert await job_recovery._recover_job(await _fetch(jid))
+        row = await _fetch(jid)
+        assert row.status == "completed" and row.result_data["settlement_pending"]
+        assert await jobs.retry_segment_settlements(10) == 1
+        assert await jobs.retry_segment_settlements(10) == 0
+        row = await _fetch(jid)
+        assert "settlement_pending" not in row.result_data and row.result_data["credits"] == "0.6"
+        assert len(calls) == copy.await_count == 1
+    finally:
+        await _retire_test_job(jid)

@@ -29,7 +29,7 @@ from image.assets import (
 )
 from image.providers.sizes import align_size as _align_size, validate_size as _validate_size
 from image.request import ImageGenArgs, InputImage, ProviderTarget
-from image.recovery import interrupted_image_receipt, pending_image_result, previous_batch_image
+from image.recovery import interrupted_image_receipt, pending_image_result, previous_image_receipt
 from image.providers.failures import (
     ImageTaskFailed, ImageTaskPending, ProviderFailure as _ProviderFailure,
     classify_provider_failure as _classify_provider_failure, redact_provider_text as _redact_provider_text,
@@ -942,12 +942,6 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
 
     mode = "edit" if args.input_images else "generate"
     source = "RunningHub" if target.channel == "runninghub" else "The image provider"
-    if args.action == "generate":
-        try:
-            from billing.media import precheck_compose as _precheck_media
-            await _precheck_media(ctx.session_id)
-        except Exception as exc:
-            return ToolResult(title="Image generation refused", output=f"{getattr(exc, 'code', 'BILLING')}: {exc}")
     try:
         if args.input_images:
             await ctx.update_output("Loading source images from OSS…")
@@ -982,7 +976,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
             mask_digest=_hashlib.sha256(mask.data).hexdigest() if mask else None,
         )
         if ctx.run_fence is not None:
-            prior = await previous_batch_image(ctx, args, fingerprint=fingerprint, provider=target.provider,
+            prior = await previous_image_receipt(ctx, args, fingerprint=fingerprint, provider=target.provider,
                                                route=request.effect_context)
             if prior is not None:
                 return prior
@@ -1016,6 +1010,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                         },
                     )
         operation_key = _image_operation_key(ctx, fingerprint)
+        billing_key = f"image:{ctx.part_id or _reserved_image_id(operation_key, 1)}"
         ctx._image_notification_key = operation_key
         effect_prepared = None
         effect_claim = None
@@ -1043,7 +1038,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                     "mode": mode,
                     "model": target.model,
                     "output_count": args.n,
-                    "billing_key": f"image:{ctx.part_id}",
+                    "billing_key": billing_key,
                     "output_format": output_format,
                     **request.effect_context,
                 },
@@ -1209,6 +1204,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                 if images
                 else "Generating image with the configured provider…"
             )
+            admitted = False
             try:
                 await _assert_image_current(ctx)
                 async def submit_and_collect():
@@ -1222,13 +1218,26 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                         return await result.collect()
                     return result
 
-                if effect_claim is not None:
-                    from agent.effect_ledger import (
-                        assert_effect_dispatchable,
-                        mark_effect_submitting,
-                    )
+                from functools import partial
+                from agent.effect_ledger import assert_effect_dispatchable, mark_effect_submitting_locked
+                from billing import image_charges
+                from billing.service import BillingError
+                from billing.credit_cap import CreditCapExceeded
 
-                    await mark_effect_submitting(effect_claim)
+                try:
+                    await image_charges.reserve(ctx, billing_key,
+                        [row.id for row in reservations], target.model, request.tier,
+                        mark_submitting=partial(mark_effect_submitting_locked, claim=effect_claim) if effect_claim else None)
+                except (BillingError, CreditCapExceeded) as exc:
+                    if effect_claim:
+                        from agent.effect_ledger import abandon_effect_before_dispatch
+                        await abandon_effect_before_dispatch(effect_claim, reason=exc.code)
+                    await _set_reserved_image_status(reservations, "pending", ctx=ctx, expected={"generating"})
+                    return ToolResult(title="Image generation refused", output=str(exc),
+                                      metadata={"error": True, "failure_code": exc.code, "budget_stop": True,
+                                                "execution_outcome": "not_started"})
+                admitted = True
+                if effect_claim is not None:
                     await assert_effect_dispatchable(effect_claim)
                 provider_called = True
                 if effect_claim is not None:
@@ -1248,6 +1257,14 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                 from question.runtime import RunRevoked
 
                 asset_ids = [row.id for row in reservations]
+                if admitted and not provider_called:
+                    # This worker owns the committed send boundary but never entered
+                    # the provider request; no later worker can post the same effect.
+                    failure = _ProviderFailure(True, "not_sent", None, "", "Dispatch stopped before provider I/O")
+                    await _record_image_rejection(effect_claim, reservations, failure, code="image_not_dispatched")
+                    if isinstance(exc, (LeaseLostError, RunRevoked)):
+                        raise
+                    return _rejected_result(mode, failure, operation_key=operation_key, asset_ids=asset_ids, notes=notes)
                 if isinstance(exc, ImageTaskPending):
                     # Accepted and still running (or not yet downloadable):
                     # release the claim with the taskId so reconciliation can
@@ -1576,12 +1593,12 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
         )
 
     credits = None
-    billing_key = f"image:{ctx.part_id or stored[0].asset_id}"
     try:
         from billing.media import settle_image
 
         credits = await settle_image(
             key=billing_key, workspace_id=ctx.workspace_id, user_id=ctx.user_id,
+            **({"legacy_blank_key": True} if effect_prepared and effect_prepared.snapshot.safe_context.get("billing_key") == "image:" else {}),
             session_id=ctx.session_id, model_id=target.model, count=min(args.n, len(stored)),
             **({"tier": request.tier} if request.tier is not None else {}),
         )

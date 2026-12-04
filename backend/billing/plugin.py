@@ -49,5 +49,7 @@ class BillingPlugin:
     name = "billing"
 
     def register(self, registry) -> None:
+        from billing.image_charges import ImageChargeRecovery
+        registry.add_recovery_hook(ImageChargeRecovery())
         registry.set_model_meter(CreditMeter())
         registry.add_answer_gate(PlanConfirmationGate())

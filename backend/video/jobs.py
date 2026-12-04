@@ -31,6 +31,21 @@ log = create_logger("video.jobs")
 DIRECT_CLAIM = "direct-delivery"
 
 
+async def finish_paid_submission(operation):
+    """Drain the admitted POST and its durable receipt even through repeated turn cancellations."""
+    task = asyncio.create_task(operation)
+    interrupted = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            interrupted = True
+    result = task.result()
+    if interrupted:
+        raise asyncio.CancelledError
+    return result
+
+
 def _safe_filename(requested: str | None, job_id: str, *, rendered: bool = False) -> str:
     fallback = f"{'final' if rendered else 'segment'}-{job_id}.mp4"
     raw = PurePosixPath(requested or fallback).name
@@ -503,9 +518,7 @@ async def mark_asset(asset_id: str | None, *, status: str, size: int | None = No
             await capture_asset_in_tx(db, trace, asset)
 
 
-async def attach_completed(job, ctx: ToolContext, *, claimed_as: str | None = None, redeliver: bool = False) -> bool:
-    """``claimed_as``: the placeholder a direct delivery put in ``attached_message_id`` before it wrote its
-    messages (video/job_recovery.py), so two sweeps never post the same video twice."""
+async def attach_completed(job, ctx: ToolContext, *, redeliver: bool = False) -> bool:
     from light import remake_case, wan_story
     if remake_case.owns_job(job) and job.kind == "segment":
         return False
@@ -521,13 +534,9 @@ async def attach_completed(job, ctx: ToolContext, *, claimed_as: str | None = No
         return False
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
-    from db.models.video_production import VideoProduction, VideoSegment
     from db.models.video_job import VideoJob
-    from models.message import FilePart, FileRelation
     from session.agent_event_log import prepare_agent_event_write
-    from session.session import save_part_locked
 
-    final = job.kind != "segment" or bool((job.request_data or {}).get("final_clip"))
     try:
         async with get_db_session() as db:
             session = await prepare_agent_event_write(db, session_id=ctx.session_id, user_id=ctx.user_id, run_fence=ctx.run_fence)
@@ -535,9 +544,7 @@ async def attach_completed(job, ctx: ToolContext, *, claimed_as: str | None = No
                 VideoJob.session_id == ctx.session_id).with_for_update())
             if stored is None:
                 return False
-            if claimed_as is not None and stored.attached_message_id != claimed_as:
-                return False
-            if stored.attached_message_id and claimed_as is None:
+            if stored.attached_message_id:
                 if stored.attached_message_id == DIRECT_CLAIM:
                     return False
                 if not redeliver or await _delivered_in_turn(db, ctx, stored.output_asset_id):
@@ -545,70 +552,80 @@ async def attach_completed(job, ctx: ToolContext, *, claimed_as: str | None = No
             asset = await db.get(FileAsset, job.output_asset_id)
             if not asset or asset.is_deleted:
                 return False
-            production = await db.get(VideoProduction, job.production_id) if job.production_id else None
-            segment = await db.get(VideoSegment, job.segment_id) if job.segment_id else None
-            if not stored.attached_message_id or claimed_as:
-                stored.attached_message_id = ctx.message_id
-                stored.updated_at = datetime.now(timezone.utc)
-            await save_part_locked(db, session,
-                FilePart(
-                    path=f"/workspace/generated_videos/{asset.name}",
-                    mime_type=asset.mime,
-                    asset_id=asset.id,
-                    oss_key=asset.oss_key,
-                    size=asset.size,
-                    transient=False,
-                    relation=FileRelation(
-                        source_part_id=ctx.part_id or None,
-                        group_id=(
-                            f"video:{job.production_id}:segment:{job.segment_id}"
-                            if job.kind == "segment" and job.segment_id
-                            else f"video:{job.production_id or job.id}:final"
-                        ),
-                        role="final" if final else "intermediate",
-                        kind="video_final" if final else "video_segment",
-                        label=(production.title if production else asset.name),
-                        caption=(
-                            segment.script_text
-                            if segment
-                            else ((production.brief or production.title) if production else None)
-                        ),
-                        ordinal=(
-                            segment.ordinal
-                            if segment
-                            else (job.request_data or {}).get("shot")
-                        ),
-                        revision=segment.revision if segment else None,
-                        metadata={
-                            "production_id": job.production_id,
-                            "segment_id": job.segment_id,
-                            "job_id": job.id,
-                            "transcript": segment.transcript_text if segment else None,
-                            "stt_verdict": segment.stt_verdict if segment else None,
-                            "stt_similarity": segment.stt_similarity if segment else None,
-                            "subtitles": (
-                                bool((job.request_data or {}).get("subtitles"))
-                                if job.kind == "render"
-                                else None
-                            ),
-                            "render_engine": (
-                                (job.request_data or {}).get("render_engine")
-                                if job.kind == "render"
-                                else None
-                            ),
-                        },
-                    ),
-                    session_id=ctx.session_id,
-                    message_id=ctx.message_id,
-                ),
-                is_new=True, user_id=ctx.user_id, run_fence=ctx.run_fence,
-            )
+            await attach_completed_locked(db, session, stored, asset, ctx)
         return True
     except (RunRevoked, LeaseLostError):
         raise
     except Exception:
         log.warning("video asset saved but chat attachment failed", exc_info=True)
         return False
+
+
+async def attach_completed_locked(db, session, job, asset, ctx):
+    """Commit a validated asset's chat card and its job receipt in the same transaction."""
+    from db.models.video_production import VideoProduction, VideoSegment
+    from models.message import FilePart, FileRelation
+    from session.session import save_part_locked
+
+    final = job.kind != "segment" or bool((job.request_data or {}).get("final_clip"))
+    production = await db.get(VideoProduction, job.production_id) if job.production_id else None
+    segment = await db.get(VideoSegment, job.segment_id) if job.segment_id else None
+    if not job.attached_message_id:
+        job.attached_message_id = ctx.message_id
+        job.updated_at = datetime.now(timezone.utc)
+    await save_part_locked(db, session,
+        FilePart(
+            path=f"/workspace/generated_videos/{asset.name}",
+            mime_type=asset.mime,
+            asset_id=asset.id,
+            oss_key=asset.oss_key,
+            size=asset.size,
+            transient=False,
+            relation=FileRelation(
+                source_part_id=ctx.part_id or None,
+                group_id=(
+                    f"video:{job.production_id}:segment:{job.segment_id}"
+                    if job.kind == "segment" and job.segment_id
+                    else f"video:{job.production_id or job.id}:final"
+                ),
+                role="final" if final else "intermediate",
+                kind="video_final" if final else "video_segment",
+                label=(production.title if production else asset.name),
+                caption=(
+                    segment.script_text
+                    if segment
+                    else ((production.brief or production.title) if production else None)
+                ),
+                ordinal=(
+                    segment.ordinal
+                    if segment
+                    else (job.request_data or {}).get("shot")
+                ),
+                revision=segment.revision if segment else None,
+                metadata={
+                    "production_id": job.production_id,
+                    "segment_id": job.segment_id,
+                    "job_id": job.id,
+                    "transcript": segment.transcript_text if segment else None,
+                    "stt_verdict": segment.stt_verdict if segment else None,
+                    "stt_similarity": segment.stt_similarity if segment else None,
+                    "subtitles": (
+                        bool((job.request_data or {}).get("subtitles"))
+                        if job.kind == "render"
+                        else None
+                    ),
+                    "render_engine": (
+                        (job.request_data or {}).get("render_engine")
+                        if job.kind == "render"
+                        else None
+                    ),
+                },
+            ),
+            session_id=ctx.session_id,
+            message_id=ctx.message_id,
+        ),
+        is_new=True, user_id=ctx.user_id, run_fence=ctx.run_fence,
+    )
 
 
 async def _delivered_in_turn(db, ctx, asset_id: str) -> bool:
@@ -709,6 +726,45 @@ async def stop_exhausted_transfer(job):
         return stored
 
 
+async def _settle_segment(job, asset):
+    from billing.media import settle_generation
+
+    request = job.request_data or {}
+    duration = request.get("duration")
+    return await settle_generation(job, asset, model_id=job.model or "", resolution=request.get("resolution"),
+                                   duration_sec=float(duration) if isinstance(duration, (int, float)) and duration > 0 else None)
+
+
+async def retry_segment_settlements(limit):
+    from sqlalchemy import JSON, type_coerce
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from db.models.video_job import VideoJob
+
+    pending = type_coerce(VideoJob.result_data, JSON)["settlement_pending"].as_boolean().is_(True)
+    async with get_db_session() as db:
+        rows = (await db.execute(select(VideoJob, FileAsset).join(FileAsset, FileAsset.id == VideoJob.output_asset_id)
+            .where(VideoJob.kind == "segment", VideoJob.status == "completed", pending,
+                   FileAsset.user_id == VideoJob.user_id).order_by(VideoJob.updated_at, VideoJob.id).limit(limit))).all()
+    settled = 0
+    for job, asset in rows:
+        try:
+            credits = await _settle_segment(job, asset)
+            async with get_db_session() as db:
+                current = await db.scalar(select(VideoJob).where(VideoJob.id == job.id, pending).with_for_update())
+                if current:
+                    result = dict(current.result_data)
+                    result.pop("settlement_pending", None)
+                    result["credits"] = format(credits.normalize(), "f") if credits is not None else None
+                    current.result_data = result
+                    settled += 1
+        except Exception:
+            log.exception("Video settlement deferred job_id=%s", job.id)
+            async with get_db_session() as db:
+                await db.execute(update(VideoJob).where(VideoJob.id == job.id, pending).values(updated_at=datetime.now(timezone.utc)))
+    return settled
+
+
 async def finalize_segment(
     job,
     data: dict[str, Any],
@@ -782,16 +838,11 @@ async def finalize_segment(
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
     await mark_asset(job.output_asset_id, status="ready", size=size)
     credits = None
+    settlement_pending = False
     try:
-        from billing.media import settle_generation
-
-        request = job.request_data if isinstance(job.request_data, dict) else {}
-        requested = request.get("duration")
-        credits = await settle_generation(
-            job, asset, model_id=job.model or "", resolution=request.get("resolution"),
-            duration_sec=float(requested) if isinstance(requested, (int, float)) and requested > 0 else None,
-        )
+        credits = await _settle_segment(job, asset)
     except Exception as exc:  # billing must never strand a finished, paid video
+        settlement_pending = True
         log.warning(f"video job {job.id}: settlement failed: {type(exc).__name__}: {exc}")
     from light.remake_case import owns_job as is_grouped_remake
     from light.shot_editor import KEY_PREFIX as SHOT_EDIT_PREFIX
@@ -801,6 +852,7 @@ async def finalize_segment(
         result_data={**result_data, "transfer": {**attempt, "stopped": False, "next_retry_at": None},
                      "completion_delivery_pending": not (is_grouped_remake(job) or
                                                           job.idempotency_key.startswith(SHOT_EDIT_PREFIX)),
+                     **({"settlement_pending": True} if settlement_pending else {}),
                      "usage": usage, "provider_status": data.get("status"), "bytes": size,
                      "credits": format(credits.normalize(), "f") if credits is not None else None},
         error=None,

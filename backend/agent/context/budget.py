@@ -1,7 +1,7 @@
 """Request-shaped context measurement shared by chat and compaction.
 
-The local tokenizer is an estimate for non-OpenAI routes. Provider usage is
-an additional lower bound, never an excuse to omit newly added input.
+The wire estimate includes the current input. Carry a measured underestimate
+forward only when the provider binding and the earlier prefix still match.
 """
 from __future__ import annotations
 

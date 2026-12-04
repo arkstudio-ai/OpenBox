@@ -267,6 +267,26 @@ async def test_generation_reconciliation_uses_original_route_and_never_submits(e
     assert calls.count("POST") == 1 and calls.count("GET") >= 1
 
 
+async def test_recovered_segment_identity_is_unique_across_models_on_its_account(env):
+    from video import compose_receipts
+
+    ctx, _ = await _user_with_asset()
+    now = datetime.now(timezone.utc)
+    def segment(key, model, route):
+        return VideoJob(id=uuid.uuid4().hex, user_id=ctx.user_id, session_id=ctx.session_id,
+                        idempotency_key=key, kind="segment", status="failed", model=model, attempt=1,
+                        request_data={"provider_route_fingerprint": route}, created_at=now, updated_at=now)
+    original = segment("original", "model-one", "account-one")
+    sibling = segment("sibling", "model-two", "account-one")
+    independent = segment("independent", "model-two", "account-two")
+    async with get_db_session() as db:
+        db.add_all([original, sibling, independent])
+    handle = "task_" + uuid.uuid4().hex
+    assert await compose_receipts.recover_identity(original, handle)
+    assert await compose_receipts.recover_identity(sibling, handle) is None
+    assert await compose_receipts.recover_identity(independent, handle)
+
+
 async def test_same_run_replay_after_acceptance_and_new_authorized_run(env):
     ctx, asset = await _user_with_asset()
     original = replace(ctx, run_id="one")

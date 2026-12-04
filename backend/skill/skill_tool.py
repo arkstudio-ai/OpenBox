@@ -461,6 +461,7 @@ async def load_selected_skill(
             metadata={"error": "skill_catalogue_unavailable"},
         )
     except Exception as exc:
+        from httpx import TransportError
         log.debug(
             "Selected Skill load failed skill=%s error_type=%s",
             name,
@@ -472,7 +473,8 @@ async def load_selected_skill(
                 "The selected Skill provider could not load the body. This is an "
                 "infrastructure failure; retrying on the next step may work."
             ),
-            metadata={"error": "skill_provider_unreachable"},
+            metadata={"error": "skill_provider_unreachable",
+                      "temporarily_unavailable": isinstance(exc, (ConnectionError, TimeoutError, TransportError))},
         )
 
     if skill is None or not getattr(skill, flag):
@@ -493,7 +495,8 @@ class SkillContent:
         return _skill_digest("\n".join(self.lines))
 
 
-def prepare_skill_content(skill: SkillDefinition, args: SkillArgs, *, scoped: bool) -> SkillContent:
+def prepare_skill_content(skill: SkillDefinition, args: SkillArgs, *, scoped: bool,
+                          pinned_files: list[str] | None = None) -> SkillContent:
     """Build the exact stable instruction block, including any inline reference files."""
     content = skill.content
     base_dir = skill.base_dir
@@ -509,7 +512,9 @@ def prepare_skill_content(skill: SkillDefinition, args: SkillArgs, *, scoped: bo
     if args.args:
         content = content.replace("$ARGUMENTS", args.args)
     files = list(skill.files)
-    if host_only and scoped:
+    if pinned_files is not None:
+        files = list(pinned_files)
+    elif host_only and scoped:
         files = _host_files(skill.path)
 
     output_parts = [

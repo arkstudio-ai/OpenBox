@@ -878,43 +878,48 @@ async def claim_effect_for_dispatch(
 
 async def mark_effect_submitting(claim: EffectClaim) -> None:
     """Commit the irreversible send boundary before entering provider code."""
+    async with get_db_session() as db:
+        await mark_effect_submitting_locked(db, claim)
+
+
+async def mark_effect_submitting_locked(db, claim: EffectClaim) -> None:
+    """Write the send boundary alongside the product's financial reservation when supplied."""
     if claim.kind != "dispatch":
         raise EffectLeaseLostError("a reconcile claim cannot dispatch")
-    async with get_db_session() as db:
-        await _guard_resource_dispatch(db, claim, consume_observation=True)
-        now = _database_now(db)
-        result = await db.execute(
-            update(ExternalEffect)
-            .where(
-                *_claim_matches(claim),
-                ExternalEffect.state == "prepared",
-                ExternalEffect.claim_expires_at > now,
-            )
-            .values(
-                state="submitting",
-                attempt_count=ExternalEffect.attempt_count + 1,
-                submitting_at=now,
-                updated_at=now,
-            )
-            .execution_options(synchronize_session=False)
+    await _guard_resource_dispatch(db, claim, consume_observation=True)
+    now = _database_now(db)
+    result = await db.execute(
+        update(ExternalEffect)
+        .where(
+            *_claim_matches(claim),
+            ExternalEffect.state == "prepared",
+            ExternalEffect.claim_expires_at > now,
         )
-        matched = result.rowcount == 1
-        result.close()
-        if not matched:
-            raise EffectLeaseLostError("effect dispatch claim was lost before submit")
-        row = (
-            await db.execute(
-                select(ExternalEffect).where(ExternalEffect.id == claim.effect_id)
-            )
-        ).scalar_one()
-        clock = await _read_database_now(db)
-        await _append_evidence(
-            db,
-            row,
-            phase="submitting",
-            evidence={"attempt": row.attempt_count},
-            now=clock,
+        .values(
+            state="submitting",
+            attempt_count=ExternalEffect.attempt_count + 1,
+            submitting_at=now,
+            updated_at=now,
         )
+        .execution_options(synchronize_session=False)
+    )
+    matched = result.rowcount == 1
+    result.close()
+    if not matched:
+        raise EffectLeaseLostError("effect dispatch claim was lost before submit")
+    row = (
+        await db.execute(
+            select(ExternalEffect).where(ExternalEffect.id == claim.effect_id)
+        )
+    ).scalar_one()
+    clock = await _read_database_now(db)
+    await _append_evidence(
+        db,
+        row,
+        phase="submitting",
+        evidence={"attempt": row.attempt_count},
+        now=clock,
+    )
 
 
 async def abandon_effect_before_dispatch(claim: EffectClaim, *, reason: str) -> None:
@@ -1056,11 +1061,26 @@ async def run_with_effect_claim_heartbeat(
 
     operation_task = asyncio.ensure_future(operation)
 
+    renewal_uncertain = False
+
     async def heartbeat() -> None:
+        nonlocal renewal_uncertain
+        from sqlalchemy.exc import DBAPIError, OperationalError, TimeoutError as PoolTimeout
+
         current = claim
         while True:
             await asyncio.sleep(float(interval))
-            current = await renew_effect_claim(current)
+            try:
+                current = await renew_effect_claim(current)
+            except (DBAPIError, PoolTimeout) as exc:
+                if isinstance(exc, DBAPIError) and not (isinstance(exc, OperationalError) or exc.connection_invalidated):
+                    raise
+                # A DB outage did not prove ownership loss. Require one fresh,
+                # fenced DB acknowledgement before accepting any provider result.
+                renewal_uncertain = True
+                async with asyncio.timeout(min(float(interval), 3.0)):
+                    current = await renew_effect_claim(current)
+                renewal_uncertain = False
 
     heartbeat_task = asyncio.create_task(
         heartbeat(),
@@ -1086,6 +1106,9 @@ async def run_with_effect_claim_heartbeat(
         heartbeat_task.cancel()
         with suppress(asyncio.CancelledError):
             await heartbeat_task
+        if renewal_uncertain:
+            async with asyncio.timeout(min(float(interval), 3.0)):
+                await renew_effect_claim(claim)
         return await operation_task
     except BaseException:
         operation_task.cancel()

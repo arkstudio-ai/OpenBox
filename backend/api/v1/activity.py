@@ -24,35 +24,26 @@ VIDEO_JOB_IN_FLIGHT = frozenset({
 
 @dataclass(frozen=True)
 class SessionActivity:
-    #: A video job of this session has not reached a terminal state.
-    pending_jobs: bool = False
-    #: A platform continuation (``vjob:``) is accepted but not yet claimed.
-    pending_resume: bool = False
+    busy: bool = False
     #: User messages whose turn ended without a reply: the person aborted
     #: it, or the run was stopped before it wrote a step. Only meaningful
     #: once the session is no longer active (see ``_finish_of``).
     aborted_user_message_ids: frozenset[str] = field(default_factory=frozenset)
 
-    @property
-    def busy(self) -> bool:
-        return self.pending_jobs or self.pending_resume
+
+async def has_pending_work(db, session_id: str) -> bool:
+    """Include accepted inputs before their driver starts; a paused input owns no run."""
+    jobs = select(VideoJob.id).where(VideoJob.session_id == session_id, VideoJob.status.in_(VIDEO_JOB_IN_FLIGHT))
+    inputs = select(AgentInboxItem.id).where(
+        AgentInboxItem.session_id == session_id, AgentInboxItem.state == "accepted",
+        AgentInboxItem.outcome.is_distinct_from("paused"),
+    )
+    return bool(await db.scalar(select(jobs.exists() | inputs.exists())))
 
 
 async def session_activity(session_id: str) -> SessionActivity:
     async with get_db_session() as db:
-        pending_jobs = await db.scalar(
-            select(VideoJob.id).where(
-                VideoJob.session_id == session_id,
-                VideoJob.status.in_(tuple(VIDEO_JOB_IN_FLIGHT)),
-            ).limit(1)
-        )
-        pending_resume = await db.scalar(
-            select(AgentInboxItem.id).where(
-                AgentInboxItem.session_id == session_id,
-                AgentInboxItem.state == "accepted",
-                AgentInboxItem.client_id.like("vjob:%"),
-            ).limit(1)
-        )
+        busy = await has_pending_work(db, session_id)
         aborted = (await db.scalars(
             select(AgentInboxItem.message_id).where(
                 AgentInboxItem.session_id == session_id,
@@ -63,7 +54,6 @@ async def session_activity(session_id: str) -> SessionActivity:
             )
         )).all()
     return SessionActivity(
-        pending_jobs=pending_jobs is not None,
-        pending_resume=pending_resume is not None,
+        busy=busy,
         aborted_user_message_ids=frozenset(aborted),
     )

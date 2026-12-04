@@ -50,6 +50,26 @@ class UsageEvent(Base):
     )
 
 
+class ImageChargeReservation(Base):
+    """One quoted image operation, held until its owned outputs have settled."""
+    __tablename__ = "image_charge_reservations"
+    key: Mapped[str] = mapped_column(String(160), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    session_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    first_asset_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    asset_ids: Mapped[list] = mapped_column(JSONType, nullable=False)
+    model: Mapped[str] = mapped_column(String(160), nullable=False)
+    tier: Mapped[str | None] = mapped_column(String(64))
+    credits: Mapped[Decimal | None] = mapped_column(CREDITS)
+    price: Mapped[dict] = mapped_column(JSONType, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(nullable=False)
+    check_after: Mapped[datetime] = mapped_column(nullable=False)
+    __table_args__ = (Index("ix_image_charge_workspace", "workspace_id", "created_at"),
+                      Index("ix_image_charge_session", "session_id", "created_at"),
+                      Index("ix_image_charge_recovery", "check_after", "key"))
+
+
 class PricingRule(Base):
     """An operator's price for one billable item, layered over ``rates.json``.
 

@@ -823,8 +823,7 @@ async def test_expired_reserved_takeover_rebinds_exact_claim_without_replay():
         await first.release(session_status="error")
 
 
-@pytest.mark.asyncio
-async def test_expired_claim_scanner_settles_exact_terminal_after_release_crash():
+async def _expired_terminal_claim():
     user_id, _project_id, session_id, _other = await _seed()
     accepted = await inbox.accept_inbox_item(
         session_id=session_id,
@@ -872,12 +871,28 @@ async def test_expired_claim_scanner_settles_exact_terminal_after_release_crash(
             )
         )
 
+    return user_id, session_id, accepted, assistant
+
+
+@pytest.mark.asyncio
+async def test_expired_claim_scanner_settles_exact_terminal_after_release_crash(monkeypatch):
+    bad_user, bad_session, bad_claim, _ = await _expired_terminal_claim()
+    user_id, _, accepted, assistant = await _expired_terminal_claim()
+    settle = inbox.settle_claimed_inbox_items
+
+    async def settle_one(lease, **kwargs):
+        if lease.session_id == bad_session:
+            raise ValueError("damaged settlement data")
+        return await settle(lease, **kwargs)
+
+    monkeypatch.setattr(inbox, "settle_claimed_inbox_items", settle_one)
     assert await inbox.settle_orphaned_claims() == 1
     terminal = await inbox.get_inbox_item(accepted.id, user_id=user_id)
     assert terminal is not None
     assert terminal.state == "settled"
     assert terminal.outcome == "recovered"
     assert terminal.result_message_id == assistant.id
+    assert (await inbox.get_inbox_item(bad_claim.id, user_id=bad_user)).state == "claimed"
 
 
 @pytest.mark.asyncio

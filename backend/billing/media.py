@@ -393,7 +393,8 @@ def holds_unsettled_job(excluded, recent_since):
         )),
     ))
     return or_(VideoJob.status.not_in(excluded), and_(func.coalesce(VideoJob.started_at, VideoJob.created_at) >= recent_since,
-               or_(unknown, result["ims_settlement_pending"].as_boolean().is_(True))))
+               or_(unknown, result["ims_settlement_pending"].as_boolean().is_(True),
+                   result["settlement_pending"].as_boolean().is_(True))))
 
 
 def job_hold(job: Any) -> Decimal:
@@ -432,12 +433,14 @@ async def workspace_in_flight(db, workspace_id: str, *, exclude_job_id: str | No
             VideoJob.kind.in_(IN_FLIGHT_JOB_KINDS), holds_unsettled_job(_NO_HOLD_STATUSES, since))
     )).scalars().all()
     jobs = [job for job in jobs if job.id != exclude_job_id]
+    from billing.image_charges import in_flight
+    image_hold = await in_flight(db, workspace_id=workspace_id)
     if not jobs:
-        return Decimal(0)
+        return image_hold
     keys = [SETTLE_KEY_PREFIX[job.kind] + job.id for job in jobs]
     settled = set((await db.execute(
         select(UsageEvent.idempotency_key).where(UsageEvent.idempotency_key.in_(keys)))).scalars().all())
-    return sum((job_hold(job) for job in jobs if SETTLE_KEY_PREFIX[job.kind] + job.id not in settled), Decimal(0))
+    return sum((job_hold(job) for job in jobs if SETTLE_KEY_PREFIX[job.kind] + job.id not in settled), image_hold)
 
 
 def _credits_text(value: Decimal) -> str:
@@ -507,13 +510,17 @@ async def hold_for_submit(session_id: str | None, *, credits: Decimal | None, st
         workspace_id = session.workspace_id
     async with _workspace_lock(workspace_id), get_db_session() as db:
         account = await lock_balance(db, workspace_id)
-        from billing.subscriptions import ensure_period_allowance
-        await ensure_period_allowance(db, account, datetime.now(timezone.utc))
-        need = Decimal(credits) if credits is not None and credits > 0 else Decimal(0)
-        in_flight = await workspace_in_flight(db, workspace_id, exclude_job_id=exclude_job_id)
-        if account.balance <= 0 or account.balance - in_flight < need:
-            raise InsufficientMediaCredits(step=step, credits=credits, balance=account.balance, in_flight=in_flight)
+        await check_room_locked(db, account, step, credits, exclude_job_id)
         yield
+
+
+async def check_room_locked(db, account, step, credits, exclude_job_id=None):
+    from billing.subscriptions import ensure_period_allowance
+    await ensure_period_allowance(db, account, datetime.now(timezone.utc))
+    need = Decimal(credits) if credits is not None and credits > 0 else Decimal(0)
+    in_flight = await workspace_in_flight(db, account.workspace_id, exclude_job_id=exclude_job_id)
+    if account.balance <= 0 or account.balance - in_flight < need:
+        raise InsufficientMediaCredits(step=step, credits=credits, balance=account.balance, in_flight=in_flight)
 
 
 async def settle_compose(job, asset, *, width: int, height: int, duration_sec: float | None) -> Decimal | None:
@@ -571,17 +578,52 @@ async def settle_generation(job, asset, *, model_id: str, resolution: str | None
 
 
 async def settle_image(*, key: str, workspace_id: str, user_id: str, session_id: str | None,
-                       model_id: str, count: int, tier: str | None = None) -> Decimal | None:
+                       model_id: str, count: int, tier: str | None = None,
+                       legacy_blank_key: bool = False) -> Decimal | None:
     """Record (and in enforce, charge) one image_gen call that stored ``count`` images.
 
     ``key`` must be stable per call (the tool-call part id): a retried call
     that stores the same images is one charge.
     """
-    price = quote_image(model_id, count, tier=tier)
-    return await settle(key=key, workspace_id=workspace_id, user_id=user_id, session_id=session_id, price=price,
-                        kind=IMAGE_KIND, quantity_known=count > 0,
-                        tokens={"images": count, "model": model_id, **({"tier": tier} if tier else {})},
-                        default_title="图片生成")
+    from billing.image_charges import delivered_quote
+    from db.base import get_db_session
+    from db.models.billing import ImageChargeReservation
+
+    if not workspace_id:
+        return None
+    async with get_db_session() as db:
+        mode = billing_mode()
+        account = await lock_balance(db, workspace_id) if mode != "off" else None
+        from billing.credit_cap import lock_reservation
+        await lock_reservation(db, session_id)
+        if legacy_blank_key:
+            from sqlalchemy import select
+            from db.models.billing import UsageEvent
+            # Some old crash-recovery attempts used the bare key for every
+            # no-Part image. A booked bare entry cannot identify which image
+            # was paid. Do not debit that owner again on ambiguous evidence.
+            booked = set(await db.scalars(select(UsageEvent.idempotency_key).where(
+                UsageEvent.idempotency_key.in_((key, "image:")), UsageEvent.kind == IMAGE_KIND,
+                UsageEvent.workspace_id == workspace_id, UsageEvent.user_id == user_id,
+                UsageEvent.session_id == session_id)))
+            if booked == {"image:"}:
+                raise BillingError("IMAGE_SETTLEMENT_REVIEW", "Historical image charge has no per-operation identity")
+        hold = await db.get(ImageChargeReservation, key, with_for_update=True)
+        if hold and (hold.workspace_id, hold.user_id, hold.session_id, hold.model, hold.tier) != (
+                workspace_id, user_id, session_id, model_id, tier):
+            raise BillingError("IMAGE_RESERVATION_CONFLICT", "Image settlement identity changed")
+        if mode == "off":
+            if hold:
+                await db.delete(hold)
+            return None
+        price = delivered_quote(hold, count) if hold else quote_image(model_id, count, tier=tier)
+        amount = await settle_locked(db, account, key=key, workspace_id=workspace_id, user_id=user_id,
+                            session_id=session_id, price=price, kind=IMAGE_KIND, quantity_known=count > 0,
+                            tokens={"images": count, "model": model_id, **({"tier": tier} if tier else {})},
+                            default_title="图片生成")
+        if hold:
+            await db.delete(hold)
+        return amount
 
 
 async def settle_transcription(job, *, workspace_id: str, model_id: str, duration_sec: float | None) -> Decimal | None:
@@ -621,6 +663,9 @@ async def settle(*, key: str, workspace_id: str, user_id: str, session_id: str |
         return None
     async with get_db_session() as db:
         account = await lock_balance(db, workspace_id)
+        from billing.credit_cap import MEDIA_KINDS, lock_reservation
+        if kind in MEDIA_KINDS:
+            await lock_reservation(db, session_id)
         return await settle_locked(db, account, key=key, workspace_id=workspace_id, user_id=user_id,
                                    session_id=session_id, price=price, kind=kind, quantity_known=quantity_known,
                                    tokens=tokens, default_title=default_title, title=title)

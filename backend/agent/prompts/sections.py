@@ -120,6 +120,11 @@ def browser_section(tools: ToolSet) -> str:
                          "browser for account-dependent work; ask before switching profiles or requesting a login.")
     if computer:
         lines.append('- No browser open? Call `computer` with action "open_browser"; never hunt for a browser icon.')
+    lines.append(browser_challenge(tools))
+    return "\n".join(lines)
+
+
+def browser_challenge(tools: ToolSet) -> str:
     challenge = ("- A site that challenges automation (a slider or puzzle, an image, SMS or email code, 安全验证 / "
                  '环境异常 / 访问过于频繁, "verify you are human") is the user\'s to pass. Do not drag, guess, '
                  "switch user agents, clear cookies or reload in a loop: reload once at most to confirm it, then ")
@@ -129,8 +134,7 @@ def browser_section(tools: ToolSet) -> str:
                       "once it returns.")
     else:
         challenge += "ask the user to complete it themselves, and continue only after they say it is done."
-    lines.append(challenge + " Say in your final answer that the user completed that step.")
-    return "\n".join(lines)
+    return challenge + " Say in your final answer that the user completed that step."
 
 
 def on_demand_internet_and_browser(tools: ToolSet) -> str:

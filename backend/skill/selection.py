@@ -4,13 +4,15 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from dataclasses import dataclass, replace
 from html import escape
+from weakref import WeakKeyDictionary
 
 from agent.extensions import TurnInputRefused, plugin_state, set_plugin_state
 from core.log import create_logger
 from models.message import TextPart
-from skill.provider import ScopeKey, skill_registry_for
-from skill.skill_tool import SkillArgs, load_selected_skill, prepare_skill_content, render_skill, visible_copy_digest, workspace_snapshot
+from skill.provider import ScopeKey, SkillDefinition, skill_registry_for
+from skill.skill_tool import SkillArgs, SkillContent, load_selected_skill, prepare_skill_content, render_skill, visible_copy_digest, workspace_snapshot
 from tool.framework.tool import ToolResult
 
 log = create_logger("skill.selection")
@@ -103,35 +105,113 @@ def _version_digest(fields):
     return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
 
 
+@dataclass(frozen=True)
+class _SelectedCopy:
+    identity: str
+    source: tuple[str, str]
+    sandbox: object
+    installation: str | None
+    members: dict[str, str] | None
+    skill: SkillDefinition
+    instructions: SkillContent
+
+    async def render(self, ctx, snapshot, cache):
+        key = (self.skill.name, self.identity)
+        if key not in cache:
+            cache[key] = await render_skill(self.skill, SkillArgs(name=self.skill.name), ctx,
+                                            snapshot=snapshot, prepared=self.instructions)
+        return cache[key]
+
+
+# ToolContexts change each step. Their abort event belongs to one live run;
+# releasing the run also releases its already-authorized instruction bytes.
+_turn_copies = WeakKeyDictionary()
+
+
+def _copies(ctx, part):
+    if not ctx.run_fence:
+        return {}
+    scope = (ctx.run_fence, ctx.user_id, ctx.workspace_id, ctx.project_id, ctx.workdir, part.id)
+    return _turn_copies.setdefault(ctx.abort, {}).setdefault(scope, {})
+
+
+def _old_listing_matches(copy, selected, skill, instructions, args):
+    candidate = selected.candidate
+    members = skill.metadata.get("package_members")
+    if copy.source[0] != selected.provider_id:
+        return False
+    if copy.installation:
+        # The desktop installation identity includes a package-wide digest.
+        # Compare the original manifest before accepting its newly added files.
+        if (copy.installation != candidate.metadata.get("install_dir")
+                or not copy.members or not isinstance(members, dict)
+                or len(members) <= len(copy.members) or any(members.get(path) != digest for path, digest in copy.members.items())):
+            return False
+    elif copy.source[1] != candidate.stable_id or not set(copy.instructions.files) < set(instructions.files):
+        return False
+    try:
+        frozen = prepare_skill_content(skill, args, scoped=True, pinned_files=copy.instructions.files)
+    except (OSError, ValueError):
+        return False
+    return _pin_identity(copy.source, candidate, frozen) == copy.identity
+
+
+def _pin_identity(source, candidate, instructions):
+    return "v2:" + _version_digest([*source, candidate.source, candidate.scope.user_id,
+                                    candidate.scope.project_id, candidate.scope.workdir, instructions.digest])
+
+
 async def _load_pinned(ctx, part, names, registry, snapshot):
-    """Revalidate each pinned body, reusing its rendered form only within this provider step."""
+    """Revalidate the selected source and preserve the exact authorized instructions."""
     cached_bodies = plugin_state(ctx, "skill.selection_bodies", {})
     bodies = {}
     new_pins = {}
     pinned = part.origin_ref.get("selected_skill_versions", {})
     if not isinstance(pinned, dict):
         return {}
+    copies = _copies(ctx, part)
+    verified = {}
     for name in names:
-        selected = snapshot.selection(name)
-        if selected is None or not snapshot.available:
+        previous = pinned.get(name)
+        copy = copies.get(name)
+        if copy is not None and (copy.identity != previous or copy.sandbox is not ctx.sandbox):
+            copy = None
+        selected = snapshot.selection(name) if snapshot is not None else None
+        if selected is None:
+            if (copy is not None and snapshot is not None and any(
+                d.provider_id == copy.source[0] and d.code in {"sandbox_catalogue_unavailable", "sandbox_catalogue_stale"}
+                for d in snapshot.diagnostics
+            )):
+                bodies[name] = await copy.render(ctx, snapshot, cached_bodies)
+            else:
+                copies.pop(name, None)
             continue
         # Some remote providers version their directory metadata separately from body edits.
         # Revalidate the selected source before each freeze even when rendering was cached.
         skill = await load_selected_skill(name, ctx, registry, snapshot, surface="user")
         if isinstance(skill, ToolResult):
+            if (copy is not None and copy.source == (selected.provider_id, selected.candidate.stable_id)
+                    and skill.metadata.get("temporarily_unavailable")):
+                bodies[name] = await copy.render(ctx, snapshot, cached_bodies)
+            else:
+                copies.pop(name, None)
             continue
         # Stable IDs can be absolute filesystem paths. Store only a digest in the public Part.
-        source = [selected.provider_id, selected.candidate.stable_id]
+        source = (selected.provider_id, selected.candidate.stable_id)
         args = SkillArgs(name=name)
         try:
             instructions = prepare_skill_content(skill, args, scoped=True)
         except (OSError, ValueError) as exc:
             log.warning("Selected Skill instructions unavailable error_type=%s", type(exc).__name__)
+            copies.pop(name, None)
             continue
         candidate = selected.candidate
-        identity = "v2:" + _version_digest([*source, candidate.source, candidate.scope.user_id,
-                                            candidate.scope.project_id, candidate.scope.workdir, instructions.digest])
-        previous = pinned.get(name)
+        identity = _pin_identity(source, candidate, instructions)
+        if copy is not None and previous != identity:
+            if _old_listing_matches(copy, selected, skill, instructions, args):
+                bodies[name] = await copy.render(ctx, snapshot, cached_bodies)
+                continue
+            copies.pop(name, None)
         if name in pinned and previous != identity:
             # A historical pin can migrate only while its old full proof still matches.
             # Its old proof covered only SKILL.md, not the bundle listing, included
@@ -139,14 +219,16 @@ async def _load_pinned(ctx, part, names, registry, snapshot):
             if instructions.files or skill.base_dir or previous != _version_digest(
                     [*source, selected.provider_revision, skill.content]):
                 continue
-        key = (name, identity)
-        if key not in cached_bodies:
-            cached_bodies[key] = await render_skill(skill, args, ctx, snapshot=snapshot, prepared=instructions)
-        bodies[name] = cached_bodies[key]
+        selected_copy = _SelectedCopy(identity, source, ctx.sandbox, candidate.metadata.get("install_dir"),
+                                      skill.metadata.get("package_members"), replace(skill, metadata={}), instructions)
+        bodies[name] = await selected_copy.render(ctx, snapshot, cached_bodies)
+        verified[name] = selected_copy
         if previous != identity:
             new_pins[name] = identity
     if new_pins:
         await _pin(ctx, part, new_pins)
+        part.origin_ref["selected_skill_versions"] = {**pinned, **new_pins}
+    copies.update(verified)
     set_plugin_state(ctx, "skill.selection_bodies", cached_bodies)
     return bodies
 
@@ -172,8 +254,10 @@ async def _instructions(ctx, part, loaded, messages):
     if ctx._authorize_tool is not None:
         for name in names:
             refusal = await ctx._authorize_tool("skill", {"name": name}, ctx=ctx, check_only=True, input_reference=True)
-            if refusal is not None and not refusal.metadata.get("approval_required"):
-                continue
+            if refusal is not None:
+                _copies(ctx, part).pop(name, None)
+                if not refusal.metadata.get("approval_required"):
+                    continue
             if visible_copy_digest(messages, name, after_input=part.message_id or ""):
                 already_approved.add(name)
             elif refusal is None:
@@ -184,8 +268,9 @@ async def _instructions(ctx, part, loaded, messages):
     bodies = {}
     if allowed or approvals:
         registry, snapshot = await _explicit_snapshot(ctx)
+        if allowed:
+            bodies = await _load_pinned(ctx, part, allowed, registry, snapshot)
         if snapshot is not None and snapshot.available:
-            bodies = await _load_pinned(ctx, part, allowed, registry, snapshot) if allowed else {}
             pending = {}
             for name in approvals:
                 selected = snapshot.selection(name)

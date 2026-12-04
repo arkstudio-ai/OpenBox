@@ -29,7 +29,6 @@ from agent.model.adapter import (
     is_run_revoked,
     joined_system,
     message_images,
-    parse_tool_arguments,
     provider_http_error,
     sent_tool_choice,
     settle_finish,
@@ -997,12 +996,7 @@ class ResponsesAdapter:
                         "native function call lacks an ordered authorization decision"
                     )
                 calls.append({
-                    "type": "tool_call",
-                    "tool": tc["name"],
-                    "wire_tool": tc["name"],
-                    "args": parse_tool_arguments(tc["args"]),
-                    "arguments_raw": tc["args"],
-                    "call_id": call_id,
+                    **tool_call_event(tc["name"], tc["args"], call_id, None),
                     "stream_seq": decision.stream_seq,
                     "native_same_response_executable": (
                         decision.same_response_executable

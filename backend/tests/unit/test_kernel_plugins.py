@@ -127,6 +127,7 @@ def test_a_registry_without_a_required_plugin_does_not_start(dropped, role):
     ("approval_interactions", "assistant.permission_requests", "durable permission requests"),
     ("approval_interactions", "notifications.approvals", "notices of waiting approvals"),
     ("answer_interpreters", "assistant.placement", "answer interpreters"),
+    ("recovery_hooks", "billing.image_settlements", "delivered image charges"),
     ("tool_wrappers", "assistant.budget.deadline", "tool stages"),
     ("agent_choices", "assistant.plans", "plan decision"),
     ("follow_throughs", "assistant.follow_through", "follow-through"),

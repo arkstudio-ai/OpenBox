@@ -487,7 +487,11 @@ def test_browser_guidance_tracks_the_scoped_skill_across_model_families(consiste
     for model in MODELS:
         available = S.compose_system_prompt(model, browser_skill_available=True, **options)
         absent = S.compose_system_prompt(model, browser_skill_available=False, **options)
-        assert 'skill("dev-browser")' in available
+        if on_demand:
+            assert available == absent
+            assert "consult the current Skill catalogue" in available
+        else:
+            assert 'skill("dev-browser")' in available
         assert "dev-browser" not in absent
         # Trinity's family prompt has a single tool-first line and no browser manual.
         if unified or MODELS[model] != "trinity":
@@ -498,14 +502,15 @@ def test_browser_guidance_tracks_the_scoped_skill_across_model_families(consiste
 
 
 @pytest.mark.parametrize("state_of_skill", ["missing", "denied", "explicit_only", "installed"])
-async def test_browser_guidance_in_routed_requests(state_of_skill, state, monkeypatch, tmp_path):
+@pytest.mark.parametrize("on_demand", [False, True])
+async def test_browser_guidance_in_routed_requests(state_of_skill, on_demand, state, monkeypatch, tmp_path):
     from tests.replay import harness
 
     flags = "disable-model-invocation: true\n" if state_of_skill == "explicit_only" else ""
     body = f"---\nname: dev-browser\ndescription: A browser workflow\n{flags}---\nBrowser instructions."
     case = {
         "skills": {} if state_of_skill == "missing" else {"dev-browser": body},
-        "config": {"tool_exposure": "legacy_eager",
+        "config": {"tool_exposure": "legacy_eager", "agent_tuning": {"browser_prompt_on_demand": on_demand},
                    "permission": {"skill": {"dev-browser": "deny" if state_of_skill == "denied" else "allow"}}},
         "turns": [{"user": "Research the browser workflow.", "replies": [
             {"tool_calls": [{"id": "browser_workflow", "name": "skill", "arguments": {"skill": "dev-browser"}}]},
@@ -517,7 +522,14 @@ async def test_browser_guidance_in_routed_requests(state_of_skill, state, monkey
     for request in observed["requests"]:
         system = [m for m in request["body"]["messages"] if m["role"] in {"system", "developer"}]
         assert system
-        assert ('skill("dev-browser")' in str(system)) is (state_of_skill == "installed")
+        if on_demand:
+            assert "consult the current Skill catalogue" in str(system)
+            assert 'skill("dev-browser")' not in str(system)
+        else:
+            assert ('skill("dev-browser")' in str(system)) is (state_of_skill == "installed")
+    receipt = observed["requests"][1]["body"]["messages"]
+    tool_results = [m.get("content") for m in receipt if m["role"] == "tool"]
+    assert ("Browser instructions." in str(tool_results)) is (state_of_skill == "installed")
 
 async def test_deferred_browser_request_can_search_permitted_workflows_without_naming_an_unseen_one(
     state, monkeypatch, tmp_path,

@@ -347,14 +347,19 @@ async def test_pin_detects_changed_inline_reference_and_new_same_name_winner(mon
     async def allow(*args, **kwargs):
         if not allowed:
             return ToolResult(title="Denied", output="Denied", metadata={"blocked": True})
-    ctx = ToolContext(session_id="session", user_id="owner", available_tools=frozenset({"skill"}), _authorize_tool=allow)
+    ctx = ToolContext(session_id="session", run_id="run", run_generation=1, user_id="owner", available_tools=frozenset({"skill"}), _authorize_tool=allow)
     user = MessageWithParts(id="input", session_id="session", role="user", parts=[TextPart(
         text="Go", origin="human", origin_ref={"actor_user_id": "owner", "selected_skills": ["guide"]})])
     projection = SelectedSkillProjection()
     async def project():
         return (await projection.project([user], ctx=ctx))[0].parts[-1].text
 
-    assert "Original reference" in await project()
+    original = await project()
+    assert "Original reference" in original
+    output = directory / "run-output.txt"
+    output.write_text("work file")
+    assert await project() == original
+    output.unlink()
     allowed = False
     denied = await project()
     assert "Original reference" not in denied and "An honest guide" not in denied

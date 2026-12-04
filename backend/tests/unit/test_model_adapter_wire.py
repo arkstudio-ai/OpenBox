@@ -711,23 +711,27 @@ def _assert_failed_before_dispatch(result):
 
 @pytest.mark.parametrize("raw", ["", "{", "null", "[]", '"text"', '{"value":NaN}'])
 @pytest.mark.parametrize("route", ["chat", "responses", "native"])
-async def test_invalid_final_batch_never_dispatches_its_valid_first_call(monkeypatch, route, raw):
-    args = ["{}", raw]
+async def test_completed_response_isolates_invalid_argument_object(monkeypatch, route, raw):
+    args = ['{"marker":"ok"}' if route == "native" else '{"path":"ok"}', raw]
     if route == "chat":
         reply = [_chunk({"tool_calls": [{"index": i, "id": f"c{i}", "type": "function",
                                           "function": {"name": "read", "arguments": value}}]})
                  for i, value in enumerate(args)]
         result = await _run_litellm({**LITELLM_CASES["qwen_reasoning_text"],
-                                     "reply": [*reply, _chunk({}, "tool_calls")]}, monkeypatch)
+                                     "tools": True, "reply": [*reply, _chunk({}, "tool_calls")]}, monkeypatch)
     else:
         calls = [{"type": "function_call", "id": f"fc_{i}", "call_id": f"c{i}",
-                  "name": "bash", "arguments": value} for i, value in enumerate(args)]
+                  "name": "bash" if route == "native" else "read", "arguments": value} for i, value in enumerate(args)]
         if route == "native":
             result = await _run_native("native_success", monkeypatch, lines=_sse(CREATED, _end(calls)))
-            assert ["supported", "request_completed"] not in result["recorded"]
+            assert ["supported", "request_completed"] in result["recorded"]
         else:
             result = await _play(monkeypatch, _end(calls))
-    _assert_failed_before_dispatch(result)
+    good, refused = [event for event in result["events"] if event["type"] == "tool_call"]
+    assert good["call_id"] == "c0" and not good.get("invalid")
+    assert refused["call_id"] == "c1" and refused["malformed_arguments"] and refused["invalid"]
+    assert refused["arguments_raw"] == raw
+    assert result["events"][-1]["reason"] == "tool_calls"
 
 
 async def test_terminal_tool_arguments_complete_a_prefix_once(monkeypatch):

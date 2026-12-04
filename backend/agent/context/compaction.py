@@ -1231,7 +1231,7 @@ async def _stale_skill_workspace(session_id: str, user_id: str | None) -> str | 
         tuning = get_config().agent_tuning
     except Exception:
         return None
-    if not tuning.prune_stale_skill_copies or not tuning.workspaces:
+    if not tuning.prune_stale_skill_copies or tuning.workspace_scope("prune_stale_skill_copies") == "all":
         return None
     try:
         from session.session import get_session

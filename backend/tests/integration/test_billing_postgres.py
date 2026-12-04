@@ -27,7 +27,7 @@ from session.session import create_session
 
 
 def create_migrated_schema(connection):
-    billing_tables = {"credit_balances", "credit_ledger", "payment_orders", "usage_events", "billing_subscriptions", "payment_order_requests", "desktop_activations", "pricing_rules"}
+    billing_tables = {"image_charge_reservations", "credit_balances", "credit_ledger", "payment_orders", "usage_events", "billing_subscriptions", "payment_order_requests", "desktop_activations", "pricing_rules"}
     base.Base.metadata.create_all(connection, tables=[
         table for table in base.Base.metadata.sorted_tables if table.name not in billing_tables
     ])
@@ -35,6 +35,7 @@ def create_migrated_schema(connection):
     migration = import_module("db.migrations.versions.a8c0e2f4b6d9_credit_billing")
     with Operations.context(MigrationContext.configure(connection)):
         migration.upgrade()
+        import_module("db.migrations.versions.im24a7c9e31f_image_charge_reservations").upgrade()
         import_module("db.migrations.versions.b9d1f3a5c7e9_subscription_plans").upgrade()
         import_module("db.migrations.versions.c0e2f4a6b8d0_payment_request_aliases").upgrade()
         import_module("db.migrations.versions.d1f3a5b7c9e1_cancel_uncreated_orders").upgrade()
@@ -224,3 +225,163 @@ async def test_uncreated_cancellation_keeps_timezone_and_cannot_overwrite_a_raci
         saved = await db.get(PaymentOrder, order.id)
         assert saved.status == "paid" and order_view(saved)["reconcile_required"] is False
         assert (await db.get(CreditBalance, user["default_workspace_id"])).balance == 10
+
+
+@pytest.mark.parametrize("limiting", ["balance", "session_cap"])
+async def test_image_reservations_across_workers_and_idempotent_partial_settlement(postgres, monkeypatch, limiting):
+    from contextlib import asynccontextmanager
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from billing import credit_cap, image_charges, media
+    from billing.subscriptions import ensure_period_allowance
+    from db.models.billing import ImageChargeReservation, UsageEvent
+    from db.models.file_asset import FileAsset
+    from image.assets import set_reserved_image_status
+
+    @asynccontextmanager
+    async def worker_local_lock(_key):
+        # Independent processes share only PostgreSQL's balance and session locks.
+        yield
+
+    monkeypatch.setattr(media, "_workspace_lock", worker_local_lock)
+    monkeypatch.setattr(credit_cap, "_session_lock", worker_local_lock)
+    user, session = await new_account()
+    ctx = SimpleNamespace(user_id=user["id"], workspace_id=user["default_workspace_id"], session_id=session.id)
+    if limiting == "balance":
+        # Different sessions compete for one wallet on separate DB connections.
+        sessions = [session, *(await asyncio.gather(*(create_session(user_id=user["id"], title="Parallel")
+                                                     for _ in range(2))))]
+    else:
+        # Only the session cap serializes these shadow-mode requests.
+        monkeypatch.setenv("BILLING_MODE", "shadow")
+        sessions = [session] * 3
+    price = media.quote_image("gpt-image-2", 2).credits
+    async with base.get_db_session() as db:
+        from billing.service import lock_balance
+        account = await lock_balance(db, ctx.workspace_id)
+        await ensure_period_allowance(db, account)
+        account.balance = price if limiting == "balance" else price * 4
+        for i in range(6):
+            db.add(FileAsset(id=f"img{i}", user_id=ctx.user_id, workspace_id=ctx.workspace_id,
+                session_id=sessions[i // 2].id, name=f"{i}.png", oss_key=f"images/{i}.png", mime="image/png",
+                size=0, status="generating", source="agent", created_at=datetime.now(timezone.utc)))
+    if limiting == "session_cap":
+        await credit_cap.set_cap(session.id, price)
+    pairs = [[f"img{i}", f"img{i+1}"] for i in (0, 2, 4)]
+    result = await asyncio.gather(*(image_charges.reserve(SimpleNamespace(**{**vars(ctx), "session_id": sess.id}),
+                                   "image:"+assets[0], assets, "gpt-image-2", None)
+                                  for sess, assets in zip(sessions, pairs)), return_exceptions=True)
+    assert sum(r is None for r in result) == 1
+    refused = BillingError if limiting == "balance" else credit_cap.CreditCapExceeded
+    assert all(isinstance(r, refused) for r in result if r is not None)
+    winner = result.index(None)
+    first, second = pairs[winner]
+    ctx.session_id = sessions[winner].id
+    async with base.get_db_session() as db:
+        rejected = await db.get(FileAsset, first)
+    await set_reserved_image_status([rejected], "rejected", ctx=None, expected={"generating"})
+    async with base.get_db_session() as db:
+        assert await media.workspace_in_flight(db, ctx.workspace_id) == price
+        ready = await db.get(FileAsset, second)
+        ready.status, ready.size = "ready", 40
+        hold = await db.get(ImageChargeReservation, "image:"+first)
+        hold.check_after = datetime.now(timezone.utc) - timedelta(seconds=1)
+    kwargs = dict(key="image:"+first, workspace_id=ctx.workspace_id, user_id=ctx.user_id, session_id=ctx.session_id,
+                  model_id="gpt-image-2", count=1)
+    await asyncio.gather(image_charges.ImageChargeRecovery().recover(), media.settle_image(**kwargs),
+                         media.settle_image(**kwargs))
+    async with base.get_db_session() as db:
+        events = list(await db.scalars(select(UsageEvent).where(UsageEvent.idempotency_key == kwargs["key"])))
+        assert len(events) == 1 and events[0].credits == price / 2
+        debits = await db.scalar(select(func.count(CreditLedger.id)).where(CreditLedger.reference_id == events[0].id))
+        assert debits == (1 if limiting == "balance" else 0)
+        assert await media.workspace_in_flight(db, ctx.workspace_id) == 0
+
+
+async def test_image_cannot_consume_cap_while_video_is_committing_its_quote(postgres, monkeypatch):
+    from contextlib import asynccontextmanager
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from billing import credit_cap, image_charges, media
+    from db.models.video_job import VideoJob
+
+    @asynccontextmanager
+    async def independent_worker(_key):
+        yield
+
+    monkeypatch.setattr(credit_cap, "_session_lock", independent_worker)
+    monkeypatch.setenv("BILLING_MODE", "shadow")
+    user, session = await new_account()
+    ctx = SimpleNamespace(user_id=user["id"], workspace_id=user["default_workspace_id"], session_id=session.id)
+    price = media.quote_image("gpt-image-2", 1).credits
+    await credit_cap.set_cap(ctx.session_id, price)
+    entered, commit = asyncio.Event(), asyncio.Event()
+
+    async def video_writer():
+        async with credit_cap.reserve(ctx.session_id, step="generation", credits=price):
+            entered.set()
+            await commit.wait()
+            now = datetime.now(timezone.utc)
+            async with base.get_db_session() as db:
+                db.add(VideoJob(id=ascending("video"), user_id=ctx.user_id, session_id=ctx.session_id,
+                    kind="segment", idempotency_key="quoted-shot", request_hash="h", status="submitting",
+                    request_data={"billing_quote": {"credits": str(price)}}, result_data={},
+                    attempt=0, created_at=now, updated_at=now))
+
+    writer = asyncio.create_task(video_writer())
+    await asyncio.wait_for(entered.wait(), 5)
+    image = asyncio.create_task(image_charges.reserve(ctx, "image:other", ["other"], "gpt-image-2", None))
+    try:
+        # Wait until the independent image connection is actually queued on
+        # the same advisory lock, so this cannot pass on scheduler ordering.
+        await wait_for_media_advisory_lock()
+        assert not image.done()
+    finally:
+        commit.set()
+        await writer
+        result, = await asyncio.gather(image, return_exceptions=True)
+    assert isinstance(result, credit_cap.CreditCapExceeded)
+
+
+async def wait_for_media_advisory_lock():
+    for _ in range(100):
+        async with base.get_db_session() as db:
+            waiting = await db.scalar(text("""
+                SELECT count(*) FROM pg_locks l
+                JOIN pg_stat_activity a ON a.pid = l.pid
+                WHERE NOT l.granted AND l.locktype = 'advisory'
+                  AND a.datname = current_database()
+                  AND a.query LIKE '%pg_advisory_xact_lock%'"""))
+        if waiting:
+            return
+        await asyncio.sleep(.01)
+    pytest.fail("Independent PostgreSQL connection did not wait on the reservation lock")
+
+
+async def test_settlement_cannot_disappear_between_cap_reads(postgres, monkeypatch):
+    from types import SimpleNamespace
+    from billing import credit_cap, image_charges, media
+    monkeypatch.setenv("BILLING_MODE", "shadow")
+    user, session = await new_account()
+    ctx = SimpleNamespace(user_id=user["id"], workspace_id=user["default_workspace_id"], session_id=session.id)
+    amount = media.quote_image("gpt-image-2", 1).credits
+    await credit_cap.set_cap(session.id, amount)
+    await image_charges.reserve(ctx, "image:paid", ["ready-output"], "gpt-image-2", None)
+    summing_holds, finish_read = asyncio.Event(), asyncio.Event()
+    real = image_charges.in_flight
+    async def between_reads(*args, **kwargs):
+        summing_holds.set()  # The settled total has already been read.
+        await finish_read.wait()
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(image_charges, "in_flight", between_reads)
+    admission = asyncio.create_task(credit_cap.guard(session.id, step="another", credits=amount))
+    await asyncio.wait_for(summing_holds.wait(), 5)
+    settlement = asyncio.create_task(media.settle_image(key="image:paid", model_id="gpt-image-2", count=1, **vars(ctx)))
+    try:
+        await wait_for_media_advisory_lock()
+        assert not settlement.done()
+    finally:
+        finish_read.set()
+        result, _ = await asyncio.gather(admission, settlement, return_exceptions=True)
+    assert isinstance(result, credit_cap.CreditCapExceeded)
+    assert await settlement == amount

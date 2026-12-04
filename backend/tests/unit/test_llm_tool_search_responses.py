@@ -939,7 +939,8 @@ async def test_real_responses_adapter_wire_stream_and_usage_contract(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_real_native_stream_waits_for_reveal_before_public_tool_call(monkeypatch):
+@pytest.mark.parametrize("args", ['{"marker":"ok"}', "{"])
+async def test_real_native_stream_waits_for_reveal_before_public_tool_call(monkeypatch, args):
     _catalog, native_plan = _native_plan(deferred=("read",))
     deferred = _deferred_definition(native_plan, "read")
     import json
@@ -983,7 +984,7 @@ async def test_real_native_stream_waits_for_reveal_before_public_tool_call(monke
                 "type": "function_call",
                 "call_id": "call_stream",
                 "name": "read",
-                "arguments": '{"marker":"ok"}',
+                "arguments": args,
             },
         },
         {
@@ -1041,7 +1042,10 @@ async def test_real_native_stream_waits_for_reveal_before_public_tool_call(monke
         "tool_call",
         "finish",
     ]
-    assert events[3]["args"] == {"marker": "ok"}
+    if args == "{":
+        assert events[3]["malformed_arguments"] and events[3]["invalid"]
+    else:
+        assert events[3]["args"] == {"marker": "ok"}
     assert events[3]["stream_seq"] == 3
 
 

@@ -26,6 +26,15 @@ def test_retired_sandbox_selection_is_rejected(monkeypatch):
         OpenBoxConfig(**_apply_env_overrides({}))
 
 
+@pytest.mark.parametrize(("value", "expected"), [("", "wuying"), ("  ", "wuying"),
+                                                (" Wuying ", "wuying"), (" DOCKER ", "docker")])
+def test_sandbox_env_preserves_file_choice_or_normalizes_known_provider(monkeypatch, value, expected):
+    from core.config import _apply_env_overrides
+
+    monkeypatch.setenv("SANDBOX_PROVIDER", value)
+    assert OpenBoxConfig(**_apply_env_overrides({"sandbox_provider": "wuying"})).sandbox_provider == expected
+
+
 def test_redis_config_defaults():
     config = OpenBoxConfig()
     assert "redis://" in config.redis_url

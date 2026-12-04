@@ -100,6 +100,9 @@ class SandboxCatalogueSkillProvider:
                 _, availability, payload = observed
             else:
                 state = await get_state()
+                if getattr(state, "access_denied", False) is True:
+                    self._states.pop(scope.user_scope(), None)
+                    raise SkillScopeMismatch("Desktop refused access to its Skill catalogue")
                 availability = getattr(state, "availability", "unavailable")
                 if getattr(state, "skills_confirmed", False) is True:
                     availability = "available"
@@ -250,9 +253,18 @@ class SandboxCatalogueSkillProvider:
         expected_dir = str(locator.get("install_dir") or "")
         if loaded_name != candidate.name or (expected_dir and loaded_dir and loaded_dir != expected_dir):
             raise SkillSnapshotStale("Sandbox Skill identity changed after selection")
+        detail_digest = payload.get("package_digest")
+        if detail_digest and locator.get("package_digest") and locator["package_digest"] != detail_digest:
+            raise SkillSnapshotStale("Sandbox Skill package changed while loading")
         current = await self._read(scope)
         if not current.complete or current.revision != revision:
             raise SkillSnapshotStale("Sandbox Skill catalogue changed while loading")
+        metadata = dict(payload)
+        members = metadata.get("package_members")
+        if (not detail_digest or locator.get("package_digest") != detail_digest or not isinstance(members, dict)
+                or not all(isinstance(path, str) and len(path) == 64 and isinstance(digest, str) and len(digest) == 64
+                           for path, digest in members.items())):
+            metadata.pop("package_members", None)
         content = str(payload.get("content") or "")
         return SkillDefinition(
             name=loaded_name,
@@ -261,7 +273,7 @@ class SandboxCatalogueSkillProvider:
             content=content,
             base_dir=str(payload.get("base_dir") or ""),
             files=tuple(str(item) for item in (payload.get("files") or [])[:50]),
-            metadata=dict(payload),
+            metadata=metadata,
             **catalogue_policy(payload),
         )
 

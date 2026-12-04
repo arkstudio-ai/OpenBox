@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 
-from api.v1.activity import session_activity
+from api.v1.activity import has_pending_work, session_activity
 from api.v1.deps import load_session_row, require_scope
 from api.v1.errors import ApiError
 from api.v1.ids import assistant_turn_id, internal_id, public_id
@@ -98,18 +98,23 @@ async def _precheck_credits(workspace_id: str) -> None:
         raise ApiError(402, exc.code, str(exc)) from exc
 
 
-async def _accepted_item(session_id: str, user_id: str, client_message_id: str | None):
+async def _accepted_item(session_id: str, user_id: str, client_message_id: str | None, *, db=None):
     """The inbox row an earlier send with this client id created, if any."""
     if not client_message_id:
         return None
+    query = select(AgentInboxItem).where(AgentInboxItem.user_id == user_id, AgentInboxItem.session_id == session_id,
+                                        AgentInboxItem.client_id == client_message_id)
+    if db is not None:
+        return await db.scalar(query)
     async with get_db_session() as db:
-        return await db.scalar(
-            select(AgentInboxItem).where(
-                AgentInboxItem.user_id == user_id,
-                AgentInboxItem.session_id == session_id,
-                AgentInboxItem.client_id == client_message_id,
-            ).limit(1)
-        )
+        return await db.scalar(query)
+
+
+async def _replay_response(accepted, text, attachments, row):
+    if accepted.prompt != text or list(accepted.attachments or []) != attachments:
+        raise ApiError(409, "DUPLICATE_CLIENT_MESSAGE_ID", "client_message_id is already bound to different input")
+    user_message_id = accepted.message_id or await _wait_for_user_message(accepted.id, row.user_id, row.id)
+    return _accepted_response(row.id, user_message_id)
 
 
 async def _wait_for_user_message(item_id: str, user_id: str, session_id: str) -> str | None:
@@ -144,7 +149,7 @@ async def send_message(
     from agent.inbox import (
         InboxAttachmentError,
         InboxIdempotencyConflict,
-        accept_inbox_item,
+        accept_inbox_item_locked,
         wake_inbox_session,
     )
     from agent.model.resolve import resolve as resolve_model
@@ -160,40 +165,40 @@ async def send_message(
     attachments = [internal_id(item, "asset") for item in body.attachments]
     accepted = await _accepted_item(row.id, row.user_id, body.client_message_id)
     if accepted is not None:
-        if accepted.prompt != body.text or list(accepted.attachments or []) != attachments:
-            raise ApiError(
-                409, "DUPLICATE_CLIENT_MESSAGE_ID",
-                "client_message_id is already bound to different input",
-            )
-        user_message_id = accepted.message_id or await _wait_for_user_message(
-            accepted.id, row.user_id, row.id,
-        )
-        return _accepted_response(row.id, user_message_id)
+        return await _replay_response(accepted, body.text, attachments, row)
 
-    if row.status in ACTIVE_STATUSES or (await session_activity(row.id)).busy:
+    if row.status in ACTIVE_STATUSES:
         raise ApiError(409, "SESSION_BUSY", "session is busy, wait for idle or abort it first")
-    await _precheck_credits(row.workspace_id)
-    await _check_key_concurrency(identity)
-    from billing.credit_cap import parse_max_credits, set_cap
-
-    max_credits = parse_max_credits(body.max_credits)
-
-    model, _ = resolve_model(row.model, get_config(), context=f"v1 session {row.id}")
+    # Balance preflight takes the account lock, which precedes the media cap
+    # and Session locks. A concurrent replay must still get its original receipt.
+    refusal = None
     try:
-        receipt = await accept_inbox_item(
-            session_id=row.id,
-            user_id=row.user_id,
-            delivery="followup",
-            prompt=body.text,
-            attachments=attachments,
-            client_id=body.client_message_id,
-            agent=row.agent or None,
-            model=model,
-            video_model=row.video_model or None,
-            video_resolution=row.video_resolution or None,
-            variant=row.variant,
-            output_format=None,
-        )
+        await _precheck_credits(row.workspace_id)
+        await _check_key_concurrency(identity)
+    except ApiError as exc:
+        refusal = exc
+    from billing.credit_cap import lock_reservation, parse_max_credits, set_cap_locked
+    from session.agent_event_log import prepare_agent_event_write
+
+    try:
+        async with get_db_session() as db:
+            await lock_reservation(db, row.id)
+            owner = await prepare_agent_event_write(db, session_id=row.id, user_id=row.user_id, run_fence=None)
+            accepted = await _accepted_item(row.id, row.user_id, body.client_message_id, db=db)
+            if accepted is None:
+                if owner.status in ACTIVE_STATUSES or await has_pending_work(db, owner.id):
+                    raise ApiError(409, "SESSION_BUSY", "session is busy, wait for idle or abort it first")
+                if refusal is not None:
+                    raise refusal
+                model, _ = resolve_model(owner.model, get_config(), context=f"v1 session {owner.id}")
+                receipt = await accept_inbox_item_locked(
+                    db, owner, delivery="followup", prompt=body.text, attachments=attachments,
+                    client_id=body.client_message_id, agent=owner.agent or None, model=model,
+                    video_model=owner.video_model or None, video_resolution=owner.video_resolution or None,
+                    variant=owner.variant, resume_paused=False,
+                )
+                if receipt.created:
+                    set_cap_locked(owner, parse_max_credits(body.max_credits))
     except InboxIdempotencyConflict as exc:
         raise ApiError(409, "DUPLICATE_CLIENT_MESSAGE_ID", str(exc)) from exc
     except InboxAttachmentError as exc:
@@ -201,9 +206,8 @@ async def send_message(
     except ValueError as exc:
         raise ApiError(400, "INVALID_REQUEST", str(exc)) from exc
 
-    if receipt.created:
-        # The cap belongs to this request only: a prompt without one clears it.
-        await set_cap(row.id, max_credits)
+    if accepted is not None:
+        return await _replay_response(accepted, body.text, attachments, row)
     if receipt.state == "accepted":
         await wake_inbox_session(row.id, row.user_id)
     user_message_id = receipt.message_id or await _wait_for_user_message(

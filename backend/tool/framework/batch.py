@@ -65,17 +65,26 @@ def canonical_batch_calls(calls, lookup, wire_names=None):
         yield from _child_calls(((inv.tool, inv.parameters) for inv in invocations), children)
 
 
+def check_response_batch(calls, lookup, wire_names=None) -> tuple[ToolResult | None, dict[int, ToolResult]]:
+    """Apply aggregate limits to executable members, reporting malformed batch slots separately."""
+    members = []
+    invalid_calls = {}
+    for index, call in enumerate(calls):
+        try:
+            members.extend(canonical_batch_calls((call,), lookup, wire_names))
+        except ValidationError:
+            invalid_calls[index] = ToolResult(
+                title="Invalid input for batch",
+                output="Expected 1 to 25 invocations with a tool name and an optional parameters object.",
+                metadata={"error": True, "blocked": True, "failure_code": "invalid_batch_arguments"},
+            )
+    return _check_members(members), invalid_calls
+
+
 def batch_rejection(calls, lookup, wire_names=None) -> ToolResult | None:
-    """Check the whole response, including the policies of explicitly bound tools."""
-    try:
-        members = list(canonical_batch_calls(calls, lookup, wire_names))
-    except ValidationError:
-        return ToolResult(
-            title="Invalid input for batch",
-            output="Expected 1 to 25 invocations with a tool name and an optional parameters object.",
-            metadata={"error": True, "blocked": True, "failure_code": "invalid_batch_arguments"},
-        )
-    return _check_members(members)
+    """A single refusal for callers validating one indivisible batch."""
+    aggregate, invalid = check_response_batch(calls, lookup, wire_names)
+    return aggregate or next(iter(invalid.values()), None)
 
 
 def check_batch_children(calls, lookup) -> ToolResult | None:

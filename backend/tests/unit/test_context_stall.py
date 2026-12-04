@@ -159,8 +159,10 @@ def test_native_and_fallback_have_separate_proofs_and_legacy_rows_break_the_stre
     assert not detector.observe(1000, proof)
 
 
-@pytest.mark.parametrize("advances", [False, True])
-async def test_the_loop_only_stops_equal_size_steps_when_the_model_sees_no_progress(monkeypatch, advances):
+@pytest.mark.parametrize("advances,limit,error_code", [
+    (False, 200, "CONTEXT_STALLED"), (True, 200, None), (True, 1, "STEP_LIMIT_REACHED"),
+])
+async def test_loop_persists_terminal_reason_and_continues_while_progressing(monkeypatch, advances, limit, error_code):
     # A flat usage count is normal while equivalent-size new results arrive.
     import asyncio
     from unittest.mock import AsyncMock
@@ -183,6 +185,11 @@ async def test_the_loop_only_stops_equal_size_steps_when_the_model_sees_no_progr
     config = get_config().model_copy(deep=True)
     config.compaction.auto = False
     monkeypatch.setattr("core.config.get_config", lambda: config)
+
+    monkeypatch.setattr(loop, "MAX_RUN_STEPS", limit)
+    # This test owns a single-connection SQLite database. Keep background stop
+    # polling out of its transactions; the run still enforces the real fence.
+    monkeypatch.setattr("agent.driver.ABORT_POLL_SECONDS", 60)
 
     # kv_store is migration-owned, not part of ORM create_all in the fixture.
     async with get_db_session() as db:
@@ -217,9 +224,16 @@ async def test_the_loop_only_stops_equal_size_steps_when_the_model_sees_no_progr
     if loop._background_tasks:
         await asyncio.gather(*list(loop._background_tasks))
 
-    assert calls == STALL_STEPS + (2 if advances else 1)
+    assert calls == min(limit, STALL_STEPS + (2 if advances else 1))
     errors = [data["error"] for event, data in events if event == SESSION_ERROR]
-    assert [error["code"] for error in errors] == ([] if advances else ["CONTEXT_STALLED"])
+    assert [error["code"] for error in errors] == ([error_code] if error_code else [])
+    from session.session import get_messages
+    history = await get_messages(session.id, user_id=user["id"])
+    terminal = [m for m in history if m.role == "assistant"][-1]
+    if error_code:
+        assert terminal.finish == "error" and terminal.error == errors[0]
+    else:
+        assert terminal.finish == "stop" and terminal.error is None
 
 
 async def test_restore_reads_only_persisted_proof_in_the_owned_session(state):

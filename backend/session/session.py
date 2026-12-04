@@ -1292,6 +1292,21 @@ async def create_assistant_message(
     step_start: StepStartPart | None = None,
 ) -> MessageInfo:
     """Create a message and optional initial step in one fenced transaction."""
+    from session.agent_event_log import prepare_agent_event_write
+
+    async with get_db_session() as db:
+        session_row = await prepare_agent_event_write(db, session_id=session_id, user_id=user_id, run_fence=run_fence)
+        return await create_assistant_message_locked(db, session_row, parent_id, model_id=model_id, agent=agent,
+            run_fence=run_fence, step_start=step_start)
+
+
+async def create_assistant_message_locked(db, session_row, parent_id, *, model_id=None, agent=None,
+                                          run_fence=None, step_start=None, finish=None) -> MessageInfo:
+    """Append under the owning Session lock and publish only after commit."""
+    from question.runtime import _after_commit
+    from session.agent_event_log import append_message_events_locked, append_part_event_locked, ensure_surface_seed_locked
+
+    session_id, user_id = session_row.id, session_row.user_id
     if step_start is not None and (
         not isinstance(step_start, StepStartPart)
         or step_start.session_id != session_id or step_start.message_id
@@ -1305,60 +1320,48 @@ async def create_assistant_message(
         session_id=session_id,
         role="assistant",
         parent_id=parent_id,
+        finish=finish,
         model_id=model_id,
         agent=agent,
     )
 
-    async with get_db_session() as db:
-        from session.agent_event_log import (
-            append_message_events_locked,
-            append_part_event_locked,
-            ensure_surface_seed_locked,
-            prepare_agent_event_write,
-        )
-
-        session_row = await prepare_agent_event_write(
-            db,
-            session_id=session_id,
-            user_id=user_id,
-            run_fence=run_fence,
-        )
-        await ensure_surface_seed_locked(db, session_row)
-        msg_row = MessageORM(
-            id=msg_id,
-            session_id=session_id,
-            user_id=user_id,
-            role="assistant",
-            summary=False,
-            parent_id=parent_id,
-            model_id=model_id,
-            agent=agent,
-            created_at=now,
-        )
-        db.add(msg_row)
-        await record_projection_in_tx(db, session_id, user_id, "message.committed",
-            {"message": info.model_dump(mode="json"), "operation": "created"}, message_id=msg_id)
+    await ensure_surface_seed_locked(db, session_row)
+    msg_row = MessageORM(
+        id=msg_id,
+        session_id=session_id,
+        user_id=user_id,
+        role="assistant",
+        summary=False,
+        parent_id=parent_id,
+        finish=finish,
+        model_id=model_id,
+        agent=agent,
+        created_at=now,
+    )
+    db.add(msg_row)
+    await record_projection_in_tx(db, session_id, user_id, "message.committed",
+        {"message": info.model_dump(mode="json"), "operation": "created"}, message_id=msg_id)
+    await db.flush()
+    await append_message_events_locked(
+        db,
+        session_row,
+        msg_row,
+        operation="created",
+        run_fence=run_fence,
+    )
+    if step_start is not None:
+        from session.agent_event_log import json_safe_copy, sanitize_public_part_data
+        step_start.message_id = msg_id
+        part_dict = json_safe_copy(sanitize_public_part_data(public_part_data(step_start.model_dump())))
+        part_row = PartORM(id=step_start.id, message_id=msg_id, session_id=session_id,
+            user_id=user_id, type=step_start.type, data=part_dict, created_at=now)
+        db.add(part_row)
         await db.flush()
-        await append_message_events_locked(
-            db,
-            session_row,
-            msg_row,
-            operation="created",
-            run_fence=run_fence,
-        )
-        if step_start is not None:
-            from session.agent_event_log import json_safe_copy, sanitize_public_part_data
-            step_start.message_id = msg_id
-            part_dict = json_safe_copy(sanitize_public_part_data(public_part_data(step_start.model_dump())))
-            part_row = PartORM(id=step_start.id, message_id=msg_id, session_id=session_id,
-                user_id=user_id, type=step_start.type, data=part_dict, created_at=now)
-            db.add(part_row)
-            await db.flush()
-            await append_part_event_locked(db, session_row, part_row, msg_row,
-                operation="created", run_fence=run_fence)
-            await record_projection_in_tx(db, session_id, user_id, "part.committed",
-                {"part": part_dict, "operation": "created"}, message_role=msg_row.role,
-                message_id=msg_id, part_id=step_start.id)
+        await append_part_event_locked(db, session_row, part_row, msg_row,
+            operation="created", run_fence=run_fence)
+        await record_projection_in_tx(db, session_id, user_id, "part.committed",
+            {"part": part_dict, "operation": "created"}, message_role=msg_row.role,
+            message_id=msg_id, part_id=step_start.id)
 
     # Publish MESSAGE_CREATED so frontend creates the message entry
     # before subsequent part.created / text_delta events arrive
@@ -1372,6 +1375,7 @@ async def create_assistant_message(
         created_at=id_to_iso(msg_id),
         parent_id=parent_id,
         model=model_id,
+        finish=finish,
         agent=agent,
     )
     payload = {
@@ -1381,9 +1385,13 @@ async def create_assistant_message(
     }
     if run_fence is not None:
         payload["generation"] = run_fence[2]
-    bus.publish(MESSAGE_CREATED, payload)
-    if step_start is not None:
-        _publish_part(step_start, is_new=True, user_id=user_id, run_fence=run_fence)
+
+    def publish():
+        bus.publish(MESSAGE_CREATED, payload)
+        if step_start is not None:
+            _publish_part(step_start, is_new=True, user_id=user_id, run_fence=run_fence)
+
+    _after_commit(db, publish)
 
     return info
 

@@ -458,6 +458,71 @@ async def test_polling_pauses_after_the_inline_budget(env):
     assert "polling_paused=true" in result.output
 
 
+@pytest.mark.parametrize("cancel_count", [1, 2])
+async def test_cancellation_during_ims_submit_preserves_receipt(env, monkeypatch, cancel_count):
+    import asyncio
+    started, acknowledge = asyncio.Event(), asyncio.Event()
+    async def submit(**kwargs):
+        started.set()
+        await acknowledge.wait()
+        return await env[1].submit(**kwargs)
+    monkeypatch.setattr(vc.ims_client, "submit_media_producing_job", submit)
+    ctx, asset = await _user_with_asset()
+    args = VideoComposeArgs(action="submit", timeline=_timeline(asset), idempotency_key="interrupt")
+    turn = asyncio.create_task(execute_compose(args, ctx))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        for _ in range(cancel_count):
+            turn.cancel()
+            await asyncio.sleep(0)
+    finally:
+        acknowledge.set()
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    result = await vc.video_compose_tool.interrupted_receipt(args.model_dump(), ctx, "part")
+    job = await vc.video_jobs.owned_job(result.metadata["job_id"], ctx, "compose")
+    assert job.provider_task_id == "ims-1" and job.status == "in_progress"
+    assert (await execute_compose(args, ctx)).metadata["job_id"] == job.id
+    assert len(env[1].submits) == 1
+
+
+async def test_cancellation_from_ims_is_not_swallowed_or_retried(env, monkeypatch):
+    import asyncio
+    calls = []
+    async def cancel_inside(**kwargs):
+        calls.append(kwargs["client_token"])
+        raise asyncio.CancelledError
+    monkeypatch.setattr(vc.ims_client, "submit_media_producing_job", cancel_inside)
+    ctx, asset = await _user_with_asset()
+    args = VideoComposeArgs(action="submit", timeline=_timeline(asset), idempotency_key="upstream-interrupt")
+    with pytest.raises(asyncio.CancelledError):
+        await execute_compose(args, ctx)
+    receipt = await vc.video_compose_tool.interrupted_receipt(args.model_dump(), ctx, "part")
+    assert receipt.metadata["outcome_unknown"]
+    assert (await execute_compose(args, ctx)).metadata["job_id"] == receipt.metadata["job_id"]
+    assert len(calls) == 1
+
+
+async def test_cancel_before_ims_dispatch_releases_the_unsent_edit(env, monkeypatch):
+    import asyncio
+    entered = asyncio.Event()
+    async def before_dispatch(*args):
+        entered.set()
+        await asyncio.Event().wait()
+    ctx, asset = await _user_with_asset()
+    args = VideoComposeArgs(action="submit", timeline=_timeline(asset), idempotency_key="unsent")
+    with monkeypatch.context() as patch:
+        patch.setattr("trajectory.capture.register_owned_media_inputs", before_dispatch)
+        turn = asyncio.create_task(execute_compose(args, ctx))
+        await asyncio.wait_for(entered.wait(), 5)
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+    assert not env[1].submits
+    result = await execute_compose(args, ctx)
+    assert result.metadata["status"] == "in_progress" and len(env[1].submits) == 1
+
+
 async def test_cancel_closes_job_locally_and_hides_asset(env):
     ctx, aid = await _user_with_asset()
     job_id = (await execute_compose(VideoComposeArgs(action="submit", idempotency_key="key-1", timeline=_timeline(aid)), ctx)).metadata["job_id"]
@@ -1178,6 +1243,32 @@ async def test_definite_ims_refusal_allows_new_attempt(env, monkeypatch):
     monkeypatch.setattr(vc.ims_client, "submit_media_producing_job", env[1].submit)
     fresh = await execute_compose(args.model_copy(update={"idempotency_key": "corrected-config"}), ctx)
     assert fresh.metadata["job_id"] != first.metadata["job_id"] and fresh.metadata["status"] == "in_progress"
+
+
+@pytest.mark.parametrize("preexisting_alias", [False, True])
+async def test_changed_final_revision_renders_its_own_timeline(env, preexisting_alias):
+    from db.base import get_db_session
+    from db.models.video_job import VideoComposeAlias, VideoJob
+    from video import jobs
+
+    ctx, aid = await _user_with_asset()
+    ctx.run_id = "editor"
+    key = f"light:{ctx.session_id}:cut:final"
+    original = VideoComposeArgs(action="submit", timeline=_timeline(aid), idempotency_key=key)
+    first = await execute_compose(original, ctx)
+    revision = original.model_copy(update={"idempotency_key": key + ":revision",
+                                           "timeline": {"shots": [{"asset": aid, "duration_sec": 1}]}})
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, first.metadata["job_id"])
+        job.status = "completed"
+        if preexisting_alias:
+            intent = revision.model_dump(mode="json", include={"action", "timeline", "music", "job_id"})
+            db.add(VideoComposeAlias(user_id=ctx.user_id, key=revision.idempotency_key,
+                                     job_id=job.id, intent_hash=jobs.content_hash(intent)))
+    edited = await execute_compose(revision, ctx)
+    assert edited.metadata["job_id"] != first.metadata["job_id"]
+    assert (await execute_compose(revision, ctx)).metadata["job_id"] == edited.metadata["job_id"]
+    assert len(env[1].submits) == 2
 
 
 async def test_legacy_ims_timeout_and_conversation_isolation(env, monkeypatch):

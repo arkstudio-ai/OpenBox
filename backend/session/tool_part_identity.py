@@ -37,7 +37,7 @@ _IDENTITY_FIELDS = (
 )
 
 
-def interrupted_nested_inputs(ctx, tool_id: str):
+def interrupted_nested_inputs(ctx, tool_id: str, *, include_pending_native=False):
     """SQL identities of interrupted siblings and earlier runs serving this same user input.
 
     A stale worker cannot mark its Parts. The durable tool.called event precedes
@@ -73,7 +73,21 @@ def interrupted_nested_inputs(ctx, tool_id: str):
                           AgentEvent.sequence).where(*events, AgentEvent.turn_id == logical_turn,
         AgentEvent.kind == "tool.called", AgentEvent.run_id != ctx.run_id,
         identity["provider_dialect"].as_string() == "nested", identity["canonical_tool_id"].as_string() == tool_id)
-    candidates = current_run.union_all(earlier_runs).subquery()
+    if include_pending_native:
+        # A native call in an earlier step of this same input may still own a
+        # paid submission. Exclude siblings in the current response. Callers
+        # filter these candidates by the unresolved state of the effect itself.
+        native = select(AgentEvent.part_id, payload["part"]["data"]["input"], AgentEvent.run_id,
+            AgentEvent.sequence).where(*events, AgentEvent.kind == "tool.called",
+            AgentEvent.turn_id == logical_turn, AgentEvent.sequence < select(step.c.sequence).scalar_subquery(),
+            identity["canonical_tool_id"].as_string() == tool_id,
+            identity["provider_dialect"].as_string() != "nested")
+        native_flag = literal(False).label("pending_only")
+        historic = current_run.add_columns(native_flag).union_all(earlier_runs.add_columns(native_flag),
+                                                               native.add_columns(literal(True)))
+    else:
+        historic = current_run.union_all(earlier_runs)
+    candidates = historic.subquery()
 
     # A new human steer may request an identical fresh take inside one logical
     # turn. Synthetic guidance or a resumed assistant step cannot request one.
@@ -85,7 +99,10 @@ def interrupted_nested_inputs(ctx, tool_id: str):
         user_part.kind == "part.created", user_part.step_id.is_(None),  # public user Part
         part["type"].as_string() == "text", part["data"]["synthetic"].as_boolean().is_(False),
     ).scalar_subquery()
-    return select(candidates.c.part_id, candidates.c.arguments, candidates.c.run_id).where(
+    fields = [candidates.c.part_id, candidates.c.arguments, candidates.c.run_id]
+    if include_pending_native:
+        fields.append(candidates.c.pending_only)
+    return select(*fields).where(
         or_(candidates.c.sequence.is_(None), candidates.c.sequence >= func.coalesce(last_input, 0))).subquery()
 
 

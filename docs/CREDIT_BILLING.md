@@ -146,6 +146,14 @@ npx playwright test e2e/billing.spec.ts --project=main --no-deps
 
 2026-09-05 续作验证：计费、模型流处理、压缩、取消与任务相关后端回归通过；PostgreSQL 测试在独立临时 schema 实际运行本次 Alembic 迁移后，验证并发充值、并发扣费及同支付流水跨空间冲突，结束后清理测试 schema。日期测试覆盖本地日界线、单边范围、无结果、错误参数及 23/25 小时的夏令时日期。前端检查与生产构建通过；浏览器测试使用明确的模拟 API 数据验证桌面/635px 窄窗口布局、旧地址跳转、订购导航、日期筛选与分页重置、刷新恢复原订单及到账刷新余额。通用支付合同已验证，实际收款仍需配置外部支付适配服务；默认 `shadow` 只记消耗、不扣余额。
 
+## 图片和视频的付费准入与补账
+
+图片派发前按供应商、模型和张数冻结报价，并将预留与提交状态一起落库。在 `enforce` 模式下，新请求只能使用扣除在途预留后的可用余额。公共 API 的 `max_credits` 同时计算图片和视频的已结算费用与在途报价。并发准入和图片结算共用会话额度锁，预留转为账本费用时始终只占一份额度。
+
+每笔图片预留关联实际输出资产。后台按已交付的张数结算，重复执行沿用原计费键。片段交付后若结算失败，原视频任务保留待结算标记。有上游回执的未知提交可以对账，缺少归属证明的 429 任务号保留为核账线索。历史账本只有裸 `image:` 标识且归属不清时，须先人工核对，避免对同一次交付再次收费。
+
+[计费模型与迁移](../backend/db/migrations/versions/im24a7c9e31f_image_charge_reservations.py) · [并发计费回归](../backend/tests/integration/test_billing_postgres.py)
+
 ## 支付宝电脑网站支付
 
 原生适配器 `billing/alipay.py` 使用 `alipay.trade.page.pay`，产品码 `FAST_INSTANT_TRADE_PAY`，跳转到支付宝官方收银台。当前支持商家直接接入的 **RSA2 公钥模式**，无需通用 HTTP 中转服务。实现参考[官方页面支付接口](https://aipay.alipay.com/docs/ai-web-app-payment-qianyi/api-list/alipay-trade-page-pay.html)和[支付宝官方 SDK](https://github.com/alipay/alipay-sdk-python-all)。

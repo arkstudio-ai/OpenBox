@@ -534,6 +534,8 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
     if final_key and key != final_key:
         return ToolResult(title="Composition refused", output=f"Use {final_key} for this guided cut.",
                           metadata={"error": True})
+    base, separator, _ = key.partition(":final:")
+    legacy_key = base + ":final" if separator and base.startswith(f"light:{ctx.session_id}:") else None
     intent = args.model_dump(mode="json", include={"action", "timeline", "music", "job_id"})
     if inherited_music:
         bed, credit = inherited_music
@@ -542,7 +544,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
     try:
         from db.base import get_db_session
         async with get_db_session() as db:
-            alias = await compose_receipts.alias_job(db, ctx, key, intent_hash)
+            alias = await compose_receipts.alias_job(db, ctx, key, intent_hash, legacy_key=legacy_key)
         previous = alias or await video_jobs.existing_job_for_key(ctx, KIND, key)
         if previous and previous.session_id != (ctx.session_id or None):
             raise ComposeRefusal("This idempotency key is already in use in another conversation")
@@ -575,7 +577,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
         from db.models.video_job import VideoJob
         from billing.media import precheck_compose_in_tx
 
-        alias = await compose_receipts.alias_job(db, ctx, key, intent_hash)
+        alias = await compose_receipts.alias_job(db, ctx, key, intent_hash, legacy_key=legacy_key, request_hash=request_hash)
         if alias:
             return alias
         if final_key:
@@ -607,9 +609,8 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
             # longer triggers automatic scoring. The user input still identifies it.
             same_cut = or_(same_cut, type_coerce(VideoJob.request_data, JSON)["intent_hash"].as_string() == intent_hash)
         # Some older clients appended a retry suffix to the authorized final key.
-        base, separator, _ = key.partition(":final:")
-        if separator and base.startswith(f"light:{ctx.session_id}:"):
-            same_cut = or_(same_cut, VideoJob.idempotency_key == base + ":final")
+        if legacy_key:
+            same_cut = or_(same_cut, VideoJob.idempotency_key == legacy_key)
         unresolved = and_(VideoJob.provider_task_id.is_(None),
                           VideoJob.status.in_(("dispatching", "submitting", "failed", "cancelled")))
         match = unresolved
@@ -624,6 +625,13 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
             same_cut, match,
         ).order_by(VideoJob.created_at.desc()))
         for candidate in candidates:
+            if (legacy_key == candidate.idempotency_key and candidate.request_hash != request_hash
+                    and (candidate.request_data or {}).get("intent_hash") != intent_hash):
+                # An unresolved earlier POST blocks a potentially paid retry. A key suffix alone
+                # cannot bind a changed edit to that receipt, even after it becomes playable.
+                if candidate.status == "dispatching" or video_jobs.submission_unknown(candidate):
+                    return candidate
+                continue
             if final_key and candidate.idempotency_key.startswith(f"light:{ctx.session_id}:"):
                 continue  # A separately approved production revision owns its own final output.
             if (candidate.status in {"dispatching", "in_progress", "completed"}
@@ -667,6 +675,8 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
         from autopilot import ledger as _autopilot
         from billing.partner import quote_compose_for_session as _quote_compose
 
+        from trajectory.capture import register_owned_media_inputs, service_scope
+        asset_urls = await register_owned_media_inputs(ctx, [shot.asset for shot in timeline.shots])
         _price = await _quote_compose(ctx.session_id, timeline.canvas.width, timeline.canvas.height, compiled.duration_sec)
         _autopilot.guard_paid_step(ctx.session_id, kind="compose", credits=_price.credits if _price.credits is not None else 0,
                                    note=f"{compiled.duration_sec}s {_price.tier}")
@@ -699,36 +709,51 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
                 current = await video_jobs.owned_job(job.id, ctx, KIND)
                 return await _status_result(current, asset, ctx, is_wait=False, args=args)
             job = claimed
+    except asyncio.CancelledError:
+        # This worker has not entered the IMS dispatch below. Even a cancellation
+        # racing the reservation COMMIT is a provably unsubmitted edit.
+        async def release_reservation():
+            current = await video_jobs.owned_job(job.id, ctx, KIND)
+            if (current and current.attempt == job.attempt and current.status in {"dispatching", "submitting"}
+                    and not current.provider_task_id):
+                await compose_receipts.transition(current, status="failed", completed_at=_now(), asset_status="failed",
+                    error="Interrupted before IMS dispatch", result_data={"reservation_expired": True,
+                        "submit_error": {"submission_outcome": "not_sent"}})
+        await video_jobs.finish_paid_submission(release_reservation())
+        raise
     except Exception as exc:
         await compose_receipts.transition(job, status="failed", error=_public(exc), completed_at=_now(), asset_status="failed")
         return ToolResult(title="Composition refused", output=_public(exc), metadata={"job_id": job.id, "budget_stop": True, "error": True})
-    dispatched = False
-    try:
-        from trajectory.capture import service_scope, register_owned_media_inputs
-        asset_urls = await register_owned_media_inputs(ctx, [shot.asset for shot in timeline.shots])
-        async with service_scope(ctx, job=job, asset_urls=asset_urls):
-            dispatched = True
-            provider_job_id = await ims_client.submit_media_producing_job(
-                timeline=json.dumps(compiled.timeline, ensure_ascii=False, separators=(",", ":")),
-                output_media_config=json.dumps(compiled.output_media_config, separators=(",", ":")),
-                client_token=compiled.client_token,
-                user_data=json.dumps({"openbox_job": job.id})[:512],
-            )
-    except RunRevoked as exc:
-        # A refused dispatch never reached IMS: close the job, keep the refusal.
-        await video_jobs.close_refused_submit(job.id, exc)
-        raise
-    except Exception as exc:
-        outcome = "not_sent"
-        if dispatched:
-            outcome = "rejected" if ims_client.submission_refused(exc) else "ambiguous"
-        await compose_receipts.transition(job, status="failed", error=_public(exc), completed_at=_now(),
-            asset_status="pending" if outcome == "ambiguous" else "failed",
-            result_data={"submit_error": {"submission_outcome": outcome}})
-        job = await video_jobs.owned_job(job.id, ctx, KIND)
-        return await _status_result(job, asset, ctx, is_wait=False, args=args, title="Composition submit failed")
-    await compose_receipts.transition(job, status="in_progress", provider_task_id=provider_job_id,
-                                      attempt=max(job.attempt, 1))
+    async def dispatch_and_record():
+        dispatched = False
+        try:
+            async with service_scope(ctx, job=job, asset_urls=asset_urls):
+                dispatched = True
+                provider_job_id = await ims_client.submit_media_producing_job(
+                    timeline=json.dumps(compiled.timeline, ensure_ascii=False, separators=(",", ":")),
+                    output_media_config=json.dumps(compiled.output_media_config, separators=(",", ":")),
+                    client_token=compiled.client_token,
+                    user_data=json.dumps({"openbox_job": job.id})[:512],
+                )
+        except RunRevoked as exc:
+            # A refused dispatch never reached IMS: close the job, keep the refusal.
+            await video_jobs.close_refused_submit(job.id, exc)
+            raise
+        except Exception as exc:
+            outcome = "not_sent"
+            if dispatched:
+                outcome = "rejected" if ims_client.submission_refused(exc) else "ambiguous"
+            await compose_receipts.transition(job, status="failed", error=_public(exc), completed_at=_now(),
+                asset_status="pending" if outcome == "ambiguous" else "failed",
+                result_data={"submit_error": {"submission_outcome": outcome}})
+            failed = await video_jobs.owned_job(job.id, ctx, KIND)
+            return await _status_result(failed, asset, ctx, is_wait=False, args=args, title="Composition submit failed")
+        await compose_receipts.transition(job, status="in_progress", provider_task_id=provider_job_id,
+                                          attempt=max(job.attempt, 1))
+
+    refusal = await video_jobs.finish_paid_submission(dispatch_and_record())
+    if refusal:
+        return refusal
     job = await video_jobs.owned_job(job.id, ctx, KIND)
     extra = [f"warning={w}" for w in compiled.warnings]
     from billing.footage import is_footage_session
@@ -1024,6 +1049,20 @@ async def execute_compose(args: VideoComposeArgs, ctx: ToolContext, *, inherited
     return await _execute_job_action(args, ctx)
 
 
+async def _interrupted_compose_receipt(args, ctx, _part_id):
+    key = args.get("idempotency_key")
+    if args.get("action") not in {"submit", "replace_music"} or not isinstance(key, str):
+        return None
+    job = await video_jobs.existing_job_for_key(ctx, KIND, key)
+    if job is None or job.session_id != (ctx.session_id or None) or job.project_id != (ctx.project_id or None):
+        return None
+    unknown = video_jobs.submission_unknown(job)
+    return ToolResult(title="Existing composition", output="\n".join(job_lines(job)),
+        metadata={"job_id": job.id, "status": job.status, "do_not_retry": True,
+                  "error": unknown or job.status in {"failed", "cancelled"}, "outcome_unknown": unknown,
+                  "pending": job.status not in _TERMINAL})
+
+
 VIDEO_COMPOSE_DESCRIPTION = """Compose a finished MP4 from shots you already own — transitions, styled captions, animated banners — rendered on Aliyun IMS. validate is free; submit requires idempotency_key. \
 schema gives full timeline fields and examples. To edit a saved cut send only the requested changes: timeline={shot_trims?:[{shot,in_sec?,duration_sec?,volume?}], \
 caption_times?:[{caption,from_sec,to_sec}],remove_music?:bool}; numbers start at 1 on the current finished cut. \
@@ -1037,4 +1076,5 @@ video_compose_tool = define_tool(
     sandbox_required=False,
     parallel_safe=True,
     body_timeout=video_ready.body_timeout,
+    interrupted_receipt=_interrupted_compose_receipt,
 )

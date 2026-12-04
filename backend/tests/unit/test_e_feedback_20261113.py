@@ -62,6 +62,7 @@ def test_only_paid_generation_is_gated():
     assert spends("image_gen", {"prompt": "海报"})
     assert spends("video_generate", {"action": "submit"}) and spends("video_compose", {"action": "submit"})
     assert not spends("video_generate", {"action": "status"}) and not spends("video_generate", {"action": "validate"})
+    assert spends("video_compose", {"action": "replace_music"})
     assert not spends("question", {}) and not spends("video_compose", None)
 
 
@@ -291,3 +292,32 @@ async def test_the_rolling_summary_waits_after_being_cut_short_and_yields_to_inp
     await inbox.accept_inbox_item(session_id=main.id, user_id=owner, delivery="followup", prompt="菜单上要有价格",
                                   client_id="waiting-words", origin="human", origin_ref={"actor_user_id": owner})
     assert not await rolling_summary_due(main.id, owner)
+
+
+async def test_paid_confirmation_is_checked_by_shared_preparation():
+    from unittest.mock import AsyncMock
+    from agent.hooks import ToolHooks
+    from question import question as questions
+    from question.skip_gate import FAILURE_CODE, spends
+    from tool.framework.tool import ToolContext
+
+    owner, _, workspace, main = await assistant()
+    session = await conversation(owner, workspace, main, "confirm media", visibility="private")
+    card, _ = await ask_in(session, owner, question="请确认制作")
+    hooks = ToolHooks(session.id, owner)
+    hooks.authorize_tool = AsyncMock(return_value=None)
+    body = AsyncMock()
+    prepared_earlier = await hooks.prepare_execute("image_gen", body, {"prompt": "a chair"},
+        ToolContext(session_id=session.id, user_id=owner), part_id="prepared-before-skip", isolate_context=True)
+    assert prepared_earlier.blocked_result is None
+    await questions.reject(card, user_id=owner)
+    outcome = await hooks.dispatch_execute(prepared_earlier)
+    assert outcome.result.metadata["failure_code"] == FAILURE_CODE
+    for isolated in (False, True):
+        ctx = ToolContext(session_id=session.id, user_id=owner)
+        prepared = await hooks.prepare_execute("image_gen", body, {"prompt": "a chair"}, ctx,
+                                               part_id="child" if isolated else "native", isolate_context=isolated)
+        assert prepared.blocked_result.metadata["failure_code"] == FAILURE_CODE
+        assert prepared.blocked_result.metadata["question_id"] == card
+    assert not spends("image_gen", {"action": "models"}) and not spends("image_gen", {"action": "validate"})
+    body.assert_not_awaited()

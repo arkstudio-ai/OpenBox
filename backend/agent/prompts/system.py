@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import Iterable
 
 from agent.prompts.base import compose_base_prompt
-from agent.prompts.sections import has_browser_tools, on_demand_internet_and_browser
+from agent.prompts.sections import browser_challenge, has_browser_tools, on_demand_internet_and_browser
 
 
 # ---------------------------------------------------------------------------
@@ -1280,9 +1280,20 @@ def compose_system_prompt(
     (B2) swaps the browser manual for the short browser section in either.
     """
     tools = SECTION_TOOLS if tool_ids is None else frozenset(tool_ids)
+    catalogue_note = ""
+    use_catalogue = browser_on_demand and browser_skill_available is not None
+    named_browser = browser_skill_available is not False and not use_catalogue
+    if use_catalogue and {"skill", "bash"} <= tools:
+        # The tool and Skill catalogues carry current availability. Keep the system
+        # prefix reusable when a desktop reconnects or its workflow disappears.
+        catalogue_note = ("\n\nFor browser work, consult the current Skill catalogue. If it lists a browser "
+                          "workflow, load it with `skill` and follow its setup and profile instructions. "
+                          "Ask before switching browser profiles or requesting a login.")
+        if not has_browser_tools(tools - {"skill"}):
+            catalogue_note += "\n" + browser_challenge(tools)
     # Generic Skill search/load stays eligible when this particular workflow is absent.
-    browser_tools = tools - {"skill"} if browser_skill_available is False else tools
-    legacy_browser = _browser_without_skill if browser_skill_available is False else _internet_and_browser
+    browser_tools = tools - {"skill"} if not named_browser else tools
+    legacy_browser = _browser_without_skill if not named_browser else _internet_and_browser
     if unified:
         return compose_base_prompt(
             tools,
@@ -1290,7 +1301,7 @@ def compose_system_prompt(
             one_tool_per_message=_keeps_one_tool(model_id),
             browser_on_demand=browser_on_demand,
             legacy_browser=legacy_browser,
-        )
+        ) + catalogue_note
     family = prompt_family(model_id)
     text = _FAMILY_PROMPTS[family]
     if relaxed and family == "qwen":
@@ -1299,24 +1310,24 @@ def compose_system_prompt(
         text = PROMPT_GEMINI_RELAXED
     if browser_on_demand:
         text = _without_browser_manual(text, browser_tools, gate_tool_lines=not (consistent and tool_ids is not None))
-    elif browser_skill_available is False:
+    elif not named_browser:
         text = text.replace(_INTERNET_AND_BROWSER, legacy_browser(browser_tools))
-    if browser_skill_available is False and (not consistent or tool_ids is None):
+    if not named_browser and (not consistent or tool_ids is None):
         text = text.replace(_TF_PIECES[3], "")
         text = text.replace(_TRINITY_TOOL_LINE, _trinity_tool_line(SECTION_TOOLS - {"skill"}))
     if not consistent:
-        return text
+        return text + catalogue_note
     for old, new in _PATH_EDITS.get(family, ()):
         text = text.replace(old, new)
     if tool_ids is None:
-        return text
+        return text + catalogue_note
     text = text.replace(_INTERNET_AND_BROWSER, legacy_browser(browser_tools))
     text = text.replace(_TOOL_FIRST, _tool_first(browser_tools))
     for old, needs, new in _TOOL_GATES.get(family, ()):
         eligible = browser_tools if old == _TRINITY_TOOL_LINE else tools
         if not needs <= eligible:
             text = text.replace(old, new(eligible) if callable(new) else new)
-    return text
+    return text + catalogue_note
 
 
 def get_system_prompt(

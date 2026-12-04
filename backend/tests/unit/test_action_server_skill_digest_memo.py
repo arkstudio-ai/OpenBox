@@ -60,9 +60,9 @@ def server(monkeypatch, tmp_path):
     hashed: list[str] = []
     real = action_server._hash_skill_package
 
-    def counting(files):
+    def counting(files, **kwargs):
         hashed.append(",".join(relative.as_posix() for relative, _resolved, _info in files))
-        return real(files)
+        return real(files, **kwargs)
 
     monkeypatch.setattr(action_server, "_hash_skill_package", counting)
     package = skills / "sample"
@@ -89,6 +89,23 @@ async def test_an_unchanged_settled_package_is_not_hashed_again(server):
     assert json.loads(version.body)["skills_generation"] == first[0]
     assert len(hashed) == 1
     assert (await module.get_catalogue_projection(_request(first[1]))).status_code == 304
+
+
+@pytest.mark.asyncio
+async def test_member_proof_is_detail_only_and_reuses_a_settled_package_scan(server):
+    module, package, hashed = server
+    _age(package)
+    catalogue = module._skill_catalogue_projection()
+    item, = catalogue["items"]
+    assert "package_members" not in item and len(hashed) == 1
+    detail = await module.get_skill("sample")
+    assert detail["package_digest"] == item["package_digest"]
+    assert len(detail["package_members"]) == 2
+    assert all(len(path_hash) == 64 for path_hash in detail["package_members"])
+    assert len(hashed) == 2
+    assert (await module.get_skill("sample"))["package_members"] == detail["package_members"]
+    assert module._skill_catalogue_projection() == catalogue
+    assert len(hashed) == 2
 
 
 @pytest.mark.asyncio
@@ -163,3 +180,84 @@ async def test_invocation_flags_projected_without_skill_body(server):
     row, = json.loads(projection.body)["skills"]
     assert "private body" not in str(row)
     assert catalogue_policy(row) == {"model_invocable": False, "user_invocable": False}
+
+
+@pytest.mark.asyncio
+async def test_selected_desktop_package_keeps_its_exact_instructions_across_steps(server, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from models.message import MessageWithParts, TextPart
+    from skill import selection
+    from skill.provider import SandboxCatalogueSkillProvider, SkillRegistry
+    from tool.framework.tool import ToolContext, ToolResult
+
+    module, package, _ = server
+    online = True
+    desktop_refused = False
+    permitted = True
+
+    class Desktop:
+        async def get_catalogue_projection_state(self):
+            if not online:
+                return SimpleNamespace(availability="unavailable", snapshot=None, access_denied=desktop_refused)
+            catalogue = module._skill_catalogue_projection()
+            return SimpleNamespace(availability="available", snapshot={
+                "skills": catalogue["items"], "skills_generation": catalogue["generation"],
+            })
+
+        async def get_skill(self, name):
+            return await module.get_skill(name)
+
+    desktop = Desktop()
+    registry = SkillRegistry(ttl_seconds=0)
+    registry.register(SandboxCatalogueSkillProvider(desktop))
+    monkeypatch.setattr(selection, "skill_registry_for", lambda _: registry)
+
+    async def pin(ctx, part, pins):
+        part.origin_ref["selected_skill_versions"] = pins
+
+    async def authorize(*args, **kwargs):
+        if not permitted:
+            return ToolResult(title="Denied", metadata={"blocked": True})
+
+    monkeypatch.setattr(selection, "_pin", pin)
+    original = TextPart(text="Use sample", origin="human",
+                        origin_ref={"actor_user_id": "alice", "selected_skills": ["sample"]})
+    message = MessageWithParts(id="input", role="user", parts=[original], session_id="session")
+    abort = asyncio.Event()
+
+    async def project(*, run="run", generation=1):
+        ctx = ToolContext(session_id="session", run_id=run, run_generation=generation, user_id="alice",
+                          sandbox=desktop, abort=abort, _authorize_tool=authorize)
+        projected = await selection.SelectedSkillProjection().project([message], ctx=ctx)
+        return projected[0].parts[-1].text
+
+    authorized = await project()
+    assert "script.py" in authorized
+    (package / "work.txt").write_text("output")
+    assert await project() == authorized
+    online = False
+    assert await project() == authorized
+    assert "script.py" not in await project(generation=2)
+    permitted = False
+    assert "script.py" not in await project()
+    permitted = True
+    assert "script.py" not in await project()
+
+    online = True
+    (package / "work.txt").unlink()
+    assert await project() == authorized
+    desktop_refused = True
+    online = False
+    assert "script.py" not in await project()
+    desktop_refused = False
+    assert "script.py" not in await project()
+    online = True
+    assert await project() == authorized
+    # An additional file cannot conceal an edit to a previously selected script.
+    (package / "work.txt").write_text("another output")
+    (package / "script.py").write_text("print('v2')")
+    assert "unavailable" in await project()
+    online = False
+    assert "script.py" not in await project()

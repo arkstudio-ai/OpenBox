@@ -123,6 +123,16 @@ async def set_reserved_image_status(
             .values(status=status)
             .execution_options(synchronize_session=False)
         )
+        if status == "rejected" and result.rowcount == len(ids):
+            from sqlalchemy import select
+            from db.models.billing import ImageChargeReservation
+
+            holds = await db.scalars(select(ImageChargeReservation).where(
+                ImageChargeReservation.first_asset_id.in_(ids)).with_for_update())
+            for hold in holds:
+                # A rejected first output does not release the other paid outputs.
+                if set(hold.asset_ids).issubset(ids):
+                    await db.delete(hold)
         return result.rowcount == len(ids)
 
 

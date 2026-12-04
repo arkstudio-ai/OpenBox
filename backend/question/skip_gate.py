@@ -14,8 +14,8 @@ from db.models.part import Part
 from db.models.question import QuestionCheckpoint
 from db.models.session import Session
 
-#: Tool id -> the actions that spend (None: every call does).
-SPENDING = {"image_gen": None, "video_generate": {"submit"}, "video_compose": {"submit"}}
+#: Canonical media generation actions that spend.
+SPENDING = {"image_gen": {"generate"}, "video_generate": {"submit"}, "video_compose": {"submit", "replace_music"}}
 WORDS = {"human", "assistant_delegation"}
 FAILURE_CODE = "question_skipped"
 MESSAGE = ("Not executed: the user skipped your last card (or let it expire) and has said nothing since, so nothing "
@@ -27,7 +27,26 @@ def spends(tool_id: str, args) -> bool:
     if tool_id not in SPENDING:
         return False
     actions = SPENDING[tool_id]
-    return actions is None or (isinstance(args, dict) and args.get("action") in actions)
+    if not isinstance(args, dict):
+        return False
+    action = args.get("action", "generate" if tool_id == "image_gen" else None)
+    return action in actions
+
+
+async def refusal(tool_id, args, session_id, user_id):
+    """Check the canonical call at the shared native/nested preparation boundary."""
+    if not spends(tool_id, args):
+        return None
+    from db.base import get_db_session
+    from tool.framework.tool import ToolResult
+
+    async with get_db_session() as db:
+        skipped = await standing_skip(db, session_id, user_id)
+    if skipped:
+        return ToolResult(title="Waiting for the user", output=MESSAGE,
+                          metadata={"blocked": True, "failure_code": FAILURE_CODE,
+                                    "question_id": skipped, "execution_outcome": "not_started"})
+    return None
 
 
 async def standing_skip(db, session_id: str, user_id: str) -> str | None:

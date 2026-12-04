@@ -263,6 +263,18 @@ def test_rollout_environment_override_without_workspaces_fails_at_load(monkeypat
         OpenBoxConfig(**config_mod._apply_env_overrides({}))
 
 
+@pytest.mark.parametrize("value", ["", " , "])
+def test_empty_global_environment_scope_fails_before_opening_file_rollout(monkeypatch, value):
+    monkeypatch.setenv("AGENT_TUNING_WORKSPACES", value)
+    with pytest.raises(ValueError, match="AGENT_TUNING_WORKSPACES"):
+        config_mod._apply_env_overrides({"agent_tuning": {"workspaces": ["ws_internal"]}})
+
+
+def test_all_environment_rollout_accepts_case_and_whitespace(monkeypatch):
+    monkeypatch.setenv("AGENT_TUNING_ROLLOUT_BATCH_TOOL_FETCH", " ALL ")
+    assert config_mod._apply_env_overrides({})["agent_tuning"]["rollout"]["batch_tool_fetch"] == "all"
+
+
 def test_the_whole_rollout_mapping_is_not_read_from_one_variable(monkeypatch):
     monkeypatch.setenv("AGENT_TUNING_ROLLOUT", '{"batch_tool_fetch": "all"}')
     with pytest.raises(ValueError, match="AGENT_TUNING_ROLLOUT_<SWITCH>"):

@@ -101,24 +101,26 @@ async def interrupted_image_receipt(_args, ctx, part_id):
         return await _image_receipt(db, effect) if effect else None
 
 
-async def previous_batch_image(ctx, args, *, fingerprint, provider, route):
+async def previous_image_receipt(ctx, args, *, fingerprint, provider, route):
     """Read prior paid receipts for a model retry serving the same user input."""
+    from sqlalchemy import or_
     from db.base import get_db_session
     from db.models.external_effect import ExternalEffect
     from image.request import ImageGenArgs
     from session.tool_part_identity import interrupted_nested_inputs
 
-    sources = interrupted_nested_inputs(ctx, "image_gen").c
+    sources = interrupted_nested_inputs(ctx, "image_gen", include_pending_native=True).c
     billing_key = type_coerce(ExternalEffect.safe_context, JSON)["billing_key"].as_string()
-    query = _owned_image_effects(ctx).add_columns(sources.arguments).where(
+    query = _owned_image_effects(ctx).add_columns(sources.arguments, sources.pending_only).where(
         billing_key == literal("image:") + sources.part_id, ExternalEffect.run_id == sources.run_id,
         sources.part_id != ctx.part_id, ExternalEffect.provider == provider,
         ExternalEffect.request_hash == fingerprint,
+        or_(sources.pending_only.is_(False), ExternalEffect.state.in_(("accepted", "submitting", "outcome_unknown", "manual_review"))),
     ).order_by(ExternalEffect.created_at.desc())
     receipts = []
     async with get_db_session() as db:
-        for effect, arguments in (await db.execute(query)).all():
-            if ImageGenArgs.model_validate(arguments) != args:
+        for effect, arguments, pending_only in (await db.execute(query)).all():
+            if not pending_only and ImageGenArgs.model_validate(arguments) != args:
                 continue
             if all(effect.safe_context.get(key) == value for key, value in route.items()):
                 receipt = await _image_receipt(db, effect)
@@ -311,15 +313,7 @@ async def _reconcile_runninghub_task(effect, rows: list[Any]):
                                  evidence={"code": "image_task_running", "task_state": state})
     payloads = [await assets.download_generated_url(url) for url in urls]
     await _project_reconciled_images(rows, payloads, str(context.get("output_format") or "png"))
-    try:
-        from billing.media import settle_image
-
-        await settle_image(key=context.get("billing_key") or f"image:effect:{effect.effect_id}", workspace_id=rows[0].workspace_id,
-                           user_id=effect.tenant_id, session_id=effect.session_id,
-                           model_id=str(context.get("model") or ""), count=len(rows),
-                           tier=context.get("billing_tier"))
-    except Exception:  # billing must never undo a delivered image
-        log.warning("reconciled image settlement failed", exc_info=True)
+    await _settle_reconciled_image_charge(effect, rows, fallback_key=f"image:effect:{effect.effect_id}")
     asset_ids = [row.id for row in rows]
     return ReconcileDecision(
         state="succeeded", provider_handle=task_id, receipt={"task_id": task_id},
@@ -328,19 +322,25 @@ async def _reconcile_runninghub_task(effect, rows: list[Any]):
     )
 
 
-async def _settle_reconciled_image_charge(effect, rows: list[Any]) -> None:
-    key = effect.safe_context.get("billing_key")
+async def _settle_reconciled_image_charge(effect, rows: list[Any], *, fallback_key=None) -> None:
+    key = effect.safe_context.get("billing_key") or fallback_key
     if not rows or not isinstance(key, str) or not key.startswith("image:"):
         return  # Legacy effects lack proof of the original settlement key.
-    try:
-        from billing.media import settle_image
-        await settle_image(key=key, workspace_id=rows[0].workspace_id,
-                           user_id=effect.tenant_id, session_id=effect.session_id,
-                           model_id=str(effect.safe_context.get("model") or ""),
-                           count=min(len(rows), int(effect.safe_context.get("output_count") or len(rows))),
-                           **({"tier": effect.safe_context["billing_tier"]} if effect.safe_context.get("billing_tier") else {}))
-    except Exception:
-        log.warning("reconciled image settlement failed", exc_info=True)
+    legacy_blank_key = key == "image:"
+    if legacy_blank_key:
+        # Older calls without a ToolPart charged their first stored asset. Derive
+        # it from immutable operation identity, and require its owned projection.
+        first = assets.reserved_image_id(effect.idempotency_key, 1)
+        if not any(row.id == first and row.user_id == effect.tenant_id for row in rows):
+            return
+        key += first
+    from billing.media import settle_image
+    await settle_image(key=key, workspace_id=rows[0].workspace_id,
+                       user_id=effect.tenant_id, session_id=effect.session_id,
+                       model_id=str(effect.safe_context.get("model") or ""),
+                       **({"legacy_blank_key": True} if legacy_blank_key else {}),
+                       count=min(len(rows), int(effect.safe_context.get("output_count") or len(rows))),
+                       **({"tier": effect.safe_context["billing_tier"]} if effect.safe_context.get("billing_tier") else {}))
 
 
 async def _project_reconciled_images(rows: list[Any], payloads: list[bytes], fallback_format: str) -> None:

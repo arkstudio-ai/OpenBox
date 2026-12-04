@@ -648,3 +648,32 @@ def test_call_slot_resolves_the_wire_alias_once_and_respects_a_live_parallel_dow
     assert not call.is_parallel_safe()
     aliases.get.assert_called_once_with("alias")
     tools.get.assert_called_once_with("bound")
+
+
+@pytest.mark.parametrize("bad", ["batch", "json"])
+async def test_malformed_call_never_dispatches_and_its_sibling_runs(monkeypatch, processor_spy, bad):
+    from agent.model.adapter import tool_call_event
+    from tool.framework.batch import batch_tool
+    from unittest.mock import AsyncMock
+
+    observed = []
+    async def body(args, _ctx):
+        observed.append(args)
+        return ToolResult(title="Read", output="ok")
+
+    read = tool_info("read", body, parallel_safe=True)
+    tools = {"read": read, "batch": batch_tool}
+    hooks = ToolHooks("session", "user")
+    hooks.authorize_tool = AsyncMock(return_value=None)
+    events = tool_events([("one", "batch"), ("two", "read")])
+    if bad == "json":
+        events[0] = tool_call_event("read", "{", "one", tools)
+    else:
+        events[0]["args"] = {"invocations": []}
+    await run_step(monkeypatch, tools=tools, hooks=hooks, ctx=ToolContext(), abort=asyncio.Event(),
+                   stream=stream_of(events))
+    terminal = [p for p in processor_spy[0] if p["status"] in {"error", "completed"}]
+    assert observed == [{"id": "two"}]
+    assert [p["status"] for p in terminal] == ["error", "completed"]
+    assert terminal[0]["metadata"]["execution_outcome"] == "not_started"
+    assert terminal[0]["metadata"]["failure_code"] == ("invalid_arguments" if bad == "json" else "invalid_batch_arguments")

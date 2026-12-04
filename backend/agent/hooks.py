@@ -286,9 +286,11 @@ class ToolHooks(ToolPermissionPolicy):
         await ctx.assert_run_current()
         start_time = time.time()
         authorized_id, authorized_key = tool_id, permission_arguments_key(args)
+        from question.skip_gate import refusal
+
         validated = None
-        blocked = None
-        if tool_id == "computer" and ctx.sandbox is not None:
+        blocked = await refusal(tool_id, args, self.session_id, self.user_id)
+        if blocked is None and tool_id == "computer" and ctx.sandbox is not None:
             from agent.execution_space import DesktopInputPreparation
             if isinstance(ctx.sandbox, DesktopInputPreparation):
                 blocked = await ctx.sandbox.prepare_computer(ctx, args, part_id=part_id)
@@ -434,6 +436,10 @@ class ToolHooks(ToolPermissionPolicy):
         # while permission was asked still refuses the body.
         await ctx.assert_dispatch_allowed()
         await ctx.assert_run_current()
+        from question.skip_gate import refusal
+        blocked = await refusal(tool_id, args, self.session_id, self.user_id)
+        if blocked is not None:
+            return ToolDispatchOutcome(blocked)
         # This call's admissions, wrappers and finishers, once each; a define_tool
         # body runs none of them again but its finishers (agent.extensions.staged_tool_call).
         from agent.extensions import (ToolCall, admit_tool_call, finish_tool_call, run_tool_call,

@@ -1697,6 +1697,99 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 title="Video generation is not configured",
                 output=generation.public_error(exc),
             )
+
+        async def failed_submission(exc):
+            log.warning("video submit/reconcile failed job_id=%s model=%s error_type=%s accepted=%s",
+                        job.id, target.model, type(exc).__name__, bool(accepted_task_id))
+            provider_task_id = accepted_task_id
+            if provider_task_id:
+                # The POST definitely returned a provider identity.  Keep
+                # the paid task reconcilable instead of converting a local
+                # persistence/transfer failure into an unrecoverable bill.
+                current = await video_jobs.owned_job(job.id, ctx, "segment")
+                if current and current.status != "completed":
+                    await video_jobs.update_job(
+                        job.id,
+                        provider_task_id=provider_task_id,
+                        status="in_progress",
+                        attempt=max(1, current.attempt or 0),
+                        error=("Provider task accepted; local reconciliation pending. " + generation.public_error(exc)),
+                    )
+                    current = await video_jobs.owned_job(job.id, ctx, "segment")
+                if current:
+                    current_asset = await video_jobs.job_asset(current)
+                    return ToolResult(
+                        title=(
+                            "Video segment ready"
+                            if current.status == "completed"
+                            else "Video generation accepted; reconciliation pending"
+                        ),
+                        output="\n".join(_job_lines(current, current_asset)),
+                        metadata={
+                            "job_id": current.id,
+                            "status": current.status, **_job_flags(current),
+                            "retry_after_seconds": 5,
+                        },
+                    )
+            rejection = video_providers.submission_rejection(exc, channel=getattr(target, "channel", None))
+            candidate = video_providers.rate_limit_task_id(exc, channel=getattr(target, "channel", "ark"))
+            if candidate and dispatched:
+                # The provider named a task but never proved it belongs to this POST.
+                # Only operator reconciliation can promote the hint to an owned identity.
+                rejection = {"http_status": 429, "code": "unverified_video_receipt",
+                             "submission_outcome": "ambiguous", "retryable": False,
+                             "message": "Provider receipt requires verification before this task can be delivered."}
+            if rejection is None and getattr(target, "channel", "ark") == "runninghub" and dispatched:
+                rejection = {
+                    "http_status": None, "code": "runninghub_ambiguous_submit",
+                    "submission_outcome": "ambiguous", "retryable": False,
+                    "message": "RunningHub 提交结果未确认，可能已创建付费任务；请核对渠道任务记录，勿自动重复提交。",
+                }
+            if rejection is not None and dispatched:
+                if rejection.get("unavailable") and rejection.get("submission_outcome") == "rejected":
+                    rejection = await _with_unavailable_guidance(
+                        rejection, target, approved, inputs, roles, ctx,
+                        rate_limit_retried=rate_limit_retried,
+                    )
+                log.warning(
+                    "video submit rejected job_id=%s model=%s status=%s code=%s provider_request_id=%s",
+                    job.id, target.model, rejection["http_status"], rejection["code"],
+                    rejection.get("provider_request_id", "unavailable"),
+                )
+                # The stored submit_error is what blocks a same-model retry
+                # in this run and marks the model in action="models".
+                await video_jobs.update_job(
+                    job.id, status="failed", error=rejection["message"],
+                    result_data={"submit_error": rejection, **({"candidate_task_id": candidate} if candidate else {})},
+                    completed_at=datetime.now(timezone.utc),
+                )
+                await video_jobs.mark_asset(job.output_asset_id, status="failed")
+                return _rejected_submission_result(job, rejection)
+            await video_jobs.update_job(
+                job.id,
+                status="failed",
+                error=(("Submission outcome may be ambiguous; do not automatically submit a second paid task. "
+                        if dispatched else "") + generation.public_error(exc)),
+                result_data={"submit_error": {"submission_outcome": "ambiguous" if dispatched
+                                               else "not_sent", "message": generation.public_error(exc)}},
+                completed_at=datetime.now(timezone.utc),
+            )
+            await video_jobs.mark_asset(job.output_asset_id, status="failed")
+            if dispatched:
+                return ToolResult(
+                    title="Video generation submit failed",
+                    output=(
+                        f"job_id={job.id}\nstatus=failed\nsubmission_outcome=ambiguous\n"
+                        f"{generation.public_error(exc)}\n"
+                        "instruction=The provider may have accepted this paid task. Do not "
+                        "resubmit or switch to another model without asking the person."
+                    ),
+                    metadata={"job_id": job.id, "status": "failed", "error": True,
+                              "failure_code": "video_submit_outcome_unknown", "outcome_unknown": True, "do_not_retry": True,
+                              "submission_outcome": "ambiguous", "do_not_resubmit": True},
+                )
+            return ToolResult(title="Video generation submit failed", output=generation.public_error(exc), metadata={"error": True})
+
         try:
             approved = await _resolve_open_submission(args, ctx)
             admitted = await video_jobs.existing_job_for_key(ctx, "segment", args.idempotency_key or "")
@@ -1976,13 +2069,6 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                             submitted = await send_once()
                             break
                         except Exception as exc:
-                            accepted_task_id = video_providers.rate_limit_task_id(exc, channel=channel)
-                            if accepted_task_id:
-                                # Persist the handle before querying it, including on the last attempt.
-                                await video_jobs.update_job(job.id, provider_task_id=accepted_task_id,
-                                                           status="in_progress", attempt=1)
-                                submitted = await generation.provider_status(target, accepted_task_id)
-                                break
                             delay = video_providers.submission_retry_delay(exc, channel=channel)
                             if attempt or delay is None:
                                 raise
@@ -1991,7 +2077,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                                      job.id, target.model, exc.response.status_code, delay)
                             await asyncio.sleep(delay)
                 # Retain the accepted identity even if its first DB write fails.
-                accepted_task_id = accepted_task_id or generation.adapter_for(target).extract_task_id(target, submitted)
+                accepted_task_id = generation.adapter_for(target).extract_task_id(target, submitted)
                 submitted_state = generation.provider_state(submitted, target)
                 # A provider may return a terminal state from the initial POST. In
                 # our state machine, "completed" means the output is already safe
@@ -2010,18 +2096,27 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 )
                 return submitted, submitted_state
 
+            async def dispatch_and_record():
+                try:
+                    return await submit_and_persist_provider_identity()
+                except (RunRevoked, QuestionSuspended):
+                    raise
+                except Exception as exc:
+                    return await failed_submission(exc)
+
             try:
                 await ctx.update_output(f"Submitting the asynchronous {target.model} video task…")
             except asyncio.CancelledError:
-                # The paid operation below still needs an auditable terminal or
-                # provider-owned identity even when the chat turn is interrupted.
-                log.info("video generation output update interrupted; securing submit state")
-            critical_submit = asyncio.create_task(submit_and_persist_provider_identity())
-            try:
-                response, state = await asyncio.shield(critical_submit)
-            except asyncio.CancelledError:
-                log.info("video generation turn interrupted; waiting to persist provider task identity")
-                response, state = await critical_submit
+                # The paid request has not started. Release its reservation without dispatch.
+                from video.compose_receipts import transition
+                await video_jobs.finish_paid_submission(transition(job, status="cancelled", asset_status="failed",
+                    error="not submitted: turn interrupted", completed_at=datetime.now(timezone.utc),
+                    result_data={"submit_error": {"submission_outcome": "not_sent"}}))
+                raise
+            receipt = await video_jobs.finish_paid_submission(dispatch_and_record())
+            if isinstance(receipt, ToolResult):
+                return receipt
+            response, state = receipt
             job = await video_jobs.owned_job(job.id, ctx, "segment")
             attached = False
             if state == "completed":
@@ -2096,87 +2191,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             raise
         except Exception as exc:
             if "job" in locals() and created:
-                log.warning("video submit/reconcile failed job_id=%s model=%s error_type=%s accepted=%s",
-                            job.id, target.model, type(exc).__name__, bool(accepted_task_id))
-                provider_task_id = accepted_task_id
-                if provider_task_id:
-                    # The POST definitely returned a provider identity.  Keep
-                    # the paid task reconcilable instead of converting a local
-                    # persistence/transfer failure into an unrecoverable bill.
-                    current = await video_jobs.owned_job(job.id, ctx, "segment")
-                    if current and current.status != "completed":
-                        await video_jobs.update_job(
-                            job.id,
-                            provider_task_id=provider_task_id,
-                            status="in_progress",
-                            attempt=max(1, current.attempt or 0),
-                            error=("Provider task accepted; local reconciliation pending. " + generation.public_error(exc)),
-                        )
-                        current = await video_jobs.owned_job(job.id, ctx, "segment")
-                    if current:
-                        current_asset = await video_jobs.job_asset(current)
-                        return ToolResult(
-                            title=(
-                                "Video segment ready"
-                                if current.status == "completed"
-                                else "Video generation accepted; reconciliation pending"
-                            ),
-                            output="\n".join(_job_lines(current, current_asset)),
-                            metadata={
-                                "job_id": current.id,
-                                "status": current.status, **_job_flags(current),
-                                "retry_after_seconds": 5,
-                            },
-                        )
-                rejection = video_providers.submission_rejection(exc, channel=getattr(target, "channel", None))
-                if rejection is None and getattr(target, "channel", "ark") == "runninghub" and dispatched:
-                    rejection = {
-                        "http_status": None, "code": "runninghub_ambiguous_submit",
-                        "submission_outcome": "ambiguous", "retryable": False,
-                        "message": "RunningHub 提交结果未确认，可能已创建付费任务；请核对渠道任务记录，勿自动重复提交。",
-                    }
-                if rejection is not None and dispatched:
-                    if rejection.get("unavailable") and rejection.get("submission_outcome") == "rejected":
-                        rejection = await _with_unavailable_guidance(
-                            rejection, target, approved, inputs, roles, ctx,
-                            rate_limit_retried=rate_limit_retried,
-                        )
-                    log.warning(
-                        "video submit rejected job_id=%s model=%s status=%s code=%s provider_request_id=%s",
-                        job.id, target.model, rejection["http_status"], rejection["code"],
-                        rejection.get("provider_request_id", "unavailable"),
-                    )
-                    # The stored submit_error is what blocks a same-model retry
-                    # in this run and marks the model in action="models".
-                    await video_jobs.update_job(
-                        job.id, status="failed", error=rejection["message"],
-                        result_data={"submit_error": rejection}, completed_at=datetime.now(timezone.utc),
-                    )
-                    await video_jobs.mark_asset(job.output_asset_id, status="failed")
-                    return _rejected_submission_result(job, rejection)
-                await video_jobs.update_job(
-                    job.id,
-                    status="failed",
-                    error=(("Submission outcome may be ambiguous; do not automatically submit a second paid task. "
-                            if dispatched else "") + generation.public_error(exc)),
-                    result_data={"submit_error": {"submission_outcome": "ambiguous" if dispatched
-                                                   else "not_sent", "message": generation.public_error(exc)}},
-                    completed_at=datetime.now(timezone.utc),
-                )
-                await video_jobs.mark_asset(job.output_asset_id, status="failed")
-                if dispatched:
-                    return ToolResult(
-                        title="Video generation submit failed",
-                        output=(
-                            f"job_id={job.id}\nstatus=failed\nsubmission_outcome=ambiguous\n"
-                            f"{generation.public_error(exc)}\n"
-                            "instruction=The provider may have accepted this paid task. Do not "
-                            "resubmit or switch to another model without asking the person."
-                        ),
-                        metadata={"job_id": job.id, "status": "failed", "error": True,
-                                  "failure_code": "video_submit_outcome_unknown", "outcome_unknown": True, "do_not_retry": True,
-                                  "submission_outcome": "ambiguous", "do_not_resubmit": True},
-                    )
+                return await failed_submission(exc)
             return ToolResult(title="Video generation submit failed", output=generation.public_error(exc), metadata={"error": True})
 
     job = await video_jobs.owned_job(args.job_id or "", ctx, "segment")

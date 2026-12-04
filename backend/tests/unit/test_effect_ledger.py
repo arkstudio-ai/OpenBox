@@ -360,6 +360,12 @@ async def test_bounded_restart_scanner_reconciles_only_the_requested_batch():
     for effect_id in effect_ids:
         await _expire_claim(effect_id)
 
+    # The scanner is global and ordered by updated_at. These two rows model
+    # the oldest outstanding work even when another case left an eligible row.
+    async with get_db_session() as db:
+        await db.execute(update(ExternalEffect).where(ExternalEffect.id.in_(effect_ids))
+                         .values(updated_at=datetime(2000, 1, 1, tzinfo=timezone.utc)))
+
     first = await effects.recover_external_effects_once(limit=1)
     assert first.scanned == 1
     assert first.reconciled == 1
@@ -586,3 +592,64 @@ async def test_image_adapter_runs_prepare_receipt_and_projection_end_to_end(monk
 
 async def _empty_inputs(_refs, _mask, _ctx, _oss):
     return [], None
+
+
+@pytest.mark.parametrize("lost", [False, True])
+async def test_transient_heartbeat_revalidates_before_publishing_result(monkeypatch, lost):
+    from sqlalchemy.exc import OperationalError
+    from unittest.mock import AsyncMock
+    _user, project, _session, lease, fence = await _seed("heartbeat-outage")
+    prepared = await _prepare(fence, project, adapter="heartbeat-test")
+    claim = await effects.claim_effect_for_dispatch(prepared.snapshot.effect_id, fence)
+    await effects.mark_effect_submitting(claim)
+    renewed = asyncio.Event()
+    real = effects.renew_effect_claim
+    tries = 0
+    async def renew(current):
+        nonlocal tries
+        tries += 1
+        if tries == 1:
+            raise OperationalError("renew", {}, OSError("connection interrupted"))
+        if lost:
+            raise effects.EffectLeaseLostError("another worker owns generation")
+        result = await real(current)
+        renewed.set()
+        return result
+    monkeypatch.setattr(effects, "renew_effect_claim", renew)
+    async def request():
+        await renewed.wait()
+        return "receipt"
+    op = AsyncMock(side_effect=request)
+    try:
+        if lost:
+            with pytest.raises(effects.EffectLeaseLostError):
+                await effects.run_with_effect_claim_heartbeat(claim, op(), heartbeat_interval_seconds=.02)
+        else:
+            assert await effects.run_with_effect_claim_heartbeat(claim, op(), heartbeat_interval_seconds=.02) == "receipt"
+        assert tries >= 2 and op.await_count == 1
+    finally:
+        await lease.release(session_status="idle")
+
+
+async def test_provider_result_racing_unconfirmed_renewal_needs_a_live_fence(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    completed = asyncio.Event()
+    checks = 0
+    async def renew(_claim):
+        nonlocal checks
+        checks += 1
+        if checks == 1:
+            raise OperationalError("renew", {}, OSError("connection lost"))
+        if checks == 2:
+            completed.set()
+            await asyncio.Event().wait()
+        raise effects.EffectLeaseLostError("dispatch ownership expired")
+    async def operation():
+        await completed.wait()
+        return "result arrived while DB ownership was unknown"
+
+    monkeypatch.setattr(effects, "renew_effect_claim", renew)
+    with pytest.raises(effects.EffectLeaseLostError):
+        await effects.run_with_effect_claim_heartbeat(SimpleNamespace(effect_id="race", generation=1), operation(),
+                                                      heartbeat_interval_seconds=.05)
+    assert checks == 3

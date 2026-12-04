@@ -357,3 +357,14 @@ async def test_a_call_may_spend_the_balance_only_in_enforce(monkeypatch):
     assert info.value.code == "INSUFFICIENT_CREDITS"
     job, asset, rich = await _fixtures(balance=Decimal("5"))
     assert await media.voice_credit_room(rich) >= Decimal("5")
+
+
+async def test_ambiguous_legacy_image_debit_is_not_charged_twice(monkeypatch):
+    from billing.service import BillingError
+    from tests.unit.test_balance_hold import _session
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    sid, uid, wid = await _session("50")
+    args = dict(workspace_id=wid, session_id=sid, user_id=uid, model_id="gpt-image-2", count=1)
+    await media.settle_image(key="image:", **args)
+    with pytest.raises(BillingError, match="no per-operation identity"):
+        await media.settle_image(key="image:owned_asset", legacy_blank_key=True, **args)

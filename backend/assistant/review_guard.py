@@ -272,7 +272,7 @@ async def check_revision(evidence, questions, *, adapter=None):
     adapter = adapter or ConfiguredWikiModel(config.memory)
     async with asyncio.timeout(CHECK_TIMEOUT_SECONDS):
         value, usage = await adapter.generate_data(
-            model=config.assistant.revision_review_model,
+            model=config.assistant.revision_review_model or config.model,
             data=data, sources=(), system=SYSTEM, schema=Verdict.model_json_schema(),
             schema_name="revision_review", images=evidence.images)
     try:

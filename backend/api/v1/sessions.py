@@ -201,13 +201,13 @@ async def abort_session(
     session_id: str,
     identity: dict = Depends(require_scope("sessions:write")),
 ):
-    """Stop the turn in flight. ``aborted=false`` means nothing was running."""
+    """Stop in-flight work and cancel queued input, including input awaiting a driver."""
     from agent.driver import get_driver_state
     from agent.inbox import cancel_inbox_items
     from session.abort import abort_session_turn
 
     row = await load_session_row(session_id, identity, write=True)
-    canceled = await cancel_inbox_items(session_id=row.id, user_id=row.user_id, reason="user_stop", pause_human=True)
+    canceled = await cancel_inbox_items(session_id=row.id, user_id=row.user_id, reason="user_stop")
     state = await get_driver_state(row.id)
     if state is not None and state.phase != "idle" and state.run_id:
         marked = await abort_session_turn(

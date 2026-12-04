@@ -35,6 +35,25 @@ def test_stage_summary_threshold_follows_the_billing_cutoff():
     assert stage_summary_threshold("test/unpriced") is None
 
 
+@pytest.mark.parametrize(("lines", "provider_input", "under_pressure"), [
+    (4619, 122737, False),
+    (5915, 157729, True),
+])
+def test_gpt_62_sol_compaction_threshold_on_measured_transcript(monkeypatch, lines, provider_input, under_pressure):
+    model = "openai/gpt-6.2-sol"
+    config = OpenBoxConfig(model=model, models=[ModelConfig(id=model, context_limit=200000)])
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    line = "产品模板编号 {i}，对白开始于第 3 秒。Review cut {i}: preserve the dialogue and audio.\n"
+    transcript = "".join(line.format(i=i) for i in range(lines)) + "\n请只回复 OK。"
+    budget = measure_request(
+        model, [{"role": "user", "content": transcript}],
+        RequestPrefix(system=["Review the synthetic notes and answer only OK."]),
+    )
+    assert budget.estimator == "request-v1/o200k_base-v1" and budget.threshold == 160000
+    assert budget.input_tokens >= provider_input
+    assert budget.under_pressure == under_pressure
+
+
 @pytest.mark.parametrize("complete", [True, False], ids=["keeps-evidence", "falls-back"])
 async def test_cost_stage_summary_preserves_reported_source_and_keeps_work_running(
     state, long_chat, monkeypatch, complete,

@@ -84,7 +84,7 @@ it("waits for confirmation and keeps the dialog open when project deletion fails
   await waitFor(() => expect(confirm.disabled).toBe(false))
   fireEvent.click(confirm)
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
-  expect(remove).toHaveBeenCalledWith("/api/agent/project/p1")
+  expect(remove).toHaveBeenCalledWith("/api/agent/project/p1?permanent=true")
 })
 
 it("renames the chosen conversation with a trimmed title", async () => {

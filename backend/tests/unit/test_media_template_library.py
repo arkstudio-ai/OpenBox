@@ -284,6 +284,18 @@ async def test_old_trial_restores_spec_and_preserves_script_until_owner_decides(
         form.update(script="Keep my revised ending", run={"action": "prepare", "id": "old", "target_duration": 15,
                                                         "revision": form["revision"]})
         row.light_production = form
+    if keep:
+        from scripts.repair_media_template_specs import repair
+
+        async with get_db_session() as db:
+            planned = await repair(db)
+            assert planned["editions_to_update"] == planned["sessions_to_update"] == 1
+            assert (await db.get(MediaTemplateEdition, edition["id"])).video_spec is None
+            assert await repair(db, apply=True) == planned
+        async with get_db_session() as db:
+            assert (await repair(db, apply=True))["users_to_update"] == 0
+            stored = (await db.get(Session, trial["session_id"])).light_production
+            assert stored["run"]["target_duration"] == 15 and stored["script"] == "Keep my revised ending"
     client = scenario.client
     view = (await client.get(url)).json()
     assert (view["duration_source"], view["template_aspect_ratio"], view["template_script_review"]) == ("template", "4:3", True)
@@ -298,7 +310,7 @@ async def test_old_trial_restores_spec_and_preserves_script_until_owner_decides(
     async with get_db_session() as db:
         row = await db.get(Session, trial["session_id"])
         assert row.light_production["run"]["target_duration"] == 25
-        assert not (await db.get(MediaTemplateEdition, edition["id"])).video_spec
+        assert bool((await db.get(MediaTemplateEdition, edition["id"])).video_spec) == keep
         prompt = production.forms.turn_instruction(row, action["action"])
         assert "自由生成" not in prompt and "one vertical MP4" not in prompt
         assert "Keep my revised ending" in prompt and "4:3" in prompt

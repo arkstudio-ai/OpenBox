@@ -23,7 +23,7 @@ from db.models.user_skill import UserSkill
 from db.models.video_job import VideoJob
 from db.models.video_template import VideoTemplateEdition
 from db.models.workspace import Workspace
-from light import examples, taxonomy, video_templates
+from light import examples, media_video_spec, taxonomy, video_templates
 from light.mode import LightError
 from light.production_form import EntryId, RETIRED_VIDEO_TEMPLATES
 
@@ -56,6 +56,7 @@ class Draft(BaseModel):
     asset_id: str = Field(min_length=1, max_length=64)
     title: str = Field(min_length=2, max_length=120)
     recipe: str = Field(min_length=20, max_length=12000)
+    video_spec: media_video_spec.VideoSpec | None = None
     revises_edition_id: str | None = Field(default=None, max_length=64)
     _clean = field_validator("title", "recipe")(video_templates._portable)
 
@@ -107,8 +108,31 @@ async def public_edition(db, entry_id, edition_id):
     return result
 
 
-def pin(edition):
-    return {"id": edition.id, "title": edition.title, "version": edition.version, "recipe": edition.recipe}
+async def pin(db, edition, entry_id):
+    pinned = {"id": edition.id, "title": edition.title, "version": edition.version, "recipe": edition.recipe}
+    if entry_id == "video":
+        spec = edition.video_spec
+        if spec is None:
+            source = await db.get(FileAsset, edition.source_asset_id)
+            spec = await media_video_spec.resolve(db, source, edition.recipe, None)
+        pinned["video_spec"] = spec
+    return pinned
+
+
+async def restore_pin(db, form):
+    """Older sessions already pin the immutable edition; recover its portable facts only."""
+    selected = form.get("media_template")
+    if not selected:
+        return form
+    if selected.get("video_spec") is None:
+        edition = await db.get(Edition, selected["id"])
+        if not edition:
+            raise missing()
+        selected = await pin(db, edition, "video")
+        form = {**form, "media_template": selected}
+    if form.get("video_duration") and (form.get("media_template_trial") or selected["video_spec"]["mode"] == "replace"):
+        form = {**form, "video_duration": 0}
+    return form
 
 
 def _media_matches(entry, mime):
@@ -171,6 +195,11 @@ async def save(user_id, workspace_id, session_id, body: Draft):
 async def save_draft(db, user_id, workspace_id, session_id, body: Draft):
     """Save in the caller's transaction so a card decision and its draft commit together."""
     source = await _pro_source(db, user_id, workspace_id, session_id, body.asset_id, body.entry_id)
+    spec = None
+    if body.entry_id == "video":
+        spec = await media_video_spec.resolve(db, source, body.recipe, body.video_spec)
+        if spec.get("needs_confirmation"):
+            raise conflict(f"请在确认卡中明确交付规格：模板 {media_video_spec.label(spec)}，原作 {media_video_spec.label(spec, source=True)}。")
     await db.scalar(select(User.id).where(User.id == user_id).with_for_update())
     if body.revises_edition_id:
         _, family = await owned(db, user_id, workspace_id, body.revises_edition_id, lock=True)
@@ -187,13 +216,13 @@ async def save_draft(db, user_id, workspace_id, session_id, body: Draft):
             await db.flush()
     latest = await db.scalar(select(Edition).where(Edition.template_id == family.id)
                              .order_by(Edition.version.desc()).limit(1))
-    if latest and (latest.source_asset_id, latest.title, latest.recipe) == (source.id, body.title, body.recipe):
+    if latest and (latest.source_asset_id, latest.title, latest.recipe, latest.video_spec) == (source.id, body.title, body.recipe, spec):
         return item(latest, family, private=True)
     if latest and latest.status == "pending":
         raise conflict("当前版本正在审核，请等待审核结果后再修订。")
     edition = Edition(id=ascending("mt"), template_id=family.id, version=latest.version + 1 if latest else 1,
                       source_session_id=session_id, source_asset_id=source.id, title=body.title,
-                      recipe=body.recipe, status="draft", created_at=now())
+                      recipe=body.recipe, video_spec=spec, status="draft", created_at=now())
     db.add(edition)
     await db.flush()
     return item(edition, family, private=True)
@@ -257,7 +286,7 @@ async def catalog(entry_id, scene=None):
                 select(FileAsset.id, FileAsset.meta).where(FileAsset.id.in_(asset_ids))
             )).all() if isinstance(meta, dict)}
         created = [{**item(edition, family), **({"duration_sec": seconds}
-                    if isinstance(seconds := durations.get(edition.source_asset_id), (int, float)) and 0 < seconds <= 180
+                    if isinstance(seconds := (edition.video_spec or {}).get("duration_sec") or durations.get(edition.source_asset_id), (int, float)) and seconds > 0
                     else {})} for edition, family in editions]
         legacy = (await db.scalars(select(LightExample).join(Import, Import.example_id == LightExample.id)
                                   .where(LightExample.entry_id == entry_id, LightExample.status == "active")
@@ -290,7 +319,7 @@ async def start_trial(user_id, workspace_id, edition_id, lang):
         edition, family = await owned(db, user_id, workspace_id, edition_id)
         await _require_current_draft(db, edition)
         body = StartForm(entry_id=family.entry_id)
-        pinned = pin(edition)
+        pinned = await pin(db, edition, family.entry_id)
 
     async def bind(db, row):
         current, _ = await owned(db, user_id, workspace_id, edition_id, lock=True)
@@ -322,10 +351,10 @@ async def _trial_evidence(db, family, edition, session_id):
     ))
     if not asset or not _media_matches(family.entry_id, asset.mime):
         raise conflict("试做的成品已不可用。")
-    # A later advanced result cannot replace the guided render as trial evidence.
-    guided_view = (await production._views(db, [row], guided_only=True))[0]
-    if (guided_view.get("output") or {}).get("id") != asset.id:
-        raise conflict("请在精简版确认本次生成的成品。")
+    if family.entry_id == "video" and "template_video_spec" not in run:
+        restored = await restore_pin(db, form)
+        if production._review_old_script(restored):
+            raise conflict("旧试做使用了此前的制作规格，请先核对剧本并按本版模板重新试做。")
     snapshot = {"fields": {key: form[key] for key in _MEDIA_FIELDS if key in form}, "revision": form["revision"],
                 "asset_ids": [a["id"] for a in view["materials"]]}
     return trial, asset, snapshot

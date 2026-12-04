@@ -44,7 +44,9 @@ export function useDeleteProject() {
   const workspaceId = useWorkspaceStore((state) => state.currentId)
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (id: string) => http.delete<{ ok: boolean }>(`/api/agent/project/${id}`),
+    mutationFn: (id: string) => http.delete<{ ok: boolean; directory?: "deleted" | "pending" | "shared" }>(
+      `/api/agent/project/${id}?permanent=true`,
+    ),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: workspaceKeys.projects(userId, workspaceId) })
       void qc.invalidateQueries({ queryKey: workspaceKeys.sessions(userId, workspaceId) })

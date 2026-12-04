@@ -6,7 +6,7 @@ import type { FilePart, MessageWithParts } from "@/shared/types/api"
 import zh from "@/locales/zh-CN/chat.json"
 import en from "@/locales/en-US/chat.json"
 import { AttachmentGallery } from "./AttachmentGallery"
-import { ResultArtifacts } from "./ResultArtifacts"
+import { ProductionResults } from "./ResultArtifacts"
 import { buildAssistantContentView } from "../lib/content-view"
 import directTranscript from "../lib/__fixtures__/direct-video-messages.json"
 
@@ -35,14 +35,14 @@ afterEach(cleanup)
 it("keeps the final share_file copy labeled in its real card and video preview", () => {
   const messages = structuredClone(directTranscript) as MessageWithParts[]
   const before = JSON.stringify(messages)
-  const groups = buildAssistantContentView(messages, false).resultGroups
-  expect(groups.at(-1)?.parts[0].relation?.kind).toBe("shared_file")
+  const view = buildAssistantContentView(messages, false)
+  expect(view.resultGroups.at(-1)?.parts[0].relation?.kind).toBe("shared_file")
   render(
     <I18nextProvider i18n={i18n}>
-      <ResultArtifacts groups={groups} verification={null} />
+      <ProductionResults productions={view.productionResults.productions} />
     </I18nextProvider>,
   )
-  // The segment collection is folded; the one visible watermark belongs to the final copy.
+  // The one visible watermark belongs to the final copy.
   expect(screen.getAllByText(i18n.t("chat:aigc.label"))).toHaveLength(1)
   const name = "segment-video_fixture.mp4"
   fireEvent.click(screen.getByRole("button", { name: i18n.t("chat:gallery.open", { name }) }))

@@ -204,6 +204,9 @@ class LightProduction {
       videoDuration = asInt(json['video_duration']) ?? 0,
       templateDuration = asDouble(json['template_duration']),
       templateDurationLocked = json['template_duration_locked'] == true,
+      templateScriptReview = json['template_script_review'] == true,
+      templateRequiresOriginal = json['template_requires_original'] == true,
+      templateAspectRatio = json['template_aspect_ratio'] as String?,
       replaceSameDishes = json['replace_same_dishes'] == true,
       productVideo = json.containsKey('video_tier_options'),
       videoTierOptions = asList(
@@ -274,6 +277,8 @@ class LightProduction {
   final String? videoResolution;
   final int videoDuration;
   final bool templateFirst, templateSelected, templateDurationLocked;
+  final bool templateScriptReview, templateRequiresOriginal;
+  final String? templateAspectRatio;
   final double? templateDuration;
   final bool replaceSameDishes;
   final bool productVideo;
@@ -456,6 +461,7 @@ class LightProductionApi {
     String action,
     String requestId, {
     String? narrationPreviewId,
+    bool keepTemplateScript = false,
     String? draftToken,
   }) async {
     final response = await _dio.post<Map<String, dynamic>>(
@@ -466,6 +472,7 @@ class LightProductionApi {
         'action': action,
         'request_id': requestId,
         'narration_preview_id': ?narrationPreviewId,
+        if (keepTemplateScript) 'keep_template_script': true,
       },
     );
     return LightProduction.fromJson(response.data!);

@@ -153,6 +153,26 @@ async def test_guided_duration_rejects_timeline_before_submission(env):
     assert result.metadata["valid"] is True
 
 
+async def test_template_export_enforces_canvas_cuts_and_original_performance(env):
+    ctx, aid = await _user_with_asset()
+    ctx.production_target_duration = 25
+    ctx.production_video_spec = {"mode": "replace", "duration_sec": 25, "aspect_ratio": "4:3",
+                                 "shot_spans": [[0, 11], [11, 22], [22, 25]], "replacement_shots": [2],
+                                 "original_key": f"assets/{ctx.user_id}/{aid}/shot1.mp4"}
+    base = {"canvas": {"width": 1280, "height": 960}, "shots": [
+        {"asset": aid, "in_sec": 0, "duration_sec": 11},
+        {"asset": aid, "in_sec": 11, "duration_sec": 11},
+        {"asset": aid, "in_sec": 22, "duration_sec": 3},
+    ]}
+    for bad in ({**base, "canvas": {"width": 720, "height": 1280}},
+                {**base, "shots": [{"asset": aid, "duration_sec": 25}]},
+                {**base, "shots": [*base["shots"][:2], {**base["shots"][2], "in_sec": 0}]}):
+        result = await execute_compose(VideoComposeArgs(action="submit", timeline=bad, idempotency_key="reject"), ctx)
+        assert result.title == "Composition refused" and not env[1].submits
+    valid = await execute_compose(VideoComposeArgs(action="validate", timeline=base), ctx)
+    assert valid.metadata["valid"] and valid.metadata["duration_sec"] == 25
+
+
 async def test_validate_rejects_bad_timeline_with_field_path(env):
     ctx, aid = await _user_with_asset()
     bad = _timeline(aid)

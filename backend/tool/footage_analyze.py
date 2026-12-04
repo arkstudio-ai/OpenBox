@@ -471,8 +471,12 @@ async def _capture_frames(frames: list[FootageFrame], ctx: ToolContext) -> ToolR
                 FilePart(session_id=ctx.session_id, message_id=ctx.message_id,
                          path=f"{name}.jpg", mime_type="image/jpeg", asset_id=asset_id,
                          oss_key=f"assets/{ctx.user_id}/{asset_id}/{name}.jpg", size=len(data),
-                         transient=True, relation=FileRelation(kind="inspection_image", role="evidence",
-                                                               label=f"{at:g}s · {source.name}")),
+                         transient=True, relation=FileRelation(
+                             kind="inspection_image", role="evidence",
+                             source_part_id=ctx.part_id or None,
+                             label=f"{at:g}s · {source.name}",
+                             metadata={"content_fingerprint": f"sha256:{hashlib.sha256(data).hexdigest()}"},
+                         )),
                 is_new=True, user_id=ctx.user_id, run_fence=ctx.run_fence,
             )
         return {**info, "asset_id": asset_id}

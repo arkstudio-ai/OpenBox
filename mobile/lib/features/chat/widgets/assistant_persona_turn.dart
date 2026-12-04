@@ -109,7 +109,14 @@ class AssistantPersonaTurn extends ConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              WorkLogTrace(events: content.workEvents, active: preAnswer),
+              WorkLogTrace(
+                events: content.workEvents,
+                active: preAnswer,
+                compact: content.productionResults.productions.isNotEmpty,
+              ),
+              ProductionResults(
+                productions: content.productionResults.productions,
+              ),
               if (preAnswer)
                 Align(
                   alignment: Alignment.centerLeft,
@@ -136,7 +143,7 @@ class AssistantPersonaTurn extends ConsumerWidget {
               if (turn.error != null && !streaming)
                 AssistantErrorNotice(error: turn.error!),
               ResultArtifacts(
-                groups: content.resultGroups,
+                groups: content.productionResults.other,
                 verification: content.verification,
               ),
               if (content.hasFinal && !preAnswer)

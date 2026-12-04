@@ -25,6 +25,7 @@ from db.models.user import User
 from db.models.video_job import VideoJob
 from db.models.workspace import Workspace
 from light import production, taxonomy
+from light.production_outputs import current_result_context
 from notifications.testing import live_admin
 from question import question
 from question.continuation import apply_answers
@@ -133,7 +134,8 @@ async def asset(scenario, session, mime, *, source="agent"):
     async with get_db_session() as db:
         db.add(FileAsset(id=key, user_id=session.user_id, workspace_id=session.workspace_id, session_id=session.id,
                          name="result.mp4" if mime.startswith("video") else "result.png", oss_key=key,
-                         mime=mime, status="ready", source=source, size=40, created_at=stamp))
+                         mime=mime, status="ready", source=source, size=40, created_at=stamp,
+                         meta={"duration_sec": 25, "width": 1280, "height": 960} if mime.startswith("video/") else None))
     scenario.objects.keys[key] = 40
     return key
 
@@ -168,19 +170,21 @@ async def deliver(scenario, session, asset_id, mime, *, guided):
                             created_at=stamp, updated_at=stamp, completed_at=stamp))
 
 
-@pytest.mark.parametrize(("answer", "source_available", "expected_title"), (
-    (SAVE_LABEL, True, "模板草稿已保存"),
-    (REVIEW_LABEL, True, "制作说明已确认"),
-    (None, True, "模板待调整"),
-    (SAVE_LABEL, False, "模板未保存"),
+@pytest.mark.parametrize(("answer", "source_available", "expected_title", "entry"), (
+    (SAVE_LABEL, True, "模板草稿已保存", "poster"),
+    (SAVE_LABEL, True, "模板草稿已保存", "video"),
+    (REVIEW_LABEL, True, "制作说明已确认", "poster"),
+    (None, True, "模板待调整", "poster"),
+    (SAVE_LABEL, False, "模板未保存", "poster"),
 ))
-async def test_template_card_applies_the_exact_user_choice(scenario, answer, source_available, expected_title):
+async def test_template_card_applies_the_exact_user_choice(scenario, answer, source_available, expected_title, entry):
     owner = scenario.author
     workspace = scenario.scopes[owner]["workspace_id"]
     pro = await create_session(user_id=owner, workspace_id=workspace, title="Professional")
-    original = await asset(scenario, pro, "image/png")
-    await deliver(scenario, pro, original, "image/png", guided=False)
-    draft = media_templates.library.Draft(entry_id="poster", asset_id=original, title="Approved poster",
+    mime = "video/mp4" if entry == "video" else "image/png"
+    original = await asset(scenario, pro, mime)
+    await deliver(scenario, pro, original, mime, guided=False)
+    draft = media_templates.library.Draft(entry_id=entry, asset_id=original, title="Approved template",
                                          recipe="Keep the composition and visual hierarchy; adapt to the new subject.")
     stamp = datetime.now(timezone.utc)
     mid, pid = ("message_" + uuid4().hex, "part_" + uuid4().hex)
@@ -198,6 +202,8 @@ async def test_template_card_applies_the_exact_user_choice(scenario, answer, sou
     pending, = await question.list_pending(owner)
     assert pending.id == suspended.value.request_id
     assert draft.recipe in pending.questions[0].question
+    if entry == "video":
+        assert "25 秒 · 4:3" in pending.questions[0].question
     assert pending.questions[0].requires_confirmation is True
     if not source_available:
         async with get_db_session() as db:
@@ -222,9 +228,140 @@ async def test_template_card_applies_the_exact_user_choice(scenario, answer, sou
         async with get_db_session() as db:
             edition = await db.get(MediaTemplateEdition, saved["id"])
             assert edition.source_asset_id == original
+            if entry == "video":
+                assert edition.video_spec["duration_sec"] == 25 and edition.video_spec["aspect_ratio"] == "4:3"
     else:
         assert items == []
         assert result["metadata"]["saved"] is False
+
+
+async def test_legacy_shot_list_and_conflicting_delivery_specs(scenario):
+    from light import media_video_spec
+
+    owner = scenario.author
+    pro = await create_session(user_id=owner, workspace_id=scenario.scopes[owner]["workspace_id"], title="Banquet")
+    original = await asset(scenario, pro, "video/mp4")
+    times = [0, 4, 7, 15, 18, 20, 22, 25, 27, 30, 33, 36, 39, 43]
+    shots = [f"第 {i} 镜 {start}–{end} 秒｜按原切点。" for i, (start, end) in enumerate(zip(times, times[1:]), 1)]
+    recipe = "复用时交付 43 秒横屏（16:9），8 段 13 镜。\n" + "\n".join(shots)
+    async with get_db_session() as db:
+        source = await db.get(FileAsset, original)
+        spec = await media_video_spec.resolve(db, source, recipe, None)
+        with pytest.raises(production.LightError, match="25 秒") as conflict:
+            media_video_spec.check_inputs(spec, [], None)
+        assert conflict.value.code == "MEDIA_TEMPLATE_SPEC_CONFLICT"
+        source.meta = None
+        spec = await media_video_spec.resolve(db, source, recipe, None)
+        assert spec["duration_sec"] == 43 and spec["aspect_ratio"] == "16:9"
+        assert spec["shot_spans"] == [list(pair) for pair in zip(times, times[1:])]
+        unknown = await media_video_spec.resolve(db, source, "镜头 1 拍 15 秒，最后交给剪辑。", None)
+        assert unknown["duration_sec"] is None
+        with pytest.raises(production.LightError) as missing:
+            media_video_spec.check_inputs(unknown, [], None)
+        assert missing.value.code == "MEDIA_TEMPLATE_DURATION_MISSING"
+
+
+@pytest.mark.parametrize("keep", [False, True])
+async def test_old_trial_restores_spec_and_preserves_script_until_owner_decides(scenario, keep):
+    owner = scenario.author
+    workspace = scenario.scopes[owner]["workspace_id"]
+    pro = await create_session(user_id=owner, workspace_id=workspace, title="Hotel")
+    original = await asset(scenario, pro, "video/mp4")
+    await deliver(scenario, pro, original, "video/mp4", guided=False)
+    library = media_templates.library
+    draft = library.Draft(entry_id="video", asset_id=original, title="Hotel scene",
+                          recipe="只交付 25 秒、4:3 横屏。先做两段对戏，保留递房卡的反转。")
+    edition = await library.save(owner, workspace, pro.id, draft)
+    trial = await library.start_trial(owner, workspace, edition["id"], "zh-CN")
+    assert trial["template_duration"] == 25 and trial["template_duration_locked"]
+    url = "/api/light/productions/" + trial["session_id"]
+    async with get_db_session() as db:
+        record = await db.get(MediaTemplateEdition, edition["id"])
+        record.video_spec = None
+        row = await db.get(Session, trial["session_id"])
+        form = row.light_production.copy()
+        form["media_template"] = {k: v for k, v in form["media_template"].items() if k != "video_spec"}
+        form.update(script="Keep my revised ending", run={"action": "prepare", "id": "old", "target_duration": 15,
+                                                        "revision": form["revision"]})
+        row.light_production = form
+    if keep:
+        from scripts.repair_media_template_specs import repair
+
+        async with get_db_session() as db:
+            planned = await repair(db)
+            assert planned["editions_to_update"] == planned["sessions_to_update"] == 1
+            assert (await db.get(MediaTemplateEdition, edition["id"])).video_spec is None
+            assert await repair(db, apply=True) == planned
+        async with get_db_session() as db:
+            assert (await repair(db, apply=True))["users_to_update"] == 0
+            stored = (await db.get(Session, trial["session_id"])).light_production
+            assert stored["run"]["target_duration"] == 15 and stored["script"] == "Keep my revised ending"
+    client = scenario.client
+    view = (await client.get(url)).json()
+    assert (view["duration_source"], view["template_aspect_ratio"], view["template_script_review"]) == ("template", "4:3", True)
+    action = {"action": "render", "request_id": uuid4().hex, "revision": view["revision"]}
+    rejected = await client.post(url + "/actions", json=action)
+    assert rejected.status_code == 409 and rejected.json()["detail"]["code"] == "MEDIA_TEMPLATE_REVIEW_SCRIPT"
+    assert (await client.get(url)).json()["script"] == "Keep my revised ending"
+    action.update(action="render" if keep else "prepare", keep_template_script=keep)
+    accepted = await client.post(url + "/actions", json=action)
+    assert accepted.status_code == 200, accepted.text
+    assert (await client.post(url + "/actions", json=action)).status_code == 200
+    async with get_db_session() as db:
+        row = await db.get(Session, trial["session_id"])
+        assert row.light_production["run"]["target_duration"] == 25
+        assert bool((await db.get(MediaTemplateEdition, edition["id"])).video_spec) == keep
+        prompt = production.forms.turn_instruction(row, action["action"])
+        assert "自由生成" not in prompt and "one vertical MP4" not in prompt
+        assert "Keep my revised ending" in prompt and "4:3" in prompt
+
+
+async def test_replace_product_checks_original_before_admitting_a_turn(scenario):
+    owner = scenario.author
+    workspace = scenario.scopes[owner]["workspace_id"]
+    pro = await create_session(user_id=owner, workspace_id=workspace, title="Counter scene")
+    original = await asset(scenario, pro, "video/mp4")
+    await deliver(scenario, pro, original, "video/mp4", guided=False)
+    library = media_templates.library
+    draft = library.Draft(entry_id="video", asset_id=original, title="Replace product",
+                          recipe="Keep the two speakers and replace the product only.",
+                          video_spec={"mode": "replace", "duration_sec": 28.928, "aspect_ratio": "262:431",
+                                      "shot_spans": [[0, 12], [12, 28.928]], "replacement_shots": [2],
+                                      "requires_original_audio": True})
+    edition = await library.save(owner, workspace, pro.id, draft)
+    trial = await library.start_trial(owner, workspace, edition["id"], "zh-CN")
+    assert trial["template_duration"] == 28.928 and trial["template_requires_original"]
+    url = "/api/light/productions/" + trial["session_id"]
+    async with get_db_session() as db:
+        row = await db.get(Session, trial["session_id"])
+    image = await asset(scenario, row, "image/png", source="user")
+    client = scenario.client
+    saved = (await client.patch(url, json={"revision": trial["revision"], "asset_ids": [image],
+                                           "script": "Replace the drink"})).json()
+    for step in ("prepare", "render"):
+        refusal = await client.post(url + "/actions", json={"revision": saved["revision"], "action": step,
+                                                            "request_id": uuid4().hex})
+        assert refusal.status_code == 409 and refusal.json()["detail"]["code"] == "MEDIA_TEMPLATE_SOURCE_REQUIRED"
+    async with get_db_session() as db:
+        assert not await db.scalar(select(AgentInboxItem.id).where(AgentInboxItem.session_id == row.id))
+    saved = (await client.patch(url, json={"revision": saved["revision"], "asset_ids": [image, original]})).json()
+    async with get_db_session() as db:
+        source = await db.get(FileAsset, original)
+        source.meta = {**source.meta, "has_audio": False}
+    action = {"revision": saved["revision"], "action": "render", "request_id": uuid4().hex}
+    silent = await client.post(url + "/actions", json=action)
+    assert silent.status_code == 409 and silent.json()["detail"]["code"] == "MEDIA_TEMPLATE_AUDIO_REQUIRED"
+    async with get_db_session() as db:
+        source = await db.get(FileAsset, original)
+        source.meta = {**source.meta, "has_audio": True}
+    accepted = await client.post(url + "/actions", json=action)
+    assert accepted.status_code == 200, accepted.text
+    async with get_db_session() as db:
+        row = await db.get(Session, trial["session_id"])
+        spec = row.light_production["run"]["template_video_spec"]
+        assert spec["original_asset_id"] == original and spec["replacement_shots"] == [2]
+        assert "directly from that original" in production.forms.turn_instruction(row, "render")
+        assert original not in str((await db.get(MediaTemplateEdition, edition["id"])).video_spec)
 
 
 async def test_retired_soda_template_is_hidden_but_saved_production_can_continue(scenario):
@@ -312,7 +449,22 @@ async def test_create_trial_review_and_reuse(scenario, entry, scene, mime):
     assert draft.recipe in production.forms.turn_instruction(row, "render")
     output = await asset(scenario, row, mime)
     await deliver(scenario, row, output, mime, guided=True)
-    confirmation["output_asset_id"] = output
+    if entry == "video":
+        recut = await asset(scenario, row, mime)
+        await deliver(scenario, row, recut, mime, guided=False)
+        stamp = datetime.now(timezone.utc)
+        async with get_db_session() as db:
+            db.add(VideoJob(id=f"job_{uuid4().hex}", session_id=session_id, user_id=row.user_id,
+                            kind="compose", status="completed", idempotency_key=f"edit:{output}:recut",
+                            output_asset_id=recut, created_at=stamp, updated_at=stamp, completed_at=stamp,
+                            request_data={"timeline": {"shots": [{"asset": output}]}}))
+        assert recut in await current_result_context(row)
+        stale = await client.post(edition + "/confirm", json={"session_id": session_id, "output_asset_id": recut})
+        assert stale.status_code == 409
+    displayed = await client.get(url)
+    assert displayed.status_code == 200 and displayed.json()["status"] == "completed", displayed.text
+    assert displayed.json()["output"]["id"] == output
+    confirmation["output_asset_id"] = displayed.json()["output"]["id"]
     submission = {"session_id": session_id, "scene": scene, "share_finished_preview": True}
     assert (await client.post(edition + "/submit", json=submission)).status_code == 409
     confirmed = await client.post(edition + "/confirm", json=confirmation)

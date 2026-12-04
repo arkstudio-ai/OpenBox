@@ -6,93 +6,153 @@ import '../../../../shared/appearance/type_scale.dart';
 import '../../../../shared/i18n/i18n.dart';
 import '../../../../shared/widgets/shimmer_text.dart';
 import '../../utils/content_view.dart';
+import '../artifact_browser.dart';
 import '../attachment_gallery.dart';
 import '../markdown_view.dart';
 
-/// Work log (web `WorkLogTrace`): tool-step narration and working evidence,
-/// in the order they happened, always visible in the answer's reading column.
-///
-/// Computer-use produces a screenshot per action; keeping every one of them
-/// turns the log into a flip-book, so only the first, middle and last frames
-/// are kept and the count of what was dropped is stated rather than implied.
-class WorkLogTrace extends ConsumerWidget {
-  const WorkLogTrace({super.key, required this.events, required this.active});
+class WorkLogTrace extends ConsumerStatefulWidget {
+  const WorkLogTrace({
+    super.key,
+    required this.events,
+    required this.active,
+    this.compact = false,
+  });
 
   final List<WorkEvent> events;
   final bool active;
-
-  static const _maxComputerCheckpoints = 3;
-
-  Set<String> _keyComputerIds() {
-    final screenshots = events
-        .whereType<ArtifactGroup>()
-        .where((g) => g.artifactKind == 'computer_screenshot')
-        .toList();
-    if (screenshots.length <= _maxComputerCheckpoints) {
-      return {for (final item in screenshots) item.id};
-    }
-    final middle = ((screenshots.length - 1) / 2).round();
-    return {screenshots.first.id, screenshots[middle].id, screenshots.last.id};
-  }
+  final bool compact;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    if (events.isEmpty) return const SizedBox.shrink();
+  ConsumerState<WorkLogTrace> createState() => _WorkLogTraceState();
+}
+
+class _WorkLogTraceState extends ConsumerState<WorkLogTrace> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
     final t = context.tokens;
     final i18n = ref.watch(i18nProvider);
-    final keyIds = _keyComputerIds();
-    final displayed = events
-        .where(
-          (event) =>
-              event is! ArtifactGroup ||
-              event.artifactKind != 'computer_screenshot' ||
-              keyIds.contains(event.id),
-        )
-        .toList();
-    final hidden = events.length - displayed.length;
+    final narration = widget.events.whereType<WorkNarration>().toList();
+    final captures = <ArtifactGroup>[];
+    var count = 0;
+    for (final group in widget.events.whereType<ArtifactGroup>()) {
+      final parts = group.parts.where(isGalleryMedia).toList();
+      if (parts.isEmpty) continue;
+      captures.add(group.withParts(parts));
+      count += parts.length;
+    }
+    final visible =
+        narration.isNotEmpty || captures.isNotEmpty || widget.compact;
 
-    final title = active
-        ? i18n.t('chat:trace.work.titleActive')
-        : i18n.t('chat:trace.work.titleDone');
-
+    final title = i18n.t(
+      widget.active
+          ? 'chat:trace.work.titleActive'
+          : 'chat:trace.work.titleDone',
+    );
+    final captureTitle = i18n.t('chat:trace.work.captures');
+    final heading = ShimmerText(
+      title,
+      enabled: widget.active,
+      style: TextStyle(
+        fontSize: FontSizes.xs,
+        fontWeight: FontWeight.w500,
+        color: t.n600,
+      ),
+    );
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: EdgeInsets.only(bottom: visible ? 7 : 0),
       child: Semantics(
-        label: title,
-        container: true,
+        label: visible ? title : null,
+        container: visible,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: ShimmerText(
-                title,
-                enabled: active,
-                style: TextStyle(
-                  fontSize: FontSizes.xs,
-                  fontWeight: FontWeight.w500,
-                  color: t.n600,
-                ),
+            ConstrainedBox(
+              constraints: BoxConstraints(minHeight: widget.compact ? 44 : 0),
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 6,
+                children: [
+                  if (widget.compact && narration.isNotEmpty)
+                    Semantics(
+                      expanded: _expanded,
+                      child: TextButton(
+                        onPressed: () => setState(() => _expanded = !_expanded),
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsetsDirectional.only(end: 6),
+                          minimumSize: const Size(0, 44),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            heading,
+                            Icon(
+                              _expanded ? Icons.expand_less : Icons.expand_more,
+                              size: 16,
+                              color: t.n600,
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  else if (visible)
+                    heading,
+                  ArtifactBrowserTrigger(
+                    key: const ValueKey('process-captures'),
+                    title: captureTitle,
+                    groups: captures,
+                    grid: true,
+                    trigger: (open) => count == 0
+                        ? const SizedBox.shrink()
+                        : TextButton.icon(
+                            onPressed: open,
+                            style: TextButton.styleFrom(
+                              foregroundColor: t.n600,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                              ),
+                              minimumSize: const Size(0, 44),
+                            ),
+                            icon: const Icon(
+                              Icons.desktop_windows_outlined,
+                              size: 15,
+                            ),
+                            label: Text(
+                              '$captureTitle · ${i18n.t('chat:trace.work.captureCount', count: count)}',
+                              style: const TextStyle(fontSize: FontSizes.xs),
+                            ),
+                          ),
+                    renderGroup: (group) => Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          group.label ??
+                              group.sourceTool?.title ??
+                              i18n.t('chat:trace.work.checkpoint'),
+                          style: TextStyle(
+                            fontSize: FontSizes.xs,
+                            color: t.n700,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        AttachmentGallery(parts: group.parts, compact: true),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ),
-            for (final (index, event) in displayed.indexed)
-              _WorkRow(
-                event: event,
-                isFirst: index == 0,
-                isLast: index == displayed.length - 1,
-                streaming: active,
-              ),
-            if (hidden > 0)
-              Padding(
-                padding: EdgeInsets.only(
-                  top: 4,
-                  left: displayed.isEmpty ? 0 : 22,
+            if (!widget.compact || _expanded)
+              for (final (index, event) in narration.indexed)
+                _NarrationRow(
+                  key: ValueKey(event.id),
+                  event: event,
+                  first: index == 0,
+                  last: index == narration.length - 1,
+                  streaming: widget.active,
                 ),
-                child: Text(
-                  i18n.t('chat:trace.work.omitted', count: hidden),
-                  style: TextStyle(fontSize: FontSizes.xs2, color: t.n600),
-                ),
-              ),
           ],
         ),
       ),
@@ -100,69 +160,38 @@ class WorkLogTrace extends ConsumerWidget {
   }
 }
 
-/// One entry with the connector rail the tool chain uses, so the two traces
-/// read as the same kind of timeline.
-class _WorkRow extends ConsumerWidget {
-  const _WorkRow({
+class _NarrationRow extends StatelessWidget {
+  const _NarrationRow({
+    super.key,
     required this.event,
-    required this.isFirst,
-    required this.isLast,
+    required this.first,
+    required this.last,
     required this.streaming,
   });
 
-  final WorkEvent event;
-  final bool isFirst;
-  final bool isLast;
+  final WorkNarration event;
+  final bool first;
+  final bool last;
   final bool streaming;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final t = context.tokens;
-    final i18n = ref.watch(i18nProvider);
-    // `IntrinsicHeight` cannot contain AttachmentGallery's shrink-wrapped
-    // GridView. It asks the viewport for an intrinsic height, which Flutter
-    // deliberately rejects and leaves the whole historical transcript blank.
-    // Let the real content size this Stack, then overlay the rail into the
-    // resulting height without making any intrinsic-dimension queries.
     return Stack(
       children: [
         Padding(
-          padding: const EdgeInsets.only(left: 22, bottom: 8),
+          padding: const EdgeInsetsDirectional.only(start: 20, bottom: 7),
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 13),
-            child: switch (event) {
-              WorkNarration(:final text) => MarkdownView(
-                text,
-                variant: MarkdownVariant.thinking,
-                streaming: streaming,
-              ),
-              final ArtifactGroup group => Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    group.sourceTool?.title?.trim().isNotEmpty == true
-                        ? group.sourceTool!.title!
-                        : group.label ?? i18n.t('chat:trace.work.checkpoint'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: FontSizes.xs,
-                      fontWeight: FontWeight.w500,
-                      color: t.n700,
-                    ),
-                  ),
-                  const SizedBox(height: 5),
-                  AttachmentGallery(
-                    parts: group.parts.where(isGalleryMedia).toList(),
-                    compact: true,
-                  ),
-                ],
-              ),
-            },
+            child: MarkdownView(
+              event.text,
+              variant: MarkdownVariant.thinking,
+              streaming: streaming,
+            ),
           ),
         ),
-        Positioned(
-          left: 0,
+        PositionedDirectional(
+          start: 0,
           top: 0,
           bottom: 0,
           width: 14,
@@ -170,7 +199,7 @@ class _WorkRow extends ConsumerWidget {
             children: [
               SizedBox(
                 height: 7,
-                child: isFirst
+                child: first
                     ? null
                     : Center(child: Container(width: 1, color: t.hair)),
               ),
@@ -182,7 +211,7 @@ class _WorkRow extends ConsumerWidget {
                   shape: BoxShape.circle,
                 ),
               ),
-              if (!isLast)
+              if (!last)
                 Expanded(
                   child: Center(child: Container(width: 1, color: t.hair)),
                 ),

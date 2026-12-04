@@ -3,8 +3,10 @@ import { useQuery } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import { useMatch, useNavigate } from "react-router"
 import { memoryApi } from "@/shared/api/memory"
+import { useApiErrorMessage } from "@/shared/hooks/useApiErrorMessage"
 import type { Project, Session } from "@/shared/types/api"
 import { Dialog, DialogActions, DialogBody, DialogTitle } from "@/shared/ui/Dialog"
+import { toast } from "@/shared/ui/Toast"
 import { paths, routePatterns } from "@/shared/router/paths"
 import { useDeleteProject } from "../api/projects"
 import { useBatchDeleteSessions, useDeleteSession, useRenameSession } from "../api/sessions"
@@ -30,6 +32,7 @@ const CRON_KIND = "cron"
 
 export function ProjectTree({ projects, sessions }: ProjectTreeProps) {
   const { t } = useTranslation("workspace")
+  const errorMessage = useApiErrorMessage()
   const navigate = useNavigate()
   // A trajectory detail URL also carries a `:sessionId`, but it names another
   // user's session; only the chat route marks a row of this tree as active.
@@ -72,17 +75,20 @@ export function ProjectTree({ projects, sessions }: ProjectTreeProps) {
 
   const onDeleteProject = () => {
     if (!confirmProject) return
-    deleteProject.mutate(confirmProject.id)
-    const ui = useWorkspaceUi.getState()
-    if (ui.selectedProject === confirmProject.id) ui.selectProject(null)
-    if (
-      groups.some(
-        (g) => g.project?.id === confirmProject.id && g.sessions.some((s) => s.id === activeSessionId),
-      )
-    ) {
-      navigate(paths.app)
-    }
-    setConfirmProject(null)
+    const projectId = confirmProject.id
+    deleteProject.mutate(projectId, {
+      onSuccess: ({ directory }) => {
+        const ui = useWorkspaceUi.getState()
+        if (ui.selectedProject === projectId) ui.selectProject(null)
+        if (groups.some((g) => g.project?.id === projectId && g.sessions.some((s) => s.id === activeSessionId))) {
+          navigate(paths.app)
+        }
+        if (directory === "pending") toast.info(t("delPending"))
+        if (directory === "shared") toast.info(t("delShared"))
+        setConfirmProject(null)
+      },
+      onError: (error) => toast.error(errorMessage(error)),
+    })
   }
 
   const onDeleteSession = () => {
@@ -217,16 +223,17 @@ export function ProjectTree({ projects, sessions }: ProjectTreeProps) {
 
       <ProjectBriefDialog project={briefProject} onClose={() => setBriefProject(null)} />
 
-      <Dialog open={confirmProject !== null} onClose={() => setConfirmProject(null)}>
+      <Dialog open={confirmProject !== null} onClose={() => { if (!deleteProject.isPending) setConfirmProject(null) }}>
         <DialogTitle>{t("delTitle", { name: confirmProject?.name ?? "" })}</DialogTitle>
         <DialogBody>{t("delBody")}</DialogBody>
         <DialogActions>
-          <button type="button" className="text-n700 text-base" onClick={() => setConfirmProject(null)}>
+          <button type="button" disabled={deleteProject.isPending} className="text-n700 text-base" onClick={() => setConfirmProject(null)}>
             {t("common:action.cancel", { ns: "common" })}
           </button>
           <button
             type="button"
-            className="bg-danger text-bg rounded-full px-4.5 py-2 text-base"
+            disabled={deleteProject.isPending}
+            className="bg-danger text-bg rounded-full px-4.5 py-2 text-base disabled:opacity-50"
             onClick={onDeleteProject}
           >
             {t("common:action.delete", { ns: "common" })}

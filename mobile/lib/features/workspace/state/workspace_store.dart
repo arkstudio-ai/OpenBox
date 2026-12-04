@@ -173,9 +173,10 @@ class WorkspaceController extends AsyncNotifier<WorkspaceData> {
     await refresh();
   }
 
-  Future<void> deleteProject(String id) async {
-    await ref.read(workspaceApiProvider).deleteProject(id);
+  Future<String?> deleteProject(String id) async {
+    final directory = await ref.read(workspaceApiProvider).deleteProject(id);
     await refresh();
+    return directory;
   }
 }
 

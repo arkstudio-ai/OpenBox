@@ -400,6 +400,33 @@ def _require_target_duration(timeline: Timeline, ctx: ToolContext) -> None:
     target = getattr(ctx, "production_target_duration", None)
     if target and (timeline.duration_sec is None or abs(timeline.duration_sec - target) > 0.15):
         raise ComposeRefusal(f"The selected finished duration is {target} seconds. Set explicit shot durations so the timeline matches it.")
+    spec = getattr(ctx, "production_video_spec", None) or {}
+    if aspect := spec.get("aspect_ratio"):
+        from light.media_video_spec import ratio
+
+        if ratio(timeline.canvas.width, timeline.canvas.height) != aspect:
+            raise ComposeRefusal(f"Use the confirmed template canvas ratio {aspect}.")
+    spans = spec.get("shot_spans")
+    if spans and target == spec.get("duration_sec"):
+        actual = timeline.shot_spans()
+        if len(actual) != len(spans) or any(
+            cut is None or max(abs(cut[0] - start), abs(cut[1] - end)) > 0.05
+            for cut, (start, end) in zip(actual, spans)
+        ):
+            raise ComposeRefusal("Match the confirmed template shot count, order and in/out times (seconds): " + str(spans))
+    if spec.get("mode") == "replace":
+        original = spec.get("original_key")
+        replaced = spec.get("replacement_shots")
+        kept = 0
+        for index, (shot, span) in enumerate(zip(timeline.shots, timeline.shot_spans()), 1):
+            original_trim = bool(original and urlsplit(shot.asset).path.lstrip("/") == original and span
+                                 and abs(shot.in_sec - span[0]) <= 0.05 and shot.speed == 1 and shot.volume == 1)
+            if original_trim:
+                kept += 1
+            elif replaced is not None and index not in replaced:
+                raise ComposeRefusal(f"Keep shot {index} from the selected original at its original time with its sound.")
+        if replaced is None and not kept:
+            raise ComposeRefusal("Select original video trims for the unchanged portions of this local replacement.")
 
 
 async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited_music=None) -> ToolResult:

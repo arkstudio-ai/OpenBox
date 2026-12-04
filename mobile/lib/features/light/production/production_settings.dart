@@ -250,7 +250,7 @@ String productionDurationLabel(
   final label = i18n.t('light:production.settingControls.templateDuration');
   return templateDuration == null
       ? label
-      : '$label · ${seconds(templateDuration.round())}';
+      : '$label · ${seconds(templateDuration == templateDuration.roundToDouble() ? templateDuration.toInt() : templateDuration)}';
 }
 
 class ProductionDurationPicker extends StatelessWidget {

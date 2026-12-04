@@ -4,6 +4,7 @@ import 'package:bossip_mobile/features/chat/api/assets_api.dart';
 import 'package:bossip_mobile/features/chat/utils/content_view.dart';
 import 'package:bossip_mobile/features/chat/utils/turn_view.dart';
 import 'package:bossip_mobile/features/chat/widgets/assistant_turn.dart';
+import 'package:bossip_mobile/features/chat/widgets/attachment_gallery.dart';
 import 'package:bossip_mobile/features/chat/widgets/result_artifacts.dart';
 import 'package:bossip_mobile/shared/appearance/tokens.dart';
 import 'package:bossip_mobile/shared/i18n/i18n.dart';
@@ -47,15 +48,36 @@ void main() {
       'chat': {
         'aigc': {'label': 'AI-generated'},
         'artifacts': {
-          'segmentCollection': 'Segments · {{count}}',
+          'productionResults': 'Video productions',
+          'productionNumber': 'Video {{number}}',
+          'turnMaterials': 'Production materials',
+          'turnResults': 'Turn outputs',
+          'viewResults': 'View all',
+          'materialDetails': 'Material details',
+          'productionCount': '{{count}} videos',
+          'materialCount': '{{count}} items',
+          'deliveryDetails': 'Delivery details',
+          'previousPage': 'Previous',
+          'nextPage': 'Next',
+          'searchMaterials': 'Search materials',
+          'filters': {
+            'all': 'All',
+            'videos': 'Videos',
+            'images': 'Images',
+            'files': 'Files',
+          },
+          'productionStatus': {
+            'working': 'In production',
+            'delivered': 'Delivered',
+            'materials': 'Materials ready',
+            'failed': 'Failed',
+          },
           'segment': 'Segment {{number}}',
         },
-        'toolDetail': {'expand': 'Expand', 'collapse': 'Collapse'},
+        'gallery': {'close': 'Close'},
       },
     },
   });
-  final segments = [group('one', ordinal: 1), group('two', ordinal: 2)];
-  final finalVideo = group('final', kind: 'video_final');
   setUp(() async {
     SharedPreferences.setMockInitialValues({'bossip.language': 'en-US'});
     prefs = await SharedPreferences.getInstance();
@@ -179,14 +201,17 @@ void main() {
     WidgetTester tester,
     List<ArtifactGroup> groups, {
     bool thumbnails = false,
+    ValueNotifier<ProductionResultsView>? results,
   }) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           i18nProvider.overrideWith(() => I18nController(bundle, prefs)),
           assetUrlProvider.overrideWith(
-            (ref, id) async =>
-                AssetUrl(url: 'https://assets.test/$id', mime: 'video/mp4'),
+            (ref, id) async => AssetUrl(
+              url: 'https://assets.test/$id',
+              mime: id.startsWith('dog-') ? 'image/png' : 'video/mp4',
+            ),
           ),
           videoThumbnailProvider.overrideWith(
             (ref, id) async => thumbnails
@@ -204,7 +229,20 @@ void main() {
           ),
           home: Scaffold(
             body: SingleChildScrollView(
-              child: ResultArtifacts(groups: groups, verification: null),
+              child: results == null
+                  ? ResultArtifacts(groups: groups, verification: null)
+                  : ValueListenableBuilder(
+                      valueListenable: results,
+                      builder: (_, view, _) => Column(
+                        children: [
+                          ProductionResults(productions: view.productions),
+                          ResultArtifacts(
+                            groups: view.other,
+                            verification: null,
+                          ),
+                        ],
+                      ),
+                    ),
             ),
           ),
         ),
@@ -215,6 +253,93 @@ void main() {
   }
 
   testWidgets(
+    'fills each preview row for two and five images at narrow and wide widths',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 820);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final message = ChatMessage.fromJson({
+        'id': 'image-reply',
+        'session_id': 's',
+        'role': 'assistant',
+        'parts': [
+          for (int index = 1; index <= 5; index++)
+            {
+              'type': 'file',
+              'id': 'dog-$index',
+              'asset_id': 'dog-$index',
+              'path': 'dog-$index.png',
+              'mime_type': 'image/png',
+              'relation': {
+                'kind': 'generated_image',
+                'role': 'result',
+                'group_id': 'dog-$index',
+                'caption': 'Image prompt $index',
+              },
+            },
+        ],
+      });
+      final images = buildAssistantContentView([
+        message,
+      ], false).productionResults.other;
+      await render(tester, images);
+      expect(find.text('Turn outputs'), findsOneWidget);
+      final initial = tester.widgetList<AttachmentGallery>(
+        find.byType(AttachmentGallery),
+      );
+      expect(
+        initial.expand((gallery) => gallery.parts).map((part) => part.id),
+        ['dog-1', 'dog-2', 'dog-3', 'dog-4', 'dog-5'],
+      );
+      Rect preview(int index) =>
+          tester.getRect(find.byKey(ValueKey('dog-$index')));
+      expect(preview(1).top, preview(3).top);
+      expect(preview(4).top, greaterThan(preview(3).top));
+      expect(preview(4).top, preview(5).top);
+      expect(preview(4).left, closeTo(preview(1).left, 0.01));
+      expect(preview(5).right, closeTo(preview(3).right, 0.01));
+      expect(find.text('Image prompt 1', findRichText: true), findsNothing);
+
+      await tester.tap(find.text('View all'));
+      await tester.pumpAndSettle();
+      expect(find.text('Search materials'), findsOneWidget);
+      final opened = tester.widgetList<AttachmentGallery>(
+        find.byType(AttachmentGallery),
+      );
+      expect(
+        opened.any(
+          (gallery) => gallery.parts.any((part) => part.id == 'dog-5'),
+        ),
+        isTrue,
+      );
+      await tester.enterText(find.byType(TextField), 'dog-5');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Material details'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Image prompt 5', findRichText: true),
+        findsOneWidget,
+      );
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+
+      tester.view.physicalSize = const Size(768, 820);
+      await tester.pumpAndSettle();
+      expect(preview(1).top, preview(5).top);
+      expect(preview(5).right - preview(1).left, greaterThan(735));
+
+      tester.view.physicalSize = const Size(320, 820);
+      await render(tester, images.take(2).toList());
+      expect(preview(1).top, preview(2).top);
+      expect(preview(1).width, closeTo(preview(2).width, 0.01));
+      expect(preview(2).right - preview(1).left, greaterThan(290));
+      expect(find.byKey(const ValueKey('dog-3')), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'a proven final share_file copy retains its AI watermark without rewriting the original',
     (tester) async {
       final groups = buildAssistantContentView(
@@ -222,15 +347,84 @@ void main() {
         false,
       ).resultGroups;
       expect(groups.last.parts.single.relation?.kind, 'shared_file');
-      await render(tester, groups, thumbnails: true);
-      expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('tool:share-tool')),
-          matching: find.text('AI-generated'),
-        ),
-        findsOneWidget,
+      final results = ValueNotifier(
+        buildAssistantContentView(
+          directVideoMessages(),
+          false,
+        ).productionResults,
       );
+      addTearDown(results.dispose);
+      await render(tester, [], thumbnails: true, results: results);
+      expect(find.text('AI-generated'), findsOneWidget);
       expect(groups.last.parts.single.relation?.kind, 'shared_file');
+    },
+  );
+
+  testWidgets(
+    'delivered videos fill one row and retain separate delivery details',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 820);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final messages = standaloneVideoMessages();
+      final results = ValueNotifier(
+        buildAssistantContentView(
+          messages.take(2).toList(),
+          true,
+        ).productionResults,
+      );
+      addTearDown(results.dispose);
+      await render(tester, [], thumbnails: true, results: results);
+      expect(find.text('1 videos'), findsOneWidget);
+      expect(find.text('Beach dog'), findsOneWidget);
+
+      results.value = buildAssistantContentView(
+        messages,
+        false,
+      ).productionResults;
+      await tester.pumpAndSettle();
+      expect(find.text('2 videos'), findsOneWidget);
+      final beach = find.byKey(const ValueKey('beach-delivery'));
+      final park = find.byKey(const ValueKey('park-delivery'));
+      final first = tester.getRect(beach);
+      final second = tester.getRect(park);
+      expect(first.top, second.top);
+      expect(first.width, closeTo(second.width, 0.01));
+      expect(second.right - first.left, greaterThan(290));
+      final galleries = tester.widgetList<AttachmentGallery>(
+        find.byType(AttachmentGallery),
+      );
+      expect(
+        galleries.expand((gallery) => gallery.parts).map((part) => part.id),
+        ['beach-delivery', 'park-delivery'],
+      );
+      expect(galleries.every((gallery) => gallery.coverVideo), isTrue);
+      expect(
+        results.value.productions.every((result) => result.materials.isEmpty),
+        isTrue,
+      );
+      await tester.tap(find.text('View all'));
+      await tester.pumpAndSettle();
+      expect(find.text('Beach dog'), findsOneWidget);
+      expect(find.text('Park dog'), findsOneWidget);
+      expect(find.text('Delivered'), findsNWidgets(2));
+      await tester.tap(find.text('Delivery details').first);
+      await tester.pumpAndSettle();
+      final activeGalleries = tester.widgetList<AttachmentGallery>(
+        find.byElementPredicate(
+          (element) =>
+              element.widget is AttachmentGallery &&
+              ModalRoute.of(element)?.isCurrent == true,
+        ),
+      );
+      expect(
+        activeGalleries
+            .expand((gallery) => gallery.parts)
+            .map((part) => part.id),
+        ['beach-delivery'],
+      );
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -244,165 +438,137 @@ void main() {
     },
   );
 
-  testWidgets(
-    'segments stay expanded and cannot collapse without a final video',
-    (tester) async {
-      await render(tester, segments);
-      expect(find.text('one.mp4'), findsOneWidget);
-      expect(find.text('two.mp4'), findsOneWidget);
-      expect(find.byType(TextButton), findsNothing);
-    },
-  );
+  ProductionResultsView twoProductions(String phase) {
+    Map<String, dynamic> tool(String id, String title, String status) => {
+      'type': 'tool',
+      'id': 'render-$id',
+      'tool': 'video_render',
+      'status': status,
+      'input': {'production_id': id, 'title': title},
+    };
+    Map<String, dynamic> file(String id, String production, [int? ordinal]) => {
+      'type': 'file',
+      'id': id,
+      'path': '$id.mp4',
+      'asset_id': id,
+      'mime_type': 'video/mp4',
+      'relation': {
+        'kind': ordinal == null ? 'video_final' : 'video_segment',
+        'role': ordinal == null ? 'final' : 'intermediate',
+        'ordinal': ordinal,
+        'metadata': {'production_id': production},
+      },
+    };
+    return buildAssistantContentView([
+      ChatMessage.fromJson({
+        'id': 'm',
+        'session_id': 's',
+        'role': 'assistant',
+        'parts': [
+          tool('wide', 'Landscape', 'running'),
+          tool('tall', 'Portrait', phase == 'failed' ? 'error' : 'running'),
+          file('landscape-cut', 'wide', 1),
+          for (int index = 1; index <= 60; index++)
+            file('portrait-$index', 'tall', index),
+          if (phase != 'working') file('landscape-final', 'wide'),
+        ],
+      }),
+    ], true).productionResults;
+  }
 
   for (final width in [320.0, 390.0, 768.0]) {
     testWidgets(
-      'direct share_file delivery folds at $width pixels and supports manual expansion',
+      'keeps production cards and the portrait sheet stable at $width px',
       (tester) async {
-        tester.view.physicalSize = Size(width, 900);
+        tester.view.physicalSize = Size(width, 860);
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
-        final messages = directVideoMessages();
-        await render(
-          tester,
-          buildAssistantContentView(messages, true).resultGroups,
-        );
-        expect(find.text('Segment 1'), findsOneWidget);
-        expect(find.byType(TextButton), findsNothing);
-        await render(
-          tester,
-          buildAssistantContentView(messages, false).resultGroups,
-        );
+        final results = ValueNotifier(twoProductions('working'));
+        addTearDown(results.dispose);
+        await render(tester, [], results: results);
+        final portrait = find.text('Portrait');
+        final position = tester.getTopLeft(portrait);
         expect(find.text('Segment 1'), findsNothing);
-        expect(find.byKey(const ValueKey('tool:share-tool')), findsOneWidget);
-        final toggle = find.byType(TextButton);
-        expect(tester.getSize(toggle).height, greaterThanOrEqualTo(44));
-        await tester.tap(toggle);
-        await tester.pumpAndSettle();
-        await render(
-          tester,
-          buildAssistantContentView(messages, false).resultGroups,
+        final card = find.byKey(const ValueKey('production:tall'));
+        await tester.tap(
+          find.descendant(
+            of: card,
+            matching: find.text('Production materials'),
+          ),
         );
-        expect(find.text('Segment 1'), findsOneWidget);
-        await tester.tap(toggle);
         await tester.pumpAndSettle();
-        expect(find.text('Segment 1'), findsNothing);
-        expect(tester.takeException(), isNull);
-      },
-    );
+        expect(find.text('Segment 1'), findsOneWidget);
+        expect(find.text('1–8 / 60'), findsOneWidget);
+        await tester.tap(find.text('Next'));
+        await tester.pumpAndSettle();
+        expect(find.text('9–16 / 60'), findsOneWidget);
 
-    testWidgets(
-      'folded materials precede the final and toggle at $width pixels',
-      (tester) async {
-        tester.view.physicalSize = Size(width, 900);
-        tester.view.devicePixelRatio = 1;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-        await render(tester, [finalVideo, ...segments]);
-        expect(find.text('one.mp4'), findsNothing);
-        expect(find.text('final.mp4'), findsOneWidget);
-        final toggle = find.byType(TextButton);
-        expect(
-          tester.getTopLeft(toggle).dy,
-          lessThan(tester.getTopLeft(find.text('Final video')).dy),
-        );
-        expect(tester.getSize(toggle).height, greaterThanOrEqualTo(44));
-        await tester.tap(toggle);
+        results.value = twoProductions('partial');
         await tester.pumpAndSettle();
-        expect(find.text('one.mp4'), findsOneWidget);
-        expect(
-          tester.getTopLeft(find.text('Segment 1')).dy,
-          lessThan(tester.getTopLeft(find.text('Segment 2')).dy),
-        );
-        expect(
-          tester.getTopLeft(find.text('Segment 2')).dy,
-          lessThan(tester.getTopLeft(find.text('Final video')).dy),
-        );
+        expect(find.text('9–16 / 60'), findsOneWidget);
+        await tester.enterText(find.byType(TextField), '第 27 段');
+        await tester.pumpAndSettle();
+        expect(find.text('Segment 27'), findsOneWidget);
+        expect(find.text('Segment 28'), findsNothing);
+
+        results.value = twoProductions('failed');
+        await tester.pumpAndSettle();
+        expect(find.text('Segment 27'), findsOneWidget);
+        await tester.tap(find.byTooltip('Close'));
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(portrait), position);
+        expect(find.text('Delivered'), findsOneWidget);
+        expect(find.text('Failed'), findsOneWidget);
         expect(tester.takeException(), isNull);
-        await tester.tap(toggle);
-        await tester.pumpAndSettle();
-        expect(find.text('one.mp4'), findsNothing);
       },
     );
   }
 
-  testWidgets(
-    'live completion folds once, rerenders preserve the user choice, removal expands',
-    (tester) async {
-      await render(tester, segments);
-      await render(tester, [...segments, finalVideo]);
-      expect(find.text('one.mp4'), findsNothing);
-      await tester.tap(find.byType(TextButton));
-      await tester.pumpAndSettle();
-      await render(tester, [finalVideo, ...segments]);
-      expect(find.text('one.mp4'), findsOneWidget);
-      await render(tester, [
-        ...segments,
-        group('revision-2', kind: 'video_final'),
-      ]);
-      expect(find.text('one.mp4'), findsNothing);
-      await render(tester, segments);
-      expect(find.text('one.mp4'), findsOneWidget);
-      expect(find.byType(TextButton), findsNothing);
-    },
-  );
-
-  for (final other in [
-    group('pending', kind: 'video_final', parts: []),
-    group(
-      'missing',
-      kind: 'video_final',
-      parts: [
-        const FilePart(
-          id: 'missing',
-          path: 'missing.mp4',
-          mimeType: 'video/mp4',
-        ),
-      ],
-    ),
-    group(
-      'image',
-      kind: 'video_final',
-      parts: [
-        const FilePart(
-          id: 'image',
-          path: 'image.png',
-          assetId: 'image',
-          mimeType: 'image/png',
-        ),
-      ],
-    ),
-    group('document', kind: 'file', role: 'final', parts: []),
-  ]) {
-    testWidgets('${other.id} does not count as a displayed final video', (
-      tester,
-    ) async {
-      await render(tester, [...segments, other]);
-      expect(find.text('one.mp4'), findsOneWidget);
-      expect(find.byType(TextButton), findsNothing);
-    });
-  }
-
-  testWidgets('legacy final segment metadata does not duplicate the card', (
-    tester,
-  ) async {
-    await render(tester, [group('one', role: 'final')]);
-    expect(find.text('one.mp4'), findsOneWidget);
-    expect(find.byType(TextButton), findsNothing);
-  });
-
-  testWidgets(
-    'legacy final video role result still folds, final-only has no collection',
-    (tester) async {
-      await render(tester, [
-        ...segments,
-        group('final', kind: 'video_final', role: 'result'),
-      ]);
-      expect(find.text('one.mp4'), findsNothing);
-      expect(find.byType(TextButton), findsOneWidget);
-      await render(tester, [finalVideo]);
-      expect(find.byType(TextButton), findsNothing);
-      expect(find.text('final.mp4'), findsOneWidget);
+  test(
+    'prefers published files and deduplicates process captures by identity',
+    () {
+      Map<String, dynamic> file(
+        String id,
+        String asset,
+        String fingerprint, {
+        bool published = false,
+      }) => {
+        'type': 'file',
+        'id': id,
+        'path': '$id.png',
+        'asset_id': asset,
+        'mime_type': 'image/png',
+        'relation': {
+          'kind': published ? 'shared_file' : 'computer_screenshot',
+          'role': published ? 'result' : 'evidence',
+          'metadata': {'content_fingerprint': fingerprint},
+        },
+      };
+      final view = buildAssistantContentView([
+        ChatMessage.fromJson({
+          'id': 'm',
+          'session_id': 's',
+          'role': 'assistant',
+          'finish': 'stop',
+          'parts': [
+            file('first', 'a', 'image-a'),
+            file('repeat', 'a', 'image-a'),
+            file('copy', 'copy-a', 'image-a'),
+            file('second', 'b', 'image-b'),
+            file('cover-check', 'cover-preview', 'image-c'),
+            file('cover', 'c', 'image-c', published: true),
+          ],
+        }),
+      ], false);
+      expect(
+        view.workEvents
+            .whereType<ArtifactGroup>()
+            .expand((g) => g.parts)
+            .map((p) => p.id),
+        ['first', 'second'],
+      );
+      expect(view.resultGroups.single.parts.single.id, 'cover');
     },
   );
 }

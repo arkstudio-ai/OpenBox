@@ -3,11 +3,8 @@
 Cron run transcripts are real (kind='cron') sessions the user can open from
 run history, so retention is generous but bounded: the newest
 cron_transcript_keep_per_job transcripts per job survive, everything is capped
-at RETENTION_DAYS, and cron_runs rows die with the cap. Also reclaims project
-directories left behind in the sandbox by projects the user deleted — the
-sandbox outlives individual sessions, and WUYING's delete_container is a
-no-op, so without this sweep a deleted project's files stay on disk
-indefinitely.
+at RETENTION_DAYS, and cron_runs rows die with the cap. Also finishes staged
+directory removals for projects the user deleted.
 """
 from __future__ import annotations
 
@@ -152,29 +149,12 @@ async def _sweep_old_runs() -> None:
 
 
 async def _sweep_workspace() -> None:
-    """Bin directories for deleted projects, and empty stale trash.
-
-    Runs only when this process holds exactly one sandbox and knows which
-    workspace's desktop it is; its directories are compared with that
-    workspace's projects alone. Directories the database has never heard of
-    are left alone and only logged — an unrecognised directory is far more
-    likely to be something worth keeping than something worth deleting.
-    """
+    """Finish permanent removals for confirmed project deletions."""
     from project.reclaim import reclaim
+    from sandbox import sandbox_manager
 
-    try:
-        from sandbox import sandbox_manager
-        runtime = await sandbox_manager.get_only_runtime()
-    except Exception as e:
-        log.debug(f"No sandbox for workspace sweep: {e}")
-        return
-    if runtime is None:
-        return
-    workspace_id, client = runtime
-
-    result = await reclaim(client, workspace_id=workspace_id)
-    if result.get("binned") or result.get("purged"):
-        log.info(
-            f"Workspace sweep: binned {len(result['binned'])}, "
-            f"purged {len(result['purged'])}"
-        )
+    for workspace_id, client in await sandbox_manager.get_workspace_clients():
+        try:
+            await reclaim(client, workspace_id)
+        except Exception as exc:
+            log.warning("Project directory sweep deferred for %s: %s", workspace_id, type(exc).__name__)

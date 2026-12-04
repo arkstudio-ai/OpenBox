@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { cleanup, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import type { WorkEvent } from "../lib/content-view"
 import { WorkLogTrace } from "./WorkLogTrace"
 
@@ -62,5 +62,36 @@ describe("WorkLogTrace", () => {
 
     rerender(<WorkLogTrace events={[narration("a", "Step.", 1)]} streaming={false} />)
     expect(screen.getByLabelText("Work log")).toBeTruthy()
+  })
+
+  it("opens evidence in a separate panel and lets the media viewer close independently", () => {
+    render(<WorkLogTrace streaming={false} compact events={[
+      narration("step", "Checked the layout.", 1),
+      {
+        kind: "artifact", id: "screen", order: 2, label: "Browser checkpoint",
+        role: "evidence", artifactKind: "computer_screenshot", caption: null,
+        ordinal: null, revision: null, metadata: {}, sourceTool: null,
+        parts: [{ type: "file", id: "screen-file", asset_id: "asset1", path: "screen.png", mime_type: "image/png" }],
+      },
+    ]} />)
+    expect(screen.queryByText("Browser checkpoint")).toBeNull()
+    expect(screen.queryByText("Checked the layout.")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Work log" }))
+    expect(screen.getByText("Checked the layout.")).toBeTruthy()
+    const opener = screen.getByRole("button", { name: /trace.work.captures/ })
+    opener.focus()
+    fireEvent.click(opener)
+    const sheet = screen.getByRole("dialog", { name: "trace.work.captures" })
+    expect(within(sheet).getByText("Browser checkpoint")).toBeTruthy()
+    const preview = within(sheet).getByRole("button", { name: "gallery.open" })
+    preview.focus()
+    fireEvent.click(preview)
+    expect(screen.getByRole("dialog", { name: "screen.png" })).toBeTruthy()
+    fireEvent.keyDown(window, { key: "Escape" })
+    expect(screen.queryByRole("dialog", { name: "screen.png" })).toBeNull()
+    expect(document.activeElement).toBe(preview)
+    fireEvent.keyDown(window, { key: "Escape" })
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(document.activeElement).toBe(opener)
   })
 })

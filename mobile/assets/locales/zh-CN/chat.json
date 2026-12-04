@@ -296,7 +296,9 @@
       "titleActive": "执行过程中",
       "titleDone": "执行过程",
       "checkpoint": "页面检查点",
-      "omitted": "已折叠另外 {{count}} 张重复过程截图"
+      "omitted": "已折叠另外 {{count}} 张重复过程截图",
+      "captures": "过程截图",
+      "captureCount": "{{count}} 张"
     }
   },
   "final": {
@@ -317,7 +319,32 @@
     "transcript": "查看转写文本",
     "sttOk": "口播校验通过",
     "sttReview": "口播待复核",
-    "verification": "最终页面状态"
+    "verification": "最终页面状态",
+    "productionResults": "制作结果",
+    "productionCount": "{{count}} 个作品",
+    "productionNumber": "视频作品 {{number}}",
+    "deliveryDetails": "交付详情",
+    "materialDetails": "素材详情",
+    "turnResults": "本轮产出",
+    "viewResults": "查看全部",
+    "turnMaterials": "本轮素材",
+    "materialCount": "{{count}} 项",
+    "searchMaterials": "按名称或段号搜索",
+    "noMatches": "没有匹配的素材",
+    "previousPage": "上一页",
+    "nextPage": "下一页",
+    "productionStatus": {
+      "working": "制作中",
+      "failed": "制作失败",
+      "materials": "素材已就绪",
+      "delivered": "最终成片 · 已交付"
+    },
+    "filters": {
+      "all": "全部",
+      "videos": "视频",
+      "images": "图片",
+      "files": "文件"
+    }
   },
   "message": {
     "sentByAssistant": "由{{name}}发送",

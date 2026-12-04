@@ -1,0 +1,358 @@
+"""Filesystem Skill discovery and revision-checked manifest loading."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import time
+from collections.abc import Iterator, Sequence
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+from core.markdown import clip_description, parse_frontmatter
+from db.read_memo import read_resource
+from skill.invocation import frontmatter_policy
+from skill.registry import (
+    ScopeKey, SkillCandidate, SkillDefinition, SkillDiagnostic, SkillProviderSnapshot,
+    SkillScopeMismatch, SkillSnapshotStale, _digest, _MAX_ALLOWED_TOOLS, _MAX_TOOL_NAME_CHARS,
+    _verify_load_revision,
+)
+
+
+_MAX_HOST_SKILL_FILES = 2_000
+
+
+def _normalize_tools(value: Any) -> tuple[str, ...]:
+    if isinstance(value, str):
+        values = value.replace(",", " ").split()
+    elif isinstance(value, (list, tuple)):
+        values = value
+    else:
+        return ()
+    result: list[str] = []
+    for item in values:
+        if len(result) >= _MAX_ALLOWED_TOOLS:
+            break
+        if (
+            isinstance(item, str)
+            and item.strip()
+            and len(item.strip()) <= _MAX_TOOL_NAME_CHARS
+            and item.strip() not in result
+        ):
+            result.append(item.strip())
+    return tuple(result)
+
+
+def _file_version(stat: os.stat_result) -> tuple[int, ...]:
+    return stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size
+
+
+def _read_file_digest(path: Path, version: tuple[int, ...]) -> str:
+    with path.open("rb") as content:
+        if _file_version(os.fstat(content.fileno())) == version:
+            digest = hashlib.file_digest(content, "sha256").hexdigest()
+            if _file_version(os.fstat(content.fileno())) == version:
+                return digest
+    raise OSError(f"Skill file changed while hashing {path}")
+
+
+# Shared across ephemeral host registries. Only a path, stat identity and SHA
+# are retained. Selection, permissions, directory membership and bodies stay scoped.
+_fixed_root_digest = lru_cache(maxsize=_MAX_HOST_SKILL_FILES)(_read_file_digest)
+
+
+def host_file_digest(path: Path, stat: os.stat_result, *, fixed_root: bool = False) -> str:
+    version = _file_version(stat)
+    # Only advertise a cross-step hit once the file has aged past a filesystem
+    # clock tick. A rapid in-place rewrite can otherwise inherit the same ctime.
+    settled = 0 < stat.st_ctime_ns < time.time_ns() - 1_000_000_000
+    has_file_identity = os.name == "posix" and stat.st_dev != 0 and stat.st_ino != 0
+    precise_ctime = stat.st_ctime_ns % 1_000_000 != 0
+    share = fixed_root and path.is_absolute() and has_file_identity and settled and precise_ctime
+    reader = _fixed_root_digest if share else _read_file_digest
+    return read_resource(("skill.host_digest", path, version), lambda: reader(path, version))
+
+
+def _host_skill_paths(root: Path) -> Iterator[Path]:
+    # Scan siblings before descending, preserving the revision order of rglob
+    # on Python 3.12. Propagate directory I/O failures to the snapshot owner.
+    pending = [[root]]
+    while pending:
+        descendants = []
+        for directory in pending.pop():
+            children = []
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if entry.name == "SKILL.md" or (os.name == "nt" and entry.name.lower() == "skill.md"):
+                        yield directory / entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        children.append(directory / entry.name)
+            if children:
+                descendants.append(children)
+        pending.extend(reversed(descendants))
+
+
+def _host_fingerprint(
+    roots: Sequence[Path], *, fixed_root: bool, files_by_root: list[list[tuple[Path, str]]] | None = None,
+) -> tuple[str, tuple[SkillDiagnostic, ...], bool]:
+    entries: list[tuple[str, list[tuple[str, str]]]] = []
+    diagnostics: list[SkillDiagnostic] = []
+    complete = True
+    file_count = 0
+    for root in roots:
+        try:
+            manifests: list[tuple[str, str]] = []
+            entries.append((str(root), manifests))
+            try:
+                root.stat()
+            except FileNotFoundError:
+                continue
+            files = []
+            if files_by_root is not None:
+                files_by_root.append(files)
+            for md in _host_skill_paths(root):
+                file_count += 1
+                if file_count > _MAX_HOST_SKILL_FILES:
+                    complete = False
+                    diagnostics.append(
+                        SkillDiagnostic(
+                            code="host_catalogue_too_large",
+                            provider_id="host",
+                            severity="error",
+                            message="Host Skill catalogue exceeds the scan limit",
+                        )
+                    )
+                    break
+                md_stat = md.stat()
+                # A same-size edit or sync can preserve mtime. Bind advertised
+                # definitions and subsequent loads to the actual file bytes.
+                digest = host_file_digest(md, md_stat, fixed_root=fixed_root)
+                if files_by_root is not None:
+                    files.append((md, digest))
+                manifests.append((md.relative_to(root).as_posix(), digest))
+            manifests.sort()
+        except OSError as exc:
+            complete = False
+            diagnostics.append(
+                SkillDiagnostic(
+                    code="host_scan_failed",
+                    provider_id="host",
+                    severity="error",
+                    message=f"Could not inspect Skill root {root}: {type(exc).__name__}",
+                )
+            )
+    fingerprint = _digest(entries)
+    if not complete:
+        fingerprint = f"incomplete:{fingerprint}"
+    return fingerprint, tuple(diagnostics), complete
+
+
+def _read_host_manifest(path: Path, digest: str) -> str:
+    raw = path.read_bytes()
+    # A directory scan on either side cannot see a transient replacement that
+    # was restored before the closing scan. Verify the exact bytes we parse.
+    if digest and hashlib.sha256(raw).hexdigest() != digest:
+        raise SkillSnapshotStale(f"Host Skill {path} changed while reading")
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def project_skill_roots(workdir: str) -> tuple[Path, ...]:
+    return tuple(Path(workdir) / directory / "skills"
+                 for directory in (".openbox", ".openagent", ".claude", ".agents", ".cursor"))
+
+
+class HostFilesystemSkillProvider:
+    """Filesystem provider with fixed roots or explicit session workdirs."""
+
+    def __init__(
+        self,
+        provider_id: str,
+        rank: int,
+        *,
+        roots: Sequence[Path] = (),
+        project: bool = False,
+        layer: str | None = None,
+    ) -> None:
+        self.id = provider_id
+        self.rank = rank
+        # Override layer under the unified rule (skill/precedence.py); None
+        # lets the candidate scope decide.
+        self.layer = layer
+        self._roots = tuple(Path(root) for root in roots)
+        self._project = project
+        self._invalidations: dict[ScopeKey, int] = {}
+        self._epoch = 0
+        self._disposed = False
+
+    def _scope_and_roots(self, scope: ScopeKey) -> tuple[ScopeKey, tuple[Path, ...]]:
+        if not self._project:
+            return ScopeKey(), self._roots
+        if self._roots:
+            # Application checkout workflows are authoritative in main even
+            # when the session executes in a remote sandbox workdir.
+            return scope.project_scope(), self._roots
+        if not scope.workdir:
+            return scope.project_scope(), ()
+        return scope, project_skill_roots(scope.workdir)
+
+    async def _scan(
+        self, scope: ScopeKey, *, files_by_root: list[list[tuple[Path, str]]] | None = None,
+    ) -> tuple[str, tuple[SkillDiagnostic, ...], bool]:
+        if self._disposed:
+            raise RuntimeError(f"Skill provider {self.id!r} is disposed")
+        _candidate_scope, roots = self._scope_and_roots(scope)
+        fingerprint, diagnostics, complete = await asyncio.to_thread(
+            _host_fingerprint, roots, fixed_root=bool(self._roots), files_by_root=files_by_root,
+        )
+        revision = f"{fingerprint}:{self._epoch}:{self._invalidations.get(scope, 0)}"
+        return revision, diagnostics, complete
+
+    async def revision(self, scope: ScopeKey) -> str:
+        revision, _, _ = await self._scan(scope)
+        return revision
+
+    async def catalogue_revision(self, scope: ScopeKey) -> tuple[str, bool]:
+        files_by_root: list[list[tuple[Path, str]]] = []
+        observation = await self._scan(scope, files_by_root=files_by_root)
+        # Only the following collect can consume this inventory. The closing
+        # scan in observe() still detects any edit made after discovery.
+        prepared = read_resource(("skill.host_inventory", self, scope), dict)
+        prepared["inventory"] = (files_by_root, observation)
+        return observation[0], observation[2]
+
+    async def observe(self, scope: ScopeKey) -> SkillProviderSnapshot:
+        if self._disposed:
+            raise RuntimeError(f"Skill provider {self.id!r} is disposed")
+        candidate_scope, roots = self._scope_and_roots(scope)
+        prepared = read_resource(("skill.host_inventory", self, scope), dict)
+        inventory = prepared.pop("inventory", None)
+        if inventory is None:
+            files_by_root: list[list[tuple[Path, str]]] = []
+            observation = await self._scan(scope, files_by_root=files_by_root)
+        else:
+            files_by_root, observation = inventory
+        revision, diagnostics, complete = observation
+        parsed = read_resource(("skill.host_candidates", scope, self.id, self._project, roots), dict)
+        rows = parsed.get("candidates") if parsed.get("revision") == revision else None
+        scan_diagnostics = list(diagnostics)
+        if rows is None:
+            rows, errors = await asyncio.to_thread(self._read_candidates, candidate_scope, files_by_root)
+            complete = complete and not errors
+            scan_diagnostics.extend(errors)
+        final_revision = await self.revision(scope)
+        if final_revision != revision:
+            complete = False
+            scan_diagnostics.append(
+                SkillDiagnostic(
+                    code="host_revision_raced",
+                    provider_id=self.id,
+                    message=f"Skill provider {self.id!r} changed while reading candidates",
+                )
+            )
+        if complete:
+            parsed.update(revision=revision, candidates=rows)
+        return SkillProviderSnapshot(
+            candidates=rows,
+            complete=complete,
+            revision=revision,
+            diagnostics=tuple(scan_diagnostics),
+            available=complete or bool(rows),
+        )
+
+    def _read_candidates(self, candidate_scope: ScopeKey, files_by_root: list[list[tuple[Path, str]]]):
+        candidates: dict[str, SkillCandidate] = {}
+        errors: list[SkillDiagnostic] = []
+        for files in files_by_root:
+            for skill_md, digest in sorted(files, key=lambda item: item[0].as_posix()):
+                try:
+                    raw = _read_host_manifest(skill_md, digest)
+                    metadata, _body = parse_frontmatter(raw)
+                    name = str(metadata.get("name") or skill_md.parent.name)
+                    description = clip_description(metadata.get("description", ""))
+                    # Main scans roots in order; later roots replace an
+                    # earlier same-name workflow (for example .agents wins
+                    # over .openbox). A path-sort in the registry must not
+                    # reverse that established precedence.
+                    candidates[name] = SkillCandidate(
+                        name=name,
+                        description=description,
+                        source="project" if self._project else "global",
+                        scope=candidate_scope,
+                        locator=str(skill_md),
+                        stable_id=str(skill_md),
+                        _manifest_digest=digest,
+                        path=str(skill_md.parent),
+                        allowed_tools=_normalize_tools(
+                            metadata.get("allowed-tools")
+                            or metadata.get("allowed_tools")
+                            or metadata.get("tools")
+                        ),
+                        # Arbitrary frontmatter belongs to the on-demand body,
+                        # not the hot directory cache.
+                        metadata={},
+                        **frontmatter_policy(metadata),
+                    )
+                except Exception as exc:
+                    errors.append(
+                        SkillDiagnostic(
+                            code="host_skill_invalid",
+                            provider_id=self.id,
+                            severity="error",
+                            message=f"Could not parse {skill_md}: {type(exc).__name__}",
+                        )
+                    )
+        return tuple(candidates.values()), errors
+
+    async def list(self, scope: ScopeKey) -> Sequence[SkillCandidate]:
+        return (await self.observe(scope)).candidates
+
+    async def load(
+        self,
+        scope: ScopeKey,
+        candidate: SkillCandidate,
+        *,
+        revision: str,
+    ) -> SkillDefinition | None:
+        if revision.startswith("incomplete:"):
+            raise SkillSnapshotStale(f"Skill provider {self.id!r} changed")
+        async with _verify_load_revision(self, scope, revision):
+            return await asyncio.to_thread(self._read_candidate, scope, candidate)
+
+    def _read_candidate(self, scope: ScopeKey, candidate: SkillCandidate) -> SkillDefinition | None:
+        skill_md = Path(str(candidate.locator))
+        candidate_scope, roots = self._scope_and_roots(scope)
+        try:
+            resolved = skill_md.resolve(strict=True)
+            if not any(resolved.is_relative_to(root.resolve()) for root in roots if root.exists()):
+                raise SkillScopeMismatch("Selected host Skill escaped its scoped root")
+            raw = _read_host_manifest(resolved, candidate._manifest_digest)
+            metadata, body = parse_frontmatter(raw)
+            name = str(metadata.get("name") or resolved.parent.name)
+        except FileNotFoundError:
+            return None
+        if name != candidate.name or candidate.scope != candidate_scope:
+            raise SkillSnapshotStale("Host Skill identity changed after selection")
+        return SkillDefinition(
+            name=name,
+            description=clip_description(metadata.get("description", "")),
+            source=candidate.source,
+            content=body,
+            path=str(resolved.parent),
+            allowed_tools=candidate.allowed_tools,
+            metadata=dict(metadata),
+            **frontmatter_policy(metadata),
+        )
+
+    def invalidate(self, scope: ScopeKey | None = None) -> None:
+        if self._roots:
+            _fixed_root_digest.cache_clear()
+        self._epoch += 1
+        if scope is None:
+            self._invalidations.clear()
+        else:
+            self._invalidations[scope] = self._invalidations.get(scope, 0) + 1
+
+    async def dispose(self) -> None:
+        self._disposed = True
+        self._invalidations.clear()

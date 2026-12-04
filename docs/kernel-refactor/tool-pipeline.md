@@ -22,6 +22,10 @@ Skill 生成会话权限过滤后的说明和索引。MCP 负责目录可用性�
 
 恢复已持久化的图片批次时，调度器按原用户、会话、消息和父调用定位子调用，再核对工具、位置及输入。已经返回的回执沿用原结果，运行中或结果未知的条目通过已有业务记录对账。图片上限收紧时，仅待派发的条目进入本次限额计算。相同位置的输入发生变化会报冲突。[图片批次恢复回归](../../backend/tests/unit/test_image_batch_recovery.py)
 
+显式 `batch` 在普通路径和持久化路径都只检查一次本批子项。模型整条回复的限额仍在响应层计算。恢复时沿用已保存的回执，按当前规则检查新增位置。原生工具执行中遇到任务暂停时，处理器先按当前运行代次保存错误卡，再为同一调用发布一次 `tool.error`。尚未发布 `tool.running` 的位置只保存卡片；等待用户回答由提问流程接管。[批次入口](../../backend/tool/framework/batch.py) · [持久化调度](../../backend/agent/tools/nested_runtime.py) · [原生暂停回归](../../backend/tests/unit/test_processor_tool_concurrency.py)
+
+MCP 的目录模块按沙箱作用域和目录版本缓存规范工具标识、搜索索引与参数模型。工具入口在每次调用时核对当前权限，搜索后调用还会验证该作用域中的发现记录。[目录和缓存](../../backend/mcp/catalogue.py) · [工具执行](../../backend/mcp/mcp_tool.py)
+
 ## 审批和实际执行
 
 工具调用选择一次 `BoundExecutionSpace`。路径检查、读取、写入、修改时间和补丁使用同一文件后端。命令执行、输出流、取消和终止使用绑定的进程后端。物理桌面通过沙箱插件提供对应适配器，继续记录路径探测、资源与运行围栏；测试可绑定本地或内存实现且无需云桌面。[执行空间](../../backend/agent/execution_space.py) · [沙箱插件](../../backend/sandbox/plugin.py) · [执行空间守卫](../../backend/tests/unit/test_kernel_execution_space.py)

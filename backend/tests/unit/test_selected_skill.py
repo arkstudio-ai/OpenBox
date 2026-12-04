@@ -225,7 +225,7 @@ async def test_multistep_preparation_reuses_unchanged_host_digests(size, state, 
 
     from agent import loop
 
-    from skill import provider
+    from skill.providers import host
 
     workdir = tmp_path / "workdir"
     root = workdir / ".openbox" / "skills"
@@ -244,7 +244,7 @@ async def test_multistep_preparation_reuses_unchanged_host_digests(size, state, 
             hashed += 1
         return original_digest(file, *args, **kwargs)
 
-    fingerprint = provider._host_fingerprint
+    fingerprint = host._host_fingerprint
 
     def count_fingerprint(roots, **kwargs):
         if start and root in roots:
@@ -285,7 +285,7 @@ async def test_multistep_preparation_reuses_unchanged_host_digests(size, state, 
             hashed = start = 0
         return await send(self, **kwargs)
 
-    monkeypatch.setattr(provider, "_host_fingerprint", count_fingerprint)
+    monkeypatch.setattr(host, "_host_fingerprint", count_fingerprint)
     monkeypatch.setattr(hashlib, "file_digest", count)
     monkeypatch.setattr(loop, "latency_phase", time_phase)
     monkeypatch.setattr(harness.ScriptedModel, "__call__", on_request)
@@ -321,7 +321,8 @@ async def test_multistep_preparation_reuses_unchanged_host_digests(size, state, 
 
 
 async def test_pin_detects_changed_inline_reference_and_new_same_name_winner(monkeypatch, tmp_path):
-    from skill import provider, selection, skill_tool
+    from skill import selection, skill_tool
+    from skill.providers import host
     from skill.provider import HostFilesystemSkillProvider, SkillRegistry
     from tool.framework.tool import ToolContext, ToolResult
 
@@ -335,7 +336,7 @@ async def test_pin_detects_changed_inline_reference_and_new_same_name_winner(mon
     # Treat this fixture as a built-in so the real renderer reads its references.
     monkeypatch.setattr(skill_tool, "__file__", str(tmp_path / "skill" / "skill_tool.py"))
     installed = (directory / "SKILL.md").stat().st_ctime_ns
-    monkeypatch.setattr(provider.time, "time_ns", lambda: installed + 10_000_000_000)
+    monkeypatch.setattr(host.time, "time_ns", lambda: installed + 10_000_000_000)
     registry = SkillRegistry()
     registry.register(HostFilesystemSkillProvider("builtin", 20, roots=[root]))
     monkeypatch.setattr(selection, "skill_registry_for", lambda _: registry)

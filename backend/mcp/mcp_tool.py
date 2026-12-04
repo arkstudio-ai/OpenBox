@@ -1,198 +1,44 @@
-"""MCP tool wrapper: dynamically create ToolInfo for MCP tools from container."""
+"""MCP discovery evidence, authorization and tool execution."""
 from __future__ import annotations
 
 import asyncio
 import base64
-import copy
 import hashlib
-import itertools
 import json
-import re
-import threading
 import time
-from collections import OrderedDict
-from dataclasses import dataclass
-from typing import Any, ClassVar
 
-from jsonschema.validators import validator_for
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-from referencing import Registry
-from referencing.exceptions import Unresolvable
 
 from core.log import create_logger
 from tool.framework.tool import DelegatedToolArguments, ToolInfo, ToolResult, ToolContext, permission_arguments_key
 
+from mcp.catalogue import (
+    MCP_CANONICAL_DIGEST_LEN, McpBinding, McpMetaIndexEntry, bounded_meta_text, build_bindings,
+    build_meta_search_index, catalogue_generation, checked_arguments, get_cached_schema_models,
+    get_normalization_artifacts, input_validator, length_prefixed, make_raw_schema_model,
+    mcp_normalization_cache_key, sandbox_identity,
+)
+
+# Public catalogue constants also remain importable from the tool entry point.
+from mcp.catalogue import (  # noqa: F401
+    MAX_TOOL_NAME_LEN, MCP_CANONICAL_PREFIX, MCP_META_INDEX_NAME_CHARS, MCP_META_INDEX_HINT_CHARS,
+    MCP_META_INDEX_PARAMETER_LIMIT, MCP_META_INDEX_PARAMETER_NAME_CHARS,
+    MCP_META_INDEX_PARAMETER_DESCRIPTION_CHARS, MCP_META_INDEX_SERVER_CHARS,
+    MCP_NORMALIZATION_CACHE_TTL_SECONDS, MCP_NORMALIZATION_CACHE_MAX_ENTRIES, MCP_NORMALIZATION_DIALECT,
+)
+
 log = create_logger("tool.mcp")
 
-MAX_TOOL_NAME_LEN = 64
-MCP_CANONICAL_PREFIX = "mcp:v2:"
-MCP_CANONICAL_DIGEST_LEN = 52
 MCP_EVIDENCE_TTL_SECONDS = 300.0
 MCP_EVIDENCE_MAX_ENTRIES = 4096
 MCP_DIRECT_SINGLE_HARD_CHARS = 5_000
 MCP_DIRECT_TOTAL_HARD_CHARS = 32_000
-MCP_META_INDEX_NAME_CHARS = 120
-MCP_META_INDEX_HINT_CHARS = 200
-MCP_META_INDEX_PARAMETER_LIMIT = 24
-MCP_META_INDEX_PARAMETER_NAME_CHARS = 80
-MCP_META_INDEX_PARAMETER_DESCRIPTION_CHARS = 80
 MCP_META_INDEX_SERVER_LIMIT = 20
-MCP_META_INDEX_SERVER_CHARS = 80
 MCP_RESOURCE_CANONICAL_PREFIX = "mcp-resource:v1:"
 MCP_RESOURCE_TITLE_CHARS = 160
 MCP_FAILURE_IDENTITY_CHARS = 128
 MCP_FAILURE_DETAIL_CHARS = 500
 MCP_FAILURE_MAX_BYTES = 2_000
-MCP_NORMALIZATION_CACHE_TTL_SECONDS = 60.0
-MCP_NORMALIZATION_CACHE_MAX_ENTRIES = 64
-MCP_NORMALIZATION_DIALECT = "provider-neutral-v1"
-
-_MCP_META_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-_MCP_META_SPACE = re.compile(r"\s+")
-
-
-@dataclass(frozen=True)
-class _McpBinding:
-    """One unambiguous catalogue entry.
-
-    ``canonical_id`` is the security identity. ``provider_name`` is only the
-    bounded name placed on the model wire. Raw MCP identities never become
-    permission subjects, but remain losslessly available inside this closure
-    so the executor can address the sandbox server.
-    """
-
-    canonical_id: str
-    provider_name: str
-    legacy_name: str
-    server: str
-    name: str
-    description: str
-    input_schema: dict
-    schema_digest: str
-
-
-@dataclass(frozen=True)
-class _McpMetaIndexEntry:
-    """Bounded search-only projection retaining the complete execution binding."""
-
-    binding: _McpBinding
-    searchable: str
-    display_server: str
-    display_name: str
-    description_hint: str
-    category: str
-    parameter_details: tuple[tuple[str, str, str, bool], ...]
-
-
-@dataclass(frozen=True)
-class _McpNormalizationArtifacts:
-    """Permission-independent, immutable work for one catalogue generation."""
-
-    bindings: tuple[_McpBinding, ...]
-    search_index: tuple[_McpMetaIndexEntry, ...]
-    schema_models: tuple[tuple[str, type[BaseModel]], ...]
-
-
-@dataclass(frozen=True)
-class _McpNormalizationCacheEntry:
-    artifacts: _McpNormalizationArtifacts
-    expires_at: float
-
-
-_MCP_NORMALIZATION_CACHE: OrderedDict[str, _McpNormalizationCacheEntry] = (
-    OrderedDict()
-)
-_MCP_NORMALIZATION_INFLIGHT: dict[tuple[int, str], asyncio.Task] = {}
-_MCP_NORMALIZATION_LOCK = threading.Lock()
-
-
-def _mcp_normalization_now() -> float:
-    return time.monotonic()
-
-
-def _bounded_meta_text(value: object, limit: int) -> str:
-    """Normalize only a bounded prefix of an untrusted catalogue string."""
-
-    if limit <= 0:
-        return ""
-    # Slice before regex work so a multi-megabyte remote description cannot
-    # make every repeated search linear in its complete size.
-    prefix = str(value or "")[: limit * 2]
-    return _MCP_META_SPACE.sub(
-        " ", _MCP_META_CONTROL.sub("", prefix)
-    ).strip()[:limit]
-
-
-def _meta_parameter_details(input_schema: dict) -> tuple[tuple[str, str, str, bool], ...]:
-    """Read only a fixed prefix of parameter metadata for search display."""
-
-    properties = input_schema.get("properties", {})
-    if not isinstance(properties, dict):
-        return ()
-    raw_required = input_schema.get("required", [])
-    required_prefix = {
-        str(value)
-        for value in itertools.islice(
-            raw_required if isinstance(raw_required, list) else (),
-            MCP_META_INDEX_PARAMETER_LIMIT,
-        )
-    }
-    details = []
-    for raw_name, raw_definition in itertools.islice(
-        properties.items(), MCP_META_INDEX_PARAMETER_LIMIT
-    ):
-        name = _bounded_meta_text(
-            raw_name, MCP_META_INDEX_PARAMETER_NAME_CHARS
-        )
-        if not name:
-            continue
-        definition = raw_definition if isinstance(raw_definition, dict) else {}
-        raw_type = definition.get("type")
-        parameter_type = (
-            _bounded_meta_text(raw_type, 24)
-            if isinstance(raw_type, str)
-            else "?"
-        )
-        description = _bounded_meta_text(
-            definition.get("description", ""),
-            MCP_META_INDEX_PARAMETER_DESCRIPTION_CHARS,
-        )
-        details.append(
-            (name, parameter_type or "?", description, str(raw_name) in required_prefix)
-        )
-    return tuple(details)
-
-
-def _build_meta_search_index(
-    bindings: list[_McpBinding],
-) -> tuple[_McpMetaIndexEntry, ...]:
-    """Build a bounded immutable index once; searches never revisit raw schemas."""
-
-    entries = []
-    for binding in bindings:
-        display_server = _bounded_meta_text(
-            binding.server, MCP_META_INDEX_SERVER_CHARS
-        )
-        display_name = _bounded_meta_text(
-            binding.name, MCP_META_INDEX_NAME_CHARS
-        )
-        description_hint = _bounded_meta_text(
-            binding.description, MCP_META_INDEX_HINT_CHARS
-        )
-        searchable = " ".join(
-            value for value in (display_server, display_name, description_hint) if value
-        ).casefold()
-        category = (display_name.split("_", 1)[0] if display_name else "other") or "other"
-        entries.append(_McpMetaIndexEntry(
-            binding=binding,
-            searchable=searchable,
-            display_server=display_server,
-            display_name=display_name,
-            description_hint=description_hint,
-            category=category,
-            parameter_details=_meta_parameter_details(binding.input_schema),
-        ))
-    return tuple(sorted(entries, key=lambda entry: entry.binding.canonical_id))
 
 
 # Discovery evidence is deliberately server-side state. The model receives a
@@ -202,28 +48,11 @@ def _build_meta_search_index(
 _DISCOVERY_EVIDENCE: dict[tuple[str, ...], float] = {}
 
 
-def _length_prefixed(parts: tuple[str, ...]) -> bytes:
-    encoded = bytearray()
-    for part in parts:
-        value = part.encode("utf-8")
-        encoded.extend(len(value).to_bytes(8, "big"))
-        encoded.extend(value)
-    return bytes(encoded)
-
-
-def _canonical_tool_id(server: str, name: str) -> str:
-    """Return the bounded v2 security identity for an MCP raw tuple."""
-    digest = hashlib.sha256(_length_prefixed((server, name))).digest()
-    token = base64.b32encode(digest).decode("ascii").rstrip("=").lower()
-    assert len(token) == MCP_CANONICAL_DIGEST_LEN
-    return f"{MCP_CANONICAL_PREFIX}{token}"
-
-
 def _canonical_resource_id(server: object, uri: object) -> str:
     """Return a fixed-size permission subject for one exact MCP resource."""
 
     digest = hashlib.sha256(
-        _length_prefixed((str(server or ""), str(uri or "")))
+        length_prefixed((str(server or ""), str(uri or "")))
     ).digest()
     token = base64.b32encode(digest).decode("ascii").rstrip("=").lower()
     assert len(token) == MCP_CANONICAL_DIGEST_LEN
@@ -257,7 +86,7 @@ def _bounded_resource_contents(contents: object) -> tuple[str, bool]:
         if "text" in item:
             raw = str(item.get("text") or "")
         elif "blob" in item:
-            mime = _bounded_meta_text(item.get("mimeType", "unknown"), 120)
+            mime = bounded_meta_text(item.get("mimeType", "unknown"), 120)
             raw = f"[Binary data: {mime or 'unknown'}]"
         else:
             # Unknown remote fields (including a generic `content`) are not a
@@ -300,132 +129,8 @@ def _bounded_resource_contents(contents: object) -> tuple[str, bool]:
     return rendered, truncated
 
 
-def _schema_digest(description: str, input_schema: dict) -> str:
-    payload = json.dumps(
-        {"description": description, "input_schema": input_schema},
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        default=str,
-    ).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()
-
-
-def _catalogue_generation(bindings: list[_McpBinding]) -> str:
-    payload = _length_prefixed(tuple(
-        f"{binding.canonical_id}:{binding.schema_digest}"
-        for binding in sorted(bindings, key=lambda item: item.canonical_id)
-    ))
-    return hashlib.sha256(payload).hexdigest()
-
-
-def _sandbox_identity(sandbox: Any) -> str:
-    """Hash the real sandbox instance behind a catalogue snapshot wrapper.
-
-    Tool definitions are built from ``_CatalogueSnapshotSandbox`` while their
-    executors receive the underlying ``SandboxClient`` in ``ToolContext``.  The
-    wrapper must therefore be transparent to discovery-evidence binding.  The
-    live object identity also keeps two clients isolated even when a test or a
-    deployment gives them the same externally visible locator.
-    """
-    source = getattr(sandbox, "_sandbox", sandbox)
-    if source is None:
-        source = sandbox
-    instance = (
-        f"{type(source).__module__}.{type(source).__qualname__}:{id(source)}"
-    )
-    for attr in ("sandbox_id", "base_url"):
-        value = getattr(source, attr, None)
-        if value not in (None, ""):
-            raw = f"{instance}:{attr}:{value}"
-            return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-    # Test doubles and older clients have no stable locator. Object identity is
-    # still fail-closed: evidence cannot cross to a different sandbox object.
-    return hashlib.sha256(instance.encode("utf-8")).hexdigest()
-
-
-def _build_bindings(mcp_tools: list[dict]) -> list[_McpBinding]:
-    """Normalize a raw catalogue and resolve every identity before exposure."""
-    candidates: dict[str, _McpBinding] = {}
-    ambiguous: set[str] = set()
-
-    for raw_tool in mcp_tools:
-        if not isinstance(raw_tool, dict):
-            continue
-        server = str(raw_tool.get("server", "unknown"))
-        name = str(raw_tool.get("name", "unknown"))
-        description = str(raw_tool.get("description", "") or "")
-        input_schema = raw_tool.get("input_schema", {})
-        if not isinstance(input_schema, dict):
-            input_schema = {}
-
-        canonical_id = _canonical_tool_id(server, name)
-        candidate = _McpBinding(
-            canonical_id=canonical_id,
-            provider_name="",
-            legacy_name=_sanitize_tool_name(server, name),
-            server=server,
-            name=name,
-            description=description,
-            input_schema=input_schema,
-            schema_digest=_schema_digest(description, input_schema),
-        )
-        previous = candidates.get(canonical_id)
-        if previous is not None:
-            if (
-                previous.server != candidate.server
-                or previous.name != candidate.name
-                or previous.schema_digest != candidate.schema_digest
-            ):
-                ambiguous.add(canonical_id)
-                log.error("Rejected ambiguous MCP canonical identity %s", canonical_id)
-            # Byte-for-byte duplicate catalogue rows collapse to one binding.
-            continue
-        candidates[canonical_id] = candidate
-
-    for canonical_id in ambiguous:
-        candidates.pop(canonical_id, None)
-
-    alias_groups: dict[str, list[_McpBinding]] = {}
-    for candidate in candidates.values():
-        alias_groups.setdefault(candidate.legacy_name, []).append(candidate)
-
-    resolved: list[_McpBinding] = []
-    used_provider_names: dict[str, str] = {}
-    for legacy_name in sorted(alias_groups):
-        group = sorted(alias_groups[legacy_name], key=lambda item: item.canonical_id)
-        for candidate in group:
-            if len(group) == 1:
-                provider_name = legacy_name
-            else:
-                # Keep the old prefix for diagnostics and use the complete
-                # canonical digest as suffix. Complete digest uniqueness was
-                # already checked above, so this cannot silently collide.
-                digest = candidate.canonical_id.removeprefix(MCP_CANONICAL_PREFIX)
-                prefix_len = MAX_TOOL_NAME_LEN - len(digest) - 1
-                provider_name = f"{legacy_name[:prefix_len]}_{digest}"
-
-            previous_id = used_provider_names.get(provider_name)
-            if previous_id is not None and previous_id != candidate.canonical_id:
-                log.error("Rejected MCP provider-name collision")
-                continue
-            used_provider_names[provider_name] = candidate.canonical_id
-            resolved.append(_McpBinding(
-                canonical_id=candidate.canonical_id,
-                provider_name=provider_name,
-                legacy_name=candidate.legacy_name,
-                server=candidate.server,
-                name=candidate.name,
-                description=candidate.description,
-                input_schema=candidate.input_schema,
-                schema_digest=candidate.schema_digest,
-            ))
-
-    return sorted(resolved, key=lambda item: item.canonical_id)
-
-
 def _binding_rule_action(
-    binding: _McpBinding,
+    binding: McpBinding,
     ruleset: list | None,
     legacy_name_count: int,
 ) -> str:
@@ -456,8 +161,8 @@ def _binding_rule_action(
 
 
 def _filter_permitted_bindings(
-    bindings: list[_McpBinding], ruleset: list | None
-) -> list[_McpBinding]:
+    bindings: list[McpBinding], ruleset: list | None
+) -> list[McpBinding]:
     alias_counts: dict[str, int] = {}
     for binding in bindings:
         alias_counts[binding.legacy_name] = alias_counts.get(binding.legacy_name, 0) + 1
@@ -474,9 +179,9 @@ def _evidence_key(
     agent_id: str,
     sandbox_id: str,
     generation: str,
-    binding: _McpBinding,
+    binding: McpBinding,
 ) -> tuple[str, ...] | None:
-    actual_sandbox_id = _sandbox_identity(ctx.sandbox) if ctx.sandbox is not None else ""
+    actual_sandbox_id = sandbox_identity(ctx.sandbox) if ctx.sandbox is not None else ""
     context_agent_id = str(getattr(ctx, "agent_id", "") or agent_id)
     # These are populated by the production loop. Missing scope is not a
     # wildcard: fail closed rather than creating replayable global evidence.
@@ -514,7 +219,7 @@ def _record_evidence(
     agent_id: str,
     sandbox_id: str,
     generation: str,
-    binding: _McpBinding,
+    binding: McpBinding,
 ) -> None:
     now = time.monotonic()
     _prune_evidence(now)
@@ -536,7 +241,7 @@ def _has_evidence(
     agent_id: str,
     sandbox_id: str,
     generation: str,
-    binding: _McpBinding,
+    binding: McpBinding,
 ) -> bool:
     now = time.monotonic()
     _prune_evidence(now)
@@ -597,16 +302,16 @@ def _describe_failure(
     import httpx
 
     if tool is None:
-        subject = _bounded_meta_text(
+        subject = bounded_meta_text(
             server_or_canonical,
             MCP_FAILURE_IDENTITY_CHARS,
         ) or "unknown MCP capability"
     else:
-        server_hint = _bounded_meta_text(
+        server_hint = bounded_meta_text(
             server_or_canonical,
             MCP_FAILURE_IDENTITY_CHARS // 2,
         )
-        tool_hint = _bounded_meta_text(
+        tool_hint = bounded_meta_text(
             tool,
             MCP_FAILURE_IDENTITY_CHARS // 2,
         )
@@ -625,7 +330,7 @@ def _describe_failure(
             f"check the skill centre, or reconnect it and retry."
         )
     else:
-        detail = _bounded_meta_text(str(e).strip(), MCP_FAILURE_DETAIL_CHARS)
+        detail = bounded_meta_text(str(e).strip(), MCP_FAILURE_DETAIL_CHARS)
         # Fall back to the type when the message is empty, so the reader always
         # has a name to search for.
         message = f"MCP tool {subject} failed: {detail or type(e).__name__}"
@@ -675,292 +380,6 @@ def _mcp_result_title(canonical_id: str, *, is_error: bool) -> str:
     """Return a bounded display title without reflecting sandbox identity."""
 
     return f"{'Error: ' if is_error else ''}{canonical_id}"
-
-
-def _sanitize_tool_name(server: str, name: str) -> str:
-    """Build a sanitized tool ID: only [a-zA-Z0-9_-], max 64 chars.
-
-    Matches opencode's sanitization: replace non-alphanumeric with '_'.
-    """
-    safe_server = re.sub(r"[^a-zA-Z0-9_-]", "_", server)
-    safe_name = re.sub(r"[^a-zA-Z0-9_-]", "_", name)
-    tool_id = f"mcp_{safe_server}_{safe_name}"
-    if len(tool_id) > MAX_TOOL_NAME_LEN:
-        tool_id = tool_id[:MAX_TOOL_NAME_LEN]
-    return tool_id
-
-
-def _sanitize_schema(schema: Any) -> Any:
-    """Recursively fix JSON Schema issues that OpenAI/Gemini reject.
-
-    Fixes applied (matching opencode's sanitizeGemini):
-    - array type missing 'items' → add { "type": "string" }
-    - items is empty object without type → set type to "string"
-    - required array references non-existent properties → filter
-    """
-    if schema is None or not isinstance(schema, dict):
-        return schema
-
-    result = {}
-    for key, value in schema.items():
-        if isinstance(value, dict):
-            result[key] = _sanitize_schema(value)
-        elif isinstance(value, list):
-            result[key] = [_sanitize_schema(v) if isinstance(v, dict) else v for v in value]
-        else:
-            result[key] = value
-
-    # Fix: array without items
-    if result.get("type") == "array":
-        if "items" not in result or result["items"] is None:
-            result["items"] = {"type": "string"}
-        elif result["items"] == {}:
-            result["items"]["type"] = "string"
-
-    # Fix: required references non-existent properties
-    if result.get("type") == "object" and "properties" in result and isinstance(result.get("required"), list):
-        result["required"] = [f for f in result["required"] if f in result["properties"]]
-
-    return result
-
-
-def _input_validator(schema):
-    # Resolve local references against the supplied schema, without fetching external documents.
-    return validator_for(schema)(schema, registry=Registry())
-
-
-def _checked_arguments(validator, arguments):
-    if not isinstance(arguments, dict):
-        raise ValueError("MCP arguments must be an object")
-    try:
-        required = validator.schema.get("required", ())
-        wire = {key: value for key, value in arguments.items() if value is not None or key in required}
-        error = next(validator.iter_errors(wire), None)
-        if error is None:
-            return wire
-        # Composition and local references can also make a nullable field required.
-        if len(wire) != len(arguments) and validator.is_valid(arguments):
-            return arguments
-    except Unresolvable as exc:
-        raise ValueError("MCP input schema contains an unresolved reference") from exc
-    except Exception as exc:
-        # A malformed server contract can raise inside its keyword implementation.
-        raise ValueError("MCP tool declares an invalid input schema") from exc
-    raise ValueError(f"MCP arguments do not satisfy the declared {error.validator} constraint")
-
-
-def _make_raw_schema_model(input_schema: dict, canonical_id: str) -> type[BaseModel]:
-    """Expose the provider-facing schema and check wire arguments against the MCP contract."""
-    validator = _input_validator(input_schema)
-    # Ensure it's a proper object schema and sanitize
-    schema = dict(input_schema)
-    schema.setdefault("type", "object")
-    schema.setdefault("properties", {})
-    schema = _sanitize_schema(schema)
-
-    class McpRawSchemaModel(DelegatedToolArguments):
-        model_config = ConfigDict(extra="allow", hide_input_in_errors=True)
-        _raw_schema: ClassVar[dict] = schema
-
-        def permission_target(self):
-            return canonical_id, self.model_dump()
-
-        @model_validator(mode="before")
-        @classmethod
-        def check_arguments(cls, value):
-            return _checked_arguments(validator, value)
-
-        @classmethod
-        def model_json_schema(cls, **_kwargs: Any) -> dict:
-            """Return an isolated copy of the cached normalized schema."""
-            return copy.deepcopy(cls._raw_schema)
-
-    return McpRawSchemaModel
-
-
-def _mcp_normalization_cache_key(sandbox: Any) -> str | None:
-    """Key immutable raw catalogue bytes without retaining scope secrets.
-
-    The action-server ``mcp_generation`` is a digest of the complete connected
-    server/tool/schema projection.  A legacy client has no such authority and
-    therefore stays uncached rather than risking a stale schema binding.
-    """
-
-    snapshot = getattr(sandbox, "_snapshot", None)
-    if not isinstance(snapshot, dict):
-        return None
-    generation = snapshot.get("mcp_generation")
-    if not isinstance(generation, str) or not generation:
-        return None
-
-    source = getattr(sandbox, "_sandbox", sandbox)
-
-    def digest(value: object) -> str:
-        return hashlib.sha256(str(value or "").encode("utf-8")).hexdigest()
-
-    # Object identity is deliberate: manager-owned clients are tenant scoped,
-    # and two live clients must never share cached raw closures merely because
-    # they point at the same URL. Explicit dimensions strengthen test doubles
-    # and future clients that expose richer account/project metadata.
-    scope = (
-        f"{type(source).__module__}.{type(source).__qualname__}",
-        str(id(source)),
-        digest(getattr(source, "user_id", "")),
-        digest(getattr(source, "account_id", "")),
-        digest(getattr(source, "project_id", "")),
-        digest(getattr(source, "sandbox_id", "")),
-        digest(getattr(source, "base_url", "")),
-        digest(getattr(source, "region", "")),
-        digest(getattr(source, "api_key", "")),
-        digest(snapshot.get("boot_id", "")),
-        digest(snapshot.get("generation", "")),
-        digest(generation),
-        MCP_NORMALIZATION_DIALECT,
-    )
-    return hashlib.sha256(_length_prefixed(scope)).hexdigest()
-
-
-def _clear_mcp_normalization_cache() -> None:
-    """Test/support hook; production eviction is TTL + bounded LRU."""
-
-    with _MCP_NORMALIZATION_LOCK:
-        _MCP_NORMALIZATION_CACHE.clear()
-        _MCP_NORMALIZATION_INFLIGHT.clear()
-
-
-def _build_normalization_artifacts(
-    mcp_tools: list[dict],
-) -> _McpNormalizationArtifacts:
-    """Normalize one detached raw generation exactly once."""
-
-    # The projection is already a copy-on-read value, but detach once more at
-    # the cache ownership boundary so a legacy/fake caller cannot mutate a
-    # cached binding after construction.
-    bindings = tuple(_build_bindings(copy.deepcopy(mcp_tools)))
-    search_index = _build_meta_search_index(list(bindings))
-    return _McpNormalizationArtifacts(
-        bindings=bindings,
-        search_index=search_index,
-        # Schema models are populated only after current-call permission
-        # filtering decides a binding may be materialized directly.
-        schema_models=(),
-    )
-
-
-async def _build_and_cache_normalization(
-    cache_key: str,
-    inflight_key: tuple[int, str],
-    mcp_tools: list[dict],
-) -> _McpNormalizationArtifacts:
-    """Singleflight worker; exceptions leave neither cache nor negative entry."""
-
-    try:
-        artifacts = _build_normalization_artifacts(mcp_tools)
-        entry = _McpNormalizationCacheEntry(
-            artifacts=artifacts,
-            expires_at=_mcp_normalization_now() + MCP_NORMALIZATION_CACHE_TTL_SECONDS,
-        )
-        with _MCP_NORMALIZATION_LOCK:
-            _MCP_NORMALIZATION_CACHE[cache_key] = entry
-            _MCP_NORMALIZATION_CACHE.move_to_end(cache_key)
-            while len(_MCP_NORMALIZATION_CACHE) > MCP_NORMALIZATION_CACHE_MAX_ENTRIES:
-                _MCP_NORMALIZATION_CACHE.popitem(last=False)
-        return artifacts
-    finally:
-        with _MCP_NORMALIZATION_LOCK:
-            current = _MCP_NORMALIZATION_INFLIGHT.get(inflight_key)
-            if current is asyncio.current_task():
-                _MCP_NORMALIZATION_INFLIGHT.pop(inflight_key, None)
-
-
-async def _get_normalization_artifacts(
-    sandbox: Any,
-    mcp_tools: list[dict],
-) -> _McpNormalizationArtifacts | None:
-    """Read a generation-scoped cache, or return None for legacy catalogues."""
-
-    cache_key = _mcp_normalization_cache_key(sandbox)
-    if cache_key is None:
-        return None
-
-    now = _mcp_normalization_now()
-    loop = asyncio.get_running_loop()
-    inflight_key = (id(loop), cache_key)
-    with _MCP_NORMALIZATION_LOCK:
-        expired = [
-            key
-            for key, value in _MCP_NORMALIZATION_CACHE.items()
-            if value.expires_at <= now
-        ]
-        for key in expired:
-            _MCP_NORMALIZATION_CACHE.pop(key, None)
-        cached = _MCP_NORMALIZATION_CACHE.get(cache_key)
-        if cached is not None:
-            _MCP_NORMALIZATION_CACHE.move_to_end(cache_key)
-            return cached.artifacts
-        task = _MCP_NORMALIZATION_INFLIGHT.get(inflight_key)
-        if task is None:
-            task = loop.create_task(
-                _build_and_cache_normalization(
-                    cache_key,
-                    inflight_key,
-                    mcp_tools,
-                )
-            )
-            _MCP_NORMALIZATION_INFLIGHT[inflight_key] = task
-    return await asyncio.shield(task)
-
-
-def _get_cached_schema_models(
-    cache_key: str,
-    bindings: list[_McpBinding],
-) -> dict[str, type[BaseModel]]:
-    """Normalize only permitted direct schemas and cache successful models."""
-
-    with _MCP_NORMALIZATION_LOCK:
-        entry = _MCP_NORMALIZATION_CACHE.get(cache_key)
-        existing = dict(entry.artifacts.schema_models) if entry is not None else {}
-
-    built: dict[str, type[BaseModel]] = {}
-    for binding in bindings:
-        if binding.canonical_id in existing:
-            continue
-        try:
-            built[binding.canonical_id] = _make_raw_schema_model(binding.input_schema, binding.canonical_id)
-        except Exception as exc:
-            # Never negative-cache malformed or transient normalization
-            # failures; a later call may recover, while this call fails the
-            # direct definition closed or falls back to meta.
-            log.warning(
-                "Failed to normalize MCP schema %s error_type=%s",
-                binding.canonical_id,
-                type(exc).__name__,
-            )
-
-    if built:
-        with _MCP_NORMALIZATION_LOCK:
-            current = _MCP_NORMALIZATION_CACHE.get(cache_key)
-            if current is not None:
-                merged = dict(current.artifacts.schema_models)
-                merged.update(built)
-                updated = _McpNormalizationArtifacts(
-                    bindings=current.artifacts.bindings,
-                    search_index=current.artifacts.search_index,
-                    schema_models=tuple(sorted(merged.items())),
-                )
-                _MCP_NORMALIZATION_CACHE[cache_key] = _McpNormalizationCacheEntry(
-                    artifacts=updated,
-                    expires_at=current.expires_at,
-                )
-                _MCP_NORMALIZATION_CACHE.move_to_end(cache_key)
-                existing = merged
-            else:
-                existing.update(built)
-    return {
-        binding.canonical_id: existing[binding.canonical_id]
-        for binding in bindings
-        if binding.canonical_id in existing
-    }
 
 
 async def _render_mcp_result(result: dict, canonical_id: str, ctx: ToolContext) -> ToolResult:
@@ -1074,7 +493,7 @@ MCP_META_TOOL_THRESHOLD = 40
 
 
 def _create_direct_tools(
-    bindings: list[_McpBinding],
+    bindings: list[McpBinding],
     schema_models: dict[str, type[BaseModel]] | None = None,
 ) -> dict[str, ToolInfo]:
     """Materialize permission-filtered bindings without editing their schemas."""
@@ -1083,7 +502,7 @@ def _create_direct_tools(
         try:
             param_model = (schema_models or {}).get(binding.canonical_id)
             if param_model is None:
-                param_model = _make_raw_schema_model(binding.input_schema, binding.canonical_id)
+                param_model = make_raw_schema_model(binding.input_schema, binding.canonical_id)
         except Exception as exc:
             log.warning(
                 "Failed to create MCP schema %s error_type=%s",
@@ -1138,12 +557,12 @@ def _direct_payload_requires_meta(tools: dict[str, ToolInfo]) -> tuple[bool, str
 
 
 def _create_meta_tools(
-    bindings: list[_McpBinding],
+    bindings: list[McpBinding],
     sandbox_ref,
     *,
     agent_id: str,
     generation: str,
-    search_index: tuple[_McpMetaIndexEntry, ...] | None = None,
+    search_index: tuple[McpMetaIndexEntry, ...] | None = None,
 ) -> dict[str, ToolInfo]:
     """Create two meta-tools (find + call) that replace hundreds of individual tools.
 
@@ -1156,8 +575,8 @@ def _create_meta_tools(
     # keys by the call tool.
     tool_index = {binding.canonical_id: binding for binding in bindings}
     if search_index is None:
-        search_index = _build_meta_search_index(bindings)
-    sandbox_id = _sandbox_identity(sandbox_ref)
+        search_index = build_meta_search_index(bindings)
+    sandbox_id = sandbox_identity(sandbox_ref)
     server_hints = sorted({
         entry.display_server for entry in search_index if entry.display_server
     })[:MCP_META_INDEX_SERVER_LIMIT]
@@ -1252,7 +671,7 @@ def _create_meta_tools(
         # Only entries actually returned receive evidence. Keeping this local
         # and bounded also removes the old secondary-LLM path, whose free-form
         # output could not be bound unambiguously to server/tool identities.
-        selected: list[_McpBinding] = []
+        selected: list[McpBinding] = []
         results: list[str] = []
         header = f"Found {len(matches)} tools. Use mcp_call_tool with an EXACT canonical_id returned below:\n"
         used_chars = len(header)
@@ -1353,8 +772,8 @@ def _create_meta_tools(
         if binding is None:
             raise ValueError("MCP tool is unavailable")
         if canonical_id not in validators:
-            validators[canonical_id] = _input_validator(binding.input_schema)
-        return _checked_arguments(validators[canonical_id], arguments)
+            validators[canonical_id] = input_validator(binding.input_schema)
+        return checked_arguments(validators[canonical_id], arguments)
 
     class CallToolParams(DelegatedToolArguments):
         model_config = ConfigDict(hide_input_in_errors=True)
@@ -1480,9 +899,9 @@ async def create_mcp_tools(
         log.warning("Rejected malformed MCP tool catalogue")
         return tools
 
-    cache_key = _mcp_normalization_cache_key(sandbox)
+    cache_key = mcp_normalization_cache_key(sandbox)
     try:
-        artifacts = await _get_normalization_artifacts(sandbox, mcp_tools)
+        artifacts = await get_normalization_artifacts(cache_key, mcp_tools)
     except Exception as exc:
         # A failed normalization is not a durable empty catalogue. Fail this
         # step closed and let the next step retry the same generation.
@@ -1495,7 +914,7 @@ async def create_mcp_tools(
     if artifacts is None:
         # Legacy projections have no authoritative raw-schema generation and
         # therefore retain the safe uncached path.
-        all_bindings = _build_bindings(mcp_tools)
+        all_bindings = build_bindings(mcp_tools)
         cached_search_index = None
         cached_schema_models: dict[str, type[BaseModel]] = {}
     else:
@@ -1517,7 +936,7 @@ async def create_mcp_tools(
         else None
     )
     total = len(bindings)
-    generation = _catalogue_generation(bindings)
+    generation = catalogue_generation(bindings)
 
     # Large tool sets: use meta-tool pattern (2 tools instead of hundreds).
     # Count is not sufficient: one huge schema or a smaller catalogue whose
@@ -1540,7 +959,7 @@ async def create_mcp_tools(
     # Small tool sets are direct only while their exact provider serialization
     # is within the same immutable schema budgets as built-ins.
     if cache_key is not None:
-        cached_schema_models = _get_cached_schema_models(cache_key, bindings)
+        cached_schema_models = get_cached_schema_models(cache_key, bindings)
     tools = _create_direct_tools(bindings, cached_schema_models)
     requires_meta, reason = _direct_payload_requires_meta(tools)
     if requires_meta:
@@ -1587,7 +1006,7 @@ def create_mcp_resource_tool() -> ToolInfo:
                 ], ensure_ascii=False, default=str))
             output, truncated = _bounded_resource_contents(contents)
             return ToolResult(
-                title=f"Resource: {_bounded_meta_text(params['uri'], MCP_RESOURCE_TITLE_CHARS)}",
+                title=f"Resource: {bounded_meta_text(params['uri'], MCP_RESOURCE_TITLE_CHARS)}",
                 output=output,
                 metadata={"truncated": truncated},
             )

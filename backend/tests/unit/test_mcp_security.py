@@ -18,6 +18,7 @@ from agent.tool_resolution import (
 )
 from permission.permission import Rule
 from tests.unit.test_durable_questions import state  # noqa: F401
+from mcp.catalogue import build_bindings, build_meta_search_index, _canonical_tool_id, _clear_mcp_normalization_cache
 from tool.mcp_tool import (
     MCP_CANONICAL_PREFIX,
     MCP_FAILURE_IDENTITY_CHARS,
@@ -25,11 +26,7 @@ from tool.mcp_tool import (
     MCP_META_INDEX_PARAMETER_LIMIT,
     MCP_RESOURCE_CANONICAL_PREFIX,
     _DISCOVERY_EVIDENCE,
-    _build_bindings,
-    _build_meta_search_index,
     _canonical_resource_id,
-    _canonical_tool_id,
-    _clear_mcp_normalization_cache,
     create_mcp_resource_tool,
     create_mcp_tools,
 )
@@ -684,9 +681,9 @@ async def test_meta_search_uses_bounded_index_but_call_keeps_full_arguments():
             "required": [late_parameter] * 10_000,
         },
     }
-    target_binding = _build_bindings([target])
+    target_binding = build_bindings([target])
     CountingProperties.visits = 0
-    bounded_index = _build_meta_search_index(target_binding)
+    bounded_index = build_meta_search_index(target_binding)
     assert CountingProperties.visits <= MCP_META_INDEX_PARAMETER_LIMIT
     assert len(bounded_index) == 1
     assert len(bounded_index[0].searchable) <= 402
@@ -729,7 +726,7 @@ async def test_meta_search_uses_bounded_index_but_call_keeps_full_arguments():
 async def test_normalization_cache_singleflights_and_does_not_rewalk_same_generation(
     monkeypatch,
 ):
-    from tool import mcp_tool as mcp_module
+    from mcp import catalogue as mcp_module
 
     class CountingProperties(dict):
         visits = 0
@@ -778,7 +775,7 @@ async def test_normalization_cache_singleflights_and_does_not_rewalk_same_genera
 
 @pytest.mark.asyncio
 async def test_normalization_cache_filters_permission_after_every_read(monkeypatch):
-    from tool import mcp_tool as mcp_module
+    from mcp import catalogue as mcp_module
 
     sentinel = "CACHED_DENIED_MCP_SENTINEL_583c"
     target = _raw_tool(99, name=sentinel)
@@ -812,7 +809,7 @@ async def test_normalization_cache_filters_permission_after_every_read(monkeypat
 
 @pytest.mark.asyncio
 async def test_normalization_cache_is_scope_generation_and_schema_isolated(monkeypatch):
-    from tool import mcp_tool as mcp_module
+    from mcp import catalogue as mcp_module
 
     original = mcp_module._build_normalization_artifacts
     builds = 0
@@ -858,7 +855,7 @@ async def test_normalization_cache_is_scope_generation_and_schema_isolated(monke
 
 @pytest.mark.asyncio
 async def test_normalization_cache_ttl_capacity_and_failure_recovery(monkeypatch):
-    from tool import mcp_tool as mcp_module
+    from mcp import catalogue as mcp_module
 
     now = 10.0
     monkeypatch.setattr(mcp_module, "_mcp_normalization_now", lambda: now)
@@ -1378,8 +1375,8 @@ async def test_expired_evidence_cannot_execute():
 
 def test_ambiguous_canonical_digest_fails_closed(monkeypatch):
     forced = MCP_CANONICAL_PREFIX + "a" * 52
-    monkeypatch.setattr("tool.mcp_tool._canonical_tool_id", lambda _server, _name: forced)
-    bindings = _build_bindings([
+    monkeypatch.setattr("mcp.catalogue._canonical_tool_id", lambda _server, _name: forced)
+    bindings = build_bindings([
         _raw_tool(1, server="one", name="alpha"),
         _raw_tool(2, server="two", name="beta"),
     ])

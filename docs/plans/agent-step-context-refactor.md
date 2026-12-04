@@ -808,3 +808,16 @@ SQLite 定向计数包含整个发现记录写入操作。一次新增 1、5、1
 [授权与模型定义回归](../../backend/tests/unit/test_mcp_security.py) · [暂停和取消回归](../../backend/tests/unit/test_tool_pipeline.py) · [批次数量回归](../../backend/tests/unit/test_batch_parallel_safety.py) · [工具流水线](../kernel-refactor/tool-pipeline.md)
 
 本轮 20 个相关测试文件在本地通过 447 项。SQLite 跳过的暂停行锁竞争用例已在独立 PostgreSQL 16 中通过，该数据库共通过 9 项定向回归。原审查的 11 个边界用例和 `make check-kernel` 的 190 项全部通过。媒体验证使用本地供应商替身统计派发、计费与回执。文件系统契约测试同时验证无影客户端接受全部通用参数，允许其增加可选的关键字参数。
+
+#### 12 月 4 日工具终态、批次检查和来源模块
+
+| 范围 | 实施与验证 |
+|---|---|
+| 原生工具暂停 | 工具发出 `tool.running` 后遇到调度暂停，先保存错误卡，再为同一调用发布 `tool.error`。准备阶段或派发前暂停会标记未启动。等待用户输入仍由提问恢复流程负责。 |
+| 显式批次 | 两个子调用的持久化批次从两次批次规则检查降为一次，普通批次维持一次。批准时两个子项各执行一次，拒绝时均不执行。整条回复的上限与恢复时对新增位置的检查各自保留。 |
+| MCP | 目录标识、搜索索引、Schema 模型和版本缓存迁入目录模块。直接调用和搜索后调用继续使用相同的参数契约，按当前作用域和参数授权。 |
+| Skill | 主机文件、沙箱目录与个人库各自拥有实现模块。注册表维护作用域、来源优先级和修订校验，原有导入入口继续装配相同来源。 |
+
+[定向回归](../../backend/tests/unit/test_tool_pipeline.py) · [原生暂停](../../backend/tests/unit/test_processor_tool_concurrency.py) · [MCP 目录](../../backend/mcp/catalogue.py) · [Skill 来源](../../backend/skill/providers/)
+
+本地定向回归共 451 项通过。原审查的 4 个用例全部通过，隔离 PostgreSQL 16 的 6 项暂停、回执与锁竞争用例通过。`make check-kernel` 190 项通过。媒体派发使用测试替身。

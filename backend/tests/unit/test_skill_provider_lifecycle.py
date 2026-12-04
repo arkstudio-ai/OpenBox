@@ -644,7 +644,7 @@ async def test_project_provider_uses_explicit_workdir_not_process_cwd(tmp_path):
 async def test_host_load_checks_revision_once_on_both_sides_and_refuses_a_race(tmp_path, monkeypatch):
     import threading
 
-    import skill.provider as module
+    from skill.providers import host as module
     from db.read_memo import ReadMemo, reading
 
     _write_skill(tmp_path, "first")
@@ -777,7 +777,7 @@ async def test_warm_host_inventory_refuses_a_replaced_winner_during_collection(t
 async def test_host_observe_rechecks_revision_after_reading_candidates(
     tmp_path, monkeypatch
 ):
-    import skill.provider as provider_module
+    from skill.providers import host as provider_module
 
     root = tmp_path / "project"
     _write_skill(root, "first")
@@ -807,7 +807,7 @@ async def test_host_observe_rechecks_revision_after_reading_candidates(
 
 
 async def test_host_revision_tracks_manifests_independently_of_enumeration_order(tmp_path, monkeypatch):
-    import skill.provider as module
+    from skill.providers import host as module
     _write_skill(tmp_path, "first")
     root = tmp_path / ".openbox" / "skills"
     other = root / "second" / "SKILL.md"
@@ -831,7 +831,7 @@ async def test_host_revision_tracks_manifests_independently_of_enumeration_order
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fixed", [True, False])
 async def test_host_revision_detects_same_size_edit_with_preserved_mtime(tmp_path, fixed, monkeypatch):
-    import skill.provider as module
+    from skill.providers import host as module
     now = module.time.time_ns()
     monkeypatch.setattr(module.time, "time_ns", lambda: now + 10_000_000_000)
     _write_skill(tmp_path, "first")
@@ -857,7 +857,7 @@ async def test_host_revision_detects_same_size_edit_with_preserved_mtime(tmp_pat
 
 @pytest.mark.asyncio
 async def test_fixed_directory_membership_replacement_and_failed_scan(tmp_path, monkeypatch):
-    import skill.provider as module
+    from skill.providers import host as module
 
     root = tmp_path / ".openbox" / "skills"
     _write_skill(tmp_path, "first")
@@ -918,7 +918,7 @@ async def test_fixed_directory_membership_replacement_and_failed_scan(tmp_path, 
 ])
 def test_host_digest_reuse_and_invalidation(tmp_path, monkeypatch, fixed, age, ino, ctime, reads):
     from types import SimpleNamespace
-    import skill.provider as module
+    from skill.providers import host as module
     from db.read_memo import ReadMemo, reading
 
     md = tmp_path / "SKILL.md"
@@ -947,7 +947,7 @@ def test_host_digest_reuse_and_invalidation(tmp_path, monkeypatch, fixed, age, i
 
 
 def test_file_changed_during_digest_cannot_seed_the_cache(tmp_path, monkeypatch):
-    import skill.provider as module
+    from skill.providers import host as module
 
     md = tmp_path / "SKILL.md"
     md.write_bytes(b"original")

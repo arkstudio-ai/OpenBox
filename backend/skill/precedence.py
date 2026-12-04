@@ -35,7 +35,7 @@ Precedence = Literal["legacy", "unified"]
 LAYER_ORDER: Mapping[str, int] = {"platform": 0, "project": 1, "user": 2, "global": 3}
 PRECEDENCES: tuple[str, ...] = ("legacy", "unified")
 
-#: Specificity (``skill.provider._scope_specificity``) to layer, for a provider
+#: Specificity (``skill.registry._scope_specificity``) to layer, for a provider
 #: that does not state its own layer.
 _SPECIFICITY_LAYER: Mapping[int, Layer] = {3: "project", 2: "project", 1: "user", 0: "global"}
 

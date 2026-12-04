@@ -23,7 +23,7 @@ from db.models.user_skill import UserSkill
 from db.models.video_job import VideoJob
 from db.models.video_template import VideoTemplateEdition
 from db.models.workspace import Workspace
-from light import examples, media_video_spec, taxonomy, video_templates
+from light import examples, media_video_spec, media_workflow, taxonomy, video_templates
 from light.mode import LightError
 from light.production_form import EntryId, RETIRED_VIDEO_TEMPLATES
 
@@ -57,8 +57,19 @@ class Draft(BaseModel):
     title: str = Field(min_length=2, max_length=120)
     recipe: str = Field(min_length=20, max_length=12000)
     video_spec: media_video_spec.VideoSpec | None = None
+    workflow_prompts: dict[str, str] | None = Field(default=None, max_length=512)
     revises_edition_id: str | None = Field(default=None, max_length=64)
     _clean = field_validator("title", "recipe")(video_templates._portable)
+
+    @field_validator("workflow_prompts")
+    @classmethod
+    def portable_prompts(cls, value):
+        if value is not None:
+            if any(not text.strip() or len(text) > 12000 for text in value.values()):
+                raise ValueError("Each reusable step needs a creative direction of 1–12000 characters.")
+            for text in value.values():
+                video_templates._portable(text)
+        return value
 
 
 def missing():
@@ -116,6 +127,8 @@ async def pin(db, edition, entry_id):
             source = await db.get(FileAsset, edition.source_asset_id)
             spec = await media_video_spec.resolve(db, source, edition.recipe, None)
         pinned["video_spec"] = spec
+        if edition.source_workflow:
+            pinned["workflow"] = media_workflow.portable(edition.source_workflow)
     return pinned
 
 
@@ -132,6 +145,8 @@ async def restore_pin(db, form):
         selected = await pin(db, edition, "video")
     elif edition.video_spec and prior != edition.video_spec:
         selected = {**selected, "video_spec": edition.video_spec}
+    if edition.source_workflow and not selected.get("workflow"):
+        selected = {**selected, "workflow": media_workflow.portable(edition.source_workflow)}
     if selected is not form["media_template"]:
         form = {**form, "media_template": selected}
     if form.get("video_duration") and (form.get("media_template_trial") or selected["video_spec"]["mode"] == "replace"):
@@ -196,12 +211,16 @@ async def save(user_id, workspace_id, session_id, body: Draft):
         return await save_draft(db, user_id, workspace_id, session_id, body)
 
 
-async def save_draft(db, user_id, workspace_id, session_id, body: Draft):
+async def save_draft(db, user_id, workspace_id, session_id, body: Draft, *, workflow_signature=None):
     """Save in the caller's transaction so a card decision and its draft commit together."""
     source = await _pro_source(db, user_id, workspace_id, session_id, body.asset_id, body.entry_id)
-    spec = None
+    spec = workflow = None
     if body.entry_id == "video":
         spec = await media_video_spec.resolve(db, source, body.recipe, body.video_spec, require_source=True)
+        workflow = await media_workflow.capture(db, source)
+        if workflow_signature and media_workflow.signature(workflow) != workflow_signature:
+            raise conflict("选中成片的制作记录已变化，请重新核对模板确认卡。")
+        media_workflow.bind_prompts(workflow, body.workflow_prompts)
     await db.scalar(select(User.id).where(User.id == user_id).with_for_update())
     if body.revises_edition_id:
         _, family = await owned(db, user_id, workspace_id, body.revises_edition_id, lock=True)
@@ -218,13 +237,14 @@ async def save_draft(db, user_id, workspace_id, session_id, body: Draft):
             await db.flush()
     latest = await db.scalar(select(Edition).where(Edition.template_id == family.id)
                              .order_by(Edition.version.desc()).limit(1))
-    if latest and (latest.source_asset_id, latest.title, latest.recipe, latest.video_spec) == (source.id, body.title, body.recipe, spec):
+    if (latest and (latest.source_asset_id, latest.title, latest.recipe, latest.video_spec, latest.source_workflow)
+            == (source.id, body.title, body.recipe, spec, workflow)):
         return item(latest, family, private=True)
     if latest and latest.status == "pending":
         raise conflict("当前版本正在审核，请等待审核结果后再修订。")
     edition = Edition(id=ascending("mt"), template_id=family.id, version=latest.version + 1 if latest else 1,
                       source_session_id=session_id, source_asset_id=source.id, title=body.title,
-                      recipe=body.recipe, video_spec=spec, status="draft", created_at=now())
+                      recipe=body.recipe, video_spec=spec, source_workflow=workflow, status="draft", created_at=now())
     db.add(edition)
     await db.flush()
     return item(edition, family, private=True)

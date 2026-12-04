@@ -36,6 +36,7 @@ class MediaTemplateEdition(Base):
     title: Mapped[str] = mapped_column(String(120))
     recipe: Mapped[str] = mapped_column(Text)
     video_spec: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
+    source_workflow: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="draft", index=True)
     scene: Mapped[str | None] = mapped_column(String(32))
     preview_key: Mapped[str | None] = mapped_column(String(512))

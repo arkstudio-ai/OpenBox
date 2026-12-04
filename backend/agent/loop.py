@@ -1734,6 +1734,8 @@ async def run_loop(
                 if guided_action == "render" and session.light_entry == "video" else None,
                 production_video_spec=((session.light_production or {}).get("run") or {}).get("template_video_spec")
                 if guided_action == "render" and session.light_entry == "video" else None,
+                production_template_workflow=((session.light_production or {}).get("media_template") or {}).get("workflow")
+                if guided_action == "render" and session.light_entry == "video" else None,
                 production_output_language=render_output_language(session),
                 workspace_id=session.workspace_id,
                 project_id=session.project_id or "",

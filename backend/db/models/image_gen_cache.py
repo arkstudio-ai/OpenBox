@@ -27,5 +27,6 @@ class ImageGenCache(Base):
     created_at: Mapped[datetime] = mapped_column(nullable=False)
 
     __table_args__ = (
+        Index("ix_image_gen_cache_asset_id", "asset_id"),
         Index("ix_image_gen_cache_fingerprint", "fingerprint", "created_at"),
     )

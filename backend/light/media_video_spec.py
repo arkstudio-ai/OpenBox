@@ -16,7 +16,10 @@ from video.timeline import Timeline
 class VideoSpec(BaseModel):
     """Fields shown to the author for confirmation. Times are on the final edit."""
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    mode: Literal["remake", "replace"] = "remake"
+    mode: Literal["remake", "replace"] = Field(default="remake", description=(
+        "Remake with the next user's materials, even when only the product or words change. "
+        "Propose replace only for editing the actual original footage."
+    ))
     duration_sec: float | None = Field(default=None, gt=0)
     aspect_ratio: str | None = Field(default=None, pattern=r"^[1-9]\d{0,3}:[1-9]\d{0,3}$")
     # Each pair is the in/out time on the final timeline, including transition overlaps.
@@ -78,11 +81,14 @@ def _legacy_fields(recipe):
                 and all(b > a and (i == 0 or abs(a - candidate[i - 1][1]) < 0.01)
                         for i, (a, b) in enumerate(candidate))):
             spans = candidate
-    replace = bool(re.search(r"原片换品|保留原片人物画面|严格复刻原片并局部|(?<!不)直接沿用原片|(?<!not )reuse the original footage", recipe, re.I))
+    # Legacy recipes describe how the example was made. Only a structured choice
+    # can require the next user to supply and edit that original file.
     return VideoSpec(duration_sec=duration, shot_spans=spans,
-                     aspect_ratio=ratio(int(aspect[1]), int(aspect[2])) if aspect else None,
-                     requires_original_audio=replace and bool(re.search(r"原录音|保留原声|沿用原声|原片原声", recipe)),
-                     mode="replace" if replace else "remake")
+                     aspect_ratio=ratio(int(aspect[1]), int(aspect[2])) if aspect else None)
+
+
+def as_remake(spec):
+    return {**spec, "mode": "remake", "replacement_shots": None, "requires_original_audio": False}
 
 
 async def resolve(db, asset, recipe, confirmed: VideoSpec | None):

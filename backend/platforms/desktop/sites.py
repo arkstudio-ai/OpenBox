@@ -166,19 +166,6 @@ SITES: tuple[DesktopSite, ...] = (
         sensitive=False,
         inactivity_ttl_days=7,
     ),
-    DesktopSite(
-        key="xiaohongshu_creator",
-        display="小红书创作平台",
-        group="xiaohongshu",
-        login_url="https://creator.xiaohongshu.com/",
-        home_url="https://creator.xiaohongshu.com/new/home",
-        cookie_domains=(".xiaohongshu.com",),
-        session_cookies=(),
-        logout_domains=(".xiaohongshu.com",),
-        sensitive=True,
-        inactivity_ttl_days=14,
-        recon_pending=True,
-    ),
 )
 
 _BY_KEY = {site.key: site for site in SITES}

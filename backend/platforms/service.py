@@ -181,7 +181,7 @@ async def start_authorize(*, user_id: str, workspace_id: str, platform: str, cal
     provider = get_provider(platform)
     if not provider.info().configured:
         raise PlatformNotConfigured(f"{platform} is not configured on this deployment")
-    state = secrets.token_urlsafe(32)
+    state = f"{get_config().oauth_state_prefix or ''}{secrets.token_urlsafe(32)}"
     await _remember_state(state, {"user_id": user_id, "workspace_id": workspace_id, "platform": platform})
     return {"authorizeUrl": provider.build_authorize_url(state, call_app=call_app), "state": state}
 

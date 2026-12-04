@@ -933,6 +933,9 @@ class OpenBoxConfig(BaseModel):
     # Must match the console's 授权回调地址 byte for byte; defaults to
     # {public_base_url}/api/platform-accounts/douyin/callback
     douyin_redirect_uri: str = ""
+    # Prepended to every OAuth state. A deployment whose callback is relayed through
+    # another deployment's registered domain sets this so the relay can tell whose it is.
+    oauth_state_prefix: str = ""
 
     # -- Cron (scheduled tasks) --
     # The Wuying deployment shares one cloud desktop across users, so the
@@ -1275,6 +1278,7 @@ def _apply_env_overrides(data: dict) -> dict:
         "douyin_client_key": "DOUYIN_CLIENT_KEY",
         "douyin_client_secret": "DOUYIN_CLIENT_SECRET",
         "douyin_redirect_uri": "DOUYIN_REDIRECT_URI",
+        "oauth_state_prefix": "OAUTH_STATE_PREFIX",
         "skill_store_review": "SKILL_STORE_REVIEW",
     }
     for field_name, env_var in env_map.items():

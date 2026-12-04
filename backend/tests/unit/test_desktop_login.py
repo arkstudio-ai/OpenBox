@@ -21,7 +21,7 @@ TS = int(NOW.timestamp())
 # ── Catalogue & script ─────────────────────────────────────────────────────
 def test_catalogue_matches_reconnaissance():
     keys = {s.key for s in sites.list_sites()}
-    assert keys == {"douyin_creator", "douyin_hot", "douyin_laike", "meituan_merchant", "xiaohongshu_creator"}
+    assert keys == {"douyin_creator", "douyin_hot", "douyin_laike", "meituan_merchant"}
     hot = sites.get_site("douyin_hot")
     # 热点宝 is its own OAuth session: never judged from creator-centre cookies.
     assert ".douyin.com" not in hot.cookie_domains and hot.session_probe.code_path == "code"
@@ -31,7 +31,6 @@ def test_catalogue_matches_reconnaissance():
     assert laike.session_probe.nickname_path == "data.name" and 4000100 in laike.session_probe.expired_values
     meituan = sites.get_site("meituan_merchant")
     assert meituan.session_probe.code_path == "error.code" and None in meituan.session_probe.ok_values
-    assert sites.get_site("xiaohongshu_creator").recon_pending
     payload = sites.site_payload(creator)
     assert payload["host"] == "creator.douyin.com" and payload["session_probe"]["url"].endswith("unread_count/")
 
@@ -129,8 +128,6 @@ def test_cookie_only_verdicts():
     assert cdp.judge_site(creator, _rec()).status == "bound"
     v = cdp.judge_site(creator, _rec(cookie_ok=False, missing=["sessionid"]))
     assert v.status == "expired" and "sessionid" in v.reason
-    xhs = sites.get_site("xiaohongshu_creator")
-    assert cdp.judge_site(xhs, {"cookie_ok": False, "missing": [], "expired": []}).status == "unknown"
 
 
 def test_level2_overrides_cookies_and_extracts_profile():
@@ -200,9 +197,6 @@ async def test_probe_registers_logged_in_sites_and_notifies_on_expiry(fake_deskt
     assert by["douyin_laike"].probe_detail["last_level2_at"] == NOW.isoformat()
     payload = fake_desktop["desktop"].calls[-1]
     assert payload["level"] == 2 and payload["profile"] is True
-    # The recon-pending site never gets a level-2 probe.
-    xhs = next(s for s in payload["sites"] if s["key"] == "xiaohongshu_creator")
-    assert xhs["session_probe"] is None
 
     # The 6-hourly tick asks for level 1: cookie-only, no site endpoint touched.
     fake_desktop["desktop"] = FakeDesktop({"douyin_creator": _rec(), "douyin_laike": _rec()})
@@ -398,5 +392,5 @@ async def test_platform_catalogue_is_backward_compatible():
     assert all(entry["kind"] == "oauth" and isinstance(entry["capabilities"], list) for entry in legacy)
     both = await list_platforms(kinds="oauth,desktop")
     desktop = [e for e in both if e["kind"] == "desktop"]
-    assert {e["key"] for e in desktop} == {"douyin_creator", "douyin_hot", "douyin_laike", "meituan_merchant", "xiaohongshu_creator"}
+    assert {e["key"] for e in desktop} == {"douyin_creator", "douyin_hot", "douyin_laike", "meituan_merchant"}
     assert all(isinstance(e["capabilities"], list) and "configured" in e for e in desktop)

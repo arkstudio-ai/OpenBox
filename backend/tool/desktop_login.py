@@ -49,7 +49,7 @@ class DesktopLoginArgs(BaseModel):
         default=None,
         description=(
             "Site key: douyin_creator (抖音创作者中心), douyin_laike (抖音来客), "
-            "meituan_merchant (美团经营宝/点评商户平台), xiaohongshu_creator (小红书创作平台). "
+            "meituan_merchant (美团经营宝/点评商户平台). "
             "Optional for status (all sites); required for open and probe."
         ),
     )
@@ -229,7 +229,7 @@ async def execute_desktop_login(args: DesktopLoginArgs, ctx: ToolContext) -> Too
 
 DESKTOP_LOGIN_DESCRIPTION = """\
 Login state of sites on the workspace's cloud desktop browser (抖音创作者中心, \
-抖音来客, 美团经营宝/点评商户平台, 小红书创作平台). Optional helpers that can be \
+抖音来客, 美团经营宝/点评商户平台). Optional helpers that can be \
 used independently: action=status reads the authorization center's stored status; \
 action=open brings a site's login page to the cloud desktop; action=probe refreshes \
 its login status. DESKTOP_LOGIN_REQUIRED means the tool has no confirmed login \

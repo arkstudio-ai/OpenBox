@@ -64,7 +64,10 @@ async def repair(db, *, apply=False, measure=False, reviewed=()):
                 raise ValueError(f"Recipe changed for {edition.id}")
             before, after = review["before"], review["after"]
             allowed = {"shot_spans", "needs_confirmation"}
-            if any(before.get(k) != after.get(k) for k in (before.keys() | after.keys()) - allowed):
+            if review.get("correction") == "remake_mode":
+                if before.get("mode") != "replace" or after != media_video_spec.as_remake(before):
+                    raise ValueError("Mode review only converts an identified source edit to a remake")
+            elif any(before.get(k) != after.get(k) for k in (before.keys() | after.keys()) - allowed):
                 raise ValueError("Timing review only changes the cut list and source confirmation")
             media_video_spec.VideoSpec.model_validate({k: v for k, v in after.items()
                                                        if k in media_video_spec.VideoSpec.model_fields})
@@ -147,5 +150,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--measure-sources", action="store_true", help="Read original video headers with ffprobe.")
-    parser.add_argument("--reviewed", type=Path, help="Apply reviewed legacy cut lists to matching editions and pins.")
+    parser.add_argument("--reviewed", type=Path, help="Apply reviewed legacy timing or mode corrections to matching editions and pins.")
     asyncio.run(main(parser.parse_args()))

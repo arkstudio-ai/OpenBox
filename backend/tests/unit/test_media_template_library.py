@@ -30,7 +30,7 @@ from notifications.testing import live_admin
 from question import question
 from question.continuation import apply_answers
 from session.session import create_session
-from tool.media_template import REVIEW_LABEL, SAVE_LABEL, execute
+from tool.media_template import REMAKE_LABEL, REPLACE_LABEL, REVIEW_LABEL, SAVE_LABEL, execute
 from tool.tool import ToolContext
 
 
@@ -173,6 +173,8 @@ async def deliver(scenario, session, asset_id, mime, *, guided):
 @pytest.mark.parametrize(("answer", "source_available", "expected_title", "entry"), (
     (SAVE_LABEL, True, "模板草稿已保存", "poster"),
     (SAVE_LABEL, True, "模板草稿已保存", "video"),
+    (REMAKE_LABEL, True, "模板草稿已保存", "video"),
+    (REPLACE_LABEL, True, "模板草稿已保存", "video"),
     (REVIEW_LABEL, True, "制作说明已确认", "poster"),
     (None, True, "模板待调整", "poster"),
     (SAVE_LABEL, False, "模板未保存", "poster"),
@@ -186,6 +188,10 @@ async def test_template_card_applies_the_exact_user_choice(scenario, answer, sou
     await deliver(scenario, pro, original, mime, guided=False)
     draft = media_templates.library.Draft(entry_id=entry, asset_id=original, title="Approved template",
                                          recipe="Keep the composition and visual hierarchy; adapt to the new subject.")
+    if answer in (REMAKE_LABEL, REPLACE_LABEL):
+        from light.media_video_spec import VideoSpec
+        draft = draft.model_copy(update={"video_spec": VideoSpec(mode="replace", shot_spans=[(0, 25)],
+                                        replacement_shots=[1], requires_original_audio=True)})
     stamp = datetime.now(timezone.utc)
     mid, pid = ("message_" + uuid4().hex, "part_" + uuid4().hex)
     async with get_db_session() as db:
@@ -219,7 +225,7 @@ async def test_template_card_applies_the_exact_user_choice(scenario, answer, sou
         result = (await db.get(Part, pid)).data
     assert result["title"] == expected_title
     items = (await scenario.client.get("/api/media-templates/mine")).json()["items"]
-    if answer == SAVE_LABEL and source_available:
+    if answer in (SAVE_LABEL, REMAKE_LABEL, REPLACE_LABEL) and source_available:
         saved, = items
         assert saved["id"] == result["metadata"]["edition_id"]
         assert saved["version"] == 1
@@ -230,6 +236,9 @@ async def test_template_card_applies_the_exact_user_choice(scenario, answer, sou
             assert edition.source_asset_id == original
             if entry == "video":
                 assert edition.video_spec["duration_sec"] == 25 and edition.video_spec["aspect_ratio"] == "4:3"
+                assert edition.video_spec["mode"] == ("replace" if answer == REPLACE_LABEL else "remake")
+                assert edition.video_spec["requires_original_audio"] == (answer == REPLACE_LABEL)
+                assert edition.video_spec["replacement_shots"] == ([1] if answer == REPLACE_LABEL else None)
     else:
         assert items == []
         assert result["metadata"]["saved"] is False
@@ -324,6 +333,53 @@ async def test_old_trial_restores_spec_and_preserves_script_until_owner_decides(
         prompt = production.forms.turn_instruction(row, action["action"])
         assert "自由生成" not in prompt and "one vertical MP4" not in prompt
         assert "Keep my revised ending" in prompt and "4:3" in prompt
+
+
+@pytest.mark.parametrize("action_name", ["prepare", "render"])
+async def test_repaired_legacy_product_trial_accepts_own_photo(scenario, action_name):
+    import hashlib
+    from light.media_video_spec import as_remake
+    from scripts.repair_media_template_specs import repair
+
+    owner = scenario.author
+    workspace = scenario.scopes[owner]["workspace_id"]
+    pro = await create_session(user_id=owner, workspace_id=workspace, title="Product")
+    sample = await asset(scenario, pro, "video/mp4")
+    await deliver(scenario, pro, sample, "video/mp4", guided=False)
+    library = media_templates.library
+    recipe = "原片换品：保留原片人物画面和剧情，只替换手中的商品和名称。"
+    edition = await library.save(owner, workspace, pro.id, library.Draft(
+        entry_id="video", asset_id=sample, title="Product remake", recipe=recipe))
+    async with get_db_session() as db:
+        row = await db.get(MediaTemplateEdition, edition["id"])
+        fixed = row.video_spec
+        assert fixed["mode"] == "remake"
+        old = {**fixed, "mode": "replace", "requires_original_audio": True}
+        row.video_spec = old
+    trial = await library.start_trial(owner, workspace, edition["id"], "zh-CN")
+    url = "/api/light/productions/" + trial["session_id"]
+    photo = await asset(scenario, pro, "image/jpeg", source="user")
+    changed = await scenario.client.patch(url, json={"revision": trial["revision"], "asset_ids": [photo],
+                                                     "shop": "Test shop", "script": "保留剧情和对白，只换商品。"})
+    assert changed.status_code == 200, changed.text
+    review = [{"id": edition["id"], "recipe_sha256": hashlib.sha256(recipe.encode()).hexdigest(),
+               "correction": "remake_mode", "before": old, "after": as_remake(old)}]
+    async with get_db_session() as db:
+        with pytest.raises(ValueError, match="Mode review"):
+            await repair(db, reviewed=[{**review[0], "after": {**fixed, "duration_sec": 15}}])
+        planned = await repair(db, reviewed=review)
+        assert planned["editions_to_update"] == planned["sessions_to_update"] == 1
+        assert await repair(db, reviewed=review, apply=True) == planned
+        assert (await repair(db, reviewed=review, apply=True))["users_to_update"] == 0
+    view = (await scenario.client.get(url)).json()
+    assert not view["template_requires_original"] and view["materials"][0]["id"] == photo
+    accepted = await scenario.client.post(url + "/actions", json={"revision": view["revision"], "action": action_name,
+                                                                  "request_id": uuid4().hex})
+    assert accepted.status_code == 200, accepted.text
+    async with get_db_session() as db:
+        row = await db.get(Session, trial["session_id"])
+        assert row.light_production["run"]["template_video_spec"] == fixed
+        assert "Recreate the shots with this user's materials" in production.forms.turn_instruction(row, action_name)
 
 
 async def test_replace_product_checks_original_before_admitting_a_turn(scenario):

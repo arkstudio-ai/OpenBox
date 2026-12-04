@@ -124,12 +124,18 @@ async def restore_pin(db, form):
     selected = form.get("media_template")
     if not selected:
         return form
-    if selected.get("video_spec") is None:
+    prior = selected.get("video_spec")
+    if prior is None or prior.get("mode") == "replace":
         edition = await db.get(Edition, selected["id"])
         if not edition:
             raise missing()
-        selected = await pin(db, edition, "video")
-        form = {**form, "media_template": selected}
+        if prior is None:
+            selected = await pin(db, edition, "video")
+        elif edition.video_spec == media_video_spec.as_remake(prior):
+            # A session started during a reviewed legacy mode repair can still carry the old pin.
+            selected = {**selected, "video_spec": edition.video_spec}
+        if selected is not form["media_template"]:
+            form = {**form, "media_template": selected}
     if form.get("video_duration") and (form.get("media_template_trial") or selected["video_spec"]["mode"] == "replace"):
         form = {**form, "video_duration": 0}
     return form

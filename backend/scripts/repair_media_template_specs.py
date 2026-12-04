@@ -10,7 +10,6 @@ from types import SimpleNamespace
 from sqlalchemy import JSON, select, type_coerce
 
 from core.config import get_config
-from core.oss import get_oss
 from db.base import close_engine, get_db_session, init_engine
 from db.models.file_asset import FileAsset
 from db.models.media_template import MediaTemplate, MediaTemplateEdition, MediaTemplateTrial
@@ -18,30 +17,7 @@ from db.models.session import Session
 from light import media_video_spec, production
 
 
-async def probe(asset):
-    url = get_oss().presign_get(asset.oss_key, 300, internal=True)
-    proc = await asyncio.create_subprocess_exec(
-        "ffprobe", "-v", "error", "-rw_timeout", "12000000", "-select_streams", "v:0",
-        "-show_entries", "format=duration:stream=width,height:stream_side_data=rotation",
-        "-of", "json", url, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-    )
-    try:
-        output, _ = await asyncio.wait_for(proc.communicate(), 25)
-    except TimeoutError:
-        proc.kill()
-        await proc.wait()
-        raise RuntimeError(f"Timeout reading source asset {asset.id}") from None
-    if proc.returncode:
-        raise RuntimeError(f"Cannot read source asset {asset.id}")
-    info = json.loads(output)
-    video = info["streams"][0]
-    width, height = video["width"], video["height"]
-    if any(abs(item.get("rotation", 0)) % 180 == 90 for item in video.get("side_data_list", [])):
-        width, height = height, width
-    return {"duration_sec": float(info["format"]["duration"]), "width": width, "height": height}
-
-
-async def repair(db, *, apply=False, measure=False, reviewed=()):
+async def repair(db, *, apply=False, measure=False, reviewed=(), align_sources=False):
     counts = Counter()
     users, sources, specs = set(), {}, {}
     revisions = {item["id"]: item for item in reviewed}
@@ -79,19 +55,23 @@ async def repair(db, *, apply=False, measure=False, reviewed=()):
                 users.add(family.owner_id)
                 if apply:
                     edition.video_spec = spec
-        if spec is None:
+        if spec is None or align_sources:
             source = asset
-            if measure:
+            if measure and not (asset.meta or {}).get("duration_sec"):
                 if asset.id not in sources:
-                    sources[asset.id] = await probe(asset)
-                # Prefer existing production metadata, including the exact edit timeline.
+                    sources[asset.id] = await media_video_spec.probe(asset)
                 metadata = {**sources[asset.id], **{k: v for k, v in (asset.meta or {}).items() if v is not None}}
                 source = SimpleNamespace(id=asset.id, user_id=asset.user_id, session_id=asset.session_id, meta=metadata)
-            spec = await media_video_spec.resolve(db, source, edition.recipe, None)
-            counts["editions_to_update"] += 1
-            users.add(family.owner_id)
-            if apply:
-                edition.video_spec = spec
+            declared = media_video_spec.VideoSpec.model_validate({
+                k: v for k, v in spec.items() if k in media_video_spec.VideoSpec.model_fields
+            }) if spec else None
+            resolved = await media_video_spec.resolve(db, source, edition.recipe, declared, require_source=align_sources)
+            if resolved != spec:
+                spec = resolved
+                counts["editions_to_update"] += 1
+                users.add(family.owner_id)
+                if apply:
+                    edition.video_spec = spec
         if not spec.get("duration_sec"):
             raise ValueError(f"Missing duration for edition {edition.id}; run with --measure-sources")
         if spec.get("needs_confirmation"):
@@ -117,14 +97,17 @@ async def repair(db, *, apply=False, measure=False, reviewed=()):
         counts["sessions_checked"] += 1
         prior = pinned.get("video_spec")
         review = revisions.get(pinned["id"])
-        if prior is not None and (not review or prior == spec):
+        if prior == spec or (prior is not None and not review and not align_sources):
             continue
-        if prior is not None and prior != review["before"]:
+        if prior is not None and not align_sources and prior != review["before"]:
             raise ValueError(f"Session specification changed for {row.id}")
         restored = {**form, "media_template": {**pinned, "video_spec": spec}}
         if form.get("video_duration") and (form.get("media_template_trial") or spec["mode"] == "replace"):
             restored["video_duration"] = 0
-        if production._review_old_script(restored):
+        previous_target = production.forms.target_duration(form)
+        next_target = production.forms.target_duration(restored)
+        duration_changed = abs((previous_target or 0) - (next_target or 0)) > 0.15
+        if production._review_old_script(restored) or (form.get("script") and duration_changed):
             restored["review_legacy_template_script"] = True
             counts["scripts_flagged"] += 1
         if apply:
@@ -140,7 +123,7 @@ async def main(args):
     try:
         async with get_db_session() as db:
             reviewed = json.loads(args.reviewed.read_text()) if args.reviewed else []
-            counts = await repair(db, apply=args.apply, measure=args.measure_sources, reviewed=reviewed)
+            counts = await repair(db, apply=args.apply, measure=args.measure_sources, reviewed=reviewed, align_sources=args.align_sources)
         print(json.dumps(counts, sort_keys=True))
     finally:
         await close_engine()
@@ -149,6 +132,7 @@ async def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--align-sources", action="store_true", help="Align saved editions and pins to their selected finished media.")
     parser.add_argument("--measure-sources", action="store_true", help="Read original video headers with ffprobe.")
     parser.add_argument("--reviewed", type=Path, help="Apply reviewed legacy timing or mode corrections to matching editions and pins.")
     asyncio.run(main(parser.parse_args()))

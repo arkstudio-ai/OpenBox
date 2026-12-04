@@ -59,17 +59,15 @@ async def execute(args: Draft, ctx: ToolContext) -> ToolResult:
             details = ""
             if args.entry_id == "video":
                 from light.media_video_spec import VideoSpec, label, resolve
-                spec = await resolve(db, source, args.recipe, args.video_spec)
+                spec = await resolve(db, source, args.recipe, args.video_spec, require_source=True)
                 facts = label(spec)
-                if spec.get("source_duration_sec") or spec.get("source_aspect_ratio"):
-                    facts += f"（原作 {label(spec, source=True)}，保存即采用上述交付规格）"
                 if not spec["duration_sec"]:
                     raise LightError("MEDIA_TEMPLATE_DURATION_MISSING", "请先确认成片总时长，再提交模板说明。", 422)
                 args = args.model_copy(update={"video_spec": VideoSpec.model_validate(
                     {key: spec[key] for key in VideoSpec.model_fields}
                 )})
                 mode = "可选择用自己的素材复刻，或在完整原片上局部替换" if spec["mode"] == "replace" else "用自己的素材按分镜复刻"
-                details = f"\n\n{mode} · {facts}"
+                details = f"\n\n{mode} · 按所选成片：{facts}（以下时间优先于拍摄说明中的旧时间）"
                 if spec["shot_spans"]:
                     details += "\n分镜（秒）：" + "、".join(f"{a:g}–{b:g}" for a, b in spec["shot_spans"])
                 if spec["replacement_shots"] is not None:

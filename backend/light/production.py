@@ -921,11 +921,41 @@ async def decide_draft(user_id: str, workspace_id: str, session_id: str, body: f
         bus.publish(SESSION_TITLE, {"userId": user_id, "sessionId": session_id, "title": restored_title})
 
 
+async def check_template_copy(ctx, revision, changes, summary):
+    async with get_db_session() as db:
+        row = await _lock(db, ctx.session_id, ctx.user_id, ctx.workspace_id, run_fence=ctx.run_fence)
+        form = _form(row)
+        _check_revision(form, revision)
+        run = form.get("run") or {}
+        receipt = await db.get(AgentInboxItem, run["id"]) if run.get("id") else None
+        if (not ctx.guided_video_render or not form.get("media_template") or run.get("copy_fit") != "pending"
+                or not receipt or receipt.state != "claimed" or receipt.run_id != ctx.run_id):
+            raise LightError("LIGHT_PRODUCTION_STATE", "This render is not awaiting a copy check.", 409)
+        if changes:
+            if (set(changes) != {"script"} or not changes["script"].strip() or changes["script"] == form["script"]
+                    or not summary):
+                raise LightError("LIGHT_PRODUCTION_SCRIPT", "Provide a revised script and explain the timing conflict.")
+            await _validate_fields(db, row, changes)
+            language = run.get("copy_locale", "zh-CN").lower()
+            notice = {"en": "Accept to continue generating.", "vi": "Chấp nhận để tiếp tục tạo video."}.get(
+                language[:2], "采用后将继续本次生成。")
+            row.light_production = {**form, "revision": revision + 1, "page": "review",
+                                    "run": {**run, "copy_fit": "review"},
+                                    "proposal": {"kind": "template_copy", "summary": summary + " " + notice,
+                                                 "changes": changes}}
+            row.updated_at = _now()
+            return "The App is displaying the proposed script for confirmation. End this turn."
+        row.light_production = {**form, "run": {**run, "copy_fit": "ready"}}
+        return "The copy fits. Continue filming this render with the effective timeline."
+
+
 async def update_from_agent(ctx, *, revision: int, changes: dict, proposal: str | None) -> int:
     async with get_db_session() as db:
         row = await _lock(db, ctx.session_id, ctx.user_id, ctx.workspace_id, run_fence=ctx.run_fence)
         form = row.light_production
         _check_revision(form, revision)
+        if getattr(ctx, "guided_video_render", False) and (form.get("run") or {}).get("copy_fit") in {"pending", "review"}:
+            raise LightError("LIGHT_PRODUCTION_SCRIPT", "Use check_copy for the current template render.")
         if remake_case.applies(row.light_entry, {**form, **changes}) and "script" in changes:
             changes.setdefault("reference_copy", changes.pop("script"))
         run = form.get("run") or {}
@@ -1400,29 +1430,41 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
     from notifications.events import cancel_event
 
     queued = False
+    requested_action = body.action
     async with task_command_transaction() as transaction:
         db = transaction.db
         task = (await _task_for_production_action(db, user_id, workspace_id, session_id)
-                if body.action in {"prepare", "render"} else None)
+                if body.action in {"prepare", "render", "apply"} else None)
         try:
             row = _require_form(await _lock_fenced(db, session_id, user_id), workspace_id)
         except LookupError as exc:
             raise _not_found() from exc
         form = _form(row)
         if (form.get("run") or {}).get("client_id") == body.request_id:
-            if form["run"]["action"] != body.action:
+            if form["run"].get("client_action", form["run"]["action"]) != requested_action:
                 raise LightError("LIGHT_PRODUCTION_CHANGED", "Request already accepted for a different action", 409)
             queued = True
         else:
             _check_revision(form, body.revision)
             view = (await _views(db, [row], include_shots=body.action == "edit"))[0]
             _validate_action(row, view, body.action)
+            copy_proposal = form.get("proposal") or {}
+            resume_copy = body.action == "apply" and copy_proposal.get("kind") == "template_copy"
+            if resume_copy:
+                await cancel_event(db, user_id, f"production:{row.id}:proposal:{form['revision']}")
+                await _validate_fields(db, row, copy_proposal["changes"])
+                row.light_production = {**form, "run": None, "proposal": None}
+                _apply(row, copy_proposal["changes"], from_agent=True)
+                form = _form(row)
+                body = body.model_copy(update={"action": "render", "revision": form["revision"]})
+                view = (await _views(db, [row]))[0]
+                _validate_action(row, view, "render")
             run_video_spec = None
             if row.light_entry == "video" and body.action in {"prepare", "render"} and form.get("media_template"):
                 form = await media_templates.restore_pin(db, form)
                 spec = form["media_template"]["video_spec"]
                 media_video_spec.check_inputs(spec, view["materials"], form.get("video_duration"))
-                run_video_spec = spec
+                run_video_spec = media_video_spec.retime(spec, forms.target_duration(form))
                 if spec["mode"] == "replace":
                     original = next(m for m in view["materials"] if m["mime"].startswith("video/"))
                     source = await db.get(FileAsset, original["id"])
@@ -1464,7 +1506,8 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
                 if not proposal:
                     raise LightError("LIGHT_PRODUCTION_STATE", "There is no pending proposal", 409)
                 await cancel_event(db, user_id, f"production:{row.id}:proposal:{form['revision']}")
-                row.light_production = {**form, "revision": form["revision"] + 1, "proposal": None}
+                row.light_production = {**form, "revision": form["revision"] + 1, "proposal": None,
+                                        **({"run": None, "page": "review"} if proposal.get("kind") == "template_copy" else {})}
                 if body.action == "apply":
                     await _validate_fields(db, row, proposal["changes"])
                     _apply(row, proposal["changes"], from_agent=True)
@@ -1604,6 +1647,10 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
                     form = {**form, _DRAFT: {**form[_DRAFT], "prepare_id": inbox_id}}
                 row.light_production = {**form, "run": {"id": inbox_id, "action": body.action,
                                         "client_id": body.request_id, "revision": form["revision"], "job_prefix": prefix,
+                                        **({"client_action": "apply"} if resume_copy else {}),
+                                        **({"copy_fit": "ready" if resume_copy or (same_render and existing) else "pending",
+                                            "copy_locale": lang or "zh-CN"}
+                                           if run_video_spec and run_video_spec["mode"] == "remake" and body.action == "render" else {}),
                                         "chat_model": row.model, "chat_variant": row.variant,
                                         **({"retry_rejected_jobs": retry_rejected} if retry_rejected else {}),
                                         "existing": existing,

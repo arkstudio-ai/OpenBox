@@ -125,17 +125,15 @@ async def restore_pin(db, form):
     if not selected:
         return form
     prior = selected.get("video_spec")
-    if prior is None or prior.get("mode") == "replace":
-        edition = await db.get(Edition, selected["id"])
-        if not edition:
-            raise missing()
-        if prior is None:
-            selected = await pin(db, edition, "video")
-        elif edition.video_spec == media_video_spec.as_remake(prior):
-            # A session started during a reviewed legacy mode repair can still carry the old pin.
-            selected = {**selected, "video_spec": edition.video_spec}
-        if selected is not form["media_template"]:
-            form = {**form, "media_template": selected}
+    edition = await db.get(Edition, selected["id"])
+    if not edition:
+        raise missing()
+    if prior is None:
+        selected = await pin(db, edition, "video")
+    elif edition.video_spec and prior != edition.video_spec:
+        selected = {**selected, "video_spec": edition.video_spec}
+    if selected is not form["media_template"]:
+        form = {**form, "media_template": selected}
     if form.get("video_duration") and (form.get("media_template_trial") or selected["video_spec"]["mode"] == "replace"):
         form = {**form, "video_duration": 0}
     return form
@@ -203,9 +201,7 @@ async def save_draft(db, user_id, workspace_id, session_id, body: Draft):
     source = await _pro_source(db, user_id, workspace_id, session_id, body.asset_id, body.entry_id)
     spec = None
     if body.entry_id == "video":
-        spec = await media_video_spec.resolve(db, source, body.recipe, body.video_spec)
-        if spec.get("needs_confirmation"):
-            raise conflict(f"请在确认卡中明确交付规格：模板 {media_video_spec.label(spec)}，原作 {media_video_spec.label(spec, source=True)}。")
+        spec = await media_video_spec.resolve(db, source, body.recipe, body.video_spec, require_source=True)
     await db.scalar(select(User.id).where(User.id == user_id).with_for_update())
     if body.revises_edition_id:
         _, family = await owned(db, user_id, workspace_id, body.revises_edition_id, lock=True)

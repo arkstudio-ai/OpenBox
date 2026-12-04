@@ -1,6 +1,8 @@
 """Portable filming and edit requirements for a creator's video template."""
 from __future__ import annotations
 
+import asyncio
+import json
 import math
 import re
 from typing import Literal
@@ -8,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
 
+from core.oss import get_oss
 from db.models.video_job import VideoJob
 from light.mode import LightError
 from video.timeline import Timeline
@@ -91,7 +94,43 @@ def as_remake(spec):
     return {**spec, "mode": "remake", "replacement_shots": None, "requires_original_audio": False}
 
 
-async def resolve(db, asset, recipe, confirmed: VideoSpec | None):
+async def probe(asset):
+    url = get_oss().presign_get(asset.oss_key, 300, internal=True)
+    proc = await asyncio.create_subprocess_exec(
+        "ffprobe", "-v", "error", "-rw_timeout", "12000000", "-select_streams", "v:0",
+        "-show_entries", "format=duration:stream=width,height:stream_side_data=rotation",
+        "-of", "json", url, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        output, _ = await asyncio.wait_for(proc.communicate(), 25)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError(f"Timeout reading source asset {asset.id}") from None
+    if proc.returncode:
+        raise RuntimeError(f"Cannot read source asset {asset.id}")
+    info = json.loads(output)
+    video = info["streams"][0]
+    width, height = video["width"], video["height"]
+    if any(abs(item.get("rotation", 0)) % 180 == 90 for item in video.get("side_data_list", [])):
+        width, height = height, width
+    duration = float(info["format"]["duration"])
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValueError("Source file has no measurable duration")
+    return {"duration_sec": duration, "width": width, "height": height}
+
+
+def retime(spec, seconds):
+    if not seconds or seconds == spec.get("duration_sec"):
+        return spec
+    spans = spec.get("shot_spans") or []
+    end = spans[-1][1] if spans else None
+    return {**spec, "duration_sec": seconds, "shot_spans": [
+        [round(start * seconds / end, 4), round(stop * seconds / end, 4)] for start, stop in spans
+    ]}
+
+
+async def resolve(db, asset, recipe, confirmed: VideoSpec | None, *, require_source=False):
     declared = confirmed or _legacy_fields(recipe)
     meta = asset.meta or {}
     job = await db.scalar(select(VideoJob).where(
@@ -107,29 +146,37 @@ async def resolve(db, asset, recipe, confirmed: VideoSpec | None):
         except ValueError:
             pass  # Older or externally produced timelines may have only measured media facts.
     observed = next((v for v in (meta.get("duration_sec"), (job.result_data or {}).get("duration_sec") if job else None,
-                                 request.get("duration_sec"), timeline.duration_sec if timeline else None)
+                                 timeline.duration_sec if timeline else None)
                      if isinstance(v, (int, float)) and math.isfinite(v) and v > 0), None)
     measured_ratio = ratio(meta.get("width"), meta.get("height"))
     if not measured_ratio and timeline and raw.get("canvas"):
         measured_ratio = ratio(timeline.canvas.width, timeline.canvas.height)
-    duration = declared.duration_sec or observed
-    aspect = declared.aspect_ratio or measured_ratio
+    if not observed and require_source:
+        try:
+            measured = await probe(asset)
+        except (OSError, RuntimeError, ValueError, KeyError, IndexError) as exc:
+            raise LightError("MEDIA_TEMPLATE_SOURCE_DURATION", "暂时无法读取所选成片的时长，请重试保存。", 409) from exc
+        observed = measured["duration_sec"]
+        measured_ratio = measured_ratio or ratio(measured["width"], measured["height"])
+    duration = observed or declared.duration_sec
+    aspect = measured_ratio or declared.aspect_ratio
     if aspect:
         aspect = ratio(*map(int, aspect.split(":")))
+    proposed = [list(span) for span in declared.shot_spans]
+    spans = proposed
+    if timeline and len(timeline.shots) > 1 and timeline.duration_sec and duration and abs(timeline.duration_sec - duration) <= 0.15:
+        spans = [list(span) for span in timeline.shot_spans()]
+    elif proposed and duration and abs(proposed[-1][1] - duration) > 0.15:
+        # A flattened export proves its length, but cannot substantiate these cut points.
+        spans = [[0, duration]] if len(proposed) == 1 else []
+    if declared.replacement_shots is not None and proposed != spans:
+        if len(proposed) != len(spans) or any(
+            max(abs(a - c), abs(b - d)) > 0.05 for (a, b), (c, d) in zip(proposed, spans)
+        ):
+            raise LightError("MEDIA_TEMPLATE_REPLACEMENT_CUTS", "请按所选成片的实际剪辑时间核对要替换的镜号。", 409)
     result = {"mode": declared.mode, "duration_sec": duration, "aspect_ratio": aspect,
               "replaceable": declared.replaceable, "replacement_shots": declared.replacement_shots,
-              "requires_original_audio": declared.requires_original_audio,
-              "shot_spans": [list(span) for span in declared.shot_spans]}
-    if declared.duration_sec and observed and abs(declared.duration_sec - observed) > 0.15:
-        result["source_duration_sec"] = observed
-    if declared.aspect_ratio and measured_ratio and aspect != measured_ratio:
-        result["source_aspect_ratio"] = measured_ratio
-    if not confirmed and ("source_duration_sec" in result or "source_aspect_ratio" in result):
-        result["needs_confirmation"] = True
-    # A single flattened source clip can contain many editorial cuts.
-    if (not result["shot_spans"] and timeline and len(timeline.shots) > 1 and timeline.duration_sec
-            and duration and abs(timeline.duration_sec - duration) <= 0.15):
-        result["shot_spans"] = timeline.shot_spans()
+              "requires_original_audio": declared.requires_original_audio, "shot_spans": spans}
     return result
 
 

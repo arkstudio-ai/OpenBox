@@ -256,9 +256,9 @@ async def test_legacy_shot_list_and_conflicting_delivery_specs(scenario):
     async with get_db_session() as db:
         source = await db.get(FileAsset, original)
         spec = await media_video_spec.resolve(db, source, recipe, None)
-        with pytest.raises(production.LightError, match="25 秒") as conflict:
-            media_video_spec.check_inputs(spec, [], None)
-        assert conflict.value.code == "MEDIA_TEMPLATE_SPEC_CONFLICT"
+        media_video_spec.check_inputs(spec, [], None)
+        assert spec["duration_sec"] == 25 and spec["aspect_ratio"] == "4:3"
+        assert spec["shot_spans"] == []
         source.meta = None
         spec = await media_video_spec.resolve(db, source, recipe, None)
         assert spec["duration_sec"] == 43 and spec["aspect_ratio"] == "16:9"
@@ -379,6 +379,9 @@ async def test_repaired_legacy_product_trial_accepts_own_photo(scenario, action_
     async with get_db_session() as db:
         row = await db.get(Session, trial["session_id"])
         assert row.light_production["run"]["template_video_spec"] == fixed
+        if action_name == "render":
+            assert "action=check_copy" in production.forms.turn_instruction(row, action_name)
+            row.light_production["run"]["copy_fit"] = "ready"
         assert "Recreate the shots with this user's materials" in production.forms.turn_instruction(row, action_name)
 
 
@@ -389,6 +392,9 @@ async def test_replace_product_checks_original_before_admitting_a_turn(scenario)
     original = await asset(scenario, pro, "video/mp4")
     await deliver(scenario, pro, original, "video/mp4", guided=False)
     library = media_templates.library
+    async with get_db_session() as db:
+        source = await db.get(FileAsset, original)
+        source.meta = {"duration_sec": 28.928, "width": 524, "height": 862}
     draft = library.Draft(entry_id="video", asset_id=original, title="Replace product",
                           recipe="Keep the two speakers and replace the product only.",
                           video_spec={"mode": "replace", "duration_sec": 28.928, "aspect_ratio": "262:431",
@@ -615,3 +621,96 @@ async def test_admin_can_create_children_for_all_entries(scenario):
     reset = {"scenes": {entry["id"]: entry["scenes"] for entry in original["entries"]},
              "industries": original["industries"]}
     assert (await client.put("/api/admin/examples/taxonomy", json=reset, headers=admin)).status_code == 200
+
+
+@pytest.mark.parametrize("decision", ["apply", "dismiss"])
+async def test_source_timeline_and_editable_copy_review(scenario, decision):
+    from light.media_video_spec import retime
+    from tool.light_production_form import SpokenWindow
+    from tool.tool import ToolContext
+    from tool.video_compose import _require_target_duration
+    from video.timeline import Timeline
+
+    owner = scenario.author
+    workspace = scenario.scopes[owner]["workspace_id"]
+    pro = await create_session(user_id=owner, workspace_id=workspace, title="Selected final cut")
+    original = await asset(scenario, pro, "video/mp4")
+    await deliver(scenario, pro, original, "video/mp4", guided=False)
+    now = datetime.now(timezone.utc)
+    timeline = {"canvas": {"width": 720, "height": 1280}, "shots": [
+        {"asset": "oss://bucket/one.mp4", "duration_sec": 17.4},
+        {"asset": "oss://bucket/two.mp4", "duration_sec": 6.2},
+    ]}
+    async with get_db_session() as db:
+        source = await db.get(FileAsset, original)
+        source.meta = {"duration_sec": 23.6, "width": 720, "height": 1280}
+        db.add(VideoJob(id="job_" + uuid4().hex, user_id=owner, session_id=pro.id, kind="compose",
+                        status="completed", idempotency_key="final", output_asset_id=original, request_data={"timeline": timeline},
+                        created_at=now, updated_at=now, completed_at=now))
+    library = media_templates.library
+    draft = library.Draft(entry_id="video", asset_id=original, title="Source timing",
+                          recipe="默认19.8秒，演员依次轮流把片尾广告词完整说两遍。", video_spec={
+                              "duration_sec": 19.8, "shot_spans": [[0, 13.6], [13.6, 19.8]]})
+    edition = await library.save(owner, workspace, pro.id, draft)
+    trial = await library.start_trial(owner, workspace, edition["id"], "zh-CN")
+    assert trial["template_duration"] == 23.6
+    sid = trial["session_id"]
+    url = "/api/light/productions/" + sid
+    async with get_db_session() as db:
+        row = await db.get(Session, sid)
+        spec = row.light_production["media_template"]["video_spec"]
+        assert spec["shot_spans"] == [[0, 17.4], [17.4, 23.6]]
+        custom = retime(spec, 30)
+        assert custom["duration_sec"] == custom["shot_spans"][-1][1] == 30
+        assert custom["shot_spans"][0][1] == custom["shot_spans"][1][0]
+        for shot, (start, end) in zip(timeline["shots"], custom["shot_spans"]):
+            shot["duration_sec"] = end - start
+        _require_target_duration(Timeline.model_validate(timeline), ToolContext(
+            production_video_spec=custom, production_target_duration=30))
+    photo = await asset(scenario, row, "image/jpeg", source="user")
+    long_copy = "今年的秋冬新品茶百道固体杨枝甘露原价二十二直播间十五"
+    short = "茶百道杨枝甘露"
+    assert not SpokenWindow(start=17.4, end=23.6, line=long_copy, repetitions=2).fits(23.6)
+    assert SpokenWindow(start=17.4, end=23.6, line=short, repetitions=2).fits(23.6)
+    client = scenario.client
+    saved = (await client.patch(url, json={"revision": trial["revision"], "asset_ids": [photo], "script": long_copy})).json()
+    start = await client.post(url + "/actions", json={"revision": saved["revision"], "action": "render",
+                                                      "request_id": uuid4().hex})
+    assert start.status_code == 200, start.text
+    async with get_db_session() as db:
+        row = await db.get(Session, sid)
+        run = row.light_production["run"]
+        assert run["copy_fit"] == "pending"
+        tools = {name: SimpleNamespace(id=name) for name in ("light_production_form", "video_generate", "image_gen")}
+        assert set(production.forms.restrict_guided_tools(tools, row, "render")) == {"light_production_form"}
+        receipt = await db.get(AgentInboxItem, run["id"])
+        prompt = Message(id="message_" + uuid4().hex, user_id=owner, session_id=sid, role="user", created_at=now)
+        db.add(prompt)
+        await db.flush()
+        receipt.message_id, receipt.claim_expires_at = prompt.id, now
+        rid = "run_" + uuid4().hex
+        receipt.state, receipt.run_id, receipt.generation = "claimed", rid, 1
+        receipt.turn_id, receipt.step_id = "turn_" + uuid4().hex, "step"
+        receipt.claim_token, receipt.claim_owner, receipt.claimed_at = "test", "worker", now
+    ctx = ToolContext(user_id=owner, workspace_id=workspace, session_id=sid, run_id=rid, guided_video_render=True)
+    await production.check_template_copy(ctx, saved["revision"], {"script": short}, "片尾6.2秒需说两遍。")
+    async with get_db_session() as db:
+        receipt = await db.get(AgentInboxItem, run["id"])
+        receipt.state, receipt.settled_at, receipt.claim_expires_at = "settled", now, None
+        (await db.get(Session, sid)).status = "idle"
+    review = (await client.get(url)).json()
+    assert review["status"] == "review" and review["script"] == long_copy
+    assert review["proposal"]["changes"] == {"script": short}
+    request = {"action": decision, "revision": review["revision"], "request_id": uuid4().hex}
+    accepted = await client.post(url + "/actions", json=request)
+    assert accepted.status_code == 200, accepted.text
+    view = accepted.json()
+    assert not view.get("proposal") and view["script"] == (short if decision == "apply" else long_copy)
+    if decision == "apply":
+        assert (await client.post(url + "/actions", json=request)).status_code == 200
+    async with get_db_session() as db:
+        run = (await db.get(Session, sid)).light_production.get("run")
+        if decision == "apply":
+            assert run["action"] == "render" and run["copy_fit"] == "ready" and run["target_duration"] == 23.6
+        else:
+            assert not run and view["status"] == "draft"

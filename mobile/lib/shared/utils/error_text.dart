@@ -19,7 +19,12 @@ String errorText(I18nState i18n, Object error) {
     // exists somewhere.
     final mapped = i18n.t(
       'errors:${apiError.code}',
-      vars: {'used': apiError.meta['used'], 'limit': apiError.meta['limit']},
+      vars: {
+        'used': apiError.meta['used'],
+        'limit': apiError.meta['limit'],
+        'templateSpec': apiError.meta['template_spec'],
+        'sourceSpec': apiError.meta['source_spec'],
+      },
     );
     if (mapped != 'errors:${apiError.code}') return mapped;
     final byStatus = i18n.t('errors:HTTP_${apiError.status}');

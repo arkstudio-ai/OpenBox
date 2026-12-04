@@ -406,11 +406,24 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     final id = same ? previous!.id : productionRequestId();
     _request = (action: action, id: id, revision: task.revision);
     final preparing = action == 'prepare';
+    final review = action == 'render' && task.templateScriptReview;
+    if (review) {
+      if (!mounted) return;
+      final approved = await confirmAppAction(
+        context,
+        title: _text('settingControls.keepTemplateScript'),
+        body: Text(task.script),
+        cancel: _text('settingControls.backToScript'),
+        confirm: _text('settingControls.keepTemplateScript'),
+      );
+      if (!approved) return;
+    }
     final updated = await _api.action(
       task,
       action,
       id,
       draftToken: preparing ? _draftToken : null,
+      keepTemplateScript: review,
     );
     if (preparing) {
       _draftAttached = true;
@@ -1403,6 +1416,9 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
           templateDuration: task.templateDuration,
           showCustom: _hasVideoTemplate(task),
         ),
+        ?task.templateAspectRatio,
+        if (task.templateRequiresOriginal)
+          _text('settingControls.sourceRequired'),
         ?video,
         if (task.supportsMusic)
           (ProductionMusic.fromId(_pending['music_style']) ?? task.music).label(

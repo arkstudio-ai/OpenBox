@@ -48,13 +48,35 @@ async def execute(args: Draft, ctx: ToolContext) -> ToolResult:
         return ToolResult(title="无法确认模板", output="请在已登录的专业版对话中确认模板。")
     try:
         async with get_db_session() as db:
-            await media_templates._pro_source(db, ctx.user_id, ctx.workspace_id, ctx.session_id,
-                                              args.asset_id, args.entry_id)
+            source = await media_templates._pro_source(db, ctx.user_id, ctx.workspace_id, ctx.session_id,
+                                                       args.asset_id, args.entry_id)
+            details = ""
+            if args.entry_id == "video":
+                from light.media_video_spec import VideoSpec, label, resolve
+                spec = await resolve(db, source, args.recipe, args.video_spec)
+                facts = label(spec)
+                if spec.get("source_duration_sec") or spec.get("source_aspect_ratio"):
+                    facts += f"（原作 {label(spec, source=True)}，保存即采用上述交付规格）"
+                if not spec["duration_sec"]:
+                    raise LightError("MEDIA_TEMPLATE_DURATION_MISSING", "请先确认成片总时长，再提交模板说明。", 422)
+                args = args.model_copy(update={"video_spec": VideoSpec.model_validate(
+                    {key: spec[key] for key in VideoSpec.model_fields}
+                )})
+                mode = "原片局部替换" if spec["mode"] == "replace" else "按分镜复刻"
+                details = f"\n\n{mode} · {facts}"
+                if spec["shot_spans"]:
+                    details += "\n分镜（秒）：" + "、".join(f"{a:g}–{b:g}" for a, b in spec["shot_spans"])
+                if spec["replacement_shots"] is not None:
+                    details += "\n可替换镜号：" + "、".join(map(str, spec["replacement_shots"]))
+                if spec.get("requires_original_audio"):
+                    details += "\n需选择带原声的原片。"
+                if spec["replaceable"]:
+                    details += "\n可替换：" + spec["replaceable"]
     except LightError as exc:
         return ToolResult(title="模板未保存", output=str(exc), metadata={"blocked": True, "code": exc.code})
     await ask_card(
         ctx, kind=KIND, header="确认模板制作说明",
-        question=f"《{args.title}》\n\n{args.recipe}\n\n请选择是否保存到「我的模板」。",
+        question=f"《{args.title}》\n\n{args.recipe}{details}\n\n请选择是否保存到「我的模板」。",
         options=[
             CardOption("save", SAVE_LABEL, "保存后可以在「我的模板」里试做。"),
             CardOption("review", REVIEW_LABEL, "确认当前说明，稍后可以再保存。"),

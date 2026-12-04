@@ -13,6 +13,8 @@ export function useApiErrorMessage() {
         // exists somewhere.
         const byCode = t(err.code, {
           defaultValue: "",
+          templateSpec: err.meta.template_spec as string | undefined,
+          sourceSpec: err.meta.source_spec as string | undefined,
           used: err.meta.used as number | undefined,
           limit: err.meta.limit as number | undefined,
         })

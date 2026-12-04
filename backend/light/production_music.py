@@ -30,6 +30,9 @@ CAREFREE = "netease:33190124"
 
 
 def preference(form: dict) -> MusicStyle:
+    template = form.get("media_template") or {}
+    if (template.get("video_spec") or {}).get("mode") == "replace" and "beat_music" not in form and not form.get("music_style"):
+        return "off"
     return form.get("music_style") or ("off" if form.get("beat_music") is False else "auto")
 
 

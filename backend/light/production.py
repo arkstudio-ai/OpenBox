@@ -24,7 +24,7 @@ from db.models.part import Part
 from db.models.question import QuestionCheckpoint
 from db.models.session import Session
 from db.models.video_job import VideoJob
-from light import production_form as forms, video_templates
+from light import media_templates, media_video_spec, production_form as forms, video_templates
 from light import commercial_plan, examples, h3_recipes, product_story_plan, production_music, remake_case, shortcut_plan, shot_editor, silk_road, video_language, video_tiers, wan_story
 from light.mode import LightError
 from light.production_title import production_title
@@ -201,8 +201,6 @@ def _media_matches(entry: str, mime: str) -> bool:
 
 
 async def _require_reference(db, entry_id: str, example_id: str):
-    from light import media_templates
-
     if example_id.startswith(media_templates.PREFIX):
         return (await media_templates.public_edition(db, entry_id, example_id))[0]
     if entry_id == "video" and example_id.startswith(media_templates.BUILTIN_PREFIX):
@@ -590,6 +588,9 @@ async def _views(db, rows: list[Session], *, include_shots: bool = False, guided
     result = []
     for row in rows:
         form = _form(row)
+        if include_shots and row.light_entry == "video":
+            form = await media_templates.restore_pin(db, form)
+        spec = (form.get("media_template") or {}).get("video_spec") or {}
         constrained = include_shots and form["template"] in video_tiers.COMFYUI_INCOMPATIBLE_TEMPLATES
         offered = video_tiers.available_tiers(config, template=form["template"]) if constrained else tiers
         product_settings = {}
@@ -618,7 +619,6 @@ async def _views(db, rows: list[Session], *, include_shots: bool = False, guided
         if include_shots and media_pin:
             reference_fields = {"reference_example_id": media_pin["id"], "reference_example_title": media_pin["title"]}
         elif include_shots and row.light_production and row.light_example_id:
-            from light import media_templates
             pin = form.get("template_ref")
             builtin = row.light_example_id.startswith(media_templates.BUILTIN_PREFIX)
             reference = None if pin or builtin else await db.get(LightExample, row.light_example_id)
@@ -634,13 +634,17 @@ async def _views(db, rows: list[Session], *, include_shots: bool = False, guided
             **{key: value for key, value in form.items() if key not in {
                 "run", "edited_at", "template_recipe", "remake_adaptation", "remake_prepared_for", "shot_edit_request",
                 "shot_frame_drafts", "shot_frame_inputs", "shot_title_edits", "chat_tier", "chat_model_override",
-                "narration_preview", "narration_draft", "media_template", _DRAFT, "poster_brief",
+                "narration_preview", "narration_draft", "media_template", "review_legacy_template_script", _DRAFT, "poster_brief",
             }},
             **_work_view(row, receipts.get((form.get("run") or {}).get("id")), guide_jobs, output,
                          row.id in questions),
             **({"template_duration": forms.template_duration(form, has_reference=bool(row.light_example_id)),
                 "duration_source": forms.duration_source(form, has_template=bool(form.get("template") or row.light_example_id)),
-                "template_duration_locked": forms.duration_locked(form)}
+                "template_duration_locked": forms.duration_locked(form),
+                **({"music_style": production_music.preference(form)} if spec else {}),
+                "template_aspect_ratio": spec.get("aspect_ratio"),
+                "template_requires_original": spec.get("mode") == "replace",
+                "template_script_review": _review_old_script(form)}
                if include_shots and row.light_entry == "video" else {}),
             **({"shot_editor": editor} if editor else {}),
             **({"available_video_tiers": offered} if include_shots and row.light_entry in {"video", "footage_edit"} else {}),
@@ -720,23 +724,22 @@ async def edit(user_id: str, workspace_id: str, session_id: str, body: forms.Edi
             elif "beat_music" in changes:
                 changes["music_style"] = "auto" if changes["beat_music"] else "off"
         form = row.light_production
+        if row.light_entry == "video" and form.get("media_template") and "video_duration" in changes:
+            form = await media_templates.restore_pin(db, form)
         if changes.get("promotion_brief") == {} and not form.get("promotion_brief"):
             changes.pop("promotion_brief")
         reference_id = changes.get("reference_example_id")
         previous_reference = row.light_example_id
         if reference_id or "reference_example_id" in changes:
-            from light import media_templates
-
             if form.get("media_template_trial"):
                 raise LightError("MEDIA_TEMPLATE_STATE", "试做必须使用已选定的模板版本。", 409)
             if reference_id:
                 edition = await _require_reference(db, row.light_entry, reference_id)
                 if reference_id.startswith(media_templates.PREFIX):
-                    changes.update(media_template=media_templates.pin(edition))
+                    selected = await media_templates.pin(db, edition, row.light_entry)
+                    changes.update(media_template=selected)
                     if row.light_entry == "video":
-                        asset = await db.get(FileAsset, edition.source_asset_id)
-                        value = (asset.meta or {}).get("duration_sec") if asset else None
-                        changes["reference_duration"] = value if isinstance(value, (int, float)) and 0 < value <= 180 else None
+                        changes["reference_duration"] = selected["video_spec"].get("duration_sec")
                 elif edition is not None:
                     changes.update(template_ref=video_templates.ref(edition), template_recipe=edition.manifest)
                 elif row.light_entry == "video" and not reference_id.startswith(media_templates.BUILTIN_PREFIX):
@@ -775,16 +778,19 @@ async def edit(user_id: str, workspace_id: str, session_id: str, body: forms.Edi
                 candidate = {**form, **changes}
                 if "template_recipe" not in changes:
                     candidate.pop("template_recipe", None)
+                if "media_template" not in changes:
+                    candidate.pop("media_template", None)
                 seconds = forms.template_duration(candidate, has_reference=bool(effective_reference))
                 custom = changes.get("video_duration", form.get("video_duration", 0))
                 can_keep = not forms.duration_locked(candidate)
-                if custom and (seconds is None or custom != round(seconds)) and duration_choice != "template":
+                comparable_duration = round(seconds) if seconds is not None and can_keep else seconds
+                if custom and custom != comparable_duration and duration_choice != "template":
                     if duration_choice != "keep" or not can_keep:
                         raise LightError(
                             "LIGHT_TEMPLATE_DURATION_CONFLICT", "Choose how to handle the current video duration.", 409,
                             template_duration=round(seconds) if seconds else None, current_duration=custom, can_keep=can_keep,
                         )
-                if duration_choice == "template":
+                if duration_choice == "template" or not can_keep:
                     changes["video_duration"] = 0
             elif ("video_duration" in changes and changes["video_duration"] and forms.duration_locked(form)):
                 raise LightError("LIGHT_TEMPLATE_DURATION_LOCKED", "This template uses its own duration.", 409)
@@ -1261,6 +1267,15 @@ async def save_reference_quality(ctx, prefix: str, quality: dict) -> dict:
         return run
 
 
+def _review_old_script(form):
+    previous = form.get("run") or {}
+    spec = (form.get("media_template") or {}).get("video_spec") or {}
+    if form.get("review_legacy_template_script"):
+        return True
+    return bool(spec and form.get("script") and previous and "template_video_spec" not in previous
+                and (previous.get("target_duration") != forms.target_duration(form) or spec.get("mode") == "replace"))
+
+
 def _validate_action(row: Session, view: dict, action: str) -> None:
     if view["status"] in _BUSY or (view["status"] == "review" and action not in {"apply", "dismiss"}):
         raise LightError("LIGHT_PRODUCTION_STATE", "The production is already active or awaiting a decision", 409)
@@ -1402,6 +1417,27 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
             _check_revision(form, body.revision)
             view = (await _views(db, [row], include_shots=body.action == "edit"))[0]
             _validate_action(row, view, body.action)
+            run_video_spec = None
+            if row.light_entry == "video" and body.action in {"prepare", "render"} and form.get("media_template"):
+                form = await media_templates.restore_pin(db, form)
+                spec = form["media_template"]["video_spec"]
+                media_video_spec.check_inputs(spec, view["materials"], form.get("video_duration"))
+                run_video_spec = spec
+                if spec["mode"] == "replace":
+                    original = next(m for m in view["materials"] if m["mime"].startswith("video/"))
+                    source = await db.get(FileAsset, original["id"])
+                    if spec.get("requires_original_audio") and (source.meta or {}).get("has_audio") is False:
+                        raise LightError("MEDIA_TEMPLATE_AUDIO_REQUIRED", "这份模板需要原片对白，请选择带原声的完整原片。", 409)
+                    run_video_spec = {**spec, "original_asset_id": source.id, "original_key": source.oss_key}
+                if body.action == "render" and _review_old_script(form) and not body.keep_template_script:
+                    raise LightError("MEDIA_TEMPLATE_REVIEW_SCRIPT",
+                                     f"目标规格已恢复为 {media_video_spec.label(spec)}。请核对旧剧本，选择保留或重新编剧。", 409)
+                if body.action == "render" and form.get("run") and "template_video_spec" not in form["run"]:
+                    # Old shot and export keys refer to the previous cut. Keep their history intact.
+                    form = {**form, "revision": form["revision"] + 1}
+                if form.get("review_legacy_template_script"):
+                    form = {**form, "review_legacy_template_script": False}
+                row.light_production = form
             if body.action != "prepare":
                 form = _draft_checkpoint(row, form, None)
                 row.light_production = form
@@ -1418,6 +1454,9 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
                 check_confirmation(form, body.narration_preview_id, lang or "zh-CN")
             if body.action == "edit":
                 page = "style" if row.light_entry == "footage_edit" else "review"
+                if row.light_entry == "video" and form.get("media_template"):
+                    form = await media_templates.restore_pin(db, form)
+                    form = {**form, "review_legacy_template_script": _review_old_script(form)}
                 row.light_production = {**form, "revision": form["revision"] + 1, "page": page, "run": None,
                                         "edited_at": _now().isoformat()}
             elif body.action in {"apply", "dismiss"}:
@@ -1576,7 +1615,8 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
                                         **({"output_language": output_language}
                                            if row.light_entry == "video" or "output_language" in form else {}),
                                         **({"perfect_film": form.get("perfect_film") is True,
-                                            "target_duration": target_duration}
+                                            "target_duration": target_duration,
+                                            **({"template_video_spec": run_video_spec} if run_video_spec else {})}
                                            if row.light_entry == "video" else {}),
                                         **({"video_language": video_language.for_form(form, lang)}
                                            if row.light_entry in {"video", "footage_edit"} else {}),

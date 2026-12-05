@@ -172,6 +172,14 @@ def test_a_complete_spoken_prompt_passes():
     assert _lint(GOOD)["ok"] is True
 
 
+def test_h3_native_labels_are_accepted_without_adding_the_generic_label():
+    scene = GOOD.replace("口播台词：今天教你三招", "(S1) <d>[Chinese] 今天</d> (S2) <d>[Chinese] 教你三招</d>")
+    assert _lint(scene)["ok"]
+    assert not _lint(scene + "\n口播台词：今天教你三招")["ok"]
+    assert not _lint(scene, speech=False)["ok"]
+    assert not _lint(scene, script="换一句")["ok"]
+
+
 def test_a_missing_verbatim_line_is_caught():
     report = _lint(GOOD.replace("口播台词：今天教你三招", "说点什么"))
 

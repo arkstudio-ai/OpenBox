@@ -32,6 +32,7 @@ _FILLERS = "嗯呃唔诶哦噢喔呀啊吧呢啦嘛"
 _DIALOGUE_LABEL = re.compile(
     r"(?:口播台词|spoken line)\s*[:：]\s*(?P<line>[^\n]*)", re.IGNORECASE
 )
+_NATIVE_DIALOGUE = re.compile(r"<d>\s*\[[A-Za-z][A-Za-z -]*\]\s*((?:[^<>]|<scenetrans>|<cutoff>)+?)\s*</d>")
 
 
 def normalize_spoken_text(value: str) -> str:
@@ -79,10 +80,10 @@ def _first_index(text: str, phrases: tuple[str, ...]) -> int | None:
 PROMPT_LINT_RULES = {
     "dialogue_exact": {
         "requirement": (
-            "The prompt must contain 口播台词： immediately followed by the exact segment "
-            "dialogue, ending that line."
+            "Use one native MiniMax H3 dialogue tag per utterance. For other models put "
+            "the exact segment dialogue on its own labelled line."
         ),
-        "accepted_examples": ["口播台词：<本段逐字台词>", "Spoken line: <exact segment dialogue>"],
+        "accepted_examples": ["<d>[Chinese] 你好。</d>", "口播台词：<本段逐字台词>", "Spoken line: <exact segment dialogue>"],
     },
     "dialogue_mismatch": {
         "requirement": (
@@ -248,17 +249,26 @@ def lint_prompt(
     if "@" in prompt:
         fail(
             "dialogue_at_sign",
-            "prompt 不能出现 @：模型会把它念成“艾特”，台词写在「口播台词：」后",
+            "prompt 不能出现 @，模型会把它念成“艾特”",
         )
     if speech:
         spoken_length = _spoken_units(script_text)
         if spoken_length > 40:
             warnings.append(f"台词 {spoken_length} 字，建议压到 40 字以内")
         labelled = _DIALOGUE_LABEL.search(prompt)
-        if labelled is None:
-            fail("dialogue_exact", "prompt 必须用「口播台词：」紧接本段逐字台词")
+        if "<d>" in prompt or "</d>" in prompt:
+            native = _NATIVE_DIALOGUE.findall(prompt)
+            words = re.sub(r"<(?:scenetrans|cutoff)>", "", " ".join(native))
+            if labelled or len(native) != prompt.count("<d>") or len(native) != prompt.count("</d>"):
+                fail("dialogue_exact", "H3 每次发言只用一个完整的 <d>[Language] 原句</d> 标签")
+            elif normalize_spoken_text(words) != normalize_spoken_text(script_text):
+                fail("dialogue_mismatch", "H3 对白或顺序与本段逐字台词不一致")
+        elif labelled is None:
+            fail("dialogue_exact", "请标记逐字台词，H3 用 <d>[Language] 原句</d>，其他模型用「口播台词：」")
         elif normalize_spoken_text(labelled.group("line")) != normalize_spoken_text(script_text):
             warnings.append("[dialogue_mismatch] 口播台词后的台词与台词字段不一致")
+    elif "<d>" in prompt or "</d>" in prompt:
+        fail("dialogue_exact", "无对白镜头的提示词不能包含 H3 对白标签")
 
     anchor = visual_anchor.strip()
     anchor_is_literal = bool(anchor) and anchor.casefold() in prompt.casefold()
@@ -395,7 +405,7 @@ def lint_prompt(
                 "[no_subtitles_weak] 只写了“无字幕”：建议改为“画面中不出现任何文字、字幕、"
                 "标题、水印；字幕只能后期合成”——生成端仍可能把台词画进画面，抽帧检查不能省"
             )
-        label_at = _first_index(prompt, ("口播台词", "spoken line"))
+        label_at = _first_index(prompt, ("口播台词", "spoken line", "<d>"))
         if label_at is not None and no_text_at > label_at:
             warnings.append(
                 "[no_subtitles_late] 无文字要求写在台词之后：建议紧跟画面基底、放在口播台词之前"

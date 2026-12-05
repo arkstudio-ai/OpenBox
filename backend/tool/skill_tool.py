@@ -6,10 +6,11 @@ import re
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from core.log import create_logger
 from tool.tool import ToolResult, ToolContext, ToolInfo, define_tool
+from video import minimax_h3
 
 log = create_logger("tool.skill")
 
@@ -20,6 +21,11 @@ if TYPE_CHECKING:
 class SkillArgs(BaseModel):
     skill: str = Field(description="Name of the skill to load")
     args: str = Field(default="", description="Optional arguments for the skill")
+
+    @field_validator("skill")
+    @classmethod
+    def builtin_alias(cls, name: str) -> str:
+        return minimax_h3.SKILL if name == minimax_h3.LEGACY_SKILL else name
 
 
 class SkillSearchArgs(BaseModel):
@@ -104,13 +110,9 @@ def _host_bundle_note(name: str, path: str) -> list[str]:
     builtin = Path(__file__).resolve().parents[1] / ".openbox" / "skills"
     candidate = Path(path).resolve()
     if candidate.parent == builtin and candidate.name == name:
-        if name == "comfyui-h3":
-            # This adapter and its acceleration graph execute on the backend,
-            # including for existing desktops that predate the H3 bundle.
-            references = candidate / "references"
-            return ["OpenBox runs this workflow on the backend. Use the guide and matching tool parameters below.",
-                    (references / "prompt-writing.md").read_text(encoding="utf-8"),
-                    (references / "api.md").read_text(encoding="utf-8")]
+        if name in {minimax_h3.SKILL, minimax_h3.LEGACY_SKILL}:
+            return [minimax_h3.reference(section) for section in
+                    ("prompt-writing", "cloud", "comfyui", "advanced-prompts", "comfyui-api")]
         return [f"The instructions above are the application's current built-in {name} skill.",
                 f"Its bundled runtime files are deployed at /opt/openbox/skills/{name}/ in the sandbox.",
                 "Use the exact documented script/reference paths there. If one is missing, report the missing dependency; do not search other directories."]
@@ -759,6 +761,8 @@ def _rank_skill_search(
 ) -> list[tuple[str, str]]:
     if args.name is not None:
         wanted = args.name.strip()
+        if wanted == minimax_h3.LEGACY_SKILL:
+            wanted = minimax_h3.SKILL
         return [item for item in index if item[0] == wanted][:1]
 
     query = args.query.strip().casefold()

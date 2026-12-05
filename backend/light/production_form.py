@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from core.config import ChatTier
-from core.markdown import parse_frontmatter
+from video import minimax_h3
 from light import product_story_plan, remake_case, shortcut_plan, silk_road, video_language, wan_story
 from light.production_music import MusicStyle, preference as music_preference
 from light.production_promotion import GUIDANCE as PROMOTION_GUIDANCE, PromotionBrief
@@ -82,7 +81,6 @@ TEMPLATES = {
 
 RETIRED_VIDEO_TEMPLATES = {wan_story.TEMPLATE, wan_story.SODA_TEMPLATE, "wok"}
 VIDEO_TIER_TEMPLATES = {"", silk_road.TEMPLATE, wan_story.SODA_TEMPLATE}
-_H3_SKILL = Path(__file__).resolve().parents[1] / ".openbox/skills/comfyui-h3/SKILL.md"
 
 
 class Dish(BaseModel):
@@ -394,10 +392,16 @@ def review_instruction(run: dict) -> str:
             "复用已有报告；确有遗漏时合并调用 footage_analyze(transcribe=true, word_times=true)。仅修复不合格镜头，再检查替换片段。"
             "对白字幕用实际语音时间及确认的文字。检查完成后提交 IMS。"
         )
+    speech_timing = (
+        "H3 原生对白镜头只剪入一部分时，剪入点和出点用实际发音时间。先复用该素材已有的带时间转写，"
+        "没有时调用 video_transcribe 对该片段取时间。将完整原句连同必要的口型动作剪入模板分镜，"
+        "先移动素材入点，确有需要时轻微调速，保持该镜头在成片中的时长及接点。"
+        if run.get("video_model") in minimax_h3.CHANNELS else ""
+    )
     return (
         "本次直接成片。每个规划镜头只提交一次，收到素材后直接按剧本剪入阿里云 IMS。"
         "跳过所有生成片段与成片的内容审查、看片、抽帧验收、复核与补拍。"
-        "字幕使用确认台词及计划时间；需要精确时间只做字幕转写。"
+        "字幕使用确认台词及计划时间。需要精确时间时取带时间的转写。" + speech_timing +
         "生成工具明确报告技术失败时才用原镜头键加 :retry:1（后续依次递增）重试；恢复时复用成功作业。"
     )
 
@@ -422,8 +426,8 @@ def edition_instruction(form: dict, action: str) -> str:
             "用当前选定的视频模型和参数，把用户确认的剧本拍成完整广告。" + reference +
             "按需要使用图像生成、视频参考、首尾帧或原生对白，让角色和商品保持连续。"
             "中插与片尾宣传页先用本次商品图及核准文字生成原画，再用带字原画拍成镜头。"
-            "锁版宣传镜头首轮即用核准的带字原画作首尾帧；H3 使用 h3_profile=poster，固定机位并指定一处局部动态。"
-            "未给出价格时省略价格，用户指定的对白逐字使用。使用 ComfyUI H3 时先读取 comfyui-h3 Skill。"
+            "锁版宣传镜头首轮即用核准的带字原画作首尾帧，固定机位并指定一处局部动态。使用 ComfyUI H3 时传 h3_profile=poster。"
+            "未给出价格时省略价格，用户指定的对白逐字使用。使用 MiniMax H3 时按 minimax-h3 技能写各镜头的提示词和对白。"
             "按素材依赖并行制作。只依赖原商品或模板素材的首帧、尾帧、海报在同一轮分别调用 image_gen。"
             f"每批最多 {image_batch_limit()} 个 image_gen。只有尾帧确实引用新首帧或共享边界图时才等它的资产 ID。"
             "每个镜头自己的素材通过文字、站姿和道具核对就提交。将已齐备的镜头提交与下一批独立出图放在同一轮。"
@@ -474,6 +478,18 @@ def edition_instruction(form: dict, action: str) -> str:
 
 
 def turn_instruction(session, action: str) -> str:
+    instruction = _production_instruction(session, action)
+    if action == "render" and session.light_entry == "video":
+        form = session.light_production
+        model = (form.get("run") or {}).get("video_model") or getattr(session, "video_model", None)
+        if not model and form.get("template") == GALLERY_WISHES:
+            model = COMFYUI_H3
+        if guide := minimax_h3.guidance(model):
+            return instruction + "\n\n" + guide
+    return instruction
+
+
+def _production_instruction(session, action: str) -> str:
     form = session.light_production
     if form.get("template_ref") or form.get("builtin_h3") or form.get("agent_recipe"):
         return edition_instruction(form, action)
@@ -501,7 +517,6 @@ def turn_instruction(session, action: str) -> str:
                 + form["media_template"]["recipe"] + "\nForm: " + prompt_data(form)
             )
     if form["template"] == GALLERY_WISHES and action == "render":
-        _, h3_guidance = parse_frontmatter(_H3_SKILL.read_text(encoding="utf-8"))
         recipe = gallery_recipe()
         saved = run.get("gallery_plan")
         if saved:
@@ -530,7 +545,7 @@ def turn_instruction(session, action: str) -> str:
             f"当前输入 {prompt_data(form)}\n"
             f"参考样片解析 {json.dumps(recipe['reference']['analysis'], ensure_ascii=False)}\n"
             f"分镜节拍 {json.dumps(recipe['shots'], ensure_ascii=False)}\n"
-            f"美术方向 {recipe['art_direction']}\n\n{h3_guidance}"
+            f"美术方向 {recipe['art_direction']}"
         )
     instruction = (prepare_prompt(session.light_entry, form) if action == "prepare" else
                    render_prompt(session.light_entry, form, run.get("job_prefix", f"light:{session.id}:{form['revision']}"),
@@ -731,7 +746,7 @@ def render_prompt(entry: str, form: dict, job_prefix: str, existing: list[dict])
             task += " A complete single shot may be attached directly."
         if (form.get("run") or {}).get("video_model") == COMFYUI_H3:
             task += (
-                " The selected local video route uses ComfyUI MiniMax H3. Load comfyui-h3 for prompt writing and reference roles. "
+                " The selected local video route uses ComfyUI MiniMax H3. Follow the minimax-h3 skill for prompt writing and reference roles. "
                 "For source-video timing or motion use reference_video, optionally with reference_image. "
                 "To match a speaker across shots, reuse their approved reference_audio with reference_image or reference_video, "
                 "binding its <Audio N> to the speaker and providing the new lines in native dialogue tags. "
@@ -740,7 +755,7 @@ def render_prompt(entry: str, form: dict, job_prefix: str, existing: list[dict])
             )
         elif (form.get("run") or {}).get("video_model") == "JusuanHub-MiniMax-H3":
             task += (
-                " The selected cloud tier uses fixed aspect ratios, 5–15 seconds, and a native audio track. "
+                " Follow the minimax-h3 skill. The selected cloud tier uses fixed aspect ratios, 5–15 seconds, and a native audio track. "
                 "Use 9:16 for portraits. For wordless shots use no_speech=true and keep ambience. "
                 "Use first_frame plus optional last_frame, or visual/audio references as a distinct mode."
             )

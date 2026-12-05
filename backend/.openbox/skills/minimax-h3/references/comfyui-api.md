@@ -2,7 +2,7 @@
 
 在本地后端的 `backend/.env` 指定 `COMFYUI_API_URL=https://<主机>:<公网端口>` 和 `COMFYUI_API_TOKEN_FILE=<本机凭据文件的绝对路径>`。也可直接设置 `COMFYUI_API_TOKEN`，有值时优先使用。直连服务接受 `Authorization: Bearer <token>`。私有证书通过 `COMFYUI_CA_FILE` 指定，只对 ComfyUI 生效，客户端仍校验证书和主机名。浏览器登录凭据和后端 API Token 用途不同。
 
-设置 `COMFYUI_VIDEO_FAST_TIER=true`，重启本地后端后，视频「快速」绑定 `ComfyUI-MiniMax-H3`、默认 720p。设置 `RUNNINGHUB_VIDEO_ENABLED=false` 可暂停提交新的 RunningHub 视频任务，已提交的任务仍可查询。Agent 通过模型 ID 和当前用户的素材 ID 操作。
+在 OpenBox 内沿用会话选中的 ComfyUI H3 模型和清晰度，通过后端提交当前用户的素材 ID。部署方从模型菜单核对实际开放的能力。
 
 ## 双机原版工作台
 

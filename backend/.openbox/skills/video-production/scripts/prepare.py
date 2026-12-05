@@ -86,6 +86,7 @@ def prepare(plan: dict) -> dict:
         validations.append({"action": "validate", "shot": index, "prompt": prompt,
                           "model": plan["model"], "resolution": plan["resolution"],
                           "duration": seconds, "input_assets": refs,
+                          **({"spoken_line": script} if speech else {"no_speech": True}),
                           **({"ratio": plan["ratio"]} if "ratio" in plan else {})})
     if not all(report["ok"] for report in reports):
         return {"ok": False, "saved": False, "shots": reports,

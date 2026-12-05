@@ -1626,6 +1626,10 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
             source_digests=[_hashlib.sha256(img.data).hexdigest() for img in images],
             mask_digest=_hashlib.sha256(mask.data).hexdigest() if mask else None,
         )
+        generation_record = {"prompt": args.prompt, "input_asset_ids": [image.asset_id for image in images],
+                             "size": size, "quality": quality, "output_format": output_format}
+        if mask:
+            generation_record["mask_asset_id"] = mask.asset_id
         if getattr(settings, "dedupe", False) and args.n == 1:
             cached = await _find_reusable_image(fingerprint)
             if cached:
@@ -1633,6 +1637,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                     ctx, oss, cached[1], args.filename, args.prompt, mode
                 )
                 if reused:
+                    await _record_cache(fingerprint, mode, target.model, generation_record, [reused], ctx)
                     verb = "Edited" if mode == "edit" else "Generated"
                     return ToolResult(
                         title=f"{verb} 1 image (reused identical result)",
@@ -2228,7 +2233,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
             fingerprint,
             mode,
             target.model,
-            {"size": size, "quality": quality, "output_format": output_format},
+            generation_record,
             stored,
             ctx,
         )

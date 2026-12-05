@@ -815,3 +815,207 @@ async def test_source_timeline_and_editable_copy_review(scenario, decision):
             assert run["action"] == "render" and run["copy_fit"] == "ready" and run["target_duration"] == 23.6
         else:
             assert not run and view["status"] == "draft"
+
+
+async def test_final_cut_workflow_keeps_mixed_modes_and_only_selected_takes(scenario):
+    from light import media_workflow
+    from tool.video_production import _prepare_provider_inputs, _RequestError
+
+    owner = scenario.author
+    workspace = scenario.scopes[owner]["workspace_id"]
+    pro = await create_session(user_id=owner, workspace_id=workspace, title="Final cut with two techniques")
+    other = await create_session(user_id=scenario.other, workspace_id=scenario.scopes[scenario.other]["workspace_id"])
+    foreign = await asset(scenario, other, "image/png", source="user")
+    final, pair, omni, discarded = [await asset(scenario, pro, "video/mp4") for _ in range(4)]
+    product, second = [await asset(scenario, pro, "image/png", source="user") for _ in range(2)]
+    frame = await asset(scenario, pro, "image/png")
+    await deliver(scenario, pro, final, "video/mp4", guided=False)
+    stamp = datetime.now(timezone.utc)
+
+    def job(output, kind, data, prompt=None):
+        return VideoJob(id="job_" + uuid4().hex, user_id=owner, session_id=pro.id, kind=kind,
+                        idempotency_key=output, status="completed", output_asset_id=output, request_data=data,
+                        prompt=prompt, created_at=stamp, updated_at=stamp, completed_at=stamp)
+
+    async with get_db_session() as db:
+        final_asset = await db.get(FileAsset, final)
+        final_asset.meta = {**final_asset.meta, "duration_sec": 7}
+        message = Message(id="message_" + uuid4().hex, session_id=pro.id, user_id=owner, role="assistant", created_at=stamp)
+        db.add(message)
+        await db.flush()
+        db.add(Part(id="part_" + uuid4().hex, session_id=pro.id, message_id=message.id, user_id=owner, type="tool",
+                    data={"tool": "image_gen", "status": "completed", "input": {"prompt": "private image prompt"},
+                          "metadata": {"asset_ids": [frame], "input_asset_ids": [product]}}, created_at=stamp))
+        db.add_all([
+            job(pair, "segment", {"roles": ["first_frame", "last_frame"], "input_asset_ids": [frame, second]}, "private pair"),
+            job(omni, "segment", {"roles": ["reference_image"] * 2, "input_asset_ids": [product, second]}, "private omni"),
+            job(discarded, "segment", {"roles": [], "input_asset_ids": []}, "discarded take"),
+            job(final, "compose", {"timeline": {"shots": [{"asset": omni, "duration_sec": 4},
+                                                           {"asset": pair, "in_sec": 1, "duration_sec": 3}],
+                                                "overlays": [{"asset": foreign, "from_sec": 0, "to_sec": 1}]}}),
+        ])
+    lib = media_templates.library
+    draft = lib.Draft(entry_id="video", asset_id=final, title="Mixed workflow",
+                      recipe="两镜演示商品。先跟拍运动，再用首尾帧从全景过渡到商品特写。")
+    async with get_db_session() as db:
+        trace = await media_workflow.capture(db, await db.get(FileAsset, final))
+    root = trace["steps"][trace["root"]]
+    first, last = [trace["steps"][shot["step"]] for shot in root["shots"]]
+    omni_step, pair_step = (shot["step"] for shot in root["shots"])
+    assert trace["shot_steps"] == [[omni_step], [pair_step]]
+    preparation = trace["production_order"]
+    assert preparation.index(last["inputs"][0]["step"]) < preparation.index(pair_step)
+    assert preparation.index(omni_step) < preparation.index(trace["root"])
+    from tool.media_template import _workflow_review
+    review = _workflow_review(trace)
+    assert "第 1 镜 · 全能参考（参考图、参考图）" in review and "第 2 镜 · 首帧 + 尾帧" in review
+    assert [i["role"] for i in first["inputs"]] == ["reference_image", "reference_image"]
+    assert [i["role"] for i in last["inputs"]] == ["first_frame", "last_frame"]
+    assert trace["steps"][last["inputs"][0]["step"]]["inputs"] == [first["inputs"][0]["step"]]
+    assert trace["steps"][last["inputs"][0]["step"]]["op"] == "image_generate"
+    assert root["overlays"][0]["step"] is None
+    assert [s["span"] for s in root["shots"]] == [[0, 4], [4, 7]]
+    assert discarded not in str(trace) and foreign not in str(trace)
+    creative = {tag: f"可复用拍摄方向 {tag}" for tag, record in trace["evidence"].items() if record.get("prompt")}
+    edition = await lib.save(owner, workspace, pro.id, draft.model_copy(update={"workflow_prompts": creative}))
+    assert (await lib.save(owner, workspace, pro.id, draft.model_copy(update={"workflow_prompts": creative})))["id"] == edition["id"]
+    async with get_db_session() as db:
+        saved = await db.get(MediaTemplateEdition, edition["id"])
+        assert "private image prompt" in str(saved.source_workflow["evidence"])
+        pin = await lib.pin(db, saved, "video")
+    assert all(x not in str(pin) for x in (product, second, frame, "private", "discarded take"))
+    assert all(direction in str(pin) for direction in creative.values())
+    with pytest.raises(_RequestError, match="requires the saved template roles"):
+        await _prepare_provider_inputs(None, {"shot": 2}, [], ["reference_image"],
+                                       ToolContext(production_template_workflow=pin["workflow"]))
+    with pytest.raises(_RequestError, match="cut number"):
+        await _prepare_provider_inputs(None, {}, [], [], ToolContext(production_template_workflow=pin["workflow"]))
+
+
+def test_workflow_accepts_editing_directions_with_the_recorded_shot_prompt():
+    from light import media_workflow
+    from light.mode import LightError
+
+    workflow = {"steps": {"s1": {"op": "compose"}, "s2": {"op": "video_generate"}},
+                "evidence": {"s1": {}, "s2": {"prompt": "source prompt"}}}
+    with pytest.raises(LightError, match="仍需填写：s2"):
+        media_workflow.bind_prompts(workflow, {"s1": "按切点剪辑"})
+    with pytest.raises(LightError, match="可用步骤号：s1、s2"):
+        media_workflow.bind_prompts(workflow, {"s2": "推近商品", "s3": "另一个步骤"})
+    media_workflow.bind_prompts(workflow, {"s1": "按切点剪辑", "s2": "推近商品"})
+    assert workflow["steps"]["s1"]["direction"] == "按切点剪辑"
+
+
+def test_workflow_roles_follow_camera_cuts_across_nested_speed_edits():
+    from light.media_workflow import _shot_steps, inputs_for_shot
+
+    steps = {
+        "frame_take": {"op": "video_generate", "inputs": [{"role": "first_frame", "step": "photo"}]},
+        "omni_take": {"op": "video_generate", "inputs": [{"role": "reference_image", "step": "photo"}]},
+        "photo": {"op": "material"},
+        "inner": {"op": "compose", "shots": [
+            {"step": "frame_take", "span": [0, 2], "in_sec": 1},
+            {"step": "omni_take", "span": [2, 5], "in_sec": 0},
+        ]},
+        "final": {"op": "compose", "shots": [
+            {"step": "inner", "span": [0, 1.5], "in_sec": 1},
+            {"step": "inner", "span": [1.5, 2.5], "in_sec": 2.5, "speed": 2},
+        ]},
+    }
+    # The media decoder placed the hard cut one frame after the edit-list boundary.
+    spans = [[0, 1.0333], [1.0333, 2.5]]
+    shots = _shot_steps(steps, "final", spans)
+    assert shots == [["frame_take"], ["omni_take"]]
+    workflow = {"root": "final", "steps": steps, "shot_steps": shots}
+    assert inputs_for_shot(workflow, 1) == steps["frame_take"]["inputs"]
+    assert inputs_for_shot(workflow, 2) == steps["omni_take"]["inputs"]
+
+
+async def test_workflow_reuses_one_replacement_for_identical_keyframes():
+    from tool.video_production import _prepare_provider_inputs, _RequestError
+
+    workflow = {"root": "take", "shot_steps": [["take"]], "steps": {
+        "take": {"op": "video_generate", "inputs": [
+            {"role": "first_frame", "step": "art"}, {"role": "last_frame", "step": "art"}]},
+        "art": {"op": "image_generate"},
+    }}
+    images = [SimpleNamespace(id=name, source="agent") for name in ("opening", "different-ending")]
+    with pytest.raises(_RequestError, match="same replacement asset"):
+        await _prepare_provider_inputs(None, {"shot": 1}, images, ["first_frame", "last_frame"],
+                                       ToolContext(production_template_workflow=workflow))
+
+
+async def test_trimmed_nested_cut_excludes_unused_inner_jobs(scenario):
+    from light.media_workflow import capture
+    owner = scenario.author
+    pro = await create_session(user_id=owner, workspace_id=scenario.scopes[owner]["workspace_id"])
+    outer, inner, removed, kept = [await asset(scenario, pro, "video/mp4") for _ in range(4)]
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        for result, shots in [(outer, [{"asset": inner, "in_sec": 5, "duration_sec": 2}]),
+                              (inner, [{"asset": removed, "duration_sec": 4}, {"asset": kept, "duration_sec": 4}])]:
+            db.add(VideoJob(id="job_" + uuid4().hex, session_id=pro.id, user_id=owner, kind="compose",
+                            idempotency_key=result, output_asset_id=result, request_data={"timeline": {"shots": shots}},
+                            status="completed", created_at=now, updated_at=now, completed_at=now))
+        await db.flush()
+        trace = await capture(db, await db.get(FileAsset, outer))
+        assert removed not in str(trace)
+        outer_step = trace["steps"][trace["root"]]["shots"][0]
+        inner_cut, = trace["steps"][outer_step["step"]]["shots"]
+        assert (inner_cut["in_sec"], inner_cut["duration_sec"]) == (1, 2)
+        assert trace["evidence"][inner_cut["step"]]["asset_id"] == kept
+
+
+async def test_single_segment_keeps_cached_image_recipe_without_chat_history(scenario):
+    from db.models.image_gen_cache import ImageGenCache
+    from light import media_workflow
+
+    pro = await create_session(user_id=scenario.author, workspace_id=scenario.scopes[scenario.author]["workspace_id"])
+    final = await asset(scenario, pro, "video/mp4")
+    frame = await asset(scenario, pro, "image/png")
+    photo = await asset(scenario, pro, "image/png", source="user")
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        db.add(ImageGenCache(id="cache_" + uuid4().hex, user_id=pro.user_id, fingerprint="a" * 64,
+                             op="edit", model="image-model", asset_id=frame, created_at=now,
+                             request_data={"prompt": "Original studio staging", "input_asset_ids": [photo]}))
+        db.add(VideoJob(id="job_" + uuid4().hex, session_id=pro.id, user_id=pro.user_id, kind="segment",
+                        idempotency_key=final, output_asset_id=final, prompt="Private single shot", status="completed",
+                        request_data={"duration": 5, "ratio": "9:16", "roles": ["first_frame"], "input_asset_ids": [frame]},
+                        created_at=now, updated_at=now, completed_at=now))
+        await db.flush()
+        trace = await media_workflow.capture(db, await db.get(FileAsset, final))
+    step = trace["steps"][trace["root"]]
+    assert step["generation_ratio"] == "9:16" and not trace["partial"]
+    generator = step["inputs"][0]["step"]
+    material, = trace["steps"][generator]["inputs"]
+    assert trace["steps"][material]["op"] == "material"
+    media_workflow.bind_prompts(trace, {trace["root"]: "镜头向商品缓缓推进", generator: "用本次商品图制作首帧", material: "商品正面照"})
+    assert media_workflow.inputs_for_shot(trace, None) == media_workflow.inputs_for_shot(trace, 2)
+    assert "Original studio staging" not in str(media_workflow.portable(trace))
+
+
+async def test_extracted_tail_frame_follows_the_selected_video(scenario):
+    from light import media_workflow
+    from light.remake import _reference_id
+
+    pro = await create_session(user_id=scenario.author, workspace_id=scenario.scopes[scenario.author]["workspace_id"])
+    video, final = [await asset(scenario, pro, "video/mp4") for _ in range(2)]
+    now = datetime.now(timezone.utc)
+    key = f"shot-frame-{video}-last_frame"
+    frame = _reference_id(SimpleNamespace(session_id=pro.id, workspace_id=pro.workspace_id), key)
+    async with get_db_session() as db:
+        db.add(FileAsset(id=frame, name=key + ".jpg", user_id=pro.user_id, workspace_id=pro.workspace_id,
+                         session_id=pro.id, mime="image/jpeg", oss_key=frame, source="agent", status="ready",
+                         transient=True, created_at=now, size=2))
+        for output, roles, inputs in ((video, [], []), (final, ["first_frame"], [frame])):
+            db.add(VideoJob(id="job_" + uuid4().hex, session_id=pro.id, user_id=pro.user_id, kind="segment",
+                            idempotency_key=output, output_asset_id=output, status="completed",
+                            request_data={"roles": roles, "input_asset_ids": inputs}, created_at=now,
+                            updated_at=now, completed_at=now))
+        await db.flush()
+        trace = await media_workflow.capture(db, await db.get(FileAsset, final))
+    root = trace["steps"][trace["root"]]
+    extracted = trace["steps"][root["inputs"][0]["step"]]
+    assert extracted["op"] == "extract_frame" and extracted["position"] == "last_frame"
+    assert trace["evidence"][extracted["input"]]["asset_id"] == video

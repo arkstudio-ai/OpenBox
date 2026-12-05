@@ -181,7 +181,7 @@ async def resolve(db, asset, recipe, confirmed: VideoSpec | None, *, require_sou
     if require_source and duration:
         if matching_edit:
             nested = await media_source_cuts.edit_spans(db, asset, timeline)
-            if len(nested) > 1:
+            if len(nested) > 1 or (source_edit and declared.mode == "remake"):
                 spans, source_edit = nested, True
         try:
             cuts = await media_source_cuts.detect(asset)

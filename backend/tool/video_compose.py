@@ -409,6 +409,8 @@ def _require_target_duration(timeline: Timeline, ctx: ToolContext) -> None:
     spans = spec.get("shot_spans")
     if spans and target == spec.get("duration_sec"):
         actual = timeline.shot_spans()
+        if len(actual) > len(spans) and spec.get("mode") == "remake":
+            actual = timeline.picture_spans([start for start, _ in spans])
         if len(actual) != len(spans) or any(
             cut is None or max(abs(cut[0] - start), abs(cut[1] - end)) > 0.05
             for cut, (start, end) in zip(actual, spans)

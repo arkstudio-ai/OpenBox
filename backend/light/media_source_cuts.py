@@ -115,6 +115,7 @@ async def edit_spans(db, source, timeline):
                 if child.duration_sec:
                     known[key] = child
         spans = []
+        previous = None
         for key, (shot, start, end, at) in zip(keys, pairs):
             child = known.get(key)
             first = shot.in_sec + (start - at) * shot.speed
@@ -130,7 +131,13 @@ async def edit_spans(db, source, timeline):
                     # shots. Keep that composite intact if the edit cannot represent it.
                     if _ordered(projected):
                         visible = projected
-            spans.extend(visible)
+            if (previous and shot.continues_picture(previous) and spans
+                    and abs(spans[-1][1] - visible[0][0]) <= 0.0005):
+                spans[-1][1] = visible[0][1]
+                spans.extend(visible[1:])
+            else:
+                spans.extend(visible)
+            previous = shot
             if len(spans) > 512:
                 raise LightError("MEDIA_TEMPLATE_SOURCE_CUTS", "所选成片超过 512 个分镜。", 422)
         return spans

@@ -75,6 +75,10 @@ async def scenario(monkeypatch, isolated_media_db):
     await get_test_config(monkeypatch)
     objects = FixtureObjects()
     monkeypatch.setattr(oss, "get_oss", lambda: objects)
+    # In-memory fixture objects are single-shot videos, without a decodable object-store URL.
+    async def no_internal_cuts(_asset):
+        return []
+    monkeypatch.setattr("light.media_source_cuts.detect", no_internal_cuts)
     monkeypatch.setattr(production, "schedule_inbox_wake", lambda *_args, **_kw: None)
     prefix = uuid4().hex[:10]
     author, other, admin = (f"{prefix}_{label}" for label in ("owner", "buyer", "admin"))
@@ -242,6 +246,103 @@ async def test_template_card_applies_the_exact_user_choice(scenario, answer, sou
     else:
         assert items == []
         assert result["metadata"]["saved"] is False
+
+
+async def test_save_reads_cuts_inside_a_flattened_export(scenario, monkeypatch, tmp_path):
+    import shutil
+    import subprocess
+
+    from light import media_source_cuts
+
+    if not shutil.which("ffmpeg"):
+        pytest.skip("export cut detection requires ffmpeg")
+    source_file = tmp_path / "source.mkv"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                    "color=black:s=64x64:r=24:d=1[a];color=white:s=64x64:r=24:d=1[b];"
+                    "color=gray:s=64x64:r=24:d=1[c];[a][b][c]concat=n=3:v=1:a=0",
+                    "-c:v", "ffv1", str(source_file)], check=True)
+    owner = scenario.author
+    workspace = scenario.scopes[owner]["workspace_id"]
+    pro = await create_session(user_id=owner, workspace_id=workspace, title="Approved cut")
+    original = await asset(scenario, pro, "video/mp4")
+    await deliver(scenario, pro, original, "video/mp4", guided=False)
+    async def detect(selected):
+        assert selected.id == original
+        return await media_source_cuts.scan(str(source_file))
+    monkeypatch.setattr(media_source_cuts, "detect", detect)
+    stamp = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        selected = await db.get(FileAsset, original)
+        selected.meta = {"duration_sec": 3, "width": 64, "height": 64}
+        db.add(VideoJob(id=uuid4().hex, user_id=owner, session_id=pro.id, kind="compose",
+                        idempotency_key="wrapper", status="completed", output_asset_id=original,
+                        request_data={"timeline": {"shots": [{"asset": "oss://bucket/p1", "duration_sec": 2},
+                                                              {"asset": "oss://bucket/p2", "duration_sec": 1}]}},
+                        created_at=stamp, updated_at=stamp, completed_at=stamp))
+    library = media_templates.library
+    draft = library.Draft(entry_id="video", asset_id=original, title="Three shots",
+                          recipe="Keep the two story sections and all three camera shots.",
+                          video_spec={"duration_sec": 3, "shot_spans": [[0, 2], [2, 3]], "section_ends": [1, 2]})
+    saved = await library.save(owner, workspace, pro.id, draft)
+    assert (await library.save(owner, workspace, pro.id, draft))["id"] == saved["id"]
+    trial = await library.start_trial(owner, workspace, saved["id"], "zh-CN")
+    async with get_db_session() as db:
+        row = await db.get(MediaTemplateEdition, saved["id"])
+        assert row.video_spec["shot_spans"] == [[0, 1], [1, 2], [2, 3]]
+        assert row.video_spec["section_ends"] == [2, 3]
+        assert (await db.get(Session, trial["session_id"])).light_production["media_template"]["video_spec"] == row.video_spec
+
+
+def test_cut_detection_preserves_transition_overlap():
+    from light.media_source_cuts import split_spans
+
+    assert split_spans([[0, 4], [3, 6]], [2, 3.01, 3.5, 4.01, 5]) == [
+        [0, 2], [2, 4], [3, 5], [5, 6],
+    ]
+
+
+async def test_nested_composite_keeps_only_visible_cuts_at_the_parent_speed(scenario, monkeypatch):
+    from light import media_source_cuts
+    from video.timeline import Timeline
+
+    owner = scenario.author
+    pro = await create_session(user_id=owner, workspace_id=scenario.scopes[owner]["workspace_id"], title="Nested edit")
+    inner_id = await asset(scenario, pro, "video/mp4")
+    outer_id = await asset(scenario, pro, "video/mp4")
+    monkeypatch.setattr(media_source_cuts, "get_oss", lambda: SimpleNamespace(bucket="clips"))
+    stamp = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        inner = await db.get(FileAsset, inner_id)
+        outer = await db.get(FileAsset, outer_id)
+        db.add(VideoJob(id=uuid4().hex, user_id=owner, session_id=pro.id, kind="compose",
+                        idempotency_key="inner", status="completed", output_asset_id=inner_id,
+                        request_data={"timeline": {"shots": [
+                            {"asset": "a", "duration_sec": 4, "transition_out": {"type": "fade", "seconds": 1}},
+                            {"asset": "b", "duration_sec": 5}, {"asset": "trimmed-away", "duration_sec": 3}]}},
+                        created_at=stamp, updated_at=stamp, completed_at=stamp))
+        await db.flush()
+        timeline = Timeline.model_validate({"shots": [
+            {"asset": "oss://clips/" + inner.oss_key, "in_sec": 2, "duration_sec": 4, "speed": 2},
+            {"asset": "ending", "duration_sec": 1}]})
+        assert await media_source_cuts.edit_spans(db, outer, timeline) == [[0, 1], [0.5, 2], [2, 3]]
+
+
+async def test_unreadable_final_does_not_save_an_empty_shot_list(scenario, monkeypatch):
+    owner = scenario.author
+    workspace = scenario.scopes[owner]["workspace_id"]
+    pro = await create_session(user_id=owner, workspace_id=workspace, title="Unavailable export")
+    original = await asset(scenario, pro, "video/mp4")
+    await deliver(scenario, pro, original, "video/mp4", guided=False)
+    async def unavailable(_asset):
+        raise ValueError("decoder could not read the frames")
+    monkeypatch.setattr("light.media_source_cuts.detect", unavailable)
+    library = media_templates.library
+    draft = library.Draft(entry_id="video", asset_id=original, title="Unreadable final",
+                          recipe="Follow the sequence in the selected finished video.")
+    with pytest.raises(production.LightError) as refused:
+        await library.save(owner, workspace, pro.id, draft)
+    assert refused.value.code == "MEDIA_TEMPLATE_SOURCE_CUTS"
+    assert (await scenario.client.get("/api/media-templates/mine")).json()["items"] == []
 
 
 async def test_legacy_shot_list_and_conflicting_delivery_specs(scenario):

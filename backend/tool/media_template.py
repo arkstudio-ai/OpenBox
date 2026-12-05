@@ -64,12 +64,14 @@ async def execute(args: Draft, ctx: ToolContext) -> ToolResult:
                 if not spec["duration_sec"]:
                     raise LightError("MEDIA_TEMPLATE_DURATION_MISSING", "请先确认成片总时长，再提交模板说明。", 422)
                 args = args.model_copy(update={"video_spec": VideoSpec.model_validate(
-                    {key: spec[key] for key in VideoSpec.model_fields}
+                    {key: spec[key] for key in VideoSpec.model_fields if key in spec}
                 )})
                 mode = "可选择用自己的素材复刻，或在完整原片上局部替换" if spec["mode"] == "replace" else "用自己的素材按分镜复刻"
                 details = f"\n\n{mode} · 按所选成片：{facts}（以下时间优先于拍摄说明中的旧时间）"
                 if spec["shot_spans"]:
                     details += "\n分镜（秒）：" + "、".join(f"{a:g}–{b:g}" for a, b in spec["shot_spans"])
+                if spec.get("section_ends"):
+                    details += "\n各剧情段的末镜：" + "、".join(map(str, spec["section_ends"]))
                 if spec["replacement_shots"] is not None:
                     details += "\n可替换镜号：" + "、".join(map(str, spec["replacement_shots"]))
                 if spec.get("requires_original_audio"):

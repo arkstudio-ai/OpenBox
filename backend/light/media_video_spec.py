@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from core.oss import get_oss
 from db.models.video_job import VideoJob
+from light import media_source_cuts
 from light.mode import LightError
 from video.timeline import Timeline
 
@@ -27,6 +28,9 @@ class VideoSpec(BaseModel):
     aspect_ratio: str | None = Field(default=None, pattern=r"^[1-9]\d{0,3}:[1-9]\d{0,3}$")
     # Each pair is the in/out time on the final timeline, including transition overlaps.
     shot_spans: list[tuple[float, float]] = Field(default_factory=list, max_length=512)
+    section_ends: list[int] | None = Field(default=None, min_length=1, max_length=512, description=(
+        "Optional last one-based shot of each narrative section, including the final shot."
+    ))
     replaceable: str = Field(default="", max_length=1200)
     requires_original_audio: bool = False
 
@@ -41,6 +45,9 @@ class VideoSpec(BaseModel):
 
     @model_validator(mode="after")
     def check_spans(self):
+        if self.section_ends and (self.section_ends != sorted(set(self.section_ends))
+                                  or self.section_ends[0] < 1 or self.section_ends[-1] != len(self.shot_spans)):
+            raise ValueError("section ends must be increasing shot numbers covering the edit")
         if self.requires_original_audio and self.mode != "replace":
             raise ValueError("requires_original_audio applies to footage replacement")
         if self.replacement_shots is not None and (
@@ -164,11 +171,30 @@ async def resolve(db, asset, recipe, confirmed: VideoSpec | None, *, require_sou
         aspect = ratio(*map(int, aspect.split(":")))
     proposed = [list(span) for span in declared.shot_spans]
     spans = proposed
-    if timeline and len(timeline.shots) > 1 and timeline.duration_sec and duration and abs(timeline.duration_sec - duration) <= 0.15:
+    matching_edit = timeline and timeline.duration_sec and duration and abs(timeline.duration_sec - duration) <= 0.15
+    source_edit = matching_edit and len(timeline.shots) > 1
+    if source_edit:
         spans = [list(span) for span in timeline.shot_spans()]
     elif proposed and duration and abs(proposed[-1][1] - duration) > 0.15:
         # A flattened export proves its length, but cannot substantiate these cut points.
         spans = [[0, duration]] if len(proposed) == 1 else []
+    if require_source and duration:
+        if matching_edit:
+            nested = await media_source_cuts.edit_spans(db, asset, timeline)
+            if len(nested) > 1:
+                spans, source_edit = nested, True
+        try:
+            cuts = await media_source_cuts.detect(asset)
+        except (OSError, TimeoutError, ValueError, RuntimeError) as exc:
+            raise LightError("MEDIA_TEMPLATE_SOURCE_CUTS", "暂时无法读取所选成片的画面切点，请重试保存。", 409) from exc
+        # An export may consist of one or two containers holding an entire edited sequence.
+        # Without an edit list, hard cuts on the rendered media supersede old prose timings.
+        has_overlaps = any(a[1] > b[0] for a, b in zip(spans, spans[1:]))
+        if not spans or (cuts and not source_edit and not has_overlaps):
+            spans = [[0, duration]]
+        spans = media_source_cuts.split_spans(spans, cuts)
+        if len(spans) > 512:
+            raise LightError("MEDIA_TEMPLATE_SOURCE_CUTS", "所选成片超过 512 个分镜。", 422)
     if declared.replacement_shots is not None and proposed != spans:
         if len(proposed) != len(spans) or any(
             max(abs(a - c), abs(b - d)) > 0.05 for (a, b), (c, d) in zip(proposed, spans)
@@ -177,6 +203,17 @@ async def resolve(db, asset, recipe, confirmed: VideoSpec | None, *, require_sou
     result = {"mode": declared.mode, "duration_sec": duration, "aspect_ratio": aspect,
               "replaceable": declared.replaceable, "replacement_shots": declared.replacement_shots,
               "requires_original_audio": declared.requires_original_audio, "shot_spans": spans}
+    if declared.section_ends:
+        ends = []
+        for index in declared.section_ends:
+            stop = proposed[index - 1][1]
+            match = next((n for n, (_, end) in enumerate(spans, 1) if abs(end - stop) <= 0.05), None)
+            if match is None or (ends and match <= ends[-1]):
+                raise LightError("MEDIA_TEMPLATE_SECTION_CUTS", "请按所选成片的切点核对制作说明中的分段。", 409)
+            ends.append(match)
+        if ends[-1] != len(spans):
+            raise LightError("MEDIA_TEMPLATE_SECTION_CUTS", "最后一段须包含成片最后一个镜头。", 409)
+        result["section_ends"] = ends
     return result
 
 

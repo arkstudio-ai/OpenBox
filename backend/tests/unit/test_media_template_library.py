@@ -892,6 +892,20 @@ async def test_final_cut_workflow_keeps_mixed_modes_and_only_selected_takes(scen
         await _prepare_provider_inputs(None, {}, [], [], ToolContext(production_template_workflow=pin["workflow"]))
 
 
+def test_workflow_accepts_editing_directions_with_the_recorded_shot_prompt():
+    from light import media_workflow
+    from light.mode import LightError
+
+    workflow = {"steps": {"s1": {"op": "compose"}, "s2": {"op": "video_generate"}},
+                "evidence": {"s1": {}, "s2": {"prompt": "source prompt"}}}
+    with pytest.raises(LightError, match="仍需填写：s2"):
+        media_workflow.bind_prompts(workflow, {"s1": "按切点剪辑"})
+    with pytest.raises(LightError, match="可用步骤号：s1、s2"):
+        media_workflow.bind_prompts(workflow, {"s2": "推近商品", "s3": "另一个步骤"})
+    media_workflow.bind_prompts(workflow, {"s1": "按切点剪辑", "s2": "推近商品"})
+    assert workflow["steps"]["s1"]["direction"] == "按切点剪辑"
+
+
 def test_workflow_roles_follow_camera_cuts_across_nested_speed_edits():
     from light.media_workflow import _shot_steps, inputs_for_shot
 

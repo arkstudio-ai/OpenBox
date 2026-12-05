@@ -308,9 +308,14 @@ def signature(workflow):
 
 def bind_prompts(workflow, prompts):
     needed = {tag for tag, record in workflow["evidence"].items() if record.get("prompt") or record.get("source_copy")}
-    materials = {tag for tag, node in workflow["steps"].items() if node["op"] == "material"}
-    if prompts is not None and (not needed.issubset(prompts) or prompts.keys() - needed - materials):
-        raise LightError("MEDIA_TEMPLATE_WORKFLOW_CHANGED", "请按所选成片的实际步骤核对逐步提示词。", 409)
+    if prompts is not None:
+        missing = needed.difference(prompts)
+        if missing or prompts.keys() - workflow["steps"].keys():
+            message = "请用成片记录中的步骤号填写提示词。"
+            if missing:
+                message += "仍需填写：" + "、".join(sorted(missing)) + "。"
+            message += "可用步骤号：" + "、".join(workflow["steps"]) + "。"
+            raise LightError("MEDIA_TEMPLATE_WORKFLOW_CHANGED", message, 409)
     for tag, prompt in (prompts or {}).items():
         workflow["steps"][tag]["direction"] = prompt
     return needed

@@ -17,16 +17,20 @@ from db.models.session import Session
 from light import media_video_spec, production
 
 
-async def repair(db, *, apply=False, measure=False, reviewed=(), align_sources=False):
+async def repair(db, *, apply=False, measure=False, reviewed=(), align_sources=False, reviewed_only=False):
     counts = Counter()
     users, sources, specs = set(), {}, {}
     revisions = {item["id"]: item for item in reviewed}
     if len(revisions) != len(reviewed):
         raise ValueError("Duplicate edition in reviewed recovery file")
+    if reviewed_only and not revisions:
+        raise ValueError("A scoped repair requires reviewed editions")
     query = (select(MediaTemplateEdition, MediaTemplate, FileAsset)
              .join(MediaTemplate, MediaTemplate.id == MediaTemplateEdition.template_id)
              .join(FileAsset, FileAsset.id == MediaTemplateEdition.source_asset_id)
              .where(MediaTemplate.entry_id == "video").order_by(MediaTemplateEdition.id))
+    if reviewed_only:
+        query = query.where(MediaTemplateEdition.id.in_(revisions))
     if apply:
         query = query.with_for_update(of=MediaTemplateEdition)
     for edition, family, asset in (await db.execute(query)).all():
@@ -36,10 +40,12 @@ async def repair(db, *, apply=False, measure=False, reviewed=(), align_sources=F
         spec = edition.video_spec
         review = revisions.get(edition.id)
         if review:
+            if review.get("source_asset_id", asset.id) != asset.id:
+                raise ValueError(f"Selected final changed for {edition.id}")
             if hashlib.sha256(edition.recipe.encode()).hexdigest() != review["recipe_sha256"]:
                 raise ValueError(f"Recipe changed for {edition.id}")
             before, after = review["before"], review["after"]
-            allowed = {"shot_spans", "needs_confirmation"}
+            allowed = {"shot_spans", "section_ends", "needs_confirmation"}
             if review.get("correction") == "remake_mode":
                 if before.get("mode") != "replace" or after != media_video_spec.as_remake(before):
                     raise ValueError("Mode review only converts an identified source edit to a remake")
@@ -61,7 +67,8 @@ async def repair(db, *, apply=False, measure=False, reviewed=(), align_sources=F
                 if asset.id not in sources:
                     sources[asset.id] = await media_video_spec.probe(asset)
                 metadata = {**sources[asset.id], **{k: v for k, v in (asset.meta or {}).items() if v is not None}}
-                source = SimpleNamespace(id=asset.id, user_id=asset.user_id, session_id=asset.session_id, meta=metadata)
+                source = SimpleNamespace(id=asset.id, user_id=asset.user_id, session_id=asset.session_id,
+                                         workspace_id=asset.workspace_id, oss_key=asset.oss_key, meta=metadata)
             declared = media_video_spec.VideoSpec.model_validate({
                 k: v for k, v in spec.items() if k in media_video_spec.VideoSpec.model_fields
             }) if spec else None
@@ -83,6 +90,8 @@ async def repair(db, *, apply=False, measure=False, reviewed=(), align_sources=F
     query = (select(Session).where(Session.light_entry == "video",
                                    type_coerce(Session.light_production, JSON)[("media_template", "id")].as_string().is_not(None))
              .order_by(Session.id))
+    if reviewed_only:
+        query = query.where(type_coerce(Session.light_production, JSON)[("media_template", "id")].as_string().in_(revisions))
     if apply:
         query = query.with_for_update()
     for row in (await db.scalars(query)).all():
@@ -123,7 +132,8 @@ async def main(args):
     try:
         async with get_db_session() as db:
             reviewed = json.loads(args.reviewed.read_text()) if args.reviewed else []
-            counts = await repair(db, apply=args.apply, measure=args.measure_sources, reviewed=reviewed, align_sources=args.align_sources)
+            counts = await repair(db, apply=args.apply, measure=args.measure_sources, reviewed=reviewed,
+                                  align_sources=args.align_sources, reviewed_only=args.reviewed_only)
         print(json.dumps(counts, sort_keys=True))
     finally:
         await close_engine()
@@ -135,4 +145,5 @@ if __name__ == "__main__":
     parser.add_argument("--align-sources", action="store_true", help="Align saved editions and pins to their selected finished media.")
     parser.add_argument("--measure-sources", action="store_true", help="Read original video headers with ffprobe.")
     parser.add_argument("--reviewed", type=Path, help="Apply reviewed legacy timing or mode corrections to matching editions and pins.")
+    parser.add_argument("--reviewed-only", action="store_true", help="Limit the inspection and changes to the reviewed editions and their pins.")
     asyncio.run(main(parser.parse_args()))

@@ -108,6 +108,13 @@ class Shot(BaseModel):
     #: shot — the usual look for a landscape clip on a portrait canvas.
     backdrop: Literal["none", "blur"] = "none"
 
+    def continues_picture(self, previous: "Shot") -> bool:
+        """A speed or gain edit can split a shot without cutting to another picture."""
+        return (previous.asset == self.asset and previous.duration_sec is not None
+                and abs(previous.in_sec + previous.duration_sec - self.in_sec) <= 0.0005
+                and previous.transition_out is None and previous.move is None and self.move is None
+                and (previous.fit, previous.filter, previous.backdrop) == (self.fit, self.filter, self.backdrop))
+
     @property
     def timeline_sec(self) -> float | None:
         """How long the shot plays, after speed."""
@@ -319,6 +326,17 @@ class Timeline(BaseModel):
             end = at + shot.timeline_sec
             spans.append((round(at, 4), round(end, 4)))
             at = end - (shot.transition_out.seconds if shot.transition_out and index < len(self.shots) - 1 else 0.0)
+        return spans
+
+    def picture_spans(self, keep_starts=()):
+        """Count continuous retimes once, retaining requested cuts inside a source clip."""
+        spans = []
+        for i, span in enumerate(self.shot_spans()):
+            if (i and span and spans[-1] and self.shots[i].continues_picture(self.shots[i - 1])
+                    and not any(abs(span[0] - start) <= 0.05 for start in keep_starts)):
+                spans[-1] = (spans[-1][0], span[1])
+            else:
+                spans.append(span)
         return spans
 
     @model_validator(mode="after")

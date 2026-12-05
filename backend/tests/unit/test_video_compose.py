@@ -173,6 +173,23 @@ async def test_template_export_enforces_canvas_cuts_and_original_performance(env
     assert valid.metadata["valid"] and valid.metadata["duration_sec"] == 25
 
 
+def test_template_export_accepts_continuous_retimes_inside_a_shot():
+    from tool.tool import ToolContext
+    from tool.video_compose import ComposeRefusal, _require_target_duration
+    from video.timeline import Timeline
+
+    spec = {"mode": "remake", "duration_sec": 4, "shot_spans": [[0, 2], [2, 4]]}
+    ctx = ToolContext(production_video_spec=spec, production_target_duration=4)
+    shots = [{"asset": "actor", "in_sec": 1, "duration_sec": 1},
+             {"asset": "actor", "in_sec": 2, "duration_sec": 2, "speed": 2},
+             {"asset": "ending", "duration_sec": 2}]
+    _require_target_duration(Timeline.model_validate({"shots": shots}), ctx)
+    for change in ({"in_sec": 2.3}, {"asset": "different"}, {"fit": "contain"}):
+        changed = [shots[0], {**shots[1], **change}, shots[2]]
+        with pytest.raises(ComposeRefusal):
+            _require_target_duration(Timeline.model_validate({"shots": changed}), ctx)
+
+
 async def test_validate_rejects_bad_timeline_with_field_path(env):
     ctx, aid = await _user_with_asset()
     bad = _timeline(aid)

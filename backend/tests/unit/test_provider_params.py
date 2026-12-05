@@ -97,6 +97,23 @@ def test_qwen_38_exposes_distinct_dashscope_efforts(model):
         }
 
 
+def test_gpt_sol_defaults_to_medium_and_retires_xhigh():
+    from agent.llm import validate_reasoning_variant
+
+    model = "openai/gpt-6.2-sol"
+    profile = reasoning_profile(model)
+    assert profile.variants == ("low", "medium", "high")
+    assert profile.default_variant == "medium"
+    # No selection, a stored xhigh and the old cross-model alias all run at medium.
+    for stale in (None, "xhigh", "max"):
+        assert _get_variant_kwargs(model, stale) == {"reasoning_effort": "medium"}
+    # A page loaded before the change may still send it explicitly: accepted, not a 422.
+    assert validate_reasoning_variant(model, "xhigh") == "medium"
+    assert _get_variant_kwargs(model, "high") == {"reasoning_effort": "high"}
+    with pytest.raises(ValueError):
+        validate_reasoning_variant(model, "ultra")
+
+
 def test_older_qwen_route_does_not_claim_tiered_effort_support():
     assert reasoning_profile("openai/qwen3.7-plus").variants == ()
 

@@ -92,13 +92,13 @@ def test_product_chat_presets_publish_fixed_effort_and_credit_prices():
     assert config.model == "openai/gpt-6.2-sol"
     assert served["product_chat"] and len(served["video"]) == len(GOOD_TIERS["video"])
     assert [(r["tier"], r["model"], r["variant"]) for r in served["chat"]] == [
-        ("standard", "openai/gpt-6.2-sol", "xhigh"),
+        ("standard", "openai/gpt-6.2-sol", "medium"),
         ("creative", "openai/gemini-4-neon-xhigh", "xhigh"),
         ("deep", "openai/gemini-4-carbon-high", "high"),
         ("fast", "openai/gemini-3.8-flash-tiered", None),
     ]
     assert served["chat"][0]["prices"]["output"] == "10"
-    assert _get_variant_kwargs(config.model, None) == {"reasoning_effort": "xhigh"}
+    assert _get_variant_kwargs(config.model, None) == {"reasoning_effort": "medium"}
     assert all(_get_variant_kwargs(r["model"], r["variant"]) == {} for r in served["chat"][1:])
     assert rates["models"]["gemini-4-neon-xhigh"]["input"] == "3"
 

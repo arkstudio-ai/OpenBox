@@ -2485,6 +2485,25 @@ async def _prepare_provider_inputs(target, approved, inputs, roles, ctx, *, save
     from core.config import get_config
     from tool import video_providers
 
+    workflow = getattr(ctx, "production_template_workflow", None)
+    if workflow and (getattr(ctx, "production_video_spec", None) or {}).get("mode") != "replace":
+        from light.media_workflow import inputs_for_shot
+        try:
+            bindings = inputs_for_shot(workflow, approved.get("shot"))
+        except ValueError as exc:
+            raise _RequestError(str(exc)) from exc
+        if bindings is not None:
+            expected = [binding["role"] for binding in bindings]
+            if list(roles) != expected:
+                raise _RequestError(f"Shot {approved.get('shot')} requires the saved template roles {expected}, in order.")
+            replacements = {}
+            for binding, asset in zip(bindings, inputs):
+                step = workflow["steps"].get(binding["step"], {})
+                source = binding["step"]
+                if source is not None and replacements.setdefault(source, asset.id) != asset.id:
+                    raise _RequestError(f"Reuse the same replacement asset for template step {source} in this shot.")
+                if step.get("op") == "image_generate" and getattr(asset, "source", None) != "agent":
+                    raise _RequestError(f"Generate the template's {binding['role']} image from the current materials first.")
     video_providers.validate_request(
         target,
         resolution=approved["resolution"],

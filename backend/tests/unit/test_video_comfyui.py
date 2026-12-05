@@ -103,6 +103,18 @@ async def test_gallery_storyboard_uses_current_non_food_campaign(monkeypatch):
     assert "light_gallery" not in production_form.restrict_guided_tools(tools, session, None)
 
 
+@pytest.mark.parametrize("model,channel", [("JusuanHub-MiniMax-H3", "cloud"), ("ComfyUI-MiniMax-H3", "comfyui")])
+def test_creator_trial_automatically_gets_the_effective_h3_guidance(model, channel):
+    form = {**production_form.initial_form("video", "", ""), "template_ref": {"edition_id": "test-edition"},
+            "template_recipe": {}, "run": {"video_model": model}}
+    session = SimpleNamespace(light_entry="video", light_production=form, video_model="unrelated")
+    prompt = production_form.turn_instruction(session, "render")
+    assert prompt.count('<skill_content name="minimax-h3"') == 1
+    assert f'channel="{channel}"' in prompt and "no_speech" in prompt and "<d>[Chinese]" in prompt
+    assert ("optimizePrompt=false" in prompt) == (channel == "cloud")
+    assert '<skill_content name="minimax-h3"' not in production_form.turn_instruction(session, "prepare")
+
+
 def test_gallery_resolves_promotional_artwork_from_current_form_and_cuts_it_in_ims():
     from light import remake_case
     from light.mode import LightError

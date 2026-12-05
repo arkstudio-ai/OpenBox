@@ -51,7 +51,7 @@ from agent.tool_runtime import (
     enforce_serialized_payload_limits,
 )
 from agent.exposure_signals import collect_exposure_signals
-from agent.tool_exposure import continuation_ids, preferred_editor_id, step_requested_ids
+from agent.tool_exposure import continuation_ids, preferred_editor_id, route_intent_packs, step_requested_ids
 from agent.prompt_visibility import build_tool_visibility_fragment
 from agent.retry import with_retry, ContextOverflowError, is_context_overflow, is_retryable, retry_delay
 from bus import bus
@@ -1991,6 +1991,13 @@ async def run_loop(
                 system.append(output_language_line(device_locale.language))
             if guided_action:
                 system.append(turn_instruction(session, guided_action))
+            elif ("video_generate" in eligible_tools and
+                  ("video" in route_intent_packs(exposure_signals) or "video_generate" in used_tool_ids)):
+                from tool.video_model_card import default_choice
+                from video.minimax_h3 import guidance
+
+                if guide := guidance(session.video_model or default_choice(config).model):
+                    system.append(guide)
             if revision_repair:
                 system.append(repair_instruction(revision_repair))
             if task_recovery:

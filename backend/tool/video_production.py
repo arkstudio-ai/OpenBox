@@ -160,7 +160,7 @@ class VideoGenerateArgs(BaseModel):
     #: The words heard in this shot. Without them a model that generates audio
     #: improvises: wrong words, a closed mouth, lips no dub can match.
     spoken_line: str | None = Field(default=None, max_length=600, description=(
-        "Verbatim dialogue for a speaking shot. On ComfyUI H3 use native <d> tags in prompt. Avoid @."
+        "Verbatim dialogue for a speaking shot. On MiniMax H3 use native <d> tags in prompt; keep directions outside. Avoid @."
     ))
     no_speech: bool = Field(default=False, description=(
         "The shot has no spoken words."
@@ -1937,7 +1937,7 @@ def normalize_spoken_text(value: str) -> str:
 
 def resolve_spoken_line(
     prompt: str, *, spoken_line: str | None, no_speech: bool, generate_audio: bool,
-    native_dialogue: bool = False,
+    native_dialogue: bool = False, legacy_cloud: bool = False, output_language: str = "",
 ) -> tuple[str, str | None]:
     """The prompt the model will see and the line it must say, or a refusal.
 
@@ -1948,18 +1948,13 @@ def resolve_spoken_line(
     """
     line = (spoken_line or "").strip()
     if native_dialogue:
-        from tool.video_comfyui import dialogue
+        from video.minimax_h3 import prepare_dialogue
 
-        expected = " ".join(dialogue(prompt))
-        if expected:
-            if no_speech or not generate_audio or "@" in prompt:
-                raise _RequestError("ComfyUI 原生对白需启用音频，不能标为无台词，也不能包含 @。")
-            if line and normalize_spoken_text(line) != normalize_spoken_text(expected):
-                raise _RequestError("spoken_line 必须与 H3 <d> 标签中的对白一致。")
-            return prompt, expected
-        if line or not no_speech:
-            raise _RequestError("使用 <d>[Chinese] 台词</d> 写原生对白，或明确设置 no_speech=true。")
-        return prompt, None
+        if legacy_cloud and not line and not _SPOKEN_LABEL.search(prompt) and "<d>" not in prompt:
+            # Pre-H3 cloud callers also allowed ambient shots without a speech field.
+            no_speech = no_speech or not _SPEECH_CUES.search(prompt) or bool(_SILENT_CUES.search(prompt))
+        return prepare_dialogue(prompt, line, no_speech=no_speech, generate_audio=generate_audio,
+                                language=output_language, legacy_cloud=legacy_cloud)
     labelled = _SPOKEN_LABEL.search(prompt)
     labelled_line = labelled.group("line").strip() if labelled else ""
     if line and no_speech:
@@ -2100,14 +2095,16 @@ async def _resolve_open_submission(
         settings.default_generate_audio if args.generate_audio is None else args.generate_audio
     )
     watermark = settings.default_watermark if args.watermark is None else args.watermark
-    prompt, spoken_line = resolve_spoken_line(
-        args.prompt or "", spoken_line=args.spoken_line, no_speech=args.no_speech,
-        generate_audio=bool(generate_audio),
-        native_dialogue=getattr(declared, "channel", "") == "comfyui",
-    )
     run = ((getattr(session_row, "light_production", None) or {}).get("run") or {}) if getattr(ctx, "guided_video_render", False) else {}
     output_language = getattr(ctx, "production_output_language", "") or run.get("output_language")
-    if output_language:
+    channel = getattr(declared, "channel", "")
+    native_h3 = channel in {"comfyui", "jusuanhub"}
+    prompt, spoken_line = resolve_spoken_line(
+        args.prompt or "", spoken_line=args.spoken_line, no_speech=args.no_speech,
+        generate_audio=bool(generate_audio), native_dialogue=native_h3,
+        legacy_cloud=channel == "jusuanhub", output_language=output_language or "",
+    )
+    if output_language and not native_h3:
         language_value = json.dumps(output_language, ensure_ascii=False)
         direction = f"Language of all visible copy and any spoken lines: {language_value}. "
         marker = "integrated_multimodal_description:"
@@ -2439,13 +2436,13 @@ def _model_capability_lines(config, unavailable: dict[str, dict[str, Any]] | Non
                 parts.append("routing=workbench 10 steps; first_frame plus optional last_frame OR "
                              "R2V reference_image/video/audio")
             parts.append("audio needs a visual input, max 3 audio clips; h3_profile=poster for locked artwork "
-                         "(12 steps); load comfyui-h3 for prompt format")
+                         "(12 steps); use minimax-h3 for prompt format")
         if entry.channel == "dashscope":
             parts.append("routing=first_frame plus optional last_frame OR reference_image/video/audio; never mix frame roles with reference roles; last_frame requires first_frame; image<=10, video<=5, audio<=5; total reference video/audio duration each<=15s; input+output video duration<=30s; prompt<=20000 characters; output=30fps")
         if entry.channel == "jusuanhub":
             parts.append("routing=first_frame plus optional last_frame OR visual/audio references; no mixing; "
                          "image<=9 (8 with video), video<=1, audio<=3, total<=12; "
-                         "audio requires a visual reference; prompt<=7000; native audio and no watermark")
+                         "audio requires a visual reference; prompt<=7000; native audio and no watermark; use minimax-h3 for prompt format")
         if entry.channel == "sd2" and not reference_support["video"] and entry.supports_reference_video:
             parts.append("routing=this configured adapter cannot carry video references; do not infer native vendor capabilities or silently extract/rebuild frames")
         if unavailable and entry.id in unavailable:
@@ -2930,6 +2927,7 @@ async def _execute_list(ctx: ToolContext) -> ToolResult:
 
 async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResult:
     retry_source = None
+    corrected_retry = False
     if args.action == "retry_rejected":
         retry_source = await _guided_retry_source(args.job_id or "", ctx)
         if retry_source is None:
@@ -2941,6 +2939,8 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 action="submit", idempotency_key=retry_source.idempotency_key, model=retry_source.model,
                 prompt=retry_source.prompt, duration=saved["duration"], ratio=saved["ratio"],
                 resolution=saved["resolution"], generate_audio=saved["generate_audio"],
+                spoken_line=saved.get("spoken_line"),
+                no_speech=not saved.get("spoken_line") and "<d>" not in retry_source.prompt,
                 watermark=saved["watermark"], seed=saved.get("seed"), shot=saved.get("shot"),
                 input_assets=[VideoInputRef(asset_id=asset, role=role)
                               for asset, role in zip(saved["input_asset_ids"], saved["roles"], strict=True)],
@@ -3016,8 +3016,18 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         try:
             approved = await _resolve_open_submission(args, ctx)
             if retry_source:
-                approved.update(prompt=retry_source.prompt, spoken_line=saved.get("spoken_line"),
-                                output_language=saved.get("output_language"), model=retry_source.model)
+                if approved["prompt"] != retry_source.prompt:
+                    # The old request was definitively rejected. A corrected native prompt
+                    # is a different payload and must never reuse its provider key.
+                    key = retry_source.idempotency_key
+                    base, _, number = key.rpartition(":retry:")
+                    next_key = f"{base}:retry:{int(number) + 1}" if base and number.isdigit() else key + ":retry:1"
+                    args = args.model_copy(update={"idempotency_key": next_key})
+                    approved = await _resolve_open_submission(args, ctx)
+                    corrected_retry = True
+                else:
+                    approved.update(spoken_line=saved.get("spoken_line"),
+                                    output_language=saved.get("output_language"), model=retry_source.model)
             await _check_submit_budget(ctx)
             prompt = approved["prompt"]
             resolution = approved["resolution"]
@@ -3150,12 +3160,14 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             # Same-key reconciliation takes precedence over a different take
             # still running with identical content (possibly in another chat).
             admitted = await _existing_job_for_key(ctx, "segment", args.idempotency_key or "")
-            if retry_source and (
-                admitted is None or admitted.id != retry_source.id or retry_source.request_hash != request_hash
-                or getattr(target, "channel", None) != "jusuanhub"
-                or saved.get("provider_route_fingerprint") != request_data["provider_route_fingerprint"]
-            ):
-                raise _RequestError("This shot's original request or provider route no longer matches. No video was submitted.")
+            if retry_source:
+                if (getattr(target, "channel", None) != "jusuanhub"
+                        or saved.get("provider_route_fingerprint") != request_data["provider_route_fingerprint"]
+                        or (not corrected_retry and (admitted is None or admitted.id != retry_source.id
+                                                     or retry_source.request_hash != request_hash))):
+                    raise _RequestError("This shot's original request or provider route no longer matches. No video was submitted.")
+                if corrected_retry:
+                    retry_source = None  # normal idempotent admission under the corrected key
             if (
                 prompt_hash
                 and admitted is None

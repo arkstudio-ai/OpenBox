@@ -8,10 +8,10 @@ H3 把一段视频的画面、动作和声音放进同一条提示词。先决�
 
 | 创作任务 | 模式 | 提示词起点与实际输入 |
 |---|---|---|
-| 整段从零创作 | T2VA，文生音视频 | 直接写三字段。直连快速档传空的 `input_assets` |
+| 整段从零创作 | T2VA，文生音视频 | 直接写三字段。ComfyUI 直连工作流传空的 `input_assets` |
 | 让一幅图接着演 | I2VA，首帧 | 首行绑定第一张图到第 1 镜 0.00 秒。OpenBox 传 `first_frame` |
 | 一段动作连接两幅画面 | FL2VA，首尾帧 | 首行将第一张图绑定到开场、第二张绑定到最终镜头末尾。OpenBox 传 `first_frame` 与 `last_frame` |
-| 从合理的前一状态落到指定画面 | L2VA，尾帧 | 首行将唯一一张图绑定到最终镜头末尾。直连快速档单传 `last_frame` |
+| 从合理的前一状态落到指定画面 | L2VA，尾帧 | 首行将唯一一张图绑定到最终镜头末尾。ComfyUI 直连工作流单传 `last_frame` |
 | 借用动作、人物、产品外观、声线，或改编、续写原视频 | Ref2VA，常称 R2V | 直接写六字段。OpenBox 传实际的 `reference_image`、`reference_video`、`reference_audio`，音频要搭配视觉参考 |
 
 基础模式使用图时，**第一行是对齐指令，空一行再写正文**。最终镜头编号取正文里最后一个 `[Shot N]`，结束时刻按实际帧数除以 24，保留两位小数。例如本工作流请求 7 秒得到 175 帧，尾时是 7.29 秒。OpenBox 根据素材角色补齐首行，给工具提交三字段即可。镜头同时传动作参考和首尾帧时，改用 R2V 六字段。用 `<Video 1>` 描述动作节奏，在分镜正文描述从开场画面到收尾画面的变化，每个独立商品图再按顺序写 `<Picture N>`。[MiniMax 基础模式](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md) · [ComfyUI 原生工作流](https://docs.comfy.org/zh/tutorials/video/minimax/minimax-h3-native)
@@ -36,16 +36,7 @@ overall_soundscape: A loose socket rolls briefly. The lid closes with a dry snap
 non_diegetic_music: N/A
 ```
 
-在**手写原生工作流**里需要完整对齐行时，可用本地 Skill 附带的脚本离线打印。以二镜、175 帧的结尾为例，在该 Skill 目录运行下面代码。输出就是三种模式各自需要的逐字首行。正文与首行间空一行。
-
-```python
-from runpy import run_path
-
-format_prompt = run_path("scripts/h3.py")["plain_prompt"]
-body = "integrated_multimodal_description: [Shot 1] Opening. [Shot 2] At 00:03.250, the camera cuts to the case."
-for mode in ("i2v", "fl2v", "l2v"):
-    print(mode, format_prompt(body, mode, 175).splitlines()[0])
-```
+OpenBox 的 ComfyUI 适配器按首帧、尾帧和实际帧数生成关键帧对齐行。通过 `video_generate` 提交时填写下面的镜头正文即可。
 
 ### 可直接提交的 I2VA 正文，首图是一只手扶住静止风车
 
@@ -69,7 +60,7 @@ overall_soundscape: One close rustle of ribbon over quiet room tone.
 non_diegetic_music: N/A
 ```
 
-这例需要原画上本来就有对应文字。当前用户的商品名、单位和宣传语应在生图时排入原画。OpenBox 的 `h3_profile="poster"` 适合锁版海报。写清固定机位、完整文字的位置，以及唯一需要运动的画面区域。将同一原画用作首尾帧时，直连服务可同时传 `poster_motion_region`，把该区域落实到采样器。只写提示词和首尾帧时，中间仍可能重绘文字。按时间检查整段，文字闪动时查看前后相邻帧，核对原画。
+这例需要原画上本来就有对应文字。当前用户的商品名、单位和宣传语应在生图时排入原画。OpenBox 的 ComfyUI 渠道提供 `h3_profile="poster"` 用于锁版海报。写清固定机位、完整文字的位置，以及唯一需要运动的画面区域。将同一原画用作首尾帧时，直连服务可同时传 `poster_motion_region`，把该区域落实到采样器。只写提示词和首尾帧时，中间仍可能重绘文字。按时间检查整段，文字闪动时查看前后相邻帧，核对原画。
 
 ## 3. 镜头、对白与声音的写法
 

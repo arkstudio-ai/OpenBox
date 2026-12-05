@@ -113,3 +113,45 @@ def test_schema_exposes_the_two_fields_within_budget():
     assert "spoken_line" not in schema.get("required", [])
     import json
     assert len(json.dumps(schema, ensure_ascii=False)) + len(video_mod.VIDEO_GENERATE_DESCRIPTION) < 10_000
+
+
+@pytest.mark.parametrize("model,channel", [("JusuanHub-MiniMax-H3", "jusuanhub"), ("ComfyUI-MiniMax-H3", "comfyui")])
+@pytest.mark.parametrize("speaks", [True, False])
+async def test_h3_open_submission_keeps_native_sound_direction(monkeypatch, model, channel, speaks):
+    from core.config import OpenBoxConfig
+
+    config = OpenBoxConfig(video_generation={"model": model, "models": [{"id": model, "channel": channel}]})
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    ctx = SimpleNamespace(session_id="", user_id="qa", production_output_language="普通话")
+    prompt = ("(S1) lifts the phone and says <d>[Chinese] 好，那我安排一下。</d>" if speaks
+              else "Two closed mouths. A key taps the counter. Quiet room tone.")
+    args = VideoGenerateArgs(action="validate", model=model, prompt=prompt, no_speech=not speaks,
+                             spoken_line="好，那我安排一下" if speaks else None, generate_audio=True)
+    result = await video_mod._resolve_open_submission(args, ctx)
+    assert result["prompt"] == prompt
+    assert result["spoken_line"] == ("好，那我安排一下。" if speaks else None)
+
+
+def test_h3_restores_legacy_cloud_prompts_without_copying_words_into_the_soundscape():
+    native = '(S1) says <d>[Vietnamese] Cảm ơn!</d>'
+    prompt = ('\nsubject_definitions: (S1)\nintegrated_multimodal_description: '
+              'Language of all visible copy and any spoken lines: "Tiếng Việt". ' + native
+              + '\noverall_soundscape: Rain.\nSpoken line: Cảm ơn!\n口播台词：Cảm ơn!')
+    result, words = resolve_spoken_line(prompt, spoken_line=None, no_speech=False,
+                                        generate_audio=True, native_dialogue=True, legacy_cloud=True)
+    assert result == 'subject_definitions: (S1)\nintegrated_multimodal_description: ' + native + '\noverall_soundscape: Rain.'
+    assert words == 'Cảm ơn!'
+    for scene in ('She says Hello.', 'She says “Hello”.', 'The sign reads "Hello". She says: Hello.'):
+        out, _ = resolve_spoken_line(scene, spoken_line='Hello', no_speech=False, generate_audio=True,
+                                     native_dialogue=True, legacy_cloud=True, output_language='en-US')
+        assert out.count('<d>[English] Hello</d>') == 1
+        assert ('The sign reads "Hello".' in out) == ('The sign reads' in scene)
+
+
+def test_h3_preserves_scripted_repetition_and_rejects_unapproved_filler_or_silence():
+    prompt = '(S1) says <d>[Chinese] 好。</d> (S2) answers <d>[Chinese] 好。</d>'
+    opts = dict(native_dialogue=True, generate_audio=True)
+    assert resolve_spoken_line(prompt, spoken_line="好，好。", no_speech=False, **opts) == (prompt, "好。 好。")
+    for line, silent in (("嗯，好，好", False), ("好", False), (None, True)):
+        with pytest.raises(VideoRequestError):
+            resolve_spoken_line(prompt, spoken_line=line, no_speech=silent, **opts)

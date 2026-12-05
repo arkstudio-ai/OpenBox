@@ -459,8 +459,8 @@ async def test_a_rate_limit_that_clears_on_the_retry_submits_one_task(monkeypatc
     assert job.provider_task_id == "task-after-wait"
 
 
-@pytest.mark.parametrize("recovers", [True, False])
-async def test_jusuanhub_safety_outage_retries_the_original_submission(monkeypatch, recovers):
+@pytest.mark.parametrize("recovers,legacy", [(True, False), (False, False), (False, True)])
+async def test_jusuanhub_safety_outage_retries_the_original_submission(monkeypatch, recovers, legacy):
     from dataclasses import replace
     from datetime import datetime, timezone
     calls = []
@@ -486,7 +486,13 @@ async def test_jusuanhub_safety_outage_retries_the_original_submission(monkeypat
     monkeypatch.setattr(providers, "JUSUANHUB_SAFETY_RETRY_SECONDS", 0.01)
     ctx = await new_context()
     args = {**SHOT, "model": model, "resolution": "768p", "idempotency_key": "same-shot"}
+    if legacy:
+        args.update(prompt="(S1) says <d>[Chinese] 好。</d>", spoken_line="好。")
+        current = vp.resolve_spoken_line
+        monkeypatch.setattr(vp, "resolve_spoken_line", lambda prompt, **kw: (prompt + "\n口播台词：好。", "好。"))
     result = await vp.execute_generate(vp.VideoGenerateArgs(**args), ctx)
+    if legacy:
+        monkeypatch.setattr(vp, "resolve_spoken_line", current)
     job = await vp._owned_job(result.metadata["job_id"], ctx, "segment")
 
     assert len(calls) == 2 and calls[0].content == calls[1].content
@@ -512,6 +518,13 @@ async def test_jusuanhub_safety_outage_retries_the_original_submission(monkeypat
                            created_at=now, updated_at=now))
         new_run = replace(ctx, run_id="explicit-retry", guided_video_render=True)
         resumed = await vp.execute_generate(retry_args, new_run)
+        if legacy:
+            new_id = resumed.metadata["job_id"]
+            assert new_id != job.id and calls[2].headers["Idempotency-Key"] == new_id
+            assert json.loads(calls[2].content)["content"][0]["text"] == args["prompt"]
+            assert (await vp.execute_generate(retry_args, new_run)).metadata["job_id"] == new_id
+            assert len(calls) == 3
+            return
         assert resumed.metadata["job_id"] == job.id and len(calls) == 3
         assert calls[0].content == calls[2].content
         assert calls[2].headers["Idempotency-Key"] == job.id

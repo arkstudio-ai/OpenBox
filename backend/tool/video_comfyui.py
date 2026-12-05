@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import httpx
 
 from tool.video_providers import VideoRequestError
+from video.minimax_h3 import DIRECTORY as H3_SKILL_DIRECTORY, dialogue
 
 SUBMIT_PATH = "/prompt"
 MODEL = "ComfyUI-MiniMax-H3"
@@ -36,11 +37,9 @@ MAX_REFERENCE_AUDIO_BYTES = 24_000_000
 MAX_REFERENCE_AUDIO_SECONDS = 15.05  # allow a few samples of container padding
 REFERENCE_SIZE_ERROR = "H3 输入须为非空文件，图片至多 12 MB，参考视频至多 50 MB，参考音频至多 24 MB。"
 INPUT_FOLDER = "openbox-h3-inputs"
-_DIALOGUE = re.compile(r"<d>\s*\[[A-Za-z][A-Za-z -]*\]\s*((?:[^<>]|<scenetrans>|<cutoff>)+?)\s*</d>")
-_SPEECH_BOUNDARY = re.compile(r"<(?:scenetrans|cutoff)>")
 _ID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 _VIDEO = re.compile(r"clip_[A-Za-z0-9_-]+\.mp4\Z")
-WORKFLOW = Path(__file__).resolve().parents[1] / ".openbox/skills/comfyui-h3/assets/h3-workflow.json"
+WORKFLOW = H3_SKILL_DIRECTORY / "assets/h3-workflow.json"
 TURBO_WORKFLOW = WORKFLOW.with_name("h3-turbo.json")
 
 
@@ -76,13 +75,6 @@ def client(route, timeout) -> httpx.AsyncClient:
     return httpx.AsyncClient(base_url=route.base_url, timeout=timeout, trust_env=False,
                              verify=ssl.create_default_context(cafile=ca_file) if ca_file else True,
                              headers={"Authorization": f"{scheme} {route.api_key}"}, follow_redirects=False)
-
-
-def dialogue(prompt: str) -> list[str]:
-    lines = [_SPEECH_BOUNDARY.sub("", m.group(1)).strip() for m in _DIALOGUE.finditer(prompt)]
-    if prompt.count("<d>") != len(lines) or prompt.count("</d>") != len(lines) or not all(lines):
-        raise VideoRequestError("请将原生台词写为 <d>[Chinese] 台词</d>，每句话单独标记。")
-    return lines
 
 
 def validate(*, resolution, ratio, duration, input_mimes, roles, generate_audio, prompt, watermark, direct=False):

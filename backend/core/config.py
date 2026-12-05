@@ -548,7 +548,7 @@ ChatTier = Literal["high", "medium", "low", "standard", "creative", "deep", "fas
 # These routes use the deployment's OpenAI-compatible gateway. Gemini's
 # effort-suffixed routes carry their thinking level in the model ID.
 PRODUCT_CHAT_TIERS = (
-    ("standard", "openai/gpt-6.2-sol", "xhigh", 128_000, 1_050_000),
+    ("standard", "openai/gpt-6.2-sol", "medium", 128_000, 1_050_000),
     ("creative", "openai/gemini-4-neon-xhigh", "xhigh", 65_536, 1_048_576),
     ("deep", "openai/gemini-4-carbon-high", "high", 32_768, 1_048_576),
     ("fast", "openai/gemini-3.8-flash-tiered", None, 65_536, 1_048_576),

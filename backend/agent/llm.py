@@ -54,6 +54,10 @@ class ReasoningProfile:
 
     variants: tuple[str, ...] = ()
     default_variant: str | None = None
+    #: Ids this route used to accept and no longer offers. A stored session,
+    #: an old message or a page loaded before the change may still send one;
+    #: it resolves to ``default_variant`` instead of failing the prompt.
+    retired: tuple[str, ...] = ()
 
 
 _COMMON_REASONING_VARIANTS = ("low", "medium", "high")
@@ -746,7 +750,10 @@ def reasoning_profile(model_id: str) -> ReasoningProfile:
     provider = _detect_provider(model_id)
 
     if model == "gpt-6.2-sol":
-        return ReasoningProfile(("low", "medium", "high", "xhigh"), "xhigh")
+        # 2026-12-05: xhigh is withdrawn. It was the default and burned the
+        # subscription accounts' weekly allowance in two days; every request
+        # now runs at medium unless a lower or the high tier is chosen.
+        return ReasoningProfile(("low", "medium", "high"), "medium", retired=("xhigh", "max"))
 
     if provider == "openai":
         if model == "gemini-4-neon-xhigh":
@@ -832,6 +839,8 @@ def validate_reasoning_variant(model_id: str, variant: str | None) -> str | None
         return None
     value = variant.strip()
     profile = reasoning_profile(model_id)
+    if value in profile.retired and profile.default_variant:
+        return profile.default_variant
     if not value or value not in profile.variants:
         supported = ", ".join(profile.variants) if profile.variants else "none"
         raise ValueError(

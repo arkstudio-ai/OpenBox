@@ -286,11 +286,13 @@ async def _collect(caller: Caller, source: HotSource, brd, window: int, category
                 quota = await quota_for_workspace(db, caller.workspace_id, _now())
                 await quota.require_available(caller.user_id)
 
-    try:
-        _autopilot.guard_paid_step(caller.session_id or "", kind="hot_trends", credits=(quote_hot_trends(source.key).credits or 0) * video_ratio(),
-                                   note=f"{source.key} {brd.key} live")
-    except _autopilot.BudgetStop as exc:
-        raise TrendsRefusal(str(exc)) from exc
+    if partner:
+        try:
+            _autopilot.guard_paid_step(caller.session_id or "", kind="hot_trends",
+                                       credits=(quote_hot_trends(source.key).credits or 0) * video_ratio(),
+                                       note=f"{source.key} {brd.key} live")
+        except _autopilot.BudgetStop as exc:
+            raise TrendsRefusal(str(exc)) from exc
     plan = source.plan(source, brd, window, category, size)
     now = _now()
     items: list[HotItem] = []

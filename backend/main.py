@@ -169,8 +169,21 @@ async def _stop_background_services(**services) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    from core.config import get_config
+    from core.config import PRODUCT_CHAT_MODEL, get_config
     config = get_config()
+    # Deployments that expose only /v1 use the configured partner route.
+    if config.model_tiers.product_chat and os.getenv("OPENBOX_REQUIRE_PRODUCT_CHAT", "1").strip() != "0":
+        from agent.llm import provider_configuration_readiness
+
+        route = provider_configuration_readiness(PRODUCT_CHAT_MODEL, config)
+        if not route["ready"]:
+            detail = (
+                f"Required chat model {PRODUCT_CHAT_MODEL} is unavailable: {route['reason']}. "
+                "Set api_key and base_url on the model's provider (by default provider.openai) in openbox.json."
+            )
+            if config.jwt_secret:
+                raise RuntimeError(detail)
+            log.error(detail)
     from billing.denomination import check_deployment_denomination
     from billing.plans import check_deployment_plans
 

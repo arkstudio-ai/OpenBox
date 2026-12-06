@@ -47,16 +47,19 @@ def reference_price(key: str, seconds: int = REFERENCE_SECONDS) -> Decimal | Non
 
 
 def minimum_credits_per_video(key: str) -> Decimal:
-    """A floor for one video: 15 s of generation + analysis (≈0.15) + composition (0.03).
+    """A video-credit floor for reference-length generation, composition and transcription.
 
     Used to reject a template whose cap can never produce a single video.
     Falls back to 1 credit when the tier has no verified price yet.
     """
     from billing.denomination import video_ratio
+    from billing.media import quote_compose, quote_transcription
+    from core.config import get_config
 
-    ratio = video_ratio()
-    gen = reference_price(key) or ratio
-    return ((gen / ratio + Decimal("0.18")).quantize(Decimal("0.01"))) * ratio
+    short_side = int(tier(key).resolution.removesuffix("p"))
+    composition = quote_compose(short_side, round(short_side * 16 / 9), REFERENCE_SECONDS)
+    transcription = quote_transcription(get_config().video_transcription.model, REFERENCE_SECONDS)
+    return (reference_price(key) or video_ratio()) + (composition.credits or Decimal(0)) + (transcription.credits or Decimal(0))
 
 
 def describe_tiers() -> list[dict]:
@@ -67,6 +70,7 @@ def describe_tiers() -> list[dict]:
         out.append({"tier": t.key, "label": t.label, "model_id": t.model_id, "resolution": t.resolution,
                     "reference_seconds": REFERENCE_SECONDS,
                     "reference_credits": format(price.normalize(), "f") if price is not None else None,
+                    "minimum_credits": format(minimum_credits_per_video(t.key).normalize(), "f"),
                     "pitch": t.pitch})
     return out
 

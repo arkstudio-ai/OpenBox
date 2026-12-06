@@ -127,6 +127,7 @@ async def ensure_engine(config: Any) -> AsyncEngine:
         await connection.run_sync(_upgrade_desktop_billing_columns)
         await connection.run_sync(_upgrade_desktop_billing_meters)
         await connection.run_sync(_upgrade_desktop_video_denomination)
+        await connection.run_sync(_upgrade_desktop_autopilot_budgets)
         await connection.run_sync(_upgrade_desktop_skill_store_columns)
         await connection.run_sync(_upgrade_desktop_trajectory_columns)
         await connection.run_sync(_retire_desktop_trajectory_tables)
@@ -431,6 +432,16 @@ def _upgrade_desktop_video_denomination(connection) -> None:
 
     migration = import_module("db.migrations.versions.rm04a1b2c3d4_video_credit_denomination")
     with connection.begin_nested(), Operations.context(MigrationContext.configure(connection)):
+        migration.upgrade()
+
+
+def _upgrade_desktop_autopilot_budgets(connection) -> None:
+    from importlib import import_module
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    migration = import_module("db.migrations.versions.rf07a1b2c3d4_autopilot_budget_units")
+    with Operations.context(MigrationContext.configure(connection)):
         migration.upgrade()
 
 

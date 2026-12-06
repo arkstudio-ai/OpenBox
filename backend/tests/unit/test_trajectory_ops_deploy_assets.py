@@ -19,6 +19,7 @@ from trajectory.ops import cms, lifecycle
 REPO = Path(__file__).resolve().parents[3]
 DEPLOY = REPO / "deploy" / "gw2"
 SCRIPTS_DIR = DEPLOY / "scripts"
+APK_PUBLISHER = "publish-android-apk.sh"
 UNITS_DIR = DEPLOY / "systemd"
 SCRIPTS = sorted(SCRIPTS_DIR.glob("*.sh"))
 EXECUTABLES = [path for path in SCRIPTS if path.name != "lib.sh"]
@@ -98,6 +99,7 @@ def test_every_script_of_the_spec_is_shipped():
         "create-trace-db.sh", "prune-images.sh", "pg-backup.sh", "push-metrics.sh", "install-timers.sh",
         "apply-oss-lifecycle.sh", "setup-alarms.sh", "drill-worker-stop.sh", "drill-blob-outage.sh",
         "drill-spool-full.sh", "rebuild-trace-db.sh", "drill-delete-session.sh", "restore-check.sh",
+        APK_PUBLISHER,
     }
 
 
@@ -108,6 +110,7 @@ def test_scripts_are_strict_bash(script):
     assert "\nset -euo pipefail\n" in text
     if script.name != "lib.sh":
         assert os.access(script, os.X_OK)
+    if script.name not in {"lib.sh", APK_PUBLISHER}:
         assert '. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"' in text
 
 
@@ -121,8 +124,13 @@ def test_scripts_parse(script):
 @pytest.mark.parametrize("script", EXECUTABLES, ids=lambda path: path.name)
 def test_help_touches_neither_docker_nor_the_cloud(sandbox, script):
     result = sandbox.run(script, "--help")
-    assert result.returncode == 0, result.stderr
-    assert script.name in result.stdout
+    if script.name == APK_PUBLISHER:
+        # The independent publisher requires two release arguments and reports usage on stderr.
+        assert result.returncode == 2, result.stderr
+        assert script.name in result.stderr and "Usage:" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert script.name in result.stdout
     assert sandbox.calls() == []
 
 

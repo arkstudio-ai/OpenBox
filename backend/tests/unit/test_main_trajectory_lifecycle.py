@@ -152,6 +152,26 @@ def events(monkeypatch) -> list[str]:
     return calls
 
 
+async def test_hosted_startup_explains_missing_fixed_chat_provider(monkeypatch):
+    config = OpenBoxConfig(jwt_secret="fixture", model_tiers={"product_chat": True})
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    monkeypatch.delenv("OPENBOX_REQUIRE_PRODUCT_CHAT", raising=False)
+    with pytest.raises(RuntimeError, match=r"gpt-6\.2-sol.*provider_missing.*provider\.openai.*openbox\.json"):
+        async with main.lifespan(main.create_app()):
+            pytest.fail("A hosted app with an unusable fixed chat route started serving")
+
+
+@pytest.mark.parametrize("partner_only", [True, False])
+async def test_hosted_startup_accepts_partner_only_or_configured_consumer(quiet_backend, monkeypatch, partner_only):
+    providers = {} if partner_only else {"openai": {"api_key": "fixture", "base_url": "https://chat.invalid/v1"}}
+    config = OpenBoxConfig(jwt_secret="fixture", model_tiers={"product_chat": True}, provider=providers)
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    monkeypatch.setenv("OPENBOX_REQUIRE_PRODUCT_CHAT", "0" if partner_only else "1")
+    monkeypatch.setenv("TRAJECTORY_WORKER_MODE", "off")
+    async with main.lifespan(main.create_app()):
+        pass
+
+
 def test_worker_mode_defaults_to_external_with_jwt_and_embedded_without(monkeypatch):
     monkeypatch.delenv("TRAJECTORY_WORKER_MODE", raising=False)
     assert main._trajectory_worker_mode(OpenBoxConfig(jwt_secret="set")) == "external"

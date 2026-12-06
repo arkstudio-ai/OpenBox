@@ -109,14 +109,16 @@ def _compaction_policy(model_id: str, variants: list[str]) -> dict:
 
 def _chat_models(config, *, context_limit, supports_vision) -> list[dict]:
     """Publish the fixed chat route for clients that read the model catalogue."""
-    _, model_id, variant, max_tokens, _ = PRODUCT_CHAT_TIERS[0]
+    from agent.llm import request_output_tokens
+
+    _, model_id, variant, _, _ = PRODUCT_CHAT_TIERS[0]
     provider, name = model_id.split("/", 1)
     declared = next((model for model in config.models if model.id == model_id), None)
     return [{
         "id": model_id,
         "name": (declared and declared.name) or name,
         "provider": (declared and declared.provider) or provider,
-        "max_tokens": declared.max_tokens if declared else max_tokens,
+        "max_tokens": request_output_tokens(model_id, variant),
         "context_limit": context_limit(model_id),
         "vision": supports_vision(model_id),
         "variants": [variant],

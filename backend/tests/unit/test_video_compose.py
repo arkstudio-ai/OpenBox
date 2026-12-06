@@ -2,6 +2,7 @@
 import json
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 
 import pytest
 from pydantic import ValidationError
@@ -568,13 +569,14 @@ async def test_validate_omits_quote_but_completion_still_records_shadow_usage(en
     job_id = (await execute_compose(VideoComposeArgs(action="submit", idempotency_key="key-1", timeline=_timeline(aid)), ctx)).metadata["job_id"]
     ims.finish("ims-1")
     done = await execute_compose(VideoComposeArgs(action="wait", job_id=job_id, wait_seconds=1), ctx)
-    assert _kv(done)["credits"] == "0.045"
+    assert _kv(done)["credits"] == "13.5"
     from sqlalchemy import select
     from db.base import get_db_session
     from db.models.billing import UsageEvent
     async with get_db_session() as db:
         event = (await db.execute(select(UsageEvent).where(UsageEvent.idempotency_key == f"compose:{job_id}"))).scalar_one()
     assert event.status == "shadow" and event.workspace_id == ctx.workspace_id and event.kind == "video_compose"
+    assert event.credits == Decimal("13.5") and event.credits_per_cny == 300
 
 
 async def test_a_composition_that_settles_after_its_turn_wakes_the_conversation(monkeypatch):

@@ -71,7 +71,7 @@ async def test_asset_name_miss_returns_current_candidates_with_the_same_filters(
 
 async def test_voice_and_assistant_read_current_model_catalogue_after_removal(monkeypatch):
     from assistant.model_choices import catalogue
-    from core.config import OpenBoxConfig
+    from core.config import OpenBoxConfig, PRODUCT_CHAT_MODEL
     owner, _, workspace = await accounts()
     main = await ensure_main_session(user_id=owner, workspace_id=workspace, model="test/model")
     config = OpenBoxConfig(model="openai/qwen3.8-flash", models=[
@@ -79,13 +79,13 @@ async def test_voice_and_assistant_read_current_model_catalogue_after_removal(mo
         {"id": "openai/qwen3.8-flash", "name": "Qwen3.8 Flash", "vision": True}])
     monkeypatch.setattr("core.config.get_config", lambda: config)
     scope = scope_of(owner, workspace, main.id)
-    assert len((await tools.run("models_available", scope, "{}"))["chat"]) == 2
+    assert [row["id"] for row in (await tools.run("models_available", scope, "{}"))["chat"]] == [PRODUCT_CHAT_MODEL]
     config.models = [row for row in config.models if row.id == config.model]
     spoken = await tools.run("models_available", scope, "{}")
     assert [{k: v for k, v in row.items() if k != "name"} for row in spoken["chat"]] == [
         {k: v for k, v in row.items() if k != "name"} for row in catalogue()["chat"]]
     assert spoken["chat"][0]["name"] == "其他任务档位"
-    assert [row["id"] for row in spoken["chat"]] == [config.model]
+    assert [row["id"] for row in spoken["chat"]] == [PRODUCT_CHAT_MODEL]
 
 
 async def test_voice_summary_never_calls_a_removed_model(monkeypatch):

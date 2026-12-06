@@ -19,7 +19,7 @@ from agent.retry import RetryableError
 from agent.tool_payload import build_tool_definitions
 from agent.trajectory import RequestCapture, capture_billing, litellm_chunk_blocks, responses_chunk_blocks, public_value
 from billing.meter import GPT
-from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+from core.config import PRODUCT_CHAT_CONTEXT_LIMIT, PRODUCT_CHAT_MODEL, PRODUCT_CHAT_OUTPUT_LIMIT, PRODUCT_CHAT_VARIANT
 from tool.tool import ToolContext, ToolInfo
 from core.log import create_logger
 
@@ -198,6 +198,17 @@ def _get_max_output_tokens(model_id: str) -> int:
     GPT-5 / GPT-5-mini: 64K output tokens
     Other models: 32K default
     """
+    if model_id == PRODUCT_CHAT_MODEL:
+        from agent.compaction import get_model_context_limit
+        from core.config import get_config
+
+        for row in getattr(get_config(), "models", ()):
+            if row.id == model_id and "max_tokens" in getattr(row, "model_fields_set", ()):
+                return row.max_tokens
+        context_limit = get_model_context_limit(model_id)
+        if context_limit < PRODUCT_CHAT_CONTEXT_LIMIT:
+            return min(OUTPUT_TOKEN_MAX, max(256, context_limit // 2))
+        return PRODUCT_CHAT_OUTPUT_LIMIT
     model_lower = model_id.lower()
     if any(x in model_lower for x in ("gpt-5.4", "gpt-5.2", "gpt-5-pro", "gpt-5.2-pro", "gpt-5.4-pro")):
         return 128_000

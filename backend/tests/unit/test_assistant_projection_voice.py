@@ -324,6 +324,7 @@ async def test_a_voice_turns_own_model_never_becomes_the_conversation_default():
     """Measured on QA: voice turns on the faster model left typed turns on it too."""
     from tests.unit.test_assistant_foundation import accounts
     from assistant.service import ensure_main_session
+    from core.config import PRODUCT_CHAT_VARIANT
     from db.models.session import Session
     owner, _, workspace = await accounts()
     main = await ensure_main_session(user_id=owner, workspace_id=workspace, model="test/model")
@@ -340,6 +341,5 @@ async def test_a_voice_turns_own_model_never_becomes_the_conversation_default():
             saved = await db.get(Session, main.id)
             return saved.model, saved.variant
     assert await claim("voice:c:1", model="openai/qwen3.8-flash", variant="low", entrypoint="assistant_voice",
-                       extra_ref={"voice_call_id": "c"}) == ("test/model", None)
-    # A model the user picks for a typed turn still becomes the default, as before.
-    assert await claim("typed-1", model="other/model", variant="high") == ("other/model", "high")
+                       extra_ref={"voice_call_id": "c"}) == ("test/model", PRODUCT_CHAT_VARIANT)
+    assert await claim("typed-1", model="other/model", variant="high") == ("test/model", PRODUCT_CHAT_VARIANT)

@@ -194,7 +194,7 @@ async def test_execute_refuses_what_seedream_cannot_do_without_calling_it(monkey
 
 
 def test_both_pixel_tiers_are_priced():
-    for tier, price in (("1k", "0.30"), ("2k", "0.60")):
+    for tier, price in (("1k", "90"), ("2k", "180")):
         quote = media.quote_image(MODEL, 1, tier=tier)
         assert quote.credits == Decimal(price), quote
 

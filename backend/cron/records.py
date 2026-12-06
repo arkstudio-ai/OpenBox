@@ -46,6 +46,14 @@ async def check_quota_locked(db, user_id, project_id):
             raise ValueError("Cron job quota exceeded")
 
 
+def _saved_template(template):
+    from autopilot.template import TEMPLATE_KIND, TEMPLATE_VERSION, is_marketing_template
+
+    if is_marketing_template(template):
+        return {**template, "kind": TEMPLATE_KIND, "version": TEMPLATE_VERSION}
+    return template or None
+
+
 def new_job(user_id, workspace_id, create, now):
     job_id = ascending("cron")
     schedule = create.schedule.model_dump()
@@ -58,7 +66,7 @@ def new_job(user_id, workspace_id, create, now):
         description=create.description, enabled=create.enabled, schedule=schedule,
         task_prompt=create.task_prompt, agent=create.agent, model=create.model,
         timeout_seconds=create.timeout_seconds, delivery=create.delivery.model_dump() if create.delivery else {},
-        template=create.template or None,
+        template=_saved_template(create.template),
         delete_after_run=create.delete_after_run if create.delete_after_run is not None else create.schedule.kind == "at",
         max_retries=create.max_retries, next_run_at=next_run, revision=1, created_at=now, updated_at=now)
 
@@ -71,7 +79,7 @@ def update_job(job, patch, now):
     if patch.delivery is not None:
         values["delivery"] = patch.delivery.model_dump()
     if patch.template is not None:
-        values["template"] = patch.template or None
+        values["template"] = _saved_template(patch.template)
     if patch.schedule is not None:
         values["schedule"] = patch.schedule.model_dump()
         if patch.schedule.kind == "every" and not patch.schedule.anchor_ms:

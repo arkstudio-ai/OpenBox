@@ -364,6 +364,18 @@ def _upgrade_desktop_billing_columns(connection) -> None:
         connection.exec_driver_sql("ALTER TABLE payment_orders ADD COLUMN cancelled_at DATETIME")
     if "cancellation_reason" not in columns:
         connection.exec_driver_sql("ALTER TABLE payment_orders ADD COLUMN cancellation_reason VARCHAR(32)")
+    additions = {
+        "list_price_fen": "BIGINT",
+        "reseller_coupon_id": "VARCHAR(64) REFERENCES reseller_coupons(id)",
+        "reseller_id": "VARCHAR(64) REFERENCES resellers(id)",
+        "reseller_sales_member_id": "VARCHAR(64) REFERENCES reseller_members(id)",
+        "settlement_price_fen": "BIGINT",
+        "payment_fee_fen": "BIGINT",
+        "invoicing_fee_fen": "BIGINT",
+    }
+    for name, ddl in additions.items():
+        if name not in columns:
+            connection.exec_driver_sql(f"ALTER TABLE payment_orders ADD COLUMN {name} {ddl}")
     inspector = sa.inspect(connection)
     if "billing_subscriptions" not in inspector.get_table_names():
         return
@@ -722,7 +734,20 @@ _READINESS_SCHEMA: dict[str, frozenset[str]] = {
     "credit_balances": frozenset({"workspace_id", "meter", "balance", "updated_at"}),
     "usage_events": frozenset({"id", "workspace_id", "meter", "message_id", "tokens", "credits", "credits_per_cny", "status", "pricing"}),
     "credit_ledger": frozenset({"id", "workspace_id", "meter", "idempotency_key", "amount", "balance_after", "credits_per_cny"}),
-    "payment_orders": frozenset({"id", "workspace_id", "user_id", "request_key", "provider_payment_id", "credits", "credits_per_cny", "status", "kind", "product", "cancelled_at", "cancellation_reason"}),
+    "payment_orders": frozenset({
+        "id", "workspace_id", "user_id", "request_key", "provider_payment_id", "credits", "credits_per_cny",
+        "status", "kind", "product", "cancelled_at", "cancellation_reason", "list_price_fen", "reseller_coupon_id",
+        "reseller_id", "reseller_sales_member_id", "settlement_price_fen", "payment_fee_fen", "invoicing_fee_fen",
+    }),
+    "resellers": frozenset({"id", "name", "status", "contract_starts_at", "contract_ends_at", "settlement_info"}),
+    "reseller_members": frozenset({"id", "reseller_id", "user_id", "role", "max_discount_bps", "status"}),
+    "reseller_customers": frozenset({"id", "workspace_id", "reseller_id", "sales_member_id",
+                                    "bound_at", "binding_source", "released_at"}),
+    "reseller_customer_reports": frozenset({"id", "reseller_id", "sales_member_id", "phone_number",
+                                           "reported_at", "expires_at"}),
+    "reseller_coupons": frozenset({"id", "code", "reseller_id", "created_by_user_id", "issuer_member_id", "scope",
+                                  "plan_id", "discount_bps", "valid_from", "expires_at", "status"}),
+    "reseller_coupon_redemptions": frozenset({"id", "coupon_id", "order_id", "workspace_id", "redeemed_at"}),
     "billing_subscriptions": frozenset({"id", "order_id", "workspace_id", "plan_id", "cycle", "plan", "starts_at", "ends_at", "cancelled_at"}),
     "payment_order_requests": frozenset({"workspace_id", "request_key", "order_id"}),
     "sessions": frozenset({"tool_exposure_state", "quality", "metadata", "api_key_id", "light_production"}),

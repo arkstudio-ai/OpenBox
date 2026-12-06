@@ -72,8 +72,12 @@ def _create_current_schema(connection, *, missing_internal_column: str | None = 
     CronJob.__table__.create(connection)
     CronRun.__table__.create(connection)
     from db.models.billing import BillingSubscription, CreditBalance, CreditLedger, PaymentOrder, PaymentOrderRequest, UsageEvent
+    from db.models.reseller import Reseller, ResellerCoupon, ResellerCouponRedemption, ResellerCustomer, ResellerCustomerReport, ResellerMember
+    for model in (Reseller, ResellerMember, ResellerCustomer, ResellerCustomerReport, ResellerCoupon):
+        model.__table__.create(connection)
     for model in (CreditBalance, CreditLedger, PaymentOrder, UsageEvent, BillingSubscription, PaymentOrderRequest):
         model.__table__.create(connection)
+    ResellerCouponRedemption.__table__.create(connection)
     connection.exec_driver_sql(
         "CREATE TABLE sessions (id VARCHAR PRIMARY KEY, tool_exposure_state TEXT, variant VARCHAR, "
         "quality VARCHAR, metadata TEXT, api_key_id VARCHAR, light_production TEXT)"

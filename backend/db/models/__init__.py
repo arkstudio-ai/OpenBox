@@ -42,6 +42,9 @@ from db.models.image_gen_cache import ImageGenCache
 from db.models.workspace import Workspace, WorkspaceMember, WorkspaceInvitation
 from db.models.internal_task import InternalTaskState
 from db.models.billing import CreditBalance, CreditLedger, UsageEvent, PaymentOrder, PaymentOrderRequest, BillingSubscription, PricingRule
+from db.models.reseller import (
+    Reseller, ResellerMember, ResellerCustomer, ResellerCustomerReport, ResellerCoupon, ResellerCouponRedemption,
+)
 from db.models.fleet import FleetAlert, FleetSnapshot, PoolPurchase
 from db.models.desktop_event import DesktopEvent
 from db.models.platform_account import PlatformAccount
@@ -82,6 +85,7 @@ __all__ = [
     "UserSkill", "VideoTemplateEdition", "SkillInstall", "CatalogOverride", "SkillCatalogPackage", "UserMemory", "ImageGenCache",
     "Workspace", "WorkspaceMember", "WorkspaceInvitation", "InternalTaskState",
     "CreditBalance", "CreditLedger", "UsageEvent", "PaymentOrder", "PaymentOrderRequest", "BillingSubscription",
+    "Reseller", "ResellerMember", "ResellerCustomer", "ResellerCustomerReport", "ResellerCoupon", "ResellerCouponRedemption",
     "FleetAlert", "FleetSnapshot", "PoolPurchase",
     "PlatformAccount", "PublishJob", "Notification", "Announcement", "Topic", "QuestionCheckpoint", "SessionExecution",
     "HotTrendSnapshot", "HotMediaLink", "ApiKey", "PartnerTariff", "PartnerRebate",

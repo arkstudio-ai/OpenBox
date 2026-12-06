@@ -17,6 +17,7 @@ from db.base import get_db_session
 from db.models.billing import BillingRefund, BillingSubscription, CreditBalance, CreditLedger, UsageEvent
 from db.models.desktop_activation import DesktopActivation
 from db.models.reseller import ResellerCommission, ResellerCouponRedemption
+from sandbox import desktop_activation
 from tests.unit.test_admin_resellers import account
 from tests.unit.test_reseller_attribution import new_reseller, seed_customer
 from tests.unit.test_reseller_checkout import checkout, offer, paid_receipt, payment_adapter  # noqa: F401
@@ -54,8 +55,9 @@ async def subscription_fixture(monkeypatch, *, discounted=False, provision=False
     monkeypatch.setattr("billing.payments.now", lambda: clock[0])
     monkeypatch.setattr("billing.service.now", lambda: clock[0])
     monkeypatch.setattr("billing.refunds.now", lambda: clock[0])
+    monkeypatch.setattr(desktop_activation, "now", lambda: clock[0])
     if provision:
-        monkeypatch.setattr("sandbox.desktop_activation.subscription_sandbox_enabled", lambda: True)
+        monkeypatch.setattr(desktop_activation, "subscription_sandbox_enabled", lambda: True)
     await settle_payment("test", paid_receipt(order))
     async with get_db_session() as db:
         term = await db.scalar(select(BillingSubscription).where(BillingSubscription.order_id == order["id"]))

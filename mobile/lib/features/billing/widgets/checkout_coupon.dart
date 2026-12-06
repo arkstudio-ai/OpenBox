@@ -14,6 +14,7 @@ String? couponErrorKey(Object error) {
   final code = apiErrorOf(error)?.code;
   if (code == null) return null;
   if (code.startsWith('RESELLER_COUPON_') ||
+      code.startsWith('UPGRADE_') ||
       code == 'RESELLER_TOPUP_DISCOUNT_TOO_SMALL' ||
       code == 'PAYMENT_PRICE_CHANGED') {
     return 'billing:coupon.errors.$code';
@@ -60,26 +61,40 @@ class CouponField extends StatelessWidget {
 }
 
 class CouponPrice extends StatelessWidget {
-  const CouponPrice(this.quote, {super.key});
+  const CouponPrice(this.quote, {super.key, this.upgradeOnly = false});
 
   final AsyncValue<PaymentQuote> quote;
+  final bool upgradeOnly;
 
   @override
   Widget build(BuildContext context) {
     final i18n = I18nScope.of(context);
     final tokens = context.tokens;
+    if (upgradeOnly &&
+        quote is AsyncData<PaymentQuote> &&
+        quote.valueOrNull?.upgrade != true) {
+      return const SizedBox.shrink();
+    }
     return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: Text(
         quote.when(
           skipLoadingOnRefresh: false,
           data: (price) => i18n.t(
-            'billing:coupon.total',
+            upgradeOnly ? 'billing:plans.upgradeTotal' : 'billing:coupon.total',
             vars: {'amount': formatFen(price.amountFen)},
           ),
-          error: (error, _) =>
-              i18n.t(couponErrorKey(error) ?? 'billing:coupon.failed'),
-          loading: () => i18n.t('billing:coupon.checking'),
+          error: (error, _) => i18n.t(
+            couponErrorKey(error) ??
+                (upgradeOnly
+                    ? 'billing:plans.upgradeFailed'
+                    : 'billing:coupon.failed'),
+          ),
+          loading: () => i18n.t(
+            upgradeOnly
+                ? 'billing:plans.upgradeChecking'
+                : 'billing:coupon.checking',
+          ),
         ),
         style: TextStyle(
           fontSize: FontSizes.sm,

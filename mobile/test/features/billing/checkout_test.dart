@@ -21,12 +21,18 @@ class _Workspace extends ActiveWorkspaceController {
 }
 
 void main() {
-  for (final topup in [false, true]) {
-    testWidgets('prefills and pays the quoted total for topup=$topup', (
+  for (final (topup, upgrade) in [
+    (false, false),
+    (true, false),
+    (false, true),
+  ]) {
+    testWidgets('confirms the quoted purchase (topup=$topup, upgrade=$upgrade)', (
       tester,
     ) async {
       final uri = Uri.parse(
-        'bossip-checkout://checkout/app/billing/purchase?coupon=save&kind=${topup ? 'topup&amount_fen=100000' : 'subscription'}',
+        upgrade
+            ? 'bossip-checkout://checkout/app/billing/purchase'
+            : 'bossip-checkout://checkout/app/billing/purchase?coupon=save&kind=${topup ? 'topup&amount_fen=100000' : 'subscription'}',
       );
       final path = nativeCheckoutDestination(uri)!;
       expect(Uri.parse(path).path, Paths.billing('purchase'));
@@ -36,7 +42,11 @@ void main() {
             (await SharedPreferences.getInstance(), await I18nBundle.load()),
       ))!;
       final posts = <RequestOptions>[];
-      final total = topup ? 80000 : 47405;
+      final total = upgrade
+          ? 66633
+          : topup
+          ? 80000
+          : 47405;
       final dio = Dio()
         ..interceptors.add(
           InterceptorsWrapper(
@@ -55,7 +65,12 @@ void main() {
                           'id': 'fixture',
                           'status': 'paid',
                           'amount_fen': total,
-                          'list_price_fen': topup ? 100000 : 49900,
+                          'list_price_fen': upgrade
+                              ? total
+                              : topup
+                              ? 100000
+                              : 49900,
+                          if (upgrade) 'upgrade': true,
                         },
                   statusCode: used ? 409 : 200,
                 ),
@@ -99,8 +114,8 @@ void main() {
               (_) async => BillingPlans.fromJson({
                 'plans': [
                   {
-                    'id': 'pro',
-                    'prices_fen': {'monthly': 49900},
+                    'id': upgrade ? 'max' : 'pro',
+                    'prices_fen': {'monthly': upgrade ? 99900 : 49900},
                     'credits': '52500',
                   },
                 ],
@@ -110,6 +125,8 @@ void main() {
             billingSubscriptionProvider.overrideWith(
               (_) async => BillingSubscription.fromJson({
                 'can_manage': true,
+                if (upgrade) 'plan_id': 'pro',
+                'upgrade_to_max': upgrade,
                 'topup_allowed': topup,
               }),
             ),
@@ -135,37 +152,55 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final field = find.widgetWithText(TextField, topup ? '充值券码' : '套餐券码');
-      await tester.scrollUntilVisible(
-        field,
-        300,
-        scrollable: find.byType(Scrollable).first,
-      );
-      expect(tester.widget<TextField>(field).controller?.text, 'save');
+      if (!upgrade) {
+        final field = find.widgetWithText(TextField, topup ? '充值券码' : '套餐券码');
+        await tester.scrollUntilVisible(
+          field,
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(tester.widget<TextField>(field).controller?.text, 'save');
 
-      await tester.enterText(field, 'USED');
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('此券已使用。'),
-        200,
-        scrollable: find.byType(Scrollable).first,
-      );
-      expect(find.text('此券已使用。'), findsOneWidget);
+        await tester.enterText(field, 'USED');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.text('此券已使用。'),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(find.text('此券已使用。'), findsOneWidget);
 
-      await tester.ensureVisible(field);
-      await tester.enterText(field, 'save');
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.pumpAndSettle();
-      final price = find.text(topup ? '券后实付 ¥800' : '券后实付 ¥474.05');
+        await tester.ensureVisible(field);
+        await tester.enterText(field, 'save');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+      } else {
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+      }
+      final price = find.text(
+        upgrade
+            ? '立即升级实付 ¥666.33'
+            : topup
+            ? '券后实付 ¥800'
+            : '券后实付 ¥474.05',
+      );
       await tester.scrollUntilVisible(
         price,
         150,
         scrollable: find.byType(Scrollable).first,
       );
-      final button = find.widgetWithText(FilledButton, topup ? '充值' : '订购套餐');
+      final button = find.widgetWithText(
+        FilledButton,
+        upgrade
+            ? '立即升级'
+            : topup
+            ? '充值'
+            : '订购套餐',
+      );
       await tester.scrollUntilVisible(
         button,
         100,
@@ -176,13 +211,18 @@ void main() {
       final order = posts.singleWhere(
         (request) => request.path == '/api/billing/orders',
       );
-      expect(order.data, containsPair('coupon_code', 'SAVE'));
+      if (upgrade) {
+        expect(order.data, containsPair('upgrade', true));
+        expect(order.data, isNot(contains('coupon_code')));
+      } else {
+        expect(order.data, containsPair('coupon_code', 'SAVE'));
+      }
       expect(order.data, containsPair('expected_amount_fen', total));
       expect(
         order.data,
         topup
             ? containsPair('amount_fen', 100000)
-            : containsPair('plan_id', 'pro'),
+            : containsPair('plan_id', upgrade ? 'max' : 'pro'),
       );
       expect(opened, isTrue);
       await tester.pumpWidget(const SizedBox());

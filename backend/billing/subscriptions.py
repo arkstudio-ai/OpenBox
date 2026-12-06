@@ -98,13 +98,24 @@ async def apply_subscription(db: AsyncSession, account: CreditBalance, order: Pa
     product = order.product
     plan = Plan.model_validate(product["plan"])
     at = order.paid_at
-    latest_end = await db.scalar(select(func.max(BillingSubscription.ends_at)).where(
-        BillingSubscription.workspace_id == account.workspace_id,
-        BillingSubscription.cancelled_at.is_(None),
-    ))
-    # Prepaid time is never replaced by a later purchase, including a plan switch.
-    start = max(utc(latest_end), at) if latest_end else at
+    source_id = product.get("upgrade_from_subscription_id")
+    current = await active_subscription(db, account.workspace_id, at) if source_id else None
+    apply_upgrade = bool(source_id and (current is None or current.id == source_id))
+    if apply_upgrade:
+        if current is not None:
+            current.cancelled_at = at
+        start = at
+    else:
+        # Ordinary purchases and delayed upgrades after another term took
+        # effect respect the prepaid queue.
+        latest_end = await db.scalar(select(func.max(BillingSubscription.ends_at)).where(
+            BillingSubscription.workspace_id == account.workspace_id,
+            BillingSubscription.cancelled_at.is_(None),
+        ))
+        start = max(utc(latest_end), at) if latest_end else at
     end = add_months(start, 12 if product["cycle"] == "yearly" else 1)
+    if apply_upgrade:
+        await _keep_queued_terms(db, account.workspace_id, at, end)
     db.add(BillingSubscription(order_id=order.id, workspace_id=account.workspace_id,
         plan_id=plan.id, cycle=product["cycle"], plan=plan.model_dump(mode="json"),
         starts_at=start, ends_at=end))
@@ -112,6 +123,24 @@ async def apply_subscription(db: AsyncSession, account: CreditBalance, order: Pa
     await db.flush()
     if start <= at:
         await ensure_period_allowance(db, account, at)
+
+
+async def _keep_queued_terms(db: AsyncSession, workspace_id: str, at: datetime, next_start: datetime) -> None:
+    """Preserve prepaid time in order when a new immediate term overlaps the queue."""
+    queued = await db.scalars(select(BillingSubscription).where(
+        BillingSubscription.workspace_id == workspace_id,
+        BillingSubscription.starts_at > at, BillingSubscription.cancelled_at.is_(None),
+    ).order_by(BillingSubscription.starts_at, BillingSubscription.id))
+    for term in queued:
+        start, end = utc(term.starts_at), utc(term.ends_at)
+        if start < next_start:
+            term.starts_at = next_start
+            term.ends_at = next_start + (end - start)
+            if term.order_id is not None:
+                order = await db.get(PaymentOrder, term.order_id)
+                order.product = {**(order.product or {}), "starts_at": term.starts_at.isoformat(),
+                                 "ends_at": term.ends_at.isoformat()}
+        next_start = utc(term.ends_at)
 
 
 async def subscription_view(db: AsyncSession, account: CreditBalance, can_manage: bool) -> dict:
@@ -137,5 +166,7 @@ async def subscription_view(db: AsyncSession, account: CreditBalance, can_manage
             "starts_at": utc(active.starts_at) if active else None,
             "ends_at": utc(active.ends_at) if active else None,
             "credits": str(grant), "credit_period": plan.credit_period, "next_grant_at": next_grant,
+            "upgrade_to_max": bool(active and active.plan_id == "pro" and active.cycle == "monthly" and active.order_id
+                                   and plan_catalog().plan("max").prices_fen["monthly"] > plan.prices_fen["monthly"]),
             "topup_allowed": active is not None, "can_manage": can_manage,
             "queued": [view(entry) for entry in queued]}

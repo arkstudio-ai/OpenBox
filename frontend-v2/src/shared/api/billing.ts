@@ -158,10 +158,12 @@ export interface BillingSubscription extends SubscriptionTerm {
   next_grant_at: string
   topup_allowed: boolean
   can_manage: boolean
+  upgrade_to_max?: boolean
   queued: SubscriptionTerm[]
 }
 export type CheckoutProduct = { provider: string; coupon_code?: string } & (
-  { kind?: "topup"; amount_fen: number } | { kind: "subscription"; plan_id: "pro" | "max"; cycle: "monthly" }
+  | { kind?: "topup"; amount_fen: number }
+  | { kind: "subscription"; plan_id: "pro" | "max"; cycle: "monthly"; upgrade?: boolean }
 )
 
 export type CreatePaymentOrder = CheckoutProduct & { request_key: string; expected_amount_fen?: number }
@@ -169,6 +171,7 @@ export type CreatePaymentOrder = CheckoutProduct & { request_key: string; expect
 export interface PaymentQuote {
   amount_fen: number
   list_price_fen: number
+  upgrade?: boolean
 }
 
 export function usePaymentQuote(body: CheckoutProduct | null) {

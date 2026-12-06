@@ -91,8 +91,10 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
   Future<void> _subscribe(
     BillingPlan plan,
     PaymentProviderInfo provider,
-    int? quoted,
+    PaymentQuote? quote,
   ) async {
+    final quoted = quote?.amountFen;
+    final upgrade = quote?.upgrade ?? false;
     final code = _subscriptionCode;
     if (_busy || plan.id == 'free' || (code.isNotEmpty && quoted == null)) {
       return;
@@ -114,6 +116,7 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
             requestKey: _requestKey(signature),
             couponCode: code.isEmpty ? null : code,
             expectedAmountFen: quoted,
+            upgrade: upgrade,
           );
       final result = await ref
           .read(paymentLauncherProvider)
@@ -197,22 +200,26 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
     String? provider, {
     String? planId,
     int? amountFen,
+    bool quoteUpgrade = false,
   }) {
-    if (provider == null || !validCoupon(code)) return null;
+    if (provider == null ||
+        (code.isEmpty ? !quoteUpgrade : !validCoupon(code))) {
+      return null;
+    }
     return ref.watch(
       couponQuoteProvider((
         provider: provider,
-        code: code,
+        code: code.isEmpty ? null : code,
         planId: planId,
         amountFen: amountFen,
       )),
     );
   }
 
-  int? _quotedAmount(AsyncValue<PaymentQuote>? quote) =>
+  PaymentQuote? _usableQuote(AsyncValue<PaymentQuote>? quote) =>
       quote == null || quote.isLoading || quote.hasError
       ? null
-      : quote.valueOrNull?.amountFen;
+      : quote.valueOrNull;
 
   @override
   Widget build(BuildContext context) {
@@ -240,7 +247,7 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
     final topupQuote = current?.topupAllowed == true && validAmount != null
         ? _quote(_topupCode, permittedProvider, amountFen: validAmount)
         : null;
-    final topupPrice = _quotedAmount(topupQuote);
+    final topupPrice = _usableQuote(topupQuote)?.amountFen;
     final paidPlans =
         plans.valueOrNull?.plans.where(
           (plan) => plan.id != 'free' && plan.yearlyPriceFen == 0,
@@ -248,10 +255,15 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
         const <BillingPlan>[];
     final subscriptionQuotes = {
       for (final plan in paidPlans)
-        plan.id: _quote(_subscriptionCode, permittedProvider, planId: plan.id),
+        plan.id: _quote(
+          _subscriptionCode,
+          permittedProvider,
+          planId: plan.id,
+          quoteUpgrade: plan.id == 'max' && current?.upgradeToMax == true,
+        ),
     };
-    final subscriptionPrices = subscriptionQuotes.map(
-      (plan, quote) => MapEntry(plan, _quotedAmount(quote)),
+    final confirmedQuotes = subscriptionQuotes.map(
+      (plan, quote) => MapEntry(plan, _usableQuote(quote)),
     );
     final hasError =
         balance.hasError ||
@@ -329,21 +341,24 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
                     _PlanCard(
                       plan: plan,
                       quote: subscriptionQuotes[plan.id],
+                      upgradeOnly: _subscriptionCode.isEmpty,
                       subscription: current,
                       enabled:
                           !_busy &&
                           selectedProvider != null &&
                           current.canManage &&
                           plan.id != 'free' &&
-                          (_subscriptionCode.isEmpty ||
-                              subscriptionPrices[plan.id] != null),
+                          ((_subscriptionCode.isEmpty &&
+                                  (plan.id != 'max' ||
+                                      !current.upgradeToMax)) ||
+                              confirmedQuotes[plan.id] != null),
                       busy: _busy,
                       onPressed: selectedProvider == null
                           ? null
                           : () => _subscribe(
                               plan,
                               selectedProvider,
-                              subscriptionPrices[plan.id],
+                              confirmedQuotes[plan.id],
                             ),
                     ),
                     const SizedBox(height: 12),
@@ -587,8 +602,10 @@ class _PlanCard extends StatelessWidget {
     required this.busy,
     required this.onPressed,
     this.quote,
+    this.upgradeOnly = false,
   });
 
+  final bool upgradeOnly;
   final AsyncValue<PaymentQuote>? quote;
   final BillingPlan plan;
   final BillingSubscription subscription;
@@ -611,6 +628,8 @@ class _PlanCard extends StatelessWidget {
       );
     } else if (!subscription.canManage) {
       action = i18n.t('billing:plans.managerOnly');
+    } else if (quote?.valueOrNull?.upgrade == true) {
+      action = i18n.t('billing:plans.upgradeAction');
     } else {
       action = i18n.t(
         scheduledStart == null
@@ -739,7 +758,8 @@ class _PlanCard extends StatelessWidget {
                 ],
               ),
             ),
-          if (quote case final price?) CouponPrice(price),
+          if (quote case final price?)
+            CouponPrice(price, upgradeOnly: upgradeOnly),
           const SizedBox(height: 7),
           FilledButton(
             onPressed: enabled ? onPressed : null,

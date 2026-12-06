@@ -13,6 +13,10 @@
     "orders": "Đơn hàng"
   },
   "plans": {
+    "upgradeAction": "Nâng cấp ngay",
+    "upgradeChecking": "Đang kiểm tra giá nâng cấp…",
+    "upgradeTotal": "Thanh toán nâng cấp ¥{{amount}}",
+    "upgradeFailed": "Chưa kiểm tra được giá nâng cấp. Hãy thử lại.",
     "title": "Gói thành viên",
     "names": {
       "free": "Miễn phí",
@@ -71,6 +75,9 @@
     "total": "Thanh toán sau ưu đãi ¥{{amount}}",
     "failed": "Chưa kiểm tra được mã ưu đãi. Hãy thử lại.",
     "errors": {
+      "UPGRADE_UNAVAILABLE": "Gói hiện tại không đủ điều kiện nâng cấp ngay.",
+      "UPGRADE_IN_PROGRESS": "Đã có đơn nâng cấp đang chờ. Hãy xem trong Đơn hàng.",
+      "UPGRADE_REFUND_PENDING": "Hãy xử lý yêu cầu hoàn tiền của gói hiện tại trước.",
       "RESELLER_COUPON_UNAVAILABLE": "Mã không hợp lệ, chưa có hiệu lực hoặc đã hết hạn.",
       "RESELLER_COUPON_WRONG_PRODUCT": "Mã ưu đãi không áp dụng cho sản phẩm này.",
       "RESELLER_COUPON_WRONG_RESELLER": "Mã này dành cho khách hàng của một nhà bán lại khác.",

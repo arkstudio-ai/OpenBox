@@ -1,7 +1,11 @@
 import 'json.dart';
 
 class PaymentQuote {
-  const PaymentQuote({required this.amountFen, required this.listPriceFen});
+  const PaymentQuote({
+    required this.amountFen,
+    required this.listPriceFen,
+    this.upgrade = false,
+  });
 
   factory PaymentQuote.fromJson(Map<String, dynamic> json) {
     final amount = asInt(json['amount_fen']);
@@ -12,11 +16,16 @@ class PaymentQuote {
         listPrice < amount) {
       throw const FormatException('Invalid payment quote');
     }
-    return PaymentQuote(amountFen: amount, listPriceFen: listPrice);
+    return PaymentQuote(
+      amountFen: amount,
+      listPriceFen: listPrice,
+      upgrade: asBool(json['upgrade']) ?? false,
+    );
   }
 
   final int amountFen;
   final int listPriceFen;
+  final bool upgrade;
 }
 
 /// Billing wire models. Decimal money/credit values intentionally remain
@@ -412,6 +421,7 @@ class BillingSubscription extends SubscriptionTerm {
     required this.topupAllowed,
     required this.canManage,
     required this.queued,
+    this.upgradeToMax = false,
   });
 
   factory BillingSubscription.fromJson(Map<String, dynamic> json) =>
@@ -425,6 +435,7 @@ class BillingSubscription extends SubscriptionTerm {
         nextGrantAt: asDate(json['next_grant_at']),
         topupAllowed: asBool(json['topup_allowed']) ?? false,
         canManage: asBool(json['can_manage']) ?? false,
+        upgradeToMax: asBool(json['upgrade_to_max']) ?? false,
         queued: asList(json['queued'])
             .whereType<Map<String, dynamic>>()
             .map(SubscriptionTerm.fromJson)
@@ -436,6 +447,7 @@ class BillingSubscription extends SubscriptionTerm {
   final DateTime? nextGrantAt;
   final bool topupAllowed;
   final bool canManage;
+  final bool upgradeToMax;
   final List<SubscriptionTerm> queued;
 }
 

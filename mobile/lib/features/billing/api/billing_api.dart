@@ -123,6 +123,7 @@ class BillingApi {
     required String requestKey,
     String? couponCode,
     int? expectedAmountFen,
+    bool upgrade = false,
   }) async {
     final response = await _dio.post<Map<String, dynamic>>(
       '/api/billing/orders',
@@ -131,6 +132,7 @@ class BillingApi {
         'kind': 'subscription',
         'plan_id': planId,
         'cycle': cycle,
+        if (upgrade) 'upgrade': true,
         'request_key': requestKey,
         'coupon_code': ?couponCode,
         'expected_amount_fen': ?expectedAmountFen,
@@ -141,7 +143,7 @@ class BillingApi {
 
   Future<PaymentQuote> quote({
     required String provider,
-    required String coupon,
+    String? coupon,
     String? planId,
     int? amountFen,
     CancelToken? cancelToken,
@@ -151,7 +153,7 @@ class BillingApi {
       cancelToken: cancelToken,
       data: {
         'provider': provider,
-        'coupon_code': coupon,
+        'coupon_code': ?coupon,
         if (planId == null) ...{
           'kind': 'topup',
           'amount_fen': amountFen,

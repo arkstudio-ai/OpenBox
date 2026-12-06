@@ -32,11 +32,18 @@ export function PlanOptions({
     channels[0]?.id ??
     ""
   const quoteBody =
-    provider && coupon.code && coupon.ready && subscription.can_manage
-      ? { kind: "subscription" as const, cycle: "monthly" as const, provider, coupon_code: coupon.code }
+    provider && coupon.ready && subscription.can_manage
+      ? {
+          kind: "subscription" as const,
+          cycle: "monthly" as const,
+          provider,
+          coupon_code: coupon.code || undefined,
+        }
       : null
-  const proQuote = usePaymentQuote(quoteBody && { ...quoteBody, plan_id: "pro" })
-  const maxQuote = usePaymentQuote(quoteBody && { ...quoteBody, plan_id: "max" })
+  const proQuote = usePaymentQuote(quoteBody && coupon.code ? { ...quoteBody, plan_id: "pro" } : null)
+  const maxQuote = usePaymentQuote(
+    quoteBody && (coupon.code || subscription.upgrade_to_max) ? { ...quoteBody, plan_id: "max" } : null,
+  )
   const scheduledStart = subscription.queued.at(-1)?.ends_at ?? subscription.ends_at
   return (
     <section className="flex min-w-0 flex-col gap-4" aria-label={t("tabs.purchase")}>
@@ -50,7 +57,10 @@ export function PlanOptions({
       <div className="grid min-w-0 grid-cols-1 gap-3 @min-[680px]/billing:grid-cols-3">
         {catalog.plans.map((plan) => {
           const quote = plan.id === "pro" ? proQuote : maxQuote
-          const quoted = quoteBody && !quote.isError ? quote.data?.amount_fen : undefined
+          const needsQuote =
+            plan.id !== "free" && (!!coupon.code || (plan.id === "max" && subscription.upgrade_to_max))
+          const quoted = quoteBody && !quote.isError && !quote.isFetching ? quote.data?.amount_fen : undefined
+          const upgrading = quote.data?.upgrade === true
           return (
             <article
               key={plan.id}
@@ -99,11 +109,12 @@ export function PlanOptions({
                   </li>
                 )}
               </ul>
-              {plan.id !== "free" && coupon.code && !coupon.invalid && (
+              {needsQuote && !coupon.invalid && (
                 <CouponPrice
                   price={quote.data}
                   error={quote.error}
                   checking={!coupon.ready || quote.isFetching}
+                  upgradeOnly={!coupon.code}
                 />
               )}
               <button
@@ -113,7 +124,7 @@ export function PlanOptions({
                   !provider ||
                   !subscription.can_manage ||
                   create.isPending ||
-                  (!!coupon.code && (quoted === undefined || quote.isFetching))
+                  (needsQuote && quoted === undefined)
                 }
                 className={cn(
                   "rounded-full px-4 py-2.5 text-sm disabled:opacity-50",
@@ -121,7 +132,7 @@ export function PlanOptions({
                 )}
                 onClick={() => {
                   if (plan.id === "free") return
-                  const params = `${provider}:${plan.id}:${coupon.code}:${quoted ?? ""}`
+                  const params = `${provider}:${plan.id}:${coupon.code}:${upgrading}:${quoted ?? ""}`
                   if (attempt.current?.params !== params || create.data?.status === "paid")
                     attempt.current = { params, key: crypto.randomUUID() }
                   const planId = plan.id
@@ -133,7 +144,9 @@ export function PlanOptions({
                       cycle: "monthly",
                       provider,
                       request_key: requestKey,
-                      ...(coupon.code && { coupon_code: coupon.code, expected_amount_fen: quoted }),
+                      ...(coupon.code && { coupon_code: coupon.code }),
+                      ...(quoted !== undefined && { expected_amount_fen: quoted }),
+                      ...(upgrading && { upgrade: true }),
                     }),
                   )
                 }}
@@ -148,7 +161,13 @@ export function PlanOptions({
                       ? t("plans.managerOnly")
                       : !provider
                         ? t("usage.paymentUnavailable")
-                        : t(scheduledStart ? "plans.renew" : "plans.subscribe")}
+                        : t(
+                            upgrading
+                              ? "plans.upgradeAction"
+                              : scheduledStart
+                                ? "plans.renew"
+                                : "plans.subscribe",
+                          )}
               </button>
             </article>
           )
@@ -169,7 +188,7 @@ export function PlanOptions({
           {t(couponError(create.error) ?? "usage.paymentError")}
         </p>
       )}
-      {scheduledStart && (
+      {scheduledStart && !maxQuote.data?.upgrade && (
         <p className="text-n600 text-xs">
           {t("plans.renewStarts", { date: formatDateTime(scheduledStart) })}
         </p>

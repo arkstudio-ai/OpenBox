@@ -43,7 +43,7 @@ export function CouponField({
 
 export function couponError(error: unknown) {
   return error instanceof ApiError &&
-    (/^RESELLER_(COUPON_|TOPUP_DISCOUNT_TOO_SMALL)/.test(error.code) ||
+    (/^(RESELLER_(COUPON_|TOPUP_DISCOUNT_TOO_SMALL)|UPGRADE_)/.test(error.code) ||
       error.code === "PAYMENT_PRICE_CHANGED")
     ? `coupon.errors.${error.code}`
     : null
@@ -53,28 +53,32 @@ export function CouponPrice({
   price,
   error,
   checking,
+  upgradeOnly = false,
 }: {
   price?: PaymentQuote
   error: unknown
   checking: boolean
+  upgradeOnly?: boolean
 }) {
   const { t } = useTranslation("billing")
   if (checking)
     return (
       <span role="status" className="text-n600 text-xs">
-        {t("coupon.checking")}
+        {t(upgradeOnly ? "plans.upgradeChecking" : "coupon.checking")}
       </span>
     )
   if (error)
     return (
       <span role="alert" className="text-n700 text-xs">
-        {t(couponError(error) ?? "coupon.failed")}
+        {t(couponError(error) ?? (upgradeOnly ? "plans.upgradeFailed" : "coupon.failed"))}
       </span>
     )
-  if (price)
+  if (price && (!upgradeOnly || price.upgrade))
     return (
       <span className="text-ink text-sm font-medium">
-        {t("coupon.total", { amount: formatNumber(price.amount_fen / 100) })}
+        {t(upgradeOnly ? "plans.upgradeTotal" : "coupon.total", {
+          amount: formatNumber(price.amount_fen / 100),
+        })}
       </span>
     )
   return null

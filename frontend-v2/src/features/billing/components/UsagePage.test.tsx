@@ -222,6 +222,29 @@ it("checks the entered top-up coupon and quotes from its face value", async () =
   }), expect.any(Object)))
 })
 
+it("previews the immediate Max upgrade with no coupon and confirms its quoted price", async () => {
+  vi.mocked(http.get).mockImplementation(async (path) => {
+    if (path.endsWith("/plans")) return {
+      plans: [{ id: "max", prices_fen: { monthly: 99900 }, credits: "127000" }],
+      topup: { min_amount_fen: 100, max_amount_fen: 10000000, presets_fen: [1000], credits_per_yuan: "300" },
+    }
+    if (path.endsWith("/subscription")) return {
+      plan_id: "pro", queued: [], can_manage: true, topup_allowed: true, upgrade_to_max: true,
+    }
+    if (path.endsWith("/providers")) return { items: [{ id: "alipay", name: "支付宝" }] }
+    return { workspace_id: "workspace", balance: "52500", mode: "enforce" }
+  })
+  vi.mocked(http.post).mockImplementation(async (path) => path.endsWith("/quote")
+    ? { amount_fen: 66633, list_price_fen: 66633, upgrade: true }
+    : { id: "upgrade-fixture", status: "pending" })
+  mount(<PurchasePage />)
+  expect(await screen.findByText("立即升级实付 ¥666.33")).toBeTruthy()
+  fireEvent.click(await screen.findByRole("button", { name: "立即升级" }))
+  await waitFor(() => expect(http.post).toHaveBeenCalledWith("/api/billing/orders", expect.objectContaining({
+    plan_id: "max", cycle: "monthly", upgrade: true, expected_amount_fen: 66633,
+  }), expect.any(Object)))
+})
+
 describe("credit usage", () => {
   it("shows model, accurate small credit amounts and server pagination without currency", async () => {
     const { container } = mount()

@@ -12,6 +12,7 @@ from billing.plans import Plan
 from billing.providers import get_provider
 from billing.service import BillingError, lock_balance, now, post_ledger
 from billing.subscriptions import allowance_period, utc
+from billing.upgrades import find_open_upgrade
 from core.identifier import ascending
 from db.base import get_db_session
 from db.models.audit_log import AuditLog
@@ -98,6 +99,8 @@ async def _gpt_fraction(db: AsyncSession, term: BillingSubscription, at: datetim
 
 async def _calculate(db: AsyncSession, order: PaymentOrder, term: BillingSubscription, at: datetime) -> dict:
     _require_eligible(order, term, at)
+    if await find_open_upgrade(db, order.workspace_id, term.id) is not None:
+        raise BillingError("REFUND_UPGRADE_PENDING", "Resolve the related upgrade checkout before refunding")
     grant, spend = await _video_grant_and_spend(db, term, at)
     start = utc(term.starts_at)
     tick = timedelta(microseconds=1)

@@ -26,6 +26,10 @@
     "closeOldCashier": "订购已取消，请关闭此前打开的支付宝页面，勿继续付款。"
   },
   "plans": {
+    "upgradeAction": "立即升级",
+    "upgradeChecking": "正在核对升级价…",
+    "upgradeTotal": "立即升级实付 ¥{{amount}}",
+    "upgradeFailed": "暂时无法核对升级价，请重试。",
     "title": "会员套餐",
     "names": {
       "free": "免费版",
@@ -84,6 +88,9 @@
     "total": "券后实付 ¥{{amount}}",
     "failed": "暂时无法核对券码，请重试。",
     "errors": {
+      "UPGRADE_UNAVAILABLE": "当前套餐不符合即时升级条件。",
+      "UPGRADE_IN_PROGRESS": "这份套餐已有待处理的升级订单，请到订单页处理。",
+      "UPGRADE_REFUND_PENDING": "请先完成原套餐的退款核对。",
       "RESELLER_COUPON_UNAVAILABLE": "券码不存在、未生效或已过期。",
       "RESELLER_COUPON_WRONG_PRODUCT": "此券不适用于这个商品。",
       "RESELLER_COUPON_WRONG_RESELLER": "此券只对所属服务商的客户有效。",

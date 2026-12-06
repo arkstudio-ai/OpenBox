@@ -15,11 +15,11 @@ from db.base import get_db_session
 from db.models.audit_log import AuditLog
 from db.models.reseller import Reseller, ResellerCoupon, ResellerCustomer, ResellerMember
 from db.models.user import User
+from reseller.coupons import CouponCode
 
 
 router = APIRouter(prefix="/api/admin/resellers", tags=["admin-resellers"], dependencies=[Depends(require_admin)])
 Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
-CouponCode = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 
 
 class ResellerCreate(BaseModel):

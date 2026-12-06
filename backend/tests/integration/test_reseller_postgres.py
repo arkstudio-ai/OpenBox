@@ -9,6 +9,7 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
 import db.base as base
+from billing.service import BillingError
 from core.identifier import generate_id
 from db.models.billing import PaymentOrder
 from db.models.reseller import ResellerCustomer
@@ -16,6 +17,7 @@ from reseller.attribution import AttributionError, checkout_attribution
 from tests.integration.test_billing_postgres import RESELLER_MIGRATION, postgres  # noqa: F401
 from tests.unit.test_admin_resellers import account, client_for, coupon, create_reseller
 from tests.unit.test_reseller_attribution import issue_coupon, new_reseller
+from tests.unit.test_reseller_checkout import checkout, payment_adapter  # noqa: F401
 
 
 async def test_existing_order_survives_reseller_migration_round_trip(postgres):
@@ -109,3 +111,17 @@ async def test_concurrent_first_coupon_checkouts_keep_the_first_attribution(post
         rows = (await db.scalars(select(ResellerCustomer)
                                  .where(ResellerCustomer.workspace_id == workspace_id))).all()
         assert len(rows) == 1 and rows[0].reseller_id == winner
+
+
+async def test_concurrent_coupon_orders_reserve_once_across_workspaces(postgres, payment_adapter):
+    platform, *buyers = [await account() for _ in range(6)]
+    reseller, [(_, salesperson)] = await new_reseller(platform)
+    coupon = await issue_coupon(platform, reseller, salesperson)
+    results = await asyncio.gather(*(checkout(buyer, coupon.code) for buyer in buyers), return_exceptions=True)
+    winner, = [result for result in results if isinstance(result, dict)]
+    failures = [result for result in results if isinstance(result, BillingError)]
+    assert len(failures) == len(buyers) - 1 and {failure.code for failure in failures} == {"RESELLER_COUPON_RESERVED"}
+    async with base.get_db_session() as db:
+        order, = (await db.scalars(select(PaymentOrder).where(PaymentOrder.reseller_coupon_id == coupon.id))).all()
+        binding, = (await db.scalars(select(ResellerCustomer).where(ResellerCustomer.reseller_id == reseller))).all()
+        assert order.id == winner["id"] and order.workspace_id == binding.workspace_id

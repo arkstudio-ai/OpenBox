@@ -20,6 +20,7 @@ from db.base import get_db_session
 from db.models.billing import PaymentOrder, PaymentOrderRequest
 from db.models.reseller import ResellerCustomer
 from reseller.attribution import AttributionError, checkout_attribution
+from reseller.commissions import record_paid_sale
 from reseller.coupons import CONFIRMED_COUPON_CLOSE, checkout_reservation, find_coupon
 
 
@@ -421,6 +422,7 @@ async def settle_payment(provider_name: str, receipt: PaidReceipt) -> dict:
                             reference_id=order.id, key=f"payment:{order.id}")
             from sandbox.desktop_activation import enqueue_paid_activation
             await enqueue_paid_activation(db, order)
+            await record_paid_sale(db, order)
             await db.flush()  # unique provider/payment-id checked before returning
             return {"accepted": True, "duplicate": False}
     except IntegrityError as exc:

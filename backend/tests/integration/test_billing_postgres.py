@@ -35,12 +35,14 @@ SCALE_MIGRATION = import_module("db.migrations.versions.rm04a1b2c3d4_video_credi
 REWARD_MIGRATION = import_module("db.migrations.versions.rm05a1b2c3d4_completion_reward")
 RESELLER_MIGRATION = import_module("db.migrations.versions.rm11a1b2c3d4_reseller_schema")
 WATERMARK_MIGRATION = import_module("db.migrations.versions.rm07a1b2c3d4_delivery_watermark")
+COMMISSION_MIGRATION = import_module("db.migrations.versions.rm21a1b2c3d4_reseller_commissions")
 
 
 def create_migrated_schema(connection):
     billing_tables = {"credit_balances", "credit_ledger", "payment_orders", "usage_events", "billing_subscriptions", "payment_order_requests", "desktop_activations", "pricing_rules"}
     billing_tables.add("billing_completion_deliveries")
     billing_tables.update(RESELLER_MIGRATION.RESELLER_TABLES)
+    billing_tables.add("reseller_commissions")
     base.Base.metadata.create_all(connection, tables=[
         table for table in base.Base.metadata.sorted_tables if table.name not in billing_tables
     ])
@@ -62,6 +64,7 @@ def create_migrated_schema(connection):
         # The fixture builds file_assets from metadata before billing migrations.
         WATERMARK_MIGRATION.downgrade()
         WATERMARK_MIGRATION.upgrade()
+        COMMISSION_MIGRATION.upgrade()
 
 
 @pytest.fixture

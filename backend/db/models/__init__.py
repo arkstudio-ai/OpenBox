@@ -44,6 +44,7 @@ from db.models.internal_task import InternalTaskState
 from db.models.billing import CreditBalance, CreditLedger, UsageEvent, PaymentOrder, PaymentOrderRequest, BillingSubscription, PricingRule
 from db.models.reseller import (
     Reseller, ResellerMember, ResellerCustomer, ResellerCustomerReport, ResellerCoupon, ResellerCouponRedemption,
+    ResellerCommission,
 )
 from db.models.fleet import FleetAlert, FleetSnapshot, PoolPurchase
 from db.models.desktop_event import DesktopEvent

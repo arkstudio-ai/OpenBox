@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { I18nextProvider } from "react-i18next"
 import { MemoryRouter, Route, Routes } from "react-router"
@@ -170,4 +170,50 @@ it("hides the entry and blocks direct navigation for a nonmember", async () => {
   expect(await screen.findByText("设置")).toBeTruthy()
   expect(screen.queryByText("服务商管理")).toBeNull()
   expect(screen.queryByRole("button", { name: "添加销售" })).toBeNull()
+})
+
+it("shows the sales workspace with an expiring customer and a capped payment coupon", async () => {
+  const daysFromNow = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString()
+  vi.mocked(http.get).mockImplementation(async (path) => {
+    if (path.endsWith("/me")) return { ...profile, role: "sales", member_id: "old" }
+    if (path.includes("/customers?"))
+      return page([
+        { ...client, workspace_id: "later", workspace_name: "稍后到期", ends_at: daysFromNow(12) },
+        { ...client, workspace_id: "soon", workspace_name: "即将到期", ends_at: daysFromNow(4) },
+      ])
+    throw new Error(`Unexpected sales endpoint ${path}`)
+  })
+  const checkout = "/app/billing/purchase?coupon=SALES5&kind=subscription"
+  vi.mocked(http.post).mockResolvedValue({ ...coupon, code: "SALES5", checkout_path: checkout })
+
+  show("/app/reseller/members", true)
+  expect(await screen.findByRole("heading", { name: "销售工作台" })).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "更多" }))
+  expect(await screen.findByText("销售工作台", { selector: "button" })).toBeTruthy()
+  expect(screen.queryByRole("button", { name: "添加销售" })).toBeNull()
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" })
+
+  const list = within(screen.getByRole("region", { name: "客户" }))
+  const [soon, later] = await list.findAllByRole("listitem")
+  expect(soon.textContent).toContain("即将到期")
+  expect(soon.textContent).toContain("7 天内到期")
+  expect(later.textContent).toContain("稍后到期")
+  expect(later.textContent).not.toContain("7 天内到期")
+
+  const discount = screen.getByLabelText("优惠幅度（%）")
+  const issue = screen.getByRole<HTMLButtonElement>("button", { name: "发券" })
+  fireEvent.change(discount, { target: { value: "10.01" } })
+  expect(issue.disabled).toBe(true)
+  expect(screen.getByRole("alert").textContent).toContain("超过发券销售的让利上限")
+  fireEvent.click(issue)
+  expect(http.post).not.toHaveBeenCalled()
+  fireEvent.change(discount, { target: { value: "5" } })
+  fireEvent.click(issue)
+  await screen.findByText("已发券 SALES5")
+  expect(http.post).toHaveBeenCalledWith(
+    "/api/reseller/coupons",
+    expect.objectContaining({ discount_bps: 500, plan_id: "pro" }),
+  )
+  fireEvent.click(screen.getByRole("button", { name: "生成付款链接" }))
+  expect(screen.getByRole("link", { name: "打开付款页" }).getAttribute("href")).toBe(checkout)
 })

@@ -1,4 +1,13 @@
 {
+  "salesTitle": "销售工作台",
+  "paymentLink": "付款链接",
+  "openPayment": "打开付款页",
+  "copyPayment": "复制链接",
+  "generatePayment": "生成付款链接",
+  "copied": "付款链接已复制。",
+  "manual": "请选择并复制付款链接。",
+  "expiringSoon": "7 天内到期",
+  "customerExpiry": "到期 {{date}}",
   "title": "服务商管理",
   "accessDenied": "当前账号无法访问服务商管理。",
   "failed": "操作暂未完成，请重试。",

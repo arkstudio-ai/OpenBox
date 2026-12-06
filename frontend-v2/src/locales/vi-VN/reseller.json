@@ -1,4 +1,13 @@
 {
+  "salesTitle": "Trang làm việc bán hàng",
+  "paymentLink": "Liên kết thanh toán",
+  "openPayment": "Mở trang thanh toán",
+  "copyPayment": "Sao chép liên kết",
+  "generatePayment": "Tạo liên kết thanh toán",
+  "copied": "Đã sao chép liên kết thanh toán.",
+  "manual": "Hãy chọn và sao chép liên kết thanh toán.",
+  "expiringSoon": "Hết hạn trong 7 ngày",
+  "customerExpiry": "Hết hạn {{date}}",
   "title": "Quản lý nhà bán lại",
   "accessDenied": "Tài khoản này không có quyền truy cập trang quản lý.",
   "failed": "Chưa hoàn tất thao tác. Hãy thử lại.",

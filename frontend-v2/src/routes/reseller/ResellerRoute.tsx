@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next"
-import { NavLink, useParams } from "react-router"
+import { Navigate, NavLink, useParams } from "react-router"
 import { useResellerProfile } from "@/shared/api/reseller"
 import { cn } from "@/shared/lib/cn"
 import { paths } from "@/shared/router/paths"
@@ -11,6 +11,7 @@ import {
   MembersPanel,
   StatementsPanel,
 } from "@/features/reseller/AdminPanels"
+import { SalesPortal } from "@/features/reseller/SalesPortal"
 
 const sections = ["customers", "members", "coupons", "commissions", "statements"] as const
 
@@ -21,6 +22,13 @@ export default function ResellerRoute() {
   const active = sections.find((item) => item === tab) ?? "customers"
   const reseller = profile.data
   if (profile.isPending) return <Spinner className="m-auto size-6" />
+  if (reseller?.role === "sales") {
+    return tab === "sales" ? (
+      <SalesPortal profile={reseller} />
+    ) : (
+      <Navigate to={paths.reseller("sales")} replace />
+    )
+  }
   if (!reseller || reseller.role !== "admin")
     return (
       <div className="p-6">

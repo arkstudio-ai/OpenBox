@@ -113,6 +113,37 @@ async def new_account():
     return user, session
 
 
+async def test_coupon_concurrent_checkout_has_one_active_reservation(postgres, monkeypatch):
+    from billing import providers
+    from billing.providers import Checkout
+    from tests.unit.test_reseller_attribution import new_reseller, seed_customer
+    from tests.unit.test_reseller_checkout import checkout, offer
+
+    class Gateway:
+        confirmation_mode = "query"
+
+        async def create_checkout(self, *, order_id, **kwargs):
+            return Checkout("https://fixture.invalid/" + order_id, order_id)
+
+        async def query_payment(self, order_id):
+            return None
+
+    monkeypatch.setattr(providers, "_registered", {"test": Gateway()})
+    platform, _ = await new_account()
+    reseller, _ = await new_reseller(platform, roles=())
+    coupon = await offer(platform, reseller)
+    buyers = [await seed_customer(reseller, None, now()) for _ in range(2)]
+    results = await asyncio.gather(*(checkout(buyer, coupon["code"]) for buyer in buyers), return_exceptions=True)
+    assert sum(isinstance(result, dict) for result in results) == 1, results
+    [error] = [result for result in results if isinstance(result, BillingError)]
+    assert error.code == "RESELLER_COUPON_RESERVED"
+    async with base.get_db_session() as db:
+        orders = (await db.scalars(select(PaymentOrder).where(
+            PaymentOrder.reseller_coupon_id == coupon["id"],
+        ))).all()
+        assert len(orders) == 1 and orders[0].status == "pending"
+
+
 async def order_for(user):
     async with base.get_db_session() as db:
         order = PaymentOrder(id=ascending("pay"), workspace_id=user["default_workspace_id"], user_id=user["id"],

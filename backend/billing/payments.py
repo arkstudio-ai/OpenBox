@@ -9,6 +9,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from billing.checkout_reservations import (
+    CLOSED_PAYMENT_REVIEW, holds_reservation, reservation_deadline, reservation_expired,
+)
 from billing.providers import PaidReceipt, CancelledReceipt, VerifiedReceipt, TradeNotCreated, get_provider
 from billing.denomination import read_ratio, video_ratio
 from billing.order_prices import OrderPrice, subscription_price, topup_price, upgrade_price
@@ -33,13 +36,12 @@ def _upgrade_expiration(order: PaymentOrder) -> datetime | None:
     return datetime.fromisoformat(expiration) if expiration else None
 
 
-def _checkout_expiration(order: PaymentOrder) -> datetime | None:
+def _require_current_upgrade_quote(order: PaymentOrder, at: datetime) -> None:
     expiration = _upgrade_expiration(order)
     if (order.product or {}).get("upgrade_from_subscription_id") and (
-        expiration is None or utc(now()) >= expiration
+        expiration is None or utc(at) >= expiration
     ):
         raise BillingError("PAYMENT_PRICE_CHANGED", "The upgrade quote has expired; request a new quote")
-    return expiration
 
 
 def order_view(order: PaymentOrder) -> dict:
@@ -50,7 +52,7 @@ def order_view(order: PaymentOrder) -> dict:
             "created_at": order.created_at, "paid_at": order.paid_at,
             "cancelled_at": order.cancelled_at, "cancellation_reason": order.cancellation_reason,
             "reconcile_required": order.status == "cancelled"
-            and order.cancellation_reason in {"trade_not_created", UPGRADE_PAYMENT_REVIEW},
+            and order.cancellation_reason in {"trade_not_created", UPGRADE_PAYMENT_REVIEW, CLOSED_PAYMENT_REVIEW},
             "kind": order.kind, "amount_fen": order.amount_fen, "currency": order.currency,
             "plan_id": product.get("plan", {}).get("id"), "cycle": product.get("cycle"),
             "starts_at": product.get("starts_at"), "ends_at": product.get("ends_at")}
@@ -160,13 +162,20 @@ async def quote_order(*, workspace_id: str, user_id: str, provider_name: str,
     """Preview checkout using the same catalogue and coupon rules, without binding or reserving."""
     code = coupon_code.strip().upper() if coupon_code is not None else None
     async with get_db_session() as db:
+        at = now()
         details = await _checkout_details(db, workspace_id=workspace_id, kind=kind, amount_fen=amount_fen,
-            plan_id=plan_id, cycle=cycle, coupon_code=code, at=now(), preview=True, upgrade=upgrade)
+            plan_id=plan_id, cycle=cycle, coupon_code=code, at=at, preview=True, upgrade=upgrade)
         attribution = details.attribution
         for pending, error_code in (
             (details.reservation, "RESELLER_COUPON_RESERVED"),
             (details.open_upgrade, "UPGRADE_IN_PROGRESS"),
         ):
+            if pending is not None and (
+                reservation_expired(pending, at)
+                or pending is details.reservation and pending.workspace_id == workspace_id
+                and pending.user_id == user_id
+            ):
+                continue
             if pending is not None and not (
                 pending.workspace_id == workspace_id and pending.status == "pending"
                 and pending.amount_fen == details.price.amount_fen and pending.product == details.product
@@ -193,6 +202,26 @@ async def create_order(*, workspace_id: str, user_id: str, provider_name: str,
                        kind: str = "topup", plan_id: str | None = None, cycle: str | None = None,
                        coupon_code: str | None = None, expected_amount_fen: int | None = None,
                        upgrade: bool = False) -> dict:
+    for _ in range(3):
+        try:
+            return await _create_order(workspace_id=workspace_id, user_id=user_id, provider_name=provider_name,
+                request_key=request_key, amount_fen=amount_fen, kind=kind, plan_id=plan_id, cycle=cycle,
+                coupon_code=coupon_code, expected_amount_fen=expected_amount_fen, upgrade=upgrade)
+        except _ReplaceCheckout as replacement:
+            await cancel_order(workspace_id=replacement.workspace_id,
+                               user_id=replacement.user_id, order_id=replacement.order_id)
+    raise BillingError("PAYMENT_ORDER_CHANGED", "Checkout changed concurrently; try again")
+
+
+class _ReplaceCheckout(Exception):
+    def __init__(self, order: PaymentOrder):
+        self.workspace_id, self.user_id, self.order_id = order.workspace_id, order.user_id, order.id
+
+
+async def _create_order(*, workspace_id: str, user_id: str, provider_name: str,
+                        request_key: str, amount_fen: int | None, kind: str, plan_id: str | None,
+                        cycle: str | None, coupon_code: str | None, expected_amount_fen: int | None,
+                        upgrade: bool) -> dict:
     if kind == "subscription" and cycle == "yearly":
         raise BillingError("YEARLY_PLAN_UNAVAILABLE", "Only monthly subscriptions are available")
     get_provider(provider_name)
@@ -232,12 +261,20 @@ async def create_order(*, workspace_id: str, user_id: str, provider_name: str,
                 PaymentOrder.reseller_sales_member_id == sales_member_id,
             ).order_by(PaymentOrder.created_at.desc(), PaymentOrder.id.desc()))).all()
             # Keep snapshots immutable; a changed price/catalog is a new purchase.
-            order = next((candidate for candidate in candidates if candidate.product == product), None)
+            order = next((candidate for candidate in candidates
+                          if candidate.product == product and not reservation_expired(candidate, at)), None)
             reservation = details.reservation
-            if reservation is not None and (order is None or order.id != reservation.id):
+            if reservation is not None:
+                if reservation_expired(reservation, at) or (
+                    reservation.workspace_id == workspace_id and reservation.user_id == user_id
+                ):
+                    # Roll back the new attribution/reservation before contacting the old gateway.
+                    raise _ReplaceCheckout(reservation)
                 raise BillingError("RESELLER_COUPON_RESERVED", "Coupon is already held by another order")
             open_upgrade = details.open_upgrade
             if open_upgrade is not None and (order is None or order.id != open_upgrade.id):
+                if reservation_expired(open_upgrade, at):
+                    raise _ReplaceCheckout(open_upgrade)
                 raise BillingError("UPGRADE_IN_PROGRESS", "A different checkout already holds this upgrade")
             if order is None:
                 order = PaymentOrder(id=generate_id("pay"), workspace_id=workspace_id,
@@ -272,25 +309,34 @@ async def continue_order(*, workspace_id: str, user_id: str, order_id: str) -> d
         provider_name, amount_fen = order.provider, order.amount_fen
         provider = get_provider(provider_name)
         existing_checkout = order.checkout_url
+        deadline = reservation_deadline(order)
     if existing_checkout and callable(getattr(provider, "query_payment", None)):
         current = await refresh_order(workspace_id=workspace_id, user_id=user_id, order_id=order_id)
         if current["status"] != "pending":
             return current
-    expires_at = _checkout_expiration(order)
+    at = now()
+    # An expired quote cannot issue a new link. Keep accepting an authentic
+    # in-window callback until the separate replacement or close wins.
+    _require_current_upgrade_quote(order, at)
+    if reservation_expired(order, at):
+        return await cancel_order(workspace_id=workspace_id, user_id=user_id, order_id=order_id)
     if existing_checkout and not getattr(provider, "refresh_checkout", False):
         async with get_db_session() as db:
             return order_view(await db.get(PaymentOrder, order_id))
     # Network outside the DB transaction. A timeout can be retried with the SAME
     # order id; the adapter contract requires the provider to deduplicate it.
-    expiration_param = {"expires_at": expires_at} if expires_at and getattr(
-        provider, "supports_checkout_expiration", False) else {}
+    expiration = {"expires_at": deadline} if deadline and getattr(provider, "supports_checkout_expiration", False) else {}
     checkout = await provider.create_checkout(order_id=order_id, amount_fen=amount_fen,
-        callback_url=callback_url(provider_name), **expiration_param)
+        callback_url=callback_url(provider_name), **expiration)
     async with get_db_session() as db:
         await lock_balance(db, workspace_id)
         order = await db.get(PaymentOrder, order_id)
         # A callback or another checkout retry may have won the race.
         if order.status == "pending" and (not order.checkout_url or getattr(provider, "refresh_checkout", False)):
+            at = now()
+            _require_current_upgrade_quote(order, at)
+            if reservation_expired(order, at):
+                raise BillingError("PAYMENT_ORDER_CANCELLED", "This payment order has expired")
             order.checkout_url = checkout.url
             order.provider_order_id = checkout.provider_order_id
         return order_view(order)
@@ -311,16 +357,19 @@ async def create_app_checkout(*, workspace_id: str, user_id: str, order_id: str)
             raise BillingError("PAYMENT_ORDER_CANCELLED", "This payment order is closed")
         if order.status == "paid":
             return {"order": order_view(order), "provider": order.provider, "sdk_payload": None}
+        at = now()
+        _require_current_upgrade_quote(order, at)
+        if reservation_expired(order, at):
+            raise BillingError("PAYMENT_ORDER_CANCELLED", "This payment order has expired")
         provider_name, amount_fen = order.provider, order.amount_fen
-        expires_at = _checkout_expiration(order)
+        deadline = reservation_deadline(order)
     provider = get_provider(provider_name)
     creator = getattr(provider, "create_app_checkout", None)
     if not callable(creator):
         raise BillingError("PAYMENT_UNAVAILABLE", "This channel does not support native app checkout")
-    expiration_param = {"expires_at": expires_at} if expires_at and getattr(
-        provider, "supports_checkout_expiration", False) else {}
+    expiration = {"expires_at": deadline} if deadline and getattr(provider, "supports_checkout_expiration", False) else {}
     checkout = await creator(order_id=order_id, amount_fen=amount_fen,
-                             callback_url=callback_url(provider_name), **expiration_param)
+                             callback_url=callback_url(provider_name), **expiration)
     if checkout.provider_order_id != order_id:
         raise BillingError("PAYMENT_INVALID_CHECKOUT", "Payment channel returned a different order")
     async with get_db_session() as db:
@@ -330,6 +379,10 @@ async def create_app_checkout(*, workspace_id: str, user_id: str, order_id: str)
             raise BillingError("PAYMENT_ORDER_CANCELLED", "This payment order is closed")
         if order.status == "paid":
             return {"order": order_view(order), "provider": provider_name, "sdk_payload": None}
+        at = now()
+        _require_current_upgrade_quote(order, at)
+        if reservation_expired(order, at):
+            raise BillingError("PAYMENT_ORDER_CANCELLED", "This payment order has expired")
         order.provider_order_id = checkout.provider_order_id
         return {"order": order_view(order), "provider": provider_name, "sdk_payload": checkout.payload}
 
@@ -381,8 +434,15 @@ async def cancel_order(*, workspace_id: str, user_id: str, order_id: str) -> dic
         if order.status == "paid" or (order.status == "cancelled" and order.cancellation_reason != "trade_not_created"):
             return order_view(order)
         provider_name, amount_fen = order.provider, order.amount_fen
+        reserved = holds_reservation(order)
     close = getattr(get_provider(provider_name), "close_payment", None)
     if not callable(close):
+        if reserved:
+            # Gateway adapters without a close operation cannot revoke an issued link.
+            # The merchant checkout is closed; any authentic late funds go to reconciliation.
+            await cancel_uncreated_order(provider_name, TradeNotCreated(order_id))
+            async with get_db_session() as db:
+                return order_view(await db.get(PaymentOrder, order_id))
         raise BillingError("PAYMENT_UNAVAILABLE", "This channel does not support cancelling payments")
     current = await refresh_order(workspace_id=workspace_id, user_id=user_id, order_id=order_id)
     if current["status"] != "pending":
@@ -422,6 +482,15 @@ async def cancel_uncreated_order(provider_name: str, result: TradeNotCreated) ->
         order.checkout_url = None
 
 
+async def close_expired_upgrade(workspace_id: str, subscription_id: str) -> None:
+    async with get_db_session() as db:
+        order = await find_open_upgrade(db, workspace_id, subscription_id)
+        if order is None or not reservation_expired(order, now()):
+            return
+        order_id, user_id = order.id, order.user_id
+    await cancel_order(workspace_id=workspace_id, user_id=user_id, order_id=order_id)
+
+
 async def apply_receipt(provider_name: str, receipt: VerifiedReceipt, *, closed_by_request: bool = False) -> dict:
     if isinstance(receipt, PaidReceipt):
         return await settle_payment(provider_name, receipt)
@@ -437,7 +506,7 @@ async def apply_receipt(provider_name: str, receipt: VerifiedReceipt, *, closed_
             raise BillingError("PAYMENT_AMOUNT_MISMATCH", "Receipt amount or currency differs from the order")
         # TRADE_CLOSED may also follow a full refund. Never reinterpret a paid
         # order as unpaid or revoke its ledger through the cancellation path.
-        if order.status == "paid" or order.cancellation_reason == UPGRADE_PAYMENT_REVIEW:
+        if order.status == "paid" or order.provider_payment_id is not None:
             return {"accepted": True, "ignored": True}
         duplicate = order.status == "cancelled"
         order.status = "cancelled"
@@ -462,21 +531,30 @@ async def settle_payment(provider_name: str, receipt: PaidReceipt) -> dict:
             await db.refresh(order)  # another callback may have completed while waiting
             if (receipt.amount_fen, receipt.currency) != (order.amount_fen, order.currency):
                 raise BillingError("PAYMENT_AMOUNT_MISMATCH", "Receipt amount or currency differs from the order")
-            if order.status == "paid" or order.cancellation_reason == UPGRADE_PAYMENT_REVIEW:
+            if order.status == "paid" or order.cancellation_reason in {UPGRADE_PAYMENT_REVIEW, CLOSED_PAYMENT_REVIEW}:
                 if order.provider_payment_id != receipt.payment_id:
                     raise BillingError("PAYMENT_RECEIPT_CONFLICT", "Order already has a different payment")
                 result = {"accepted": True, "duplicate": True}
-                if order.cancellation_reason == UPGRADE_PAYMENT_REVIEW:
+                if order.cancellation_reason in {UPGRADE_PAYMENT_REVIEW, CLOSED_PAYMENT_REVIEW}:
                     result["reconcile_required"] = True
                 return result
-            if order.cancellation_reason in {CONFIRMED_COUPON_CLOSE, CONFIRMED_UPGRADE_CLOSE}:
+            if order.cancellation_reason in {CONFIRMED_COUPON_CLOSE, CONFIRMED_UPGRADE_CLOSE} or (
+                order.cancellation_reason == "gateway_closed" and holds_reservation(order)
+            ):
                 # A confirmed close may have released the coupon or upgrade to a new order.
                 raise BillingError("PAYMENT_RECEIPT_CONFLICT", "Payment conflicts with a confirmed close")
+            if order.status == "cancelled" and holds_reservation(order):
+                order.cancellation_reason = CLOSED_PAYMENT_REVIEW
+                order.provider_payment_id = receipt.payment_id
+                order.paid_at = utc(receipt.paid_at) if receipt.paid_at is not None else now()
+                await db.flush()
+                return {"accepted": True, "duplicate": False, "reconcile_required": True}
             source_id = (order.product or {}).get("upgrade_from_subscription_id")
             if source_id:
                 paid_at, expiration = receipt.paid_at, _upgrade_expiration(order)
+                deadline = reservation_deadline(order)
                 timely = paid_at is not None and expiration is not None and (
-                    utc(order.created_at).replace(microsecond=0) <= paid_at < expiration)
+                    utc(order.created_at).replace(microsecond=0) <= paid_at < min(expiration, deadline))
                 source = await active_subscription(db, order.workspace_id, paid_at) if timely else None
                 if source is None or source.id != source_id:
                     # Preserve authentic funds for reconciliation without granting a stale upgrade.

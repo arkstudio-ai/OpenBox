@@ -5,19 +5,20 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import inspect, select, text
+from sqlalchemy import func, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
 import db.base as base
+from billing.payments import settle_payment
 from billing.service import BillingError
 from core.identifier import generate_id
 from db.models.billing import PaymentOrder
-from db.models.reseller import ResellerCustomer
+from db.models.reseller import ResellerCommission, ResellerCouponRedemption, ResellerCustomer
 from reseller.attribution import AttributionError, checkout_attribution
-from tests.integration.test_billing_postgres import RESELLER_MIGRATION, postgres  # noqa: F401
+from tests.integration.test_billing_postgres import COMMISSION_MIGRATION, RESELLER_MIGRATION, postgres  # noqa: F401
 from tests.unit.test_admin_resellers import account, client_for, coupon, create_reseller
 from tests.unit.test_reseller_attribution import issue_coupon, new_reseller
-from tests.unit.test_reseller_checkout import checkout, payment_adapter  # noqa: F401
+from tests.unit.test_reseller_checkout import checkout, offer, paid_receipt, payment_adapter  # noqa: F401
 
 
 async def test_existing_order_survives_reseller_migration_round_trip(postgres):
@@ -28,6 +29,7 @@ async def test_existing_order_survives_reseller_migration_round_trip(postgres):
         migration = RESELLER_MIGRATION
         order_fields = {*migration.ORDER_AMOUNTS, *migration.ORDER_REFERENCES}
         with Operations.context(MigrationContext.configure(connection)):
+            COMMISSION_MIGRATION.downgrade()
             migration.downgrade()
             assert not order_fields.intersection(col["name"] for col in inspect(connection).get_columns("payment_orders"))
             connection.execute(text("""
@@ -43,11 +45,28 @@ async def test_existing_order_survives_reseller_migration_round_trip(postgres):
                 assert all(row[column] is None for column in order_fields)
                 if _ == 0:
                     migration.downgrade()
+            COMMISSION_MIGRATION.upgrade()
 
     async with base._engine.begin() as connection:
         await connection.run_sync(round_trip)
     async with base.get_db_session() as db:
         assert (await db.get(PaymentOrder, "pre-reseller")).amount_fen == 49900
+
+
+async def test_concurrent_reseller_payment_is_redeemed_and_accrued_once(postgres, payment_adapter):
+    platform, buyer = await account(), await account()
+    reseller, _ = await new_reseller(platform, roles=())
+    offered = await offer(platform, reseller, bps=2004)
+    order = await checkout(buyer, offered["code"])
+    receipt = paid_receipt(order)
+
+    results = await asyncio.gather(*(settle_payment("test", receipt) for _ in range(10)))
+    assert sum(not result["duplicate"] for result in results) == 1
+    async with base.get_db_session() as db:
+        assert await db.scalar(select(func.count()).select_from(ResellerCommission)) == 1
+        assert await db.scalar(select(func.count()).select_from(ResellerCouponRedemption)) == 1
+        commission = await db.get(ResellerCommission, order["id"])
+        assert (commission.reseller_id, commission.amount_fen) == (reseller, 11_412)
 
 
 async def test_postgres_rejects_concurrent_member_coupon_and_workspace_conflicts(postgres):

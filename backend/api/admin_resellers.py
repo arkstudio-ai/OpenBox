@@ -4,22 +4,39 @@ from secrets import token_hex
 from sqlite3 import SQLITE_CONSTRAINT_UNIQUE
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
-from sqlalchemy import update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from auth.middleware import require_admin
 from core.identifier import generate_id
 from db.base import get_db_session
 from db.models.audit_log import AuditLog
-from db.models.reseller import Reseller, ResellerCoupon, ResellerCustomer, ResellerMember
+from db.models.reseller import Reseller, ResellerCommission, ResellerCoupon, ResellerCustomer, ResellerMember
 from db.models.user import User
 from reseller.coupons import CouponCode
+from reseller.commissions import advance_commissions, commission_view
 
 
 router = APIRouter(prefix="/api/admin/resellers", tags=["admin-resellers"], dependencies=[Depends(require_admin)])
 Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+
+
+@router.get("/{reseller_id}/commissions")
+async def reseller_commissions(reseller_id: Identifier, page: int = Query(1, ge=1, le=100000),
+                               page_size: int = Query(50, ge=1, le=100)):
+    async with get_db_session() as db:
+        if await db.get(Reseller, reseller_id) is None:
+            raise HTTPException(404, "Reseller not found")
+        await advance_commissions(db, reseller_id, datetime.now(timezone.utc))
+        scope = ResellerCommission.reseller_id == reseller_id
+        total = await db.scalar(select(func.count()).select_from(ResellerCommission).where(scope))
+        rows = (await db.scalars(select(ResellerCommission).where(scope)
+                .order_by(ResellerCommission.paid_at.desc(), ResellerCommission.order_id.desc())
+                .offset((page - 1) * page_size).limit(page_size))).all()
+        return {"items": [commission_view(row) for row in rows], "total": total,
+                "page": page, "page_size": page_size}
 
 
 class ResellerCreate(BaseModel):

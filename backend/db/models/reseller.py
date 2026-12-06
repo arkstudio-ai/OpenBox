@@ -1,7 +1,7 @@
 """Reseller contracts, membership, customer attribution, and coupons."""
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, UniqueConstraint, text
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from db.base import Base, JSONType
@@ -135,4 +135,29 @@ class ResellerCouponRedemption(Base):
     __table_args__ = (
         UniqueConstraint("coupon_id", name="uq_reseller_coupon_redemptions_coupon"),
         UniqueConstraint("order_id", name="uq_reseller_coupon_redemptions_order"),
+    )
+
+
+class ResellerCommission(Base):
+    __tablename__ = "reseller_commissions"
+
+    order_id: Mapped[str] = mapped_column(String(64), ForeignKey("payment_orders.id"), primary_key=True)
+    reseller_id: Mapped[str] = mapped_column(String(64), ForeignKey("resellers.id"), nullable=False)
+    sales_member_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    amount_fen: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="pending")
+    paid_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ("reseller_id", "sales_member_id"), ("reseller_members.reseller_id", "reseller_members.id"),
+            name="fk_reseller_commissions_sales_member",
+        ),
+        CheckConstraint("status IN ('pending', 'available', 'settled', 'reversed')",
+                        name="ck_reseller_commissions_status"),
+        CheckConstraint("amount_fen >= 0 AND available_at >= paid_at", name="ck_reseller_commissions_amount_dates"),
+        Index("ix_reseller_commissions_maturity", "reseller_id", "status", "available_at"),
     )

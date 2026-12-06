@@ -77,6 +77,14 @@ def create_asset_download_token(
     return jwt.encode(payload, _secret, algorithm=ALGORITHM)
 
 
+def create_reseller_referral_token(member_id: str, contract_ends_at: datetime) -> str:
+    """A shareable sales link whose token grants no sign-in authority."""
+    return jwt.encode(
+        {"sub": member_id, "type": "reseller_referral", "exp": contract_ends_at},
+        _secret, algorithm=ALGORITHM,
+    )
+
+
 def decode_token(token: str) -> dict | None:
     """Decode and verify a JWT token. Returns payload or None if invalid."""
     try:

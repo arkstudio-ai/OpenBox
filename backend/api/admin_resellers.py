@@ -6,13 +6,14 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 
 from auth.middleware import require_admin
 from core.identifier import generate_id
 from db.base import get_db_session
 from db.models.audit_log import AuditLog
-from db.models.reseller import Reseller, ResellerCoupon, ResellerMember
+from db.models.reseller import Reseller, ResellerCoupon, ResellerCustomer, ResellerMember
 from db.models.user import User
 
 
@@ -63,10 +64,11 @@ class ResellerCouponCreate(BaseModel):
         return self
 
 
-def _audit(db, request: Request, actor_id: str, resource_type: str, resource_id: str, details: dict):
+def _audit(db, request: Request, actor_id: str, resource_type: str, resource_id: str,
+           details: dict, *, operation: str = "create"):
     db.add(AuditLog(
         id=generate_id(), user_id=actor_id, workspace_id=None,
-        action=f"admin.{resource_type}.create", resource_type=resource_type, resource_id=resource_id,
+        action=f"admin.{resource_type}.{operation}", resource_type=resource_type, resource_id=resource_id,
         details=details, ip_address=request.client.host if request.client else None,
         user_agent=(request.headers.get("user-agent") or "")[:512] or None,
         created_at=datetime.now(timezone.utc).replace(tzinfo=None),
@@ -152,3 +154,21 @@ async def create_reseller_coupon(
         raise
     return {"id": coupon_id, "reseller_id": reseller_id, "created_by_user_id": admin["user_id"],
             "status": "active", **fields}
+
+
+@router.post("/{reseller_id}/terminate")
+async def terminate_reseller(reseller_id: Identifier, request: Request, admin: dict = Depends(require_admin)):
+    at = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        reseller = await db.get(Reseller, reseller_id, with_for_update=True)
+        if reseller is None:
+            raise HTTPException(404, detail={"code": "RESELLER_NOT_FOUND"})
+        released = await db.execute(update(ResellerCustomer).where(
+            ResellerCustomer.reseller_id == reseller_id, ResellerCustomer.released_at.is_(None),
+        ).values(released_at=at))
+        affected = released.rowcount
+        if reseller.status != "terminated" or affected:
+            reseller.status, reseller.updated_at = "terminated", at
+            _audit(db, request, admin["user_id"], "reseller", reseller_id,
+                   {"released_customers": affected}, operation="terminate")
+    return {"id": reseller_id, "status": "terminated", "released_customers": affected}

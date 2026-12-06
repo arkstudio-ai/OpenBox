@@ -60,6 +60,7 @@ class _SsoGateState extends ConsumerState<SsoGate> {
           .loginWithLogto(
             sso,
             register: widget.register,
+            signupUri: GoRouterState.of(context).uri,
             acceptedLegal: _accepted,
           );
       if (mounted) {

@@ -47,6 +47,7 @@ Future<ProviderContainer> _mount(
   WidgetTester tester,
   _Session session, {
   bool register = false,
+  String signupQuery = '',
   Map<String, dynamic>? Function()? config,
   int status = 200,
   Map<String, dynamic>? response,
@@ -138,7 +139,7 @@ Future<ProviderContainer> _mount(
     body: SsoGate(register: register, child: const Text('password fallback')),
   );
   final router = GoRouter(
-    initialLocation: register ? '/register' : '/login',
+    initialLocation: register ? '/register$signupQuery' : '/login',
     routes: [
       GoRoute(path: '/login', builder: (context, state) => screen(false)),
       GoRoute(path: '/register', builder: (context, state) => screen(true)),
@@ -227,6 +228,30 @@ void main() {
       },
     );
   }
+  testWidgets('a signup link forwards the coupon and sales referral', (
+    tester,
+  ) async {
+    final session = _Session();
+    final requests = <RequestOptions>[];
+    await _mount(
+      tester,
+      session,
+      register: true,
+      signupQuery: '?coupon_code=LAUNCH&reseller_referral=fixture-link',
+      requests: requests,
+    );
+    await tester.tap(find.byKey(_start));
+    session.result.complete('verified-id-token');
+    await tester.pumpAndSettle();
+    final exchange = requests.singleWhere(
+      (r) => r.path.endsWith('/logto/id-token'),
+    );
+    expect(exchange.data, {
+      'id_token': 'verified-id-token',
+      'coupon_code': 'LAUNCH',
+      'reseller_referral': 'fixture-link',
+    });
+  });
   testWidgets('SSO waits for an explicit policy choice', (tester) async {
     final session = _Session();
     await _mount(tester, session, acceptPolicies: false);

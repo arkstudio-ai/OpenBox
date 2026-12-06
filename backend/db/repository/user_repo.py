@@ -12,7 +12,8 @@ class PgUserRepo:
                      email: str | None = None, role: str = "user",
                      oauth_provider: str | None = None, oauth_id: str | None = None,
                      avatar_url: str | None = None, ui_mode: str | None = None,
-                     phone_number: str | None = None) -> dict:
+                     phone_number: str | None = None, coupon_code: str | None = None,
+                     reseller_referral: str | None = None) -> dict:
         # password_hash is None for federated users (Logto/OIDC) — they never
         # authenticate against the local password path.
         now = datetime.now(timezone.utc)
@@ -74,6 +75,11 @@ class PgUserRepo:
                 session.add(UserPreference(
                     id=generate_id(), user_id=id, extra={"ui_mode": ui_mode},
                 ))
+            if coupon_code or reseller_referral or phone_number:
+                from reseller.attribution import bind_signup
+
+                await bind_signup(session, workspace_id, at=now, coupon_code=coupon_code,
+                                  referral=reseller_referral, verified_phone=phone_number)
         return {
             "id": id,
             "username": username,

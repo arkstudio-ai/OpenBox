@@ -73,6 +73,7 @@ class _RegisterPageState extends ConsumerState<RegisterPage> {
             emailOnly ? '' : _account.text.trim(),
             _password.text,
             email: _email.text.trim(),
+            signupUri: GoRouterState.of(context).uri,
             acceptedLegal: _accepted,
           );
       if (mounted) {

@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request, Response, Depends
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from auth.jwt import create_access_token, create_refresh_token, decode_refresh_token, init_auth
 from auth.password import hash_password, verify_password, validate_password_strength
@@ -35,7 +35,12 @@ def init_auth_routes(cache):
 
 # ── Request/Response models ──
 
-class RegisterRequest(BaseModel):
+class SignupAttribution(BaseModel):
+    coupon_code: str | None = Field(default=None, max_length=64)
+    reseller_referral: str | None = Field(default=None, max_length=2048)
+
+
+class RegisterRequest(SignupAttribution):
     #: Optional for an e-mail sign-up (``core/client_region.py``): the account
     #: name is then derived from the address.
     username: str | None = None
@@ -50,12 +55,12 @@ class LoginRequest(BaseModel):
 class ExtensionAuthRequest(BaseModel):
     refresh_token: str
 
-class LogtoExchangeRequest(BaseModel):
+class LogtoExchangeRequest(SignupAttribution):
     code: str
     code_verifier: str
     redirect_uri: str | None = None
 
-class LogtoIdTokenRequest(BaseModel):
+class LogtoIdTokenRequest(SignupAttribution):
     id_token: str
 
 class TicketBody(BaseModel):
@@ -203,6 +208,7 @@ async def register(body: RegisterRequest, request: Request, response: Response):
 
     created = await _user_repo.create(
         id=user_id, username=username, password_hash=hashed, email=email, ui_mode=NEW_USER_MODE,
+        **body.model_dump(include={"coupon_code", "reseller_referral"}, exclude_none=True),
     )
     from billing.signup_gift import grant_signup_gift_safely
     await grant_signup_gift_safely(created.get("default_workspace_id"), user_id)
@@ -378,7 +384,8 @@ async def logto_exchange(body: LogtoExchangeRequest, request: Request, response:
         log.warning(f"Logto sign-in rejected from {ip}: {e}")
         raise HTTPException(status_code=401, detail=str(e))
 
-    return await _sign_in_logto_identity(claims, request, response)
+    return await _sign_in_logto_identity(claims, request, response,
+        **body.model_dump(include={"coupon_code", "reseller_referral"}, exclude_none=True))
 
 
 @router.post("/logto/id-token", response_model=TokenResponse)
@@ -406,11 +413,13 @@ async def logto_id_token(body: LogtoIdTokenRequest, request: Request, response: 
         log.warning(f"Logto sign-in rejected from {ip}: {e}")
         raise HTTPException(status_code=401, detail=str(e))
 
-    return await _sign_in_logto_identity(claims, request, response, native=True)
+    return await _sign_in_logto_identity(claims, request, response, native=True,
+        **body.model_dump(include={"coupon_code", "reseller_referral"}, exclude_none=True))
 
 
 async def _sign_in_logto_identity(
-    claims: dict, request: Request, response: Response, *, native: bool = False
+    claims: dict, request: Request, response: Response, *, native: bool = False,
+    coupon_code: str | None = None, reseller_referral: str | None = None,
 ) -> TokenResponse:
     """Verified Logto claims in, an OpenBox session out.
 
@@ -441,6 +450,8 @@ async def _sign_in_logto_identity(
             id=user_id, username=username, password_hash=None, email=email,
             oauth_provider=PROVIDER, oauth_id=subject, avatar_url=avatar, ui_mode=NEW_USER_MODE,
             phone_number=phone_number,
+            **({"coupon_code": coupon_code} if coupon_code else {}),
+            **({"reseller_referral": reseller_referral} if reseller_referral else {}),
         )
         from billing.signup_gift import grant_signup_gift_safely
         await grant_signup_gift_safely(created.get("default_workspace_id"), user_id)

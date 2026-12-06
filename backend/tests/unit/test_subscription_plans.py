@@ -199,8 +199,8 @@ async def test_renewal_keeps_paid_time_and_grants_only_when_term_starts(shop):
     await pay(first)
     assert await balance(shop) == 52_500
     key = uuid4().hex
-    second = await subscribe(shop, plan="max", key=key)
-    assert (await subscribe(shop, plan="max", key=key))["id"] == second["id"]
+    second = await subscribe(shop, key=key)
+    assert (await subscribe(shop, key=key))["id"] == second["id"]
     await pay(second)
     assert await balance(shop) == 52_500
     status = (await shop.client.get("/api/billing/subscription")).json()
@@ -209,9 +209,9 @@ async def test_renewal_keeps_paid_time_and_grants_only_when_term_starts(shop):
     assert status["queued"][0]["starts_at"] == status["ends_at"]
     assert status["queued"][0]["ends_at"].startswith("2026-11-05T01:00:00")
     shop.clock[0] = datetime(2026, 10, 5, 1, tzinfo=timezone.utc)
-    assert await balance(shop) == 179_500
+    assert await balance(shop) == 105_000
     status = (await shop.client.get("/api/billing/subscription")).json()
-    assert status["plan_id"] == "max" and not status["queued"]
+    assert status["plan_id"] == "pro" and not status["queued"]
 
 
 async def test_pending_subscription_keeps_price_snapshot_after_catalog_change(shop, monkeypatch):

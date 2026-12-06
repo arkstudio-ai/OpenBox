@@ -9,6 +9,16 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 该手册说明目标盘点、执行服务补丁、视频技能同步、验收和回滚；须先完成旧桌面兼容更新，
 再发布依赖新回执的 Web 后端。手册不是生产已发布记录。
 
+## 2026-12-06 13:55 gw2 → `20261206-vafix-1d217572`（只发 backend），修视频分析，gpt-image-2.6 定价
+
+- 内容：叠在线上 `20261205-template-workflow-a542236d` 上的补丁镜像，只换 `tool/video_analyze.py`；另换 backend 挂载的价目文件。worker、frontend 没动，无迁移。
+- 视频分析：线上从 12-02 起每次视频分析和画面文字检查都失败（4 天 207 次，报 `ModuleNotFoundError`），用量全部记为 `unreported`、不扣费。原因有两层：① 线上镜像带着已从 main 移走的内核重构，`agent/latency.py` 不存在，而 `video_analyze.py` 仍 `from agent.latency import provider_wait`，补丁里改成线上其他调用方用的 `agent.timing`；② 函数里两处局部 `import asyncio` 使 `asyncio.timeout` 抛 `UnboundLocalError`，即 PR #273 修的那个。main 只有第 ② 层。11-19 到 12-02 的失败是上游 502，与此无关。
+- 生图：新价目文件 `releases/20261206-vafix-1d217572/billing-rates.json` = 原 `releases/20261201-video-tiers-69cad87e/billing-rates.json` 加一条 `gpt-image-2.6`（0.60 元/张，成本 0.30），其余逐项相同。此前按默认价 0.30 扣。worker 挂的是另一份更旧的价目文件，没动。
+- 验证：补丁镜像里用替身上游跑真实 `_complete` 通过，同一脚本在旧镜像上报 `ModuleNotFoundError`；切换后在线上容器里按 `_complete` 的请求形状真实调了一次 gpt-6.2-sol，上游回报了用量（输入 329、输出 38），可计价；线上 `quote_image("gpt-image-2.6")` = 0.60。没有在真实对话里跑一次带计费的视频分析。
+- 切换：空闲门禁一次通过，`up -d --no-deps backend` 35 秒 healthy，库版本 `mw1a2b3c4d5e` 未变。数据库已在 RDS，本次无迁移，没有另做 dump。
+- 回滚：`cp releases/20261206-vafix-1d217572/before/docker-compose.override.yml docker-compose.override.yml && docker compose up -d --no-deps backend`。
+- 注意：下次从别的底镜像发 backend，要带上这个文件的修复和新的价目文件路径，否则两项都会退回去。
+
 ## 2026-11-29 01:46 gw2 → `20261129-hotfix-33b2dd48`（只发 backend），找回 19 日热修，修项目目录回收
 
 - 内容：分支 `hotfix/gw2-20261128`（`33b2dd48`），从线上正在跑的 `main@d395d1d7` 开出，只带紧急修复：① 项目目录回收只比对本台桌面所属工作区的项目，说不清归属就整轮跳过；回收站按移入时间算 14 天（原来按目录自己的修改时间，用户删的项目会在下一轮被永久删除）；② 19 日的四个热修，11-28 那次从 main 全量构建时丢了：云桌面磁盘满时给出明确提示并把准备记为失败、权限请求 300 秒过期、提示模型把中间文件放在 `$TMPDIR`、pip / npm 缓存放进任务临时目录（`container/cache_api.py`；这次只进镜像，桌面端 02:00–02:35 另行下发）；③ `memory.update` 对不存在的记忆返回 404；④ 英文、越南语推送标题缩到锁屏 24 字符以内，旧记录仍能翻译。这些修复随 PR #242 进过 main，PR #248 把内核重构移出 main 时一起撤掉，PR #256 单独合回：`main@2ac12010` 与 `33b2dd48` 逐文件一致。

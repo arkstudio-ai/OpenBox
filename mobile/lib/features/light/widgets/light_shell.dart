@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/i18n/i18n.dart';
+import '../../billing/widgets/credit_status.dart';
 
 /// The four tabs of Light 模式 (docs `LIGHT_MODE_PLAN.md` §4.2): 首页 / 助理 /
 /// 消息 / 我的 on a `StatefulShellRoute`, each branch keeping its own state.
@@ -47,7 +48,17 @@ class LightShell extends ConsumerWidget {
       },
       child: Scaffold(
         backgroundColor: t.bg,
-        body: shell,
+        body: shell.currentIndex == 0
+            ? shell
+            : SafeArea(
+                bottom: false,
+                child: Column(
+                  children: [
+                    const WorkspaceCreditStatus(),
+                    Expanded(child: shell),
+                  ],
+                ),
+              ),
         bottomNavigationBar: keyboard
             ? null
             : NavigationBar(

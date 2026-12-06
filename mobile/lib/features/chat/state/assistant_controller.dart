@@ -12,11 +12,9 @@ import '../../../shared/models/message.dart';
 import '../../../shared/models/message_part.dart';
 import '../../../shared/ws/ws_client.dart';
 import '../api/assistant_api.dart';
-import '../utils/reasoning.dart';
 import 'assistant_overview.dart';
 import 'assistant_watch.dart';
 import 'chat_session_controller.dart';
-import 'config_providers.dart';
 
 class AssistantState {
   const AssistantState({
@@ -429,26 +427,11 @@ class AssistantController
         message: 'Retry the original pending input',
       );
     }
-    final model = ref.read(pickedModelProvider(main.id));
-    final config = ref.read(appConfigProvider).valueOrNull;
-    final modelId = activeModelId(
-      picked: model,
-      sessionModel: main.model,
-      defaultModel: config?.defaultModel,
-    );
-    final reasoning = resolveReasoning(
-      model: config?.byId(modelId),
-      sessionModel: main.model,
-      sessionVariant: main.variant,
-      pick: ref.read(pickedVariantProvider(reasoningKey(main.id, modelId))),
-    ).value;
     final video = ref.read(pickedVideoProvider(main.id));
     saved ??= {
       'client_id': clientId ?? newAssistantCommandId(),
       'fingerprint': fingerprint,
       'choices': {
-        if (model != null && model.isNotEmpty) 'model': model,
-        if (reasoning != null) 'variant': reasoning.level,
         if (video != null) 'video_model': video.modelId,
         if (video != null) 'video_resolution': video.resolution,
       },

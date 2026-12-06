@@ -7,17 +7,41 @@ class CreditBalance {
     required this.workspaceId,
     required this.balance,
     required this.mode,
+    this.gptQuota,
   });
 
   factory CreditBalance.fromJson(Map<String, dynamic> json) => CreditBalance(
     workspaceId: asString(json['workspace_id']) ?? '',
     balance: asString(json['balance']) ?? '0',
     mode: asString(json['mode']) ?? 'off',
+    gptQuota: GptQuota.fromJson(asMap(json['gpt_quota'])),
   );
 
   final String workspaceId;
   final String balance;
   final String mode;
+  final GptQuota? gptQuota;
+}
+
+class GptQuota {
+  const GptQuota({required this.usedPercent, this.resetAt});
+
+  static GptQuota? fromJson(Map<String, dynamic> json) {
+    final used = asInt(json['used_percent']);
+    if (used == null) return null;
+    return GptQuota(
+      usedPercent: used.clamp(0, 100),
+      resetAt: asDate(json['reset_at']),
+    );
+  }
+
+  final int usedPercent;
+  final DateTime? resetAt;
+
+  bool exhausted(String? mode, {DateTime? now}) =>
+      mode == 'enforce' &&
+      usedPercent >= 100 &&
+      (resetAt == null || resetAt!.isAfter(now ?? DateTime.now()));
 }
 
 class BillingSummary {
@@ -264,6 +288,7 @@ class BillingPlan {
     required this.credits,
     required this.creditPeriod,
     required this.recommended,
+    this.signupGiftCredits,
   });
 
   factory BillingPlan.fromJson(Map<String, dynamic> json) {
@@ -275,6 +300,7 @@ class BillingPlan {
       credits: asString(json['credits']) ?? '0',
       creditPeriod: asString(json['credit_period']) ?? 'monthly',
       recommended: asBool(json['recommended']) ?? false,
+      signupGiftCredits: asString(json['signup_gift_credits']),
     );
   }
 
@@ -284,9 +310,7 @@ class BillingPlan {
   final String credits;
   final String creditPeriod;
   final bool recommended;
-
-  int priceFor(String cycle) =>
-      cycle == 'yearly' ? yearlyPriceFen : monthlyPriceFen;
+  final String? signupGiftCredits;
 }
 
 class TopupRules {

@@ -11,13 +11,11 @@ import '../../../shared/api/api_error.dart';
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/download/asset_download.dart';
 import '../../../shared/i18n/i18n.dart';
-import '../../../shared/models/app_config.dart';
 import '../../../shared/router/paths.dart';
 import '../../../shared/widgets/app_dialog.dart';
 import '../../../shared/widgets/toast.dart';
+import '../../billing/widgets/credit_status.dart';
 import '../../chat/state/chat_session_controller.dart';
-import '../../chat/state/config_providers.dart';
-import '../../chat/widgets/composer/picker_sheets.dart';
 import '../api/light_api.dart';
 import '../widgets/light_input_bar.dart';
 import 'dish_import_sheet.dart';
@@ -339,16 +337,8 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
         if (!mounted) return false;
         final saved = await _edit(task, changes);
         if (!mounted) return false;
-        final chatChanged =
-            changes.containsKey('chat_tier') ||
-            changes.containsKey('chat_model');
-        if (chatChanged) {
-          ref.invalidate(pickedModelProvider(task.sessionId));
-        }
         if (changes.containsKey('video_tier')) {
           ref.invalidate(pickedVideoProvider(task.sessionId));
-        }
-        if (chatChanged || changes.containsKey('video_tier')) {
           ref.invalidate(chatSessionProvider(task.sessionId));
         }
         final videoSelectionChanged =
@@ -712,9 +702,6 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
         hasMaterials: revision.assets.isNotEmpty && revision.assets.length <= 3,
         recognize: _recognizeDishes,
         retry: _retryRecognition,
-        modelLabel: () => _chatSettingValue(_task!),
-        resultLabel: (result) =>
-            _chatModelLabel(result.model, result.source, overrideTier: null),
       ),
     );
     if (merged == null || !mounted || !await _flush() || !mounted) return;
@@ -1014,6 +1001,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
                 ? ProductionLoading(error: _error, onRetry: _refresh)
                 : Column(
                     children: [
+                      const WorkspaceCreditStatus(),
                       if (_advancedUpdated)
                         Align(
                           alignment: Alignment.centerLeft,
@@ -1349,49 +1337,6 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
   bool _replaceSameDishes(LightProduction task) =>
       _pending['replace_same_dishes'] as bool? ?? task.replaceSameDishes;
 
-  String _chatSettingValue(LightProduction task) {
-    final raw = _pending['chat_model'] as String?;
-    if (raw != null) {
-      return _chatModelLabel(
-        raw.isEmpty ? task.chatModel : raw,
-        raw.isEmpty ? 'user' : 'current',
-      );
-    }
-    final pending = _pending['chat_tier'] as String?;
-    final tier = pending == 'inherit'
-        ? task.chatTier
-        : pending ?? task.chatTier;
-    final source = pending == 'inherit'
-        ? 'user'
-        : pending != null
-        ? 'current'
-        : task.chatModelSource;
-    return _chatModelLabel(task.chatModel, source, overrideTier: tier);
-  }
-
-  String _chatModelLabel(
-    String? model,
-    String? source, {
-    String? overrideTier,
-  }) {
-    final config = ref.read(appConfigProvider).valueOrNull;
-    final tier =
-        overrideTier ??
-        config?.modelTiers.chat
-            .where((row) => row.model == model)
-            .firstOrNull
-            ?.tier;
-    final label = tier == null
-        ? config?.byId(model ?? '')?.name ?? model ?? ''
-        : tierLabel(_i18n, 'chat', tier);
-    final sourceLabel = _text(switch (source) {
-      'current' => 'settingControls.currentChatModel',
-      'platform' => 'settingControls.platformChatDefault',
-      _ => 'settingControls.followChatDefault',
-    });
-    return label.isEmpty ? sourceLabel : '$label · $sourceLabel';
-  }
-
   Widget _settingsBar(LightProduction task, {VoidCallback? onTap}) {
     final selected = _selectedVideoTier(task);
     final video = task.productVideo
@@ -1402,7 +1347,6 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
             _pending['video_resolution'] as String? ?? task.videoResolution,
           )
         : selected?.label(_i18n);
-    final chat = _pending['chat_tier'] as String? ?? task.chatTier;
     final language =
         _pending['output_language'] as String? ?? task.outputLanguage;
     final effects =
@@ -1448,11 +1392,6 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
           'language': language.isEmpty ? _text('renderOptions.auto') : language,
         },
       ),
-      if (chat != null || task.chatModel != null)
-        _text(
-          'settingControls.textSummary',
-          vars: {'tier': _chatSettingValue(task)},
-        ),
       if (task.kind == ProductionKind.menu)
         _text(
           _replaceSameDishes(task)
@@ -1475,17 +1414,11 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
       context,
       (sheet) => Consumer(
         builder: (context, settingsRef, _) {
-          final config = settingsRef.watch(appConfigProvider).valueOrNull;
           return StatefulBuilder(
             builder: (_, rebuild) => AppDialogFrame(
               sheet: true,
               title: _text('settings'),
-              body: _settingsContents(
-                _task!,
-                sheet,
-                config,
-                () => rebuild(() {}),
-              ),
+              body: _settingsContents(_task!, sheet, () => rebuild(() {})),
               actions: [
                 SizedBox(
                   width: double.infinity,
@@ -1506,7 +1439,6 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
   Widget _settingsContents(
     LightProduction task,
     BuildContext sheet,
-    AppConfig? config,
     VoidCallback redraw,
   ) {
     void change(
@@ -1519,10 +1451,6 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
       redraw();
     }
 
-    final chat = config?.modelTiers.productChat == true
-        ? config!.modelTiers.chat
-        : null;
-    final current = _pending['chat_tier'] as String? ?? task.chatTier;
     final isVideo = task.kind == ProductionKind.video;
     final isFootage = task.kind == ProductionKind.footage;
     final effects =
@@ -1616,60 +1544,6 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
             final choice = await chooseProductionMusic(sheet, _i18n, music);
             if (choice != null && choice != music) {
               change('music_style', choice.name);
-            }
-          },
-        ),
-      if (chat?.isNotEmpty == true || config?.models.isNotEmpty == true)
-        ProductionSettingRow(
-          key: const Key('production-chat-tier-picker'),
-          icon: Icons.text_fields_rounded,
-          label: _text('settingControls.textTier'),
-          value: _chatSettingValue(task),
-          onTap: () async {
-            if (chat == null || chat.isEmpty) {
-              final choice = await showAppSheet<String>(
-                sheet,
-                (dialog) => AppDialogFrame(
-                  sheet: true,
-                  title: _text('settingControls.textTier'),
-                  body: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ListTile(
-                        title: Text(_text('settingControls.followChatDefault')),
-                        onTap: () => Navigator.pop(dialog, ''),
-                      ),
-                      for (final model in config!.models)
-                        ListTile(
-                          title: Text(model.name),
-                          subtitle: Text(
-                            _text(
-                              model.vision
-                                  ? 'settingControls.modelReadImages'
-                                  : 'settingControls.modelTextOnly',
-                            ),
-                          ),
-                          onTap: () => Navigator.pop(dialog, model.id),
-                        ),
-                    ],
-                  ),
-                ),
-              );
-              if (choice != null) change('chat_model', choice);
-              return;
-            }
-            final choice = await chooseProductChatTier(
-              sheet,
-              _i18n,
-              chat,
-              task.chatModelSource == 'current' ||
-                      _pending.containsKey('chat_tier')
-                  ? current
-                  : 'inherit',
-              onInherit: () => change('chat_tier', 'inherit'),
-            );
-            if (choice != null) {
-              change('chat_tier', choice.tier);
             }
           },
         ),

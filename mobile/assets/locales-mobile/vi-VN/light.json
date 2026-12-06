@@ -277,7 +277,7 @@
       "save": "Lưu"
     },
     "dishImport": {
-      "visionRequired": "Mô hình hiện tại không đọc được ảnh. Hãy chọn mô hình hỗ trợ ảnh trong cài đặt sản xuất.",
+      "visionRequired": "Hiện không thể nhận dạng ảnh. Bạn vẫn có thể dán văn bản để nhập món ăn.",
       "recognitionTimeout": "Nhận diện thực đơn hết thời gian. Ảnh gốc vẫn được giữ. Hãy thử lại sau.",
       "title": "Nhập hàng loạt",
       "review": "Kiểm tra món đã nhập",

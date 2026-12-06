@@ -26,7 +26,7 @@
     "closeOldCashier": "订购已取消，请关闭此前打开的支付宝页面，勿继续付款。"
   },
   "plans": {
-    "title": "积分套餐",
+    "title": "会员套餐",
     "names": {
       "free": "免费版",
       "pro": "专业版",
@@ -37,22 +37,16 @@
       "yearly": "年付"
     },
     "per": {
-      "monthly": "/ 月",
-      "yearly": "/ 年"
+      "monthly": "/ 月"
     },
     "allowance": {
-      "weekly": "每周 {{credits}} 积分",
-      "monthly": "每月 {{credits}} 积分"
+      "monthly": "每月 {{credits}} 视频积分"
     },
-    "cycleLabel": "订购周期",
     "current": "当前套餐",
     "recommended": "最受欢迎",
     "activePlan": "当前套餐 · {{name}}",
     "expires": "有效期至 {{date}}",
-    "modelUsage": "可用于模型调用",
-    "weeklyGrant": "按自然周发放额度",
-    "monthlyGrant": "按自然月发放额度",
-    "topupAvailable": "支持额外充值积分",
+    "topupAvailable": "支持额外充值视频积分",
     "topupRequiresPaid": "订购专业版或旗舰版后可额外充值积分。",
     "managerOnly": "仅空间管理员可订购",
     "freeFallback": "付费套餐到期后恢复",
@@ -70,17 +64,21 @@
     "topupRate": "1 元 = {{rate}} 积分",
     "rulesTitle": "积分订购规则",
     "rules": {
-      "periods": "免费版按北京时间自然周（周一开始），付费版按自然月发放当期积分，每个周期仅发放一次。",
-      "yearly": "年付为一次支付全年费用，积分仍按月发放。支付金额以所选套餐展示为准。",
-      "balance": "当期积分在该周期首次访问或使用时到账，未领取的往期额度不补发；已到账积分可累积使用。",
+      "periods": "免费版在注册及完成全部交付后各发放一次视频积分。付费套餐按付费账期发放视频积分，GPT 额度每周一北京时间 00:00 刷新。",
+      "balance": "已到账的视频积分可累积使用。当期积分在该账期首次访问或使用时到账。",
       "renewal": "套餐采用手动续订，不自动扣款。再次订购会接在已购买的有效期之后生效；到期且未续订时恢复免费版。",
       "topup": "仅有效的付费套餐支持额外充值，单笔 ¥{{min}}–¥{{max}}。充值按 1 元 = {{rate}} 积分到账，不改变套餐与有效期。"
-    }
+    },
+    "signup": "注册即领 {{credits}} 视频积分",
+    "completion": "完成海报、菜单和剪辑交付后加赠 {{credits}} 视频积分",
+    "trialGpt": "含 GPT 试用额度",
+    "weeklyGpt": "GPT 额度每周刷新",
+    "cloudDesktop": "含一台云电脑"
   },
   "usage": {
     "totalTokens": "累计词元",
     "empty": "还没有模型消耗记录",
-    "balance": "当前空间可用积分",
+    "balance": "当前空间视频积分",
     "points": "{{value}} 积分",
     "totalCredits": "累计消耗积分",
     "details": "消耗明细",
@@ -172,6 +170,15 @@
     },
     "kindFilter": "类型",
     "allKinds": "全部类型",
-    "paymentRegionNote": "当前地区暂不支持在线支付，请联系管理员为你开通套餐或充值。"
+    "paymentRegionNote": "当前地区暂不支持在线支付，请联系管理员为你开通套餐或充值。",
+    "videoBalanceShort": "视频积分 {{value}}"
+  },
+  "quota": {
+    "weeklyUsed": "本周 GPT 已用 {{percent}}%",
+    "trialUsed": "GPT 试用已用 {{percent}}%",
+    "reset": "北京时间 {{date}} 重置",
+    "exhausted": "GPT 额度已用完，北京时间 {{date}} 恢复。",
+    "trialExhausted": "GPT 试用额度已用完。",
+    "warning": "GPT 额度已使用 {{percent}}%。"
   }
 }

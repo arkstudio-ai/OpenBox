@@ -277,7 +277,7 @@
       "save": "保存"
     },
     "dishImport": {
-      "visionRequired": "当前聊天模型不支持读图。请在制作设置中切换支持图片输入的聊天模型。",
+      "visionRequired": "当前无法识别图片。你仍可以粘贴文字来导入菜品。",
       "recognitionTimeout": "菜单识别超时，原图已保留。请稍后重试。",
       "title": "批量导入",
       "review": "核对导入结果",

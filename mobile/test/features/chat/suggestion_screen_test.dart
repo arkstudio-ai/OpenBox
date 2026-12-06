@@ -2,7 +2,6 @@ import 'package:bossip_mobile/features/chat/chat_screen.dart';
 import 'package:bossip_mobile/features/chat/state/chat_session_controller.dart';
 import 'package:bossip_mobile/features/chat/state/config_providers.dart';
 import 'package:bossip_mobile/features/chat/state/stream_store.dart';
-import 'package:bossip_mobile/features/chat/utils/reasoning.dart';
 import 'package:bossip_mobile/features/chat/widgets/chat_flow.dart';
 import 'package:bossip_mobile/features/chat/widgets/composer/suggestion_chips.dart';
 import 'package:bossip_mobile/shared/models/message_part.dart';
@@ -24,13 +23,6 @@ void main() {
     (tester) async {
       await tester.pumpWidget(fixture.app(const ChatScreen(sessionId: 's1')));
       await tester.pumpAndSettle();
-      fixture.container.read(pickedModelProvider('s1').notifier).state =
-          'test/chat';
-      fixture.container
-          .read(pickedVariantProvider(reasoningKey('s1', 'test/chat')).notifier)
-          .state = const Variant(
-        'high',
-      );
       fixture.container.read(pickedVideoProvider('s1').notifier).state =
           const VideoPick('video-test', '720p');
       fixture.container.read(pickedAgentProvider('s1').notifier).state = 'plan';
@@ -41,8 +33,8 @@ void main() {
       final request = fixture.api.sends.single;
       expect(request.path, '/api/agent/session/s1/prompt_async');
       expect(request.data, containsPair('text', sendSuggestion.prompt));
-      expect(request.data, containsPair('model', 'test/chat'));
-      expect(request.data, containsPair('variant', 'high'));
+      expect(request.data, isNot(contains('model')));
+      expect(request.data, isNot(contains('variant')));
       expect(request.data, containsPair('video_model', 'video-test'));
       expect(request.data, containsPair('video_resolution', '720p'));
       expect(request.data, containsPair('agent', 'plan'));

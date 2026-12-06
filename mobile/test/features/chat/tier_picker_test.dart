@@ -1,11 +1,12 @@
+import 'package:bossip_mobile/features/billing/state/billing_providers.dart';
 import 'package:bossip_mobile/features/chat/state/chat_session_controller.dart';
 import 'package:bossip_mobile/features/chat/state/config_providers.dart';
-import 'package:bossip_mobile/features/chat/utils/reasoning.dart';
 import 'package:bossip_mobile/features/chat/widgets/composer/picker_sheets.dart';
 import 'package:bossip_mobile/shared/api/auth_store.dart';
 import 'package:bossip_mobile/shared/appearance/tokens.dart';
 import 'package:bossip_mobile/shared/i18n/i18n.dart';
 import 'package:bossip_mobile/shared/models/app_config.dart';
+import 'package:bossip_mobile/shared/models/billing.dart';
 import 'package:bossip_mobile/shared/models/auth_user.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -130,7 +131,6 @@ class _Auth extends AuthController {
 
 Future<ProviderContainer> _open(
   WidgetTester tester, {
-  required bool video,
   String role = 'user',
   AppConfig config = _config,
 }) async {
@@ -157,21 +157,13 @@ Future<ProviderContainer> _open(
             return Scaffold(
               body: Center(
                 child: ElevatedButton(
-                  onPressed: () => video
-                      ? showVideoTierPicker(
-                          context,
-                          ref,
-                          sessionKey: 's1',
-                          currentModel: null,
-                          currentResolution: null,
-                        )
-                      : showChatTierPicker(
-                          context,
-                          ref,
-                          sessionKey: 's1',
-                          currentModel: null,
-                          currentVariant: null,
-                        ),
+                  onPressed: () => showVideoTierPicker(
+                    context,
+                    ref,
+                    sessionKey: 's1',
+                    currentModel: null,
+                    currentResolution: null,
+                  ),
                   child: const Text('open'),
                 ),
               ),
@@ -187,41 +179,10 @@ Future<ProviderContainer> _open(
 }
 
 void main() {
-  testWidgets('chat tiers show the resolved model and the default is checked', (
-    tester,
-  ) async {
-    await _open(tester, video: false);
-    expect(find.text('Deep'), findsOneWidget);
-    expect(find.text('Qwen3.8 Max'), findsOneWidget);
-    final pro = tester.widget<ListTile>(
-      find.ancestor(of: find.text('Pro'), matching: find.byType(ListTile)),
-    );
-    expect(pro.trailing, isA<Icon>());
-    // Nobody but an admin sees the catalogue behind the tiers.
-    expect(find.text('More models…'), findsNothing);
-  });
-
-  testWidgets('a chat tier picks its model and its strength in one tap', (
-    tester,
-  ) async {
-    final container = await _open(tester, video: false);
-    await tester.tap(find.text('Deep'));
-    await tester.pumpAndSettle();
-
-    expect(container.read(pickedModelProvider('s1')), 'openai/qwen3.8-max');
-    expect(
-      container.read(
-        pickedVariantProvider(reasoningKey('s1', 'openai/qwen3.8-max')),
-      ),
-      const Variant('xhigh'),
-    );
-    expect(find.byType(ListTile), findsNothing);
-  });
-
   testWidgets('a single-resolution video tier picks the pair outright', (
     tester,
   ) async {
-    final container = await _open(tester, video: true);
+    final container = await _open(tester);
     // Deployment wording wins over the UI's; the description and model show.
     expect(find.text('高清'), findsOneWidget);
     expect(find.text('画质优先 · SD 1080p Pro'), findsOneWidget);
@@ -238,7 +199,7 @@ void main() {
   testWidgets(
     'a multi-resolution video tier asks, with the price beside each',
     (tester) async {
-      final container = await _open(tester, video: true);
+      final container = await _open(tester);
       await tester.tap(find.text('Medium'));
       await tester.pumpAndSettle();
       expect(find.text('720p · 0.60 credits/s'), findsOneWidget);
@@ -251,17 +212,6 @@ void main() {
       expect(pick?.resolution, '1080p');
     },
   );
-
-  testWidgets('an admin can reach the catalogue behind the tiers', (
-    tester,
-  ) async {
-    await _open(tester, video: false, role: 'admin');
-    await tester.tap(find.text('More models…'));
-    await tester.pumpAndSettle();
-    // The plain model picker, with every model by name.
-    expect(find.text('Switch model'), findsOneWidget);
-    expect(find.text('Gemini 3.8 Flash'), findsOneWidget);
-  });
 
   testWidgets(
     'professional video uses Fast Standard and sends Budget HD to the HD route',
@@ -290,7 +240,7 @@ void main() {
           ],
         },
       });
-      final container = await _open(tester, video: true, config: config);
+      final container = await _open(tester, config: config);
       expect(
         tester
             .widgetList<ChoiceChip>(find.byType(ChoiceChip))
@@ -306,9 +256,7 @@ void main() {
     },
   );
 
-  test('tier resolution helpers', () {
-    expect(activeChatTier(_config, 'openai/qwen3.8-flash'), 'low');
-    expect(activeChatTier(_config, 'openai/deepseek-v4-pro'), isNull);
+  test('video tier resolution helpers', () {
     expect(activeVideoTier(_config, 'wan3.0-video', '720p'), 'medium');
     expect(activeVideoTier(_config, 'wan3.0-video', '1080p'), 'medium');
     // Outside the tier's resolutions is not the tier any more.

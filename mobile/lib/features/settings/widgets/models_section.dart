@@ -4,11 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/appearance/type_scale.dart';
 import '../../../shared/i18n/i18n.dart';
-import '../../../shared/models/app_config.dart';
 import '../../../shared/models/json.dart';
 import '../api/settings_api.dart';
 
-/// Model defaults (web `ModelsPage`): default model + default agent pickers,
+/// Default agent (web `ModelsPage`),
 /// persisted via `PUT /api/auth/me/preferences`.
 class ModelsSection extends ConsumerWidget {
   const ModelsSection({super.key});
@@ -21,58 +20,11 @@ class ModelsSection extends ConsumerWidget {
     final config = ref.watch(settingsConfigProvider).valueOrNull;
     final agents = ref.watch(settingsAgentsProvider).valueOrNull ?? const [];
 
-    final defaultModel = asString(prefs['default_model']) ?? '';
     final defaultAgent =
         asString(prefs['default_agent']) ?? config?.defaultAgent ?? 'build';
-    final imageProvider =
-        asString(prefs['image_generation_provider']) ?? 'default';
-    final imageOptions =
-        config?.imageProviders ?? const <ImageProviderOption>[];
-    final imageLabel =
-        imageOptions
-            .where((option) => option.id == imageProvider)
-            .firstOrNull
-            ?.name ??
-        imageProvider;
-
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        _pickerRow(
-          context,
-          ref,
-          t,
-          title: i18n.t('settings:models.imageProvider'),
-          hint: i18n.t('settings:models.imageProviderHint'),
-          value: imageLabel,
-          options: [
-            for (final option in imageOptions)
-              if (option.available) (option.id, option.name),
-          ],
-          selected: imageProvider,
-          onPick: (id) =>
-              _update(context, ref, {'image_generation_provider': id}),
-        ),
-        const SizedBox(height: 10),
-        _pickerRow(
-          context,
-          ref,
-          t,
-          title: i18n.t('settings:models.defaultModel'),
-          hint: i18n.t('settings:models.defaultModelHint'),
-          value: defaultModel.isEmpty
-              ? i18n.t('settings:models.platformDefault')
-              : config?.byId(defaultModel)?.name ?? defaultModel,
-          options: [
-            ('', i18n.t('settings:models.platformDefault')),
-            for (final m in config?.models ?? const <ModelInfo>[])
-              (m.id, m.name),
-          ],
-          selected: defaultModel,
-          onPick: (id) =>
-              _update(context, ref, {'default_model': id.isEmpty ? null : id}),
-        ),
-        const SizedBox(height: 10),
         _pickerRow(
           context,
           ref,

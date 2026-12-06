@@ -61,8 +61,6 @@ class DishImportSheet extends ConsumerStatefulWidget {
     required this.hasMaterials,
     this.replaceSame,
     this.settings,
-    this.modelLabel,
-    this.resultLabel,
     this.retry,
     this.showImages = false,
   });
@@ -74,8 +72,6 @@ class DishImportSheet extends ConsumerStatefulWidget {
   final bool showImages;
   final bool Function()? replaceSame;
   final Widget Function(VoidCallback refresh)? settings;
-  final String Function()? modelLabel;
-  final String Function(ProductionDishRecognition)? resultLabel;
 
   @override
   ConsumerState<DishImportSheet> createState() => _DishImportSheetState();
@@ -90,7 +86,6 @@ class _DishImportSheetState extends ConsumerState<DishImportSheet> {
   final _selected = <_DishRow>{};
   int _priceRevision = 0;
   Object? _error;
-  String? _usedModel;
 
   bool get _replaceSame => widget.replaceSame?.call() ?? false;
 
@@ -137,7 +132,6 @@ class _DishImportSheetState extends ConsumerState<DishImportSheet> {
           ? await widget.retry?.call()
           : await widget.recognize(source);
       if (mounted && result != null) {
-        _usedModel = widget.resultLabel?.call(result);
         _preview(result.dishes);
       }
     } catch (error) {
@@ -282,10 +276,6 @@ class _DishImportSheetState extends ConsumerState<DishImportSheet> {
                 label: Text(text('paste')),
               ),
             ] else ...[
-              if (widget.modelLabel != null)
-                Text(
-                  '${i18n.t('light:production.settingControls.textTier')} · ${widget.modelLabel!()}',
-                ),
               if (widget.settings != null)
                 widget.settings!(() {
                   if (mounted) setState(() => _error = null);
@@ -330,10 +320,6 @@ class _DishImportSheetState extends ConsumerState<DishImportSheet> {
                 ),
             ],
           ] else ...[
-            if (_usedModel != null && _images)
-              Text(
-                '${i18n.t('light:production.settingControls.textTier')} · ${_usedModel!}',
-              ),
             Text(
               text(
                 rows.isEmpty ? 'empty' : 'count',

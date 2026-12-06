@@ -18,7 +18,6 @@ import '../../../shared/widgets/toast.dart';
 import '../../../shared/ws/ws_client.dart';
 import '../api/assistant_api.dart';
 import '../api/chat_api.dart';
-import '../utils/reasoning.dart';
 import 'config_providers.dart';
 import 'effect_ack.dart';
 import 'pending_store.dart';
@@ -540,8 +539,7 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
   }
 
   /// Optimistic send (web `useSendChat`): tmp message + busy + prompt_async.
-  /// Model/agent/reasoning come from the per-session picks, falling back to
-  /// the session's own values.
+  /// The agent and video pair retain their per-session picks.
   ///
   /// Rethrows on rejection so the composer knows the send never happened and
   /// can keep the draft. Swallowing it here left an empty box that read as
@@ -552,18 +550,8 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
     String? clientId,
     Map<String, dynamic>? voiceMessage,
   }) async {
-    final picked = ref.read(pickedModelProvider(_sessionId));
-    final tier = productChatChoice(
-      ref.read(appConfigProvider).valueOrNull,
-      picked: picked,
-      sessionModel: state.session?.model,
-    );
-    final model = tier?.model ?? picked;
     final agent =
         ref.read(pickedAgentProvider(_sessionId)) ?? state.session?.agent;
-    final variant = tier == null
-        ? _reasoningValue(model)
-        : Variant(tier.variant);
     final video = ref.read(pickedVideoProvider(_sessionId));
     final cmid = clientId ?? makeClientId();
     final stream = ref.read(chatStreamProvider.notifier);
@@ -606,9 +594,6 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
             clientMessageId: cmid,
             voiceAssetId: voiceMessage?['asset_id'] as String?,
             agent: agent,
-            model: model,
-            modelSelected: picked != null,
-            variant: variant,
             videoModel: video?.modelId,
             videoResolution: video?.resolution,
             attachments: attachments,
@@ -647,24 +632,6 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
           .error(errorText(ref.read(i18nProvider), error));
       rethrow;
     }
-  }
-
-  /// The reasoning field for the next prompt: the unsent pick for this
-  /// conversation/model pair, resolved against what the session stores.
-  Variant? _reasoningValue(String? pickedModel) {
-    final config = ref.read(appConfigProvider).valueOrNull;
-    final session = state.session;
-    final modelId = activeModelId(
-      picked: pickedModel,
-      sessionModel: session?.model,
-      defaultModel: config?.defaultModel,
-    );
-    return resolveReasoning(
-      model: config?.byId(modelId),
-      sessionModel: session?.model,
-      sessionVariant: session?.variant,
-      pick: ref.read(pickedVariantProvider(reasoningKey(_sessionId, modelId))),
-    ).value;
   }
 
   /// Re-read the session row (task state, status) without entering the
@@ -750,10 +717,6 @@ final chatSessionProvider =
 
 /// Unsent per-session model pick (web `stores/model-choice.ts`); null means
 /// "keep the session's model".
-final pickedModelProvider = StateProvider.family<String?, String>(
-  (ref, sessionId) => null,
-);
-
 /// A video model and the resolution chosen with it (web
 /// `stores/video-model-choice.ts`). The pair travels together because neither
 /// means anything alone: a model's tiers are its own, and the same "720p"
@@ -769,11 +732,4 @@ class VideoPick {
 /// records". No default is substituted here — for video that pin costs money.
 final pickedVideoProvider = StateProvider.family<VideoPick?, String>(
   (ref, sessionId) => null,
-);
-
-/// Unsent reasoning pick, keyed by [reasoningKey] — a conversation *and* a
-/// model. A null state means nothing was picked for that pair, which is not
-/// the same as picking "default" (see [Variant]).
-final pickedVariantProvider = StateProvider.family<Variant?, String>(
-  (ref, key) => null,
 );

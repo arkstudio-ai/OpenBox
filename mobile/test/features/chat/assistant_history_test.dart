@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:bossip_mobile/features/billing/state/billing_providers.dart';
 import 'package:bossip_mobile/features/chat/api/assistant_api.dart';
 import 'package:bossip_mobile/features/chat/assistant_screen.dart';
 import 'package:bossip_mobile/features/chat/state/assistant_controller.dart';
@@ -10,6 +11,7 @@ import 'package:bossip_mobile/shared/api/providers.dart';
 import 'package:bossip_mobile/shared/appearance/tokens.dart';
 import 'package:bossip_mobile/shared/i18n/i18n.dart';
 import 'package:bossip_mobile/shared/models/app_config.dart';
+import 'package:bossip_mobile/shared/models/billing.dart';
 import 'package:bossip_mobile/shared/ws/ws_client.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -160,6 +162,13 @@ void main() {
         return ProviderContainer(
           overrides: [
             prefsProvider.overrideWithValue(prefs),
+            billingBalanceProvider.overrideWith(
+              (ref) async => const CreditBalance(
+                workspaceId: 'workspace',
+                mode: 'off',
+                balance: '0',
+              ),
+            ),
             wsClientProvider.overrideWithValue(ws),
             assistantScopeProvider.overrideWithValue(scope),
             assistantApiProvider(
@@ -222,9 +231,7 @@ void main() {
       expect(find.text('广西北海'), findsOneWidget);
 
       // The assistant claims the turn: the server's copy takes the bubble's place.
-      backend.newer.add(
-        _message('m05', 'user', '广西北海', clientMessageId: 'c1'),
-      );
+      backend.newer.add(_message('m05', 'user', '广西北海', clientMessageId: 'c1'));
       // Not awaited: the read runs on the test clock, advanced by pumping.
       unawaited(controller.refresh());
       await settle();
@@ -253,6 +260,13 @@ void main() {
         return ProviderContainer(
           overrides: [
             prefsProvider.overrideWithValue(prefs),
+            billingBalanceProvider.overrideWith(
+              (ref) async => const CreditBalance(
+                workspaceId: 'workspace',
+                mode: 'off',
+                balance: '0',
+              ),
+            ),
             wsClientProvider.overrideWithValue(ws),
             assistantScopeProvider.overrideWithValue(scope),
             assistantApiProvider(

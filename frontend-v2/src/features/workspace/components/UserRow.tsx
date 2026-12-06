@@ -92,5 +92,6 @@ export function UserRow({ sessionCount }: UserRowProps) {
 function ResellerMenuEntry({ onSelect }: { onSelect: () => void }) {
   const profile = useResellerProfile()
   const { t, ready } = useTranslation("reseller", { useSuspense: false })
-  return ready && profile.data?.role === "admin" ? <MenuItem onClick={onSelect}>{t("title")}</MenuItem> : null
+  if (!ready || !profile.data) return null
+  return <MenuItem onClick={onSelect}>{t(profile.data.role === "sales" ? "salesTitle" : "title")}</MenuItem>
 }

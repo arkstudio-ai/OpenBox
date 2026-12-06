@@ -17,6 +17,7 @@ export function CouponCreator({
   const [scope, setScope] = useState<"subscription" | "topup">("subscription")
   const [plan, setPlan] = useState("pro")
   const [issuer, setIssuer] = useState("")
+  const [discount, setDiscount] = useState("")
   const command = useResellerCommand<ResellerCoupon>()
   const validDays = Math.max(
     1,
@@ -26,12 +27,15 @@ export function CouponCreator({
     profile.role === "sales"
       ? profile.max_discount_bps
       : (sales?.find((person) => person.id === issuer)?.max_discount_bps ?? 9999)
+  const discountBps = Math.round(Number(discount) * 100)
+  const overLimit = discountBps > limit
 
   return (
     <form
       className="border-hair bg-card grid gap-4 rounded-2xl border p-4 sm:p-5"
       onSubmit={(event) => {
         event.preventDefault()
+        if (overLimit) return
         const fields = new FormData(event.currentTarget)
         const days = Number(fields.get("days"))
         void command
@@ -40,7 +44,7 @@ export function CouponCreator({
             body: {
               scope,
               plan_id: scope === "subscription" ? plan : null,
-              discount_bps: Math.round(Number(fields.get("discount")) * 100),
+              discount_bps: discountBps,
               expires_at: new Date(
                 Math.min(Date.now() + days * 86400000, new Date(profile.contract_ends_at).getTime()),
               ).toISOString(),
@@ -75,6 +79,9 @@ export function CouponCreator({
             name="discount"
             type="number"
             inputMode="decimal"
+            value={discount}
+            onChange={(event) => setDiscount(event.target.value)}
+            aria-invalid={overLimit}
             min={scope === "topup" ? 5 : 0.01}
             max={Math.min(limit, scope === "topup" ? 4900 : 9999) / 100}
             step="0.01"
@@ -111,10 +118,15 @@ export function CouponCreator({
       {profile.role === "sales" && (
         <p className="text-n600 text-xs">{t("discountLimit", { value: limit / 100 })}</p>
       )}
+      {overLimit && (
+        <p role="alert" className="text-danger text-sm">
+          {t("errors.RESELLER_COUPON_SALES_LIMIT")}
+        </p>
+      )}
       <button
         type="submit"
         className={actionClass + " justify-self-start"}
-        disabled={command.isPending || limit === 0}
+        disabled={command.isPending || limit === 0 || overLimit}
       >
         {t("issueCoupon")}
       </button>

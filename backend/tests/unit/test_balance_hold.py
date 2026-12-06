@@ -105,7 +105,7 @@ async def test_only_enforce_refuses_and_resubmits_are_not_charged_again(monkeypa
             pass
     # Unknown price keeps the old rule: a positive balance is enough.
     async with get_db_session() as db:
-        (await db.get(CreditBalance, (await _wid(sid)))).balance = Decimal("60")
+        (await db.get(CreditBalance, (await _wid(sid), "video"))).balance = Decimal("60")
     async with media.hold_for_submit(sid, credits=None, step="视频生成"):
         pass
 

@@ -68,7 +68,7 @@ async def _events(wid):
     async with get_db_session() as db:
         events = (await db.execute(select(UsageEvent).where(UsageEvent.workspace_id == wid))).scalars().all()
         ledger = (await db.execute(select(CreditLedger).where(CreditLedger.workspace_id == wid))).scalars().all()
-        balance = await db.get(CreditBalance, wid)
+        balance = await db.get(CreditBalance, (wid, "video"))
     return events, ledger, balance.balance
 
 
@@ -80,6 +80,7 @@ async def test_shadow_records_without_charging_and_is_idempotent(monkeypatch):
     assert first == second == Decimal("0.045")
     events, ledger, balance = await _events(wid)
     assert len(events) == 1 and events[0].status == "shadow" and events[0].kind == "video_compose"
+    assert events[0].meter == "video"
     assert events[0].tokens["seconds_billed"] == 60 and events[0].model_id == "ims-compose-720p"
     assert events[0].cost_credits == Decimal("0.03")
     assert ledger == [] and balance == Decimal("5")

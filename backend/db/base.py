@@ -125,6 +125,7 @@ async def ensure_engine(config: Any) -> AsyncEngine:
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
         await connection.run_sync(_upgrade_desktop_billing_columns)
+        await connection.run_sync(_upgrade_desktop_billing_meters)
         await connection.run_sync(_upgrade_desktop_skill_store_columns)
         await connection.run_sync(_upgrade_desktop_trajectory_columns)
         await connection.run_sync(_retire_desktop_trajectory_tables)
@@ -378,6 +379,30 @@ def _upgrade_desktop_billing_columns(connection) -> None:
             "SELECT order_id, order_id, workspace_id, plan_id, cycle, plan, starts_at, ends_at FROM billing_subscriptions_legacy"
         )
         connection.exec_driver_sql("DROP TABLE billing_subscriptions_legacy")
+
+
+def _upgrade_desktop_billing_meters(connection) -> None:
+    """Retrofit accounts on Desktop, where startup uses create_all instead of Alembic."""
+    from db.models.billing import CreditBalance
+
+    inspector = sa.inspect(connection)
+    with connection.begin_nested():
+        balance_columns = {column["name"] for column in inspector.get_columns("credit_balances")}
+        if "meter" not in balance_columns:
+            connection.exec_driver_sql("ALTER TABLE credit_balances RENAME TO credit_balances_legacy")
+            CreditBalance.__table__.create(connection)
+            connection.exec_driver_sql(
+                "INSERT INTO credit_balances (workspace_id, balance, updated_at) "
+                "SELECT workspace_id, balance, updated_at FROM credit_balances_legacy"
+            )
+            connection.exec_driver_sql("DROP TABLE credit_balances_legacy")
+        for table in ("credit_ledger", "usage_events"):
+            columns = {column["name"] for column in inspector.get_columns(table)}
+            if "meter" not in columns:
+                connection.exec_driver_sql(
+                    f"ALTER TABLE {table} ADD COLUMN meter VARCHAR(5) NOT NULL DEFAULT 'video' "
+                    "CHECK (meter IN ('video', 'gpt'))"
+                )
 
 
 #: Message-centre additions to ``notifications`` (migration a1c2e3b4d5f6).
@@ -678,9 +703,9 @@ _READINESS_SCHEMA: dict[str, frozenset[str]] = {
         "next_run_at", "lease_owner", "lease_until", "purchase_kind", "purchase_started_at",
         "purchase_baseline", "created_at", "updated_at",
     }),
-    "credit_balances": frozenset({"workspace_id", "balance", "updated_at"}),
-    "usage_events": frozenset({"id", "workspace_id", "message_id", "tokens", "credits", "status", "pricing"}),
-    "credit_ledger": frozenset({"id", "workspace_id", "idempotency_key", "amount", "balance_after"}),
+    "credit_balances": frozenset({"workspace_id", "meter", "balance", "updated_at"}),
+    "usage_events": frozenset({"id", "workspace_id", "meter", "message_id", "tokens", "credits", "status", "pricing"}),
+    "credit_ledger": frozenset({"id", "workspace_id", "meter", "idempotency_key", "amount", "balance_after"}),
     "payment_orders": frozenset({"id", "workspace_id", "user_id", "request_key", "provider_payment_id", "credits", "status", "kind", "product", "cancelled_at", "cancellation_reason"}),
     "billing_subscriptions": frozenset({"id", "order_id", "workspace_id", "plan_id", "cycle", "plan", "starts_at", "ends_at", "cancelled_at"}),
     "payment_order_requests": frozenset({"workspace_id", "request_key", "order_id"}),

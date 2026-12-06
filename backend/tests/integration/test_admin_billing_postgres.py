@@ -35,7 +35,7 @@ async def test_parallel_credit_retries_and_distinct_grants(postgres):
     result = await asyncio.gather(*operations)
     assert sum(not row['replayed'] for row in result) == 7
     async with get_db_session() as db:
-        assert (await db.get(CreditBalance, wid)).balance == Decimal('6.123462')
+        assert (await db.get(CreditBalance, (wid, "video"))).balance == Decimal('6.123462')
         assert await db.scalar(select(func.count()).select_from(CreditLedger).where(CreditLedger.workspace_id == wid)) == 7
         assert await db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.workspace_id == wid)) == 7
 
@@ -54,4 +54,4 @@ async def test_parallel_subscription_grants_are_contiguous_and_retry_safe(postgr
         terms = list(await db.scalars(select(BillingSubscription).where(BillingSubscription.workspace_id == wid).order_by(BillingSubscription.starts_at)))
         assert len(terms) == 4
         assert all(utc(left.ends_at) == utc(right.starts_at) for left, right in zip(terms, terms[1:]))
-        assert (await db.get(CreditBalance, wid)).balance == Decimal('280')
+        assert (await db.get(CreditBalance, (wid, "video"))).balance == Decimal('280')

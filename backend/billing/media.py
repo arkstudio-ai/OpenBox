@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, AsyncIterator
 
+from billing.meter import meter_for_usage
 from billing.pricing import PRECISION, catalogue, cost_fx, cost_snapshot
 from billing.service import BillingError, billing_mode, lock_balance, post_ledger
 
@@ -624,7 +625,7 @@ async def settle_locked(db, account, *, key: str, workspace_id: str, user_id: st
         id=generate_id("usage"), idempotency_key=key, workspace_id=workspace_id,
         user_id=user_id, session_id=session_id or "", message_id=None,
         session_title=title or (session.title if session and session.title else default_title),
-        model_id=price.model_id, kind=kind, tokens=tokens, total_tokens=0,
+        model_id=price.model_id, kind=kind, meter=meter_for_usage(kind), tokens=tokens, total_tokens=0,
         credits=price.credits, cost_credits=price.cost, status=status, pricing=price.snapshot,
         created_at=datetime.now(timezone.utc),
     )

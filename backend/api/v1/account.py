@@ -14,6 +14,7 @@ from api.v1.errors import ApiError
 from api.v1.ids import public_id
 from api.v1.public import credits_text, iso_z
 from billing import partner
+from billing.meter import VIDEO
 from db.base import get_db_session
 from db.models.billing import CreditBalance, UsageEvent
 from db.models.partner import PartnerRebate
@@ -102,7 +103,7 @@ async def me(identity: dict = Depends(require_scope("sessions:read"))):
     summary = await partner.month_summary(workspace_id, month)
     async with get_db_session() as db:
         workspace = await db.get(Workspace, workspace_id)
-        balance = await db.get(CreditBalance, workspace_id)
+        balance = await db.get(CreditBalance, (workspace_id, VIDEO))
     spec = identity.get("rate_limit") or get_config().rate_limit_api
     try:
         rate = parse_rate(spec)

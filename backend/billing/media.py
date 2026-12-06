@@ -24,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, AsyncIterator
 
-from billing.meter import meter_for_usage
+from billing.meter import GPT, VIDEO, meter_for_usage
 from billing.pricing import PRECISION, catalogue, cost_fx, cost_snapshot
 from billing.service import BillingError, billing_mode, lock_balance, post_ledger
 
@@ -592,8 +592,7 @@ async def settle(*, key: str, workspace_id: str, user_id: str, session_id: str |
     if billing_mode() == "off" or not workspace_id:
         return None
     async with get_db_session() as db:
-        account = await lock_balance(db, workspace_id)
-        return await settle_locked(db, account, key=key, workspace_id=workspace_id, user_id=user_id,
+        return await settle_locked(db, None, key=key, workspace_id=workspace_id, user_id=user_id,
                                    session_id=session_id, price=price, kind=kind, quantity_known=quantity_known,
                                    tokens=tokens, default_title=default_title, title=title)
 
@@ -611,25 +610,41 @@ async def settle_locked(db, account, *, key: str, workspace_id: str, user_id: st
     mode = billing_mode()
     if mode == "off":
         return None
-    existing = (await db.execute(select(UsageEvent).where(UsageEvent.idempotency_key == key))).scalar_one_or_none()
+    session = await db.get(Session, session_id) if session_id else None
+    meter = meter_for_usage(kind, partner=bool(session and session.api_key_id))
+    if meter == VIDEO and account is None:
+        account = await lock_balance(db, workspace_id)
+    existing = await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == key))
     if existing is not None:
         return existing.credits
-    session = await db.get(Session, session_id) if session_id else None
     if not quantity_known:
         status = "unreported"
     elif price.credits is None:
         status = "unpriced"
     else:
         status = "charged" if mode == "enforce" else "shadow"
-    event = UsageEvent(
+    values = dict(
         id=generate_id("usage"), idempotency_key=key, workspace_id=workspace_id,
         user_id=user_id, session_id=session_id or "", message_id=None,
         session_title=title or (session.title if session and session.title else default_title),
-        model_id=price.model_id, kind=kind, meter=meter_for_usage(kind), tokens=tokens, total_tokens=0,
+        model_id=price.model_id, kind=kind, meter=meter, tokens=tokens, total_tokens=0,
         credits=price.credits, cost_credits=price.cost, status=status, pricing=price.snapshot,
         created_at=datetime.now(timezone.utc),
     )
-    db.add(event)
-    if status == "charged":
-        post_ledger(db, account, amount=-price.credits, kind="usage", reference_id=event.id, key=f"usage:{event.id}")
+    if meter == GPT:
+        # A quota-only event does not lock or create a video balance.
+        if db.bind.dialect.name == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert
+        else:
+            from sqlalchemy.dialects.sqlite import insert
+        written = await db.scalar(insert(UsageEvent).values(**values)
+            .on_conflict_do_nothing(index_elements=["idempotency_key"]).returning(UsageEvent.id))
+        if written is None:
+            return await db.scalar(select(UsageEvent.credits).where(UsageEvent.idempotency_key == key))
+    else:
+        event = UsageEvent(**values)
+        db.add(event)
+        if status == "charged":
+            post_ledger(db, account, amount=-price.credits, kind="usage", reference_id=event.id,
+                        key=f"usage:{event.id}")
     return price.credits if status in ("charged", "shadow") else None

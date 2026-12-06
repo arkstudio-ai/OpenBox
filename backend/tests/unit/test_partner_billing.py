@@ -220,6 +220,12 @@ async def test_models_me_usage_and_summary(partner_config):
         await settle_generation(job, SimpleNamespace(workspace_id=wid), model_id="wan3.0-video", resolution="1080p", duration_sec=seconds)
     meter = await UsageMeter.start(model_id="openai/gemini-3.8-flash", session_id=session.id, user_id=uid)
     await meter.finish({"input": 40_000, "output": 6_000, "cache_read": 0})
+    async with get_db_session() as db:
+        # Meter tags written during 0.2 still represent legacy credit usage in a /v1 session.
+        (await db.get(UsageEvent, meter.event_id)).meter = "gpt"
+    consumer = await partner_session(uid, wid, api_key_id=None)
+    quota = await UsageMeter.start(model_id="gpt-5.6-luna", session_id=consumer.id, user_id=uid)
+    await quota.finish({"input": 1000, "output": 100})
     async with v1_client(identity) as http:
         models = await http.get("/models")
         assert models.status_code == 200, models.text

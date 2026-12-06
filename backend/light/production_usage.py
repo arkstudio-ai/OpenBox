@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from sqlalchemy import select, text
 
 from billing import media, pricing
+from billing.gpt_quota import GPTQuotaExceeded
 from billing.service import BillingError, billing_mode
 from db.base import get_db_session
 from db.models.billing import UsageEvent
@@ -14,6 +15,8 @@ from light.mode import LightError
 
 
 def billing_error(exc: BillingError) -> LightError:
+    if isinstance(exc, GPTQuotaExceeded):
+        return LightError(exc.code, str(exc), 402, reset_at=exc.reset_at)
     return LightError(exc.code, str(exc), 402 if exc.code == "INSUFFICIENT_CREDITS" else 503)
 
 

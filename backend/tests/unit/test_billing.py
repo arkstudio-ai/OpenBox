@@ -147,14 +147,14 @@ async def fund(user):
 
 async def test_shadow_enforce_duplicate_settlement_and_snapshot(account, payment_adapter, monkeypatch):
     user, session = account
-    shadow = await UsageMeter.start(model_id=session.model, session_id=session.id, user_id=user["id"])
+    shadow = await UsageMeter.start(model_id=session.model, session_id=session.id, user_id=user["id"], kind="asset_description")
     amount = await shadow.finish({"input": 1000, "output": 100})
     assert amount == Decimal("0.00032")
     async with get_db_session() as db:
         assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == 0
     await fund(user)
     monkeypatch.setenv("BILLING_MODE", "enforce")
-    meter = await UsageMeter.start(model_id=session.model, session_id=session.id, user_id=user["id"])
+    meter = await UsageMeter.start(model_id=session.model, session_id=session.id, user_id=user["id"], kind="asset_description")
     # Reloading the tariff during a call must not change that call's price.
     monkeypatch.setenv("BILLING_RATES_FILE", "/nonexistent/changed-after-call.json")
     assert await meter.finish({"input": 1000, "output": 100}) == amount
@@ -171,11 +171,11 @@ async def test_insufficient_balance_and_missing_provider_usage(account, monkeypa
     user, session = account
     monkeypatch.setenv("BILLING_MODE", "enforce")
     with pytest.raises(BillingError, match="积分不足"):
-        await UsageMeter.start(model_id=session.model, session_id=session.id)
+        await UsageMeter.start(model_id=session.model, session_id=session.id, kind="asset_description")
     with pytest.raises(BillingError, match="verified"):
-        await UsageMeter.start(model_id="unknown", session_id=session.id)
+        await UsageMeter.start(model_id="unknown", session_id=session.id, kind="asset_description")
     monkeypatch.setenv("BILLING_MODE", "shadow")
-    meter = await UsageMeter.start(model_id=session.model, session_id=session.id)
+    meter = await UsageMeter.start(model_id=session.model, session_id=session.id, kind="asset_description")
     await meter.finish(None)
     async with get_db_session() as db:
         row = await db.get(UsageEvent, meter.event_id)
@@ -445,7 +445,7 @@ async def test_usage_date_filter_includes_the_whole_local_day_and_updates_totals
         ("2026-09-05T16:00:00+00:00", 8),
     ]
     for moment, tokens in moments:
-        meter = await UsageMeter.start(model_id=session.model, session_id=session.id)
+        meter = await UsageMeter.start(model_id=session.model, session_id=session.id, kind="asset_description")
         await meter.finish({"input": tokens})
         async with get_db_session() as db:
             event = await db.get(UsageEvent, meter.event_id)

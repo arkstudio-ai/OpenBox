@@ -295,6 +295,7 @@ async def _complete(ctx: ToolContext, *, model: str, frames: list[str], duration
     import litellm
 
     from agent.llm import _get_provider_kwargs
+    from billing.meter import GPT
     from billing.pricing import normalize_usage
     from billing.service import UsageMeter
 
@@ -351,7 +352,7 @@ async def _complete(ctx: ToolContext, *, model: str, frames: list[str], duration
             except asyncio.CancelledError:
                 await settlement
                 raise
-    return text, usage or {}, credits
+    return text, usage or {}, None if getattr(meter, "meter", None) == GPT else credits
 
 
 # ── job plumbing ─────────────────────────────────────────────────────────────
@@ -742,8 +743,11 @@ async def _analysis_failure(vp, job, exc, title) -> ToolResult:
         detail = "画面分析服务暂未返回结果，已完成的视频素材会保留。"
     if can_retry:
         detail += f' 用户确认重试后，只调用 video_analyze(action="retry", job_id="{job.id}")，沿用原分析模型。'
+    from billing.gpt_quota import GPTQuotaExceeded
+    quota = {"code": exc.code, "reset_at": exc.reset_at} if isinstance(exc, GPTQuotaExceeded) else {}
     return ToolResult(title=title, output=detail,
-                      metadata={"job_id": job.id, "status": "failed", "model": job.model, "retryable": can_retry})
+                      metadata={"job_id": job.id, "status": "failed", "model": job.model, "retryable": can_retry,
+                                **quota})
 
 
 def _public(exc: Exception) -> str:

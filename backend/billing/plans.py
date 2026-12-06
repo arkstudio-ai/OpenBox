@@ -18,6 +18,8 @@ class Plan(BaseModel):
     #: Welcome credits posted once when a workspace is created (billing/signup_gift.py);
     #: 0 disables the gift. Only the free plan is read.
     signup_gift_credits: Decimal = Field(default=Decimal("0"), ge=0)
+    gpt_weekly_allowance: Decimal = Field(default=Decimal("0"), ge=0)
+    gpt_lifetime_allowance: Decimal = Field(default=Decimal("0"), ge=0)
 
     @model_validator(mode="after")
     def validate_prices(self):
@@ -59,6 +61,11 @@ class PlanCatalog(BaseModel):
         if sorted(plan.id for plan in self.plans) != ["free", "max", "pro"]:
             raise ValueError("Exactly one free, pro and max plan is required")
         return self
+
+    def public(self) -> dict:
+        return self.model_dump(mode="json", exclude={
+            "plans": {"__all__": {"gpt_weekly_allowance", "gpt_lifetime_allowance"}},
+        })
 
     def plan(self, plan_id: str) -> Plan:
         return next(plan for plan in self.plans if plan.id == plan_id)

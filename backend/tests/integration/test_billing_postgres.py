@@ -4,6 +4,7 @@ Enable with BILLING_TEST_POSTGRES_URL. This never writes application tables.
 """
 import asyncio
 import os
+from datetime import datetime, timedelta, timezone
 from importlib import import_module
 from decimal import Decimal
 from uuid import uuid4
@@ -16,6 +17,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import db.base as base
+from billing.gpt_quota import GPTQuotaExceeded, quota_for_workspace
 from billing.payments import settle_payment
 from billing.plans import plan_catalog
 from billing.providers import PaidReceipt
@@ -28,6 +30,7 @@ from session.session import create_session
 
 
 METER_MIGRATION = import_module("db.migrations.versions.rm02a1b2c3d4_billing_meter")
+QUOTA_MIGRATION = import_module("db.migrations.versions.rm03a1b2c3d4_gpt_quota_index")
 
 
 def create_migrated_schema(connection):
@@ -46,6 +49,7 @@ def create_migrated_schema(connection):
         import_module("db.migrations.versions.f8b3d6a1c092_admin_subscription_management").upgrade()
         import_module("db.migrations.versions.pd17c8d9e0f1_pricing_rules").upgrade()
         METER_MIGRATION.upgrade()
+        QUOTA_MIGRATION.upgrade()
 
 
 @pytest.fixture
@@ -96,7 +100,7 @@ async def test_concurrent_receipts_and_usage_have_no_lost_or_duplicate_credits(p
     receipt = PaidReceipt(order_id=order.id, payment_id="one-payment", amount_fen=1000, currency="CNY", status="paid")
     receipts = await asyncio.gather(*(settle_payment("test", receipt) for _ in range(12)))
     assert sum(not result["duplicate"] for result in receipts) == 1
-    meters = await asyncio.gather(*(UsageMeter.start(model_id=session.model, session_id=session.id) for _ in range(12)))
+    meters = await asyncio.gather(*(UsageMeter.start(model_id=session.model, session_id=session.id, kind="asset_description") for _ in range(12)))
     await asyncio.gather(*(meter.finish({"input": 1000, "output": 100}) for meter in meters))
     # Concurrent re-delivery of the same usage must also be idempotent.
     await asyncio.gather(*(meters[0].finish({"input": 1000, "output": 100}) for _ in range(12)))
@@ -112,11 +116,12 @@ async def test_meter_migration_preserves_existing_rows_through_round_trip(postgr
     order = await order_for(user)
     await settle_payment("test", PaidReceipt(order_id=order.id, payment_id="meter-payment",
         amount_fen=1000, currency="CNY", status="paid"))
-    meter = await UsageMeter.start(model_id=session.model, session_id=session.id)
+    meter = await UsageMeter.start(model_id=session.model, session_id=session.id, kind="asset_description")
     await meter.finish({"input": 1000, "output": 100})
 
     def check_cycle(connection):
         with Operations.context(MigrationContext.configure(connection)):
+            QUOTA_MIGRATION.downgrade()
             METER_MIGRATION.downgrade()
 
             def snapshot():
@@ -142,30 +147,65 @@ async def test_meter_migration_preserves_existing_rows_through_round_trip(postgr
                 METER_MIGRATION.downgrade()
                 assert snapshot() == old
             METER_MIGRATION.upgrade()
+            QUOTA_MIGRATION.upgrade()
 
     async with base._engine.begin() as connection:
         await connection.run_sync(check_cycle)
 
 
-async def test_chat_tags_gpt_but_only_debits_video_and_meters_lock_separately(postgres):
+async def test_weekly_gpt_quota_blocks_new_work_but_settles_in_flight_and_keeps_video(postgres, monkeypatch):
     _, session = await new_account()
-    meter = await UsageMeter.start(model_id=session.model, session_id=session.id)
-    charged = await meter.finish({"input": 1000, "output": 100})
+    boundary = datetime(2027, 1, 3, 16, tzinfo=timezone.utc)  # Monday, Beijing
+    clock = [boundary - timedelta(seconds=1)]
+    monkeypatch.setattr("billing.service.now", lambda: clock[0])
+    plan = plan_catalog().plan("pro").model_copy(update={"gpt_weekly_allowance": Decimal("0.00032")})
+    async with base.get_db_session() as db:
+        db.add(BillingSubscription(workspace_id=session.workspace_id, plan_id=plan.id, cycle="monthly",
+            plan=plan.model_dump(mode="json"), starts_at=boundary - timedelta(days=20),
+            ends_at=boundary + timedelta(days=10)))
+        video = await lock_balance(db, session.workspace_id)
+        await ensure_period_allowance(db, video, clock[0])
+
+    args = {"model_id": session.model, "session_id": session.id}
+    video_meter = await UsageMeter.start(**args, kind="asset_description")
+    charged_video = await video_meter.finish({"input": 1000, "output": 100})
+    first = await UsageMeter.start(**args)
+    in_flight = await UsageMeter.start(**args)
+    charged_gpt = await first.finish({"input": 1000, "output": 100})
+    with pytest.raises(GPTQuotaExceeded) as failure:
+        await UsageMeter.start(**args)
+    assert failure.value.code == "GPT_QUOTA_EXHAUSTED"
+    assert failure.value.reset_at == boundary.isoformat()
+    results = await asyncio.gather(*(in_flight.finish({"input": 1000, "output": 100}) for _ in range(12)))
+    assert results == [charged_gpt] * 12
 
     async with base.get_db_session() as db:
-        event = await db.get(UsageEvent, meter.event_id)
-        assert event.meter == "gpt"
-        debit = await db.scalar(select(CreditLedger).where(CreditLedger.reference_id == event.id))
-        assert debit.meter == "video"
-        assert debit.amount == -charged
+        video = await db.get(CreditBalance, (session.workspace_id, "video"))
+        assert video.balance == plan.credits - charged_video
+        assert await db.get(CreditBalance, (session.workspace_id, "gpt")) is None
+        assert await db.scalar(select(func.count()).select_from(CreditLedger).where(
+            CreditLedger.reference_id.in_((first.event_id, in_flight.event_id)))) == 0
+        quota = await quota_for_workspace(db, session.workspace_id, clock[0])
+        assert quota.used == charged_gpt * 2
+        assert quota.public() == {"used_percent": 100, "reset_at": boundary}
+    clock[0] = boundary
+    assert await UsageMeter.start(**args) is not None
+    async with base.get_db_session() as db:
+        quota = await quota_for_workspace(db, session.workspace_id, clock[0])
+        assert quota.public()["used_percent"] == 0
+
+
+async def test_separate_meter_balances_still_prevent_loss_on_downgrade(postgres):
+    _, session = await new_account()
+    async with base.get_db_session() as db:
+        video = await lock_balance(db, session.workspace_id)
         gpt = await lock_balance(db, session.workspace_id, meter="gpt")
         await ensure_period_allowance(db, gpt, meter="gpt")
         assert gpt.balance == 0
         with pytest.raises(ValueError, match="must match"):
             post_ledger(db, gpt, amount=Decimal("1"), kind="test", reference_id="test", key="test")
         post_ledger(db, gpt, amount=Decimal("1"), kind="test", reference_id="test", key="test", meter="gpt")
-        video = await db.get(CreditBalance, (session.workspace_id, "video"))
-        assert video.balance == Decimal("10") - charged
+        assert video.balance == 0
         assert gpt.balance == 1
 
     def refuse_data_loss(connection):

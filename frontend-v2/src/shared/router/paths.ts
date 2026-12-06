@@ -19,6 +19,7 @@ export const paths = {
   desktopTakeover: (sessionId: string) => `/app/s/${sessionId}?${PANEL_PARAM}=desktop&${CONTROL_PARAM}=1`,
   settings: (tab?: string) => (tab ? `/app/settings/${tab}` : "/app/settings"),
   billing: (tab?: string) => (tab ? `/app/billing/${tab}` : "/app/billing"),
+  reseller: (tab?: string) => (tab ? `/app/reseller/${tab}` : "/app/reseller"),
   /** The workspace's cloud desktop, full page. In a chat it also opens as a panel beside the conversation. */
   desktop: "/app/desktop",
   cron: "/app/cron",
@@ -99,6 +100,7 @@ export const routePatterns = {
   chat: "s/:sessionId",
   settings: "settings/:tab?",
   billing: "billing/:tab?",
+  reseller: "reseller/:tab?",
   desktop: "desktop",
   cron: "cron",
   cronJob: "cron/:jobId",

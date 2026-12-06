@@ -14,6 +14,7 @@ const AssistantRoute = lazy(() => import("@/routes/workspace/AssistantRoute"))
 const ChatRoute = lazy(() => import("@/routes/workspace/ChatRoute"))
 const SettingsRoute = lazy(() => import("@/routes/settings/SettingsRoute"))
 const BillingRoute = lazy(() => import("@/routes/billing/BillingRoute"))
+const ResellerRoute = lazy(() => import("@/routes/reseller/ResellerRoute"))
 const CronRoute = lazy(() => import("@/routes/cron/CronRoute"))
 const DesktopRoute = lazy(() => import("@/routes/desktop/DesktopRoute"))
 const ResourcesRoute = lazy(() => import("@/routes/resources/ResourcesRoute"))
@@ -88,6 +89,7 @@ export const router = createBrowserRouter([
           { path: routePatterns.assistant, element: <AssistantRoute /> },
           { path: routePatterns.settings, element: <SettingsRoute /> },
           { path: routePatterns.billing, element: <BillingRoute /> },
+          { path: routePatterns.reseller, element: <ResellerRoute /> },
           { path: routePatterns.desktop, element: <DesktopRoute /> },
           { path: routePatterns.cron, element: <CronRoute /> },
           { path: routePatterns.cronJob, element: <CronRoute /> },

@@ -26,6 +26,7 @@ from billing.subscriptions import ensure_period_allowance, subscription_view
 from db.base import get_db_session
 from db.models.billing import CreditLedger, PaymentOrder, UsageEvent
 from db.models.session import Session
+from reseller.coupons import CouponCode
 
 router = APIRouter(prefix="/api/billing", tags=["billing"])
 
@@ -39,7 +40,10 @@ def _error(exc: BillingError) -> HTTPException:
     status = {"PAYMENT_UNAVAILABLE": 503, "PAYMENT_INVALID_SIGNATURE": 401,
               "PAYMENT_ORDER_NOT_FOUND": 404, "PAYMENT_INVALID_CHECKOUT": 502,
               "PAYMENT_INVALID_RECEIPT": 422, "PAYMENT_QUERY_FAILED": 502, "PAYMENT_CANCEL_FAILED": 502,
-              "PAID_PLAN_REQUIRED": 403, "INVALID_PLAN": 422, "YEARLY_PLAN_UNAVAILABLE": 422, "INVALID_TOPUP_AMOUNT": 422}.get(exc.code, 409)
+              "PAID_PLAN_REQUIRED": 403, "INVALID_PLAN": 422, "YEARLY_PLAN_UNAVAILABLE": 422, "INVALID_TOPUP_AMOUNT": 422,
+              "RESELLER_COUPON_WRONG_PRODUCT": 422, "RESELLER_COUPON_PRICE_TOO_LOW": 422,
+              "RESELLER_COUPON_DURATION": 422, "RESELLER_COUPON_SALES_LIMIT": 422,
+              "RESELLER_TOPUP_DISCOUNT_TOO_SMALL": 422}.get(exc.code, 409)
     return HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)})
 
 
@@ -207,6 +211,7 @@ class OrderBody(BaseModel):
     kind: Literal["topup"] = "topup"
     amount_fen: int = Field(ge=100, le=10_000_000)
     request_key: str = Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    coupon_code: CouponCode | None = None
 
 
 class SubscriptionOrderBody(BaseModel):
@@ -216,6 +221,7 @@ class SubscriptionOrderBody(BaseModel):
     plan_id: Literal["pro", "max"]
     cycle: Literal["monthly", "yearly"]
     request_key: str = Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    coupon_code: CouponCode | None = None
 
 
 @router.post("/orders", dependencies=[Depends(_payment_region)])

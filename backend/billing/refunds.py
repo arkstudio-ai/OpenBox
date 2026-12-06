@@ -21,6 +21,8 @@ from db.models.billing import BillingRefund, BillingSubscription, CreditLedger, 
 from db.models.reseller import ResellerCommission
 
 REFUND_WINDOW = timedelta(days=7)
+# Alipay can report no refund while a just-submitted request is still processing.
+REFUND_QUERY_DELAY = timedelta(seconds=10)
 
 
 def _fraction(value: Decimal, total: Decimal) -> Decimal:
@@ -144,7 +146,27 @@ async def quote_refund(order_id: str) -> dict:
         return {**await _calculate(db, order, await _subscription(db, order), now()), "status": "quote"}
 
 
-async def _prepare_refund(order_id: str, expected: int, actor_id: str) -> bool:
+def _provider_details(order: PaymentOrder, refund: BillingRefund) -> dict:
+    return {"order_id": order.id, "payment_id": order.provider_payment_id,
+            "request_id": refund.request_id, "amount_fen": refund.amount_fen}
+
+
+async def _confirmed_refund(order: PaymentOrder, refund: BillingRefund) -> bool:
+    query = getattr(get_provider(order.provider), "query_refund", None)
+    if not callable(query):
+        raise BillingError("REFUND_PROVIDER_UNSUPPORTED", "This payment channel cannot verify a refund")
+    result = await query(**_provider_details(order, refund))
+    if result is not True and result is not False:
+        raise BillingError("PAYMENT_REFUND_UNCONFIRMED", "The refund state could not be confirmed")
+    return result
+
+
+def _require_settled_negative(refund: BillingRefund, at: datetime) -> None:
+    if at < utc(refund.requested_at) + REFUND_QUERY_DELAY:
+        raise BillingError("PAYMENT_REFUND_UNCONFIRMED", "Check the refund again 10 seconds after the last attempt")
+
+
+async def _prepare_refund(order_id: str, expected: int, actor_id: str) -> tuple[str, bool]:
     async with get_db_session() as db:
         order = await _load_order(db, order_id)
         term = await _subscription(db, order)
@@ -153,54 +175,72 @@ async def _prepare_refund(order_id: str, expected: int, actor_id: str) -> bool:
         order = await _load_order(db, order_id)
         await lock_balance(db, order.workspace_id)
         existing = await db.get(BillingRefund, order.id)
-        if existing is not None:
-            if existing.amount_fen != expected:
-                raise BillingError("REFUND_PRICE_CHANGED", "Review the recorded refund amount")
-            return False
+        if existing is not None and (existing.completed_at is not None or await _confirmed_refund(order, existing)):
+            return existing.request_id, True
         at = now()
         quote = await _calculate(db, order, await _subscription(db, order), at)
-        if quote["refund_fen"] != expected:
+        amount = quote["refund_fen"]
+        if amount > expected or (existing is None and amount != expected):
             raise BillingError("REFUND_PRICE_CHANGED", "Review the current refund amount")
-        if not expected:
+        if not amount:
             raise BillingError("REFUND_NOTHING_REMAINING", "There is no refundable amount")
         provider = get_provider(order.provider)
         if not callable(getattr(provider, "refund_payment", None)):
             raise BillingError("REFUND_PROVIDER_UNSUPPORTED", "This payment channel cannot issue a refund")
-        db.add(BillingRefund(
-            order_id=order.id, request_id=ascending("refund"), initiated_by=actor_id,
-            amount_fen=expected, requested_at=at, quote=quote,
+        if existing is None:
+            existing = BillingRefund(order_id=order.id, request_id=ascending("refund"), initiated_by=actor_id,
+                                     amount_fen=amount, requested_at=at, quote=quote)
+            db.add(existing)
+        else:
+            if existing.amount_fen != amount:
+                _require_settled_negative(existing, at)
+                db.add(AuditLog(id=ascending("audit"), user_id=actor_id, workspace_id=order.workspace_id,
+                                action="admin.requote_refund", resource_type="payment_order", resource_id=order.id,
+                                details={"previous": _record_view(existing), "amount_fen": amount}, created_at=at))
+                existing.request_id = ascending("refund")
+                existing.amount_fen = amount
+            existing.requested_at = at
+            existing.quote = quote
+        return existing.request_id, False
+
+
+async def void_pending_refund(order_id: str, request_id: str, *, actor_id: str,
+                              ip_address: str | None = None, user_agent: str | None = None) -> dict:
+    async with get_db_session() as db:
+        order = await _load_order(db, order_id)
+        await lock_balance(db, order.workspace_id)
+        refund = await db.get(BillingRefund, order_id, with_for_update=True)
+        if refund is None or refund.request_id != request_id:
+            raise BillingError("REFUND_REQUEST_CHANGED", "Review the current refund request")
+        if refund.completed_at is not None or await _confirmed_refund(order, refund):
+            raise BillingError("REFUND_ALREADY_PAID", "The payment channel has already refunded this request")
+        _require_settled_negative(refund, now())
+        db.add(AuditLog(
+            id=ascending("audit"), user_id=actor_id, workspace_id=order.workspace_id,
+            action="admin.void_refund", resource_type="payment_order", resource_id=order.id,
+            details={"previous": _record_view(refund)}, ip_address=ip_address, user_agent=user_agent, created_at=now(),
         ))
-        return True
-
-
-async def _confirm_provider(order: PaymentOrder, refund: BillingRefund, *, fresh: bool,
-                            term: BillingSubscription) -> None:
-    provider = get_provider(order.provider)
-    details = {"order_id": order.id, "payment_id": order.provider_payment_id,
-               "request_id": refund.request_id, "amount_fen": refund.amount_fen}
-    query = getattr(provider, "query_refund", None)
-    if not fresh and callable(query) and await query(**details):
-        return
-    _require_eligible(order, term, now())
-    send = getattr(provider, "refund_payment", None)
-    if not callable(send):
-        raise BillingError("REFUND_PROVIDER_UNSUPPORTED", "This payment channel cannot issue a refund")
-    await send(**details)
+        await db.delete(refund)
+        return {"order_id": order_id, "request_id": request_id, "status": "voided"}
 
 
 async def refund_subscription(order_id: str, expected_amount_fen: int, *, actor_id: str,
                               ip_address: str | None = None, user_agent: str | None = None) -> dict:
-    # Commit the amount and merchant refund ID before speaking to the provider.
-    # A timeout or process crash can only retry/reconcile that same request.
-    fresh = await _prepare_refund(order_id, expected_amount_fen, actor_id)
+    # Commit the exact outgoing amount and ID before sending it to the provider.
+    request_id, confirmed = await _prepare_refund(order_id, expected_amount_fen, actor_id)
     async with get_db_session() as db:
         order = await _load_order(db, order_id)
         account = await lock_balance(db, order.workspace_id)
         refund = await db.get(BillingRefund, order.id, with_for_update=True, populate_existing=True)
+        if refund is None or refund.request_id != request_id:
+            raise BillingError("REFUND_REQUEST_CHANGED", "Review the current refund request")
         if refund.completed_at is not None:
             return {**_record_view(refund), "duplicate": True}
         term = await _subscription(db, order)
-        await _confirm_provider(order, refund, fresh=fresh, term=term)
+        if not confirmed:
+            _require_eligible(order, term, now())
+            provider = get_provider(order.provider)
+            await provider.refund_payment(**_provider_details(order, refund))
         at = now()
         grant, spend = await _video_grant_and_spend(db, term, at)
         reclaimed = min(max(account.balance, Decimal(0)), max(grant - spend, Decimal(0)))

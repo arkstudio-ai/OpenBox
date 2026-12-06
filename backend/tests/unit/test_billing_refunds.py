@@ -11,9 +11,10 @@ from sqlalchemy import func, select
 from api.admin_billing import router
 from auth.middleware import get_current_user
 from billing import refunds
-from billing.payments import settle_payment
+from billing.payments import quote_order, settle_payment
 from billing.service import BillingError, lock_balance, now, post_ledger
 from db.base import get_db_session
+from db.models.audit_log import AuditLog
 from db.models.billing import BillingRefund, BillingSubscription, CreditBalance, CreditLedger, UsageEvent
 from db.models.desktop_activation import DesktopActivation
 from db.models.reseller import ResellerCommission, ResellerCouponRedemption
@@ -26,11 +27,13 @@ from tests.unit.test_reseller_checkout import checkout, offer, paid_receipt, pay
 class RefundGateway:
     def __init__(self):
         self.requests = []
+        self.queries = []
         self.confirmed = set()
         self.fail = False
         self.lose_reply = False
 
     async def query_refund(self, **details):
+        self.queries.append(details)
         return details["request_id"] in self.confirmed
 
     async def refund_payment(self, **details):
@@ -177,4 +180,76 @@ async def test_lost_gateway_reply_is_reconciled_without_a_second_refund_after_wi
     clock[0] += timedelta(days=8)
     result = await refunds.refund_subscription(order["id"], amount, actor_id=operator["id"])
     assert result["status"] == "refunded"
+    assert len(gateway.requests) == 1
+
+
+@pytest.mark.parametrize("additional_use", [Decimal(26_250), Decimal(52_500)])
+async def test_failed_refund_retry_uses_current_usage(payment_adapter, monkeypatch, additional_use):
+    operator, buyer, order, clock = await subscription_fixture(monkeypatch)
+    gateway = RefundGateway()
+    gateway.fail = True
+    monkeypatch.setattr(refunds, "get_provider", lambda _: gateway)
+    amount = (await refunds.quote_refund(order["id"]))["refund_fen"]
+    with pytest.raises(BillingError, match="Synthetic provider"):
+        await refunds.refund_subscription(order["id"], amount, actor_id=operator["id"])
+    clock[0] += timedelta(days=4)
+    await usage(buyer["default_workspace_id"], video=additional_use, at=clock[0])
+    gateway.fail = False
+    if additional_use == Decimal(52_500):
+        with pytest.raises(BillingError) as blocked:
+            await refunds.refund_subscription(order["id"], amount, actor_id=operator["id"])
+        assert blocked.value.code == "REFUND_NOTHING_REMAINING"
+        assert len(gateway.requests) == 1
+    else:
+        result = await refunds.refund_subscription(order["id"], amount, actor_id=operator["id"])
+        assert result["refund_fen"] == 24_950
+        assert Decimal(result["reclaimed_video_credits"]) == 26_250
+        assert gateway.requests[0]["request_id"] != gateway.requests[1]["request_id"]
+        assert gateway.requests[1]["amount_fen"] == 24_950
+    assert gateway.queries == gateway.requests[:1]
+
+
+@pytest.mark.parametrize("gateway_confirmed", [False, True])
+async def test_admin_can_void_only_a_confirmed_unpaid_pending_refund(
+    payment_adapter, monkeypatch, gateway_confirmed,
+):
+    operator, buyer, order, clock = await subscription_fixture(monkeypatch)
+    gateway = RefundGateway()
+    gateway.fail, gateway.lose_reply = not gateway_confirmed, gateway_confirmed
+    monkeypatch.setattr(refunds, "get_provider", lambda _: gateway)
+    first_amount = (await refunds.quote_refund(order["id"]))["refund_fen"]
+    with pytest.raises(BillingError, match="Synthetic provider"):
+        await refunds.refund_subscription(order["id"], first_amount, actor_id=operator["id"])
+    request_id = gateway.requests[0]["request_id"]
+    clock[0] += timedelta(days=8)
+    if not gateway_confirmed:
+        with pytest.raises(BillingError) as expired:
+            await refunds.refund_subscription(order["id"], first_amount, actor_id=operator["id"])
+        assert expired.value.code == "REFUND_WINDOW_EXPIRED"
+    upgrade = dict(workspace_id=buyer["default_workspace_id"], user_id=buyer["id"],
+                   provider_name="test", kind="subscription", plan_id="max", cycle="monthly", upgrade=True)
+    with pytest.raises(BillingError) as held:
+        await quote_order(**upgrade)
+    assert held.value.code == "UPGRADE_REFUND_PENDING"
+    auth = {"user_id": buyer["id"], "role": "user"}
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_current_user] = lambda: auth
+    body = {"request_id": request_id}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture.invalid") as client:
+        path = f"/api/admin/billing/orders/{order['id']}/refund/void"
+        assert (await client.post(path, json=body)).status_code == 403
+        auth.update(user_id=operator["id"], role="admin")
+        response = await client.post(path, json=body)
+    if gateway_confirmed:
+        assert response.status_code == 409 and response.json()["detail"]["code"] == "REFUND_ALREADY_PAID"
+        assert (await refunds.quote_refund(order["id"]))["request_id"] == request_id
+    else:
+        assert response.status_code == 200 and response.json()["status"] == "voided"
+        assert (await quote_order(**upgrade))["upgrade"]
+        async with get_db_session() as db:
+            assert await db.get(BillingRefund, order["id"]) is None
+            audit = await db.scalar(select(AuditLog).where(AuditLog.resource_id == order["id"],
+                                                           AuditLog.action == "admin.void_refund"))
+            assert audit.details["previous"]["request_id"] == request_id
     assert len(gateway.requests) == 1

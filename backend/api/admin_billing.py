@@ -11,7 +11,7 @@ from auth.middleware import require_admin
 from billing.plans import plan_catalog
 from billing.admin import (CreditGrant, SubscriptionGrant, SubscriptionChange,
                            SubscriptionCancel, manage_billing, subscription_record)
-from billing.refunds import quote_refund, refund_subscription
+from billing.refunds import quote_refund, refund_subscription, void_pending_refund
 from billing.service import BillingError, now
 from billing.subscriptions import active_subscription, utc
 from billing.meter import VIDEO
@@ -38,7 +38,7 @@ USAGE_WINDOW_DAYS = 30
 DETAIL_ORDER_LIMIT = 100
 DETAIL_LEDGER_LIMIT = 50
 ADMIN_ACTIONS = ("admin.grant_credits", "admin.grant_subscription", "admin.change_subscription",
-                 "admin.cancel_subscription", "admin.refund_order")
+                 "admin.cancel_subscription", "admin.refund_order", "admin.void_refund", "admin.requote_refund")
 ORDER_STATUSES = "pending|paid|cancelled"
 ORDER_KINDS = "topup|subscription"
 
@@ -46,6 +46,11 @@ ORDER_KINDS = "topup|subscription"
 class RefundRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     expected_amount_fen: int = Field(ge=1, le=100_000_000)
+
+
+class VoidRefundRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    request_id: str = Field(min_length=1, max_length=64)
 
 
 def _refund_error(error: BillingError) -> HTTPException:
@@ -70,6 +75,16 @@ async def refund_order_quote(order_id: str):
 async def refund_order(order_id: str, body: RefundRequest, request: Request, admin: dict = Depends(require_admin)):
     try:
         return await refund_subscription(order_id, body.expected_amount_fen, actor_id=admin["user_id"],
+            ip_address=request.client.host if request.client else None,
+            user_agent=(request.headers.get("user-agent") or "")[:512] or None)
+    except BillingError as error:
+        raise _refund_error(error) from error
+
+
+@router.post("/orders/{order_id}/refund/void")
+async def void_refund(order_id: str, body: VoidRefundRequest, request: Request, admin: dict = Depends(require_admin)):
+    try:
+        return await void_pending_refund(order_id, body.request_id, actor_id=admin["user_id"],
             ip_address=request.client.host if request.client else None,
             user_agent=(request.headers.get("user-agent") or "")[:512] or None)
     except BillingError as error:

@@ -21,7 +21,7 @@ from billing.gpt_quota import GPTQuotaExceeded, quota_for_workspace
 from billing.payments import settle_payment
 from billing.plans import plan_catalog
 from billing.providers import PaidReceipt
-from billing.service import BillingError, UsageMeter, lock_balance, now, post_ledger
+from billing.service import BillingError, UsageMeter, lock_balance, now, post_ledger, precheck_balance
 from billing.subscriptions import ensure_period_allowance
 from core.identifier import ascending
 from db.models.billing import BillingSubscription, CreditBalance, CreditLedger, PaymentOrder, UsageEvent
@@ -32,11 +32,13 @@ from session.session import create_session
 METER_MIGRATION = import_module("db.migrations.versions.rm02a1b2c3d4_billing_meter")
 QUOTA_MIGRATION = import_module("db.migrations.versions.rm03a1b2c3d4_gpt_quota_index")
 SCALE_MIGRATION = import_module("db.migrations.versions.rm04a1b2c3d4_video_credit_denomination")
+REWARD_MIGRATION = import_module("db.migrations.versions.rm05a1b2c3d4_completion_reward")
 RESELLER_MIGRATION = import_module("db.migrations.versions.rm11a1b2c3d4_reseller_schema")
 
 
 def create_migrated_schema(connection):
     billing_tables = {"credit_balances", "credit_ledger", "payment_orders", "usage_events", "billing_subscriptions", "payment_order_requests", "desktop_activations", "pricing_rules"}
+    billing_tables.add("billing_completion_deliveries")
     billing_tables.update(RESELLER_MIGRATION.RESELLER_TABLES)
     base.Base.metadata.create_all(connection, tables=[
         table for table in base.Base.metadata.sorted_tables if table.name not in billing_tables
@@ -55,6 +57,7 @@ def create_migrated_schema(connection):
         QUOTA_MIGRATION.upgrade()
         SCALE_MIGRATION.upgrade()
         RESELLER_MIGRATION.upgrade()
+        REWARD_MIGRATION.upgrade()
 
 
 @pytest.fixture
@@ -111,9 +114,40 @@ async def test_concurrent_receipts_and_usage_have_no_lost_or_duplicate_credits(p
     await asyncio.gather(*(meters[0].finish({"input": 1000, "output": 100}) for _ in range(12)))
     async with base.get_db_session() as db:
         account = await db.get(CreditBalance, (user["default_workspace_id"], "video"))
-        assert account.balance == Decimal("19.99616") * 300  # top-up + one free weekly grant - usage
-        assert await db.scalar(select(func.count()).select_from(CreditLedger)) == 14
+        assert account.balance == Decimal("9.99616") * 300  # old top-up receipt minus native video usage
+        assert await db.scalar(select(func.count()).select_from(CreditLedger)) == 13
         assert await db.scalar(select(func.sum(CreditLedger.amount))) == account.balance
+
+
+async def test_legacy_api_weekly_grant_uses_the_existing_key_and_never_grants_to_ordinary_calls(postgres, monkeypatch):
+    user, _session = await new_account()
+    wid = user["default_workspace_id"]
+    clock = [datetime(2027, 1, 3, 15, tzinfo=timezone.utc)]
+    monkeypatch.setattr("billing.service.now", lambda: clock[0])
+    with pytest.raises(BillingError) as refused:
+        await precheck_balance(wid)
+    assert refused.value.code == "INSUFFICIENT_CREDITS"
+    await asyncio.gather(*(precheck_balance(wid, legacy_partner_weekly=True) for _ in range(12)))
+
+    # Consume the previous week's balance. An ordinary product check on
+    # Monday Beijing time still must not pay out before an API request.
+    async with base.get_db_session() as db:
+        account = await lock_balance(db, wid)
+        assert account.balance == 3000
+        post_ledger(db, account, amount=-account.balance, kind="usage", reference_id="previous-week", key=uuid4().hex)
+    clock[0] += timedelta(hours=1)
+    with pytest.raises(BillingError) as refused:
+        await precheck_balance(wid)
+    assert refused.value.code == "INSUFFICIENT_CREDITS"
+    await asyncio.gather(*(precheck_balance(wid, legacy_partner_weekly=True) for _ in range(12)))
+    async with base.get_db_session() as db:
+        entries = (await db.scalars(select(CreditLedger).where(CreditLedger.workspace_id == wid,
+                                                               CreditLedger.kind == "allowance"))).all()
+        assert {entry.idempotency_key for entry in entries} == {
+            f"allowance:{wid}:free:2026-12-28", f"allowance:{wid}:free:2027-01-04",
+        }
+        assert len(entries) == 2 and all(entry.amount == 3000 for entry in entries)
+        assert (await db.get(CreditBalance, (wid, "video"))).balance == 3000
 
 
 async def test_meter_migration_preserves_existing_rows_through_round_trip(postgres):
@@ -186,7 +220,7 @@ async def test_weekly_gpt_quota_blocks_new_work_but_settles_in_flight_and_keeps_
 
     async with base.get_db_session() as db:
         video = await db.get(CreditBalance, (session.workspace_id, "video"))
-        assert video.balance == plan.credits * 300 - charged_video
+        assert video.balance == plan.monthly_video_credits - charged_video
         assert await db.get(CreditBalance, (session.workspace_id, "gpt")) is None
         assert await db.scalar(select(func.count()).select_from(CreditLedger).where(
             CreditLedger.reference_id.in_((first.event_id, in_flight.event_id)))) == 0
@@ -265,6 +299,74 @@ async def test_video_credit_scale_snapshots_old_money_and_runs_once(postgres):
         await connection.run_sync(check_cycle)
 
 
+async def test_completion_reward_counts_only_delivered_outputs_and_pays_once(postgres):
+    from billing.signup_gift import grant_signup_gift
+    from db.models.billing import BillingCompletionDelivery
+    from db.models.file_asset import FileAsset
+    from db.models.video_job import VideoJob
+    from models.message import FilePart, FileRelation
+    from session.session import create_assistant_message, create_user_message, save_part
+
+    user, _ = await new_account()
+    workspace = user["default_workspace_id"]
+    assert await grant_signup_gift(workspace, user["id"]) == 6600
+    assert await grant_signup_gift(workspace, user["id"]) is None
+
+    async def output(entry, media_type, role, relation_kind):
+        session = await create_session(user_id=user["id"], title=entry, light_entry=entry)
+        prompt = await create_user_message(session_id=session.id, user_id=user["id"], text="test delivery", agent="build")
+        message = await create_assistant_message(session.id, prompt.id, user_id=user["id"], model_id=None)
+        asset_id = ascending("asset")
+        metadata = {}
+        async with base.get_db_session() as db:
+            db.add(FileAsset(id=asset_id, user_id=user["id"], workspace_id=workspace, session_id=session.id,
+                name="output", oss_key=f"test/{asset_id}", mime=media_type, size=10,
+                status="ready", source="agent", transient=False, created_at=now()))
+            if entry == "footage_edit":
+                await db.flush()
+                job_id = ascending("job")
+                db.add(VideoJob(id=job_id, user_id=user["id"], session_id=session.id, kind="compose",
+                    idempotency_key=job_id, status="completed", output_asset_id=asset_id,
+                    created_at=now(), updated_at=now()))
+                metadata["job_id"] = job_id
+        return FilePart(asset_id=asset_id, mime_type=media_type, session_id=session.id,
+                        message_id=message.id, relation=FileRelation(role=role, kind=relation_kind, metadata=metadata))
+
+    poster = await output("poster", "image/png", "result", "generated_image")
+    preview = await output("menu", "image/png", "result", "generated_image")
+    menu = await output("menu", "application/pdf", "result", "exported_pdf")
+    cut = await output("footage_edit", "video/mp4", "final", "video_final")
+    await save_part(poster, is_new=True, user_id=user["id"])
+    await save_part(preview, is_new=True, user_id=user["id"])
+    await save_part(menu, is_new=True, user_id=user["id"])
+    async with base.get_db_session() as db:
+        account = await db.get(CreditBalance, (workspace, "video"))
+        assert account.balance == 6600
+        quota = await quota_for_workspace(db, workspace, now())
+        assert quota.limit == 15 and quota.reset_at is None
+
+    await asyncio.gather(*(save_part(cut, is_new=True, user_id=user["id"]) for _ in range(12)))
+    def round_trip(connection):
+        with Operations.context(MigrationContext.configure(connection)):
+            REWARD_MIGRATION.downgrade()
+            REWARD_MIGRATION.upgrade()
+
+    async with base._engine.begin() as connection:
+        await connection.run_sync(round_trip)
+    async with base.get_db_session() as db:
+        account = await db.get(CreditBalance, (workspace, "video"))
+        assert account.balance == 11_400
+        rows = (await db.scalars(select(CreditLedger).where(
+            CreditLedger.workspace_id == workspace, CreditLedger.kind == "completion_reward",
+        ))).all()
+        assert [row.amount for row in rows] == [Decimal(4800)]
+        facts = set((await db.scalars(select(BillingCompletionDelivery.kind).where(
+            BillingCompletionDelivery.workspace_id == workspace,
+        ))).all())
+        assert facts == {"poster", "menu", "footage_edit"}
+        assert (await quota_for_workspace(db, workspace, now())).limit == 20
+
+
 async def test_same_payment_cannot_fund_two_workspaces_even_when_callbacks_race(postgres):
     one, _ = await new_account()
     two, _ = await new_account()
@@ -286,9 +388,9 @@ async def test_subscription_callbacks_grant_once_and_preserve_queued_terms(postg
         plan = plan_catalog().plan(plan_id)
         async with base.get_db_session() as db:
             order = PaymentOrder(id=ascending("pay"), workspace_id=user["default_workspace_id"], user_id=user["id"],
-                request_key=uuid4().hex, provider="test", amount_fen=plan.prices_fen["yearly"],
-                currency="CNY", credits=plan.credits, kind="subscription", status="pending", created_at=now(),
-                product={"plan": plan.model_dump(mode="json"), "cycle": "yearly", "version": "test"})
+                request_key=uuid4().hex, provider="test", amount_fen=plan.prices_fen["monthly"],
+                currency="CNY", credits=plan.monthly_video_credits, credits_per_cny=300, kind="subscription", status="pending", created_at=now(),
+                product={"plan": plan.model_dump(mode="json"), "cycle": "monthly", "version": "test"})
             db.add(order)
         return order
 
@@ -304,7 +406,7 @@ async def test_subscription_callbacks_grant_once_and_preserve_queued_terms(postg
         assert len(terms) == 3
         assert terms[0].ends_at == terms[1].starts_at
         assert terms[1].ends_at == terms[2].starts_at
-        assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == 84_000
+        assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == 52_500
         assert await db.scalar(select(func.count()).select_from(CreditLedger)) == 1
         from db.models.desktop_activation import DesktopActivation
         assert await db.scalar(select(func.count()).select_from(DesktopActivation)) == 1
@@ -367,7 +469,7 @@ async def test_different_request_keys_race_to_one_pending_order_and_stay_idempot
     async with base.get_db_session() as db:
         assert await db.scalar(select(func.count()).select_from(PaymentOrderRequest).where(
             PaymentOrderRequest.order_id == order["id"])) == len(keys)
-        assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == 84_000
+        assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == 52_500
 
 
 async def test_uncreated_cancellation_keeps_timezone_and_cannot_overwrite_a_racing_payment(postgres):

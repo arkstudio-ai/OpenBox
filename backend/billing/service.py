@@ -65,7 +65,7 @@ def post_ledger(db: AsyncSession, account: CreditBalance, *, amount: Decimal,
                         balance_after=account.balance, reference_id=reference_id, created_at=now()))
 
 
-async def precheck_balance(workspace_id: str) -> None:
+async def precheck_balance(workspace_id: str, *, legacy_partner_weekly: bool = False) -> None:
     """Refuse new work up front when enforce mode would refuse its first call.
 
     The meter checks the balance before every LLM call and surfaces a refusal
@@ -80,7 +80,7 @@ async def precheck_balance(workspace_id: str) -> None:
     async with get_db_session() as db:
         account = await lock_balance(db, workspace_id)
         from billing.subscriptions import ensure_period_allowance
-        await ensure_period_allowance(db, account, now())
+        await ensure_period_allowance(db, account, now(), legacy_partner_weekly=legacy_partner_weekly)
         if account.balance <= 0:
             raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
 
@@ -126,7 +126,7 @@ class UsageMeter:
             if meter == VIDEO:
                 from billing.subscriptions import ensure_period_allowance
                 account = await lock_balance(db, workspace_id)
-                await ensure_period_allowance(db, account, started)
+                await ensure_period_allowance(db, account, started, legacy_partner_weekly=is_partner)
             preview = quote(model_id, {"input": 0, "output": 0}, at=started, rates=rates, meter=meter)
             if partner_pricing is not None:
                 from billing.partner import quote_llm

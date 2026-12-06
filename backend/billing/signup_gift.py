@@ -38,8 +38,8 @@ async def grant_signup_gift(workspace_id: str, user_id: str) -> Decimal | None:
     from db.models.billing import CreditLedger
 
     ratio = video_ratio()
-    credits = plan_catalog().plan("free").signup_gift_credits * ratio
-    if credits is None or credits <= 0:
+    credits = plan_catalog().plan("free").welcome_credits(ratio)
+    if credits <= 0:
         return None
     key = _grant_key(workspace_id)
     async with get_db_session() as db:

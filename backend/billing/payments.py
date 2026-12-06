@@ -54,6 +54,8 @@ def _matches_request(order, *, kind, provider_name, user_id, amount_fen, plan_id
 async def create_order(*, workspace_id: str, user_id: str, provider_name: str,
                        request_key: str, amount_fen: int | None = None,
                        kind: str = "topup", plan_id: str | None = None, cycle: str | None = None) -> dict:
+    if kind == "subscription" and cycle == "yearly":
+        raise BillingError("YEARLY_PLAN_UNAVAILABLE", "Only monthly subscriptions are available")
     get_provider(provider_name)
     callback_url(provider_name)
     async with get_db_session() as db:
@@ -74,11 +76,12 @@ async def create_order(*, workspace_id: str, user_id: str, provider_name: str,
             ratio = read_ratio(catalog.topup.credits_per_yuan)
             product = None
             if kind == "subscription":
-                if plan_id not in {"pro", "max"} or cycle not in {"monthly", "yearly"}:
+                if plan_id not in {"pro", "max"} or cycle != "monthly":
                     raise BillingError("INVALID_PLAN", "请选择有效的套餐和账期")
                 plan = catalog.plan(plan_id)
-                amount_fen, credits = plan.prices_fen[cycle], plan.credits * ratio
-                product = {"plan": plan.model_dump(mode="json"), "cycle": cycle, "version": catalog.version}
+                amount_fen, credits = plan.prices_fen[cycle], plan.video_allowance(ratio)
+                product = {"plan": plan.model_dump(mode="json"), "cycle": cycle, "version": catalog.version,
+                           "settlement_price_fen": plan.settlement_price_fen, "payment_fee_fen": plan.payment_fee_fen}
             elif kind == "topup":
                 if type(amount_fen) is not int or not catalog.topup.min_amount_fen <= amount_fen <= catalog.topup.max_amount_fen:
                     raise BillingError("INVALID_TOPUP_AMOUNT", "充值金额超出允许范围")

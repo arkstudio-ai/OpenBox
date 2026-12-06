@@ -124,7 +124,7 @@ async def test_deleted_workspace_cannot_receive_credits(estate):
 async def test_grants_queue_without_payment_orders_or_duplicate_allowances(estate):
     client, wid, *_ = estate
     first = await grant(estate)
-    payload = body(plan_id='max', cycle='yearly')
+    payload = body(plan_id='max', cycle='monthly')
     path = f'/api/admin/billing/workspaces/{wid}/subscriptions'
     second = (await client.post(path, json=payload)).json()
     retried = (await client.post(path, json=payload)).json()

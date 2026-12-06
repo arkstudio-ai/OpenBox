@@ -58,6 +58,20 @@ class UsageEvent(Base):
     )
 
 
+class BillingCompletionDelivery(Base):
+    """First job output delivered in each of the three qualifying Light entries."""
+
+    __tablename__ = "billing_completion_deliveries"
+    workspace_id: Mapped[str] = mapped_column(String(64), ForeignKey("workspaces.id"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(24), primary_key=True)
+    part_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    asset_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    delivered_at: Mapped[datetime] = mapped_column(nullable=False)
+    __table_args__ = (
+        CheckConstraint("kind IN ('poster', 'menu', 'footage_edit')", name="ck_billing_completion_delivery_kind"),
+    )
+
+
 class PricingRule(Base):
     """An operator's price for one billable item, layered over ``rates.json``.
 

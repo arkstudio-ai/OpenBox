@@ -13,6 +13,7 @@ from sqlalchemy import case, func, select
 from auth.middleware import get_current_user
 from auth.workspace import get_workspace, require_workspace_role
 from billing import service
+from billing.completion_reward import grant_if_complete
 from billing.denomination import video_ratio
 from billing.gpt_quota import quota_for_workspace
 from billing.meter import VIDEO
@@ -38,8 +39,15 @@ def _error(exc: BillingError) -> HTTPException:
     status = {"PAYMENT_UNAVAILABLE": 503, "PAYMENT_INVALID_SIGNATURE": 401,
               "PAYMENT_ORDER_NOT_FOUND": 404, "PAYMENT_INVALID_CHECKOUT": 502,
               "PAYMENT_INVALID_RECEIPT": 422, "PAYMENT_QUERY_FAILED": 502, "PAYMENT_CANCEL_FAILED": 502,
-              "PAID_PLAN_REQUIRED": 403, "INVALID_PLAN": 422, "INVALID_TOPUP_AMOUNT": 422}.get(exc.code, 409)
+              "PAID_PLAN_REQUIRED": 403, "INVALID_PLAN": 422, "YEARLY_PLAN_UNAVAILABLE": 422, "INVALID_TOPUP_AMOUNT": 422}.get(exc.code, 409)
     return HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)})
+
+
+_YEARLY_PLAN_MESSAGES = {
+    "zh-CN": "套餐目前只支持月付。",
+    "en-US": "Only monthly subscriptions are available.",
+    "vi-VN": "Các gói hiện chỉ hỗ trợ thanh toán theo tháng.",
+}
 
 
 @dataclass(frozen=True)
@@ -95,6 +103,7 @@ async def balance(workspace: dict = Depends(get_workspace)):
         account = await lock_balance(db, workspace["id"])
         at = service.now()
         await ensure_period_allowance(db, account, at)
+        await grant_if_complete(db, account)
         quota = await quota_for_workspace(db, workspace["id"], at)
         return {"workspace_id": workspace["id"], "balance": str(account.balance),
                 "mode": billing_mode(), "gpt_quota": quota.public()}
@@ -210,13 +219,17 @@ class SubscriptionOrderBody(BaseModel):
 
 
 @router.post("/orders", dependencies=[Depends(_payment_region)])
-async def new_order(body: OrderBody | SubscriptionOrderBody,
+async def new_order(body: OrderBody | SubscriptionOrderBody, request: Request,
                     workspace: dict = Depends(require_workspace_role("owner", "admin")),
                     user: dict = Depends(get_current_user)):
     try:
         return await create_order(workspace_id=workspace["id"], user_id=user["user_id"],
             provider_name=body.provider, **body.model_dump(exclude={"provider"}))
     except BillingError as exc:
+        if exc.code == "YEARLY_PLAN_UNAVAILABLE":
+            from core.ui_language import resolve
+            language = await resolve(user["user_id"], request)
+            raise _error(BillingError(exc.code, _YEARLY_PLAN_MESSAGES[language])) from exc
         raise _error(exc) from exc
     except Exception as exc:
         # Do not return provider payloads, API keys or network internals to browsers.

@@ -191,10 +191,9 @@ async def subscribe(payer, plan="pro"):
 
 
 @pytest.mark.parametrize("plan_id", ["pro", "max"])
-@pytest.mark.parametrize("cycle", ["monthly", "yearly"])
-async def test_all_plan_checkouts_sign_exact_ten_fen_for_web_and_app(alipay, payer, plan_id, cycle):
+async def test_monthly_plan_checkouts_sign_exact_ten_fen_for_web_and_app(alipay, payer, plan_id):
     order = await create_order(workspace_id=payer.user["default_workspace_id"], user_id=payer.user["id"],
-        provider_name="alipay", request_key=uuid4().hex, kind="subscription", plan_id=plan_id, cycle=cycle)
+        provider_name="alipay", request_key=uuid4().hex, kind="subscription", plan_id=plan_id, cycle="monthly")
     assert order["amount_fen"] == 10
     web_params = dict(parse_qsl(urlsplit(order["checkout_url"]).query))
     app_checkout = await payer.client.post(f"/api/billing/orders/{order['id']}/app-checkout")

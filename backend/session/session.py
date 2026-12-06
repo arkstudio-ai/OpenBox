@@ -1727,6 +1727,7 @@ async def save_part(
     # a literal ``\\u0000`` code sample is ordinary user content and survives.
     part_dict = json_safe_copy(part_dict)
 
+    reward_workspace = None
     async with get_db_session() as db:
         from session.agent_event_log import (
             append_part_event_locked,
@@ -1806,11 +1807,18 @@ async def save_part(
                 operation="created" if is_new else "updated",
                 run_fence=run_fence,
             )
+        if part_dict.get("type") == "file" and message_row.role == "assistant" and session_row.light_entry:
+            from billing.completion_reward import record_delivery
+            if await record_delivery(db, session_row, part_dict):
+                reward_workspace = session_row.workspace_id
         await record_projection_in_tx(db, session_id, user_id, "part.committed",
             {"part": part_dict, "operation": "created" if is_new else "updated"},
             message_id=msg_id, part_id=part.id)
 
     _publish_part(part, is_new=is_new, user_id=user_id, run_fence=run_fence)
+    if reward_workspace:
+        from billing.completion_reward import settle_delivery_safely
+        await settle_delivery_safely(reward_workspace)
 
 
 def _publish_part(part: MessagePart, *, is_new: bool, user_id: str, run_fence: RunFence | None) -> None:

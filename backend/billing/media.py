@@ -358,7 +358,8 @@ async def precheck_compose(session_id: str | None) -> None:
             raise BillingError("BILLING_SESSION_REQUIRED", "A billable session is required")
         account = await lock_balance(db, session.workspace_id)
         from billing.subscriptions import ensure_period_allowance
-        await ensure_period_allowance(db, account, datetime.now(timezone.utc))
+        await ensure_period_allowance(db, account, datetime.now(timezone.utc),
+                                      legacy_partner_weekly=bool(getattr(session, "api_key_id", None)))
         if account.balance <= 0:
             raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
 
@@ -476,16 +477,18 @@ async def hold_for_submit(session_id: str | None, *, credits: Decimal | None, st
     from db.base import get_db_session
     from db.models.session import Session
 
+    legacy_partner_weekly = False
     if workspace_id is None:
         async with get_db_session() as db:
             session = await db.get(Session, session_id or "")
         if session is None:
             raise BillingError("BILLING_SESSION_REQUIRED", "A billable session is required")
         workspace_id = session.workspace_id
+        legacy_partner_weekly = bool(getattr(session, "api_key_id", None))
     async with _workspace_lock(workspace_id), get_db_session() as db:
         account = await lock_balance(db, workspace_id)
         from billing.subscriptions import ensure_period_allowance
-        await ensure_period_allowance(db, account, datetime.now(timezone.utc))
+        await ensure_period_allowance(db, account, datetime.now(timezone.utc), legacy_partner_weekly=legacy_partner_weekly)
         need = Decimal(credits) if credits is not None and credits > 0 else Decimal(0)
         in_flight = await workspace_in_flight(db, workspace_id, exclude_job_id=exclude_job_id)
         if account.balance <= 0 or account.balance - in_flight < need:

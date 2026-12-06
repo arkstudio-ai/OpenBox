@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import tempfile
+from decimal import Decimal
 
 import pytest
 from db.base import Base, init_engine, close_engine, get_db_session
@@ -117,7 +118,14 @@ def legacy_credit_denomination(monkeypatch, legacy_rates_file):
 
     def legacy_plans(path):
         catalog = load_plans(path)
-        return catalog.model_copy(update={"topup": catalog.topup.model_copy(update={"credits_per_yuan": "1"})})
+        original_grants = {"free": Decimal(10), "pro": Decimal(280), "max": Decimal(1680)}
+        terms = [plan.model_copy(update={
+            "credits": original_grants[plan.id], "monthly_video_credits": None,
+            "signup_video_credits": None, "signup_gift_credits": Decimal(4) if plan.id == "free" else Decimal(0),
+        }) for plan in catalog.plans]
+        return catalog.model_copy(update={
+            "plans": terms, "topup": catalog.topup.model_copy(update={"credits_per_yuan": "1"}),
+        })
 
     monkeypatch.setenv("BILLING_RATES_FILE", str(legacy_rates_file))
     monkeypatch.setattr(plans, "_load", legacy_plans)

@@ -262,7 +262,8 @@ async def test_send_message_refusals(default_config, monkeypatch):
 
         from billing.service import BillingError
 
-        async def broke(workspace_id):
+        async def broke(workspace_id, *, legacy_partner_weekly):
+            assert legacy_partner_weekly
             raise BillingError("INSUFFICIENT_CREDITS", "积分不足")
 
         monkeypatch.setattr("billing.service.precheck_balance", broke)
@@ -295,20 +296,20 @@ async def test_precheck_balance_only_bites_in_enforce_mode(monkeypatch):
     from billing.service import lock_balance, post_ledger
 
     monkeypatch.setenv("BILLING_MODE", "shadow")
-    await precheck_balance(wid)
+    await precheck_balance(wid, legacy_partner_weekly=True)
     # A fresh workspace is credited its free allowance first, like the meter does.
     monkeypatch.setenv("BILLING_MODE", "enforce")
-    await precheck_balance(wid)
+    await precheck_balance(wid, legacy_partner_weekly=True)
     async with get_db_session() as db:
         account = await lock_balance(db, wid)
         post_ledger(db, account, amount=-account.balance, kind="usage", reference_id="t", key=uuid4().hex)
     with pytest.raises(BillingError) as exc:
-        await precheck_balance(wid)
+        await precheck_balance(wid, legacy_partner_weekly=True)
     assert exc.value.code == "INSUFFICIENT_CREDITS"
     async with get_db_session() as db:
         account = await lock_balance(db, wid)
         post_ledger(db, account, amount=Decimal("5"), kind="grant", reference_id="t", key=uuid4().hex)
-    await precheck_balance(wid)
+    await precheck_balance(wid, legacy_partner_weekly=True)
 
 
 async def test_poll_messages_returns_folded_turns(default_config, monkeypatch):

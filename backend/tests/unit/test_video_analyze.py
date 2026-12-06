@@ -485,3 +485,63 @@ async def test_screen_text_too_few_frames_is_a_failure_not_a_pass(text_env):
     result = await execute(VideoAnalyzeArgs(action="screen_text", source="/workspace/shot.mp4"), ctx)
     assert result.metadata["status"] == "failed" and "NOT checked" in result.output
     assert "prompt_text" not in calls
+
+
+async def test_vision_call_reaches_the_provider_and_settles_reported_usage(monkeypatch):
+    """The real `_complete`: every other test here replaces it, which hid a crash
+    before the request was sent (so each call settled as `unreported`, uncharged)."""
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock
+
+    import litellm
+
+    function = SimpleNamespace(name="report_video_analysis", arguments=GOOD_JSON)
+    response = SimpleNamespace(
+        usage={"prompt_tokens": 1200, "completion_tokens": 300},
+        choices=[SimpleNamespace(finish_reason="tool_calls", message=SimpleNamespace(
+            content=None, tool_calls=[SimpleNamespace(function=function)]))])
+    provider = AsyncMock(return_value=response)
+    meter = SimpleNamespace(event_id="usage_1", finish=AsyncMock(return_value=Decimal("0.42")))
+    start = AsyncMock(return_value=meter)
+    capture = SimpleNamespace(context=None, chunk=AsyncMock(), capture_usage=AsyncMock(), finish=AsyncMock())
+    monkeypatch.setattr(litellm, "acompletion", provider)
+    monkeypatch.setattr("billing.service.UsageMeter.start", start)
+    monkeypatch.setattr("question.runtime.assert_current", AsyncMock())
+    monkeypatch.setattr("agent.llm._get_provider_kwargs", lambda _model: {})
+    monkeypatch.setattr("agent.trajectory.RequestCapture.start", AsyncMock(return_value=capture))
+    monkeypatch.setattr("agent.trajectory.litellm_chunk_blocks", lambda _response: [])
+    monkeypatch.setattr("agent.trajectory.capture_billing", AsyncMock())
+    monkeypatch.setattr("agent.latency.provider_wait", nullcontext)
+    ctx = ToolContext(session_id="s1", user_id="u1", workspace_id="w1")
+
+    text, usage, credits = await va._complete(ctx, model="openai/gpt-6.2-sol", frames=["https://example.org/1.jpg"],
+                                              duration=12.0, transcript="", timeout=5)
+
+    assert parse_analysis(text).topic == "留白"
+    assert provider.await_count == 1 and start.await_args.kwargs["kind"] == "video_analyze"
+    assert (usage["input"], usage["output"]) == (1200, 300) and credits == Decimal("0.42")
+    # Settled once, with the provider's numbers: never `finish(None)` for a call that answered.
+    meter.finish.assert_awaited_once_with(usage)
+
+
+async def test_vision_call_that_fails_at_the_provider_settles_as_unreported(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock
+
+    import litellm
+
+    meter = SimpleNamespace(event_id="usage_2", finish=AsyncMock(return_value=None))
+    capture = SimpleNamespace(context=None, chunk=AsyncMock(), capture_usage=AsyncMock(), finish=AsyncMock())
+    monkeypatch.setattr(litellm, "acompletion", AsyncMock(side_effect=RuntimeError("upstream 502")))
+    monkeypatch.setattr("billing.service.UsageMeter.start", AsyncMock(return_value=meter))
+    monkeypatch.setattr("question.runtime.assert_current", AsyncMock())
+    monkeypatch.setattr("agent.llm._get_provider_kwargs", lambda _model: {})
+    monkeypatch.setattr("agent.trajectory.RequestCapture.start", AsyncMock(return_value=capture))
+    monkeypatch.setattr("agent.trajectory.capture_billing", AsyncMock())
+    monkeypatch.setattr("agent.latency.provider_wait", nullcontext)
+
+    with pytest.raises(RuntimeError, match="upstream 502"):
+        await va._complete(ToolContext(session_id="s1", user_id="u1", workspace_id="w1"), model="openai/gpt-6.2-sol",
+                           frames=["https://example.org/1.jpg"], duration=12.0, transcript="", timeout=5)
+    meter.finish.assert_awaited_once_with(None)
+    assert capture.finish.await_args.args[0] == "failed"

@@ -291,7 +291,12 @@ async def _transcribe(audio_url: str) -> dict[str, Any]:
 async def _complete(ctx: ToolContext, *, model: str, frames: list[str], duration: float, transcript: str,
                     timeout: int, prompt_text: str | None = None,
                     purpose: str = "video_analyze") -> tuple[str, dict[str, Any], Any]:
-    """One vision call, metered like any other LLM call (kind video_analyze)."""
+    """One vision call, metered like any other LLM call (kind video_analyze).
+
+    ``asyncio`` is the module import: a function-local ``import asyncio`` makes the
+    name local to the whole body, so the timeout below raised UnboundLocalError
+    before the request was sent and every call settled as ``unreported``.
+    """
     import litellm
 
     from agent.llm import _get_provider_kwargs
@@ -332,13 +337,11 @@ async def _complete(ctx: ToolContext, *, model: str, frames: list[str], duration
         text = _vision_output(response, contract["name"])
         await capture.finish("completed", reason="stop")
     except BaseException as exc:
-        import asyncio
         if capture is not None:
             await capture.finish("cancelled" if isinstance(exc, asyncio.CancelledError) else "failed", error=exc)
         raise
     finally:
         if meter:
-            import asyncio
             from agent.trajectory import capture_billing
             async def settle():
                 charged = await meter.finish(usage)

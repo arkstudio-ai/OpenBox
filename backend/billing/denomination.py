@@ -38,6 +38,32 @@ async def tool_credit_ratio(session_id: str | None) -> Decimal:
         return video_ratio() if await is_partner_session(db, session_id) else ONE
 
 
+async def present_tool_credits(
+    value: str | Decimal | None, session_id: str | None, *, usage_key: str | None = None,
+    recorded_ratio: Decimal | str | None = None,
+) -> str | None:
+    """Show partner amounts in CNY, including replays of pre-conversion usage."""
+    if value is None:
+        return None
+    if session_id:
+        from sqlalchemy import select
+
+        from billing.partner import is_partner_session
+        from db.base import get_db_session
+        from db.models.billing import UsageEvent
+
+        async with get_db_session() as db:
+            if await is_partner_session(db, session_id):
+                ratio = None
+                if usage_key:
+                    ratio = await db.scalar(select(UsageEvent.credits_per_cny).where(
+                        UsageEvent.idempotency_key == usage_key,
+                    ))
+                amount = Decimal(value) / (ratio or (read_ratio(recorded_ratio) if recorded_ratio else video_ratio()))
+                return format(amount.normalize(), "f")
+    return value if isinstance(value, str) else format(value.normalize(), "f")
+
+
 def video_quote(price, ratio: Decimal):
     """Convert a CNY quote to video credits, leaving costs and rate fields in CNY."""
     return replace(price, credits=price.credits * ratio if price.credits is not None else None,

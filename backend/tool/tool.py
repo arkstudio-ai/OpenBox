@@ -48,6 +48,7 @@ class ToolContext:
     agent_id: str = ""
     # Bound by the loop for attribution, never accepted from tool arguments.
     model_id: str = ""
+    partner_session: bool = False
     # Immutable, per-call trajectory identity; never mutate a parent's context.
     trace_context: Any = None
     _trajectory_execute_started: float | None = None

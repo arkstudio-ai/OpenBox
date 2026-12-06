@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from billing.partner import is_partner_session
 from db.models.billing import PaymentOrder
 from db.models.session import Session
 
@@ -20,6 +21,12 @@ async def has_paid(db: AsyncSession, workspace_id: str) -> bool:
     ).limit(1)))
 
 
+async def requires_delivery_watermark(db: AsyncSession, workspace_id: str, session_id: str | None) -> bool:
+    if not workspace_id or await is_partner_session(db, session_id, workspace_id=workspace_id):
+        return False
+    return not await has_paid(db, workspace_id)
+
+
 async def protects_image_delivery(workspace_id: str, session_id: str, *, entries: tuple[str, ...]) -> bool:
     from db.base import get_db_session
 
@@ -29,7 +36,7 @@ async def protects_image_delivery(workspace_id: str, session_id: str, *, entries
         entry = await db.scalar(select(Session.light_entry).where(
             Session.id == session_id, Session.workspace_id == workspace_id,
         ))
-        return entry in entries and not await has_paid(db, workspace_id)
+        return entry in entries and await requires_delivery_watermark(db, workspace_id, session_id)
 
 
 def delivery_link(workspace_id: str, asset_id: str, preview_key: str) -> dict:

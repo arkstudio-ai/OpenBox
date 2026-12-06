@@ -69,6 +69,7 @@ from session.session import (
 )
 from snapshot import snapshot
 from tool.tool import ToolContext, ToolResult
+from agent.model_resolve import resolve_partner_turn
 from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
 from core.device_locale import DeviceLocale, for_turn as device_locale_for_turn
 from core.identifier import ascending
@@ -1156,9 +1157,17 @@ async def run_loop(
                 # A turn that ends before using it must not leave an unread failure.
                 task.add_done_callback(lambda done: done.cancelled() or done.exception())
             memory_prefetches[user_message.id] = task
-        # Keep stored model choices as historical records. Size and dispatch
-        # every step on the same route, including a resumed compaction.
+        from billing.partner import follows_partner_route
+
+        partner_session = await follows_partner_route(session)
+        # Product turns use the fixed route, including resumed compaction.
+        # API-key turns resolve through the deployment's partner chat settings.
         model_id = PRODUCT_CHAT_MODEL
+        if partner_session:
+            partner_model, partner_variant = resolve_partner_turn(
+                session.model, session.variant, config, context=f"session {session_id}",
+            )
+            model_id = partner_model
         doom_loop_history = []  # Track tool parts across steps for doom loop detection
         fresh_reveals: frozenset[str] = frozenset()
         continued_tools: frozenset[str] = frozenset()
@@ -1441,6 +1450,18 @@ async def run_loop(
             agent_def = copy.copy(get_agent(agent_name))
             agent_def.permission = list(agent_def.permission)  # Deep copy the mutable list
 
+            user_variant = PRODUCT_CHAT_VARIANT
+            if partner_session:
+                model_id, user_variant = resolve_partner_turn(
+                    getattr(last_user, "model", None) or partner_model,
+                    getattr(last_user, "variant", None) or partner_variant,
+                    config, context=f"step for {session_id}", agent_model=agent_def.model,
+                )
+                if compaction_pending and getattr(compaction_pending[0], "model", None):
+                    pending = compaction_pending[0]
+                    model_id, _ = resolve_partner_turn(pending.model, getattr(pending, "variant", None), config,
+                                                       stored_compaction=True)
+
             step += 1
             if step_trace_scope is not None:
                 step_trace_scope.__exit__(None, None, None)
@@ -1466,7 +1487,8 @@ async def run_loop(
                 # turn, including teardown. Keep it alive until it can publish
                 # its own update, even after the reply ends. A new turn fences it.
                 task = asyncio.create_task(question_runtime.run_auxiliary(
-                    ticket, "title", _ensure_title(session_id, last_user, user_id=user_id)))
+                    ticket, "title", _ensure_title(session_id, last_user, user_id=user_id,
+                                                  **({"partner_session": True} if partner_session else {}))))
                 _background_tasks.add(task)
                 task.add_done_callback(_background_tasks.discard)
 
@@ -1685,6 +1707,7 @@ async def run_loop(
                 project_id=session.project_id or "",
                 agent_id=agent_name,
                 model_id=model_id,
+                partner_session=partner_session,
                 sandbox=sandbox,
                 sandbox_error=sandbox_error,
                 bus=bus,
@@ -2438,7 +2461,6 @@ async def run_loop(
                     and stage_threshold <= sized.input_tokens < sized.threshold
                 )
 
-            user_variant = PRODUCT_CHAT_VARIANT
             request_prefix = RequestPrefix(
                 system=copy.deepcopy(system), tools=_freeze_provider_tools(tools) or {},
                 variant=user_variant, cache_key=prompt_cache_key, native_plan=copy.deepcopy(native_plan),
@@ -4883,8 +4905,9 @@ def _find_pending_compaction(msgs: list[MessageWithParts]) -> tuple | None:
     return None
 
 
-async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: str = "default") -> None:
-    """Generate a title with the user's selected model, falling back to truncation."""
+async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: str = "default", *,
+                        partner_session: bool = False) -> None:
+    """Generate a title on the conversation's route, falling back to truncation."""
     try:
         text = ""
         for part in (user_msg.parts or []):
@@ -4901,8 +4924,17 @@ async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: st
 
         # Try LLM-based title generation
         try:
+            model_id = PRODUCT_CHAT_MODEL
+            if partner_session:
+                session = await get_session(session_id, user_id=user_id)
+                if session is None:
+                    return
+                from core.config import get_config
+                model_id, _ = resolve_partner_turn(user_msg.model or session.model,
+                    user_msg.variant or session.variant, get_config(), context=f"title for session {session_id}")
             title = await _generate_title_with_llm(
-                text, model_id=PRODUCT_CHAT_MODEL, session_id=session_id, user_id=user_id,
+                text, model_id=model_id, session_id=session_id, user_id=user_id,
+                **({"partner_session": True} if partner_session else {}),
             )
         except Exception as e:
             from question.runtime import RunRevoked
@@ -4928,9 +4960,9 @@ async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: st
 
 
 async def _generate_title_with_llm(
-    user_text: str, *, model_id: str, session_id: str = "", user_id: str = "",
+    user_text: str, *, model_id: str, session_id: str = "", user_id: str = "", partner_session: bool = False,
 ) -> str | None:
-    """Generate a session title with the product chat model.
+    """Generate a session title with the resolved chat model.
 
     No max_tokens limit — thinking models need space for reasoning before content.
     """
@@ -4953,7 +4985,7 @@ async def _generate_title_with_llm(
                 )},
             ],
             temperature=0.6,
-            extra_body={"reasoning_effort": PRODUCT_CHAT_VARIANT},
+            **({"extra_body": {"reasoning_effort": PRODUCT_CHAT_VARIANT}} if not partner_session else {}),
             **provider_kwargs,
         )
 

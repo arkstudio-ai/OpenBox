@@ -391,12 +391,16 @@ async def execute(args: FootageAnalyzeArgs, ctx: ToolContext) -> ToolResult:
     ordinary = [clip for clip in clips if clip["asset_id"] not in reserved]
     charged = "0"
     if ordinary:
+        from billing.denomination import present_tool_credits
+
         batch = hashlib.sha256("|".join(sorted(c["asset_id"] for c in ordinary)).encode()).hexdigest()[:16]
         seconds = sum(clip["duration_sec"] for clip in ordinary)
-        credits = await settle_analysis(key=f"footage_analyze:{ctx.session_id}:{batch}", workspace_id=ctx.workspace_id,
+        usage_key = f"footage_analyze:{ctx.session_id}:{batch}"
+        credits = await settle_analysis(key=usage_key, workspace_id=ctx.workspace_id,
                                         user_id=ctx.user_id, session_id=ctx.session_id, total_seconds=seconds,
                                         clips=len(ordinary))
-        charged = format((credits if credits is not None else quote_analysis(seconds).credits).normalize(), "f")
+        charged = await present_tool_credits(credits if credits is not None else quote_analysis(seconds).credits,
+                                            ctx.session_id, usage_key=usage_key)
     lines = [
         f"clips={len(clips)} total_footage_sec={total:.1f} analysis_credits={charged}",
         ("Production shots reuse their background review; analysis_credits covers only other clips in this call."

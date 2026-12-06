@@ -2316,10 +2316,13 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
             f"- asset_id={item.asset_id}; name={item.name}; path={item.path}; "
             f"{item.mime}; {item.size} bytes; {card}; {workspace}"
         )
-    if credits is not None:
+    from billing.denomination import present_tool_credits
+
+    displayed_credits = await present_tool_credits(credits, ctx.session_id, usage_key=billing_key)
+    if displayed_credits is not None:
         from billing.media import billing_status_lines
 
-        lines.append(f"credits={format(credits.normalize(), 'f')}")
+        lines.append(f"credits={displayed_credits}")
         lines += billing_status_lines()
     lines += notes
     if len(stored) != args.n:
@@ -2337,7 +2340,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
             "size": size,
             "requested_size": requested_size,
             "quality": quality,
-            "credits": format(credits.normalize(), "f") if credits is not None else None,
+            "credits": displayed_credits,
             "requested_count": args.n,
             "received_count": len(stored),
             **({"error": True, "failure_code": "image_provider_response_incomplete", "do_not_retry": True,
@@ -2597,7 +2600,7 @@ async def _project_reconciled_images(rows: list[Any], payloads: list[bytes], fal
     """Write late images into their reserved, deterministic OSS keys and rows."""
     from sqlalchemy import update
 
-    from assets.watermark import delivery_link, mark_image, protects_image_delivery
+    from assets.watermark import delivery_link, mark_image, protects_image_delivery, requires_delivery_watermark
     from core.oss import get_oss
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
@@ -2606,6 +2609,10 @@ async def _project_reconciled_images(rows: list[Any], payloads: list[bytes], fal
     for row, data in zip(rows, payloads, strict=True):
         mime, _ext = _detect_output(data, fallback_format)
         watermark = row.watermark
+        if watermark:
+            async with get_db_session() as db:
+                if not await requires_delivery_watermark(db, row.workspace_id, row.session_id):
+                    watermark = None
         if watermark or not row.transient and await protects_image_delivery(
             row.workspace_id, row.session_id, entries=("poster", "menu"),
         ):

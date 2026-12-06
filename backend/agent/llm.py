@@ -745,7 +745,7 @@ def _model_family(model_id: str) -> str:
     return ""
 
 
-def reasoning_profile(model_id: str) -> ReasoningProfile:
+def reasoning_profile(model_id: str, *, partner_session: bool = False) -> ReasoningProfile:
     """Return the ordered, selectable reasoning controls for ``model_id``.
 
     The family is derived after removing a transport prefix.  Deployments use
@@ -759,6 +759,8 @@ def reasoning_profile(model_id: str) -> ReasoningProfile:
     provider = _detect_provider(model_id)
 
     if model == _PRODUCT_CHAT_MODEL_NAME:
+        if partner_session:
+            return ReasoningProfile(("low", "medium", "high", "xhigh"), "xhigh")
         return ReasoningProfile((PRODUCT_CHAT_VARIANT,), PRODUCT_CHAT_VARIANT)
 
     if provider == "openai":
@@ -838,15 +840,15 @@ def reasoning_profile(model_id: str) -> ReasoningProfile:
     return ReasoningProfile(("minimal", "low", "medium", "high"), "medium")
 
 
-def validate_reasoning_variant(model_id: str, variant: str | None) -> str | None:
+def validate_reasoning_variant(model_id: str, variant: str | None, *, partner_session: bool = False) -> str | None:
     """Validate one explicit model-owned variant before provider I/O."""
 
-    if _bare_model_id(model_id) == _PRODUCT_CHAT_MODEL_NAME:
+    if not partner_session and _bare_model_id(model_id) == _PRODUCT_CHAT_MODEL_NAME:
         return PRODUCT_CHAT_VARIANT
     if variant is None:
         return None
     value = variant.strip()
-    profile = reasoning_profile(model_id)
+    profile = reasoning_profile(model_id, partner_session=partner_session)
     if not value or value not in profile.variants:
         supported = ", ".join(profile.variants) if profile.variants else "none"
         raise ValueError(
@@ -934,7 +936,8 @@ def vision_reasoning_variant(model_id: str) -> str | None:
     return next((value for value in ("none", "off", "low") if value in variants), None)
 
 
-def _get_variant_kwargs(model_id: str, variant: str | None, *, visual_inspection: bool = False) -> dict:
+def _get_variant_kwargs(model_id: str, variant: str | None, *, visual_inspection: bool = False,
+                        partner_session: bool = False) -> dict:
     """Map a selected model-owned variant to provider-specific parameters.
 
     Invalid historical values are dropped here as a final replay safeguard.
@@ -943,16 +946,17 @@ def _get_variant_kwargs(model_id: str, variant: str | None, *, visual_inspection
 
     if visual_inspection and _bare_model_id(model_id) == _PRODUCT_CHAT_MODEL_NAME:
         return _reasoning_kwargs(model_id, "low")
-    selected = variant or reasoning_profile(model_id).default_variant
+    profile = reasoning_profile(model_id, partner_session=partner_session)
+    selected = variant or profile.default_variant
     if not selected:
         return {}
     try:
-        selected = validate_reasoning_variant(model_id, selected)
+        selected = validate_reasoning_variant(model_id, selected, partner_session=partner_session)
     except ValueError:
         # Old messages may carry the former cross-model `max`/`xhigh` aliases.
         # Preserve replay without advertising or accepting those aliases on a
         # new request for a model that calls its strongest tier differently.
-        variants = reasoning_profile(model_id).variants
+        variants = profile.variants
         if selected in ("max", "xhigh") and "high" in variants:
             selected = "xhigh" if "xhigh" in variants else "high"
         else:
@@ -1220,7 +1224,8 @@ async def _stream_responses_api(
     url = f"{root}/responses?api-version={RESPONSES_API_VERSION}"
 
     # Determine reasoning effort
-    variant_kwargs = _get_variant_kwargs(model_id, variant, visual_inspection=visual_inspection)
+    variant_kwargs = _get_variant_kwargs(model_id, variant, visual_inspection=visual_inspection,
+                                        partner_session=getattr(trace_ctx, "partner_session", False))
     effort = variant_kwargs.get("reasoning_effort", "medium")
     if variant_kwargs:
         log.info(f"Responses API reasoning for {model_id}: effort={effort}")
@@ -2065,7 +2070,8 @@ async def _stream_litellm_direct(
         )
 
         # Merge variant-specific parameters (thinking budget, reasoning effort, etc.)
-        variant_kwargs = _get_variant_kwargs(model_id, variant, visual_inspection=visual_inspection)
+        variant_kwargs = _get_variant_kwargs(model_id, variant, visual_inspection=visual_inspection,
+                                            partner_session=getattr(trace_ctx, "partner_session", False))
         if variant_kwargs:
             if variant:
                 log.info(f"Variant '{variant}' for {model_id}: {variant_kwargs}")

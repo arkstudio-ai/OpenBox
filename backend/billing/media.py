@@ -492,7 +492,11 @@ async def hold_for_submit(session_id: str | None, *, credits: Decimal | None, st
         need = Decimal(credits) if credits is not None and credits > 0 else Decimal(0)
         in_flight = await workspace_in_flight(db, workspace_id, exclude_job_id=exclude_job_id)
         if account.balance <= 0 or account.balance - in_flight < need:
-            raise InsufficientMediaCredits(step=step, credits=credits, balance=account.balance, in_flight=in_flight)
+            from billing.partner import is_partner_session
+
+            ratio = video_ratio() if await is_partner_session(db, session_id, workspace_id=workspace_id) else Decimal(1)
+            raise InsufficientMediaCredits(step=step, credits=credits / ratio if credits is not None else None,
+                                           balance=account.balance / ratio, in_flight=in_flight / ratio)
         yield
 
 

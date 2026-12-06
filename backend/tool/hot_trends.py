@@ -69,6 +69,8 @@ def _item_line(i) -> dict:
 
 
 async def _list(args: HotTrendsArgs, ctx: ToolContext) -> ToolResult:
+    from billing.denomination import present_tool_credits
+
     res = await trends_service.get_trends(
         _caller(ctx), source_key=args.source, board=args.board, window_hours=args.window_hours,
         category=args.category, limit=args.limit, refresh=args.refresh,
@@ -78,10 +80,11 @@ async def _list(args: HotTrendsArgs, ctx: ToolContext) -> ToolResult:
         f"source={res.source} board={res.board} window_hours={res.window_hours} category={res.category or '*'}",
         f"items={len(res.items)} cached={'true' if res.cached else 'false'} fetched_at={res.fetched_at.isoformat()}",
     ]
-    if res.credits is not None and not res.cached:
+    credits = await present_tool_credits(res.credits, ctx.session_id, usage_key=f"hot_trends:{res.snapshot_id}")
+    if credits is not None and not res.cached:
         from billing.media import billing_status_lines
 
-        lines.append(f"credits={format(res.credits.normalize(), 'f')}")
+        lines.append(f"credits={credits}")
         lines += billing_status_lines()
     if res.extra.get("total") is not None:
         lines.append(f"source_total={res.extra['total']}")
@@ -97,7 +100,7 @@ async def _list(args: HotTrendsArgs, ctx: ToolContext) -> ToolResult:
         metadata={
             "source": res.source, "board": res.board, "window_hours": res.window_hours, "category": res.category,
             "cached": res.cached, "snapshot_id": res.snapshot_id, "fetched_at": res.fetched_at.isoformat(),
-            "credits": format(res.credits.normalize(), "f") if res.credits is not None else None,
+            "credits": credits,
             "items": [i.model_dump(mode="json", exclude_none=True) for i in res.items],
         },
     )

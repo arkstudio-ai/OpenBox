@@ -406,14 +406,62 @@ async def _retain_media(ctx: ToolContext, *, kind: str, seed: str, job, media_ur
     return media_ctx, asset_urls, retained_media
 
 
-def _lines(job, analysis: dict[str, Any] | None, *, cached: bool) -> list[str]:
+async def _analysis_credits(job, ctx: ToolContext) -> str | None:
+    from billing.denomination import ONE, read_ratio, tool_credit_ratio
+    from billing.partner import context_for_session
+
+    result = job.result_data or {}
+    credits = result.get("credits")
+    if credits is None or await tool_credit_ratio(ctx.session_id) == ONE:
+        return credits
+    if not await context_for_session(job.session_id):
+        # Task and cron descendants present partner units while their vision
+        # calls still use the ordinary GPT meter. Show their video spend only.
+        from sqlalchemy import select
+
+        from db.base import get_db_session
+        from db.models.billing import UsageEvent
+
+        async with get_db_session() as db:
+            row = (await db.execute(select(UsageEvent.credits, UsageEvent.credits_per_cny).where(
+                UsageEvent.idempotency_key == f"transcribe:{job.id}",
+            ))).one_or_none()
+        return _fmt(row.credits / row.credits_per_cny) if row and row.credits is not None else None
+    basis = result.get("credits_per_cny")
+    if basis is None:
+        # Before the result carried a denomination, the underlying usage rows
+        # were the only place that distinguished 1:1 from 300:1.
+        from sqlalchemy import or_, select
+
+        from db.base import get_db_session
+        from db.models.billing import UsageEvent
+
+        if not job.completed_at:
+            return None
+        kind = "video_screen_text" if job.kind == SCREEN_TEXT_KIND else "video_analyze"
+        async with get_db_session() as db:
+            ratios = (await db.scalars(select(UsageEvent.credits_per_cny).where(
+                UsageEvent.session_id == job.session_id, UsageEvent.credits.is_not(None),
+                or_(UsageEvent.idempotency_key == f"transcribe:{job.id}",
+                    (UsageEvent.kind == kind) & (UsageEvent.created_at >= job.created_at.replace(tzinfo=None))
+                    & (UsageEvent.created_at <= job.completed_at.replace(tzinfo=None))),
+            ).distinct())).all()
+        if len(ratios) != 1:
+            return None
+        basis = ratios[0]
+    return _fmt(Decimal(credits) / read_ratio(basis))
+
+
+def _lines(job, analysis: dict[str, Any] | None, *, cached: bool, credits: str | None) -> list[str]:
     lines = [f"job_id={job.id}", f"status={job.status}"]
     result = job.result_data or {}
     if cached:
         lines.append("cached=true")
-    for k in ("frames_used", "duration_sec", "transcript_chars", "credits"):
+    for k in ("frames_used", "duration_sec", "transcript_chars"):
         if result.get(k) is not None:
             lines.append(f"{k}={result[k]}")
+    if credits is not None:
+        lines.append(f"credits={credits}")
     if job.error:
         lines.append(f"error={job.error}")
     if analysis:
@@ -454,12 +502,14 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
                                    transcribe=saved.get("transcribe"))
             model = job.model
         elif job.kind == SCREEN_TEXT_KIND:
-            return ToolResult(title="Screen text check", output="\n".join(_screen_text_lines(job, cached=False)),
+            credits = await _analysis_credits(job, ctx)
+            return ToolResult(title="Screen text check", output="\n".join(_screen_text_lines(job, cached=False, credits=credits)),
                               metadata={"job_id": job.id, "status": job.status, "model": job.model,
                                         "screen_text": (job.result_data or {}).get("screen_text")})
         else:
             analysis = (job.result_data or {}).get("analysis")
-            return ToolResult(title="Video analysis", output="\n".join(_lines(job, analysis, cached=False)),
+            credits = await _analysis_credits(job, ctx)
+            return ToolResult(title="Video analysis", output="\n".join(_lines(job, analysis, cached=False, credits=credits)),
                               metadata={"job_id": job.id, "status": job.status, "model": job.model, "analysis": analysis})
 
     model = model or selected_model(ctx.model_id)
@@ -489,7 +539,9 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
     if not args.force:
         cached = await _find_cached(ctx, key)
         if cached:
-            return ToolResult(title="Video analysis (cached)", output="\n".join(_lines(cached, (cached.result_data or {}).get("analysis"), cached=True)),
+            credits = await _analysis_credits(cached, ctx)
+            return ToolResult(title="Video analysis (cached)",
+                              output="\n".join(_lines(cached, (cached.result_data or {}).get("analysis"), cached=True, credits=credits)),
                               metadata={"job_id": cached.id, "status": "completed", "cached": True,
                                         "analysis": (cached.result_data or {}).get("analysis")})
     if args.force:
@@ -502,7 +554,9 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
         reserve_output=False,
     )
     if not created and job.status == "completed":
-        return ToolResult(title="Video analysis (cached)", output="\n".join(_lines(job, (job.result_data or {}).get("analysis"), cached=True)),
+        credits = await _analysis_credits(job, ctx)
+        return ToolResult(title="Video analysis (cached)",
+                          output="\n".join(_lines(job, (job.result_data or {}).get("analysis"), cached=True, credits=credits)),
                           metadata={"job_id": job.id, "status": "completed", "cached": True})
     if not created and not await vp._update_job(job.id, expected_statuses={"failed"}, status="dispatching", error=None):
         return ToolResult(title="Video analysis pending", output="An analysis of this video is already in progress.",
@@ -567,6 +621,7 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
             "analysis": analysis, "frames_used": len(staged["frames"]), "duration_sec": round(duration, 2),
             "transcript_chars": len(str(transcript.get("text") or "")), "transcript": transcript.get("text"),
             "transcript_error": transcript.get("error"), "usage": usage, "credits": _fmt(total) if total else None,
+            "credits_per_cny": str(video_ratio()),
             "oss_prefix": staged["prefix"],
         }
         # A retried key reuses the failed row: clear its old error so the
@@ -589,20 +644,24 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
                 pass
 
     job = await vp._owned_job(job.id, ctx, KIND)
-    return ToolResult(title=f"Video analysis · {analysis.get('form') or '—'}", output="\n".join(_lines(job, analysis, cached=False)),
-                      metadata={"job_id": job.id, "status": job.status, "model": model, "analysis": analysis, "credits": result["credits"]})
+    credits = await _analysis_credits(job, ctx)
+    return ToolResult(title=f"Video analysis · {analysis.get('form') or '—'}",
+                      output="\n".join(_lines(job, analysis, cached=False, credits=credits)),
+                      metadata={"job_id": job.id, "status": job.status, "model": model, "analysis": analysis, "credits": credits})
 
 
 # ── screen_text ──────────────────────────────────────────────────────────────
 
-def _screen_text_lines(job, *, cached: bool) -> list[str]:
+def _screen_text_lines(job, *, cached: bool, credits: str | None) -> list[str]:
     lines = [f"job_id={job.id}", f"status={job.status}"]
     result = job.result_data or {}
     if cached:
         lines.append("cached=true")
-    for k in ("frames_used", "duration_sec", "interval_sec", "credits"):
+    for k in ("frames_used", "duration_sec", "interval_sec"):
         if result.get(k) is not None:
             lines.append(f"{k}={result[k]}")
+    if credits is not None:
+        lines.append(f"credits={credits}")
     if job.error:
         lines.append(f"error={job.error}")
     report = result.get("screen_text")
@@ -612,13 +671,14 @@ def _screen_text_lines(job, *, cached: bool) -> list[str]:
     return lines
 
 
-def _screen_text_result(job, *, cached: bool) -> ToolResult:
+async def _screen_text_result(job, ctx: ToolContext, *, cached: bool) -> ToolResult:
     report = (job.result_data or {}).get("screen_text") or {}
     verdict = "有文字" if report.get("has_text") else "无文字"
+    credits = await _analysis_credits(job, ctx)
     return ToolResult(title=f"Screen text check · {verdict}" + (" (cached)" if cached else ""),
-                      output="\n".join(_screen_text_lines(job, cached=cached)),
+                      output="\n".join(_screen_text_lines(job, cached=cached, credits=credits)),
                       metadata={"job_id": job.id, "status": job.status, "model": job.model, "cached": cached or None,
-                                "screen_text": report or None, "credits": (job.result_data or {}).get("credits")})
+                                "screen_text": report or None, "credits": credits})
 
 
 async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *, model: str) -> ToolResult:
@@ -655,7 +715,7 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
     if not args.force:
         cached = await _find_cached(ctx, key, SCREEN_TEXT_KIND)
         if cached:
-            return _screen_text_result(cached, cached=True)
+            return await _screen_text_result(cached, ctx, cached=True)
     else:
         key = f"{key}:{int(datetime.now(timezone.utc).timestamp())}"
 
@@ -666,7 +726,7 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
         reserve_output=False,
     )
     if not created and job.status == "completed":
-        return _screen_text_result(job, cached=True)
+        return await _screen_text_result(job, ctx, cached=True)
     if not created and not await vp._update_job(job.id, expected_statuses={"failed"}, status="dispatching", error=None):
         return ToolResult(title="Screen text check pending", output="A check of this video is already in progress.",
                           metadata={"job_id": job.id, "status": job.status, "model": model})
@@ -706,6 +766,7 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
         result = {
             "screen_text": report, "frames_used": len(frames), "duration_sec": round(duration, 2),
             "interval_sec": interval, "usage": usage, "credits": _fmt(credits) if credits else None,
+            "credits_per_cny": str(video_ratio()),
             "oss_prefix": prefix,
         }
         await vp._update_job(job.id, status="completed", error=None, result_data=result,
@@ -726,7 +787,7 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
             pass
 
     job = await vp._owned_job(job.id, ctx, SCREEN_TEXT_KIND)
-    return _screen_text_result(job, cached=False)
+    return await _screen_text_result(job, ctx, cached=False)
 
 
 async def _analysis_failure(vp, job, exc, title) -> ToolResult:

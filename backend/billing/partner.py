@@ -323,6 +323,18 @@ def _naive(value: datetime) -> datetime:
     return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
 
 
+def credit_usage_scope():
+    """Keep legacy partner rows and exclude consumer quota from /v1 credit totals."""
+    from sqlalchemy import or_, select
+
+    from billing.meter import VIDEO
+    from db.models.billing import UsageEvent
+    from db.models.session import Session
+
+    partner_sessions = select(Session.id).where(Session.api_key_id.is_not(None))
+    return or_(UsageEvent.meter == VIDEO, UsageEvent.session_id.in_(partner_sessions))
+
+
 async def month_events(workspace_id: str, month: str) -> list:
     from sqlalchemy import select
 
@@ -333,7 +345,7 @@ async def month_events(workspace_id: str, month: str) -> list:
     async with get_db_session() as db:
         rows = list(await db.scalars(
             select(UsageEvent).where(
-                UsageEvent.workspace_id == workspace_id,
+                UsageEvent.workspace_id == workspace_id, credit_usage_scope(),
                 UsageEvent.created_at >= _naive(start), UsageEvent.created_at < _naive(end),
                 UsageEvent.status.in_(("charged", "shadow")),
             ).order_by(UsageEvent.created_at, UsageEvent.id)

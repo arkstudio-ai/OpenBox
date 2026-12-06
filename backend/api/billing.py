@@ -11,6 +11,9 @@ from sqlalchemy import case, func, select
 
 from auth.middleware import get_current_user
 from auth.workspace import get_workspace, require_workspace_role
+from billing import service
+from billing.gpt_quota import quota_for_workspace
+from billing.meter import VIDEO
 from billing.payments import (apply_receipt, cancel_order, continue_order, create_app_checkout,
                               create_order, order_view, refresh_order)
 from billing.providers import get_provider, providers
@@ -88,14 +91,16 @@ def usage_scope(workspace_id: str, dates: UsageDateRange, kind: str | None = Non
 async def balance(workspace: dict = Depends(get_workspace)):
     async with get_db_session() as db:
         account = await lock_balance(db, workspace["id"])
-        await ensure_period_allowance(db, account)
+        at = service.now()
+        await ensure_period_allowance(db, account, at)
+        quota = await quota_for_workspace(db, workspace["id"], at)
         return {"workspace_id": workspace["id"], "balance": str(account.balance),
-                "mode": billing_mode()}
+                "mode": billing_mode(), "gpt_quota": quota.public()}
 
 
 @router.get("/plans")
 async def plans(workspace: dict = Depends(get_workspace)):
-    return plan_catalog().model_dump(mode="json")
+    return plan_catalog().public()
 
 
 @router.get("/subscription")
@@ -109,11 +114,12 @@ async def subscription(workspace: dict = Depends(get_workspace)):
 async def summary(workspace: dict = Depends(get_workspace), dates: UsageDateRange = Depends(usage_date_range),
                   kind: str | None = Depends(usage_kind), user: dict = Depends(get_current_user)):
     from session.policy import usage_audience
+    visible_credits = case((UsageEvent.meter == VIDEO, UsageEvent.credits), else_=None)
     async with get_db_session() as db:
         totals = (await db.execute(select(
             func.coalesce(func.sum(UsageEvent.total_tokens), 0),
-            func.coalesce(func.sum(UsageEvent.credits), 0),
-            func.coalesce(func.sum(case((UsageEvent.status == "charged", UsageEvent.credits), else_=0)), 0),
+            func.coalesce(func.sum(visible_credits), 0),
+            func.coalesce(func.sum(case((UsageEvent.status == "charged", visible_credits), else_=0)), 0),
             func.count(case((UsageEvent.status == "historical", 1))),
             func.count(case((UsageEvent.credits.is_(None), 1))),
         ).where(*usage_scope(workspace["id"], dates, kind), usage_audience(user["user_id"], UsageEvent)))).one()
@@ -140,7 +146,7 @@ async def usage(page: int = Query(1, ge=1, le=1_000_000), page_size: int = Query
                      "session_title": title or event.session_title, "session_available": deleted is False,
                      "model_id": event.model_id, "kind": event.kind, "tokens": event.tokens,
                      "total_tokens": event.total_tokens,
-                     "credits": str(event.credits) if event.credits is not None else None,
+                     "credits": str(event.credits) if event.meter == VIDEO and event.credits is not None else None,
                      "status": event.status, "created_at": event.created_at,
                      "pricing_version": event.pricing.get("version")}
                     for event, title, deleted in rows]}

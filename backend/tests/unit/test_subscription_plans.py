@@ -74,7 +74,7 @@ async def balance(shop):
     return Decimal(response.json()["balance"])
 
 
-async def test_free_weekly_allowance_and_model_use_share_one_grant(shop):
+async def test_free_weekly_allowance_and_video_meter_use_share_one_grant(shop):
     assert await balance(shop) == 10
     assert await balance(shop) == 10
     assert (await shop.client.get("/api/billing/subscription")).json()["plan_id"] == "free"
@@ -85,7 +85,7 @@ async def test_free_weekly_allowance_and_model_use_share_one_grant(shop):
     shop.clock[0] = datetime(2026, 9, 6, 15, 59, tzinfo=timezone.utc)
     assert await balance(shop) == 10
     shop.clock[0] = datetime(2026, 9, 6, 16, tzinfo=timezone.utc)
-    meter = await UsageMeter.start(model_id=shop.session.model, session_id=shop.session.id)
+    meter = await UsageMeter.start(model_id=shop.session.model, session_id=shop.session.id, kind="asset_description")
     await meter.finish({"input": 1000, "output": 100})
     assert await balance(shop) == Decimal("19.99968")
     async with get_db_session() as db:

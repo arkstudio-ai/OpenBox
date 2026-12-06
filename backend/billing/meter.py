@@ -29,8 +29,10 @@ _USAGE_METERS: dict[str, Meter] = {
 }
 
 
-def meter_for_usage(kind: str) -> Meter:
+def meter_for_usage(kind: str, *, partner: bool = False) -> Meter:
     try:
-        return _USAGE_METERS[kind]
+        meter = _USAGE_METERS[kind]
     except KeyError:
         raise ValueError(f"No billing meter configured for usage kind {kind!r}") from None
+    # Public /v1 accounts continue to use their existing credit contract.
+    return VIDEO if partner else meter

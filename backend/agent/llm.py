@@ -18,6 +18,7 @@ from agent.latency import ProviderStream, provider_wait
 from agent.retry import RetryableError
 from agent.tool_payload import build_tool_definitions
 from agent.trajectory import RequestCapture, capture_billing, litellm_chunk_blocks, responses_chunk_blocks, public_value
+from billing.meter import GPT
 from tool.tool import ToolContext, ToolInfo
 from core.log import create_logger
 
@@ -1804,6 +1805,8 @@ async def stream_llm(
                     credits = await meter.finish(usage)
                     await capture_billing(trace, meter, usage, credits, billing_kind)
                     if event["type"] == "finish":
+                        if getattr(meter, "meter", None) == GPT:
+                            credits = None
                         event["usage"] = {**(usage or {}), "cost": float(credits or 0),
                                           "credits": str(credits) if credits is not None else None}
             yield event

@@ -403,6 +403,10 @@ def _upgrade_desktop_billing_meters(connection) -> None:
                     f"ALTER TABLE {table} ADD COLUMN meter VARCHAR(5) NOT NULL DEFAULT 'video' "
                     "CHECK (meter IN ('video', 'gpt'))"
                 )
+        connection.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS ix_usage_workspace_meter_created "
+            "ON usage_events (workspace_id, meter, created_at)"
+        )
 
 
 #: Message-centre additions to ``notifications`` (migration a1c2e3b4d5f6).

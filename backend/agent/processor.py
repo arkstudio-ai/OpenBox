@@ -421,6 +421,7 @@ class StepResult:
     #: ``RuntimePreparationUncertain``); the loop prefers it to ``LLM_ERROR``.
     error_code: str | None = None
     error: str | None = None
+    error_details: dict = field(default_factory=dict)
     duration: float = 0.0
 
 
@@ -1647,12 +1648,15 @@ async def process_step(
             # A transient provider failure after output began: the raw SDK
             # text ("litellm.ServiceUnavailableError: ...") stays in the log.
             public_message = STREAM_INTERRUPTED_MESSAGE
-        assistant_info.error = {"message": public_message, **({"code": error_code} if error_code else {})}
+        from billing.gpt_quota import GPTQuotaExceeded
+        details = {"reset_at": e.reset_at} if isinstance(e, GPTQuotaExceeded) else {}
+        assistant_info.error = {"message": public_message, **({"code": error_code} if error_code else {}), **details}
         await persist_message(assistant_info, user_id=user_id)
         return StepResult(
             outcome=StepOutcome.ERROR,
             error=public_message,
             error_code=error_code,
+            error_details=details,
             duration=time.time() - step_start_time,
         )
 

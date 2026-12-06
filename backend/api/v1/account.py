@@ -202,7 +202,8 @@ async def list_usage(
         raise ApiError(400, "INVALID_REQUEST", "to must be after from")
     if end - start > timedelta(days=_USAGE_MAX_DAYS):
         raise ApiError(400, "INVALID_REQUEST", f"the range may span at most {_USAGE_MAX_DAYS} days")
-    conditions = [UsageEvent.workspace_id == workspace_id, UsageEvent.created_at >= start, UsageEvent.created_at < end]
+    conditions = [UsageEvent.workspace_id == workspace_id, partner.credit_usage_scope(),
+                  UsageEvent.created_at >= start, UsageEvent.created_at < end]
     if session_id:
         internal = internal_id(session_id, "session")
         if internal is None:

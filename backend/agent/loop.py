@@ -482,9 +482,10 @@ async def _close_failed_provider_step(
     duration: float,
     code: str,
     message: str,
-) -> dict[str, str]:
+    error_details: dict | None = None,
+) -> dict:
     """Persist one honest terminal boundary for a failed provider step."""
-    public_error = {"code": code, "message": message}
+    public_error = {"code": code, "message": message, **(error_details or {})}
     assistant_info.error = public_error
     assistant_info.finish = "error"
     await update_message_info(
@@ -3060,6 +3061,7 @@ async def run_loop(
                     code=main_budget.error["code"] if main_budget is not None and main_budget.error else
                         candidate_error["code"] if candidate_error is not None else
                         result.error_code or ("LLM_UNAVAILABLE" if exhausted else "LLM_ERROR"),
+                    error_details=result.error_details,
                     message=(
                         result.error
                         or (

@@ -212,15 +212,17 @@ def test_desktop_billing_meter_upgrade_preserves_legacy_rows():
         )
         connection.exec_driver_sql("INSERT INTO credit_balances VALUES ('existing', 25, '2026-12-06')")
         for table in ("credit_ledger", "usage_events"):
-            connection.exec_driver_sql(f"CREATE TABLE {table} (id TEXT PRIMARY KEY)")
-            connection.exec_driver_sql(f"INSERT INTO {table} VALUES ('existing')")
+            connection.exec_driver_sql(
+                f"CREATE TABLE {table} (id TEXT PRIMARY KEY, workspace_id TEXT, created_at DATETIME)"
+            )
+            connection.exec_driver_sql(f"INSERT INTO {table} (id) VALUES ('existing')")
         _upgrade_desktop_billing_meters(connection)
         _upgrade_desktop_billing_meters(connection)
         assert connection.exec_driver_sql("SELECT meter, balance, updated_at FROM credit_balances").one() == (
             "video", 25, "2026-12-06",
         )
         for table in ("credit_ledger", "usage_events"):
-            assert connection.exec_driver_sql(f"SELECT * FROM {table}").one() == ("existing", "video")
+            assert connection.exec_driver_sql(f"SELECT id, meter FROM {table}").one() == ("existing", "video")
         assert sa.inspect(connection).get_pk_constraint("credit_balances")["constrained_columns"] == [
             "workspace_id", "meter",
         ]

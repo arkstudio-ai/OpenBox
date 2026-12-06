@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from billing.meter import VIDEO, Meter, meter_for_usage
+from billing.meter import GPT, VIDEO, Meter, meter_for_usage
 from billing.pricing import catalogue, normalize_usage, quote
 from core.identifier import ascending as generate_id
 from db.base import get_db_session
@@ -91,6 +91,7 @@ class UsageMeter:
     finished: bool = False
     #: (tariff, tier name, tier) when the session bills against a partner tariff.
     partner: tuple | None = None
+    meter: Meter = VIDEO
 
     @classmethod
     async def start(cls, *, model_id: str, session_id: str, user_id: str = "",
@@ -108,15 +109,19 @@ class UsageMeter:
                 return None
             workspace_id = session.workspace_id  # never an HTTP workspace header
             partner_pricing = None
-            if getattr(session, "api_key_id", None):
+            is_partner = bool(getattr(session, "api_key_id", None))
+            meter = meter_for_usage(kind, partner=is_partner)
+            if is_partner:
                 from billing import partner as partner_mod
                 tariff, _revision = await partner_mod.tariff_for_workspace(workspace_id)
                 picked = partner_mod.llm_tier(tariff, model_id)
                 if picked is not None:
                     partner_pricing = (tariff, picked[0], picked[1])
-            account = await lock_balance(db, workspace_id)
-            from billing.subscriptions import ensure_period_allowance
-            await ensure_period_allowance(db, account, started)
+            account = None
+            if meter == VIDEO:
+                from billing.subscriptions import ensure_period_allowance
+                account = await lock_balance(db, workspace_id)
+                await ensure_period_allowance(db, account, started)
             preview = quote(model_id, {"input": 0, "output": 0}, at=started, rates=rates)
             if partner_pricing is not None:
                 from billing.partner import quote_llm
@@ -124,17 +129,22 @@ class UsageMeter:
             if mode == "enforce":
                 if preview.credits is None:
                     raise BillingError("MODEL_UNPRICED", "This model has no verified credit price")
-                if account.balance <= 0:
+                if meter == GPT:
+                    from billing.gpt_quota import quota_for_workspace
+                    quota = await quota_for_workspace(db, workspace_id, started)
+                    await quota.require_available(user_id or session.user_id)
+                elif account.balance <= 0:
                     raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
             event_id = generate_id("usage")
             db.add(UsageEvent(id=event_id, idempotency_key=f"llm:{event_id}",
                 workspace_id=workspace_id, user_id=user_id or session.user_id,
                 session_id=session_id, message_id=message_id or None,
                 session_title=session.title or session_id, model_id=model_id, kind=kind,
-                meter=meter_for_usage(kind),
+                meter=meter,
                 tokens={}, total_tokens=0, credits=None, status="pending",
                 pricing=preview.snapshot, created_at=started))
-        return cls(event_id, workspace_id, model_id, started, rates, mode, partner=partner_pricing)
+        return cls(event_id, workspace_id, model_id, started, rates, mode,
+                   partner=partner_pricing, meter=meter)
 
     async def finish(self, usage: dict | None) -> Decimal | None:
         """Exactly one settlement, including cancellation after provider usage arrived.
@@ -148,23 +158,23 @@ class UsageMeter:
         if price is not None and self.partner is not None:
             from billing.partner import quote_llm
             price = quote_llm(*self.partner, normalized, platform=price if price.credits is not None else None)
+        status = "unreported"
+        changes = {}
+        if normalized is not None:
+            status = "unpriced" if price.credits is None else "charged" if self.mode == "enforce" else "shadow"
+            changes = {"tokens": normalized, "total_tokens": normalized["total"], "credits": price.credits,
+                       "cost_credits": price.cost, "pricing": price.snapshot}
         async with get_db_session() as db:
-            account = await lock_balance(db, self.workspace_id)
-            event = await db.get(UsageEvent, self.event_id)
-            if event.status != "pending":
+            account = await lock_balance(db, self.workspace_id) if self.meter == VIDEO else None
+            settled_id = await db.scalar(update(UsageEvent).where(
+                UsageEvent.id == self.event_id, UsageEvent.status == "pending",
+            ).values(status=status, **changes).returning(UsageEvent.id))
+            if settled_id is None:
+                event = await db.get(UsageEvent, self.event_id)
                 self.finished = True
                 return event.credits
-            if normalized is None:
-                event.status = "unreported"
-            else:
-                event.tokens = normalized
-                event.total_tokens = normalized["total"]
-                event.credits = price.credits
-                event.cost_credits = price.cost
-                event.pricing = price.snapshot
-                event.status = "unpriced" if price.credits is None else "charged" if self.mode == "enforce" else "shadow"
-                if event.status == "charged":
-                    post_ledger(db, account, amount=-price.credits, kind="usage",
-                                reference_id=event.id, key=f"usage:{event.id}")
+            if status == "charged" and account is not None:
+                post_ledger(db, account, amount=-price.credits, kind="usage",
+                            reference_id=settled_id, key=f"usage:{settled_id}")
         self.finished = True
         return price.credits if price else None

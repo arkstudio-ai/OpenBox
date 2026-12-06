@@ -48,6 +48,7 @@ class UsageEvent(Base):
         Index("ix_usage_workspace_created", "workspace_id", "created_at", "id"),
         Index("ix_usage_message", "message_id"),
         Index("ix_usage_model_created", "model_id", "created_at"),
+        Index("ix_usage_workspace_meter_created", "workspace_id", "meter", "created_at"),
         CheckConstraint("meter IN ('video', 'gpt')", name="ck_usage_events_meter"),
         CheckConstraint("total_tokens >= 0", name="ck_usage_tokens_nonnegative"),
         CheckConstraint("credits IS NULL OR credits >= 0", name="ck_usage_credits_nonnegative"),

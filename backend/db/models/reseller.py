@@ -47,6 +47,27 @@ class ResellerMember(Base):
     )
 
 
+class ResellerSalesInvitation(Base):
+    __tablename__ = "reseller_sales_invitations"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    reseller_id: Mapped[str] = mapped_column(String(64), ForeignKey("resellers.id"), nullable=False)
+    inviter_member_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    target: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_user_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("users.id"), nullable=True)
+    max_discount_bps: Mapped[int] = mapped_column(Integer, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        ForeignKeyConstraint(("reseller_id", "inviter_member_id"), ("reseller_members.reseller_id", "reseller_members.id"),
+                             name="fk_reseller_sales_invitation_issuer"),
+        CheckConstraint("max_discount_bps BETWEEN 0 AND 10000", name="ck_reseller_invitation_discount"),
+        Index("ix_reseller_sales_invitation_expiry", "reseller_id", "expires_at"),
+    )
+
+
 class ResellerCustomer(Base):
     __tablename__ = "reseller_customers"
 

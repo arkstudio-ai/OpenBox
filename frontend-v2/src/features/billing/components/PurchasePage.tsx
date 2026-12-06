@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next"
 import { useSearchParams } from "react-router"
 import { useBillingPlans, useBillingSubscription, useCreditBalance } from "@/shared/api/billing"
 import { formatDateTime } from "@/shared/lib/format"
+import { checkoutCoupon } from "@/shared/lib/checkoutCoupon"
 import { Spinner } from "@/shared/ui/Spinner"
 import { CreditBalanceCard } from "./CreditBalanceCard"
 import { CreditTopUp } from "./CreditTopUp"
@@ -10,7 +11,7 @@ import { PlanOptions } from "./PlanOptions"
 export function PurchasePage() {
   const { t } = useTranslation("billing")
   const [params] = useSearchParams()
-  const code = (params.get("coupon") ?? "").slice(0, 64)
+  const code = checkoutCoupon(params) ?? ""
   const isTopup = params.get("kind") === "topup"
   const initialAmount = params.get("amount_fen")
   const amountFen = initialAmount && /^\d{1,8}$/.test(initialAmount) ? Number(initialAmount) : undefined

@@ -6,8 +6,10 @@ import {
   useResellerCommand,
   useResellerPage,
   useResellerSalesChoices,
+  useResellerSalesInvitations,
 } from "@/shared/api/reseller"
 import { formatCredits, formatDateTime } from "@/shared/lib/format"
+import { paths } from "@/shared/router/paths"
 import { CouponCreator } from "./CouponCreator"
 import {
   actionClass,
@@ -193,6 +195,7 @@ export function MembersPanel() {
   const [page, setPage] = useState(1)
   const [editing, setEditing] = useState<string | null>(null)
   const members = useResellerPage("members", page)
+  const invitations = useResellerSalesInvitations()
   const command = useResellerCommand()
   const items = members.data?.items ?? []
   return (
@@ -237,6 +240,30 @@ export function MembersPanel() {
         </button>
       </form>
       <CommandError error={command.error} />
+      <CommandError error={invitations.error} />
+      {Boolean(invitations.data?.items.length) && (
+        <section className="border-hair bg-card grid gap-3 rounded-2xl border p-4">
+          <h3 className="text-sm font-medium">{t("pendingSalesInvitations")}</h3>
+          <ul className="grid gap-3">
+            {invitations.data?.items.map((invite) => (
+              <li key={invite.id} className="border-hair grid items-end gap-3 border-t pt-3 sm:grid-cols-[1fr_2fr_auto]">
+                <div className="min-w-0 text-sm">
+                  <p className="break-words font-medium">{invite.target}</p>
+                  <p className="text-n600">{t("salesInvitationExpires", { date: formatDateTime(invite.expires_at) })}</p>
+                </div>
+                <Field label={t("salesInvitationLink")}>
+                  <input className={inputClass} readOnly onFocus={(event) => event.currentTarget.select()}
+                    value={new URL(paths.resellerInvitation(invite.id), window.location.origin).href} />
+                </Field>
+                <button type="button" className={actionClass} disabled={command.isPending}
+                  onClick={() => command.mutate({ path: `invitations/${encodeURIComponent(invite.id)}/revoke`, body: {} })}>
+                  {t("revokeSalesInvitation")}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <PageState
         busy={members.isPending}
         error={members.error}

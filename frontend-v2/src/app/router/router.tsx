@@ -27,6 +27,7 @@ const MemoryDebugRoute = lazy(() => import("@/routes/memory/MemoryDebugRoute"))
 const TopicRoute = lazy(() => import("@/routes/topics/TopicRoute"))
 const NotFoundRoute = lazy(() => import("@/routes/NotFoundRoute"))
 const InviteRoute = lazy(() => import("@/routes/invite/InviteRoute"))
+const SalesInvitationRoute = lazy(() => import("@/routes/reseller/SalesInvitationRoute"))
 const AdminRoute = lazy(() => import("@/routes/admin/AdminRoute"))
 const AdminNotificationsRoute = lazy(() => import("@/routes/admin/AdminNotificationsRoute"))
 const AdminMessagesRoute = lazy(() => import("@/routes/admin/AdminMessagesRoute"))
@@ -74,6 +75,14 @@ export const router = createBrowserRouter([
         element: (
           <RequireAuth>
             <InviteRoute />
+          </RequireAuth>
+        ),
+      },
+      {
+        path: routePatterns.resellerInvitation,
+        element: (
+          <RequireAuth>
+            <SalesInvitationRoute />
           </RequireAuth>
         ),
       },

@@ -7,7 +7,7 @@ import { useState } from "react"
 import { Download, ExternalLink, Trash2 } from "lucide-react"
 import { formatBytes, formatDateTime } from "@/shared/lib/format"
 import { cn } from "@/shared/lib/cn"
-import { downloadResource, useDescribeResource, useRecognizeResource } from "../api/resources"
+import { downloadResource, useDescribeResource, useRecognizeResource, useRemoveWatermark } from "../api/resources"
 import { KIND_ICON, SOURCE_LABEL } from "../constants"
 import { ResourcePreview } from "./ResourcePreview"
 import type { Resource } from "../types"
@@ -21,6 +21,7 @@ const ACTION = "flex size-7 items-center justify-center rounded-full text-n700 h
 
 export function ResourceDetail({ resource, onDelete }: Props) {
   const { t } = useTranslation(["resources", "skills"])
+  const removeWatermark = useRemoveWatermark()
 
   if (!resource) {
     return (
@@ -71,6 +72,16 @@ export function ResourceDetail({ resource, onDelete }: Props) {
           <Link className="text-a700 text-xs underline underline-offset-2" to={`${paths.chat(resource.sessionId)}?templateAsset=${encodeURIComponent(resource.id)}`}>
             {t("skills:mediaTemplates.make")}
           </Link>}
+        {resource.canRemoveWatermark && (
+          <button
+            type="button"
+            onClick={() => removeWatermark.mutate(resource.id)}
+            disabled={removeWatermark.isPending}
+            className="text-a700 hover:bg-hairsoft flex-none rounded-md px-2 py-1 text-xs disabled:opacity-40"
+          >
+            {t("actions.removeWatermark")}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => window.open(resource.url, "_blank")}
@@ -100,6 +111,9 @@ export function ResourceDetail({ resource, onDelete }: Props) {
         </button>
       </div>
 
+      {removeWatermark.isError && removeWatermark.variables === resource.id && (
+        <p role="alert" className="text-dangerink px-5 py-2 text-xs">{t("actions.removeWatermarkFailed")}</p>
+      )}
       <ResourceDescription key={resource.id} resource={resource} />
       <ResourcePreview resource={resource} onDownload={download} />
     </section>

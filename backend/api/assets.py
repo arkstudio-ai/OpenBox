@@ -201,7 +201,9 @@ def _utc(when: datetime) -> datetime:
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
-def _to_item(row: FileAsset, oss, *, video_thumbnails: bool = False) -> dict:
+def _to_item(row: FileAsset, oss, *, video_thumbnails: bool = False, can_remove_watermark: bool = False) -> dict:
+    from assets.watermark import is_watermarked
+
     kind = kind_of(row.mime, row.name)
     item = {
         "id": row.id,
@@ -219,6 +221,8 @@ def _to_item(row: FileAsset, oss, *, video_thumbnails: bool = False) -> dict:
         "sandboxPath": f"/workspace/uploads/{row.name}",
         "url": oss.presign_get(row.oss_key),
     }
+    if is_watermarked(row):
+        item.update(watermarked=True, canRemoveWatermark=can_remove_watermark)
     if video_thumbnails and kind == "video":
         from tool.footage_analyze import snapshot_url
 
@@ -272,6 +276,7 @@ async def list_assets(
     user_id = current_user["user_id"]
 
     from assets.service import resource_query
+    from assets.watermark import has_paid, is_watermarked
     stmt = resource_query(user_id, current_user["workspace_id"], owned_only=owned_only)
     if project == "none":
         stmt = stmt.where(FileAsset.project_id.is_(None))
@@ -298,6 +303,9 @@ async def list_assets(
         if kinds:
             rows = [row for row in rows if kind_of(row.mime, row.name) in kinds]
         page = rows[offset : offset + limit]
+        can_remove_watermark = any(row.user_id == user_id and is_watermarked(row) for row in page) and await has_paid(
+            db, current_user["workspace_id"],
+        )
         archives = {}
         if source == "agent":
             session_ids = {row.session_id for row in page if row.session_id}
@@ -305,7 +313,8 @@ async def list_assets(
 
     items = []
     for row in page:
-        item = _to_item(row, oss, video_thumbnails=video_thumbnails)
+        item = _to_item(row, oss, video_thumbnails=video_thumbnails,
+                        can_remove_watermark=can_remove_watermark and row.user_id == user_id)
         if row.session_id in archives:
             item["archiveSessionId"], item["sessionTitle"] = archives[row.session_id]
         items.append(item)
@@ -357,6 +366,8 @@ async def complete_asset(
         row = await _owned_asset(
             db, asset_id, current_user["user_id"], current_user["workspace_id"]
         )
+        if row.watermark:
+            raise HTTPException(409, detail="This delivery is finalized by the server")
     head = await oss.head(row.oss_key)
     if not head:
         raise HTTPException(409, detail="Object not found in OSS — upload did not complete")
@@ -437,6 +448,8 @@ async def asset_url(
     _workspace: dict = Depends(get_workspace),
 ):
     """Fresh presigned GET for previews (they expire; the UI refetches)."""
+    from assets.watermark import has_paid, is_watermarked
+
     oss = _oss_or_503()
     async with get_db_session() as db:
         row = await _owned_asset(
@@ -444,12 +457,41 @@ async def asset_url(
         )
         if row.status != "ready":
             raise HTTPException(409, detail="Upload not completed")
-        return {
+        result = {
             "url": oss.presign_get(row.oss_key, download_name=row.name if download else None),
             "mime": row.mime,
             "name": row.name,
             "size": row.size,
         }
+        if is_watermarked(row):
+            result.update(watermarked=True, canRemoveWatermark=await has_paid(db, row.workspace_id))
+        return result
+
+
+@router.post("/{asset_id}/remove-watermark")
+async def remove_watermark(
+    asset_id: str,
+    current_user: dict = Depends(get_current_user),
+    _workspace: dict = Depends(get_workspace),
+):
+    from assets.watermark import clean_delivery_key, has_paid, is_watermarked
+
+    oss = _oss_or_503()
+    async with get_db_session() as db:
+        row = await _owned_asset(db, asset_id, current_user["user_id"], current_user["workspace_id"], for_update=True)
+        if not await has_paid(db, row.workspace_id):
+            raise HTTPException(403, detail={"code": "WATERMARK_PAYMENT_REQUIRED"})
+        if row.status != "ready":
+            raise HTTPException(409, detail="Delivery is not ready")
+        if is_watermarked(row):
+            key = clean_delivery_key(row)
+            copied = await oss.copy(row.watermark["original_key"], key)
+            if not copied or not copied.get("size"):
+                raise HTTPException(502, detail={"code": "WATERMARK_ORIGINAL_UNAVAILABLE"})
+            row.oss_key, row.size = key, copied["size"]
+            await db.commit()
+            _updated(row)
+        return _to_item(row, oss)
 
 
 @router.get("/{asset_id}/download")
@@ -568,18 +610,21 @@ async def delete_asset(
     oss = _oss_or_503()
     async with get_db_session() as db:
         row = await _owned_asset(
-            db, asset_id, current_user["user_id"], current_user["workspace_id"]
+            db, asset_id, current_user["user_id"], current_user["workspace_id"], for_update=True
         )
-        key = row.oss_key
+        keys = {row.oss_key}
+        if row.watermark:
+            keys.update((row.watermark["preview_key"], row.watermark["original_key"]))
         row.is_deleted = True
         row.deleted_at = datetime.now(timezone.utc)
         from trajectory.artifacts import revoke_asset_in_tx
         revoke_asset_in_tx(db, row.id, user_id=row.user_id, deleted_at=row.deleted_at)
         await db.commit()
         _updated(row)
-    try:
-        await oss.delete(key)
-    except Exception as e:
-        # The tombstone already hides it; a stranded object is not worth a 500.
-        log.warning(f"OSS delete failed for {key}: {e}")
+    for key in keys:
+        try:
+            await oss.delete(key)
+        except Exception as e:
+            # The tombstone already hides it; a stranded object is not worth a 500.
+            log.warning(f"OSS delete failed for {key}: {e}")
     return {"ok": True}

@@ -9,10 +9,12 @@ vi.mock("react-i18next", async (importOriginal) => ({
 }))
 vi.mock("./ResourcePreview", () => ({ ResourcePreview: () => null }))
 const save = vi.hoisted(() => vi.fn())
+const remove = vi.hoisted(() => vi.fn())
 vi.mock("../api/resources", () => ({
   downloadResource: vi.fn(),
   useDescribeResource: () => ({ mutate: save, isPending: false, isError: false }),
   useRecognizeResource: () => ({ mutate: vi.fn(), isPending: false, isError: false }),
+  useRemoveWatermark: () => ({ mutate: remove, isPending: false, isError: false }),
 }))
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 const asset: Resource = { id: "image", name: "IMG_0365.png", description: "", descriptionState: "processing",
@@ -33,4 +35,12 @@ it("does not erase a person's unsaved typing when recognition completes", () => 
   expect((screen.getByLabelText("description.label") as HTMLTextAreaElement).value).toBe("蛋糕店开业用的图")
   fireEvent.click(screen.getByText("description.save"))
   expect(save).toHaveBeenCalledWith({ id: "image", description: "蛋糕店开业用的图" }, expect.any(Object))
+})
+
+it("only shows watermark removal for resources the backend permits", () => {
+  const { rerender } = render(<ResourceDetail resource={asset} onDelete={vi.fn()} />)
+  expect(screen.queryByRole("button", { name: "actions.removeWatermark" })).toBeNull()
+  rerender(<ResourceDetail resource={{ ...asset, canRemoveWatermark: true }} onDelete={vi.fn()} />)
+  fireEvent.click(screen.getByRole("button", { name: "actions.removeWatermark" }))
+  expect(remove).toHaveBeenCalledWith(asset.id)
 })

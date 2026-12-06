@@ -152,7 +152,8 @@ def _upgrade_desktop_assistant_columns(connection) -> None:
         "question_checkpoints": {"detached": "BOOLEAN NOT NULL DEFAULT 0"},
         "file_assets": {"description": "TEXT NOT NULL DEFAULT ''", "description_updated_at": "DATETIME",
                         "description_state": "VARCHAR(16) NOT NULL DEFAULT 'none'",
-                        "description_attempts": "INTEGER NOT NULL DEFAULT 0", "description_lease_until": "DATETIME"},
+                        "description_attempts": "INTEGER NOT NULL DEFAULT 0", "description_lease_until": "DATETIME",
+                        "watermark": "JSON"},
         "sessions": {
             "visibility": "VARCHAR(16) NOT NULL DEFAULT 'workspace'",
             "memory_policy": "VARCHAR(32) NOT NULL DEFAULT 'standard'",
@@ -725,7 +726,7 @@ _READINESS_SCHEMA: dict[str, frozenset[str]] = {
     "media_template_reviews": frozenset({"id", "edition_id", "trial_session_id", "reviewer_id"}),
     "media_template_imports": frozenset({"id", "example_id", "video_edition_id"}),
     "file_assets": frozenset({"id", "description", "description_updated_at", "description_state",
-                             "description_attempts", "description_lease_until"}),
+                             "description_attempts", "description_lease_until", "watermark"}),
     "desktop_activations": frozenset({
         "workspace_id", "request_id", "user_id", "state", "step", "attempts", "error",
         "next_run_at", "lease_owner", "lease_until", "purchase_kind", "purchase_started_at",

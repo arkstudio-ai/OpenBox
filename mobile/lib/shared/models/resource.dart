@@ -39,6 +39,7 @@ class Resource {
     this.sessionTitle,
     this.archiveSessionId,
     this.status = 'ready',
+    this.canRemoveWatermark = false,
     this.createdAt,
   });
 
@@ -68,6 +69,7 @@ class Resource {
   final String? sessionTitle;
   final String? archiveSessionId;
   final String status;
+  final bool canRemoveWatermark;
   final DateTime? createdAt;
 
   bool get isAgent => source == 'agent';
@@ -87,6 +89,7 @@ class Resource {
     sessionTitle: asString(json['sessionTitle']),
     archiveSessionId: asString(json['archiveSessionId']),
     status: asString(json['status']) ?? 'ready',
+    canRemoveWatermark: json['canRemoveWatermark'] == true,
     createdAt: asDate(json['createdAt']),
   );
 }

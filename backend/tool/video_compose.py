@@ -161,6 +161,43 @@ async def _resolve_shot_assets(timeline: Timeline, ctx: ToolContext, oss) -> Tim
     return timeline.model_copy(update={"shots": shots, "audio": audio, "overlays": overlays})
 
 
+async def _render_sources(timeline: Timeline, ctx: ToolContext, oss) -> tuple[Timeline, dict[str, str]]:
+    """Use the original bytes only inside the trusted renderer's request."""
+    from urllib.parse import unquote
+
+    from sqlalchemy import or_, select
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+
+    prefix = f"https://{oss.host}/"
+    keys = {clip.asset: unquote(clip.asset[len(prefix):])
+            for clip in (*timeline.shots, *timeline.overlays, *timeline.audio)
+            if clip.asset and clip.asset.startswith(prefix)}
+    if not keys or not ctx.workspace_id:
+        return timeline, {}
+    public_keys = set(keys.values())
+    async with get_db_session() as db:
+        assets = (await db.scalars(select(FileAsset).where(
+            FileAsset.user_id == ctx.user_id, FileAsset.workspace_id == ctx.workspace_id,
+            FileAsset.status == "ready", FileAsset.is_deleted.is_(False), FileAsset.watermark.is_not(None),
+            or_(FileAsset.oss_key.in_(public_keys), FileAsset.watermark["preview_key"].as_string().in_(public_keys)),
+        ))).all()
+    originals = {}
+    for asset in assets:
+        if asset.watermark:
+            original = prefix + asset.watermark["original_key"]
+            originals[asset.oss_key] = original
+            originals[asset.watermark["preview_key"]] = original
+    replacements = {url: originals[key] for url, key in keys.items() if key in originals}
+    if not replacements:
+        return timeline, {}
+    return timeline.model_copy(update={
+        track: [clip.model_copy(update={"asset": replacements[clip.asset]}) if clip.asset in replacements else clip
+                for clip in getattr(timeline, track)]
+        for track in ("shots", "overlays", "audio")
+    }), replacements
+
+
 async def _spoken_lines_by_key(keys: list[str], ctx: ToolContext) -> dict[str, str]:
     """OSS key → the line the presenter was generated saying (``video_generate`` ``spoken_line``)."""
     from sqlalchemy import select
@@ -469,7 +506,11 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
                                     title="Composition already submitted with this idempotency_key")
 
     try:
-        compiled = _compile(timeline, output_url=f"https://{oss.host}/{asset.oss_key}")
+        watermark = getattr(asset, "watermark", None)
+        output_key = watermark["original_key"] if watermark else asset.oss_key
+        render_timeline, originals = await _render_sources(timeline, ctx, oss)
+        compiled = _compile(render_timeline, output_url=f"https://{oss.host}/{output_key}")
+        visible = _compile(timeline, output_url=f"https://{oss.host}/{asset.oss_key}") if watermark or originals else compiled
     except Exception as exc:
         await vp._update_job(job.id, status="failed", error=_public(exc), completed_at=_now())
         await vp._mark_asset(asset.id, status="failed")
@@ -498,8 +539,8 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
                 "timeline": resolved,
                 "submit_run_id": getattr(ctx, "run_id", ""),
                 **music_data,
-                "ims_timeline": compiled.timeline,
-                "output_media_config": compiled.output_media_config,
+                "ims_timeline": visible.timeline,
+                "output_media_config": visible.output_media_config,
                 "client_token": compiled.client_token,
                 "compile_warnings": compiled.warnings,
                 "duration_sec": compiled.duration_sec,
@@ -516,6 +557,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
     try:
         from agent.trajectory import service_scope, register_owned_media_inputs
         asset_urls = await register_owned_media_inputs(ctx, [shot.asset for shot in timeline.shots])
+        asset_urls = {originals.get(url, url): asset_id for url, asset_id in asset_urls.items()}
         async with service_scope(ctx, job=job, asset_urls=asset_urls):
             provider_job_id = await ims_client.submit_media_producing_job(
                 timeline=json.dumps(compiled.timeline, ensure_ascii=False, separators=(",", ":")),
@@ -608,7 +650,18 @@ async def poll_compose_job(job):
     if state.status == "completed":
         asset = await vp._job_asset(job)
         size = None
-        if asset:
+        watermark = getattr(asset, "watermark", None)
+        if watermark and asset.status != "ready":
+            from assets.watermark import publish_video
+            from core.config import get_config
+
+            try:
+                size = await publish_video(get_oss(), watermark, get_config().video_generation.max_provider_output_bytes)
+            except Exception as exc:
+                log.warning("compose %s: delivery watermark pending (%s)", job.id, type(exc).__name__)
+                return job
+            await vp._mark_asset(asset.id, status="ready", size=size, expected_key=asset.oss_key)
+        elif asset and not watermark:
             try:
                 head = await get_oss().head(asset.oss_key)
                 size = int(head.get("size") or head.get("content_length") or 0) if head else None
@@ -626,7 +679,7 @@ async def poll_compose_job(job):
         except Exception as exc:  # billing must never strand a finished video
             log.warning(f"compose {job.id}: settlement failed: {type(exc).__name__}: {exc}")
         await vp._update_job(job.id, expected_statuses={"in_progress"}, status="completed", completed_at=_now(),
-                             result_data={"media_url": state.media_url, "duration_sec": state.duration_sec,
+                             result_data={"media_url": None if watermark else state.media_url, "duration_sec": state.duration_sec,
                                           "ims_status": state.raw_status,
                                           "completion_delivery_pending": video_ready.managed(job),
                                           "credits": _credits(credits) if credits is not None else None})

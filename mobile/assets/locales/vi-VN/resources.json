@@ -45,6 +45,8 @@
     "select": "Chọn file này",
     "open": "Mở trong tab mới",
     "download": "Tải về",
+    "removeWatermark": "Xóa hình mờ",
+    "removeWatermarkFailed": "Không thể xóa hình mờ. Vui lòng thử lại.",
     "resize": "Kéo để đổi độ rộng danh sách"
   },
   "list": {

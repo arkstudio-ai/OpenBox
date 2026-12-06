@@ -124,7 +124,8 @@ async def test_v1_plan_estimate_has_identical_bytes_with_an_old_or_new_snapshot(
     row = SimpleNamespace(id="session", api_key_id="key", workspace_id="workspace", plan_quote=plan)
     async def session_row(_):
         return row
-    async def balance(_):
+    async def balance(_, *, legacy_partner_weekly):
+        assert legacy_partner_weekly
         return Decimal(3600)
     monkeypatch.setattr(plan_quote, "_session_row", session_row)
     monkeypatch.setattr(plan_quote, "_balance", balance)

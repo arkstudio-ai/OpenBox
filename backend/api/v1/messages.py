@@ -93,7 +93,7 @@ async def _precheck_credits(workspace_id: str) -> None:
     from billing.service import BillingError, precheck_balance
 
     try:
-        await precheck_balance(workspace_id)
+        await precheck_balance(workspace_id, legacy_partner_weekly=True)
     except BillingError as exc:
         raise ApiError(402, exc.code, str(exc)) from exc
 

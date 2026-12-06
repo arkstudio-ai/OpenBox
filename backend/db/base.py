@@ -750,6 +750,7 @@ _READINESS_SCHEMA: dict[str, frozenset[str]] = {
     "reseller_coupon_redemptions": frozenset({"id", "coupon_id", "order_id", "workspace_id", "redeemed_at"}),
     "billing_subscriptions": frozenset({"id", "order_id", "workspace_id", "plan_id", "cycle", "plan", "starts_at", "ends_at", "cancelled_at"}),
     "payment_order_requests": frozenset({"workspace_id", "request_key", "order_id"}),
+    "billing_completion_deliveries": frozenset({"workspace_id", "kind", "part_id", "asset_id", "delivered_at"}),
     "sessions": frozenset({"tool_exposure_state", "quality", "metadata", "api_key_id", "light_production"}),
     "api_keys": frozenset({
         "id", "user_id", "workspace_id", "name", "key_prefix", "key_hash", "scopes",

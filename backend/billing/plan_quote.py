@@ -195,7 +195,7 @@ def plan_of(row: Any) -> dict | None:
     return plan if isinstance(plan, dict) and plan.get("total") is not None and isinstance(plan.get("items"), list) else None
 
 
-async def _balance(workspace_id: str) -> Decimal:
+async def _balance(workspace_id: str, *, legacy_partner_weekly: bool = False) -> Decimal:
     """Current balance with the period allowance credited, as the paid steps will see it."""
     from billing.service import lock_balance
     from billing.subscriptions import ensure_period_allowance
@@ -203,7 +203,8 @@ async def _balance(workspace_id: str) -> Decimal:
 
     async with get_db_session() as db:
         account = await lock_balance(db, workspace_id)
-        await ensure_period_allowance(db, account, datetime.now(timezone.utc))
+        await ensure_period_allowance(db, account, datetime.now(timezone.utc),
+                                      legacy_partner_weekly=legacy_partner_weekly)
         return Decimal(account.balance)
 
 
@@ -247,7 +248,8 @@ async def assess(session_id: str, plan: dict | None = None) -> dict | None:
     balance_sufficient = True
     shortfall = Decimal(0)
     if billing_mode() == "enforce":
-        available = await _balance(row.workspace_id) * public_ratio / active_ratio
+        available = await _balance(row.workspace_id, legacy_partner_weekly=bool(getattr(row, "api_key_id", None)))
+        available = available * public_ratio / active_ratio
         balance_sufficient = available >= total
         shortfall = max(Decimal(0), total - available)
     return {
@@ -327,7 +329,7 @@ async def gate_answer(session_id: str, questions: list, answers: list | None) ->
     ratio = video_ratio()
     total = Decimal(plan["total"]) * ratio / snapshot_ratio(plan)
     if billing_mode() == "enforce":
-        available = await _balance(row.workspace_id)
+        available = await _balance(row.workspace_id, legacy_partner_weekly=bool(getattr(row, "api_key_id", None)))
         if available < total:
             display_ratio = ratio if getattr(row, "api_key_id", None) else ONE
             raise PlanInsufficientCredits(required=total / display_ratio, available=available / display_ratio)

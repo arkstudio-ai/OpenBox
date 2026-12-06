@@ -57,10 +57,15 @@ async def quota_for_workspace(db: AsyncSession, workspace_id: str, at: datetime)
         start, reset = allowance_period(at, "weekly")
         scope.extend((UsageEvent.created_at >= start, UsageEvent.created_at < reset))
     else:
+        from billing.completion_reward import eligible_personal_workspace, reward_granted
+
         workspace = await db.get(Workspace, workspace_id)
-        if workspace is None or workspace.kind != "personal" or workspace.plan_id not in (None, "free"):
+        if not eligible_personal_workspace(workspace):
             return GPTQuota(Decimal(0))
-        limit = plan_catalog().plan("free").gpt_lifetime_allowance
+        plan = plan_catalog().plan("free")
+        limit = plan.gpt_lifetime_allowance
+        if plan.gpt_completed_lifetime_allowance is not None and await reward_granted(db, workspace_id):
+            limit = plan.gpt_completed_lifetime_allowance
         reset = None
         scope.append(UsageEvent.created_at >= workspace.created_at)
     if not limit:

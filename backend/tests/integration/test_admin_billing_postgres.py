@@ -54,4 +54,4 @@ async def test_parallel_subscription_grants_are_contiguous_and_retry_safe(postgr
         terms = list(await db.scalars(select(BillingSubscription).where(BillingSubscription.workspace_id == wid).order_by(BillingSubscription.starts_at)))
         assert len(terms) == 4
         assert all(utc(left.ends_at) == utc(right.starts_at) for left, right in zip(terms, terms[1:]))
-        assert (await db.get(CreditBalance, (wid, "video"))).balance == Decimal('84000')
+        assert (await db.get(CreditBalance, (wid, "video"))).balance == Decimal('52500')

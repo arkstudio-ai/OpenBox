@@ -17,7 +17,7 @@ from db.models.reseller import ResellerCommission, ResellerCouponRedemption, Res
 from reseller.attribution import AttributionError, checkout_attribution
 from tests.integration.test_billing_postgres import COMMISSION_MIGRATION, RESELLER_MIGRATION, STATEMENT_MIGRATION, postgres  # noqa: F401
 from tests.unit.test_admin_resellers import account, client_for, coupon, create_reseller
-from tests.unit.test_reseller_attribution import issue_coupon, new_reseller
+from tests.unit.test_reseller_attribution import attribution, issue_coupon, new_reseller, seed_customer
 from tests.unit.test_reseller_checkout import checkout, offer, paid_receipt, payment_adapter  # noqa: F401
 
 
@@ -69,6 +69,43 @@ async def test_concurrent_reseller_payment_is_redeemed_and_accrued_once(postgres
         assert await db.scalar(select(func.count()).select_from(ResellerCouponRedemption)) == 1
         commission = await db.get(ResellerCommission, order["id"])
         assert (commission.reseller_id, commission.amount_fen) == (reseller, 11_412)
+
+
+async def test_platform_termination_rechecks_customer_count_in_postgres(postgres):
+    platform = await account()
+    reseller, [(seller, member)] = await new_reseller(platform)
+    bound_at = datetime.now(timezone.utc)
+    first = await seed_customer(reseller, member, bound_at)
+    endpoint = f"/api/admin/resellers/{reseller}"
+    async with client_for(seller, "user") as client:
+        assert (await client.get("/api/admin/resellers")).status_code == 403
+        assert (await client.get(f"{endpoint}/termination-preview")).status_code == 403
+        assert (await client.post(f"{endpoint}/terminate", json={"expected_customers": 1})).status_code == 403
+
+    async with client_for(platform["id"]) as client:
+        listing = await client.get("/api/admin/resellers", params={"q": "example", "page_size": 1})
+        assert listing.status_code == 200, listing.text
+        item, = listing.json()["items"]
+        assert (item["id"], item["status"], item["active_customers"]) == (reseller, "active", 1)
+        preview = await client.get(f"{endpoint}/termination-preview")
+        assert preview.json()["affected_customers"] == 1
+
+        second = await seed_customer(reseller, member, bound_at)
+        stale = await client.post(f"{endpoint}/terminate", json={"expected_customers": 1})
+        assert stale.status_code == 409
+        assert stale.json()["detail"] == {"code": "RESELLER_TERMINATION_CHANGED", "affected_customers": 2}
+        for customer in (first, second):
+            assert (await attribution(customer["default_workspace_id"])).reseller_id == reseller
+
+        preview = await client.get(f"{endpoint}/termination-preview")
+        assert preview.json()["status"] == "active"
+        done = await client.post(f"{endpoint}/terminate", json={"expected_customers": preview.json()["affected_customers"]})
+        assert done.status_code == 200, done.text
+        assert done.json()["released_customers"] == 2
+        after = await client.get(f"{endpoint}/termination-preview")
+        assert (after.json()["status"], after.json()["affected_customers"]) == ("terminated", 0)
+    for customer in (first, second):
+        assert await attribution(customer["default_workspace_id"]) is None
 
 
 async def test_postgres_rejects_concurrent_member_coupon_and_workspace_conflicts(postgres):

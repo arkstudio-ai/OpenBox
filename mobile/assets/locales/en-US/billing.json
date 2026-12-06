@@ -13,6 +13,7 @@
     "orders": "Orders"
   },
   "plans": {
+    "updateRequired": "Update the app to continue purchasing.",
     "upgradeAction": "Upgrade now",
     "upgradeChecking": "Checking the upgrade price…",
     "upgradeTotal": "Upgrade total ¥{{amount}}",

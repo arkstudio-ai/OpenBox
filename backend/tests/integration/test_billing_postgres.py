@@ -344,6 +344,39 @@ async def test_separate_meter_balances_still_prevent_loss_on_downgrade(postgres)
         await connection.run_sync(refuse_data_loss)
 
 
+@pytest.mark.parametrize("source", ["rates", "plans"])
+async def test_rm04_checks_mounted_denominations_before_touching_balances(postgres, monkeypatch, tmp_path, source):
+    import json
+    from billing.pricing import bundled_catalogue
+
+    if source == "rates":
+        config = dict(bundled_catalogue(), credits_per_cny=1)
+        key = "BILLING_RATES_FILE"
+    else:
+        config = plan_catalog().model_dump(mode="json")
+        config["topup"]["credits_per_yuan"] = "1"
+        key = "BILLING_PLANS_FILE"
+    path = tmp_path / f"{source}.json"
+    path.write_text(json.dumps(config))
+    monkeypatch.setenv(key, str(path))
+    _, session = await new_account()
+    workspace = {"workspace": session.workspace_id}
+
+    def migration_fails_without_converting(connection):
+        with Operations.context(MigrationContext.configure(connection)):
+            SCALE_MIGRATION.downgrade()
+            connection.execute(text("INSERT INTO credit_balances (workspace_id, meter, balance, updated_at) "
+                                    "VALUES (:workspace, 'video', 12.375, now())"), workspace)
+            with pytest.raises(RuntimeError, match="Video balances use 300"):
+                SCALE_MIGRATION.upgrade()
+            assert connection.scalar(text("SELECT balance FROM credit_balances WHERE workspace_id = :workspace"),
+                                     workspace) == Decimal("12.375")
+            assert connection.scalar(text("SELECT COUNT(*) FROM video_credit_conversion_runs WHERE active")) == 0
+
+    async with base._engine.begin() as connection:
+        await connection.run_sync(migration_fails_without_converting)
+
+
 async def test_video_credit_scale_snapshots_old_money_and_runs_once(postgres):
     _, session = await new_account()
     params = {"workspace": session.workspace_id, "user": session.user_id, "session": session.id}

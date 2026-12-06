@@ -114,13 +114,19 @@ async def test_tasks_overview_reads_the_watch_list_the_assistant_reads():
     assert await tools.run("tasks_overview", scope_of(stranger, workspace, main.id), "{}") == {"status": "unavailable"}
 
 
-async def test_projects_schedules_and_credits_are_read_with_the_main_sessions_authority():
+async def test_projects_schedules_and_credits_are_read_with_the_main_sessions_authority(monkeypatch):
     owner, _, workspace = await accounts()
     main = await ensure_main_session(user_id=owner, workspace_id=workspace, model="test/model")
     scope = scope_of(owner, workspace, main.id)
     projects = await tools.run("projects_list", scope, "{}")
     assert projects["status"] == "ok" and projects["projects"]  # the default project at least
     assert (await tools.run("schedules_list", scope, "{}")) == {"status": "ok", "more": False, "schedules": []}
+
+    async def unexpected_entitlement_read(*args, **kwargs):
+        pytest.fail("Voice credits only needs the balance and monthly usage")
+
+    monkeypatch.setattr("billing.gpt_quota.quota_for_workspace", unexpected_entitlement_read)
+    monkeypatch.setattr("sandbox.entitlement.sandbox_access_status", unexpected_entitlement_read)
     credits = await tools.run("credits", scope, "{}")
     assert credits["status"] == "ok" and "balance" in credits and credits["since"]
     stranger, _, _ = await accounts()

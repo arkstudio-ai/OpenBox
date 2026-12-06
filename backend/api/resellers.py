@@ -24,7 +24,7 @@ from db.models.reseller import (
 )
 from db.models.user import User
 from reseller.attribution import AttributionError, active_reseller, report_customer, require_member, utc
-from reseller.commissions import advance_commissions, commission_view
+from reseller.commissions import commission_view
 from reseller.portal import coupon_scope, coupon_used, coupon_view, customer_orders, customer_rows
 from reseller.statements import parse_month, require_statement, statement_csv, statement_items, statement_view
 
@@ -56,11 +56,11 @@ def _http_error(error: AttributionError) -> HTTPException:
 
 
 @asynccontextmanager
-async def _portal(user: dict, *, role: str | None = None):
+async def _portal(user: dict, *, role: str | None = None, write: bool = False):
     at = datetime.now(timezone.utc)
     async with get_db_session() as db:
         try:
-            member, reseller = await require_member(db, user["user_id"], at, role=role)
+            member, reseller = await require_member(db, user["user_id"], at, role=role, lock=write)
             yield db, member, reseller, at
         except AttributionError as error:
             raise _http_error(error) from error
@@ -183,7 +183,7 @@ async def list_sales_invitations(user: dict = Depends(get_current_user)):
 @router.post("/invitations/{invitation_id}/revoke")
 async def revoke_sales_invitation(invitation_id: Identifier, request: Request,
                                   user: dict = Depends(get_current_user)):
-    async with _portal(user, role="admin") as (db, actor, _, at):
+    async with _portal(user, role="admin", write=True) as (db, actor, _, at):
         row = await db.scalar(select(ResellerSalesInvitation).where(*_pending_invitations(actor.reseller_id),
             ResellerSalesInvitation.id == invitation_id, ResellerSalesInvitation.expires_at > at))
         if row is None:
@@ -196,7 +196,7 @@ async def revoke_sales_invitation(invitation_id: Identifier, request: Request,
 
 @router.post("/members", status_code=201)
 async def invite_sales(body: SalesCreate, request: Request, user: dict = Depends(get_current_user)):
-    async with _portal(user, role="admin") as (db, actor, reseller, at):
+    async with _portal(user, role="admin", write=True) as (db, actor, reseller, at):
         pending = _pending_invitations(actor.reseller_id)
         await db.execute(update(ResellerSalesInvitation).where(*pending, ResellerSalesInvitation.target == body.user)
                          .values(revoked_at=at))
@@ -286,7 +286,7 @@ async def accept_sales_invitation(invitation_id: Identifier, request: Request, u
 async def update_sales(member_id: Identifier, body: SalesUpdate, request: Request,
                        user: dict = Depends(get_current_user)):
     try:
-        async with _portal(user, role="admin") as (db, actor, _, at):
+        async with _portal(user, role="admin", write=True) as (db, actor, _, at):
             row = await _sales_member(db, actor.reseller_id, member_id)
             account = await db.get(User, row.user_id)
             before = _sales_view(row, account.username)
@@ -334,7 +334,7 @@ async def get_coupon(coupon_id: Identifier, user: dict = Depends(get_current_use
 
 @router.post("/coupons", status_code=201)
 async def issue_coupon(body: PortalCoupon, request: Request, user: dict = Depends(get_current_user)):
-    async with _portal(user) as (db, member, reseller, at):
+    async with _portal(user, write=True) as (db, member, reseller, at):
         expires = utc(body.expires_at)
         if expires <= at or expires > utc(reseller.contract_ends_at):
             raise AttributionError("RESELLER_COUPON_EXPIRY", 422)
@@ -378,7 +378,6 @@ async def list_commissions(pager: Annotated[Pager, Depends()], sales_member_id: 
                 raise AttributionError("RESELLER_ACCESS_DENIED", 403)
             await _sales_member(db, reseller.id, sales_member_id)
         owner = member.id if member.role == "sales" else sales_member_id
-        await advance_commissions(db, reseller.id, at)
         scope = [ResellerCommission.reseller_id == reseller.id]
         if owner is not None:
             scope.append(ResellerCommission.sales_member_id == owner)
@@ -386,7 +385,7 @@ async def list_commissions(pager: Annotated[Pager, Depends()], sales_member_id: 
             .order_by(ResellerCommission.paid_at.desc(), ResellerCommission.order_id.desc())
             .offset(pager.offset).limit(pager.page_size))
         total = await db.scalar(select(func.count()).select_from(ResellerCommission).where(*scope))
-        return pager.result([commission_view(row) for row in rows], total)
+        return pager.result([commission_view(row, at=at) for row in rows], total)
 
 
 @router.get("/statements")
@@ -430,7 +429,7 @@ async def create_report(body: CustomerReportBody, user: dict = Depends(get_curre
     at = datetime.now(timezone.utc)
     async with get_db_session() as db:
         try:
-            member, _ = await require_member(db, user["user_id"], at, role="sales")
+            member, _ = await require_member(db, user["user_id"], at, role="sales", lock=True)
             row = await report_customer(db, member, body.phone_number, at)
         except AttributionError as error:
             raise _http_error(error) from error
@@ -442,7 +441,7 @@ async def transfer_customers(body: CustomerTransferBody, request: Request, user:
     at = datetime.now(timezone.utc)
     async with get_db_session() as db:
         try:
-            actor, _ = await require_member(db, user["user_id"], at, role="admin")
+            actor, _ = await require_member(db, user["user_id"], at, role="admin", lock=True)
         except AttributionError as error:
             raise _http_error(error) from error
         if body.from_sales_member_id == body.to_sales_member_id:

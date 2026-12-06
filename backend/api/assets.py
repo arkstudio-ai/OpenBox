@@ -205,6 +205,7 @@ def _to_item(row: FileAsset, oss, *, video_thumbnails: bool = False, can_remove_
     from assets.watermark import is_watermarked
 
     kind = kind_of(row.mime, row.name)
+    recoverable = row.status == "failed" and (row.watermark or {}).get("delivery_failed")
     item = {
         "id": row.id,
         "name": row.name,
@@ -219,11 +220,11 @@ def _to_item(row: FileAsset, oss, *, video_thumbnails: bool = False, can_remove_
         "status": row.status,
         "createdAt": _utc(row.created_at).isoformat(),
         "sandboxPath": f"/workspace/uploads/{row.name}",
-        "url": oss.presign_get(row.oss_key),
+        "url": "" if recoverable else oss.presign_get(row.oss_key),
     }
     if is_watermarked(row):
         item.update(watermarked=True, canRemoveWatermark=can_remove_watermark)
-    if video_thumbnails and kind == "video":
+    if video_thumbnails and kind == "video" and not recoverable:
         from tool.footage_analyze import snapshot_url
 
         item["thumbnail"] = snapshot_url(oss, row.oss_key, 0.0, width=480)
@@ -277,7 +278,7 @@ async def list_assets(
 
     from assets.service import resource_query
     from assets.watermark import has_paid, is_watermarked
-    stmt = resource_query(user_id, current_user["workspace_id"], owned_only=owned_only)
+    stmt = resource_query(user_id, current_user["workspace_id"], owned_only=owned_only, include_recoverable=True)
     if project == "none":
         stmt = stmt.where(FileAsset.project_id.is_(None))
     elif project != "all":
@@ -475,22 +476,36 @@ async def remove_watermark(
     _workspace: dict = Depends(get_workspace),
 ):
     from assets.watermark import clean_delivery_key, has_paid, is_watermarked
+    from db.models.video_job import VideoJob
+    from tool.video_compose import retry_watermark_delivery
 
     oss = _oss_or_503()
+    user_id, workspace_id = current_user["user_id"], current_user["workspace_id"]
     async with get_db_session() as db:
-        row = await _owned_asset(db, asset_id, current_user["user_id"], current_user["workspace_id"], for_update=True)
+        row = await _owned_asset(db, asset_id, user_id, workspace_id, for_update=True)
         if not await has_paid(db, row.workspace_id):
             raise HTTPException(403, detail={"code": "WATERMARK_PAYMENT_REQUIRED"})
-        if row.status != "ready":
+        if row.status == "ready":
+            if is_watermarked(row):
+                key = clean_delivery_key(row)
+                copied = await oss.copy(row.watermark["original_key"], key)
+                if not copied or not copied.get("size"):
+                    raise HTTPException(502, detail={"code": "WATERMARK_ORIGINAL_UNAVAILABLE"})
+                row.oss_key, row.size = key, copied["size"]
+                await db.commit()
+                _updated(row)
+            return _to_item(row, oss)
+        if row.status != "failed" or not row.watermark:
             raise HTTPException(409, detail="Delivery is not ready")
-        if is_watermarked(row):
-            key = clean_delivery_key(row)
-            copied = await oss.copy(row.watermark["original_key"], key)
-            if not copied or not copied.get("size"):
-                raise HTTPException(502, detail={"code": "WATERMARK_ORIGINAL_UNAVAILABLE"})
-            row.oss_key, row.size = key, copied["size"]
-            await db.commit()
-            _updated(row)
+        job_id = await db.scalar(select(VideoJob.id).where(
+            VideoJob.kind == "compose", VideoJob.output_asset_id == row.id, VideoJob.user_id == user_id,
+        ))
+    # Release the asset lock before recovery acquires the job and asset locks.
+    job = await retry_watermark_delivery(job_id, user_id=user_id, workspace_id=workspace_id) if job_id else None
+    if job is None or job.status != "completed":
+        raise HTTPException(409, detail="Delivery is not ready")
+    async with get_db_session() as db:
+        row = await _owned_asset(db, asset_id, user_id, workspace_id)
         return _to_item(row, oss)
 
 

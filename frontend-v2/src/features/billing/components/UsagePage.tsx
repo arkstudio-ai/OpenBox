@@ -6,7 +6,7 @@ import { useBillingSummary, useCreditBalance, useUsageEvents } from "@/shared/ap
 import type { UsageDateFilter, UsageEntry } from "@/shared/api/billing"
 import { useWorkspaceStore } from "@/shared/api/workspace-store"
 import { Spinner } from "@/shared/ui/Spinner"
-import { formatCredits, formatDateTime, formatNumber, formatTokens } from "@/shared/lib/format"
+import { formatCredits, formatDateTime, formatNumber } from "@/shared/lib/format"
 import { paths } from "@/shared/router/paths"
 import { CreditBalanceCard } from "./CreditBalanceCard"
 import { UsageFilters } from "./UsageFilters"
@@ -16,15 +16,18 @@ const MEDIA_KINDS = new Set(["video_compose", "video_generate", "video_transcrib
 
 function UsageRow({ entry }: { entry: UsageEntry }) {
   const { t } = useTranslation("billing")
+  const { tokens } = entry
   return (
     <li className="border-hair flex flex-col gap-2 border-t px-4 py-4 first:border-t-0">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <span className="bg-n200 text-ink min-w-0 rounded-md px-2 py-1 font-mono text-xs break-all">
-          {entry.model_id.split("/").at(-1)}
-        </span>
+        {entry.model_id && (
+          <span className="bg-n200 text-ink min-w-0 rounded-md px-2 py-1 font-mono text-xs break-all">
+            {entry.model_id.split("/").at(-1)}
+          </span>
+        )}
         <span
           className="text-a700 ms-auto flex-none text-sm font-medium tabular-nums"
-          title={entry.credits ?? t("usage.status.unpriced")}
+          title={entry.credits ?? undefined}
         >
           {entry.credits == null
             ? t(`usage.status.${entry.status}`)
@@ -38,35 +41,35 @@ function UsageRow({ entry }: { entry: UsageEntry }) {
       ) : (
         <span className="line-clamp-2 text-sm">{entry.session_title}</span>
       )}
-      <div className="text-n600 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+      {tokens && <div className="text-n600 flex flex-wrap gap-x-3 gap-y-1 text-xs">
         {MEDIA_KINDS.has(entry.kind) ? (
           <>
-            {entry.tokens.images != null && (
-              <span>{t("usage.media.images", { value: formatNumber(entry.tokens.images) })}</span>
+            {tokens.images != null && (
+              <span>{t("usage.media.images", { value: formatNumber(tokens.images) })}</span>
             )}
-            {entry.tokens.items != null && (
-              <span>{t("usage.media.items", { value: formatNumber(entry.tokens.items) })}</span>
+            {tokens.items != null && (
+              <span>{t("usage.media.items", { value: formatNumber(tokens.items) })}</span>
             )}
-            {entry.tokens.duration_sec != null && (
-              <span>{t("usage.media.duration", { value: formatNumber(Math.round(entry.tokens.duration_sec * 10) / 10) })}</span>
+            {tokens.duration_sec != null && (
+              <span>{t("usage.media.duration", { value: formatNumber(Math.round(tokens.duration_sec * 10) / 10) })}</span>
             )}
-            {entry.tokens.minutes_billed != null && (
-              <span>{t("usage.media.minutesBilled", { value: formatNumber(entry.tokens.minutes_billed) })}</span>
+            {tokens.minutes_billed != null && (
+              <span>{t("usage.media.minutesBilled", { value: formatNumber(tokens.minutes_billed) })}</span>
             )}
-            {entry.tokens.seconds_billed != null && (
-              <span>{t("usage.media.secondsBilled", { value: formatNumber(entry.tokens.seconds_billed) })}</span>
+            {tokens.seconds_billed != null && (
+              <span>{t("usage.media.secondsBilled", { value: formatNumber(tokens.seconds_billed) })}</span>
             )}
-            {entry.tokens.tier && <span>{t("usage.media.tier", { value: entry.tokens.tier })}</span>}
-            {entry.tokens.resolution && <span>{t("usage.media.resolution", { value: entry.tokens.resolution })}</span>}
+            {tokens.tier && <span>{t("usage.media.tier", { value: tokens.tier })}</span>}
+            {tokens.resolution && <span>{t("usage.media.resolution", { value: tokens.resolution })}</span>}
           </>
         ) : (
           <>
-            <span>{t("usage.input", { value: formatNumber(entry.tokens.input ?? 0) })}</span>
-            <span>{t("usage.output", { value: formatNumber(entry.tokens.output ?? 0) })}</span>
-            <span>{t("usage.cache", { value: formatNumber(entry.tokens.cache ?? 0) })}</span>
+            <span>{t("usage.input", { value: formatNumber(tokens.input ?? 0) })}</span>
+            <span>{t("usage.output", { value: formatNumber(tokens.output ?? 0) })}</span>
+            <span>{t("usage.cache", { value: formatNumber(tokens.cache ?? 0) })}</span>
           </>
         )}
-      </div>
+      </div>}
       <div className="text-2xs text-n600 flex flex-wrap items-center justify-between gap-1">
         <time dateTime={entry.created_at}>{formatDateTime(entry.created_at)}</time>
         <span>
@@ -91,15 +94,7 @@ function UsageContent() {
   return (
     <div className="flex min-w-0 flex-col gap-5">
       <CreditBalanceCard balance={balance.data?.balance} quota={balance.data?.gpt_quota} mode={balance.data?.mode}>
-        <div className="border-hair grid grid-cols-2 gap-3 border-t pt-4">
-          <div className="flex min-w-0 flex-col gap-1">
-            <span className="text-n600 text-xs">
-              {t(filtered ? "usage.filteredTokens" : "usage.totalTokens")}
-            </span>
-            <span className="text-2xl break-all tabular-nums">
-              {summary.data ? formatTokens(summary.data.total_tokens) : "—"}
-            </span>
-          </div>
+        <div className="border-hair border-t pt-4">
           <div className="flex min-w-0 flex-col gap-1">
             <span className="text-n600 text-xs">
               {t(filtered ? "usage.filteredCredits" : "usage.totalCredits")}

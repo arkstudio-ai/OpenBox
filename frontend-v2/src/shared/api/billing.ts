@@ -66,9 +66,9 @@ export interface UsageEntry {
   session_id: string
   session_title: string
   session_available: boolean
-  model_id: string
+  model_id?: string
   kind: string
-  tokens: {
+  tokens?: {
     input?: number
     output?: number
     cache?: number
@@ -81,7 +81,7 @@ export interface UsageEntry {
     images?: number
     items?: number
   }
-  total_tokens: number
+  total_tokens?: number
   credits: string | null
   status: "charged" | "shadow" | "historical" | "unpriced" | "pending" | "unreported"
   created_at: string
@@ -131,6 +131,7 @@ export interface BillingPlan {
   prices_fen: { monthly: number; yearly?: number }
   credits: string
   signup_gift_credits?: string
+  completion_video_credits?: string
   credit_period: "weekly" | "monthly"
   recommended: boolean
 }

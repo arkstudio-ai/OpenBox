@@ -76,32 +76,13 @@ class _BillingUsageTabState extends ConsumerState<BillingUsageTab> {
               balance: balance.valueOrNull?.balance,
               quota: balance.valueOrNull?.gptQuota,
               mode: balance.valueOrNull?.mode,
-              footer: Row(
-                children: [
-                  Expanded(
-                    child: _Metric(
-                      label: i18n.t(
-                        filtered
-                            ? 'billing:usage.filteredTokens'
-                            : 'billing:usage.totalTokens',
-                      ),
-                      value: summary.valueOrNull == null
-                          ? '—'
-                          : formatTokens(summary.valueOrNull!.totalTokens),
-                    ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: _Metric(
-                      label: i18n.t(
-                        filtered
-                            ? 'billing:usage.filteredCredits'
-                            : 'billing:usage.totalCredits',
-                      ),
-                      value: formatCredits(summary.valueOrNull?.totalCredits),
-                    ),
-                  ),
-                ],
+              footer: _Metric(
+                label: i18n.t(
+                  filtered
+                      ? 'billing:usage.filteredCredits'
+                      : 'billing:usage.totalCredits',
+                ),
+                value: formatCredits(summary.valueOrNull?.totalCredits),
               ),
             ),
             if (balance.hasError || summary.hasError || usage.hasError) ...[
@@ -299,6 +280,7 @@ class _UsageRow extends StatelessWidget {
     final tokens = context.tokens;
     final i18n = I18nScope.of(context);
     final model = entry.modelId.split('/').last;
+    final details = _usageDetailTexts(i18n, entry);
     return InkWell(
       onTap: entry.sessionAvailable && entry.sessionId.isNotEmpty
           ? () => context.go(Paths.chat(entry.sessionId))
@@ -311,28 +293,29 @@ class _UsageRow extends StatelessWidget {
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Flexible(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: tokens.n200,
-                      borderRadius: BorderRadius.circular(Radii.sm),
-                    ),
-                    child: Text(
-                      model,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: FontSizes.xs,
-                        fontFamily: 'monospace',
-                        color: tokens.ink,
+                if (model.isNotEmpty)
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: tokens.n200,
+                        borderRadius: BorderRadius.circular(Radii.sm),
+                      ),
+                      child: Text(
+                        model,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: FontSizes.xs,
+                          fontFamily: 'monospace',
+                          color: tokens.ink,
+                        ),
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 10),
+                if (model.isNotEmpty) const SizedBox(width: 10),
                 Text(
                   entry.credits == null
                       ? i18n.t('billing:usage.status.${entry.status}')
@@ -355,17 +338,22 @@ class _UsageRow extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: FontSizes.sm, color: tokens.ink),
             ),
-            const SizedBox(height: 7),
-            Wrap(
-              spacing: 12,
-              runSpacing: 4,
-              children: _usageDetailTexts(i18n, entry).map((widget) {
-                return DefaultTextStyle(
-                  style: TextStyle(fontSize: FontSizes.xs, color: tokens.n600),
-                  child: widget,
-                );
-              }).toList(),
-            ),
+            if (details.isNotEmpty) ...[
+              const SizedBox(height: 7),
+              Wrap(
+                spacing: 12,
+                runSpacing: 4,
+                children: details.map((widget) {
+                  return DefaultTextStyle(
+                    style: TextStyle(
+                      fontSize: FontSizes.xs,
+                      color: tokens.n600,
+                    ),
+                    child: widget,
+                  );
+                }).toList(),
+              ),
+            ],
             const SizedBox(height: 8),
             Row(
               children: [
@@ -405,6 +393,7 @@ const _mediaKinds = {
 
 List<Widget> _usageDetailTexts(I18nState i18n, UsageEntry entry) {
   final tokens = entry.tokens;
+  if (entry.modelId.isEmpty) return const [];
   if (!_mediaKinds.contains(entry.kind)) {
     return [
       Text(i18n.t('billing:usage.input', vars: {'value': tokens.input})),

@@ -9,7 +9,6 @@ from billing.denomination import video_ratio
 from billing.meter import GPT, VIDEO
 from billing.order_prices import fen
 from billing.payments import close_expired_upgrade
-from billing.plans import Plan
 from billing.providers import get_provider
 from billing.service import BillingError, lock_balance, now, post_ledger
 from billing.subscriptions import allowance_period, utc
@@ -82,7 +81,9 @@ async def _video_grant_and_spend(
 
 
 async def _gpt_fraction(db: AsyncSession, term: BillingSubscription, at: datetime) -> Decimal:
-    limit = Plan.model_validate(term.plan).gpt_weekly_allowance
+    from billing.gpt_quota import weekly_gpt_allowance
+
+    limit = weekly_gpt_allowance(term)
     start = utc(term.starts_at)
     end = min(utc(term.ends_at), at)
     used_ratio = Decimal(0)

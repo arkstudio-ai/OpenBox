@@ -3,6 +3,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 
 from audit import record
@@ -10,7 +11,8 @@ from auth.middleware import require_admin
 from billing.plans import plan_catalog
 from billing.admin import (CreditGrant, SubscriptionGrant, SubscriptionChange,
                            SubscriptionCancel, manage_billing, subscription_record)
-from billing.service import now
+from billing.refunds import quote_refund, refund_subscription
+from billing.service import BillingError, now
 from billing.subscriptions import active_subscription, utc
 from billing.meter import VIDEO
 from db.base import get_db_session
@@ -35,9 +37,43 @@ router = APIRouter(
 USAGE_WINDOW_DAYS = 30
 DETAIL_ORDER_LIMIT = 100
 DETAIL_LEDGER_LIMIT = 50
-ADMIN_ACTIONS = ("admin.grant_credits", "admin.grant_subscription", "admin.change_subscription", "admin.cancel_subscription")
+ADMIN_ACTIONS = ("admin.grant_credits", "admin.grant_subscription", "admin.change_subscription",
+                 "admin.cancel_subscription", "admin.refund_order")
 ORDER_STATUSES = "pending|paid|cancelled"
 ORDER_KINDS = "topup|subscription"
+
+
+class RefundRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    expected_amount_fen: int = Field(ge=1, le=100_000_000)
+
+
+def _refund_error(error: BillingError) -> HTTPException:
+    status = {
+        "PAYMENT_ORDER_NOT_FOUND": 404, "REFUND_TOPUP_UNSUPPORTED": 422,
+        "REFUND_PROVIDER_UNSUPPORTED": 422, "PAYMENT_UNAVAILABLE": 503,
+        "PAYMENT_QUERY_FAILED": 502, "PAYMENT_REFUND_UNCONFIRMED": 502,
+        "PAYMENT_INVALID_RECEIPT": 502, "PAYMENT_INVALID_SIGNATURE": 502,
+    }.get(error.code, 409)
+    return HTTPException(status, detail={"code": error.code, "message": str(error)})
+
+
+@router.get("/orders/{order_id}/refund-quote")
+async def refund_order_quote(order_id: str):
+    try:
+        return await quote_refund(order_id)
+    except BillingError as error:
+        raise _refund_error(error) from error
+
+
+@router.post("/orders/{order_id}/refund")
+async def refund_order(order_id: str, body: RefundRequest, request: Request, admin: dict = Depends(require_admin)):
+    try:
+        return await refund_subscription(order_id, body.expected_amount_fen, actor_id=admin["user_id"],
+            ip_address=request.client.host if request.client else None,
+            user_agent=(request.headers.get("user-agent") or "")[:512] or None)
+    except BillingError as error:
+        raise _refund_error(error) from error
 
 
 def _at(value: datetime | None) -> str | None:

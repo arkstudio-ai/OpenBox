@@ -211,8 +211,8 @@ class AlipayPaymentProvider:
         except (ValueError, TypeError) as exc:
             raise BillingError("PAYMENT_QUERY_FAILED", "Invalid Alipay query response") from exc
 
-    async def _trade_request(self, method: str, order_id: str) -> dict:
-        params = self._request(method, {"out_trade_no": order_id})
+    async def _trade_request(self, method: str, order_id: str, *, details: dict | None = None) -> dict:
+        params = self._request(method, {**(details or {}), "out_trade_no": order_id})
         # The gateway reads the response charset from the URL's common params.
         # Match the official SDK: only biz_content belongs in the POST body.
         body = {"biz_content": params.pop("biz_content")}
@@ -230,10 +230,43 @@ class AlipayPaymentProvider:
             raise BillingError("PAYMENT_INVALID_RECEIPT", "Alipay returned a different order")
         if data.get("app_id", self.app_id) != self.app_id or data.get("seller_id", self.seller_id) != self.seller_id:
             raise BillingError("PAYMENT_INVALID_RECEIPT", "Alipay returned a different merchant")
-        if data.get("code") == "10000":
+        returned_trade = (method != "alipay.trade.fastpay.refund.query"
+                          or data.get("refund_status") == "REFUND_SUCCESS")
+        if data.get("code") == "10000" and returned_trade:
             if data.get("out_trade_no") != order_id:
                 raise BillingError("PAYMENT_INVALID_RECEIPT", "Alipay returned a different order")
         return data
+
+    async def query_refund(self, *, order_id: str, payment_id: str, request_id: str, amount_fen: int) -> bool:
+        data = await self._trade_request("alipay.trade.fastpay.refund.query", order_id,
+                                         details={"out_request_no": request_id})
+        if data.get("code") != "10000":
+            if data.get("sub_code") in {"ACQ.REFUND_NOT_EXIST", "ACQ.TRADE_NOT_EXIST"}:
+                return False
+            raise BillingError("PAYMENT_REFUND_UNCONFIRMED", "Alipay refund status is unavailable")
+        if data.get("refund_status") != "REFUND_SUCCESS":
+            return False
+        if (data.get("out_request_no") != request_id or data.get("trade_no") != payment_id
+                or _amount_fen(data.get("refund_amount")) != amount_fen):
+            raise BillingError("PAYMENT_INVALID_RECEIPT", "Alipay returned a different refund")
+        return True
+
+    async def refund_payment(self, *, order_id: str, payment_id: str, request_id: str, amount_fen: int) -> None:
+        data = await self._trade_request("alipay.trade.refund", order_id, details={
+            "out_request_no": request_id,
+            "refund_amount": f"{Decimal(amount_fen) / 100:.2f}",
+        })
+        if data.get("code") == "10000" and data.get("fund_change") == "Y":
+            if data.get("trade_no") != payment_id or _amount_fen(data.get("refund_fee")) != amount_fen:
+                raise BillingError("PAYMENT_INVALID_RECEIPT", "Alipay returned a different refund")
+            return
+        # A duplicate request may report no new fund change. Only a signed
+        # query for this request and amount can then confirm its completion.
+        if data.get("code") == "10000" and await self.query_refund(
+            order_id=order_id, payment_id=payment_id, request_id=request_id, amount_fen=amount_fen,
+        ):
+            return
+        raise BillingError("PAYMENT_REFUND_UNCONFIRMED", "Alipay did not confirm the refund")
 
     async def query_payment(self, order_id: str) -> VerifiedReceipt | TradeNotCreated | None:
         data = await self._trade_request("alipay.trade.query", order_id)

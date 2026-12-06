@@ -74,7 +74,7 @@ def describe(config, choice: VideoChoice) -> dict[str, Any]:
         try:
             quote = quote_generation(choice.model, choice.resolution, 1.0)
             if quote.credits is not None:
-                per_second, currency = quote.snapshot["per_second"], quote.snapshot.get("currency", "")
+                per_second, currency = format(quote.credits.normalize(), "f"), quote.snapshot.get("currency", "")
         except Exception:  # a missing rate only hides the price
             pass
     product_video = config.model_tiers.product_video

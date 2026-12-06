@@ -46,7 +46,7 @@ allowed-tools:
 `hot_trends(action="list", source=<模版 hot_source>, category=<categories 之一>, limit=20)`（多类目就多调几次；缓存命中不花钱，真采集会自动预留 0.2）。对每个候选 `autopilot_run(action="record", kind="candidate", data={id,title,topics,form?})`：`blocked_topic` 非 none 或 `form_allowed=false` 的跳过。取前 `videos_planned × 2` 个候选备用。对话模式：把候选列成表出**选题卡**。
 
 ### 2. 拆解
-对候选逐个 `video_analyze(source=<media_url 或 resolve 出的直链>)`（热点宝条目 `has_media_url=true` 直接用；公开榜先 `hot_trends(action="resolve")`；分析会自动预留 0.15）。拿到 `form` 后 `autopilot_run(action="record", kind="candidate", data={id,title,topics,form})`：**`form_allowed=false` 或「其他」→ 这条跳过，换下一条，不要把「画面+旁白」改编成口播来凑数**；报告里写「形态 X 不在模版允许范围，跳过」。够 `videos_planned` 条合格拆解即停。
+对候选逐个 `video_analyze(source=<media_url 或 resolve 出的直链>)`（热点宝条目 `has_media_url=true` 直接用；公开榜先 `hot_trends(action="resolve")`；分析会自动预留 45 积分）。拿到 `form` 后 `autopilot_run(action="record", kind="candidate", data={id,title,topics,form})`：**`form_allowed=false` 或「其他」→ 这条跳过，换下一条，不要把「画面+旁白」改编成口播来凑数**；报告里写「形态 X 不在模版允许范围，跳过」。够 `videos_planned` 条合格拆解即停。
 
 ### 3. 按配方规划与生成
 查 `references/recipes.md` 取该 `form` 的段数、时长、声音与字幕方案。写每段 prompt（口播按 video-production 的骨架；其余形态按配方）。对每段：`video_generate(action="estimate", model=<start 给的模型>, resolution=<start 给的分辨率>, ratio="9:16", duration=<秒>, …)`，然后 `submit`（提交时会自动按估价预留预算并校验锁定；被拒就停）；同一条视频的各段同一响应并发提交，然后一起 `wait`。

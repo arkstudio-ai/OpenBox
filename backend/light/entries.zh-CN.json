@@ -8,7 +8,7 @@
       "kind": "primary",
       "skill": "light-video",
       "default_tier": "fast",
-      "price_hint": "15 秒快速标准约 12 积分",
+      "price_hint": "15 秒快速标准约 3,600 积分",
       "requires": {},
       "steps": [
         {
@@ -158,7 +158,7 @@
       "kind": "primary",
       "skill": "poster-maker",
       "default_tier": null,
-      "price_hint": "每张约 0.5 积分",
+      "price_hint": "每张约 150 积分",
       "requires": {},
       "steps": [
         {
@@ -201,7 +201,7 @@
       "kind": "primary",
       "skill": "footage-edit",
       "default_tier": null,
-      "price_hint": "60 秒内成片 5 积分 + 素材每分钟 1 积分",
+      "price_hint": "60 秒内成片 1,500 积分 + 素材每分钟 300 积分",
       "requires": {},
       "steps": [
         {
@@ -248,7 +248,7 @@
       "kind": "primary",
       "skill": "menu-maker",
       "default_tier": null,
-      "price_hint": "约 1 积分 / 版",
+      "price_hint": "约 300 积分 / 版",
       "requires": {},
       "steps": [
         {

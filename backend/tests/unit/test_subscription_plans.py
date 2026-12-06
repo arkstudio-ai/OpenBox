@@ -26,6 +26,9 @@ from db.repository.user_repo import PgUserRepo
 from session.session import create_session
 
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 @pytest.fixture
 async def shop(monkeypatch):
     instant = [datetime(2026, 9, 5, 1, tzinfo=timezone.utc)]

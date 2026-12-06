@@ -22,6 +22,9 @@ from db.models.workspace import Workspace
 from db.repository.user_repo import PgUserRepo
 
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 @pytest.fixture
 async def estate(monkeypatch):
     monkeypatch.setattr('sandbox.desktop_activation.subscription_sandbox_enabled', lambda: False)

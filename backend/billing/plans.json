@@ -6,5 +6,5 @@
     { "id": "pro", "prices_fen": { "monthly": 49900, "yearly": 598800 }, "credits": "280", "credit_period": "monthly", "recommended": true },
     { "id": "max", "prices_fen": { "monthly": 199900, "yearly": 2398800 }, "credits": "1680", "credit_period": "monthly", "recommended": false }
   ],
-  "topup": { "min_amount_fen": 100, "max_amount_fen": 10000000, "presets_fen": [1000, 5000, 10000, 50000], "credits_per_yuan": "1" }
+  "topup": { "min_amount_fen": 100, "max_amount_fen": 10000000, "presets_fen": [1000, 5000, 10000, 50000], "credits_per_yuan": "300" }
 }

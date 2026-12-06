@@ -15,6 +15,9 @@ from db.repository.user_repo import PgUserRepo
 from video.media_probe import meta_from_media_info
 
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 @pytest.fixture(autouse=True)
 def skill_already_loaded(monkeypatch):
     """These tests call the tools directly; a real turn loads footage-edit first (light/example_gate.py)."""

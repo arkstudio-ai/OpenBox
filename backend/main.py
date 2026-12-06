@@ -171,6 +171,9 @@ async def _stop_background_services(**services) -> None:
 async def lifespan(app: FastAPI):
     from core.config import get_config
     config = get_config()
+    from billing.denomination import check_deployment_denomination
+
+    check_deployment_denomination()
 
     # LiteLLM's first import is expensive and may fetch its price map. Do it
     # before accepting requests, off the event loop, using the same local-map

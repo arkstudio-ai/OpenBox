@@ -5,7 +5,9 @@ from pathlib import Path
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from billing.denomination import read_ratio
 
 
 class Plan(BaseModel):
@@ -38,7 +40,12 @@ class TopupRules(BaseModel):
     min_amount_fen: int = Field(ge=100)
     max_amount_fen: int = Field(le=100_000_000)
     presets_fen: list[int]
-    credits_per_yuan: Literal["1"] = "1"
+    credits_per_yuan: str = "1"
+
+    @field_validator("credits_per_yuan", mode="before")
+    @classmethod
+    def validate_denomination(cls, value) -> str:
+        return str(read_ratio(value))
 
     @model_validator(mode="after")
     def validate_range(self):
@@ -63,9 +70,14 @@ class PlanCatalog(BaseModel):
         return self
 
     def public(self) -> dict:
-        return self.model_dump(mode="json", exclude={
+        public = self.model_dump(mode="json", exclude={
             "plans": {"__all__": {"gpt_weekly_allowance", "gpt_lifetime_allowance"}},
         })
+        ratio = read_ratio(self.topup.credits_per_yuan)
+        for plan, row in zip(self.plans, public["plans"]):
+            row["credits"] = str(plan.credits * ratio)
+            row["signup_gift_credits"] = str(plan.signup_gift_credits * ratio)
+        return public
 
     def plan(self, plan_id: str) -> Plan:
         return next(plan for plan in self.plans if plan.id == plan_id)

@@ -27,6 +27,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from billing.denomination import ONE, rebase_video_quote, video_ratio
 from billing.pricing import MILLION, PRECISION, Quote
 from core.identifier import ascending as generate_id
 
@@ -234,7 +235,9 @@ async def quote_generation_for_session(session_id: str | None, model: str, resol
     if picked is None:
         return platform
     quality, tier = picked
-    return quote_video(context.tariff, quality, tier, model, resolution, duration_sec, platform=platform)
+    return rebase_video_quote(
+        quote_video(context.tariff, quality, tier, model, resolution, duration_sec, platform=platform), video_ratio(),
+    )
 
 
 def quote_llm(tariff: dict, tier_name: str, tier: dict, usage: dict, *, platform: Quote | None = None,
@@ -301,7 +304,9 @@ async def quote_compose_for_session(session_id: str | None, width: int, height: 
     context = await context_for_session(session_id)
     if context is None:
         return platform
-    return quote_compose_partner(context.tariff, width, height, duration_sec, platform=platform)
+    return rebase_video_quote(
+        quote_compose_partner(context.tariff, width, height, duration_sec, platform=platform), video_ratio(),
+    )
 
 
 # ─── Monthly ladder settlement ───
@@ -383,7 +388,7 @@ def summarize(tariff: dict, events: list, month: str) -> dict:
     charged_total = Decimal(0)
     llm_cumulative = 0
     for event in events:
-        credits = Decimal(event.credits or 0)
+        credits = Decimal(event.credits or 0) / (event.credits_per_cny or ONE)
         charged_total += credits
         pricing = event.pricing or {}
         partner = pricing.get("partner") or {}
@@ -464,7 +469,7 @@ async def settle_rebate(workspace_id: str, month: str, actor_user_id: str) -> di
                             rebate=summary["rebate"], detail=_jsonable(summary), actor_user_id=actor_user_id,
                             created_at=now())
         if summary["rebate"] > 0:
-            post_ledger(db, account, amount=summary["rebate"], kind="rebate", reference_id=row.id,
+            post_ledger(db, account, amount=summary["rebate"] * video_ratio(), kind="rebate", reference_id=row.id,
                         key=f"rebate:{workspace_id}:{month}")
             row.ledger_id = f"rebate:{workspace_id}:{month}"
         db.add(row)

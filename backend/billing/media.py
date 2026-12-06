@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, AsyncIterator
 
+from billing.denomination import rebase_video_quote, snapshot_ratio, video_quote, video_ratio
 from billing.meter import GPT, VIDEO, meter_for_usage
 from billing.pricing import PRECISION, catalogue, cost_fx, cost_snapshot
 from billing.service import BillingError, billing_mode, lock_balance, post_ledger
@@ -149,20 +150,20 @@ def quote_compose(width: int, height: int, duration_sec: float | None, *, rates:
         step = max(1, int(rate.get("round_seconds", 1)))
         billed = max(int(rate.get("min_seconds", 1)), math.ceil(seconds / step) * step)
         credits = (per_second * billed).quantize(PRECISION)
-        return _with_cost(MediaQuote(key, tier, billed, credits, {
+        return video_quote(_with_cost(MediaQuote(key, tier, billed, credits, {
             **base, "model": key, "currency": rate["currency"], "per_second": str(per_second),
             "min_seconds": int(rate.get("min_seconds", 1)), "round_seconds": step,
             "seconds_billed": billed, "duration_sec": float(duration_sec), "source": rate.get("source"),
-        }), cost, cost_snap, rate.get("rule_id"))
+        }), cost, cost_snap, rate.get("rule_id")), video_ratio(data))
     minutes = max(int(rate.get("min_minutes", 1)), math.ceil(float(duration_sec) / 60 - 1e-9))
     per_minute = Decimal(str(rate["per_minute"]))
     if not per_minute.is_finite() or per_minute < 0:
         raise ValueError("Invalid media rate")
     credits = (per_minute * minutes).quantize(PRECISION)
-    return _with_cost(MediaQuote(key, tier, minutes, credits, {
+    return video_quote(_with_cost(MediaQuote(key, tier, minutes, credits, {
         **base, "model": key, "currency": rate["currency"], "per_minute": str(per_minute),
         "minutes_billed": minutes, "duration_sec": float(duration_sec), "source": rate.get("source"),
-    }), cost, cost_snap, rate.get("rule_id"))
+    }), cost, cost_snap, rate.get("rule_id")), video_ratio(data))
 
 
 def quote_generation(model_id: str, resolution: str | None, duration_sec: float | None,
@@ -197,11 +198,11 @@ def quote_generation(model_id: str, resolution: str | None, duration_sec: float 
     seconds = math.ceil(float(duration_sec) - 1e-9)
     credits = (per_second * seconds).quantize(PRECISION)
     cost, cost_snap = _unit_cost(table, "per_second", seconds, data, resolution=resolution, seconds=seconds)
-    return _with_cost(MediaQuote(key, resolution, seconds, credits, {
+    return video_quote(_with_cost(MediaQuote(key, resolution, seconds, credits, {
         **base, "model": key, "currency": table["currency"], "per_second": str(per_second),
         "verified_at": table.get("verified_at", base["verified_at"]),
         "seconds_billed": seconds, "duration_sec": float(duration_sec), "source": table.get("source"),
-    }), cost, cost_snap, (table.get("rule_ids") or {}).get(resolution))
+    }), cost, cost_snap, (table.get("rule_ids") or {}).get(resolution)), video_ratio(data))
 
 
 def quote_image(model_id: str, count: int, *, tier: str | None = None,
@@ -232,11 +233,11 @@ def quote_image(model_id: str, count: int, *, tier: str | None = None,
         raise ValueError("Invalid media rate")
     credits = (per_image * int(count)).quantize(PRECISION)
     cost, cost_snap = _unit_cost(rate, "per_image", int(count), data, resolution=tier)
-    return _with_cost(MediaQuote(key, tier or "image", int(count), credits, {
+    return video_quote(_with_cost(MediaQuote(key, tier or "image", int(count), credits, {
         **base, "model": key, "currency": rate["currency"], "per_image": str(per_image), "images": int(count),
         "source": rate.get("source"), "priced_as": model if model in table else "default",
         **({"tier": tier} if tier else {}),
-    }), cost, cost_snap, (rate.get("rule_ids") or {}).get(tier) or rate.get("rule_id"))
+    }), cost, cost_snap, (rate.get("rule_ids") or {}).get(tier) or rate.get("rule_id")), video_ratio(data))
 
 
 def quote_transcription(model_id: str, duration_sec: float | None, *, rates: dict | None = None) -> MediaQuote:
@@ -256,10 +257,10 @@ def quote_transcription(model_id: str, duration_sec: float | None, *, rates: dic
         raise ValueError("Invalid media rate")
     credits = (per_minute * minutes).quantize(PRECISION)
     cost, cost_snap = _unit_cost(rate, "per_minute", minutes, data)
-    return _with_cost(MediaQuote(key, "stt", minutes, credits, {
+    return video_quote(_with_cost(MediaQuote(key, "stt", minutes, credits, {
         **base, "model": key, "currency": rate["currency"], "per_minute": str(per_minute),
         "minutes_billed": minutes, "duration_sec": float(duration_sec), "source": rate.get("source"),
-    }), cost, cost_snap, rate.get("rule_id"))
+    }), cost, cost_snap, rate.get("rule_id")), video_ratio(data))
 
 
 def quote_hot_trends(source: str, *, rates: dict | None = None) -> MediaQuote:
@@ -306,13 +307,14 @@ def quote_voice_call(model_id: str, snapshot: dict, duration_sec: float) -> Medi
         fx = cost_fx(data, str(cost.get("currency", "CNY")).upper())
         tokens = snapshot.get("tokens") or {}
         total = sum((Decimal(int(tokens.get(m, 0))) * Decimal(str(per[m])) * fx for m in per), Decimal(0)) / Decimal(1_000_000)
-        return _with_cost(quote, total.quantize(PRECISION),
-                          cost_snapshot(cost, extra={"per_million": {m: str(v) for m, v in per.items()}}), entry.get("rule_id"))
-    return _with_cost(quote, None, None, entry.get("rule_id"))
+        return video_quote(_with_cost(quote, total.quantize(PRECISION),
+                          cost_snapshot(cost, extra={"per_million": {m: str(v) for m, v in per.items()}}), entry.get("rule_id")),
+                           video_ratio(data))
+    return video_quote(_with_cost(quote, None, None, entry.get("rule_id")), video_ratio(data))
 
 
 async def voice_credit_room(workspace_id: str) -> Decimal | None:
-    """What a call may spend: the workspace balance in ``enforce``, None (no cap) otherwise.
+    """What a call may spend in CNY, the unit of its live token-cost meter.
 
     Raises ``INSUFFICIENT_CREDITS`` when there is nothing to spend, the rule
     ``UsageMeter.start`` applies to a model call.
@@ -327,7 +329,7 @@ async def voice_credit_room(workspace_id: str) -> Decimal | None:
         await ensure_period_allowance(db, account, datetime.now(timezone.utc))
         if account.balance <= 0:
             raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
-        return account.balance
+        return account.balance / video_ratio()
 
 
 async def settle_voice_call(*, call_id: str, workspace_id: str, user_id: str, session_id: str | None,
@@ -372,14 +374,17 @@ def job_hold(job: Any) -> Decimal:
     """Credits an unsettled job will be charged, from what was saved on it at submission; 0 if unknown."""
     request = job.request_data if isinstance(job.request_data, dict) else {}
     raw = request.get("balance_hold")
+    quote = request.get("billing_quote")
     if raw is None:
-        quote = request.get("billing_quote")
         raw = quote.get("credits") if isinstance(quote, dict) else None
     try:
         amount = Decimal(str(raw)) if raw is not None else Decimal(0)
     except ArithmeticError:
         return Decimal(0)
-    return amount if amount.is_finite() and amount > 0 else Decimal(0)
+    if not amount.is_finite() or amount <= 0:
+        return Decimal(0)
+    basis = snapshot_ratio(quote.get("snapshot") if isinstance(quote, dict) else None)
+    return amount * video_ratio() / basis
 
 
 async def workspace_in_flight(db, workspace_id: str, *, exclude_job_id: str | None = None) -> Decimal:
@@ -527,7 +532,7 @@ async def settle_generation(job, asset, *, model_id: str, resolution: str | None
                 or not duration_sec or quantity != math.ceil(duration_sec)
                 or not amount.is_finite() or amount < 0
                 or not per_second.is_finite() or per_second < 0
-                or (per_second * quantity).quantize(PRECISION) != amount):
+                or (per_second * quantity).quantize(PRECISION) * snapshot_ratio(snapshot) != amount):
             raise ValueError("Invalid stored video generation quote")
         cost = Decimal(snapshot["cost_credits"]) if snapshot.get("cost_credits") is not None else None
         price = MediaQuote(saved["model_id"], saved["tier"], quantity, amount, snapshot, cost)
@@ -612,8 +617,10 @@ async def settle_locked(db, account, *, key: str, workspace_id: str, user_id: st
         return None
     session = await db.get(Session, session_id) if session_id else None
     meter = meter_for_usage(kind, partner=bool(session and session.api_key_id))
-    if meter == VIDEO and account is None:
-        account = await lock_balance(db, workspace_id)
+    if meter == VIDEO:
+        price = rebase_video_quote(price, video_ratio())
+        if account is None:
+            account = await lock_balance(db, workspace_id)
     existing = await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == key))
     if existing is not None:
         return existing.credits
@@ -628,7 +635,8 @@ async def settle_locked(db, account, *, key: str, workspace_id: str, user_id: st
         user_id=user_id, session_id=session_id or "", message_id=None,
         session_title=title or (session.title if session and session.title else default_title),
         model_id=price.model_id, kind=kind, meter=meter, tokens=tokens, total_tokens=0,
-        credits=price.credits, cost_credits=price.cost, status=status, pricing=price.snapshot,
+        credits=price.credits, cost_credits=price.cost, credits_per_cny=snapshot_ratio(price.snapshot),
+        status=status, pricing=price.snapshot,
         created_at=datetime.now(timezone.utc),
     )
     if meter == GPT:
@@ -646,5 +654,5 @@ async def settle_locked(db, account, *, key: str, workspace_id: str, user_id: st
         db.add(event)
         if status == "charged":
             post_ledger(db, account, amount=-price.credits, kind="usage", reference_id=event.id,
-                        key=f"usage:{event.id}")
+                        key=f"usage:{event.id}", ratio=snapshot_ratio(price.snapshot))
     return price.credits if status in ("charged", "shadow") else None

@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from billing.providers import PaidReceipt, CancelledReceipt, VerifiedReceipt, TradeNotCreated, get_provider
+from billing.denomination import read_ratio, video_ratio
 from billing.plans import plan_catalog
 from billing.service import BillingError, lock_balance, now, post_ledger
 from billing.subscriptions import apply_subscription, require_topup_allowed
@@ -17,7 +18,8 @@ from db.models.billing import PaymentOrder, PaymentOrderRequest
 
 def order_view(order: PaymentOrder) -> dict:
     product = order.product or {}
-    return {"id": order.id, "provider": order.provider, "credits": str(order.credits),
+    credits = order.credits * video_ratio() / order.credits_per_cny
+    return {"id": order.id, "provider": order.provider, "credits": str(credits),
             "status": order.status, "checkout_url": order.checkout_url if order.status == "pending" else None,
             "created_at": order.created_at, "paid_at": order.paid_at,
             "cancelled_at": order.cancelled_at, "cancellation_reason": order.cancellation_reason,
@@ -67,18 +69,19 @@ async def create_order(*, workspace_id: str, user_id: str, provider_name: str,
                 raise BillingError("PAYMENT_IDEMPOTENCY_CONFLICT", "This request key belongs to a different order")
         else:
             catalog = plan_catalog()
+            ratio = read_ratio(catalog.topup.credits_per_yuan)
             product = None
             if kind == "subscription":
                 if plan_id not in {"pro", "max"} or cycle not in {"monthly", "yearly"}:
                     raise BillingError("INVALID_PLAN", "请选择有效的套餐和账期")
                 plan = catalog.plan(plan_id)
-                amount_fen, credits = plan.prices_fen[cycle], plan.credits
+                amount_fen, credits = plan.prices_fen[cycle], plan.credits * ratio
                 product = {"plan": plan.model_dump(mode="json"), "cycle": cycle, "version": catalog.version}
             elif kind == "topup":
                 if type(amount_fen) is not int or not catalog.topup.min_amount_fen <= amount_fen <= catalog.topup.max_amount_fen:
                     raise BillingError("INVALID_TOPUP_AMOUNT", "充值金额超出允许范围")
                 await require_topup_allowed(db, workspace_id, now())
-                credits = Decimal(amount_fen) / 100
+                credits = Decimal(amount_fen) * ratio / 100
             else:
                 raise BillingError("INVALID_PLAN", "未知订购类型")
             candidates = (await db.scalars(select(PaymentOrder).where(
@@ -92,7 +95,8 @@ async def create_order(*, workspace_id: str, user_id: str, provider_name: str,
             if order is None:
                 order = PaymentOrder(id=generate_id("pay"), workspace_id=workspace_id,
                     user_id=user_id, request_key=request_key, provider=provider_name,
-                    amount_fen=amount_fen, currency="CNY", credits=credits, kind=kind, product=product,
+                    amount_fen=amount_fen, currency="CNY", credits=credits, credits_per_cny=ratio,
+                    kind=kind, product=product,
                     status="pending", created_at=now())
                 db.add(order)
                 await db.flush()
@@ -306,7 +310,8 @@ async def settle_payment(provider_name: str, receipt: PaidReceipt) -> dict:
             if order.kind == "subscription":
                 await apply_subscription(db, account, order)
             else:
-                post_ledger(db, account, amount=order.credits, kind="topup",
+                ratio = video_ratio()
+                post_ledger(db, account, amount=order.credits * ratio / order.credits_per_cny, kind="topup", ratio=ratio,
                             reference_id=order.id, key=f"payment:{order.id}")
             from sandbox.desktop_activation import enqueue_paid_activation
             await enqueue_paid_activation(db, order)

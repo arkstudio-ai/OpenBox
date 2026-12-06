@@ -31,6 +31,7 @@ from session.session import create_session
 
 METER_MIGRATION = import_module("db.migrations.versions.rm02a1b2c3d4_billing_meter")
 QUOTA_MIGRATION = import_module("db.migrations.versions.rm03a1b2c3d4_gpt_quota_index")
+SCALE_MIGRATION = import_module("db.migrations.versions.rm04a1b2c3d4_video_credit_denomination")
 
 
 def create_migrated_schema(connection):
@@ -50,6 +51,7 @@ def create_migrated_schema(connection):
         import_module("db.migrations.versions.pd17c8d9e0f1_pricing_rules").upgrade()
         METER_MIGRATION.upgrade()
         QUOTA_MIGRATION.upgrade()
+        SCALE_MIGRATION.upgrade()
 
 
 @pytest.fixture
@@ -106,7 +108,7 @@ async def test_concurrent_receipts_and_usage_have_no_lost_or_duplicate_credits(p
     await asyncio.gather(*(meters[0].finish({"input": 1000, "output": 100}) for _ in range(12)))
     async with base.get_db_session() as db:
         account = await db.get(CreditBalance, (user["default_workspace_id"], "video"))
-        assert account.balance == Decimal("19.99616")  # top-up + one free weekly grant - usage
+        assert account.balance == Decimal("19.99616") * 300  # top-up + one free weekly grant - usage
         assert await db.scalar(select(func.count()).select_from(CreditLedger)) == 14
         assert await db.scalar(select(func.sum(CreditLedger.amount))) == account.balance
 
@@ -181,7 +183,7 @@ async def test_weekly_gpt_quota_blocks_new_work_but_settles_in_flight_and_keeps_
 
     async with base.get_db_session() as db:
         video = await db.get(CreditBalance, (session.workspace_id, "video"))
-        assert video.balance == plan.credits - charged_video
+        assert video.balance == plan.credits * 300 - charged_video
         assert await db.get(CreditBalance, (session.workspace_id, "gpt")) is None
         assert await db.scalar(select(func.count()).select_from(CreditLedger).where(
             CreditLedger.reference_id.in_((first.event_id, in_flight.event_id)))) == 0
@@ -217,6 +219,49 @@ async def test_separate_meter_balances_still_prevent_loss_on_downgrade(postgres)
         await connection.run_sync(refuse_data_loss)
 
 
+async def test_video_credit_scale_snapshots_old_money_and_runs_once(postgres):
+    _, session = await new_account()
+    params = {"workspace": session.workspace_id, "user": session.user_id, "session": session.id}
+
+    def check_cycle(connection):
+        with Operations.context(MigrationContext.configure(connection)):
+            SCALE_MIGRATION.downgrade()
+            connection.execute(text("INSERT INTO credit_balances (workspace_id, meter, balance, updated_at) "
+                                    "VALUES (:workspace, 'video', 12.375, now()), (:workspace, 'gpt', 4, now())"), params)
+            connection.execute(text("INSERT INTO credit_ledger (id, workspace_id, idempotency_key, kind, amount, "
+                                    "balance_after, reference_id, created_at) "
+                                    "VALUES ('old-ledger', :workspace, 'old-ledger', 'topup', 12.375, 12.375, 'old', now())"), params)
+            connection.execute(text("INSERT INTO usage_events (id, idempotency_key, workspace_id, user_id, session_id, "
+                                    "session_title, model_id, kind, tokens, total_tokens, credits, cost_credits, status, "
+                                    "pricing, created_at) VALUES ('old-usage', 'old-usage', :workspace, :user, :session, "
+                                    "'test', 'ims', 'video_compose', '{}', 0, 0.375, 0.25, 'charged', '{}', now())"), params)
+
+            for _ in range(2):
+                SCALE_MIGRATION.upgrade()
+                SCALE_MIGRATION.upgrade()
+                assert connection.execute(text("SELECT meter, balance FROM credit_balances ORDER BY meter")).all() == [
+                    ("gpt", Decimal("4")), ("video", Decimal("3712.5")),
+                ]
+                assert connection.execute(text(
+                    "SELECT snapshot.balance FROM video_credit_balance_snapshots AS snapshot "
+                    "JOIN video_credit_conversion_runs AS run ON run.id = snapshot.run_id WHERE run.active"
+                )).all() == [(Decimal("12.375"),)]
+                assert connection.execute(text("SELECT amount, balance_after, credits_per_cny FROM credit_ledger")).one() == (
+                    Decimal("12.375"), Decimal("12.375"), 1,
+                )
+                assert connection.execute(text("SELECT credits, cost_credits, credits_per_cny FROM usage_events")).one() == (
+                    Decimal("0.375"), Decimal("0.25"), 1,
+                )
+                SCALE_MIGRATION.downgrade()
+                assert connection.scalar(text("SELECT balance FROM credit_balances WHERE meter = 'video'")) == Decimal("12.375")
+
+            assert connection.scalar(text("SELECT COUNT(*) FROM video_credit_balance_snapshots")) == 2
+            SCALE_MIGRATION.upgrade()
+
+    async with base._engine.begin() as connection:
+        await connection.run_sync(check_cycle)
+
+
 async def test_same_payment_cannot_fund_two_workspaces_even_when_callbacks_race(postgres):
     one, _ = await new_account()
     two, _ = await new_account()
@@ -225,7 +270,7 @@ async def test_same_payment_cannot_fund_two_workspaces_even_when_callbacks_race(
     results = await asyncio.gather(*(settle_payment("test", receipt) for receipt in receipts), return_exceptions=True)
     assert sum(isinstance(result, BillingError) for result in results) == 1
     async with base.get_db_session() as db:
-        assert await db.scalar(select(func.sum(CreditBalance.balance))) == 10
+        assert await db.scalar(select(func.sum(CreditBalance.balance))) == 3_000
         assert await db.scalar(select(func.count()).select_from(CreditLedger)) == 1
 
 
@@ -256,7 +301,7 @@ async def test_subscription_callbacks_grant_once_and_preserve_queued_terms(postg
         assert len(terms) == 3
         assert terms[0].ends_at == terms[1].starts_at
         assert terms[1].ends_at == terms[2].starts_at
-        assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == 280
+        assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == 84_000
         assert await db.scalar(select(func.count()).select_from(CreditLedger)) == 1
         from db.models.desktop_activation import DesktopActivation
         assert await db.scalar(select(func.count()).select_from(DesktopActivation)) == 1
@@ -319,7 +364,7 @@ async def test_different_request_keys_race_to_one_pending_order_and_stay_idempot
     async with base.get_db_session() as db:
         assert await db.scalar(select(func.count()).select_from(PaymentOrderRequest).where(
             PaymentOrderRequest.order_id == order["id"])) == len(keys)
-        assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == 280
+        assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == 84_000
 
 
 async def test_uncreated_cancellation_keeps_timezone_and_cannot_overwrite_a_racing_payment(postgres):
@@ -338,4 +383,4 @@ async def test_uncreated_cancellation_keeps_timezone_and_cannot_overwrite_a_raci
     async with base.get_db_session() as db:
         saved = await db.get(PaymentOrder, order.id)
         assert saved.status == "paid" and order_view(saved)["reconcile_required"] is False
-        assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == 10
+        assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == 3_000

@@ -270,6 +270,7 @@ async def get_trends(caller: Caller, *, source_key: str = "auto", board: str | N
 async def _collect(caller: Caller, source: HotSource, brd, window: int, category: str | None, key: str, *,
                    limit: int, size: int) -> TrendResult:
     from autopilot import ledger as _autopilot
+    from billing.denomination import video_ratio
     from billing.gpt_quota import quota_for_workspace
     from billing.media import quote_hot_trends, settle_hot_trends
     from billing.service import billing_mode
@@ -286,7 +287,7 @@ async def _collect(caller: Caller, source: HotSource, brd, window: int, category
                 await quota.require_available(caller.user_id)
 
     try:
-        _autopilot.guard_paid_step(caller.session_id or "", kind="hot_trends", credits=quote_hot_trends(source.key).credits or 0,
+        _autopilot.guard_paid_step(caller.session_id or "", kind="hot_trends", credits=(quote_hot_trends(source.key).credits or 0) * video_ratio(),
                                    note=f"{source.key} {brd.key} live")
     except _autopilot.BudgetStop as exc:
         raise TrendsRefusal(str(exc)) from exc

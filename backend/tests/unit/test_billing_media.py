@@ -10,6 +10,9 @@ from billing import media
 from billing.service import BillingError
 
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 def test_tier_is_decided_by_the_short_side():
     assert media.compose_tier(720, 1280)[0] == "ims-compose-720p"
     assert media.compose_tier(1280, 720)[0] == "ims-compose-720p"

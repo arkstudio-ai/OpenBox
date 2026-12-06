@@ -162,14 +162,14 @@ def _base_items(base: dict) -> dict[str, dict]:
 
 async def _usage_by_key(db, since: datetime) -> dict[str, dict]:
     rows = (await db.execute(
-        select(UsageEvent.kind, UsageEvent.model_id, UsageEvent.status, func.count(),
+        select(UsageEvent.kind, UsageEvent.model_id, UsageEvent.status, UsageEvent.credits_per_cny, func.count(),
                func.coalesce(func.sum(UsageEvent.credits), 0), func.coalesce(func.sum(UsageEvent.cost_credits), 0),
                func.count(UsageEvent.cost_credits), func.coalesce(func.sum(UsageEvent.total_tokens), 0))
         .where(UsageEvent.created_at >= since)
-        .group_by(UsageEvent.kind, UsageEvent.model_id, UsageEvent.status)
+        .group_by(UsageEvent.kind, UsageEvent.model_id, UsageEvent.status, UsageEvent.credits_per_cny)
     )).all()
     out: dict[str, dict] = {}
-    for kind, model_id, status, events, credits, cost, costed, tokens in rows:
+    for kind, model_id, status, ratio, events, credits, cost, costed, tokens in rows:
         item = ItemKey.for_usage(kind, model_id)
         if item is None:
             continue
@@ -179,11 +179,11 @@ async def _usage_by_key(db, since: datetime) -> dict[str, dict]:
         bucket["tokens"] += int(tokens or 0)
         if status == "charged":
             bucket["charged_events"] += int(events)
-            bucket["credits"] += Decimal(credits or 0)
+            bucket["credits"] += Decimal(credits or 0) / ratio
             bucket["cost_credits"] += Decimal(cost or 0)
             bucket["costed_events"] += int(costed or 0)
         elif status == "shadow":
-            bucket["shadow_credits"] += Decimal(credits or 0)
+            bucket["shadow_credits"] += Decimal(credits or 0) / ratio
         elif status == "unpriced":
             bucket["unpriced_events"] += int(events)
     return out

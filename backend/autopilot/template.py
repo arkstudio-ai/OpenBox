@@ -10,6 +10,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Literal
 
+from billing.denomination import video_ratio
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 TEMPLATE_KIND = "marketing_autopilot"
@@ -74,9 +75,10 @@ class AutopilotTemplate(BaseModel):
         from autopilot.tiers import minimum_credits_per_video
 
         floor = minimum_credits_per_video(self.model_tier)
-        if self.credits_cap_per_run < floor:
+        cap = self.credits_cap_per_run * video_ratio()
+        if cap < floor:
             raise ValueError(
-                f"credits_cap_per_run {self.credits_cap_per_run} cannot pay for one {self.model_tier}-tier video "
+                f"The budget of {cap} credits cannot pay for one {self.model_tier}-tier video "
                 f"(about {floor} credits with analysis and composition); raise the cap or lower the tier"
             )
         return self

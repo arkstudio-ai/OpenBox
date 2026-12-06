@@ -84,7 +84,7 @@
     "edit": "Chỉnh sửa"
   },
   "editor": {
-    "sale": "Giá bán (điểm, 1 điểm = ¥1)",
+    "sale": "Giá bán (CNY)",
     "baseSale": "Giá gốc: ",
     "cost": "Căn cứ tính chi phí",
     "editCost": "Sửa chi phí",

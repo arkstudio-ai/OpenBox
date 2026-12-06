@@ -92,7 +92,10 @@ class BillingTopupCard extends StatelessWidget {
                 ),
               ),
               Text(
-                i18n.t('billing:plans.topupRate'),
+                i18n.t(
+                  'billing:plans.topupRate',
+                  vars: {'rate': rules.creditsPerYuan},
+                ),
                 style: TextStyle(fontSize: FontSizes.xs, color: tokens.n600),
               ),
             ],
@@ -117,7 +120,15 @@ class BillingTopupCard extends StatelessWidget {
                     label: Text(
                       i18n.t(
                         'billing:usage.points',
-                        vars: {'value': formatFen(preset)},
+                        vars: {
+                          'value': formatCredits(
+                            (preset /
+                                    100 *
+                                    (double.tryParse(rules.creditsPerYuan) ??
+                                        1))
+                                .toString(),
+                          ),
+                        },
                       ),
                     ),
                     onPressed: busy ? null : () => onPreset(preset),

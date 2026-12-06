@@ -9,6 +9,9 @@ from billing.pricing import base_catalogue, catalogue, normalize_usage, quote
 from billing.rules import ItemKey, RuleError, RuleView
 
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 def _rule(key, *, sale=None, cost=None, status="active", valid_until=None, rid="pricing_01TEST", revision=1):
     return RuleView(id=rid, key=key, revision=revision, status=status, sale=sale, cost=cost, valid_from=None,
                     valid_until=valid_until, reason="test", actor_user_id="admin", audit_id=None,

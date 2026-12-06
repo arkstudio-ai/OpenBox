@@ -84,7 +84,7 @@
     "edit": "Edit"
   },
   "editor": {
-    "sale": "Sale price (credits, 1 credit = ¥1)",
+    "sale": "Sale price (CNY)",
     "baseSale": "Base: ",
     "cost": "Cost basis",
     "editCost": "Edit cost",

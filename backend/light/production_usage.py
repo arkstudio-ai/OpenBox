@@ -8,6 +8,7 @@ from sqlalchemy import select, text
 
 from billing import media, pricing
 from billing.gpt_quota import GPTQuotaExceeded
+from billing.meter import VIDEO
 from billing.service import BillingError, billing_mode
 from db.base import get_db_session
 from db.models.billing import UsageEvent
@@ -50,5 +51,5 @@ async def admit(user_workspace: str, session: str | None, price: media.MediaQuot
 
 
 def tts_quote(model: str, usage: dict) -> media.MediaQuote:
-    price = pricing.quote(model, pricing.normalize_usage(usage))
+    price = pricing.quote(model, pricing.normalize_usage(usage), meter=VIDEO)
     return media.MediaQuote(model, "voice_synthesis", 0, price.credits, price.snapshot, price.cost)

@@ -1,4 +1,3 @@
-import 'package:bossip_mobile/features/billing/state/billing_providers.dart';
 import 'package:bossip_mobile/features/chat/state/chat_session_controller.dart';
 import 'package:bossip_mobile/features/chat/state/config_providers.dart';
 import 'package:bossip_mobile/features/chat/widgets/composer/picker_sheets.dart';
@@ -6,7 +5,6 @@ import 'package:bossip_mobile/shared/api/auth_store.dart';
 import 'package:bossip_mobile/shared/appearance/tokens.dart';
 import 'package:bossip_mobile/shared/i18n/i18n.dart';
 import 'package:bossip_mobile/shared/models/app_config.dart';
-import 'package:bossip_mobile/shared/models/billing.dart';
 import 'package:bossip_mobile/shared/models/auth_user.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';

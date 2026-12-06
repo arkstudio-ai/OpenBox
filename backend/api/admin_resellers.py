@@ -1,0 +1,154 @@
+"""Platform administration for reseller contracts, members, and coupons."""
+from datetime import datetime, timezone
+from secrets import token_hex
+from sqlite3 import SQLITE_CONSTRAINT_UNIQUE
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from sqlalchemy.exc import IntegrityError
+
+from auth.middleware import require_admin
+from core.identifier import generate_id
+from db.base import get_db_session
+from db.models.audit_log import AuditLog
+from db.models.reseller import Reseller, ResellerCoupon, ResellerMember
+from db.models.user import User
+
+
+router = APIRouter(prefix="/api/admin/resellers", tags=["admin-resellers"], dependencies=[Depends(require_admin)])
+Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+CouponCode = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+
+
+class ResellerCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+    contract_starts_at: AwareDatetime
+    contract_ends_at: AwareDatetime
+    settlement_info: dict = Field(default_factory=dict)
+    status: Literal["active", "disabled", "terminated"] = "active"
+
+    @model_validator(mode="after")
+    def validate_contract_dates(self):
+        if self.contract_ends_at <= self.contract_starts_at:
+            raise ValueError("Contract end must follow its start")
+        return self
+
+
+class ResellerMemberCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: Identifier
+    role: Literal["admin", "sales"]
+    max_discount_bps: int = Field(default=0, strict=True, ge=0, le=10000)
+
+
+class ResellerCouponCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: CouponCode | None = None
+    issuer_member_id: Identifier | None = None
+    scope: Literal["subscription", "topup"]
+    plan_id: Literal["pro", "max"] | None = None
+    discount_bps: int = Field(strict=True, ge=1, le=9999)
+    valid_from: AwareDatetime | None = None
+    expires_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def validate_coupon_plan(self):
+        if self.plan_id is not None and self.scope != "subscription":
+            raise ValueError("Only subscription coupons can target a plan")
+        return self
+
+
+def _audit(db, request: Request, actor_id: str, resource_type: str, resource_id: str, details: dict):
+    db.add(AuditLog(
+        id=generate_id(), user_id=actor_id, workspace_id=None,
+        action=f"admin.{resource_type}.create", resource_type=resource_type, resource_id=resource_id,
+        details=details, ip_address=request.client.host if request.client else None,
+        user_agent=(request.headers.get("user-agent") or "")[:512] or None,
+        created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+    ))
+
+
+def _is_unique_conflict(error: IntegrityError) -> bool:
+    original = error.orig
+    return (getattr(original, "sqlstate", None) == "23505"
+            or getattr(original, "sqlite_errorcode", None) == SQLITE_CONSTRAINT_UNIQUE)
+
+
+@router.post("", status_code=201)
+async def create_reseller(body: ResellerCreate, request: Request, admin: dict = Depends(require_admin)):
+    at = datetime.now(timezone.utc)
+    fields = body.model_dump()
+    reseller_id = generate_id()
+    async with get_db_session() as db:
+        db.add(Reseller(id=reseller_id, created_at=at, updated_at=at, **fields))
+        _audit(db, request, admin["user_id"], "reseller", reseller_id, {"status": body.status})
+    return {"id": reseller_id, **fields}
+
+
+@router.post("/{reseller_id}/members", status_code=201)
+async def create_reseller_member(
+    reseller_id: Identifier, body: ResellerMemberCreate, request: Request, admin: dict = Depends(require_admin),
+):
+    member_id = generate_id()
+    try:
+        async with get_db_session() as db:
+            if await db.get(Reseller, reseller_id) is None:
+                raise HTTPException(404, detail={"code": "RESELLER_NOT_FOUND"})
+            if await db.get(User, body.user_id) is None:
+                raise HTTPException(404, detail={"code": "RESELLER_MEMBER_USER_NOT_FOUND"})
+            db.add(ResellerMember(
+                id=member_id, reseller_id=reseller_id, status="active",
+                created_at=datetime.now(timezone.utc), **body.model_dump(),
+            ))
+            _audit(db, request, admin["user_id"], "reseller_member", member_id, {
+                "reseller_id": reseller_id, "user_id": body.user_id, "role": body.role,
+                "max_discount_bps": body.max_discount_bps,
+            })
+    except IntegrityError as error:
+        if _is_unique_conflict(error):
+            raise HTTPException(409, detail={"code": "RESELLER_MEMBER_EXISTS"}) from error
+        raise
+    return {"id": member_id, "reseller_id": reseller_id, "status": "active", **body.model_dump()}
+
+
+@router.post("/{reseller_id}/coupons", status_code=201)
+async def create_reseller_coupon(
+    reseller_id: Identifier, body: ResellerCouponCreate, request: Request, admin: dict = Depends(require_admin),
+):
+    at = datetime.now(timezone.utc)
+    starts = body.valid_from or at
+    if body.expires_at <= starts or body.expires_at <= at:
+        raise HTTPException(422, detail={"code": "RESELLER_COUPON_DATES_INVALID"})
+    fields = {
+        **body.model_dump(exclude={"code", "valid_from"}),
+        "code": body.code.upper() if body.code else token_hex(12).upper(),
+        "valid_from": starts,
+    }
+    coupon_id = generate_id()
+    try:
+        async with get_db_session() as db:
+            if await db.get(Reseller, reseller_id) is None:
+                raise HTTPException(404, detail={"code": "RESELLER_NOT_FOUND"})
+            if body.issuer_member_id:
+                issuer = await db.get(ResellerMember, body.issuer_member_id)
+                if issuer is None or issuer.reseller_id != reseller_id or issuer.status != "active":
+                    raise HTTPException(422, detail={"code": "RESELLER_COUPON_ISSUER_INVALID"})
+            db.add(ResellerCoupon(
+                id=coupon_id, reseller_id=reseller_id, created_by_user_id=admin["user_id"],
+                status="active", created_at=at, **fields,
+            ))
+            _audit(db, request, admin["user_id"], "reseller_coupon", coupon_id, {
+                "reseller_id": reseller_id, "issuer_member_id": body.issuer_member_id,
+                "scope": body.scope, "discount_bps": body.discount_bps,
+            })
+    except IntegrityError as error:
+        if _is_unique_conflict(error):
+            raise HTTPException(409, detail={"code": "RESELLER_COUPON_CODE_EXISTS"}) from error
+        raise
+    return {"id": coupon_id, "reseller_id": reseller_id, "created_by_user_id": admin["user_id"],
+            "status": "active", **fields}

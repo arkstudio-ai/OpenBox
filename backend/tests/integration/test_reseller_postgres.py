@@ -1,0 +1,86 @@
+"""Verify the reseller migration and its constraints in a real local PostgreSQL schema."""
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import inspect, select, text
+from sqlalchemy.exc import IntegrityError
+
+import db.base as base
+from core.identifier import generate_id
+from db.models.billing import PaymentOrder
+from db.models.reseller import ResellerCustomer
+from tests.integration.test_billing_postgres import RESELLER_MIGRATION, postgres  # noqa: F401
+from tests.unit.test_admin_resellers import account, client_for, coupon, create_reseller
+
+
+async def test_existing_order_survives_reseller_migration_round_trip(postgres):
+    user = await account()
+    workspace_id = user["default_workspace_id"]
+
+    def round_trip(connection):
+        migration = RESELLER_MIGRATION
+        order_fields = {*migration.ORDER_AMOUNTS, *migration.ORDER_REFERENCES}
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.downgrade()
+            assert not order_fields.intersection(col["name"] for col in inspect(connection).get_columns("payment_orders"))
+            connection.execute(text("""
+                INSERT INTO payment_orders (id, workspace_id, user_id, request_key, provider, amount_fen, currency,
+                                            kind, credits, credits_per_cny, status, created_at)
+                VALUES ('pre-reseller', :wid, :uid, 'old-request', 'test', 49900, 'CNY',
+                        'subscription', 3000, 300, 'paid', CURRENT_TIMESTAMP)
+            """), {"wid": workspace_id, "uid": user["id"]})
+            for _ in range(2):
+                migration.upgrade()
+                row = connection.execute(text("SELECT * FROM payment_orders WHERE id = 'pre-reseller'")).mappings().one()
+                assert (row["amount_fen"], row["status"]) == (49900, "paid")
+                assert all(row[column] is None for column in order_fields)
+                if _ == 0:
+                    migration.downgrade()
+
+    async with base._engine.begin() as connection:
+        await connection.run_sync(round_trip)
+    async with base.get_db_session() as db:
+        assert (await db.get(PaymentOrder, "pre-reseller")).amount_fen == 49900
+
+
+async def test_postgres_rejects_concurrent_member_coupon_and_workspace_conflicts(postgres):
+    platform, seller, customer = [await account() for _ in range(3)]
+    at = datetime.now(timezone.utc)
+    async with client_for(platform["id"]) as client:
+        resellers = [await create_reseller(client, f"Reseller {index}") for index in (1, 2)]
+        membership = {"user_id": seller["id"], "role": "sales"}
+        members = await asyncio.gather(*(client.post(f"/api/admin/resellers/{rid}/members", json=membership)
+                                         for rid in resellers))
+        assert sorted(response.status_code for response in members) == [201, 409]
+        coupons = await asyncio.gather(*(client.post(f"/api/admin/resellers/{rid}/coupons", json=coupon("one-code"))
+                                         for rid in resellers))
+        assert sorted(response.status_code for response in coupons) == [201, 409]
+
+    workspace_id = customer["default_workspace_id"]
+
+    async def bind(reseller_id):
+        async with base.get_db_session() as db:
+            db.add(ResellerCustomer(id=generate_id(), workspace_id=workspace_id, reseller_id=reseller_id,
+                                    binding_source="manual", bound_at=at))
+
+    binds = await asyncio.gather(*(bind(reseller_id) for reseller_id in resellers), return_exceptions=True)
+    assert sum(result is None for result in binds) == 1
+    assert sum(isinstance(result, IntegrityError) for result in binds) == 1
+    async with base.get_db_session() as db:
+        first = await db.scalar(select(ResellerCustomer).where(ResellerCustomer.workspace_id == workspace_id))
+        first.released_at = at + timedelta(seconds=1)
+        successor = next(reseller_id for reseller_id in resellers if reseller_id != first.reseller_id)
+    await bind(successor)
+    async with base.get_db_session() as db:
+        links = (await db.scalars(select(ResellerCustomer).where(ResellerCustomer.workspace_id == workspace_id))).all()
+        assert len(links) == 2 and [link.reseller_id for link in links if link.released_at is None] == [successor]
+
+    def cannot_drop_live_configuration(connection):
+        with Operations.context(MigrationContext.configure(connection)), pytest.raises(RuntimeError, match="reseller records exist"):
+            RESELLER_MIGRATION.downgrade()
+
+    async with base._engine.begin() as connection:
+        await connection.run_sync(cannot_drop_live_configuration)

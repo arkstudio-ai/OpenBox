@@ -116,6 +116,19 @@ class PaymentOrder(Base):
     request_key: Mapped[str] = mapped_column(String(128), nullable=False)
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     amount_fen: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    list_price_fen: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    reseller_coupon_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("reseller_coupons.id", name="fk_payment_orders_reseller_coupon"), nullable=True,
+    )
+    reseller_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("resellers.id", name="fk_payment_orders_reseller"), nullable=True,
+    )
+    reseller_sales_member_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("reseller_members.id", name="fk_payment_orders_reseller_sales_member"), nullable=True,
+    )
+    settlement_price_fen: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    payment_fee_fen: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    invoicing_fee_fen: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="CNY")
     kind: Mapped[str] = mapped_column(String(24), nullable=False, default="topup", server_default="topup")
     product: Mapped[dict | None] = mapped_column(JSONType, nullable=True)

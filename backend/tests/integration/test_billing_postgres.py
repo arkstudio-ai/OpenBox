@@ -32,10 +32,12 @@ from session.session import create_session
 METER_MIGRATION = import_module("db.migrations.versions.rm02a1b2c3d4_billing_meter")
 QUOTA_MIGRATION = import_module("db.migrations.versions.rm03a1b2c3d4_gpt_quota_index")
 SCALE_MIGRATION = import_module("db.migrations.versions.rm04a1b2c3d4_video_credit_denomination")
+RESELLER_MIGRATION = import_module("db.migrations.versions.rm11a1b2c3d4_reseller_schema")
 
 
 def create_migrated_schema(connection):
     billing_tables = {"credit_balances", "credit_ledger", "payment_orders", "usage_events", "billing_subscriptions", "payment_order_requests", "desktop_activations", "pricing_rules"}
+    billing_tables.update(RESELLER_MIGRATION.RESELLER_TABLES)
     base.Base.metadata.create_all(connection, tables=[
         table for table in base.Base.metadata.sorted_tables if table.name not in billing_tables
     ])
@@ -52,6 +54,7 @@ def create_migrated_schema(connection):
         METER_MIGRATION.upgrade()
         QUOTA_MIGRATION.upgrade()
         SCALE_MIGRATION.upgrade()
+        RESELLER_MIGRATION.upgrade()
 
 
 @pytest.fixture

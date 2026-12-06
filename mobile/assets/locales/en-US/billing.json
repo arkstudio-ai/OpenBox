@@ -13,7 +13,7 @@
     "orders": "Orders"
   },
   "plans": {
-    "title": "Credit plans",
+    "title": "Membership plans",
     "names": {
       "free": "Free",
       "pro": "Pro",
@@ -24,22 +24,16 @@
       "yearly": "Yearly"
     },
     "per": {
-      "monthly": "/ month",
-      "yearly": "/ year"
+      "monthly": "/ month"
     },
     "allowance": {
-      "weekly": "{{credits}} credits per week",
-      "monthly": "{{credits}} credits per month"
+      "monthly": "{{credits}} video credits per month"
     },
-    "cycleLabel": "Billing cycle",
     "current": "Current plan",
     "recommended": "Most popular",
     "activePlan": "Current plan · {{name}}",
     "expires": "Valid until {{date}}",
-    "modelUsage": "Use credits for model calls",
-    "weeklyGrant": "Calendar-week allowance",
-    "monthlyGrant": "Calendar-month allowance",
-    "topupAvailable": "Additional credit purchases",
+    "topupAvailable": "Buy additional video credits",
     "topupRequiresPaid": "Subscribe to Pro or Max to buy additional credits.",
     "managerOnly": "Workspace admins only",
     "freeFallback": "Resumes when paid term ends",
@@ -57,17 +51,21 @@
     "topupRate": "¥1 = {{rate}} credits",
     "rulesTitle": "Credit plan rules",
     "rules": {
-      "periods": "Free credits are granted once per Beijing calendar week, starting Monday. Paid credits are granted once per Beijing calendar month.",
-      "yearly": "Yearly plans are paid upfront, with credits still granted monthly. The amount due is shown on the selected plan.",
-      "balance": "The current allowance is added on your first visit or use in that period. Missed periods are not backfilled; credited balances carry over.",
+      "periods": "The Free plan grants video credits once at sign-up and once for completing the required deliveries. Paid plans grant video credits each billing month, and GPT quota resets Mondays at 00:00 Beijing time.",
+      "balance": "Video credits carry over after they arrive. Each billing month's credits arrive on your first visit or use in that term.",
       "renewal": "Plans renew manually without automatic charges. Additional purchases start after the term already purchased; Free resumes when paid terms end.",
       "topup": "An active paid plan is required for additional purchases of ¥{{min}}–¥{{max}}. ¥1 adds {{rate}} credits without changing the plan or its expiry date."
-    }
+    },
+    "signup": "{{credits}} video credits at sign-up",
+    "completion": "Earn {{credits}} more video credits after delivering a poster, menu and edited video",
+    "trialGpt": "GPT trial quota",
+    "weeklyGpt": "GPT quota resets weekly",
+    "cloudDesktop": "One cloud desktop included"
   },
   "usage": {
     "totalTokens": "Total tokens",
     "empty": "No model usage yet",
-    "balance": "Available workspace credits",
+    "balance": "Workspace video credits",
     "points": "{{value}} credits",
     "totalCredits": "Total credits used",
     "details": "Usage details",
@@ -159,7 +157,8 @@
     },
     "kindFilter": "Kind",
     "allKinds": "All kinds",
-    "paymentRegionNote": "Online payment is not available in your region. Ask an administrator to enable a plan or add credits for you."
+    "paymentRegionNote": "Online payment is not available in your region. Ask an administrator to enable a plan or add credits for you.",
+    "videoBalanceShort": "{{value}} video credits"
   },
   "orders": {
     "filters": "Filter orders",
@@ -173,5 +172,13 @@
     "paidAt": "Paid",
     "cancelledAt": "Cancelled at",
     "closeOldCashier": "This order is cancelled. Close any earlier Alipay checkout and do not pay there."
+  },
+  "quota": {
+    "weeklyUsed": "{{percent}}% of weekly GPT quota used",
+    "trialUsed": "{{percent}}% of GPT trial used",
+    "reset": "Resets {{date}} Beijing time",
+    "exhausted": "GPT quota used up. Resumes {{date}} Beijing time.",
+    "trialExhausted": "GPT trial quota used up.",
+    "warning": "You've used {{percent}}% of your GPT quota."
   }
 }

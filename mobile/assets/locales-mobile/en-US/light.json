@@ -279,7 +279,7 @@
       "save": "Save"
     },
     "dishImport": {
-      "visionRequired": "This chat model cannot read images. Choose a model that supports images in Production settings.",
+      "visionRequired": "Image recognition is unavailable. You can still paste text to import dishes.",
       "recognitionTimeout": "Menu recognition timed out. Your images are kept. Try again shortly.",
       "title": "Import dishes",
       "review": "Review imported dishes",

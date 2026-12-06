@@ -99,8 +99,8 @@ void main() {
       final api = TestApi();
       var f = Fixture(prefs, server: api);
       await f.ready();
-      f.container.read(pickedModelProvider('main').notifier).state =
-          'chosen/model';
+      f.container.read(pickedVideoProvider('main').notifier).state =
+          const VideoPick('chosen/video', '1080p');
       api.onSend = (_) async =>
           throw ApiError(status: 503, code: 'NETWORK', message: 'Lost reply');
       await expectLater(
@@ -125,7 +125,9 @@ void main() {
       api.onSend = null;
       await f.controller.send('private test input', ['asset']);
       expect(api.sends[1], api.sends[0]);
-      expect(api.sends[1]['model'], 'chosen/model');
+      expect(api.sends[1]['video_model'], 'chosen/video');
+      expect(api.sends[1]['video_resolution'], '1080p');
+      expect(api.sends[1].containsKey('model'), isFalse);
       expect(api.sends[1]['delivery'], 'followup');
     },
   );

@@ -24,7 +24,6 @@ class BillingPurchaseTab extends ConsumerStatefulWidget {
 
 class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
   final _topup = TextEditingController(text: '10');
-  String _cycle = 'monthly';
   String? _selectedProvider;
   bool _busy = false;
   String? _attemptSignature;
@@ -76,13 +75,13 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
     });
     final i18n = ref.read(i18nProvider);
     try {
-      final signature = '${provider.id}:${plan.id}:$_cycle';
+      final signature = '${provider.id}:${plan.id}:monthly';
       final order = await ref
           .read(billingApiProvider)
           .createSubscriptionOrder(
             provider: provider.id,
             planId: plan.id,
-            cycle: _cycle,
+            cycle: 'monthly',
             requestKey: _requestKey(signature),
           );
       final result = await ref
@@ -180,6 +179,8 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
           children: [
             CreditBalanceCard(
               balance: balance.valueOrNull?.balance,
+              quota: balance.valueOrNull?.gptQuota,
+              mode: balance.valueOrNull?.mode,
               footer: subscription.valueOrNull == null
                   ? null
                   : _SubscriptionLine(subscription.valueOrNull!),
@@ -220,33 +221,29 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
                               : (value) =>
                                     setState(() => _selectedProvider = value),
                         ),
-                      _CyclePicker(
-                        value: _cycle,
-                        onChanged: _busy
-                            ? null
-                            : (value) => setState(() => _cycle = value),
-                      ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 12),
-                for (final plan in catalog.plans) ...[
-                  _PlanCard(
-                    plan: plan,
-                    cycle: _cycle,
-                    subscription: current,
-                    enabled:
-                        !_busy &&
-                        selectedProvider != null &&
-                        current.canManage &&
-                        plan.id != 'free',
-                    busy: _busy,
-                    onPressed: selectedProvider == null
-                        ? null
-                        : () => _subscribe(plan, selectedProvider),
-                  ),
-                  const SizedBox(height: 12),
-                ],
+                if (catalog.plans.any((plan) => plan.yearlyPriceFen > 0))
+                  Text(i18n.t('billing:usage.paymentUnavailable'))
+                else
+                  for (final plan in catalog.plans) ...[
+                    _PlanCard(
+                      plan: plan,
+                      subscription: current,
+                      enabled:
+                          !_busy &&
+                          selectedProvider != null &&
+                          current.canManage &&
+                          plan.id != 'free',
+                      busy: _busy,
+                      onPressed: selectedProvider == null
+                          ? null
+                          : () => _subscribe(plan, selectedProvider),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                 if (current.queued.isNotEmpty) ...[
                   const SizedBox(height: 4),
                   BillingCard(
@@ -310,62 +307,69 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
                 const SizedBox(height: 12),
                 BillingCard(
                   padding: EdgeInsets.zero,
-                  child: Theme(
-                    data: Theme.of(
-                      context,
-                    ).copyWith(dividerColor: Colors.transparent),
-                    child: ExpansionTile(
-                      title: Text(
-                        i18n.t('billing:plans.rulesTitle'),
-                        style: TextStyle(
-                          fontSize: FontSizes.sm,
-                          fontWeight: FontWeight.w500,
-                          color: tokens.ink,
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Theme(
+                      data: Theme.of(
+                        context,
+                      ).copyWith(dividerColor: Colors.transparent),
+                      child: ExpansionTile(
+                        title: Text(
+                          i18n.t('billing:plans.rulesTitle'),
+                          style: TextStyle(
+                            fontSize: FontSizes.sm,
+                            fontWeight: FontWeight.w500,
+                            color: tokens.ink,
+                          ),
                         ),
-                      ),
-                      childrenPadding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
-                      children: [
-                        for (final key in [
-                          'periods',
-                          'yearly',
-                          'balance',
-                          'renewal',
-                          'topup',
-                        ])
-                          Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '• ',
-                                  style: TextStyle(color: tokens.n600),
-                                ),
-                                Expanded(
-                                  child: Text(
-                                    i18n.t(
-                                      'billing:plans.rules.$key',
-                                      vars: {
-                                        'min': formatFen(
-                                          catalog.topup.minAmountFen,
-                                        ),
-                                        'max': formatFen(
-                                          catalog.topup.maxAmountFen,
-                                        ),
-                                        'rate': catalog.topup.creditsPerYuan,
-                                      },
-                                    ),
-                                    style: TextStyle(
-                                      fontSize: FontSizes.xs,
-                                      height: 1.55,
-                                      color: tokens.n600,
+                        childrenPadding: const EdgeInsets.fromLTRB(
+                          18,
+                          0,
+                          18,
+                          18,
+                        ),
+                        children: [
+                          for (final key in [
+                            'periods',
+                            'balance',
+                            'renewal',
+                            'topup',
+                          ])
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '• ',
+                                    style: TextStyle(color: tokens.n600),
+                                  ),
+                                  Expanded(
+                                    child: Text(
+                                      i18n.t(
+                                        'billing:plans.rules.$key',
+                                        vars: {
+                                          'min': formatFen(
+                                            catalog.topup.minAmountFen,
+                                          ),
+                                          'max': formatFen(
+                                            catalog.topup.maxAmountFen,
+                                          ),
+                                          'rate': catalog.topup.creditsPerYuan,
+                                        },
+                                      ),
+                                      style: TextStyle(
+                                        fontSize: FontSizes.xs,
+                                        height: 1.55,
+                                        color: tokens.n600,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -450,53 +454,9 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
-class _CyclePicker extends StatelessWidget {
-  const _CyclePicker({required this.value, required this.onChanged});
-
-  final String value;
-  final ValueChanged<String>? onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = context.tokens;
-    final i18n = I18nScope.of(context);
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: tokens.n200,
-        borderRadius: BorderRadius.circular(Radii.full),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final cycle in ['monthly', 'yearly'])
-            GestureDetector(
-              onTap: onChanged == null ? null : () => onChanged!(cycle),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 7,
-                ),
-                decoration: BoxDecoration(
-                  color: value == cycle ? tokens.card : Colors.transparent,
-                  borderRadius: BorderRadius.circular(Radii.full),
-                ),
-                child: Text(
-                  i18n.t('billing:plans.cycles.$cycle'),
-                  style: TextStyle(fontSize: FontSizes.xs, color: tokens.ink),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
 class _PlanCard extends StatelessWidget {
   const _PlanCard({
     required this.plan,
-    required this.cycle,
     required this.subscription,
     required this.enabled,
     required this.busy,
@@ -504,7 +464,6 @@ class _PlanCard extends StatelessWidget {
   });
 
   final BillingPlan plan;
-  final String cycle;
   final BillingSubscription subscription;
   final bool enabled;
   final bool busy;
@@ -579,27 +538,39 @@ class _PlanCard extends StatelessWidget {
             spacing: 5,
             children: [
               Text(
-                '¥${formatFen(plan.priceFor(cycle))}',
+                '¥${formatFen(plan.monthlyPriceFen)}',
                 style: TextStyle(
                   fontSize: FontSizes.xl2,
                   fontWeight: FontWeight.w500,
                   color: tokens.ink,
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 3),
-                child: Text(
-                  i18n.t('billing:plans.per.$cycle'),
-                  style: TextStyle(fontSize: FontSizes.xs, color: tokens.n600),
+              if (plan.id != 'free')
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 3),
+                  child: Text(
+                    i18n.t('billing:plans.per.monthly'),
+                    style: TextStyle(
+                      fontSize: FontSizes.xs,
+                      color: tokens.n600,
+                    ),
+                  ),
                 ),
-              ),
             ],
           ),
           const SizedBox(height: 10),
           Text(
             i18n.t(
-              'billing:plans.allowance.${plan.creditPeriod}',
-              vars: {'credits': formatCredits(plan.credits)},
+              plan.id == 'free'
+                  ? 'billing:plans.signup'
+                  : 'billing:plans.allowance.monthly',
+              vars: {
+                'credits': formatCredits(
+                  plan.id == 'free'
+                      ? plan.signupGiftCredits ?? '6600'
+                      : plan.credits,
+                ),
+              },
             ),
             style: TextStyle(
               fontSize: FontSizes.sm,
@@ -609,12 +580,18 @@ class _PlanCard extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           for (final label in [
-            i18n.t('billing:plans.modelUsage'),
             i18n.t(
               plan.id == 'free'
-                  ? 'billing:plans.weeklyGrant'
-                  : 'billing:plans.monthlyGrant',
+                  ? 'billing:plans.trialGpt'
+                  : 'billing:plans.weeklyGpt',
             ),
+            if (plan.id == 'free')
+              i18n.t(
+                'billing:plans.completion',
+                vars: {'credits': formatCredits('4800')},
+              )
+            else
+              i18n.t('billing:plans.cloudDesktop'),
             if (plan.id != 'free') i18n.t('billing:plans.topupAvailable'),
           ])
             Padding(

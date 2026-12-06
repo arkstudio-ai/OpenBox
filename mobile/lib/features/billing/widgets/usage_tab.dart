@@ -74,6 +74,8 @@ class _BillingUsageTabState extends ConsumerState<BillingUsageTab> {
           children: [
             CreditBalanceCard(
               balance: balance.valueOrNull?.balance,
+              quota: balance.valueOrNull?.gptQuota,
+              mode: balance.valueOrNull?.mode,
               footer: Row(
                 children: [
                   Expanded(

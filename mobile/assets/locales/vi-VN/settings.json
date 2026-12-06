@@ -4,7 +4,7 @@
   "nav": {
     "account": "Tài khoản",
     "team": "Nhóm",
-    "models": "Mô hình",
+    "models": "Agent",
     "assistant": "Trợ lý riêng",
     "tools": "Công cụ & quyền",
     "browser": "Trình duyệt",
@@ -15,7 +15,7 @@
   "hint": {
     "account": "Cách đăng nhập, danh tính và phiên.",
     "team": "Thành viên, vai trò và lời mời trong không gian làm việc.",
-    "models": "Chọn mô hình và agent mặc định.",
+    "models": "Chọn agent mặc định cho cuộc trò chuyện mới.",
     "assistant": "Tên, cách xưng hô với bạn và cách nói chuyện — trên web, trong app và khi gọi.",
     "tools": "Những thao tác nào được chạy mà không cần xác nhận.",
     "browser": "Chọn trình duyệt mà agent dùng để mở trang web.",
@@ -58,13 +58,8 @@
     }
   },
   "models": {
-    "platformDefault": "Mặc định hệ thống",
-    "defaultModel": "Mô hình trò chuyện mặc định",
-    "defaultModelHint": "Dùng cho cuộc trò chuyện mới và các tác vụ theo mặc định tài khoản.",
     "defaultAgent": "Agent mặc định",
     "defaultAgentHint": "Cấu hình agent dùng cho cuộc trò chuyện mới.",
-    "imageProvider": "Nguồn tạo ảnh",
-    "imageProviderHint": "Dùng để tạo ảnh và khung hình đầu cuối cho video. Mô hình ảnh cụ thể do hệ thống quản lý.",
     "saveFailed": "Không lưu được cài đặt này. Vui lòng thử lại."
   },
   "tools": {

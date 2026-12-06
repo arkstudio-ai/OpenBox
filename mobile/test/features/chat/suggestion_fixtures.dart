@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:bossip_mobile/features/billing/state/billing_providers.dart';
 import 'package:bossip_mobile/features/chat/api/chat_api.dart';
 import 'package:bossip_mobile/features/chat/state/config_providers.dart';
 import 'package:bossip_mobile/shared/api/auth_store.dart';
@@ -10,6 +11,7 @@ import 'package:bossip_mobile/shared/appearance/tokens.dart';
 import 'package:bossip_mobile/shared/i18n/i18n.dart';
 import 'package:bossip_mobile/shared/models/app_config.dart';
 import 'package:bossip_mobile/shared/models/auth_user.dart';
+import 'package:bossip_mobile/shared/models/billing.dart';
 import 'package:bossip_mobile/shared/models/interaction.dart';
 import 'package:bossip_mobile/shared/models/message.dart';
 import 'package:bossip_mobile/shared/models/message_part.dart';
@@ -249,6 +251,13 @@ class SuggestionFixture {
     final container = ProviderContainer(
       overrides: [
         prefsProvider.overrideWithValue(prefs),
+        billingBalanceProvider.overrideWith(
+          (ref) async => const CreditBalance(
+            workspaceId: 'workspace',
+            mode: 'off',
+            balance: '0',
+          ),
+        ),
         i18nProvider.overrideWith(() => I18nController(bundle, prefs)),
         chatApiProvider.overrideWithValue(api),
         apiDioProvider.overrideWithValue(api.dio),

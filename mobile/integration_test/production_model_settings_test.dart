@@ -1,13 +1,14 @@
 import 'dart:io';
 
+import 'package:bossip_mobile/features/billing/state/billing_providers.dart';
 import 'package:bossip_mobile/features/chat/state/config_providers.dart';
 import 'package:bossip_mobile/features/light/production/production_api.dart';
 import 'package:bossip_mobile/features/light/production/production_page.dart';
-import 'package:bossip_mobile/shared/appearance/tokens.dart';
 import 'package:bossip_mobile/shared/appearance/theme_builder.dart';
+import 'package:bossip_mobile/shared/appearance/tokens.dart';
 import 'package:bossip_mobile/shared/i18n/i18n.dart';
 import 'package:bossip_mobile/shared/models/app_config.dart';
-import 'package:bossip_mobile/shared/router/paths.dart';
+import 'package:bossip_mobile/shared/models/billing.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -31,8 +32,9 @@ class _DraftApi extends LightProductionApi {
   @override
   Future<LightProduction> edit(
     LightProduction task,
-    Map<String, Object?> fields,
-  ) async {
+    Map<String, Object?> fields, {
+    String? draftToken,
+  }) async {
     expect(task.revision, draft['revision']);
     edits.addAll(fields);
     draft = {...draft, ...fields, 'revision': task.revision + 1};
@@ -50,7 +52,7 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       final bundle = await I18nBundle.load();
       final config = AppConfig.fromJson({
-        'models': [],
+        'models': <Map<String, dynamic>>[],
         'model_tiers': {
           'product_chat': true,
           'chat': [
@@ -63,11 +65,15 @@ void main() {
           ],
         },
       });
-      final video = kind != ProductionKind.menu;
+      final video =
+          kind == ProductionKind.video || kind == ProductionKind.footage;
       final api = _DraftApi({
         'session_id': 'draft',
         'entry_id': kind.id,
         'revision': 1,
+        'status': 'draft',
+        'page': 'materials',
+        if (kind == ProductionKind.footage) 'creative_effects': true,
         'shop': '兴旺菜馆',
         'chat_tier': 'standard',
         if (video) 'video_tier': 'fast',
@@ -88,10 +94,6 @@ void main() {
               initial: LightProduction.fromJson(api.draft),
             ),
           ),
-          GoRoute(
-            path: Paths.chat('draft'),
-            builder: (_, _) => const Scaffold(body: Text('Agent: draft')),
-          ),
         ],
       );
       addTearDown(router.dispose);
@@ -101,6 +103,13 @@ void main() {
             i18nProvider.overrideWith(() => I18nController(bundle, prefs)),
             appConfigProvider.overrideWith((_) => config),
             lightProductionApiProvider.overrideWithValue(api),
+            billingBalanceProvider.overrideWith(
+              (_) async => const CreditBalance(
+                workspaceId: 'test',
+                mode: 'off',
+                balance: '0',
+              ),
+            ),
           ],
           child: MaterialApp.router(
             routerConfig: router,
@@ -112,9 +121,17 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(ProductionPage), findsOneWidget);
-      final textPicker = find.byKey(const Key('production-chat-tier-picker'));
+      expect(
+        find.byKey(const Key('production-chat-tier-picker')),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const Key('production-settings')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('production-chat-tier-picker')),
+        findsNothing,
+      );
       final videoPicker = find.byKey(const Key('production-tier-picker'));
-      expect(textPicker, findsOneWidget);
       expect(videoPicker, video ? findsOneWidget : findsNothing);
       if (kind == ProductionKind.footage) {
         expect(find.text('用于 AI 补镜'), findsOneWidget);
@@ -124,26 +141,16 @@ void main() {
         final image = await binding.takeScreenshot(kind.id);
         await File('${folder.path}/${kind.id}.png').writeAsBytes(image);
       }
-      await tester.ensureVisible(textPicker);
-      await tester.tap(textPicker);
-      await tester.pumpAndSettle();
-      expect(find.textContaining('internal-'), findsNothing);
-      for (final choice in ['标准', '创造', '深度', '快速']) {
-        expect(find.text(choice).hitTestable(), findsWidgets);
-      }
-      await tester.tap(find.byKey(const Key('chat-tier-creative')));
-      await tester.pumpAndSettle();
       if (video) {
         await tester.ensureVisible(videoPicker);
         await tester.tap(videoPicker);
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('production-model-medium')));
-        await tester.pumpAndSettle();
+        await tester.pumpAndSettle(const Duration(milliseconds: 500));
       }
-      await tester.tap(find.byKey(const Key('production-advanced')));
+      await tester.tap(find.byKey(const Key('production-settings-done')));
       await tester.pumpAndSettle();
-      expect(find.text('Agent: draft'), findsOneWidget);
-      expect(api.edits['chat_tier'], 'creative');
+      expect(api.edits, isNot(contains('chat_tier')));
       expect(api.edits['video_tier'], video ? 'medium' : isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });

@@ -491,6 +491,30 @@ async def process_compaction(
     notify: bool = True,
     instructions: str | None = None,
 ) -> str:
+    from billing.gpt_quota import admit_gpt_operation, admitted_scope
+
+    token = await admit_gpt_operation(session_id, user_id)
+    try:
+        return await _process_compaction(session_id, messages, model_id, auto, user_id, run_fence,
+                                         prefix, build_messages, abort, notify, instructions)
+    finally:
+        if token is not None:
+            admitted_scope.reset(token)
+
+
+async def _process_compaction(
+    session_id: str,
+    messages: list,
+    model_id: str,
+    auto: bool,
+    user_id: str,
+    run_fence: tuple[str, str, int] | None,
+    prefix: RequestPrefix | None,
+    build_messages,
+    abort: asyncio.Event | None,
+    notify: bool,
+    instructions: str | None,
+) -> str:
     """Execute compaction: summarize conversation with LLM.
 
     Uses _to_llm_messages (from loop.py) to build proper messages that include

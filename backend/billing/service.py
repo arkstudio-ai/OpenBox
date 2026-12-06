@@ -136,9 +136,8 @@ class UsageMeter:
                 if preview.credits is None:
                     raise BillingError("MODEL_UNPRICED", "This model has no verified credit price")
                 if meter == GPT:
-                    from billing.gpt_quota import quota_for_workspace
-                    quota = await quota_for_workspace(db, workspace_id, started)
-                    await quota.require_available(user_id or session.user_id)
+                    from billing.gpt_quota import require_gpt_start
+                    await require_gpt_start(db, session_id, workspace_id, user_id or session.user_id, started)
                 elif account.balance <= 0:
                     raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
             event_id = generate_id("usage")

@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from autopilot import ledger as autopilot_ledger
 from billing.denomination import video_ratio
+from billing.gpt_quota import admit_gpt_operation, admitted_scope
 from core.log import create_logger
 from tool.tool import ToolContext, ToolResult, define_tool
 from video.analysis import (
@@ -563,7 +564,9 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
                           metadata={"job_id": job.id, "status": job.status, "model": model})
 
     workdir = None
+    quota_token = None
     try:
+        quota_token = await admit_gpt_operation(ctx.session_id, ctx.user_id)
         if cloud_asset:
             frames, duration, _ = await _owned_frames(oss, ffmpeg_input, seed, ctx, cfg, frames_n)
             staged = {"frames": frames, "audio_url": None, "prefix": None}
@@ -637,6 +640,8 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
     except Exception as exc:
         return await _analysis_failure(vp, job, exc, "Analysis failed")
     finally:
+        if quota_token is not None:
+            admitted_scope.reset(quota_token)
         if workdir:
             try:
                 await ctx.sandbox.execute(f"rm -rf {shlex.quote(workdir)}", timeout=30)
@@ -732,7 +737,9 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
                           metadata={"job_id": job.id, "status": job.status, "model": model})
 
     workdir = None
+    quota_token = None
     try:
+        quota_token = await admit_gpt_operation(ctx.session_id, ctx.user_id)
         floor = min(cfg.min_frames, SCREEN_TEXT_MIN_FRAMES)
         prefix = None
         if cloud_asset:
@@ -780,6 +787,8 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
     except Exception as exc:
         return await _analysis_failure(vp, job, exc, "Screen text check failed")
     finally:
+        if quota_token is not None:
+            admitted_scope.reset(quota_token)
         try:
             if workdir:
                 await ctx.sandbox.execute(f"rm -rf {shlex.quote(workdir)}", timeout=30)

@@ -1023,9 +1023,12 @@ async def run_loop(
     run_message_ids: set[str] = set()
     suggestion_target: tuple[str, str] | None = None
     from assistant import budget as assistant_budget
+    from billing.gpt_quota import GPTQuotaExceeded, admit_gpt_turn, admitted_scope
     main_budget = None
     ctx = None
     budget_context = assistant_budget.current.set(None)
+    quota_context = admitted_scope.set(None)
+    quota_checked = False
     # Per-turn recall runs as soon as the turn's user message is known, so its
     # routing call overlaps the tool, budget and prompt preparation instead of
     # preceding the provider request.
@@ -1238,6 +1241,7 @@ async def run_loop(
                 deadline = asyncio.get_running_loop().call_later(ASSISTANT_ROLLING_SECONDS, stop.set)
                 # Maintenance, not the settled turn's budget.
                 budget_token = assistant_budget.current.set(None)
+                quota_token = admitted_scope.set(None)
                 current = await get_session(session_id, user_id=user_id)
                 previous = current.status if current is not None else SessionStatus.IDLE
                 try:
@@ -1249,6 +1253,7 @@ async def run_loop(
                         abort=stop, notify=False, instructions=ASSISTANT_SUMMARY_RULES,
                     )
                 finally:
+                    admitted_scope.reset(quota_token)
                     assistant_budget.current.reset(budget_token)
                     deadline.cancel()
                     relay.cancel()
@@ -1383,6 +1388,26 @@ async def run_loop(
                 if getattr(last_assistant, "error", None) is None:
                     last_assistant_msg = last_assistant
                 break
+            if not quota_checked:
+                try:
+                    admitted_scope.set(await admit_gpt_turn(session_id, user_id, last_user.id, run_fence=run_fence))
+                except GPTQuotaExceeded as exc:
+                    failed = True
+                    step += 1
+                    last_step_info = await create_assistant_message(session_id, last_user.id,
+                        agent=session.agent, model_id=model_id, user_id=user_id, run_fence=run_fence)
+                    run_message_ids.add(last_step_info.id)
+                    await save_part(StepStartPart(id=ascending("part"), step=step,
+                        session_id=session_id, message_id=last_step_info.id),
+                        is_new=True, user_id=user_id, run_fence=run_fence)
+                    public_error = await _close_failed_provider_step(last_step_info, session_id=session_id,
+                        user_id=user_id, run_fence=run_fence, step=step, start_snapshot=None, duration=0,
+                        code=exc.code, message=str(exc), error_details={"reset_at": exc.reset_at})
+                    bus.publish(SESSION_ERROR, {"userId": user_id, "sessionId": session_id,
+                        "generation": lease.generation, "error": public_error})
+                    last_assistant_msg = last_step_info
+                    break
+                quota_checked = True
             _start_memory_prefetch(last_user, msgs)
 
             if session.kind == "assistant" and main_budget is None:
@@ -3649,6 +3674,7 @@ async def run_loop(
                     _background_tasks.add(task)
                     task.add_done_callback(_background_tasks.discard)
             finally:
+                admitted_scope.reset(quota_context)
                 if step_trace_scope is not None:
                     step_trace_scope.__exit__(None, None, None)
                 trace_scope.__exit__(None, None, None)

@@ -39,6 +39,7 @@ COMMISSION_MIGRATION = import_module("db.migrations.versions.rm21a1b2c3d4_resell
 REFUND_MIGRATION = import_module("db.migrations.versions.rm22a1b2c3d4_billing_refunds")
 STATEMENT_MIGRATION = import_module("db.migrations.versions.rm24a1b2c3d4_reseller_statements")
 AUTOPILOT_MIGRATION = import_module("db.migrations.versions.rf07a1b2c3d4_autopilot_budget_units")
+TURN_QUOTA_MIGRATION = import_module("db.migrations.versions.rf02a1b2c3d4_gpt_turn_admission")
 
 
 def create_migrated_schema(connection):
@@ -73,6 +74,10 @@ def create_migrated_schema(connection):
         REFUND_MIGRATION.upgrade()
         STATEMENT_MIGRATION.upgrade()
         AUTOPILOT_MIGRATION.upgrade()
+        TURN_QUOTA_MIGRATION.downgrade()
+        TURN_QUOTA_MIGRATION.upgrade()
+        TURN_QUOTA_MIGRATION.downgrade()
+        TURN_QUOTA_MIGRATION.upgrade()
 
 
 @pytest.fixture

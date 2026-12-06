@@ -2170,6 +2170,13 @@ async def delete_messages_from(
             )
             last_user = survivor.scalar_one_or_none()
             if last_user is not None and run_fence is not None:
+                from billing.gpt_quota import quota_turn_message
+
+                # Regenerate is an explicit new attempt, even though the
+                # retained user message and its resumable lineage are reused.
+                turn = await quota_turn_message(db, last_user, user_id, session_row.workspace_id)
+                if turn is not None:
+                    turn.gpt_quota_admitted_at = None
                 if surface_event is not None and retry_model:
                     surface_event.public_snapshot = {
                         **surface_event.public_snapshot,

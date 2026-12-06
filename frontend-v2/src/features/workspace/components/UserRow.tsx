@@ -4,6 +4,7 @@ import { useNavigate } from "react-router"
 import { MoreHorizontal } from "lucide-react"
 import { env } from "@/shared/config/env"
 import { useAuthStore } from "@/shared/api/auth-store"
+import { useResellerProfile } from "@/shared/api/reseller"
 import { Menu, MenuItem } from "@/shared/ui/Menu"
 import { paths } from "@/shared/router/paths"
 
@@ -36,6 +37,14 @@ export function UserRow({ sessionCount }: UserRowProps) {
         >
           {t("settings")}
         </MenuItem>
+        {menuOpen && (
+          <ResellerMenuEntry
+            onSelect={() => {
+              setMenuOpen(false)
+              navigate(paths.reseller())
+            }}
+          />
+        )}
         {user?.role === "admin" && (
           <MenuItem
             onClick={() => {
@@ -78,4 +87,10 @@ export function UserRow({ sessionCount }: UserRowProps) {
       </div>
     </div>
   )
+}
+
+function ResellerMenuEntry({ onSelect }: { onSelect: () => void }) {
+  const profile = useResellerProfile()
+  const { t, ready } = useTranslation("reseller", { useSuspense: false })
+  return ready && profile.data?.role === "admin" ? <MenuItem onClick={onSelect}>{t("title")}</MenuItem> : null
 }

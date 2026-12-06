@@ -36,6 +36,7 @@ REWARD_MIGRATION = import_module("db.migrations.versions.rm05a1b2c3d4_completion
 RESELLER_MIGRATION = import_module("db.migrations.versions.rm11a1b2c3d4_reseller_schema")
 WATERMARK_MIGRATION = import_module("db.migrations.versions.rm07a1b2c3d4_delivery_watermark")
 COMMISSION_MIGRATION = import_module("db.migrations.versions.rm21a1b2c3d4_reseller_commissions")
+REFUND_MIGRATION = import_module("db.migrations.versions.rm22a1b2c3d4_billing_refunds")
 
 
 def create_migrated_schema(connection):
@@ -43,6 +44,7 @@ def create_migrated_schema(connection):
     billing_tables.add("billing_completion_deliveries")
     billing_tables.update(RESELLER_MIGRATION.RESELLER_TABLES)
     billing_tables.add("reseller_commissions")
+    billing_tables.add("billing_refunds")
     base.Base.metadata.create_all(connection, tables=[
         table for table in base.Base.metadata.sorted_tables if table.name not in billing_tables
     ])
@@ -65,6 +67,7 @@ def create_migrated_schema(connection):
         WATERMARK_MIGRATION.downgrade()
         WATERMARK_MIGRATION.upgrade()
         COMMISSION_MIGRATION.upgrade()
+        REFUND_MIGRATION.upgrade()
 
 
 @pytest.fixture

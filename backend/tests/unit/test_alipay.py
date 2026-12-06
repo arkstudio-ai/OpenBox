@@ -429,6 +429,40 @@ async def test_close_distinguishes_uncreated_trades_and_rejects_tampered_respons
     assert await alipay.adapter.close_payment("pay-test", 10) == TradeNotCreated("pay-test")
 
 
+async def test_refund_signs_exact_amount_and_verifies_the_matching_request(alipay, monkeypatch):
+    sent = []
+    returned_key = "refund-fixture"
+
+    def handler(request):
+        params = {**dict(request.url.params), **dict(parse_qsl(request.content.decode()))}
+        verify_request(alipay, params)
+        details = json.loads(params["biz_content"])
+        sent.append((params["method"], details))
+        fields = {"trade_no": "payment-confirmed"}
+        if params["method"] == "alipay.trade.refund":
+            return httpx.Response(200, content=alipay.response(
+                method="refund", fund_change="N", refund_fee="249.50", **fields,
+            ))
+        return httpx.Response(200, content=alipay.response(
+            method="fastpay_refund_query", out_request_no=returned_key, refund_status="REFUND_SUCCESS",
+            refund_amount="249.50", **fields,
+        ))
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs))
+    details = {"order_id": "pay-test", "payment_id": "payment-confirmed",
+               "request_id": "refund-fixture", "amount_fen": 24_950}
+    await alipay.adapter.refund_payment(**details)
+    assert sent == [
+        ("alipay.trade.refund", {"out_trade_no": "pay-test", "out_request_no": "refund-fixture", "refund_amount": "249.50"}),
+        ("alipay.trade.fastpay.refund.query", {"out_trade_no": "pay-test", "out_request_no": "refund-fixture"}),
+    ]
+    returned_key = "other-refund"
+    with pytest.raises(BillingError) as refused:
+        await alipay.adapter.query_refund(**details)
+    assert refused.value.code == "PAYMENT_INVALID_RECEIPT"
+
+
 @pytest.mark.parametrize("outcome", ["cancelled", "paid_before_close", "paid_during_close", "close_timeout", "wrong_order"])
 async def test_cancel_checks_actual_payment_and_never_loses_a_racing_receipt(alipay, payer, monkeypatch, outcome):
     from unittest.mock import AsyncMock

@@ -2,7 +2,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from billing.meter import VIDEO, Meter
@@ -162,6 +162,23 @@ class PaymentOrder(Base):
         UniqueConstraint("provider", "provider_payment_id", name="uq_provider_payment"),
         CheckConstraint("amount_fen > 0 AND credits > 0", name="ck_payment_positive"),
         Index("ix_payment_workspace_created", "workspace_id", "created_at"),
+    )
+
+
+class BillingRefund(Base):
+    __tablename__ = "billing_refunds"
+
+    order_id: Mapped[str] = mapped_column(String(64), ForeignKey("payment_orders.id"), primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    initiated_by: Mapped[str] = mapped_column(String(64), nullable=False)
+    amount_fen: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    quote: Mapped[dict] = mapped_column(JSONType, nullable=False)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reclaimed_video_credits: Mapped[Decimal | None] = mapped_column(CREDITS, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("amount_fen > 0", name="ck_billing_refunds_positive"),
     )
 
 

@@ -73,6 +73,16 @@ async def enqueue_subscription_activation(db, sub: BillingSubscription, user_id:
         row.attempts = 0
 
 
+async def schedule_subscription_recheck(db, workspace_id: str, at: datetime) -> None:
+    """Wake the existing expiry/suspension worker after a term is revoked."""
+    if not subscription_sandbox_enabled():
+        return
+    job = await db.get(DesktopActivation, workspace_id, with_for_update=True)
+    if job is not None and utc(job.next_run_at) > at:
+        job.next_run_at = at
+        job.updated_at = at
+
+
 async def activation_status(workspace_id: str) -> dict:
     """Read-only: opening a page must never buy/start/adopt a desktop."""
     async with get_db_session() as db:

@@ -1,7 +1,7 @@
 """Reseller contracts, membership, customer attribution, and coupons."""
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, UniqueConstraint, text
+from sqlalchemy import BigInteger, CheckConstraint, Date, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from db.base import Base, JSONType
@@ -160,4 +160,38 @@ class ResellerCommission(Base):
                         name="ck_reseller_commissions_status"),
         CheckConstraint("amount_fen >= 0 AND available_at >= paid_at", name="ck_reseller_commissions_amount_dates"),
         Index("ix_reseller_commissions_maturity", "reseller_id", "status", "available_at"),
+    )
+
+
+class ResellerStatement(Base):
+    __tablename__ = "reseller_statements"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    reseller_id: Mapped[str] = mapped_column(String(64), ForeignKey("resellers.id"), nullable=False)
+    month: Mapped[date] = mapped_column(Date, nullable=False)
+    total_fen: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    invoice_number: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    invoice_received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    payment_reference: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("reseller_id", "month", name="uq_reseller_statements_month"),
+    )
+
+
+class ResellerStatementLine(Base):
+    __tablename__ = "reseller_statement_lines"
+
+    order_id: Mapped[str] = mapped_column(String(64), ForeignKey("reseller_commissions.order_id"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(12), primary_key=True)
+    statement_id: Mapped[str] = mapped_column(String(64), ForeignKey("reseller_statements.id"), nullable=False)
+    amount_fen: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("(kind = 'commission' AND amount_fen >= 0) OR (kind = 'reversal' AND amount_fen <= 0)",
+                        name="ck_reseller_statement_lines_kind_amount"),
+        Index("ix_reseller_statement_lines_statement", "statement_id", "occurred_at"),
     )

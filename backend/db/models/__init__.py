@@ -45,7 +45,7 @@ from db.models.billing import CreditBalance, CreditLedger, UsageEvent, PaymentOr
 from db.models.billing import BillingRefund
 from db.models.reseller import (
     Reseller, ResellerMember, ResellerCustomer, ResellerCustomerReport, ResellerCoupon, ResellerCouponRedemption,
-    ResellerCommission,
+    ResellerCommission, ResellerStatement, ResellerStatementLine,
 )
 from db.models.fleet import FleetAlert, FleetSnapshot, PoolPurchase
 from db.models.desktop_event import DesktopEvent
@@ -88,6 +88,7 @@ __all__ = [
     "Workspace", "WorkspaceMember", "WorkspaceInvitation", "InternalTaskState",
     "CreditBalance", "CreditLedger", "UsageEvent", "PaymentOrder", "PaymentOrderRequest", "BillingSubscription", "BillingRefund",
     "Reseller", "ResellerMember", "ResellerCustomer", "ResellerCustomerReport", "ResellerCoupon", "ResellerCouponRedemption",
+    "ResellerCommission", "ResellerStatement", "ResellerStatementLine",
     "FleetAlert", "FleetSnapshot", "PoolPurchase",
     "PlatformAccount", "PublishJob", "Notification", "Announcement", "Topic", "QuestionCheckpoint", "SessionExecution",
     "HotTrendSnapshot", "HotMediaLink", "ApiKey", "PartnerTariff", "PartnerRebate",

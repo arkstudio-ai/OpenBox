@@ -5,18 +5,24 @@ from sqlite3 import SQLITE_CONSTRAINT_UNIQUE
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from auth.middleware import require_admin
+from billing.service import BillingError
 from core.identifier import generate_id
 from db.base import get_db_session
 from db.models.audit_log import AuditLog
-from db.models.reseller import Reseller, ResellerCommission, ResellerCoupon, ResellerCustomer, ResellerMember
+from db.models.reseller import Reseller, ResellerCommission, ResellerCoupon, ResellerCustomer, ResellerMember, ResellerStatement
 from db.models.user import User
 from reseller.coupons import CouponCode
 from reseller.commissions import advance_commissions, commission_view
+from reseller.statements import (
+    generate_statement, parse_month, record_invoice, record_payment, require_statement,
+    statement_csv, statement_items, statement_view,
+)
 
 
 router = APIRouter(prefix="/api/admin/resellers", tags=["admin-resellers"], dependencies=[Depends(require_admin)])
@@ -79,6 +85,21 @@ class ResellerCouponCreate(BaseModel):
         if self.plan_id is not None and self.scope != "subscription":
             raise ValueError("Only subscription coupons can target a plan")
         return self
+
+
+StatementReference = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+
+
+class StatementInvoice(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    invoice_number: StatementReference
+    expected_total_fen: int
+
+
+class StatementPayment(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    payment_reference: StatementReference
+    expected_total_fen: int
 
 
 def _audit(db, request: Request, actor_id: str, resource_type: str, resource_id: str,
@@ -189,3 +210,85 @@ async def terminate_reseller(reseller_id: Identifier, request: Request, admin: d
             _audit(db, request, admin["user_id"], "reseller", reseller_id,
                    {"released_customers": affected}, operation="terminate")
     return {"id": reseller_id, "status": "terminated", "released_customers": affected}
+
+
+def _statement_error(error: BillingError) -> HTTPException:
+    status = {"STATEMENT_INVALID_MONTH": 422, "STATEMENT_FUTURE_MONTH": 422,
+              "RESELLER_NOT_FOUND": 404, "STATEMENT_NOT_FOUND": 404}.get(error.code, 409)
+    return HTTPException(status, detail={"code": error.code, "message": str(error)})
+
+
+@router.get("/{reseller_id}/statements")
+async def list_statements(reseller_id: Identifier, page: int = Query(1, ge=1, le=100000),
+                          page_size: int = Query(24, ge=1, le=100)):
+    at = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        if await db.get(Reseller, reseller_id) is None:
+            raise HTTPException(404, detail={"code": "RESELLER_NOT_FOUND"})
+        scope = ResellerStatement.reseller_id == reseller_id
+        total = await db.scalar(select(func.count()).select_from(ResellerStatement).where(scope))
+        rows = await db.scalars(select(ResellerStatement).where(scope).order_by(ResellerStatement.month.desc())
+                               .offset((page - 1) * page_size).limit(page_size))
+        return {"items": [statement_view(row, at) for row in rows], "total": total,
+                "page": page, "page_size": page_size}
+
+
+@router.post("/{reseller_id}/statements/{month}")
+async def generate_month(reseller_id: Identifier, month: str, request: Request, admin: dict = Depends(require_admin)):
+    at = datetime.now(timezone.utc)
+    try:
+        async with get_db_session() as db:
+            statement, changed = await generate_statement(db, reseller_id, parse_month(month), at)
+            if changed:
+                _audit(db, request, admin["user_id"], "reseller_statement", statement.id,
+                       {"month": month, "reseller_id": reseller_id, "total_fen": statement.total_fen},
+                       operation="generate")
+            return statement_view(statement, at)
+    except BillingError as error:
+        raise _statement_error(error) from error
+
+
+@router.get("/{reseller_id}/statements/{month}/export")
+async def export_statement(reseller_id: Identifier, month: str):
+    try:
+        async with get_db_session() as db:
+            statement = await require_statement(db, reseller_id, parse_month(month))
+            contents = statement_csv(statement, await statement_items(db, statement.id))
+        return Response(contents, media_type="text/csv", headers={
+            "Content-Disposition": f'attachment; filename="reseller-statement-{month}.csv"',
+        })
+    except BillingError as error:
+        raise _statement_error(error) from error
+
+
+@router.post("/{reseller_id}/statements/{month}/invoice")
+async def register_invoice(reseller_id: Identifier, month: str, body: StatementInvoice,
+                           request: Request, admin: dict = Depends(require_admin)):
+    at = datetime.now(timezone.utc)
+    try:
+        async with get_db_session() as db:
+            statement, changed = await record_invoice(db, reseller_id, parse_month(month),
+                body.invoice_number, body.expected_total_fen, at)
+            if changed:
+                _audit(db, request, admin["user_id"], "reseller_statement", statement.id,
+                       {"invoice_number": body.invoice_number, "total_fen": statement.total_fen}, operation="invoice")
+            return statement_view(statement, at)
+    except BillingError as error:
+        raise _statement_error(error) from error
+
+
+@router.post("/{reseller_id}/statements/{month}/payment")
+async def register_payment(reseller_id: Identifier, month: str, body: StatementPayment,
+                           request: Request, admin: dict = Depends(require_admin)):
+    at = datetime.now(timezone.utc)
+    try:
+        async with get_db_session() as db:
+            statement, changed = await record_payment(db, reseller_id, parse_month(month),
+                body.payment_reference, body.expected_total_fen, at)
+            if changed:
+                _audit(db, request, admin["user_id"], "reseller_statement", statement.id,
+                       {"payment_reference": body.payment_reference, "total_fen": statement.total_fen},
+                       operation="payment")
+            return statement_view(statement, at)
+    except BillingError as error:
+        raise _statement_error(error) from error

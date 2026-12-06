@@ -4,7 +4,8 @@ from core.model_tiers import video_label
 
 
 def labels(config):
-    chat = {row.model: {"low": "快速", "medium": "专业", "high": "深度"}[row.tier]
+    names = {"low": "快速", "medium": "专业", "high": "深度", "standard": "默认任务模型"}
+    chat = {row.model: names.get(row.tier, "默认任务模型")
             for row in config.model_tiers.chat}
     video = {}
     for row in config.model_tiers.video:

@@ -1,4 +1,4 @@
-"""Public model choices and resumable, human-selected new-conversation setup.
+"""Public model inventory and resumable video setup for new conversations.
 
 The model interprets intent. This module deals only in configured model IDs and
 persisted card choices; no transcript is classified with words or expressions.
@@ -10,6 +10,7 @@ from sqlalchemy import select
 from assistant.commands import _authority, _tool_source_locked, command_digest
 from assistant.confirmations import CANCEL
 from assistant.policy import AssistantError
+from core.config import PRODUCT_CHAT_MODEL
 from db.base import get_db_session
 from db.models.question import QuestionCheckpoint
 
@@ -58,11 +59,11 @@ def catalogue():
         video["default_resolution"] = default if default in resolutions else next(iter(resolutions), None)
     return {"chat": _chat_models(config, context_limit=get_model_context_limit,
                                   supports_vision=supports_vision),
-            "video": videos, "video_tiers": business_video_tiers(config, videos), "default_chat": config.model,
+            "video": videos, "video_tiers": business_video_tiers(config, videos), "default_chat": PRODUCT_CHAT_MODEL,
             "default_video": config.video_generation.model,
             "default_video_resolution": config.video_generation.default_resolution,
             "product_video": config.model_tiers.product_video,
-            "note": "Use the user's saved default task AI unless they request another. Video generation and paid "
+            "note": "Task conversations use the fixed platform model. Video generation and paid "
                     "production still require their own decisions. Describe tiers conversationally; "
                     "model IDs are execution details. Compare specifications and material support without estimating "
                     "credits, pricing alternatives or adding a fee confirmation. "
@@ -149,8 +150,7 @@ async def prepare(ctx, source, arguments, *, ask: bool = True):
 
     Repeat the original arguments after every answer. Changed work gets fresh
     questions rather than reusing an unrelated task's approval. ``ask=False``
-    decides the open choices itself (default task AI, the default video tier,
-    a plain video when the kind was left open) and records them in ``_arranged``.
+    arranges the default video tier and video kind.
     """
     original = dict(arguments)
     values = dict(arguments)
@@ -178,7 +178,6 @@ async def prepare(ctx, source, arguments, *, ask: bool = True):
         rows = (await db.scalars(select(QuestionCheckpoint).where(
             QuestionCheckpoint.session_id == main.id, QuestionCheckpoint.user_id == main.user_id,
             QuestionCheckpoint.status.in_(("answered", "pending"))).order_by(QuestionCheckpoint.updated_at.desc()).limit(100))).all()
-        default_model = await preferred_model(db, ctx.user_id, inventory)
     # A model may replay only part of an answered patch (e.g. video ->
     # spoken_video). That is still the same request, not a new approval chain.
     # Only persisted choices may differ; changed instructions, sources, files
@@ -187,27 +186,30 @@ async def prepare(ctx, source, arguments, *, ask: bool = True):
         saved = (row.continuation or {}).get(KIND) or {}
         if row.status != "answered" or not saved.get("input"):
             continue
+        if (saved.get("field") == "model" and saved["input"] == original
+                and (row.answers or [[]])[0] == [CANCEL]
+                and saved["choices"].get(CANCEL) is None
+                and saved.get("digest") == command_digest({
+                    "input": original, "resolved": saved.get("resolved", original), "field": "model",
+                })):
+            return None
         if any(arguments.get(key) != saved["input"].get(key)
                for key in (arguments.keys() | saved["input"].keys()) - CHOICE_FIELDS):
             continue
         restored, last_id = saved_choices(saved["input"], rows, inventory)
-        available = {item["id"] for item in inventory["chat"]}
-        replacing_retired_model = (restored.get("model") not in available
-            and arguments.get("model") in available and arguments.get("model_confirmed") is True)
-        if last_id and all((replacing_retired_model and key in {"model", "model_confirmed"})
+        if last_id and all(key in {"model", "model_confirmed"}
                            or arguments.get(key) in (saved["input"].get(key), restored.get(key))
                            for key in arguments.keys() | saved["input"].keys() | restored.keys()):
-            if replacing_retired_model:
-                restored.update(model=arguments["model"], model_confirmed=True)
             original, values, setup_id = dict(saved["input"]), restored, last_id
             break
-    if not values.get("model_confirmed") and not values.get("model_question") and default_model:
-        values.update(model=default_model, model_confirmed=True)
-        if not ask and not original.get("model_confirmed"):
-            arranged["model"] = default_model
-    for field in ("model", "work_type", "video_model"):
-        if field == "model" and values.get("model_confirmed") and values.get("model"):
-            continue
+    # Preserve the model value only as input to already-issued card and command
+    # identities. Task creation and inference use the platform model.
+    if not values.get("model"):
+        values["model"] = PRODUCT_CHAT_MODEL
+    values["model_confirmed"] = True
+    if not ask and not original.get("model_confirmed"):
+        arranged["model"] = PRODUCT_CHAT_MODEL
+    for field in ("work_type", "video_model"):
         if field == "work_type" and values.get("work_type") != "video":
             continue
         if field == "video_model" and values.get("work_type") not in {"spoken_video", "other_video"}:
@@ -262,31 +264,26 @@ async def prepare(ctx, source, arguments, *, ask: bool = True):
             question = ("选择视频档位和画质" if inventory.get("product_video") else
                         values.get("video_model_question") or "这条片子更看重日常出片还是画面细节？可以按画面规格和素材要求选择；已有选择就直接沿用。")
         else:
-            items = inventory["chat" if field == "model" else "video"]
+            items = inventory["video"]
             if not items:
                 raise AssistantError(503, "ASSISTANT_MODELS_UNAVAILABLE", "No models are currently configured")
             # Duplicate display names still have distinct, selectable identities.
             names = [item["name"] for item in items]
             labels = {item["id"]: item["name"] if names.count(item["name"]) == 1 else
                       f'{item["name"]} ({item["id"]})' for item in items}
-            choices = {labels[item["id"]]: {field: item["id"],
-                       "model_confirmed" if field == "model" else "video_model_confirmed": True} for item in items}
+            choices = {labels[item["id"]]: {field: item["id"], "video_model_confirmed": True} for item in items}
             descriptions = {labels[item["id"]]: (
-                "支持查看图片" if item.get("vision") else "处理文字任务") if field == "model" else
                 " / ".join(item.get("resolutions") or []) +
-                (f'；单段最长 {item["max_duration_seconds"]} 秒' if item.get("max_duration_seconds") else "") for item in items}
-            title = "任务 AI 模型" if field == "model" else "视频模型"
-            question = values.get("model_question" if field == "model" else "video_model_question") or (
-                "这个新对话，你想交给哪个 AI 来做？我可以解释可选模型，或根据需求给你建议。" if field == "model" else
-                "这条视频你想用哪个模型制作？可以先了解它们支持的时长和画面规格，再决定。")
+                (f'；单段最长 {item["max_duration_seconds"]} 秒' if item.get("max_duration_seconds") else ""))
+                for item in items}
+            title = "视频模型"
+            question = values.get("video_model_question") or "这条视频你想用哪个模型制作？可以先了解它们支持的时长和画面规格，再决定。"
         choices[CANCEL] = None
         await ask(ctx.session_id, [Question(header=title, question=question, custom=False,
             options=[QuestionOption(label=label, description=descriptions.get(label, "暂不创建会话")) for label in choices])],
             tool={"callID": ctx.part_id, "messageID": ctx.message_id}, user_id=ctx.user_id,
             continuation={"kind": "question", KIND: {"digest": digest, "input": original, "resolved": values,
                 "field": field, "choices": choices}})
-    if values["model"] not in {row["id"] for row in inventory["chat"]}:
-        raise AssistantError(400, "ASSISTANT_MODEL_UNAVAILABLE", "Read status.models and choose an available task model")
     resolve_video_tier(values, inventory)
     if values.get("video_model") and values["video_model"] not in {row["id"] for row in inventory["video"]}:
         raise AssistantError(400, "ASSISTANT_VIDEO_MODEL_UNAVAILABLE", "Read status.models and choose an available video model")
@@ -302,13 +299,6 @@ async def prepare(ctx, source, arguments, *, ask: bool = True):
     values["_setup_id"] = setup_id
     values["_arranged"] = arranged
     return values
-
-
-async def preferred_model(db, user_id, inventory):
-    from db.models.preference import UserPreference
-    preferred = await db.scalar(select(UserPreference.default_model).where(UserPreference.user_id == user_id))
-    available = {row["id"] for row in inventory["chat"]}
-    return next((model for model in (preferred, inventory.get("default_chat")) if model in available), None)
 
 
 def saved_choices(original, rows, inventory):

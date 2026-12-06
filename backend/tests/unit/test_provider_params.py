@@ -97,6 +97,18 @@ def test_qwen_38_exposes_distinct_dashscope_efforts(model):
         }
 
 
+def test_gpt_sol_has_only_medium_for_chat():
+    from agent.llm import validate_reasoning_variant
+
+    model = "openai/gpt-6.2-sol"
+    profile = reasoning_profile(model)
+    assert profile.variants == ("medium",)
+    assert profile.default_variant == "medium"
+    for stale in (None, "low", "medium", "high", "xhigh", "max", "ultra", ""):
+        assert _get_variant_kwargs(model, stale) == {"reasoning_effort": "medium"}
+        assert validate_reasoning_variant(model, stale) == "medium"
+
+
 def test_older_qwen_route_does_not_claim_tiered_effort_support():
     assert reasoning_profile("openai/qwen3.7-plus").variants == ()
 

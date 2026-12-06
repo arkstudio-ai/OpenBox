@@ -40,11 +40,9 @@ def base_catalogue() -> dict:
     if path.resolve() != packaged.resolve():
         # Deployments can mount an older rate file. Add these new routes while
         # leaving explicitly configured prices and DB overrides authoritative.
-        from core.config import PRODUCT_CHAT_TIERS
-
         bundled = bundled_catalogue()["models"]
-        models = [model_id.rsplit("/", 1)[-1] for _, model_id, *_ in PRODUCT_CHAT_TIERS]
-        for model in [*models, "qwen-audio-3.1-tts-flash"]:
+        for model in ("gpt-6.2-sol", "gemini-4-neon-xhigh", "gemini-4-carbon-high",
+                      "gemini-3.8-flash-tiered", "qwen-audio-3.1-tts-flash"):
             data["models"].setdefault(model, bundled[model])
     _base_cache = (str(path), mtime, data)
     return data

@@ -426,12 +426,10 @@ class VoiceConfig(BaseModel):
     keepalive_seconds: int | None = Field(default=None, ge=30, le=150)
     connect_timeout_seconds: int = Field(default=5, ge=2, le=30)
     connect_attempts: int = Field(default=3, ge=1, le=5)
-    # A voice turn's model and reasoning variant; None (or "", the default) keeps the main session's, so a call
-    # follows the model the user picked for the personal assistant.
+    # Legacy fields kept for mounted voice configuration compatibility.
     turn_model: str | None = None
     turn_variant: str | None = None
-    # Low-latency verification inside the realtime voice routing loop. Ordinary call
-    # summaries use the user's chat preference and do not read this field.
+    # Low-latency verification inside the realtime voice routing loop.
     summary_model: str = "openai/qwen3.8-flash"
     # QA only: log each turn's transcript to check the front desk invents nothing.
     debug_transcripts: bool = False
@@ -545,13 +543,11 @@ class VideoComposeConfig(BaseModel):
 
 ChatTier = Literal["high", "medium", "low", "standard", "creative", "deep", "fast"]
 
-# These routes use the deployment's OpenAI-compatible gateway. Gemini's
-# effort-suffixed routes carry their thinking level in the model ID.
+PRODUCT_CHAT_MODEL = "openai/gpt-6.2-sol"
+PRODUCT_CHAT_VARIANT = "medium"
+PRODUCT_CHAT_TIER = "standard"
 PRODUCT_CHAT_TIERS = (
-    ("standard", "openai/gpt-6.2-sol", "xhigh", 128_000, 1_050_000),
-    ("creative", "openai/gemini-4-neon-xhigh", "xhigh", 65_536, 1_048_576),
-    ("deep", "openai/gemini-4-carbon-high", "high", 32_768, 1_048_576),
-    ("fast", "openai/gemini-3.8-flash-tiered", None, 65_536, 1_048_576),
+    (PRODUCT_CHAT_TIER, PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, 128_000, 1_050_000),
 )
 
 
@@ -1332,21 +1328,19 @@ def _apply_env_overrides(data: dict) -> dict:
             else:
                 data[field_name] = value
 
-    # Agent model
-    model_env = os.environ.get("OPENBOX_MODEL")
-    if model_env:
-        data["model"] = model_env
-    product_chat = os.environ.get("OPENBOX_PRODUCT_CHAT_TIERS")
-    if product_chat is not None:
-        data.setdefault("model_tiers", {})["product_chat"] = product_chat.lower() == "true"
+    # Chat has one server-owned route. Retain the configured model catalogue
+    # for specialized callers and historic provider bindings.
+    data["model"] = PRODUCT_CHAT_MODEL
+    tiers = data.setdefault("model_tiers", {})
+    tiers["product_chat"] = True
+    tiers.pop("chat", None)
 
     # Provider: OPENBOX_API_KEY / OPENBOX_BASE_URL apply to the active model's provider
     api_key = os.environ.get("OPENBOX_API_KEY")
     base_url = os.environ.get("OPENBOX_BASE_URL")
     if api_key or base_url:
-        model_id = (PRODUCT_CHAT_TIERS[0][1] if data.get("model_tiers", {}).get("product_chat")
-                    else data.get("model", "anthropic/claude-sonnet-4-20250514"))
-        provider_name = model_id.split("/")[0] if "/" in model_id else model_id
+        model = next((row for row in data.get("models", []) if row.get("id") == PRODUCT_CHAT_MODEL), {})
+        provider_name = model.get("provider") or PRODUCT_CHAT_MODEL.split("/", 1)[0]
         providers = data.setdefault("provider", {})
         provider_cfg = providers.setdefault(provider_name, {})
         if api_key:

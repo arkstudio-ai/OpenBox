@@ -147,8 +147,7 @@ async def send_message(
         accept_inbox_item,
         wake_inbox_session,
     )
-    from agent.model_resolve import resolve as resolve_model
-    from core.config import get_config
+    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
 
     if len(body.text.encode("utf-8")) > TEXT_MAX_BYTES:
         raise ApiError(413, "PAYLOAD_TOO_LARGE", f"text must be at most {TEXT_MAX_BYTES} bytes")
@@ -178,7 +177,6 @@ async def send_message(
 
     max_credits = parse_max_credits(body.max_credits)
 
-    model, _ = resolve_model(row.model, get_config(), context=f"v1 session {row.id}")
     try:
         receipt = await accept_inbox_item(
             session_id=row.id,
@@ -188,10 +186,10 @@ async def send_message(
             attachments=attachments,
             client_id=body.client_message_id,
             agent=row.agent or None,
-            model=model,
+            model=PRODUCT_CHAT_MODEL,
             video_model=row.video_model or None,
             video_resolution=row.video_resolution or None,
-            variant=row.variant,
+            variant=PRODUCT_CHAT_VARIANT,
             output_format=None,
         )
     except InboxIdempotencyConflict as exc:

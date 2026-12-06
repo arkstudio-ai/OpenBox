@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 
 from assistant.policy import main_session_locked, require_membership
+from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
 from core.identifier import generate_id
 from db.base import get_db_session
 from db.models.project import Project
@@ -28,10 +29,6 @@ async def ensure_main_session(*, user_id: str, workspace_id: str, model: str = "
     guard. No sandbox, provider, task, or Inbox is started by this operation.
     """
     created = False
-    if not model:
-        from agent.model_resolve import resolve
-        from core.config import get_config
-        model, _ = resolve(None, get_config(), context="personal assistant")
     async with get_db_session() as db:
         await begin_session_write(db)
         await require_membership(db, user_id, workspace_id)
@@ -51,7 +48,8 @@ async def ensure_main_session(*, user_id: str, workspace_id: str, model: str = "
             db.add(project)
             await db.flush()
         row, session = _new_session_record(
-            model=model, variant=variant, agent="assistant", title="", parent_id=None,
+            model=model or PRODUCT_CHAT_MODEL, variant=variant or PRODUCT_CHAT_VARIANT,
+            agent="assistant", title="", parent_id=None,
             user_id=user_id, workspace_id=workspace_id, project_id=project.id,
             kind="assistant", now=now,
         )

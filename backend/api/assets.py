@@ -382,7 +382,7 @@ async def complete_asset(
         row.size = actual_size or row.size
         row.status = "ready"
         from assets.descriptions import queue_for_user
-        await queue_for_user(db, row)
+        queue_for_user(row)
         probe_video = str(row.mime or "").startswith("video/")
         if row.session_id:
             from trajectory.producers import activity_context, paused_in_tx
@@ -404,11 +404,9 @@ async def complete_asset(
 
             session = await db.get(Session, row.session_id) if row.session_id and billing_mode() != "enforce" else None
             if session and session.light_entry == "footage_edit":
-                from core.config import get_config
-                from light.production import production_chat_choice
+                from core.config import PRODUCT_CHAT_MODEL
                 from tool.footage_analyze import prepare_in_background
-                model, _, _ = await production_chat_choice(db, session, get_config())
-                prepare_in_background(row.id, row.user_id, model)
+                prepare_in_background(row.id, row.user_id, PRODUCT_CHAT_MODEL)
             else:
                 from video.media_probe import probe_in_background
                 probe_in_background(row.id, row.user_id)
@@ -425,7 +423,7 @@ async def describe_asset(asset_id: str, current_user: dict = Depends(get_current
         row = await _owned_asset(db, asset_id, current_user["user_id"], current_user["workspace_id"], for_update=True)
         if row.description.strip():
             raise HTTPException(409, detail="A description already exists")
-        await queue_for_user(db, row, retry=True)
+        queue_for_user(row, retry=True)
         await db.commit()
         _updated(row)
         return _to_item(row, oss)

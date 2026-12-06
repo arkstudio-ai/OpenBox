@@ -88,15 +88,17 @@ async def warm(model: str) -> None:
 
 
 async def complete(model: str, system: str, text: str, timeout: float, *, meter=None) -> str:
-    """One plain completion with the model's reasoning turned down as far as it goes."""
+    """One plain completion using the model's supported summary effort."""
     from agent.llm import _get_provider_kwargs, _needs_responses_api, reasoning_profile
+    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
     provider = _get_provider_kwargs(model)
     api_key, base_url = provider.get("api_key"), (provider.get("api_base") or "").rstrip("/")
     if not api_key or not base_url:
         raise RuntimeError("provider_not_configured")
     root = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
     bare = model.split("/", 1)[-1]
-    effort = next((value for value in ("none", "low", "minimal") if value in reasoning_profile(model).variants), None)
+    effort = (PRODUCT_CHAT_VARIANT if model == PRODUCT_CHAT_MODEL else
+              next((value for value in ("none", "low", "minimal") if value in reasoning_profile(model).variants), None))
     if _needs_responses_api(model):
         url, payload = f"{root}/responses", {"model": bare, "stream": False, "max_output_tokens": MAX_TOKENS,
                                               "instructions": system, "input": text}

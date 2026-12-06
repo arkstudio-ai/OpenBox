@@ -19,6 +19,7 @@ from agent.retry import RetryableError
 from agent.tool_payload import build_tool_definitions
 from agent.trajectory import RequestCapture, capture_billing, litellm_chunk_blocks, responses_chunk_blocks, public_value
 from billing.meter import GPT
+from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
 from tool.tool import ToolContext, ToolInfo
 from core.log import create_logger
 
@@ -56,9 +57,9 @@ class ReasoningProfile:
     variants: tuple[str, ...] = ()
     default_variant: str | None = None
 
-
 _COMMON_REASONING_VARIANTS = ("low", "medium", "high")
 _NO_REASONING = ReasoningProfile()
+_PRODUCT_CHAT_MODEL_NAME = PRODUCT_CHAT_MODEL.split("/", 1)[1]
 
 
 #: What the Responses API actually accepts for an item id: `fc_`, then up to 61
@@ -746,8 +747,8 @@ def reasoning_profile(model_id: str) -> ReasoningProfile:
     family = _model_family(model_id)
     provider = _detect_provider(model_id)
 
-    if model == "gpt-6.2-sol":
-        return ReasoningProfile(("low", "medium", "high", "xhigh"), "xhigh")
+    if model == _PRODUCT_CHAT_MODEL_NAME:
+        return ReasoningProfile((PRODUCT_CHAT_VARIANT,), PRODUCT_CHAT_VARIANT)
 
     if provider == "openai":
         if model == "gemini-4-neon-xhigh":
@@ -829,6 +830,8 @@ def reasoning_profile(model_id: str) -> ReasoningProfile:
 def validate_reasoning_variant(model_id: str, variant: str | None) -> str | None:
     """Validate one explicit model-owned variant before provider I/O."""
 
+    if _bare_model_id(model_id) == _PRODUCT_CHAT_MODEL_NAME:
+        return PRODUCT_CHAT_VARIANT
     if variant is None:
         return None
     value = variant.strip()
@@ -855,7 +858,7 @@ def _reasoning_kwargs(model_id: str, variant: str) -> dict:
     family = _model_family(model_id)
     model = _bare_model_id(model_id)
 
-    if model == "gpt-6.2-sol":
+    if model == _PRODUCT_CHAT_MODEL_NAME:
         return {"reasoning_effort": variant}
 
     if provider == "openai" and model in {"gemini-4-neon-xhigh", "gemini-4-carbon-high"}:
@@ -912,13 +915,23 @@ def _get_default_thinking_kwargs(model_id: str) -> dict:
     return _reasoning_kwargs(model_id, default) if default else {}
 
 
-def _get_variant_kwargs(model_id: str, variant: str | None) -> dict:
+def vision_reasoning_variant(model_id: str) -> str | None:
+    """Effort for direct visual inspection, selected by the server."""
+    if _bare_model_id(model_id) == _PRODUCT_CHAT_MODEL_NAME:
+        return "low"
+    variants = reasoning_profile(model_id).variants
+    return next((value for value in ("none", "off", "low") if value in variants), None)
+
+
+def _get_variant_kwargs(model_id: str, variant: str | None, *, visual_inspection: bool = False) -> dict:
     """Map a selected model-owned variant to provider-specific parameters.
 
     Invalid historical values are dropped here as a final replay safeguard.
     New API input is rejected earlier by :func:`validate_reasoning_variant`.
     """
 
+    if visual_inspection and _bare_model_id(model_id) == _PRODUCT_CHAT_MODEL_NAME:
+        return _reasoning_kwargs(model_id, "low")
     selected = variant or reasoning_profile(model_id).default_variant
     if not selected:
         return {}
@@ -1156,6 +1169,7 @@ async def _stream_responses_api(
     purpose: str = "chat",
     cache_key: str = "",
     max_output_tokens: int | None = None,
+    visual_inspection: bool = False,
 ) -> AsyncIterator[dict]:
     """Stream LLM via OpenAI Responses API directly (for GPT-5.x reasoning).
 
@@ -1195,7 +1209,7 @@ async def _stream_responses_api(
     url = f"{root}/responses?api-version={RESPONSES_API_VERSION}"
 
     # Determine reasoning effort
-    variant_kwargs = _get_variant_kwargs(model_id, variant)
+    variant_kwargs = _get_variant_kwargs(model_id, variant, visual_inspection=visual_inspection)
     effort = variant_kwargs.get("reasoning_effort", "medium")
     if variant_kwargs:
         log.info(f"Responses API reasoning for {model_id}: effort={effort}")
@@ -1743,6 +1757,8 @@ async def stream_llm(
     cache_key: str = "",
     max_output_tokens: int | None = None,
     prompt_tokens: int = 0,
+    *,
+    visual_inspection: bool = False,
 ) -> AsyncIterator[dict]:
     """Stream LLM responses using LiteLLM.
 
@@ -1787,9 +1803,14 @@ async def stream_llm(
             purpose=billing_kind,
             cache_key=cache_key,
             max_output_tokens=max_output_tokens,
+            visual_inspection=visual_inspection,
         )
     else:
-        stream = _stream_litellm_direct(model_id, system, messages, tools, variant=variant, tool_choice=tool_choice, trace_ctx=ctx, purpose=billing_kind, cache_key=cache_key, max_output_tokens=max_output_tokens)
+        stream = _stream_litellm_direct(
+            model_id, system, messages, tools, variant=variant, tool_choice=tool_choice,
+            trace_ctx=ctx, purpose=billing_kind, cache_key=cache_key,
+            max_output_tokens=max_output_tokens, visual_inspection=visual_inspection,
+        )
     stream = bounded_stream(stream, limits)
     try:
         async for event in stream:
@@ -1996,6 +2017,7 @@ async def _stream_litellm_direct(
     purpose: str = "chat",
     cache_key: str = "",
     max_output_tokens: int | None = None,
+    visual_inspection: bool = False,
 ) -> AsyncIterator[dict]:
     """Stream LLM via LiteLLM. Only yields stream events — no tool execution.
 
@@ -2032,7 +2054,7 @@ async def _stream_litellm_direct(
         )
 
         # Merge variant-specific parameters (thinking budget, reasoning effort, etc.)
-        variant_kwargs = _get_variant_kwargs(model_id, variant)
+        variant_kwargs = _get_variant_kwargs(model_id, variant, visual_inspection=visual_inspection)
         if variant_kwargs:
             if variant:
                 log.info(f"Variant '{variant}' for {model_id}: {variant_kwargs}")

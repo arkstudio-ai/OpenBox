@@ -75,18 +75,17 @@ async def create_session(
     identity: dict = Depends(require_scope("sessions:write")),
 ):
     from agent.agent import default_agent_name
-    from agent.model_resolve import resolve as resolve_model
     from auth.quota import check_session_quota
-    from core.config import get_config
+    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, get_config
 
     body = body or CreateSessionBody()
     config = get_config()
     quality = validate_quality(body.quality)
     video_model, video_resolution = resolve_quality(quality, config, body.resolution)
     await check_session_quota(identity["user_id"], config)
-    model, _ = resolve_model("", config, context="v1 session")
     session = await session_mod.create_session(
-        model=model,
+        model=PRODUCT_CHAT_MODEL,
+        variant=PRODUCT_CHAT_VARIANT,
         agent=default_agent_name(),
         title=body.title,
         user_id=identity["user_id"],

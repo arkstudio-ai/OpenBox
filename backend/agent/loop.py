@@ -69,6 +69,7 @@ from session.session import (
 )
 from snapshot import snapshot
 from tool.tool import ToolContext, ToolResult
+from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
 from core.device_locale import DeviceLocale, for_turn as device_locale_for_turn
 from core.identifier import ascending
 from core.log import create_logger
@@ -1144,7 +1145,6 @@ async def run_loop(
                     or user_message.id in memory_prefetches):
                 return
             from agent import recall_ahead
-            # Captured now: the step model is resolved later in the step.
             inputs = recall_ahead.recall_inputs(session, user_message, history, user_id=user_id,
                 assistant_scope=assistant_scope, run_id=run_id, model_id=model_id)
             # A woken run may have started exactly this recall when it claimed the input.
@@ -1156,42 +1156,9 @@ async def run_loop(
                 # A turn that ends before using it must not leave an unread failure.
                 task.add_done_callback(lambda done: done.cancelled() or done.exception())
             memory_prefetches[user_message.id] = task
-        # A session's stored model can outlive the provider that served it.
-        # Honour it only while the deployment still offers it, and write the
-        # replacement back so the fallback happens once rather than every step.
-        from agent.model_resolve import resolve as resolve_model, resolve_step_model
-        from session.surface_log import regeneration_model
-
-        retry_choice = await regeneration_model(session_id, user_id, lease.run_id)
-        session_model_id, replaced_from = resolve_model(
-            session.model,
-            config,
-            context=f"session {session_id}",
-        )
-        # Keep a durable base separate from the per-step effective model.  A
-        # temporary AgentDef.model override must not become the next step's
-        # implicit session choice when control changes agents.
-        model_id = session_model_id
-        if replaced_from:
-            log.warning(
-                f"Session {session_id} was on {replaced_from!r}, which this deployment no "
-                f"longer offers; continuing on {session_model_id!r}"
-            )
-            try:
-                # user_id is required: update_session scopes by owner, and the
-                # default would silently match nothing.
-                await update_session(
-                    session_id,
-                    user_id=user_id,
-                    model=session_model_id,
-                    run_fence=run_fence,
-                )
-            except LeaseLostError:
-                raise
-            except Exception as e:
-                if isinstance(e, question_runtime.RunRevoked):
-                    raise
-                log.debug(f"Could not persist model fallback: {e}")
+        # Keep stored model choices as historical records. Size and dispatch
+        # every step on the same route, including a resumed compaction.
+        model_id = PRODUCT_CHAT_MODEL
         doom_loop_history = []  # Track tool parts across steps for doom loop detection
         fresh_reveals: frozenset[str] = frozenset()
         continued_tools: frozenset[str] = frozenset()
@@ -1324,7 +1291,7 @@ async def run_loop(
                                 user_id=user_id, trigger_message_id=driver.trigger_message_id)
                         last_step_info = await create_assistant_message(
                             session_id, parent_id or driver.trigger_message_id, agent=session.agent,
-                            model_id=session_model_id, user_id=user_id, run_fence=run_fence)
+                            model_id=model_id, user_id=user_id, run_fence=run_fence)
                         run_message_ids.add(last_step_info.id)
                 if last_step_info and last_step_info.finish in (None, "unknown", "tool_calls", "tool-calls"):
                     last_step_info.finish = "aborted"
@@ -1422,7 +1389,7 @@ async def run_loop(
                     failed = True
                     step += 1
                     last_step_info = await create_assistant_message(session_id, last_user.id,
-                        agent="assistant", model_id=session_model_id, user_id=user_id, run_fence=run_fence)
+                        agent="assistant", model_id=model_id, user_id=user_id, run_fence=run_fence)
                     run_message_ids.add(last_step_info.id)
                     await save_part(StepStartPart(id=ascending("part"), step=step,
                         session_id=session_id, message_id=last_step_info.id),
@@ -1473,30 +1440,6 @@ async def run_loop(
             import copy
             agent_def = copy.copy(get_agent(agent_name))
             agent_def.permission = list(agent_def.permission)  # Deep copy the mutable list
-
-            original_model = getattr(last_user, "model", None)
-            primary = not session.parent_id and agent_def.mode != "subagent"
-            retry_model = retry_choice.get("model") if primary and retry_choice.get("message_id") == last_user.id else None
-            step_model = resolve_step_model(
-                agent_model=agent_def.model,
-                message_model=original_model,
-                session_model=session_model_id,
-                config=config,
-                context=f"session {session_id} step {step + 1} agent {agent_name}",
-                primary=primary,
-                regeneration_model=retry_model,
-            )
-            model_id = step_model.model_id
-            if step_model.replaced_from:
-                log.warning(
-                    "Step model %r from %s is unavailable; using %r",
-                    step_model.replaced_from,
-                    step_model.source,
-                    model_id,
-                )
-
-            if compaction_pending and getattr(compaction_pending[0], "model", None):
-                model_id, _ = resolve_model(compaction_pending[0].model, config)
 
             step += 1
             if step_trace_scope is not None:
@@ -2495,9 +2438,7 @@ async def run_loop(
                     and stage_threshold <= sized.input_tokens < sized.threshold
                 )
 
-            user_variant = None
-            if not retry_model or retry_model == original_model:
-                user_variant = getattr(last_user, "variant", None) or getattr(session, "variant", None)
+            user_variant = PRODUCT_CHAT_VARIANT
             request_prefix = RequestPrefix(
                 system=copy.deepcopy(system), tools=_freeze_provider_tools(tools) or {},
                 variant=user_variant, cache_key=prompt_cache_key, native_plan=copy.deepcopy(native_plan),
@@ -4960,20 +4901,8 @@ async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: st
 
         # Try LLM-based title generation
         try:
-            from agent.model_resolve import resolve
-            from core.config import get_config
-
-            # The message freezes the user's choice for this turn. Only legacy
-            # messages without that snapshot need the session's current model.
-            requested_model = user_msg.model
-            if not requested_model:
-                session = await get_session(session_id, user_id=user_id)
-                if session is None:
-                    return
-                requested_model = session.model
-            model_id, _ = resolve(requested_model, get_config(), context=f"title for session {session_id}")
             title = await _generate_title_with_llm(
-                text, model_id=model_id, session_id=session_id, user_id=user_id,
+                text, model_id=PRODUCT_CHAT_MODEL, session_id=session_id, user_id=user_id,
             )
         except Exception as e:
             from question.runtime import RunRevoked
@@ -5001,7 +4930,7 @@ async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: st
 async def _generate_title_with_llm(
     user_text: str, *, model_id: str, session_id: str = "", user_id: str = "",
 ) -> str | None:
-    """Generate a session title with the resolved user-selected model.
+    """Generate a session title with the product chat model.
 
     No max_tokens limit — thinking models need space for reasoning before content.
     """
@@ -5024,6 +4953,7 @@ async def _generate_title_with_llm(
                 )},
             ],
             temperature=0.6,
+            extra_body={"reasoning_effort": PRODUCT_CHAT_VARIANT},
             **provider_kwargs,
         )
 

@@ -92,14 +92,10 @@ def test_product_chat_presets_publish_fixed_effort_and_credit_prices():
     assert config.model == "openai/gpt-6.2-sol"
     assert served["product_chat"] and len(served["video"]) == len(GOOD_TIERS["video"])
     assert [(r["tier"], r["model"], r["variant"]) for r in served["chat"]] == [
-        ("standard", "openai/gpt-6.2-sol", "xhigh"),
-        ("creative", "openai/gemini-4-neon-xhigh", "xhigh"),
-        ("deep", "openai/gemini-4-carbon-high", "high"),
-        ("fast", "openai/gemini-3.8-flash-tiered", None),
+        ("standard", "openai/gpt-6.2-sol", "medium"),
     ]
     assert served["chat"][0]["prices"]["output"] == "10"
-    assert _get_variant_kwargs(config.model, None) == {"reasoning_effort": "xhigh"}
-    assert all(_get_variant_kwargs(r["model"], r["variant"]) == {} for r in served["chat"][1:])
+    assert _get_variant_kwargs(config.model, None) == {"reasoning_effort": "medium"}
     assert rates["models"]["gemini-4-neon-xhigh"]["input"] == "3"
 
 
@@ -148,11 +144,6 @@ def test_config_route_serves_resolved_tiers():
     from api.metadata import _model_tiers
 
     served = _model_tiers(_config(model_tiers=GOOD_TIERS))
-    assert served["chat"] == [
-        {"tier": "high", "model": "openai/qwen3.8-max", "variant": "xhigh"},
-        {"tier": "medium", "model": "openai/gemini-3.8-flash", "variant": "medium"},
-        {"tier": "low", "model": "openai/qwen3.8-flash", "variant": "low"},
-    ]
     high, medium, low = served["video"]
     # One resolution declared → that is the tier, and it is priced.
     assert high["label"] == "高清" and high["description"] == "画质优先"
@@ -165,14 +156,14 @@ def test_config_route_serves_resolved_tiers():
     assert low["resolution"] == "768p" and low["prices"]["512p"] == "0.17"
 
 
-def test_config_route_drops_a_variant_the_model_rejects():
-    """Qwen 3.8 has no `high`; advertising it would make the tier unsendable."""
+def test_config_route_ignores_legacy_chat_presets():
     from api.metadata import _model_tiers
 
     served = _model_tiers(_config(model_tiers={"chat": [
         {"tier": "high", "model": "openai/qwen3.8-max", "variant": "high"},
     ]}))
-    assert served["chat"] == [{"tier": "high", "model": "openai/qwen3.8-max", "variant": None}]
+    [tier] = served["chat"]
+    assert (tier["tier"], tier["model"], tier["variant"]) == ("standard", "openai/gpt-6.2-sol", "medium")
 
 
 def test_config_route_fills_the_default_resolution():
@@ -209,7 +200,7 @@ def test_get_config_includes_tiers(monkeypatch):
 
     monkeypatch.setattr(config_mod, "_config", _config(model_tiers=GOOD_TIERS))
     payload = asyncio.run(metadata.get_config())
-    assert payload["model_tiers"]["chat"][0]["model"] == "openai/qwen3.8-max"
+    assert payload["model_tiers"]["chat"][0]["model"] == "openai/gpt-6.2-sol"
     assert payload["model_tiers"]["video"][1]["resolution"] == "720p"
     assert payload["model_tiers"]["video"][1]["prices"]["1080p"] == "2.50"
 

@@ -335,13 +335,11 @@ async def _complete(ctx: ToolContext, *, model: str, frames: list[str], duration
         text = _vision_output(response, contract["name"])
         await capture.finish("completed", reason="stop")
     except BaseException as exc:
-        import asyncio
         if capture is not None:
             await capture.finish("cancelled" if isinstance(exc, asyncio.CancelledError) else "failed", error=exc)
         raise
     finally:
         if meter:
-            import asyncio
             from agent.trajectory import capture_billing
             async def settle():
                 charged = await meter.finish(usage)

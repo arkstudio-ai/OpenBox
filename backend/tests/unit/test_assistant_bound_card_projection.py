@@ -28,8 +28,8 @@ async def answered_choice(detached=True, kind="placement", deferred=False, grant
         arguments = {**arguments, "model_confirmed": False, "destination_confirmed": True}
         if grant:
             arguments["continuation"] = {"authorization_quote": "交给你跟进到完成", "max_followups": 2}
-        asked, _ = await tool_call(ctx, "tasks.submit", arguments)
-        identity = asked["suspended"]
+        from tests.unit.test_voice_video_workflow import issue_legacy_model_card
+        identity = await issue_legacy_model_card(ctx, arguments)
         if deferred:
             from models.message import ToolPartData, ToolStatus
             from session.session import save_part
@@ -87,7 +87,7 @@ async def test_second_confirmation_still_carries_first_batches_unstarted_item():
     try:
         # A different item requires another setup choice in the recovery run.
         asked, part = await tool_call(ctx, "tasks.submit", {**args,
-            "title": "Third task", "instructions": "Write a different plan"})
+            "title": "Third task", "instructions": "Make a different video", "work_type": "video"})
         assert "suspended" in asked
         async with get_db_session() as db:
             row = await db.get(QuestionCheckpoint, asked["suspended"])

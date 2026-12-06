@@ -7,6 +7,7 @@ import asyncio
 
 from sqlalchemy import exists, select
 
+from billing.meter import meter_for_usage
 from billing.pricing import catalogue, normalize_usage, quote
 from billing.service import lock_balance
 from core.identifier import ascending as generate_id
@@ -45,10 +46,11 @@ async def backfill_history() -> dict:
                 await lock_balance(db, workspace_id)
                 if await db.scalar(select(UsageEvent.id).where(UsageEvent.message_id == message.id).limit(1)):
                     continue
+                kind = "compaction" if message.summary else "chat"
                 db.add(UsageEvent(id=generate_id("usage"), idempotency_key=f"history:{message.id}",
                     workspace_id=workspace_id, user_id=message.user_id, session_id=message.session_id,
                     message_id=message.id, session_title=title or message.session_id, model_id=model_id,
-                    kind="compaction" if message.summary else "chat", tokens=tokens,
+                    kind=kind, meter=meter_for_usage(kind), tokens=tokens,
                     total_tokens=tokens["total"], credits=price.credits,
                     status="historical" if price.credits is not None else "unpriced",
                     pricing={**price.snapshot, "historical_estimate": True,

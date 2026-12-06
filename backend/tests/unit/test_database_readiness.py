@@ -200,6 +200,33 @@ def test_desktop_upgrade_preserves_old_orders_and_is_repeatable():
     engine.dispose()
 
 
+def test_desktop_billing_meter_upgrade_preserves_legacy_rows():
+    from db.base import _upgrade_desktop_billing_meters
+
+    engine = sa.create_engine("sqlite:///:memory:")
+    with engine.begin() as connection:
+        connection.exec_driver_sql("CREATE TABLE workspaces (id TEXT PRIMARY KEY)")
+        connection.exec_driver_sql("INSERT INTO workspaces VALUES ('existing')")
+        connection.exec_driver_sql(
+            "CREATE TABLE credit_balances (workspace_id TEXT PRIMARY KEY, balance NUMERIC, updated_at DATETIME)"
+        )
+        connection.exec_driver_sql("INSERT INTO credit_balances VALUES ('existing', 25, '2026-12-06')")
+        for table in ("credit_ledger", "usage_events"):
+            connection.exec_driver_sql(f"CREATE TABLE {table} (id TEXT PRIMARY KEY)")
+            connection.exec_driver_sql(f"INSERT INTO {table} VALUES ('existing')")
+        _upgrade_desktop_billing_meters(connection)
+        _upgrade_desktop_billing_meters(connection)
+        assert connection.exec_driver_sql("SELECT meter, balance, updated_at FROM credit_balances").one() == (
+            "video", 25, "2026-12-06",
+        )
+        for table in ("credit_ledger", "usage_events"):
+            assert connection.exec_driver_sql(f"SELECT * FROM {table}").one() == ("existing", "video")
+        assert sa.inspect(connection).get_pk_constraint("credit_balances")["constrained_columns"] == [
+            "workspace_id", "meter",
+        ]
+    engine.dispose()
+
+
 def test_desktop_trace_context_upgrade_preserves_old_runs_and_is_repeatable():
     from db.base import _upgrade_desktop_trajectory_columns
     engine = sa.create_engine("sqlite:///:memory:")

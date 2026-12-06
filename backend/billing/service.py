@@ -1,4 +1,4 @@
-"""Transactional ledger. The balance row serializes all writes for a workspace."""
+"""Transactional ledger. A balance row serializes writes for its workspace and meter."""
 from __future__ import annotations
 
 import os
@@ -9,6 +9,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from billing.meter import VIDEO, Meter, meter_for_usage
 from billing.pricing import catalogue, normalize_usage, quote
 from core.identifier import ascending as generate_id
 from db.base import get_db_session
@@ -33,27 +34,29 @@ def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-async def lock_balance(db: AsyncSession, workspace_id: str) -> CreditBalance:
+async def lock_balance(db: AsyncSession, workspace_id: str, *, meter: Meter = VIDEO) -> CreditBalance:
     # Upsert handles first-use races; locking also serializes idempotency checks.
     if db.bind.dialect.name == "postgresql":
         from sqlalchemy.dialects.postgresql import insert
     else:
         from sqlalchemy.dialects.sqlite import insert
     await db.execute(insert(CreditBalance).values(
-        workspace_id=workspace_id, balance=Decimal(0), updated_at=now(),
-    ).on_conflict_do_nothing(index_elements=["workspace_id"]))
+        workspace_id=workspace_id, meter=meter, balance=Decimal(0), updated_at=now(),
+    ).on_conflict_do_nothing(index_elements=["workspace_id", "meter"]))
     return (await db.scalars(select(CreditBalance).where(
-        CreditBalance.workspace_id == workspace_id,
+        CreditBalance.workspace_id == workspace_id, CreditBalance.meter == meter,
     ).with_for_update().execution_options(populate_existing=True))).one()
 
 
 def post_ledger(db: AsyncSession, account: CreditBalance, *, amount: Decimal,
-                kind: str, reference_id: str, key: str) -> None:
+                kind: str, reference_id: str, key: str, meter: Meter = VIDEO) -> None:
     """Caller owns the balance lock and idempotency check; commit together."""
+    if account.meter != meter:
+        raise ValueError("Ledger meter must match the locked balance")
     account.balance += amount
     account.updated_at = now()
     db.add(CreditLedger(id=generate_id("ledger"), workspace_id=account.workspace_id,
-                        idempotency_key=key, kind=kind, amount=amount,
+                        idempotency_key=key, kind=kind, amount=amount, meter=meter,
                         balance_after=account.balance, reference_id=reference_id, created_at=now()))
 
 
@@ -128,6 +131,7 @@ class UsageMeter:
                 workspace_id=workspace_id, user_id=user_id or session.user_id,
                 session_id=session_id, message_id=message_id or None,
                 session_title=session.title or session_id, model_id=model_id, kind=kind,
+                meter=meter_for_usage(kind),
                 tokens={}, total_tokens=0, credits=None, status="pending",
                 pricing=preview.snapshot, created_at=started))
         return cls(event_id, workspace_id, model_id, started, rates, mode, partner=partner_pricing)

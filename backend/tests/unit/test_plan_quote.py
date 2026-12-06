@@ -117,7 +117,7 @@ async def test_confirming_the_plan_needs_the_whole_balance_in_enforce_mode(defau
         assert [item["shot"] for item in shown["items"]] == [1, 2, 3, 4, 5]
         # Topped up, the same answer goes through.
         async with get_db_session() as db:
-            (await db.get(CreditBalance, wid)).balance = total + 1
+            (await db.get(CreditBalance, (wid, "video"))).balance = total + 1
         ok = await http.post(f"/sessions/{public_sid}/questions/qst_Q1", json={"answers": [["可以"]]})
         assert ok.status_code == 200, ok.text
         assert seen["reply"] == ("Q1", [["可以"]])

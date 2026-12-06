@@ -151,7 +151,7 @@ async def test_shadow_enforce_duplicate_settlement_and_snapshot(account, payment
     amount = await shadow.finish({"input": 1000, "output": 100})
     assert amount == Decimal("0.00032")
     async with get_db_session() as db:
-        assert (await db.get(CreditBalance, user["default_workspace_id"])).balance == 0
+        assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == 0
     await fund(user)
     monkeypatch.setenv("BILLING_MODE", "enforce")
     meter = await UsageMeter.start(model_id=session.model, session_id=session.id, user_id=user["id"])
@@ -160,7 +160,7 @@ async def test_shadow_enforce_duplicate_settlement_and_snapshot(account, payment
     assert await meter.finish({"input": 1000, "output": 100}) == amount
     assert await replace(meter, finished=False).finish({"input": 999999}) == amount
     async with get_db_session() as db:
-        assert (await db.get(CreditBalance, user["default_workspace_id"])).balance == Decimal("9.99968")
+        assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == Decimal("9.99968")
         assert await db.scalar(select(func.count()).select_from(CreditLedger).where(CreditLedger.reference_id == meter.event_id)) == 1
         event = await db.get(UsageEvent, meter.event_id)
         assert event.workspace_id == session.workspace_id
@@ -206,7 +206,7 @@ async def test_signed_webhook_idempotency_tampering_and_cross_order_reuse(accoun
         another = await make_order(user)
         assert (await send({**receipt, "order_id": another["id"]})).status_code == 409
     async with get_db_session() as db:
-        assert (await db.get(CreditBalance, user["default_workspace_id"])).balance == 10
+        assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == 10
         assert await db.scalar(select(func.count()).select_from(CreditLedger).where(CreditLedger.workspace_id == user["default_workspace_id"])) == 1
 
 
@@ -297,7 +297,8 @@ async def test_historical_backfill_is_not_recharged(account):
     async with get_db_session() as db:
         records = (await db.scalars(select(UsageEvent).where(UsageEvent.message_id == msg_id))).all()
         assert len(records) == 1 and records[0].status == "historical"
-        assert (await db.get(CreditBalance, user["default_workspace_id"])).balance == 0
+        assert records[0].meter == "gpt"
+        assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == 0
 
 
 async def test_http_checkout_contract_and_redirect_allowlist(monkeypatch):
@@ -417,7 +418,7 @@ async def test_payment_callback_can_arrive_before_checkout_response(account, pay
     order = await make_order(user)
     assert order["status"] == "paid" and order["checkout_url"] is None
     async with get_db_session() as db:
-        assert (await db.get(CreditBalance, user["default_workspace_id"])).balance == 10
+        assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == 10
         assert await db.scalar(select(func.count()).select_from(CreditLedger).where(CreditLedger.reference_id == order["id"])) == 1
 
 

@@ -12,6 +12,7 @@ from billing.admin import (CreditGrant, SubscriptionGrant, SubscriptionChange,
                            SubscriptionCancel, manage_billing, subscription_record)
 from billing.service import now
 from billing.subscriptions import active_subscription, utc
+from billing.meter import VIDEO
 from db.base import get_db_session
 from db.models.billing import (
     BillingSubscription,
@@ -186,7 +187,7 @@ async def list_subscriptions(
                 active.setdefault(term.workspace_id, term)
             balances = dict((await db.execute(
                 select(CreditBalance.workspace_id, CreditBalance.balance)
-                .where(CreditBalance.workspace_id.in_(workspace_ids))
+                .where(CreditBalance.workspace_id.in_(workspace_ids), CreditBalance.meter == VIDEO)
             )).all())
             last_paid = dict((await db.execute(
                 select(PaymentOrder.workspace_id, func.max(PaymentOrder.paid_at))
@@ -324,7 +325,7 @@ async def get_workspace_billing(
                    WorkspaceMember.status == "active")
         )
         balance = await db.scalar(
-            select(CreditBalance.balance).where(CreditBalance.workspace_id == workspace_id)
+            select(CreditBalance.balance).where(CreditBalance.workspace_id == workspace_id, CreditBalance.meter == VIDEO)
         )
         current = await active_subscription(db, workspace_id, at)
         history = (await db.scalars(

@@ -5,6 +5,7 @@ from decimal import Decimal
 from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
+from billing.meter import VIDEO, Meter
 from db.base import Base, JSONType
 from core.identifier import ascending
 
@@ -14,8 +15,10 @@ CREDITS = Numeric(28, 12)
 class CreditBalance(Base):
     __tablename__ = "credit_balances"
     workspace_id: Mapped[str] = mapped_column(String(64), ForeignKey("workspaces.id"), primary_key=True)
+    meter: Mapped[Meter] = mapped_column(String(5), primary_key=True, default=VIDEO, server_default=VIDEO)
     balance: Mapped[Decimal] = mapped_column(CREDITS, nullable=False, default=Decimal(0))
     updated_at: Mapped[datetime] = mapped_column(nullable=False)
+    __table_args__ = (CheckConstraint("meter IN ('video', 'gpt')", name="ck_credit_balances_meter"),)
 
 
 class UsageEvent(Base):
@@ -29,6 +32,7 @@ class UsageEvent(Base):
     session_title: Mapped[str] = mapped_column(String(255), nullable=False)
     model_id: Mapped[str] = mapped_column(String(160), nullable=False)
     kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    meter: Mapped[Meter] = mapped_column(String(5), nullable=False, default=VIDEO, server_default=VIDEO)
     tokens: Mapped[dict] = mapped_column(JSONType, nullable=False)
     total_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False)
     credits: Mapped[Decimal | None] = mapped_column(CREDITS, nullable=True)
@@ -44,6 +48,7 @@ class UsageEvent(Base):
         Index("ix_usage_workspace_created", "workspace_id", "created_at", "id"),
         Index("ix_usage_message", "message_id"),
         Index("ix_usage_model_created", "model_id", "created_at"),
+        CheckConstraint("meter IN ('video', 'gpt')", name="ck_usage_events_meter"),
         CheckConstraint("total_tokens >= 0", name="ck_usage_tokens_nonnegative"),
         CheckConstraint("credits IS NULL OR credits >= 0", name="ck_usage_credits_nonnegative"),
         CheckConstraint("cost_credits IS NULL OR cost_credits >= 0", name="ck_usage_cost_nonnegative"),
@@ -89,10 +94,14 @@ class CreditLedger(Base):
     idempotency_key: Mapped[str] = mapped_column(String(160), unique=True, nullable=False)
     kind: Mapped[str] = mapped_column(String(24), nullable=False)
     amount: Mapped[Decimal] = mapped_column(CREDITS, nullable=False)
+    meter: Mapped[Meter] = mapped_column(String(5), nullable=False, default=VIDEO, server_default=VIDEO)
     balance_after: Mapped[Decimal] = mapped_column(CREDITS, nullable=False)
     reference_id: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(nullable=False)
-    __table_args__ = (Index("ix_ledger_workspace_created", "workspace_id", "created_at", "id"),)
+    __table_args__ = (
+        Index("ix_ledger_workspace_created", "workspace_id", "created_at", "id"),
+        CheckConstraint("meter IN ('video', 'gpt')", name="ck_credit_ledger_meter"),
+    )
 
 
 class PaymentOrder(Base):

@@ -320,7 +320,7 @@ async def test_admin_tariff_override_and_rebate_settlement(partner_config):
         listed = await http.get("/api/admin/partners")
         assert listed.status_code == 200
     async with get_db_session() as db:
-        assert (await db.get(CreditBalance, wid)).balance == Decimal("5")
+        assert (await db.get(CreditBalance, (wid, "video"))).balance == Decimal("5")
         ledger = (await db.scalars(select(CreditLedger).where(CreditLedger.workspace_id == wid))).one()
         assert ledger.kind == "rebate"
         assert (await db.scalars(select(PartnerRebate).where(PartnerRebate.workspace_id == wid))).one().month == last_month

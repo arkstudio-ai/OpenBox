@@ -57,7 +57,7 @@ async def test_credit_retry_posts_exactly_one_ledger_and_audit(estate):
     assert not first.json()['replayed'] and second.json()['replayed']
     assert first.json()['operation_id'] == second.json()['operation_id']
     async with get_db_session() as db:
-        assert (await db.get(CreditBalance, wid)).balance == Decimal('12.345678')
+        assert (await db.get(CreditBalance, (wid, "video"))).balance == Decimal('12.345678')
         ledger = (await db.scalars(select(CreditLedger).where(CreditLedger.workspace_id == wid))).one()
         assert ledger.kind == 'admin_grant' and ledger.amount == Decimal('12.345678')
         audit = await db.get(AuditLog, ledger.reference_id)
@@ -79,7 +79,7 @@ async def test_invalid_credit_amounts_are_rejected(estate, credits):
     result = await client.post(f'/api/admin/billing/workspaces/{wid}/credits', json=body(credits=credits))
     assert result.status_code == 422
     async with get_db_session() as db:
-        assert await db.get(CreditBalance, wid) is None
+        assert await db.get(CreditBalance, (wid, "video")) is None
 
 
 @pytest.mark.parametrize('change', [{'reason': '  '}, {'request_key': ''}, {'unrecognized': 'field'}])
@@ -165,7 +165,7 @@ async def test_cancel_preserves_terms_credits_and_other_renewals(estate):
     assert (await client.post(path, json=payload)).json()['replayed']
     async with get_db_session() as db:
         assert await active_subscription(db, wid, now()) is None
-        assert (await db.get(CreditBalance, wid)).balance == 280
+        assert (await db.get(CreditBalance, (wid, "video"))).balance == 280
         assert utc((await db.get(BillingSubscription, first['id'])).ends_at).isoformat() == first['ends_at']
         assert (await db.get(BillingSubscription, second['id'])).cancelled_at is None
     detail = (await client.get(f'/api/admin/billing/workspaces/{wid}')).json()
@@ -184,7 +184,7 @@ async def test_audit_failure_rolls_back_the_credit(estate):
     finally:
         event.remove(SyncSession, 'before_flush', reject_audit)
     async with get_db_session() as db:
-        account = await db.get(CreditBalance, wid)
+        account = await db.get(CreditBalance, (wid, "video"))
         assert account is None or account.balance == 0
         assert not list(await db.scalars(select(CreditLedger).where(CreditLedger.workspace_id == wid)))
 

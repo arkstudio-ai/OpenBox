@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, inspect, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -19,11 +19,15 @@ import db.base as base
 from billing.payments import settle_payment
 from billing.plans import plan_catalog
 from billing.providers import PaidReceipt
-from billing.service import BillingError, UsageMeter, now
+from billing.service import BillingError, UsageMeter, lock_balance, now, post_ledger
+from billing.subscriptions import ensure_period_allowance
 from core.identifier import ascending
-from db.models.billing import BillingSubscription, CreditBalance, CreditLedger, PaymentOrder
+from db.models.billing import BillingSubscription, CreditBalance, CreditLedger, PaymentOrder, UsageEvent
 from db.repository.user_repo import PgUserRepo
 from session.session import create_session
+
+
+METER_MIGRATION = import_module("db.migrations.versions.rm02a1b2c3d4_billing_meter")
 
 
 def create_migrated_schema(connection):
@@ -41,6 +45,7 @@ def create_migrated_schema(connection):
         import_module("db.migrations.versions.a4b6c8d0e2f5_desktop_activation_outbox").upgrade()
         import_module("db.migrations.versions.f8b3d6a1c092_admin_subscription_management").upgrade()
         import_module("db.migrations.versions.pd17c8d9e0f1_pricing_rules").upgrade()
+        METER_MIGRATION.upgrade()
 
 
 @pytest.fixture
@@ -96,10 +101,80 @@ async def test_concurrent_receipts_and_usage_have_no_lost_or_duplicate_credits(p
     # Concurrent re-delivery of the same usage must also be idempotent.
     await asyncio.gather(*(meters[0].finish({"input": 1000, "output": 100}) for _ in range(12)))
     async with base.get_db_session() as db:
-        account = await db.get(CreditBalance, user["default_workspace_id"])
+        account = await db.get(CreditBalance, (user["default_workspace_id"], "video"))
         assert account.balance == Decimal("19.99616")  # top-up + one free weekly grant - usage
         assert await db.scalar(select(func.count()).select_from(CreditLedger)) == 14
         assert await db.scalar(select(func.sum(CreditLedger.amount))) == account.balance
+
+
+async def test_meter_migration_preserves_existing_rows_through_round_trip(postgres):
+    user, session = await new_account()
+    order = await order_for(user)
+    await settle_payment("test", PaidReceipt(order_id=order.id, payment_id="meter-payment",
+        amount_fen=1000, currency="CNY", status="paid"))
+    meter = await UsageMeter.start(model_id=session.model, session_id=session.id)
+    await meter.finish({"input": 1000, "output": 100})
+
+    def check_cycle(connection):
+        with Operations.context(MigrationContext.configure(connection)):
+            METER_MIGRATION.downgrade()
+
+            def snapshot():
+                amounts = {
+                    "credit_balances": "balance",
+                    "credit_ledger": "amount, balance_after",
+                    "usage_events": "credits, cost_credits, tokens, pricing",
+                }
+                key = {"credit_balances": "workspace_id", "credit_ledger": "id", "usage_events": "id"}
+                return {table: connection.execute(text(
+                    f"SELECT {key[table]}, {fields} FROM {table} ORDER BY {key[table]}"
+                )).all() for table, fields in amounts.items()}
+
+            old = snapshot()
+            assert all(old.values())
+            assert inspect(connection).get_pk_constraint("credit_balances")["constrained_columns"] == ["workspace_id"]
+            for _ in range(2):
+                METER_MIGRATION.upgrade()
+                assert inspect(connection).get_pk_constraint("credit_balances")["constrained_columns"] == ["workspace_id", "meter"]
+                assert snapshot() == old
+                for table in old:
+                    assert connection.scalars(text(f"SELECT DISTINCT meter FROM {table}")).all() == ["video"]
+                METER_MIGRATION.downgrade()
+                assert snapshot() == old
+            METER_MIGRATION.upgrade()
+
+    async with base._engine.begin() as connection:
+        await connection.run_sync(check_cycle)
+
+
+async def test_chat_tags_gpt_but_only_debits_video_and_meters_lock_separately(postgres):
+    _, session = await new_account()
+    meter = await UsageMeter.start(model_id=session.model, session_id=session.id)
+    charged = await meter.finish({"input": 1000, "output": 100})
+
+    async with base.get_db_session() as db:
+        event = await db.get(UsageEvent, meter.event_id)
+        assert event.meter == "gpt"
+        debit = await db.scalar(select(CreditLedger).where(CreditLedger.reference_id == event.id))
+        assert debit.meter == "video"
+        assert debit.amount == -charged
+        gpt = await lock_balance(db, session.workspace_id, meter="gpt")
+        await ensure_period_allowance(db, gpt, meter="gpt")
+        assert gpt.balance == 0
+        with pytest.raises(ValueError, match="must match"):
+            post_ledger(db, gpt, amount=Decimal("1"), kind="test", reference_id="test", key="test")
+        post_ledger(db, gpt, amount=Decimal("1"), kind="test", reference_id="test", key="test", meter="gpt")
+        video = await db.get(CreditBalance, (session.workspace_id, "video"))
+        assert video.balance == Decimal("10") - charged
+        assert gpt.balance == 1
+
+    def refuse_data_loss(connection):
+        with Operations.context(MigrationContext.configure(connection)):
+            with pytest.raises(RuntimeError, match="separate GPT balances"):
+                METER_MIGRATION.downgrade()
+
+    async with base._engine.begin() as connection:
+        await connection.run_sync(refuse_data_loss)
 
 
 async def test_same_payment_cannot_fund_two_workspaces_even_when_callbacks_race(postgres):
@@ -141,7 +216,7 @@ async def test_subscription_callbacks_grant_once_and_preserve_queued_terms(postg
         assert len(terms) == 3
         assert terms[0].ends_at == terms[1].starts_at
         assert terms[1].ends_at == terms[2].starts_at
-        assert (await db.get(CreditBalance, user["default_workspace_id"])).balance == 280
+        assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == 280
         assert await db.scalar(select(func.count()).select_from(CreditLedger)) == 1
         from db.models.desktop_activation import DesktopActivation
         assert await db.scalar(select(func.count()).select_from(DesktopActivation)) == 1
@@ -204,7 +279,7 @@ async def test_different_request_keys_race_to_one_pending_order_and_stay_idempot
     async with base.get_db_session() as db:
         assert await db.scalar(select(func.count()).select_from(PaymentOrderRequest).where(
             PaymentOrderRequest.order_id == order["id"])) == len(keys)
-        assert (await db.get(CreditBalance, user["default_workspace_id"])).balance == 280
+        assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == 280
 
 
 async def test_uncreated_cancellation_keeps_timezone_and_cannot_overwrite_a_racing_payment(postgres):
@@ -223,4 +298,4 @@ async def test_uncreated_cancellation_keeps_timezone_and_cannot_overwrite_a_raci
     async with base.get_db_session() as db:
         saved = await db.get(PaymentOrder, order.id)
         assert saved.status == "paid" and order_view(saved)["reconcile_required"] is False
-        assert (await db.get(CreditBalance, user["default_workspace_id"])).balance == 10
+        assert (await db.get(CreditBalance, (user["default_workspace_id"], "video"))).balance == 10

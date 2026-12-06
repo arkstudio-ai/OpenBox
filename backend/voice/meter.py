@@ -1,13 +1,14 @@
 """Per-call cost from provider usage, never from wall-clock call duration.
 
-The price list is the billing catalogue's (``billing/rates.json``,
-``media.voice-realtime``): the cost a call shows is the credits it is charged
-at hang-up (1 credit = 1 yuan, ``billing.media.settle_voice_call``). Fixed
+The price list in ``billing/rates.json`` keeps realtime rates in CNY.
+``billing.media.settle_voice_call`` converts the calculated cost to video credits. Fixed
 phrases and result readings are ordinary model replies, so their usage is in
 ``response.done`` too.
 """
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
+
+from billing.denomination import video_ratio
 
 DEFAULT_MODEL = "qwen3.8-omni-flash-realtime"
 MODALITIES = ("input_text", "input_audio", "output_text", "output_audio")
@@ -15,7 +16,7 @@ MODALITIES = ("input_text", "input_audio", "output_text", "output_audio")
 
 @dataclass(frozen=True)
 class CallPrices:
-    rates: dict | None    # yuan (= credits) per million tokens by modality; None: no verified price
+    rates: dict | None    # yuan per million tokens by modality; None: no verified price
     date: str             # when they were checked
     source: str
 
@@ -66,6 +67,7 @@ class CallMeter:
     def __init__(self, rates: dict | None = None, *, price_date: str | None = None):
         # A model without a verified price is still measured, at the default model's prices.
         self.rates = rates or RATES
+        self.credits_per_cny = video_ratio()
         self.price_date = PRICE_DATE if price_date is None else price_date
         self.responses = {}
         self.pending_input = False
@@ -144,6 +146,7 @@ class CallMeter:
         return {
             "type": "cost",
             "total_yuan": money(confirmed + provisional),
+            "credits_per_cny": str(self.credits_per_cny),
             "confirmed_yuan": money(confirmed),
             "provisional_yuan": money(provisional),
             "costs_yuan": {key: money(value) for key, value in costs.items()},

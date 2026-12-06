@@ -64,7 +64,7 @@ export function CreditTopUp({
             onClick={() => setAmount(String(value / 100))}
             className="border-hair aria-pressed:bg-n200 rounded-full border px-4 py-2 text-xs"
           >
-            {t("usage.points", { value: formatCredits(String(value / 100)) })}
+            {t("usage.points", { value: formatCredits(String((value / 100) * Number(rules.credits_per_yuan))) })}
           </button>
         ))}
       </div>

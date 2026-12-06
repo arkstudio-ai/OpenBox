@@ -9,6 +9,7 @@ from decimal import Decimal
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from billing.denomination import ONE, snapshot_ratio, video_quote, video_ratio
 from billing.meter import GPT, VIDEO, Meter, meter_for_usage
 from billing.pricing import catalogue, normalize_usage, quote
 from core.identifier import ascending as generate_id
@@ -49,14 +50,18 @@ async def lock_balance(db: AsyncSession, workspace_id: str, *, meter: Meter = VI
 
 
 def post_ledger(db: AsyncSession, account: CreditBalance, *, amount: Decimal,
-                kind: str, reference_id: str, key: str, meter: Meter = VIDEO) -> None:
+                kind: str, reference_id: str, key: str, meter: Meter = VIDEO,
+                ratio: Decimal | None = None) -> None:
     """Caller owns the balance lock and idempotency check; commit together."""
     if account.meter != meter:
         raise ValueError("Ledger meter must match the locked balance")
+    if ratio is None:
+        ratio = video_ratio() if meter == VIDEO else ONE
     account.balance += amount
     account.updated_at = now()
     db.add(CreditLedger(id=generate_id("ledger"), workspace_id=account.workspace_id,
                         idempotency_key=key, kind=kind, amount=amount, meter=meter,
+                        credits_per_cny=ratio,
                         balance_after=account.balance, reference_id=reference_id, created_at=now()))
 
 
@@ -122,10 +127,11 @@ class UsageMeter:
                 from billing.subscriptions import ensure_period_allowance
                 account = await lock_balance(db, workspace_id)
                 await ensure_period_allowance(db, account, started)
-            preview = quote(model_id, {"input": 0, "output": 0}, at=started, rates=rates)
+            preview = quote(model_id, {"input": 0, "output": 0}, at=started, rates=rates, meter=meter)
             if partner_pricing is not None:
                 from billing.partner import quote_llm
-                preview = quote_llm(*partner_pricing, {"input": 0, "output": 0}, platform=preview if preview.credits is not None else None)
+                preview = video_quote(quote_llm(*partner_pricing, {"input": 0, "output": 0},
+                    platform=preview if preview.credits is not None else None), video_ratio(rates))
             if mode == "enforce":
                 if preview.credits is None:
                     raise BillingError("MODEL_UNPRICED", "This model has no verified credit price")
@@ -140,7 +146,7 @@ class UsageMeter:
                 workspace_id=workspace_id, user_id=user_id or session.user_id,
                 session_id=session_id, message_id=message_id or None,
                 session_title=session.title or session_id, model_id=model_id, kind=kind,
-                meter=meter,
+                meter=meter, credits_per_cny=snapshot_ratio(preview.snapshot),
                 tokens={}, total_tokens=0, credits=None, status="pending",
                 pricing=preview.snapshot, created_at=started))
         return cls(event_id, workspace_id, model_id, started, rates, mode,
@@ -154,16 +160,18 @@ class UsageMeter:
         the next call is blocked. No token consumption is silently forgiven.
         """
         normalized = normalize_usage(usage) if usage else None
-        price = quote(self.model_id, normalized, at=self.started_at, rates=self.rates) if normalized else None
+        price = quote(self.model_id, normalized, at=self.started_at, rates=self.rates, meter=self.meter) if normalized else None
         if price is not None and self.partner is not None:
             from billing.partner import quote_llm
-            price = quote_llm(*self.partner, normalized, platform=price if price.credits is not None else None)
+            price = video_quote(quote_llm(*self.partner, normalized,
+                platform=price if price.credits is not None else None), video_ratio(self.rates))
         status = "unreported"
         changes = {}
         if normalized is not None:
             status = "unpriced" if price.credits is None else "charged" if self.mode == "enforce" else "shadow"
             changes = {"tokens": normalized, "total_tokens": normalized["total"], "credits": price.credits,
-                       "cost_credits": price.cost, "pricing": price.snapshot}
+                       "cost_credits": price.cost, "pricing": price.snapshot,
+                       "credits_per_cny": snapshot_ratio(price.snapshot)}
         async with get_db_session() as db:
             account = await lock_balance(db, self.workspace_id) if self.meter == VIDEO else None
             settled_id = await db.scalar(update(UsageEvent).where(
@@ -175,6 +183,6 @@ class UsageMeter:
                 return event.credits
             if status == "charged" and account is not None:
                 post_ledger(db, account, amount=-price.credits, kind="usage",
-                            reference_id=settled_id, key=f"usage:{settled_id}")
+                            reference_id=settled_id, key=f"usage:{settled_id}", ratio=snapshot_ratio(price.snapshot))
         self.finished = True
         return price.credits if price else None

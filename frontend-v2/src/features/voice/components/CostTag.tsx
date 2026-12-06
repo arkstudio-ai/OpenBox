@@ -10,17 +10,20 @@ const ITEM_COPY: Record<CostItem, string> = {
   output_audio: "cost.items.outputAudio",
 }
 
-/** Calls are paid in credits (1 credit = 1 yuan): the meter's yuan are shown as credits. */
-function credits(t: TFunction<"voice">, yuan: Yuan, digits: number): string {
-  return t("cost.credits", { amount: formatAmount(yuan, digits) })
+export function videoCredits(cost: CostSnapshot, yuan: Yuan): string {
+  return String(Number(yuan) * Number(cost.credits_per_cny ?? 1))
+}
+
+function credits(t: TFunction<"voice">, cost: CostSnapshot, yuan: Yuan, digits: number): string {
+  return t("cost.credits", { amount: formatAmount(videoCredits(cost, yuan), digits) })
 }
 
 /** The hover breakdown: the four meter items, the settled rounds, and any caveat. */
 function breakdown(t: TFunction<"voice">, cost: CostSnapshot): string {
-  const lines = [`${t("controls.cost")} ${credits(t, cost.total_yuan, 4)}`]
+  const lines = [`${t("controls.cost")} ${credits(t, cost, cost.total_yuan, 4)}`]
   for (const item of COST_ITEMS) {
     const amount = cost.costs_yuan?.[item]
-    if (amount !== undefined) lines.push(`${t(ITEM_COPY[item])} ${credits(t, amount, 6)}`)
+    if (amount !== undefined) lines.push(`${t(ITEM_COPY[item])} ${credits(t, cost, amount, 6)}`)
   }
   lines.push(t("cost.settled", { count: cost.settled_rounds ?? 0 }))
   if ((cost.unreported_rounds ?? 0) > 0) lines.push(t("cost.partial"))
@@ -33,7 +36,7 @@ export function CostTag({ cost }: { cost: CostSnapshot }) {
   const { t } = useTranslation("voice")
   return (
     <span title={breakdown(t, cost)} className="text-n600 flex-none text-xs tabular-nums">
-      {credits(t, cost.total_yuan, 4)}
+      {credits(t, cost, cost.total_yuan, 4)}
     </span>
   )
 }

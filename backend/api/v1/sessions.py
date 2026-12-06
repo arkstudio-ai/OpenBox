@@ -60,15 +60,13 @@ async def credits_used(session_id: str) -> Decimal | None:
     still wants to see what a run would have cost.
     """
     async with get_db_session() as db:
-        total = await db.scalar(
-            select(func.sum(UsageEvent.credits)).where(
-                UsageEvent.session_id == session_id,
+        rows = (await db.execute(
+            select(UsageEvent.credits_per_cny, func.sum(UsageEvent.credits)).where(
+                UsageEvent.session_id == session_id, UsageEvent.credits.is_not(None),
                 UsageEvent.status.in_(("charged", "shadow")),
-            )
-        )
-    if total is None:
-        return None
-    return total if isinstance(total, Decimal) else Decimal(str(total))
+            ).group_by(UsageEvent.credits_per_cny)
+        )).all()
+    return sum((Decimal(total) / ratio for ratio, total in rows), Decimal(0)) if rows else None
 
 
 @router.post("", status_code=201)
@@ -161,12 +159,13 @@ async def list_sessions(
         credits: dict[str, Decimal] = {}
         busy: set[str] = set()
         if ids:
-            for session_id, total in (await db.execute(
-                select(UsageEvent.session_id, func.sum(UsageEvent.credits))
-                .where(UsageEvent.session_id.in_(ids), UsageEvent.status.in_(("charged", "shadow")))
-                .group_by(UsageEvent.session_id)
+            for session_id, ratio, total in (await db.execute(
+                select(UsageEvent.session_id, UsageEvent.credits_per_cny, func.sum(UsageEvent.credits))
+                .where(UsageEvent.session_id.in_(ids), UsageEvent.credits.is_not(None),
+                       UsageEvent.status.in_(("charged", "shadow")))
+                .group_by(UsageEvent.session_id, UsageEvent.credits_per_cny)
             )).all():
-                credits[session_id] = total if isinstance(total, Decimal) else Decimal(str(total))
+                credits[session_id] = credits.get(session_id, Decimal(0)) + Decimal(total) / ratio
             busy.update((await db.scalars(
                 select(VideoJob.session_id).where(
                     VideoJob.session_id.in_(ids), VideoJob.status.in_(tuple(VIDEO_JOB_IN_FLIGHT))

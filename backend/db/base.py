@@ -126,6 +126,7 @@ async def ensure_engine(config: Any) -> AsyncEngine:
         await connection.run_sync(Base.metadata.create_all)
         await connection.run_sync(_upgrade_desktop_billing_columns)
         await connection.run_sync(_upgrade_desktop_billing_meters)
+        await connection.run_sync(_upgrade_desktop_video_denomination)
         await connection.run_sync(_upgrade_desktop_skill_store_columns)
         await connection.run_sync(_upgrade_desktop_trajectory_columns)
         await connection.run_sync(_retire_desktop_trajectory_tables)
@@ -407,6 +408,17 @@ def _upgrade_desktop_billing_meters(connection) -> None:
             "CREATE INDEX IF NOT EXISTS ix_usage_workspace_meter_created "
             "ON usage_events (workspace_id, meter, created_at)"
         )
+
+
+def _upgrade_desktop_video_denomination(connection) -> None:
+    """Use the same balance snapshot and denomination as a PostgreSQL rollout."""
+    from importlib import import_module
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    migration = import_module("db.migrations.versions.rm04a1b2c3d4_video_credit_denomination")
+    with connection.begin_nested(), Operations.context(MigrationContext.configure(connection)):
+        migration.upgrade()
 
 
 #: Message-centre additions to ``notifications`` (migration a1c2e3b4d5f6).
@@ -708,9 +720,9 @@ _READINESS_SCHEMA: dict[str, frozenset[str]] = {
         "purchase_baseline", "created_at", "updated_at",
     }),
     "credit_balances": frozenset({"workspace_id", "meter", "balance", "updated_at"}),
-    "usage_events": frozenset({"id", "workspace_id", "meter", "message_id", "tokens", "credits", "status", "pricing"}),
-    "credit_ledger": frozenset({"id", "workspace_id", "meter", "idempotency_key", "amount", "balance_after"}),
-    "payment_orders": frozenset({"id", "workspace_id", "user_id", "request_key", "provider_payment_id", "credits", "status", "kind", "product", "cancelled_at", "cancellation_reason"}),
+    "usage_events": frozenset({"id", "workspace_id", "meter", "message_id", "tokens", "credits", "credits_per_cny", "status", "pricing"}),
+    "credit_ledger": frozenset({"id", "workspace_id", "meter", "idempotency_key", "amount", "balance_after", "credits_per_cny"}),
+    "payment_orders": frozenset({"id", "workspace_id", "user_id", "request_key", "provider_payment_id", "credits", "credits_per_cny", "status", "kind", "product", "cancelled_at", "cancellation_reason"}),
     "billing_subscriptions": frozenset({"id", "order_id", "workspace_id", "plan_id", "cycle", "plan", "starts_at", "ends_at", "cancelled_at"}),
     "payment_order_requests": frozenset({"workspace_id", "request_key", "order_id"}),
     "sessions": frozenset({"tool_exposure_state", "quality", "metadata", "api_key_id", "light_production"}),

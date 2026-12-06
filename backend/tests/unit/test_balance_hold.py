@@ -23,6 +23,9 @@ from db.models.video_job import VideoJob
 from tests.unit.test_v1_routes import default_config, seed_scope  # noqa: F401
 
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 async def _session(balance: str) -> tuple[str, str, str]:
     from session import session as session_mod
 

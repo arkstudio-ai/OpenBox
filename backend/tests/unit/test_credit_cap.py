@@ -16,6 +16,9 @@ from db.models.video_job import VideoJob
 from tests.unit.test_v1_routes import _session, client, default_config, key_identity, seed_scope  # noqa: F401
 
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 def test_parse_max_credits():
     assert credit_cap.parse_max_credits(None) is None
     assert credit_cap.parse_max_credits("30") == Decimal("30")

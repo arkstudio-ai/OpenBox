@@ -352,6 +352,7 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
                                         'max': formatFen(
                                           catalog.topup.maxAmountFen,
                                         ),
+                                        'rate': catalog.topup.creditsPerYuan,
                                       },
                                     ),
                                     style: TextStyle(

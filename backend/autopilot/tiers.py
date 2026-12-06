@@ -52,8 +52,11 @@ def minimum_credits_per_video(key: str) -> Decimal:
     Used to reject a template whose cap can never produce a single video.
     Falls back to 1 credit when the tier has no verified price yet.
     """
-    gen = reference_price(key) or Decimal("1")
-    return (gen + Decimal("0.18")).quantize(Decimal("0.01"))
+    from billing.denomination import video_ratio
+
+    ratio = video_ratio()
+    gen = reference_price(key) or ratio
+    return ((gen / ratio + Decimal("0.18")).quantize(Decimal("0.01"))) * ratio
 
 
 def describe_tiers() -> list[dict]:

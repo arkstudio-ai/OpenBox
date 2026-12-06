@@ -10,6 +10,7 @@ from db.base import Base, JSONType
 from core.identifier import ascending
 
 CREDITS = Numeric(28, 12)
+DENOMINATION = Numeric(16, 0)
 
 
 class CreditBalance(Base):
@@ -40,6 +41,7 @@ class UsageEvent(Base):
     # admin rule). NULL = no cost basis existed when the row was written, not 0;
     # rows from before the basis existed are never backfilled.
     cost_credits: Mapped[Decimal | None] = mapped_column(CREDITS, nullable=True)
+    credits_per_cny: Mapped[Decimal] = mapped_column(DENOMINATION, nullable=False, server_default="1")
     # charged | shadow | historical | unpriced. NULL price never means free.
     status: Mapped[str] = mapped_column(String(24), nullable=False)
     pricing: Mapped[dict] = mapped_column(JSONType, nullable=False)
@@ -97,6 +99,7 @@ class CreditLedger(Base):
     amount: Mapped[Decimal] = mapped_column(CREDITS, nullable=False)
     meter: Mapped[Meter] = mapped_column(String(5), nullable=False, default=VIDEO, server_default=VIDEO)
     balance_after: Mapped[Decimal] = mapped_column(CREDITS, nullable=False)
+    credits_per_cny: Mapped[Decimal] = mapped_column(DENOMINATION, nullable=False, server_default="1")
     reference_id: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(nullable=False)
     __table_args__ = (
@@ -117,6 +120,7 @@ class PaymentOrder(Base):
     kind: Mapped[str] = mapped_column(String(24), nullable=False, default="topup", server_default="topup")
     product: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
     credits: Mapped[Decimal] = mapped_column(CREDITS, nullable=False)
+    credits_per_cny: Mapped[Decimal] = mapped_column(DENOMINATION, nullable=False, server_default="1")
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending")
     checkout_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     provider_order_id: Mapped[str | None] = mapped_column(String(160), nullable=True)

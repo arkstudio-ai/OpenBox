@@ -54,14 +54,14 @@
     "queued": "Upcoming plans",
     "scheduled": "{{name}} · starts {{date}}",
     "extraCredits": "Additional credits",
-    "topupRate": "¥1 = 1 credit",
+    "topupRate": "¥1 = {{rate}} credits",
     "rulesTitle": "Credit plan rules",
     "rules": {
       "periods": "Free credits are granted once per Beijing calendar week, starting Monday. Paid credits are granted once per Beijing calendar month.",
       "yearly": "Yearly plans are paid upfront, with credits still granted monthly. The amount due is shown on the selected plan.",
       "balance": "The current allowance is added on your first visit or use in that period. Missed periods are not backfilled; credited balances carry over.",
       "renewal": "Plans renew manually without automatic charges. Additional purchases start after the term already purchased; Free resumes when paid terms end.",
-      "topup": "An active paid plan is required for additional purchases of ¥{{min}}–¥{{max}}. ¥1 adds 1 credit without changing the plan or its expiry date."
+      "topup": "An active paid plan is required for additional purchases of ¥{{min}}–¥{{max}}. ¥1 adds {{rate}} credits without changing the plan or its expiry date."
     }
   },
   "usage": {
@@ -83,7 +83,7 @@
     "loadError": "Unable to load credits and usage",
     "retry": "Retry",
     "providerError": "Unable to load payment channels. Refresh to retry.",
-    "topUpPoints": "Credits to add",
+    "topUpPoints": "Top-up amount",
     "paymentChannel": "Payment channel",
     "topUp": "Add credits",
     "creatingOrder": "Creating…",

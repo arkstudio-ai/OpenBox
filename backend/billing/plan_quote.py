@@ -35,6 +35,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from billing.denomination import ONE, snapshot_ratio, video_ratio
+
 log = logging.getLogger(__name__)
 
 KINDS = ("generation", "transcribe", "compose")
@@ -152,8 +154,10 @@ async def price_items(session_id: str, items: list[PlanItem]) -> list[dict]:
         row = {"kind": item.kind, "shot": item.shot, "model": model, "resolution": resolution,
                "seconds": item.seconds, "credits": _text(price.credits), **{k: v for k, v in unit.items() if v is not None}}
         claimed = _decimal(item.claimed_credits)
-        if claimed is not None and claimed != price.credits:
-            row["claimed_credits"] = _text(claimed)
+        if claimed is not None:
+            absolute = claimed * video_ratio() if getattr(session, "api_key_id", None) else claimed
+            if absolute != price.credits:
+                row["claimed_credits"] = _text(absolute)
         priced.append(row)
     if reasons:
         raise PlanUnpriced(reasons)
@@ -174,7 +178,8 @@ async def register(session_id: str, items: list[PlanItem]) -> dict:
     from db.models.session import Session
 
     priced = await price_items(session_id, items)
-    plan = {"total": _text(total_of(priced)), "items": priced, "created_at": _now_iso(), "confirmed_at": None}
+    plan = {"total": _text(total_of(priced)), "items": priced, "created_at": _now_iso(), "confirmed_at": None,
+            "credits_per_cny": str(video_ratio())}
     async with get_db_session() as db:
         await db.execute(update(Session).where(Session.id == session_id).values({Session.plan_quote: plan}))
     return await assess(session_id, plan)
@@ -217,7 +222,18 @@ async def assess(session_id: str, plan: dict | None = None) -> dict | None:
     plan = plan if plan is not None else plan_of(row)
     if plan is None or row is None:
         return None
-    total = Decimal(plan["total"])
+    basis = snapshot_ratio(plan)
+    active_ratio = video_ratio()
+    public_ratio = ONE if getattr(row, "api_key_id", None) else active_ratio
+    total_cny = Decimal(plan["total"]) / basis
+    total = total_cny * public_ratio
+    items = []
+    for saved in plan["items"]:
+        item = dict(saved)
+        for key in ("credits", "claimed_credits"):
+            if key in item:
+                item[key] = _text(Decimal(item[key]) * public_ratio / basis)
+        items.append(item)
     cap = getattr(row, "credit_cap", None)
     exceeds_cap = False
     cap_block = None
@@ -225,17 +241,17 @@ async def assess(session_id: str, plan: dict | None = None) -> dict | None:
         limit = Decimal(cap["max"])
         settled, in_flight = await credit_cap.spent_breakdown(row.id, datetime.fromisoformat(cap["since"]))
         spent = settled + in_flight
-        exceeds_cap = spent + total > limit
+        exceeds_cap = spent + total_cny > limit
         cap_block = {"max_credits": _text(limit), "spent": _text(spent), "remaining": _text(max(Decimal(0), limit - spent))}
     available = None
     balance_sufficient = True
     shortfall = Decimal(0)
     if billing_mode() == "enforce":
-        available = await _balance(row.workspace_id)
+        available = await _balance(row.workspace_id) * public_ratio / active_ratio
         balance_sufficient = available >= total
         shortfall = max(Decimal(0), total - available)
     return {
-        "total": _text(total), "items": list(plan["items"]),
+        "total": _text(total), "items": items,
         "exceeds_cap": exceeds_cap, "credit_cap": cap_block,
         "balance_sufficient": balance_sufficient,
         "available": _text(available) if available is not None else None,
@@ -308,11 +324,13 @@ async def gate_answer(session_id: str, questions: list, answers: list | None) ->
     if plan is None:
         log.warning("plan gate: session %s confirmed a plan_confirm card without a registered plan", session_id)
         return None
-    total = Decimal(plan["total"])
+    ratio = video_ratio()
+    total = Decimal(plan["total"]) * ratio / snapshot_ratio(plan)
     if billing_mode() == "enforce":
         available = await _balance(row.workspace_id)
         if available < total:
-            raise PlanInsufficientCredits(required=total, available=available)
+            display_ratio = ratio if getattr(row, "api_key_id", None) else ONE
+            raise PlanInsufficientCredits(required=total / display_ratio, available=available / display_ratio)
     await credit_cap.guard(session_id, step="plan", credits=total, note="plan confirmation")
     return plan
 

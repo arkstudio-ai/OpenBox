@@ -13,6 +13,7 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
+from billing.denomination import video_ratio
 from core.log import create_logger
 
 log = create_logger(__name__)
@@ -36,7 +37,8 @@ async def grant_signup_gift(workspace_id: str, user_id: str) -> Decimal | None:
     from db.base import get_db_session
     from db.models.billing import CreditLedger
 
-    credits = plan_catalog().plan("free").signup_gift_credits
+    ratio = video_ratio()
+    credits = plan_catalog().plan("free").signup_gift_credits * ratio
     if credits is None or credits <= 0:
         return None
     key = _grant_key(workspace_id)
@@ -44,7 +46,7 @@ async def grant_signup_gift(workspace_id: str, user_id: str) -> Decimal | None:
         account = await lock_balance(db, workspace_id)
         if await db.scalar(select(CreditLedger.id).where(CreditLedger.idempotency_key == key)):
             return None
-        post_ledger(db, account, amount=credits, kind=KIND, reference_id=user_id[:64], key=key)
+        post_ledger(db, account, amount=credits, kind=KIND, reference_id=user_id[:64], key=key, ratio=ratio)
         await db.flush()
     return credits
 
@@ -80,7 +82,8 @@ async def ensure_first_video_credits(workspace_id: str, user_id: str, required: 
             return None
         if await db.scalar(select(CreditLedger.id).where(CreditLedger.idempotency_key == key)):
             return None
-        shortfall = (Decimal(required) - account.balance).quantize(PRECISION)
-        post_ledger(db, account, amount=shortfall, kind=KIND, reference_id=user_id[:64], key=key)
+        ratio = video_ratio()
+        shortfall = ((Decimal(required) - account.balance) / ratio).quantize(PRECISION) * ratio
+        post_ledger(db, account, amount=shortfall, kind=KIND, reference_id=user_id[:64], key=key, ratio=ratio)
         await db.flush()
     return shortfall

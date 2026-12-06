@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from billing.denomination import video_ratio
 from billing.meter import VIDEO, Meter
 from billing.plans import Plan, plan_catalog
 from billing.service import BillingError, now, post_ledger
@@ -63,7 +64,8 @@ async def ensure_period_allowance(db: AsyncSession, account: CreditBalance, at: 
     key = f"allowance:{account.workspace_id}:{plan.id}:{start.astimezone(CHINA).date()}"
     if await db.scalar(select(CreditLedger.id).where(CreditLedger.idempotency_key == key)):
         return
-    post_ledger(db, account, amount=plan.credits, kind="allowance",
+    ratio = video_ratio()
+    post_ledger(db, account, amount=plan.credits * ratio, kind="allowance", ratio=ratio,
                 reference_id=subscription.id if subscription else "free", key=key, meter=meter)
     # Repeated calls in this transaction must see the grant even with autoflush disabled.
     await db.flush()
@@ -107,7 +109,7 @@ async def subscription_view(db: AsyncSession, account: CreditBalance, can_manage
     return {"plan_id": plan.id, "cycle": active.cycle if active else None,
             "starts_at": utc(active.starts_at) if active else None,
             "ends_at": utc(active.ends_at) if active else None,
-            "credits": str(plan.credits), "credit_period": plan.credit_period,
+            "credits": str(plan.credits * video_ratio()), "credit_period": plan.credit_period,
             "next_grant_at": min(next_grant, utc(active.ends_at)) if active else next_grant,
             "topup_allowed": active is not None, "can_manage": can_manage,
             "queued": [view(entry) for entry in queued]}

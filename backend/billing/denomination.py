@@ -1,0 +1,53 @@
+"""Convert between video credits and the CNY amounts in price lists and /v1."""
+
+from dataclasses import replace
+from decimal import Decimal, InvalidOperation
+
+ONE = Decimal(1)
+
+
+def read_ratio(value) -> Decimal:
+    try:
+        ratio = Decimal(str(value))
+    except InvalidOperation:
+        raise ValueError("Video credit denomination must be a positive integer") from None
+    if not ratio.is_finite() or ratio <= 0 or ratio != ratio.to_integral_value():
+        raise ValueError("Video credit denomination must be a positive integer")
+    return ratio
+
+
+def video_ratio(rates: dict | None = None) -> Decimal:
+    if rates is None:
+        from billing.pricing import base_catalogue
+        rates = base_catalogue()
+    return read_ratio(rates.get("credits_per_cny", ONE))
+
+
+def snapshot_ratio(snapshot: dict | None) -> Decimal:
+    return read_ratio((snapshot or {}).get("credits_per_cny", ONE))
+
+
+def video_quote(price, ratio: Decimal):
+    """Convert a CNY quote to video credits, leaving costs and rate fields in CNY."""
+    return replace(price, credits=price.credits * ratio if price.credits is not None else None,
+                   snapshot={**price.snapshot, "credits_per_cny": str(ratio)})
+
+
+def rebase_video_quote(price, ratio: Decimal):
+    original = snapshot_ratio(price.snapshot)
+    if ratio == original:
+        return price
+    amount = price.credits / original if price.credits is not None else None
+    return video_quote(replace(price, credits=amount), ratio)
+
+
+def check_deployment_denomination() -> None:
+    from billing.plans import plan_catalog
+    from billing.pricing import bundled_catalogue
+
+    installed_ratio = video_ratio(bundled_catalogue())
+    if video_ratio() != installed_ratio or read_ratio(plan_catalog().topup.credits_per_yuan) != installed_ratio:
+        raise RuntimeError(
+            f"Video balances use {installed_ratio} credits per CNY. Configure matching "
+            "credits_per_cny in BILLING_RATES_FILE and topup.credits_per_yuan in BILLING_PLANS_FILE."
+        )

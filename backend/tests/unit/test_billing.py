@@ -28,6 +28,9 @@ from session.session import create_session
 from tool.tool import ToolContext
 
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 def test_official_prices_and_exact_single_token():
     assert quote("openai/gpt-5.6-luna", normalize_usage({"input": 1})).credits == Decimal("0.0000002")
     assert quote("proxy/qwen3.8-flash", normalize_usage({"input": 1_000_000, "output": 1_000_000})).credits == Decimal("6.0")  # T1 快速档 1.4 + 4.6

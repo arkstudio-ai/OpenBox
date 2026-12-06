@@ -22,6 +22,9 @@ from tool.tool import ToolContext
 from video import ready, shot_review as review
 
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 async def production():
     uid = uuid4().hex
     user = await PgUserRepo().create(id=uid, username="rv" + uid[:10], password_hash=None)

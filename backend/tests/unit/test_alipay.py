@@ -25,6 +25,9 @@ from db.models.billing import CreditBalance, CreditLedger, PaymentOrder
 from db.repository.user_repo import PgUserRepo
 
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 @pytest.fixture
 def alipay(monkeypatch, tmp_path):
     app_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)

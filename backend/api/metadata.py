@@ -194,7 +194,7 @@ def _model_tiers(config) -> dict:
         for res in resolutions:
             quote = quote_generation(row.model_for(res), res, 1.0, rates=rates)
             if quote.credits is not None:
-                prices[res] = quote.snapshot["per_second"]
+                prices[res] = format(quote.credits.normalize(), "f")
                 currency = quote.snapshot.get("currency", currency)
         video.append({
             "tier": row.tier,

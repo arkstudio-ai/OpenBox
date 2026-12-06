@@ -17,6 +17,9 @@ from tool import video_production as vp
 from tool.tool import ToolContext
 
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 async def _platform_session(uid: str, wid: str, *, model: str = "wan3.0-video", resolution: str = "1080p") -> str:
     """A web session (no API key): priced from the platform rate card."""
     from session import session as session_mod

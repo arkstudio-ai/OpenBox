@@ -5,6 +5,11 @@ from voice.meter import PRICE_DATE, RATES, CallMeter, usage_tokens
 from voice.meter import call_prices
 from voice.models import AUDIO_MODEL
 
+import pytest
+
+
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
 USAGE = {"input_tokens": 1230, "output_tokens": 128,
          "input_tokens_details": {"text_tokens": 1195, "audio_tokens": 35},
          "output_tokens_details": {"text_tokens": 20, "audio_tokens": 108}}

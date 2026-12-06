@@ -60,7 +60,7 @@ class _VoiceCostSheet extends ConsumerWidget {
     final i18n = ref.watch(i18nProvider);
     final call = ref.watch(voiceCallControllerProvider);
     final cost = call.end?.cost ?? call.cost ?? const VoiceCost();
-    // Calls are paid in credits (1 credit = 1 yuan): the meter's yuan show as credits.
+    // The server sends CNY amounts and the active video credit rate.
     String yuan(double value) =>
         i18n.t('voice:cost.credits', vars: {'amount': formatYuan(value)});
     final notes = [
@@ -81,7 +81,7 @@ class _VoiceCostSheet extends ConsumerWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              yuan(cost.totalYuan),
+              yuan(cost.totalCredits),
               style: TextStyle(
                 fontSize: FontSizes.xl3,
                 fontWeight: FontWeight.w600,
@@ -103,7 +103,7 @@ class _VoiceCostSheet extends ConsumerWidget {
                       ),
                     ),
                     Text(
-                      yuan(cost.costsYuan[part] ?? 0),
+                      yuan(cost.creditsFor(part)),
                       style: TextStyle(
                         fontSize: FontSizes.md,
                         color: t.ink,

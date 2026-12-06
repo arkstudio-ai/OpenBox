@@ -4,6 +4,7 @@ import { formatAmount, formatClock } from "@/shared/lib/format"
 import { paths } from "@/shared/router/paths"
 import { END_COPY, ERROR_COPY } from "../constants/copy"
 import type { CallEnd } from "../lib/types"
+import { videoCredits } from "./CostTag"
 import { VoiceOrb } from "./VoiceOrb"
 
 export interface VoiceCallEndedProps {
@@ -20,7 +21,7 @@ export function VoiceCallEnded({ ended, onRedial, onClose }: VoiceCallEndedProps
   const detail = ended.errorMessage ?? (ended.errorKey ? t(ERROR_COPY[ended.errorKey]) : null)
   const facts = [
     ended.durationSeconds > 0 ? t("ended.duration", { duration: formatClock(ended.durationSeconds) }) : null,
-    ended.cost ? t("ended.cost", { yuan: formatAmount(ended.cost.total_yuan, 4) }) : null,
+    ended.cost ? t("ended.cost", { yuan: formatAmount(videoCredits(ended.cost, ended.cost.total_yuan), 4) }) : null,
   ].filter((fact) => fact !== null)
   return (
     <div className="bg-card border-hair shadow-pop w-75 rounded-2xl border p-3.5">

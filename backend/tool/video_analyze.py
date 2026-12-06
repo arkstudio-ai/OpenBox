@@ -21,12 +21,14 @@ import math
 import re
 import shlex
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Callable, Literal
 from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, Field, model_validator
 
 from core.log import create_logger
+from billing.denomination import video_ratio
 from tool.tool import ToolContext, ToolResult, define_tool
 from video.analysis import (
     PROMPT,
@@ -506,7 +508,7 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
 
         # Analysis ≈ one STT minute (0.05) + a vision call (~0.10): reserve against an
         # autopilot run's cap before spending anything.
-        _autopilot.guard_paid_step(ctx.session_id, kind="analysis", credits="0.15", note=f"analyze {seed[:60]}")
+        _autopilot.guard_paid_step(ctx.session_id, kind="analysis", credits=Decimal("0.15") * video_ratio(), note=f"analyze {seed[:60]}")
     except _autopilot.BudgetStop as exc:
         await vp._update_job(job.id, status="failed", error=f"budget stop: {exc}", completed_at=datetime.now(timezone.utc))
         return ToolResult(title="Analysis refused", output=str(exc), metadata={"job_id": job.id, "status": "failed", "budget_stop": True})
@@ -672,7 +674,7 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
         from autopilot import ledger as _autopilot
 
         # One vision call, no STT: reserve less than a full analysis.
-        _autopilot.guard_paid_step(ctx.session_id, kind="analysis", credits="0.10", note=f"screen_text {seed[:60]}")
+        _autopilot.guard_paid_step(ctx.session_id, kind="analysis", credits=Decimal("0.10") * video_ratio(), note=f"screen_text {seed[:60]}")
     except _autopilot.BudgetStop as exc:
         await vp._update_job(job.id, status="failed", error=f"budget stop: {exc}", completed_at=datetime.now(timezone.utc))
         return ToolResult(title="Screen text check refused", output=str(exc), metadata={"job_id": job.id, "status": "failed", "budget_stop": True})

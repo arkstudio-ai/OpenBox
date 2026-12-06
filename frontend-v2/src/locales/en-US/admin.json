@@ -74,6 +74,7 @@
     "title": "Admin console"
   },
   "nav": {
+    "resellers": "Resellers",
     "accounts": "Account lookup",
     "fleet": "Fleet",
     "skills": "Skills",
@@ -85,6 +86,10 @@
     "pricing": "Pricing"
   },
   "section": {
+    "resellers": {
+      "title": "Resellers",
+      "subtitle": "Manage contracts, commissions, statements and refunds."
+    },
     "accounts": {"title": "Account lookup", "subtitle": "Find an account by phone number or email."},
     "fleet": {
       "title": "Fleet management",

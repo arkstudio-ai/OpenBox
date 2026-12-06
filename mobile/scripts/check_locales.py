@@ -32,7 +32,7 @@ MOBILE = ROOT / "mobile/assets/locales"
 MOBILE_ONLY = ROOT / "mobile/assets/locales-mobile"
 I18N_DART = ROOT / "mobile/lib/shared/i18n/i18n.dart"
 
-WEB_ONLY = {"admin-trajectories", "admin-pricing", "companion", "reseller"}
+WEB_ONLY = {"admin-trajectories", "admin-pricing", "admin-resellers", "companion", "reseller"}
 BASE, ZH, VI = "en-US", "zh-CN", "vi-VN"
 OPTIONAL_LANGS = {VI}
 # Pre-existing web->mobile drift on light-mode (found when this gate was added).

@@ -69,6 +69,11 @@ class ResellerMemberCreate(BaseModel):
     max_discount_bps: int = Field(default=0, strict=True, ge=0, le=10000)
 
 
+class ResellerTermination(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    expected_customers: int = Field(ge=0)
+
+
 class ResellerCouponCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -117,6 +122,24 @@ def _is_unique_conflict(error: IntegrityError) -> bool:
     original = error.orig
     return (getattr(original, "sqlstate", None) == "23505"
             or getattr(original, "sqlite_errorcode", None) == SQLITE_CONSTRAINT_UNIQUE)
+
+
+@router.get("")
+async def list_resellers(page: int = Query(1, ge=1, le=100000), page_size: int = Query(30, ge=1, le=100),
+                         q: str = Query("", max_length=128)):
+    scope = [Reseller.name.icontains(q.strip(), autoescape=True)] if q.strip() else []
+    async with get_db_session() as db:
+        total = await db.scalar(select(func.count()).select_from(Reseller).where(*scope))
+        customers = (select(func.count()).select_from(ResellerCustomer).where(
+            ResellerCustomer.reseller_id == Reseller.id, ResellerCustomer.released_at.is_(None),
+        ).correlate(Reseller).scalar_subquery())
+        rows = await db.execute(select(Reseller, customers).where(*scope)
+            .order_by(Reseller.created_at.desc(), Reseller.id.desc())
+            .offset((page - 1) * page_size).limit(page_size))
+        return {"items": [{"id": row.id, "name": row.name, "status": row.status,
+                           "contract_starts_at": row.contract_starts_at, "contract_ends_at": row.contract_ends_at,
+                           "active_customers": count} for row, count in rows],
+                "total": total, "page": page, "page_size": page_size}
 
 
 @router.post("", status_code=201)
@@ -194,17 +217,33 @@ async def create_reseller_coupon(
             "status": "active", **fields}
 
 
+@router.get("/{reseller_id}/termination-preview")
+async def termination_preview(reseller_id: Identifier):
+    async with get_db_session() as db:
+        reseller = await db.get(Reseller, reseller_id)
+        if reseller is None:
+            raise HTTPException(404, detail={"code": "RESELLER_NOT_FOUND"})
+        count = await db.scalar(select(func.count()).select_from(ResellerCustomer).where(
+            ResellerCustomer.reseller_id == reseller_id, ResellerCustomer.released_at.is_(None),
+        ))
+        return {"id": reseller.id, "name": reseller.name, "status": reseller.status,
+                "affected_customers": count}
+
+
 @router.post("/{reseller_id}/terminate")
-async def terminate_reseller(reseller_id: Identifier, request: Request, admin: dict = Depends(require_admin)):
-    at = datetime.now(timezone.utc)
+async def terminate_reseller(reseller_id: Identifier, request: Request, body: ResellerTermination | None = None,
+                             admin: dict = Depends(require_admin)):
     async with get_db_session() as db:
         reseller = await db.get(Reseller, reseller_id, with_for_update=True)
         if reseller is None:
             raise HTTPException(404, detail={"code": "RESELLER_NOT_FOUND"})
-        released = await db.execute(update(ResellerCustomer).where(
-            ResellerCustomer.reseller_id == reseller_id, ResellerCustomer.released_at.is_(None),
-        ).values(released_at=at))
+        criteria = (ResellerCustomer.reseller_id == reseller_id, ResellerCustomer.released_at.is_(None))
+        at = datetime.now(timezone.utc)
+        released = await db.execute(update(ResellerCustomer).where(*criteria).values(released_at=at))
         affected = released.rowcount
+        if body is not None and affected != body.expected_customers:
+            raise HTTPException(409, detail={"code": "RESELLER_TERMINATION_CHANGED",
+                                             "affected_customers": affected})
         if reseller.status != "terminated" or affected:
             reseller.status, reseller.updated_at = "terminated", at
             _audit(db, request, admin["user_id"], "reseller", reseller_id,

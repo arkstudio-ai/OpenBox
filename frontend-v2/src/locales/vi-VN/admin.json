@@ -74,6 +74,7 @@
     "title": "Trang quản trị"
   },
   "nav": {
+    "resellers": "Nhà bán lại",
     "accounts": "Tra cứu tài khoản",
     "fleet": "Đội máy",
     "skills": "Kỹ năng",
@@ -85,6 +86,10 @@
     "pricing": "Giá mô hình"
   },
   "section": {
+    "resellers": {
+      "title": "Nhà bán lại",
+      "subtitle": "Quản lý hợp đồng, hoa hồng, đối soát và hoàn tiền."
+    },
     "accounts": {"title": "Tra cứu tài khoản", "subtitle": "Tìm tài khoản theo số điện thoại hoặc email."},
     "fleet": {
       "title": "Quản lý đội máy",

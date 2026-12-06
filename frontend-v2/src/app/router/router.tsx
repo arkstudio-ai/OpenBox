@@ -34,6 +34,7 @@ const AdminAccountsRoute = lazy(() => import("@/routes/admin/AdminAccountsRoute"
 const AdminFleetRoute = lazy(() => import("@/routes/admin/AdminFleetRoute"))
 const AdminSkillsRoute = lazy(() => import("@/routes/admin/AdminSkillsRoute"))
 const AdminBillingRoute = lazy(() => import("@/routes/admin/AdminBillingRoute"))
+const AdminResellersRoute = lazy(() => import("@/routes/admin/AdminResellersRoute"))
 const AdminPricingRoute = lazy(() => import("@/routes/admin/AdminPricingRoute"))
 const AdminExamplesRoute = lazy(() => import("@/routes/admin/AdminExamplesRoute"))
 const AdminWorkspaceRoute = lazy(() => import("@/routes/admin/AdminWorkspaceRoute"))
@@ -123,6 +124,7 @@ export const router = createBrowserRouter([
               // so the file reads the way it resolves.
               { path: routePatterns.adminWorkspace, element: <AdminWorkspaceRoute /> },
               { path: routePatterns.adminBilling, element: <AdminBillingRoute /> },
+              { path: routePatterns.adminResellers, element: <AdminResellersRoute /> },
               { path: routePatterns.adminPricing, element: <AdminPricingRoute /> },
               { path: routePatterns.adminExamples, element: <AdminExamplesRoute /> },
               { path: routePatterns.adminTrajectories, element: <AdminTrajectoriesRoute /> },

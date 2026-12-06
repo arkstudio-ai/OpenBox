@@ -74,6 +74,7 @@
     "title": "超管系统"
   },
   "nav": {
+    "resellers": "服务商管理",
     "accounts": "账号查询",
     "fleet": "舰队管理",
     "skills": "技能管理",
@@ -85,6 +86,10 @@
     "pricing": "模型定价"
   },
   "section": {
+    "resellers": {
+      "title": "服务商管理",
+      "subtitle": "管理合同、分润、月结和退款。"
+    },
     "accounts": {"title": "账号查询", "subtitle": "按手机号或邮箱定位账号。"},
     "fleet": {
       "title": "舰队管理",

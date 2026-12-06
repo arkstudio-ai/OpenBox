@@ -7,6 +7,7 @@ import { MemoryPauseToggle } from "@/features/memory"
 import { useInboxLiveEvents } from "@/features/inbox"
 import { AssistantTopbarActions, QuestionDock, useAssistantSidebarUnread, useSessionQuery } from "@/features/chat"
 import { useResourceMention } from "@/features/resources"
+import { WorkspaceCreditStatus } from "@/features/billing/components/WorkspaceCreditStatus"
 import { VoiceCallDock, useVoiceView } from "@/features/voice"
 import { AssistantFloatingEntry } from "./AssistantFloatingEntry"
 import { AssistantPageActions } from "./AssistantPageActions"
@@ -122,12 +123,7 @@ export default function WorkspaceLayout() {
   return (
     <div className="bg-bg text-ink flex h-screen overflow-hidden">
       {!isObservation && ownSessionReady && <ChatRealtime surface={isAssistant ? "assistant" : "workspace"} />}
-      {/* The credit balance read settles the viewer's billing period server-side,
-          so the trajectory viewer keeps opting out even though a takeover page
-          renders no sidebar at all today. */}
-      {!takeover && (
-        <Sidebar assistantUnread={assistantUnread} showCredits={!isObservation} />
-      )}
+      {!takeover && <Sidebar assistantUnread={assistantUnread} />}
       {!isObservation && !isAssistant && ownSessionReady && (
         <Suspense fallback={null}>
           <DesktopActivationDialog />
@@ -139,9 +135,13 @@ export default function WorkspaceLayout() {
           !takeover && !isBilling && "md:min-w-105",
         )}
       >
+        {/* Billing reads settle the viewer's allowance. Admin views stay observational. */}
         <Topbar
           panelOpen={panelOpen}
           onTogglePanel={togglePanel}
+          credits={!isObservation && !isAdmin && ownSessionReady && (
+            <Suspense fallback={null}><WorkspaceCreditStatus /></Suspense>
+          )}
           actions={
             // Own boundaries: the voice and chat namespaces may still be loading.
             isAssistant && (

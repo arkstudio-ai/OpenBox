@@ -4,10 +4,14 @@
 import i18n from "i18next"
 import { initReactI18next } from "react-i18next"
 
-export const SUPPORTED_LANGS = ["zh-CN", "en-US"] as const
+export const SUPPORTED_LANGS = ["zh-CN", "en-US", "vi-VN"] as const
 export type AppLanguage = (typeof SUPPORTED_LANGS)[number]
 
 const LANG_KEY = "bossip:lang"
+
+export function isAppLanguage(value: unknown): value is AppLanguage {
+  return typeof value === "string" && (SUPPORTED_LANGS as readonly string[]).includes(value)
+}
 
 const commonModules = import.meta.glob<Record<string, unknown>>("../../locales/*/common.json", {
   eager: true,
@@ -41,8 +45,11 @@ const lazyBackend = {
 
 export function detectInitialLanguage(): AppLanguage {
   const stored = localStorage.getItem(LANG_KEY)
-  if (stored === "zh-CN" || stored === "en-US") return stored
-  return navigator.language.toLowerCase().startsWith("zh") ? "zh-CN" : "en-US"
+  if (isAppLanguage(stored)) return stored
+  const browserLanguage = navigator.language.toLowerCase().split("-")[0]
+  if (browserLanguage === "zh") return "zh-CN"
+  if (browserLanguage === "vi") return "vi-VN"
+  return "en-US"
 }
 
 export function persistLanguage(lang: AppLanguage): void {

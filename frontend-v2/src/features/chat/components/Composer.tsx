@@ -11,6 +11,8 @@ import {
 import { useTranslation } from "react-i18next"
 import { ArrowUp, Square } from "lucide-react"
 import { cn } from "@/shared/lib/cn"
+import { useCreditBalance } from "@/shared/api/billing"
+import { GptQuotaStatus, gptQuotaExhausted } from "@/shared/ui/GptQuotaStatus"
 import { toast } from "@/shared/ui/Toast"
 import { useConfigQuery } from "../api/config"
 import { useComposerAttachments } from "../hooks/useComposerAttachments"
@@ -39,10 +41,6 @@ import type { MentionScope } from "../hooks/useMentionMenu"
 
 export interface ComposerSubmit {
   voiceMessage?: RecordedVoice
-  model?: string
-  modelSelected?: boolean
-  /** Reasoning strength for the chat model; null returns to its default. */
-  variant?: string | null
   /** Video model, only when the user actually picked one this turn. */
   videoModel?: string
   videoResolution?: string
@@ -66,11 +64,6 @@ interface Props {
   /** A task's own conversation (the work): the placeholder says what typing here does. */
   room?: boolean
   autoFocus?: boolean
-  /** The model this conversation last used. Each session carries its own, so
-   *  reopening one restores that choice rather than the global default. */
-  sessionModel?: string
-  /** The reasoning strength persisted on this conversation. */
-  sessionVariant?: string | null
   /** Changes when the user moves to another conversation, which resets the
    *  picker — an unsent choice belongs to the chat it was made in. */
   draftKey?: string
@@ -163,8 +156,6 @@ export function Composer({
   room = false,
   autoFocus,
   mentionSlot,
-  sessionModel,
-  sessionVariant,
   sessionVideoModel,
   sessionVideoResolution,
   draftKey,
@@ -180,6 +171,8 @@ export function Composer({
 }: Props) {
   const { t } = useTranslation("chat")
   const { data: config } = useConfigQuery()
+  const { data: balance } = useCreditBalance()
+  const quotaBlocked = gptQuotaExhausted(balance?.gpt_quota, balance?.mode)
   const [text, setText] = useState("")
   const [caret, setCaret] = useState(0)
   const taRef = useRef<HTMLTextAreaElement>(null)
@@ -191,14 +184,13 @@ export function Composer({
 
   const choices = useComposerModels({
     config,
-    sessionModel,
-    sessionVariant,
     sessionVideoModel,
     sessionVideoResolution,
     sessionKey,
   })
-  const { models, video, reasoning } = choices
-  const { activeId } = choices.chat
+  const { video } = choices
+  const models = config?.models
+  const activeId = config?.default_model
 
   const pickFiles = (files: File[]) => {
     const ok = files.filter((f) => {
@@ -258,21 +250,18 @@ export function Composer({
   }, [externalDraft])
 
   const hasAttachments = attachments.items.length > 0
-  const canSend = canSubmitText(text, attachments.items.length, attachments.uploading)
+  const canSend = !quotaBlocked && canSubmitText(text, attachments.items.length, attachments.uploading)
   const showStop = busy && !!onStop
 
   const submitRequest = (request: string, assetIds?: string[]) =>
     onSubmit(request, {
-      model: activeId,
-      modelSelected: !!choices.chat.picked,
-      variant: reasoning.value,
       videoModel: video.pending,
       videoResolution: video.pendingResolution,
       attachments: assetIds,
     })
 
   const suggestionChips = useComposerSuggestions({
-    busy,
+    busy: busy || quotaBlocked,
     draft: text,
     hasAttachments,
     suggestions,
@@ -341,6 +330,11 @@ export function Composer({
       compact ? "px-4 pb-1" : "px-3 pb-[max(0.25rem,env(safe-area-inset-bottom))] sm:px-6.5",
     )}>
       <div className="mx-auto w-full max-w-190">
+        {quotaBlocked && (
+          <div className="mb-2 rounded-lg border border-hair bg-card px-4 py-2">
+            <GptQuotaStatus quota={balance?.gpt_quota} mode={balance?.mode} />
+          </div>
+        )}
         {(suggestionChips.visible || suggestionChips.loading) && (
           <SuggestionDock historyScrollRef={historyScrollRef}>
             <SuggestionChips
@@ -389,9 +383,9 @@ export function Composer({
           </div>
 
           <div className="flex flex-wrap items-center gap-1 px-3">
-            <RecordedVoiceInput draftKey={sessionKey ?? "new"} disabled={hasAttachments}
+            <RecordedVoiceInput draftKey={sessionKey ?? "new"} disabled={hasAttachments || quotaBlocked}
               onSend={(text, voiceMessage) => onSubmit(text, {
-                model: activeId, modelSelected: !!choices.chat.picked, variant: reasoning.value, videoModel: video.pending,
+                videoModel: video.pending,
                 videoResolution: video.pendingResolution, voiceMessage,
               })} />
             <ComposerActions
@@ -405,20 +399,16 @@ export function Composer({
             {!assistant && (
               <ModePicker agents={agents} activeId={sessionAgent} onPick={onPickAgent} disabled={busy} />
             )}
-            {(!assistant || choices.tiers.productChat || choices.tiers.productVideo) &&
-              <ModelControls choices={choices} chatOnly={assistant} />}
+            <span className="flex-1" aria-hidden />
+            <ModelControls choices={choices} chatOnly={assistant} />
             {!assistant && <>
-              {/* Beside the picker on purpose: the window it measures belongs to
-                  the model named next to it, and both change together. */}
               <ContextRing
                 used={contextTokens}
                 limit={modelContextLimit(activeId, models, contextLimit)}
-                compactionThreshold={modelCompactionThreshold(activeId, models, reasoning.activeId)}
+                compactionThreshold={modelCompactionThreshold(activeId, models, "medium")}
               />
               <ShortcutPicker shortcut={shortcut.shortcut} onChange={shortcut.setShortcut} />
             </>}
-            {assistant && <span className="flex-1" aria-hidden />}
-
             <SendButton
               stop={showStop}
               stopTask={stopTask}

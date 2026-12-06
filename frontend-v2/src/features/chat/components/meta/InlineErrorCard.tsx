@@ -11,7 +11,6 @@ import { useApiErrorMessage } from "@/shared/hooks/useApiErrorMessage"
 import { toast } from "@/shared/ui/Toast"
 import { paths } from "@/shared/router/paths"
 import { useDismissFailedTurn, useRegenerate, usePreserveAssistantEvidence } from "../../api/message-actions"
-import { usePickedModel } from "../../stores/model-choice"
 
 /** Both buttons read as one pair: quiet, equal weight, neither the default. */
 const ACTION =
@@ -44,15 +43,12 @@ export function InlineErrorCard({ error, sessionId, messageId, streaming }: Prop
   const { mutate: regenerate, isPending } = useRegenerate(sessionId)
   const { mutate: dismiss, isPending: dismissing } = useDismissFailedTurn(sessionId)
   const errorMessage = useApiErrorMessage()
-  // If the user switched the composer's picker after the failure, retry on
-  // that model. Reusing the one that just failed is the case this button
-  // exists for, and it is the one case where reusing it is useless.
-  const picked = usePickedModel(sessionId)
   const message = extractErrorMessage(error)
   const budgetStopped = error.code === "ASSISTANT_TURN_BUDGET"
   const subscriptionBlocked = error.code === "SANDBOX_SUBSCRIPTION_REQUIRED"
   const desktopUnavailable = error.code === "SANDBOX_NOT_READY"
-  const showGuidance = preserveEvidence && !budgetStopped && !subscriptionBlocked && !desktopUnavailable
+  const quotaStopped = error.code === "GPT_QUOTA_EXHAUSTED"
+  const showGuidance = preserveEvidence && !budgetStopped && !subscriptionBlocked && !desktopUnavailable && !quotaStopped
   // One in flight disables both: the turn is being rewritten either way.
   const busy = isPending || dismissing
 
@@ -81,7 +77,7 @@ export function InlineErrorCard({ error, sessionId, messageId, streaming }: Prop
               disabled={busy}
               onClick={() =>
                 regenerate(
-                  { messageId, model: picked },
+                  { messageId },
                   { onError: (e) => toast("error", errorMessage(e)) },
                 )
               }

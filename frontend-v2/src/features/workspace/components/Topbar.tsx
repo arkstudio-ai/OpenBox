@@ -22,6 +22,7 @@ interface TopbarProps {
   statusSlot?: React.ReactNode
   /** The page's own actions (the assistant's "我的任务"), shown on quiet pages too. */
   actions?: React.ReactNode
+  credits?: React.ReactNode
 }
 
 // Pages whose status widgets would be noise: nothing on them runs.
@@ -47,7 +48,7 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)
 }
 
-export function Topbar({ panelOpen, onTogglePanel, statusSlot, actions }: TopbarProps) {
+export function Topbar({ panelOpen, onTogglePanel, statusSlot, actions, credits }: TopbarProps) {
   const { t } = useTranslation("workspace")
   const navigate = useNavigate()
   const sidebar = useSidebarLayout()
@@ -131,6 +132,7 @@ export function Topbar({ panelOpen, onTogglePanel, statusSlot, actions }: Topbar
       <EnvBadge />
       {!(page && QUIET_PAGES.has(page)) && statusSlot}
       {actions}
+      {credits}
       {session && (
         <button
           type="button"

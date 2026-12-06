@@ -2,13 +2,11 @@ import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Check } from "lucide-react"
 import { useCreatePaymentOrder, usePaymentProviders } from "@/shared/api/billing"
-import type { BillingCycle, BillingPlans, BillingSubscription } from "@/shared/api/billing"
+import type { BillingPlans, BillingSubscription } from "@/shared/api/billing"
 import { formatCredits, formatDateTime, formatNumber } from "@/shared/lib/format"
 import { cn } from "@/shared/lib/cn"
 import { useCheckoutRedirect } from "../hooks/useCheckoutRedirect"
 import { PaymentChannelPicker } from "./PaymentChannelPicker"
-
-const CYCLES = ["monthly", "yearly"] as const
 
 export function PlanOptions({
   catalog,
@@ -18,7 +16,6 @@ export function PlanOptions({
   subscription: BillingSubscription
 }) {
   const { t } = useTranslation("billing")
-  const [cycle, setCycle] = useState<BillingCycle>("monthly")
   const [selectedProvider, setSelectedProvider] = useState("")
   const providers = usePaymentProviders()
   const create = useCreatePaymentOrder()
@@ -38,22 +35,6 @@ export function PlanOptions({
         {channels.length > 0 && (
           <PaymentChannelPicker providers={channels} value={provider} onChange={setSelectedProvider} />
         )}
-        <div className="bg-n200 flex rounded-full p-1" role="group" aria-label={t("plans.cycleLabel")}>
-          {CYCLES.map((value) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={cycle === value}
-              onClick={() => setCycle(value)}
-              className={cn(
-                "rounded-full px-4 py-1.5 text-xs",
-                cycle === value ? "bg-card text-ink shadow-sm" : "text-n600",
-              )}
-            >
-              {t(`plans.cycles.${value}`)}
-            </button>
-          ))}
-        </div>
       </div>
       <div className="grid min-w-0 grid-cols-1 gap-3 @min-[680px]/billing:grid-cols-3">
         {catalog.plans.map((plan) => (
@@ -77,21 +58,23 @@ export function PlanOptions({
             </div>
             <div className="flex flex-wrap items-baseline gap-1">
               <span className="text-3xl font-medium tabular-nums">
-                ¥{formatNumber(plan.prices_fen[cycle] / 100)}
+                ¥{formatNumber(plan.prices_fen.monthly / 100)}
               </span>
-              <span className="text-n600 text-xs">{t(`plans.per.${cycle}`)}</span>
+              {plan.id !== "free" && <span className="text-n600 text-xs">{t("plans.per.monthly")}</span>}
             </div>
             <p className="text-sm font-medium">
-              {t(`plans.allowance.${plan.credit_period}`, { credits: formatCredits(plan.credits) })}
+              {plan.id === "free"
+                ? t("plans.signup", { credits: formatCredits(plan.signup_gift_credits ?? "6600") })
+                : t("plans.allowance.monthly", { credits: formatCredits(plan.credits) })}
             </p>
             <ul className="text-n700 flex flex-1 flex-col gap-2 text-xs">
               <li className="flex items-start gap-2">
                 <Check className="size-3.5 flex-none" />
-                {t("plans.modelUsage")}
+                {t(plan.id === "free" ? "plans.trialGpt" : "plans.weeklyGpt")}
               </li>
               <li className="flex items-start gap-2">
                 <Check className="size-3.5 flex-none" />
-                {t(plan.id === "free" ? "plans.weeklyGrant" : "plans.monthlyGrant")}
+                {plan.id === "free" ? t("plans.completion", { credits: formatCredits("4800") }) : t("plans.cloudDesktop")}
               </li>
               {plan.id !== "free" && (
                 <li className="flex items-start gap-2">
@@ -109,7 +92,7 @@ export function PlanOptions({
               )}
               onClick={() => {
                 if (plan.id === "free") return
-                const params = `${provider}:${plan.id}:${cycle}`
+                const params = `${provider}:${plan.id}`
                 if (attempt.current?.params !== params || create.data?.status === "paid")
                   attempt.current = { params, key: crypto.randomUUID() }
                 const planId = plan.id
@@ -118,7 +101,7 @@ export function PlanOptions({
                   create.mutateAsync({
                     kind: "subscription",
                     plan_id: planId,
-                    cycle,
+                    cycle: "monthly",
                     provider,
                     request_key: requestKey,
                   }),

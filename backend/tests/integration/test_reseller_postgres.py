@@ -12,8 +12,10 @@ import db.base as base
 from core.identifier import generate_id
 from db.models.billing import PaymentOrder
 from db.models.reseller import ResellerCustomer
+from reseller.attribution import AttributionError, checkout_attribution
 from tests.integration.test_billing_postgres import RESELLER_MIGRATION, postgres  # noqa: F401
 from tests.unit.test_admin_resellers import account, client_for, coupon, create_reseller
+from tests.unit.test_reseller_attribution import issue_coupon, new_reseller
 
 
 async def test_existing_order_survives_reseller_migration_round_trip(postgres):
@@ -84,3 +86,26 @@ async def test_postgres_rejects_concurrent_member_coupon_and_workspace_conflicts
 
     async with base._engine.begin() as connection:
         await connection.run_sync(cannot_drop_live_configuration)
+
+
+async def test_concurrent_first_coupon_checkouts_keep_the_first_attribution(postgres):
+    platform, customer = await account(), await account()
+    first, [(_, first_sales)] = await new_reseller(platform)
+    second, [(_, second_sales)] = await new_reseller(platform)
+    coupons = [await issue_coupon(platform, first, first_sales), await issue_coupon(platform, second, second_sales)]
+    workspace_id = customer["default_workspace_id"]
+    at = datetime.now(timezone.utc)
+
+    async def checkout(coupon):
+        async with base.get_db_session() as db:
+            row = await checkout_attribution(db, workspace_id, at=at, coupon=coupon)
+            return row.reseller_id
+
+    results = await asyncio.gather(*(checkout(coupon) for coupon in coupons), return_exceptions=True)
+    winner, = [result for result in results if isinstance(result, str)]
+    refused, = [result for result in results if isinstance(result, AttributionError)]
+    assert refused.code == "RESELLER_COUPON_WRONG_RESELLER"
+    async with base.get_db_session() as db:
+        rows = (await db.scalars(select(ResellerCustomer)
+                                 .where(ResellerCustomer.workspace_id == workspace_id))).all()
+        assert len(rows) == 1 and rows[0].reseller_id == winner

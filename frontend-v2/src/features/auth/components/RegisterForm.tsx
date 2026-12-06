@@ -1,12 +1,13 @@
 import { LegalConsent } from "@/shared/legal/LegalLinks"
 import { stageLegalConsent } from "@/shared/legal/consent"
 import { useState, type FormEvent } from "react"
-import { Link } from "react-router"
+import { Link, useLocation } from "react-router"
 import { useTranslation } from "react-i18next"
 import { paths } from "@/shared/router/paths"
 import { useRegister, useCompleteAuth, useLogtoConfig } from "@/features/auth/api/auth"
 import { useAuthErrorMessage } from "@/features/auth/lib/errors"
 import { TextField, PasswordField } from "@/features/auth/components/AuthFields"
+import { readSignupAttribution } from "@/features/auth/lib/signupAttribution"
 
 /** Card content for the register route (AuthShell supplies the card shell). */
 export function RegisterForm() {
@@ -14,6 +15,7 @@ export function RegisterForm() {
   const register = useRegister()
   const complete = useCompleteAuth()
   const toMessage = useAuthErrorMessage()
+  const { search } = useLocation()
   // Region-separated deployments sign people up by e-mail: no account name to invent.
   const emailOnly = useLogtoConfig().data?.region_gate === true
 
@@ -48,6 +50,7 @@ export function RegisterForm() {
         username: emailOnly ? undefined : account.trim(),
         password,
         email: email.trim() || undefined,
+        ...readSignupAttribution(search),
       })
       await complete(result)
     } catch (err) {

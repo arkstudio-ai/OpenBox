@@ -14,6 +14,7 @@ from billing.subscriptions import apply_subscription, require_topup_allowed
 from core.identifier import ascending as generate_id
 from db.base import get_db_session
 from db.models.billing import PaymentOrder, PaymentOrderRequest
+from reseller.attribution import checkout_attribution
 
 
 def order_view(order: PaymentOrder) -> dict:
@@ -68,6 +69,7 @@ async def create_order(*, workspace_id: str, user_id: str, provider_name: str,
                                     amount_fen=amount_fen, plan_id=plan_id, cycle=cycle):
                 raise BillingError("PAYMENT_IDEMPOTENCY_CONFLICT", "This request key belongs to a different order")
         else:
+            at = now()
             catalog = plan_catalog()
             ratio = read_ratio(catalog.topup.credits_per_yuan)
             product = None
@@ -80,15 +82,20 @@ async def create_order(*, workspace_id: str, user_id: str, provider_name: str,
             elif kind == "topup":
                 if type(amount_fen) is not int or not catalog.topup.min_amount_fen <= amount_fen <= catalog.topup.max_amount_fen:
                     raise BillingError("INVALID_TOPUP_AMOUNT", "充值金额超出允许范围")
-                await require_topup_allowed(db, workspace_id, now())
+                await require_topup_allowed(db, workspace_id, at)
                 credits = Decimal(amount_fen) * ratio / 100
             else:
                 raise BillingError("INVALID_PLAN", "未知订购类型")
+            attribution = await checkout_attribution(db, workspace_id, at=at)
+            reseller_id = attribution.reseller_id if attribution is not None else None
+            sales_member_id = attribution.sales_member_id if attribution is not None else None
             candidates = (await db.scalars(select(PaymentOrder).where(
                 PaymentOrder.workspace_id == workspace_id, PaymentOrder.user_id == user_id,
                 PaymentOrder.provider == provider_name, PaymentOrder.kind == kind,
                 PaymentOrder.status == "pending", PaymentOrder.amount_fen == amount_fen,
-                PaymentOrder.credits == credits
+                PaymentOrder.credits == credits,
+                PaymentOrder.reseller_id == reseller_id,
+                PaymentOrder.reseller_sales_member_id == sales_member_id,
             ).order_by(PaymentOrder.created_at.desc(), PaymentOrder.id.desc()))).all()
             # Keep snapshots immutable; a changed price/catalog is a new purchase.
             order = next((candidate for candidate in candidates if candidate.product == product), None)
@@ -97,7 +104,8 @@ async def create_order(*, workspace_id: str, user_id: str, provider_name: str,
                     user_id=user_id, request_key=request_key, provider=provider_name,
                     amount_fen=amount_fen, currency="CNY", credits=credits, credits_per_cny=ratio,
                     kind=kind, product=product,
-                    status="pending", created_at=now())
+                    status="pending", created_at=at, reseller_id=reseller_id,
+                    reseller_sales_member_id=sales_member_id)
                 db.add(order)
                 await db.flush()
         if attempt is None:

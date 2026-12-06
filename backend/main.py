@@ -530,6 +530,7 @@ def create_app() -> FastAPI:
     from api.admin_pricing import router as admin_pricing_router
     from api.admin_partners import router as admin_partners_router
     from api.admin_resellers import router as admin_resellers_router
+    from api.resellers import router as resellers_router
     from api.admin_fleet import router as admin_fleet_router
     from api.admin_skills import router as admin_skills_router
     application.include_router(workspaces_router)
@@ -540,6 +541,7 @@ def create_app() -> FastAPI:
     application.include_router(admin_pricing_router)
     application.include_router(admin_partners_router)
     application.include_router(admin_resellers_router)
+    application.include_router(resellers_router)
     application.state.trajectory_worker_mode = _trajectory_worker_mode(config)
     if application.state.trajectory_worker_mode == "embedded":
         # Otherwise the trajectory worker serves the admin trajectory API and

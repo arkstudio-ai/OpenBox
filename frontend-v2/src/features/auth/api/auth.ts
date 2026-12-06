@@ -22,6 +22,8 @@ export interface RegisterBody {
   username?: string
   password: string
   email?: string
+  coupon_code?: string
+  reseller_referral?: string
 }
 export interface AuthResponse {
   access_token: string

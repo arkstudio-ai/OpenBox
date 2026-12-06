@@ -83,6 +83,12 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="https" android:host="ai.bossipai.com.cn" android:pathPrefix="/invite/"/>
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="bossip-checkout" android:host="checkout" android:path="/app/billing/purchase"/>
+            </intent-filter>
         </activity>
         <!-- Where the sign-in browser returns: our task-aware callback hands
              the URI to flutter_web_auth_2 (used by the Logto SDK) and returns

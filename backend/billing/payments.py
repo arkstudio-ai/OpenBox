@@ -1,20 +1,24 @@
 """Orders and paid receipts. Browser redirects never credit an account."""
 import os
+from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from urllib.parse import urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from billing.providers import PaidReceipt, CancelledReceipt, VerifiedReceipt, TradeNotCreated, get_provider
 from billing.denomination import read_ratio, video_ratio
-from billing.order_prices import subscription_price, topup_price
+from billing.order_prices import OrderPrice, subscription_price, topup_price
 from billing.plans import plan_catalog
 from billing.service import BillingError, lock_balance, now, post_ledger
 from billing.subscriptions import apply_subscription, require_topup_allowed
 from core.identifier import ascending as generate_id
 from db.base import get_db_session
 from db.models.billing import PaymentOrder, PaymentOrderRequest
+from db.models.reseller import ResellerCustomer
 from reseller.attribution import AttributionError, checkout_attribution
 from reseller.coupons import CONFIRMED_COUPON_CLOSE, checkout_reservation, find_coupon
 
@@ -59,10 +63,88 @@ def _matches_request(order, *, kind, provider_name, user_id, amount_fen, plan_id
     )
 
 
+@dataclass(frozen=True)
+class CheckoutDetails:
+    price: OrderPrice
+    credits: Decimal
+    ratio: Decimal
+    product: dict | None
+    coupon_id: str | None
+    attribution: ResellerCustomer | None
+    reservation: PaymentOrder | None
+
+
+async def _checkout_details(db: AsyncSession, *, workspace_id: str, kind: str,
+                            amount_fen: int | None, plan_id: str | None, cycle: str | None,
+                            coupon_code: str | None, at: datetime, preview: bool = False) -> CheckoutDetails:
+    catalog = plan_catalog()
+    ratio = read_ratio(catalog.topup.credits_per_yuan)
+    product = None
+    plan = None
+    if kind == "subscription":
+        if cycle == "yearly":
+            raise BillingError("YEARLY_PLAN_UNAVAILABLE", "Only monthly subscriptions are available")
+        if plan_id not in {"pro", "max"} or cycle != "monthly":
+            raise BillingError("INVALID_PLAN", "请选择有效的套餐和账期")
+        plan = catalog.plan(plan_id)
+        credits = plan.video_allowance(ratio)
+        product = {"plan": plan.model_dump(mode="json"), "cycle": cycle, "version": catalog.version,
+                   "settlement_price_fen": plan.settlement_price_fen, "payment_fee_fen": plan.payment_fee_fen}
+    elif kind == "topup":
+        if type(amount_fen) is not int or not catalog.topup.min_amount_fen <= amount_fen <= catalog.topup.max_amount_fen:
+            raise BillingError("INVALID_TOPUP_AMOUNT", "充值金额超出允许范围")
+        await require_topup_allowed(db, workspace_id, at)
+        credits = Decimal(amount_fen) * ratio / 100
+    else:
+        raise BillingError("INVALID_PLAN", "未知订购类型")
+    coupon = await find_coupon(db, coupon_code) if coupon_code is not None else None
+    try:
+        attribution = await checkout_attribution(db, workspace_id, at=at, coupon=coupon, preview=preview)
+    except AttributionError as exc:
+        raise BillingError(exc.code, "Coupon is unavailable for this workspace") from exc
+    reservation = None
+    discount = 0
+    if coupon is not None:
+        reservation = await checkout_reservation(db, coupon, at=at, kind=kind, plan_id=plan_id, preview=preview)
+        discount = coupon.discount_bps
+        product = {**(product or {}), "coupon_code": coupon.code}
+    price = subscription_price(plan, cycle, discount) if plan is not None else topup_price(amount_fen, discount)
+    return CheckoutDetails(price, credits, ratio, product, coupon.id if coupon is not None else None,
+                           attribution, reservation)
+
+
+async def quote_order(*, workspace_id: str, user_id: str, provider_name: str,
+                      amount_fen: int | None = None, kind: str = "topup",
+                      plan_id: str | None = None, cycle: str | None = None,
+                      coupon_code: str | None = None) -> dict:
+    """Preview checkout using the same catalogue and coupon rules, without binding or reserving."""
+    code = coupon_code.strip().upper() if coupon_code is not None else None
+    async with get_db_session() as db:
+        details = await _checkout_details(db, workspace_id=workspace_id, kind=kind, amount_fen=amount_fen,
+            plan_id=plan_id, cycle=cycle, coupon_code=code, at=now(), preview=True)
+        pending = details.reservation
+        if pending is not None and not (
+            pending.workspace_id == workspace_id and pending.status == "pending"
+            and pending.amount_fen == details.price.amount_fen and pending.product == details.product
+            and details.attribution is not None
+            and pending.reseller_id == details.attribution.reseller_id
+            and pending.reseller_sales_member_id == details.attribution.sales_member_id
+            and _matches_request(pending, kind=kind, provider_name=provider_name, user_id=user_id,
+                                 amount_fen=amount_fen, plan_id=plan_id, cycle=cycle, coupon_code=code)
+        ):
+            raise BillingError("RESELLER_COUPON_RESERVED", "Coupon is already held by another order")
+        return {"amount_fen": details.price.amount_fen, "list_price_fen": details.price.list_price_fen}
+
+
+def _check_expected_amount(expected: int | None, actual: int) -> None:
+    if expected is not None and expected != actual:
+        raise BillingError("PAYMENT_PRICE_CHANGED", "The price has changed; request a new quote")
+
+
 async def create_order(*, workspace_id: str, user_id: str, provider_name: str,
                        request_key: str, amount_fen: int | None = None,
                        kind: str = "topup", plan_id: str | None = None, cycle: str | None = None,
-                       coupon_code: str | None = None) -> dict:
+                       coupon_code: str | None = None, expected_amount_fen: int | None = None) -> dict:
     if kind == "subscription" and cycle == "yearly":
         raise BillingError("YEARLY_PLAN_UNAVAILABLE", "Only monthly subscriptions are available")
     get_provider(provider_name)
@@ -81,50 +163,28 @@ async def create_order(*, workspace_id: str, user_id: str, provider_name: str,
             if not _matches_request(order, kind=kind, provider_name=provider_name, user_id=user_id,
                                     amount_fen=amount_fen, plan_id=plan_id, cycle=cycle, coupon_code=coupon_code):
                 raise BillingError("PAYMENT_IDEMPOTENCY_CONFLICT", "This request key belongs to a different order")
+            _check_expected_amount(expected_amount_fen, order.amount_fen)
         else:
             at = now()
-            catalog = plan_catalog()
-            ratio = read_ratio(catalog.topup.credits_per_yuan)
-            product = None
-            plan = None
-            if kind == "subscription":
-                if plan_id not in {"pro", "max"} or cycle != "monthly":
-                    raise BillingError("INVALID_PLAN", "请选择有效的套餐和账期")
-                plan = catalog.plan(plan_id)
-                credits = plan.video_allowance(ratio)
-                product = {"plan": plan.model_dump(mode="json"), "cycle": cycle, "version": catalog.version,
-                           "settlement_price_fen": plan.settlement_price_fen, "payment_fee_fen": plan.payment_fee_fen}
-            elif kind == "topup":
-                if type(amount_fen) is not int or not catalog.topup.min_amount_fen <= amount_fen <= catalog.topup.max_amount_fen:
-                    raise BillingError("INVALID_TOPUP_AMOUNT", "充值金额超出允许范围")
-                await require_topup_allowed(db, workspace_id, at)
-                credits = Decimal(amount_fen) * ratio / 100
-            else:
-                raise BillingError("INVALID_PLAN", "未知订购类型")
-            coupon = await find_coupon(db, coupon_code) if coupon_code is not None else None
-            try:
-                attribution = await checkout_attribution(db, workspace_id, at=at, coupon=coupon)
-            except AttributionError as exc:
-                raise BillingError(exc.code, "Coupon is unavailable for this workspace") from exc
-            reservation = await checkout_reservation(db, coupon, at=at, kind=kind, plan_id=plan_id) if coupon else None
-            discount = coupon.discount_bps if coupon is not None else 0
-            price = subscription_price(plan, cycle, discount) if plan is not None else topup_price(amount_fen, discount)
-            coupon_id = coupon.id if coupon is not None else None
-            if coupon is not None:
-                product = {**(product or {}), "coupon_code": coupon.code}
+            details = await _checkout_details(db, workspace_id=workspace_id, kind=kind, amount_fen=amount_fen,
+                plan_id=plan_id, cycle=cycle, coupon_code=coupon_code, at=at)
+            price, product = details.price, details.product
+            _check_expected_amount(expected_amount_fen, price.amount_fen)
+            attribution = details.attribution
             reseller_id = attribution.reseller_id if attribution is not None else None
             sales_member_id = attribution.sales_member_id if attribution is not None else None
             candidates = (await db.scalars(select(PaymentOrder).where(
                 PaymentOrder.workspace_id == workspace_id, PaymentOrder.user_id == user_id,
                 PaymentOrder.provider == provider_name, PaymentOrder.kind == kind,
                 PaymentOrder.status == "pending", PaymentOrder.amount_fen == price.amount_fen,
-                PaymentOrder.credits == credits,
-                PaymentOrder.reseller_coupon_id == coupon_id,
+                PaymentOrder.credits == details.credits,
+                PaymentOrder.reseller_coupon_id == details.coupon_id,
                 PaymentOrder.reseller_id == reseller_id,
                 PaymentOrder.reseller_sales_member_id == sales_member_id,
             ).order_by(PaymentOrder.created_at.desc(), PaymentOrder.id.desc()))).all()
             # Keep snapshots immutable; a changed price/catalog is a new purchase.
             order = next((candidate for candidate in candidates if candidate.product == product), None)
+            reservation = details.reservation
             if reservation is not None and (order is None or order.id != reservation.id):
                 raise BillingError("RESELLER_COUPON_RESERVED", "Coupon is already held by another order")
             if order is None:
@@ -132,8 +192,8 @@ async def create_order(*, workspace_id: str, user_id: str, provider_name: str,
                     user_id=user_id, request_key=request_key, provider=provider_name,
                     amount_fen=price.amount_fen, list_price_fen=price.list_price_fen,
                     settlement_price_fen=price.settlement_price_fen, payment_fee_fen=price.payment_fee_fen,
-                    invoicing_fee_fen=price.invoicing_fee_fen, reseller_coupon_id=coupon_id,
-                    currency="CNY", credits=credits, credits_per_cny=ratio,
+                    invoicing_fee_fen=price.invoicing_fee_fen, reseller_coupon_id=details.coupon_id,
+                    currency="CNY", credits=details.credits, credits_per_cny=details.ratio,
                     kind=kind, product=product,
                     status="pending", created_at=at, reseller_id=reseller_id,
                     reseller_sales_member_id=sales_member_id)

@@ -37,6 +37,7 @@
 			<array>
 				<string>com.bossip.bipmobile</string>
 				<string>com.bossip.bipmobile.alipay</string>
+				<string>bossip-checkout</string>
 			</array>
 		</dict>
 	</array>

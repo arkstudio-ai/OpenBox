@@ -8,31 +8,55 @@ import '../../../shared/models/billing.dart';
 import '../../../shared/utils/format.dart';
 import '../../../shared/widgets/toast.dart';
 import '../api/billing_api.dart';
+import '../checkout_link.dart';
 import '../payment/payment_launcher.dart';
 import '../state/billing_providers.dart';
 import 'billing_widgets.dart';
+import 'checkout_coupon.dart';
 import 'purchase_controls.dart';
 
 class BillingPurchaseTab extends ConsumerStatefulWidget {
-  const BillingPurchaseTab({super.key, required this.onOpenOrders});
+  const BillingPurchaseTab({
+    super.key,
+    required this.onOpenOrders,
+    this.checkout,
+  });
 
   final VoidCallback onOpenOrders;
+  final CheckoutPrefill? checkout;
 
   @override
   ConsumerState<BillingPurchaseTab> createState() => _BillingPurchaseTabState();
 }
 
 class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
-  final _topup = TextEditingController(text: '10');
+  late final _topup = TextEditingController(
+    text: _editableFen(
+      widget.checkout?.topup == true
+          ? widget.checkout?.amountFen ?? 1000
+          : 1000,
+    ),
+  );
+  late final _subscriptionCoupon = TextEditingController(
+    text: widget.checkout?.topup == false ? widget.checkout?.coupon : null,
+  );
+  late final _topupCoupon = TextEditingController(
+    text: widget.checkout?.topup == true ? widget.checkout?.coupon : null,
+  );
+
+  String get _subscriptionCode => _subscriptionCoupon.text.trim().toUpperCase();
+  String get _topupCode => _topupCoupon.text.trim().toUpperCase();
   String? _selectedProvider;
   bool _busy = false;
   String? _attemptSignature;
   String? _attemptKey;
-  bool _operationFailed = false;
+  String? _operationError;
 
   @override
   void dispose() {
     _topup.dispose();
+    _subscriptionCoupon.dispose();
+    _topupCoupon.dispose();
     super.dispose();
   }
 
@@ -67,15 +91,20 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
   Future<void> _subscribe(
     BillingPlan plan,
     PaymentProviderInfo provider,
+    int? quoted,
   ) async {
-    if (_busy || plan.id == 'free') return;
+    final code = _subscriptionCode;
+    if (_busy || plan.id == 'free' || (code.isNotEmpty && quoted == null)) {
+      return;
+    }
     setState(() {
       _busy = true;
-      _operationFailed = false;
+      _operationError = null;
     });
     final i18n = ref.read(i18nProvider);
     try {
-      final signature = '${provider.id}:${plan.id}:monthly';
+      final signature =
+          '${provider.id}:${plan.id}:monthly:$code:${quoted ?? ''}';
       final order = await ref
           .read(billingApiProvider)
           .createSubscriptionOrder(
@@ -83,6 +112,8 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
             planId: plan.id,
             cycle: 'monthly',
             requestKey: _requestKey(signature),
+            couponCode: code.isEmpty ? null : code,
+            expectedAmountFen: quoted,
           );
       final result = await ref
           .read(paymentLauncherProvider)
@@ -97,35 +128,35 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
         invalidateBilling(ref);
         widget.onOpenOrders();
       }
-    } catch (_) {
-      if (mounted) setState(() => _operationFailed = true);
+    } catch (error) {
+      _reportOrderError(error);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _topUp(TopupRules rules, PaymentProviderInfo provider) async {
-    final amountFen = _parseFen(_topup.text);
-    if (_busy ||
-        amountFen == null ||
-        amountFen < rules.minAmountFen ||
-        amountFen > rules.maxAmountFen) {
-      setState(() => _operationFailed = true);
-      return;
-    }
+  Future<void> _topUp(
+    int amountFen,
+    PaymentProviderInfo provider,
+    int? quoted,
+  ) async {
+    final code = _topupCode;
+    if (_busy || (code.isNotEmpty && quoted == null)) return;
     setState(() {
       _busy = true;
-      _operationFailed = false;
+      _operationError = null;
     });
     final i18n = ref.read(i18nProvider);
     try {
-      final signature = '${provider.id}:$amountFen';
+      final signature = '${provider.id}:$amountFen:$code:${quoted ?? ''}';
       final order = await ref
           .read(billingApiProvider)
           .createTopupOrder(
             provider: provider.id,
             amountFen: amountFen,
             requestKey: _requestKey(signature),
+            couponCode: code.isEmpty ? null : code,
+            expectedAmountFen: quoted,
           );
       final result = await ref
           .read(paymentLauncherProvider)
@@ -145,12 +176,43 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
         invalidateBilling(ref);
         widget.onOpenOrders();
       }
-    } catch (_) {
-      if (mounted) setState(() => _operationFailed = true);
+    } catch (error) {
+      _reportOrderError(error);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
+
+  void _reportOrderError(Object error) {
+    if (!mounted) return;
+    final key = couponErrorKey(error);
+    if (key == 'billing:coupon.errors.PAYMENT_PRICE_CHANGED') {
+      ref.invalidate(couponQuoteProvider);
+    }
+    setState(() => _operationError = key ?? 'billing:usage.paymentError');
+  }
+
+  AsyncValue<PaymentQuote>? _quote(
+    String code,
+    String? provider, {
+    String? planId,
+    int? amountFen,
+  }) {
+    if (provider == null || !validCoupon(code)) return null;
+    return ref.watch(
+      couponQuoteProvider((
+        provider: provider,
+        code: code,
+        planId: planId,
+        amountFen: amountFen,
+      )),
+    );
+  }
+
+  int? _quotedAmount(AsyncValue<PaymentQuote>? quote) =>
+      quote == null || quote.isLoading || quote.hasError
+      ? null
+      : quote.valueOrNull?.amountFen;
 
   @override
   Widget build(BuildContext context) {
@@ -164,6 +226,33 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
         providers.valueOrNull ?? const <PaymentProviderInfo>[];
     final providerId = _provider(providerItems);
     final selectedProvider = _providerInfo(providerItems, providerId);
+    final rules = plans.valueOrNull?.topup;
+    final current = subscription.valueOrNull;
+    final permittedProvider = current?.canManage == true ? providerId : null;
+    final selectedAmount = _parseFen(_topup.text);
+    final validAmount =
+        rules != null &&
+            selectedAmount != null &&
+            selectedAmount >= rules.minAmountFen &&
+            selectedAmount <= rules.maxAmountFen
+        ? selectedAmount
+        : null;
+    final topupQuote = current?.topupAllowed == true && validAmount != null
+        ? _quote(_topupCode, permittedProvider, amountFen: validAmount)
+        : null;
+    final topupPrice = _quotedAmount(topupQuote);
+    final paidPlans =
+        plans.valueOrNull?.plans.where(
+          (plan) => plan.id != 'free' && plan.yearlyPriceFen == 0,
+        ) ??
+        const <BillingPlan>[];
+    final subscriptionQuotes = {
+      for (final plan in paidPlans)
+        plan.id: _quote(_subscriptionCode, permittedProvider, planId: plan.id),
+    };
+    final subscriptionPrices = subscriptionQuotes.map(
+      (plan, quote) => MapEntry(plan, _quotedAmount(quote)),
+    );
     final hasError =
         balance.hasError ||
         plans.hasError ||
@@ -227,23 +316,39 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
                 const SizedBox(height: 12),
                 if (catalog.plans.any((plan) => plan.yearlyPriceFen > 0))
                   Text(i18n.t('billing:usage.paymentUnavailable'))
-                else
+                else ...[
+                  if (permittedProvider != null) ...[
+                    CouponField(
+                      controller: _subscriptionCoupon,
+                      enabled: !_busy,
+                      onChanged: (_) => setState(() => _operationError = null),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   for (final plan in catalog.plans) ...[
                     _PlanCard(
                       plan: plan,
+                      quote: subscriptionQuotes[plan.id],
                       subscription: current,
                       enabled:
                           !_busy &&
                           selectedProvider != null &&
                           current.canManage &&
-                          plan.id != 'free',
+                          plan.id != 'free' &&
+                          (_subscriptionCode.isEmpty ||
+                              subscriptionPrices[plan.id] != null),
                       busy: _busy,
                       onPressed: selectedProvider == null
                           ? null
-                          : () => _subscribe(plan, selectedProvider),
+                          : () => _subscribe(
+                              plan,
+                              selectedProvider,
+                              subscriptionPrices[plan.id],
+                            ),
                     ),
                     const SizedBox(height: 12),
                   ],
+                ],
                 if (current.queued.isNotEmpty) ...[
                   const SizedBox(height: 4),
                   BillingCard(
@@ -299,10 +404,30 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
                   onProviderChanged: (value) =>
                       setState(() => _selectedProvider = value),
                   onPreset: (amountFen) =>
-                      setState(() => _topup.text = formatFen(amountFen)),
-                  onSubmit: selectedProvider == null
+                      setState(() => _topup.text = _editableFen(amountFen)),
+                  onAmountChanged: (_) =>
+                      setState(() => _operationError = null),
+                  coupon: permittedProvider == null
                       ? null
-                      : () => _topUp(catalog.topup, selectedProvider),
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            CouponField(
+                              controller: _topupCoupon,
+                              enabled: !_busy,
+                              topup: true,
+                              onChanged: (_) =>
+                                  setState(() => _operationError = null),
+                            ),
+                            if (topupQuote != null) CouponPrice(topupQuote),
+                          ],
+                        ),
+                  onSubmit:
+                      selectedProvider == null ||
+                          validAmount == null ||
+                          (_topupCode.isNotEmpty && topupPrice == null)
+                      ? null
+                      : () => _topUp(validAmount, selectedProvider, topupPrice),
                 ),
                 const SizedBox(height: 12),
                 BillingCard(
@@ -375,10 +500,10 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
                 ),
               ],
             ],
-            if (_operationFailed) ...[
+            if (_operationError case final error?) ...[
               const SizedBox(height: 12),
               Text(
-                i18n.t('billing:usage.paymentError'),
+                i18n.t(error),
                 style: TextStyle(fontSize: FontSizes.xs, color: tokens.danger),
               ),
             ],
@@ -461,8 +586,10 @@ class _PlanCard extends StatelessWidget {
     required this.enabled,
     required this.busy,
     required this.onPressed,
+    this.quote,
   });
 
+  final AsyncValue<PaymentQuote>? quote;
   final BillingPlan plan;
   final BillingSubscription subscription;
   final bool enabled;
@@ -612,6 +739,7 @@ class _PlanCard extends StatelessWidget {
                 ],
               ),
             ),
+          if (quote case final price?) CouponPrice(price),
           const SizedBox(height: 7),
           FilledButton(
             onPressed: enabled ? onPressed : null,
@@ -632,6 +760,8 @@ class _PlanCard extends StatelessWidget {
     );
   }
 }
+
+String _editableFen(int fen) => formatFen(fen).replaceAll(',', '');
 
 int? _parseFen(String raw) {
   final match = RegExp(r'^(\d+)(?:\.(\d{1,2}))?$').firstMatch(raw.trim());

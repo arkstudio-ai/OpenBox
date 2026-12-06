@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect } from "react"
-import { http } from "./http"
+import { ApiError, http } from "./http"
 import { useAuthStore } from "./auth-store"
 import { useWorkspaceStore } from "./workspace-store"
 
@@ -160,10 +160,27 @@ export interface BillingSubscription extends SubscriptionTerm {
   can_manage: boolean
   queued: SubscriptionTerm[]
 }
-export type CreatePaymentOrder = { provider: string; request_key: string } & (
-  | { kind?: "topup"; amount_fen: number }
-  | { kind: "subscription"; plan_id: "pro" | "max"; cycle: "monthly" }
+export type CheckoutProduct = { provider: string; coupon_code?: string } & (
+  { kind?: "topup"; amount_fen: number } | { kind: "subscription"; plan_id: "pro" | "max"; cycle: "monthly" }
 )
+
+export type CreatePaymentOrder = CheckoutProduct & { request_key: string; expected_amount_fen?: number }
+
+export interface PaymentQuote {
+  amount_fen: number
+  list_price_fen: number
+}
+
+export function usePaymentQuote(body: CheckoutProduct | null) {
+  const scope = useBillingScope()
+  return useQuery({
+    queryKey: [...scope.key, "quote", body],
+    enabled: scope.enabled && body !== null,
+    retry: false,
+    queryFn: ({ signal }) =>
+      http.post<PaymentQuote>("/api/billing/quote", body, { ...scope.options, signal }),
+  })
+}
 
 function useBillingScope() {
   const userId = useAuthStore((s) => s.user?.id)
@@ -248,7 +265,12 @@ export function useCreatePaymentOrder() {
     mutationFn: (body: CreatePaymentOrder) =>
       http.post<PaymentOrder>("/api/billing/orders", body, scope.options),
     // Even a failed response may have persisted an order that can be resumed.
-    onSettled: () => void client.invalidateQueries({ queryKey: [...scope.key, "orders"] }),
+    onSettled: (_data, error) => {
+      void client.invalidateQueries({ queryKey: [...scope.key, "orders"] })
+      if (error instanceof ApiError && error.code === "PAYMENT_PRICE_CHANGED") {
+        void client.invalidateQueries({ queryKey: [...scope.key, "quote"] })
+      }
+    },
   })
 }
 

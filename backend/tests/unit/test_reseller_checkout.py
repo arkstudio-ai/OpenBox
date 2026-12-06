@@ -6,6 +6,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi import FastAPI
+from sqlalchemy import func, select
 
 from api.billing import router
 from auth.middleware import get_current_user
@@ -209,6 +210,48 @@ async def test_public_order_schema_and_sales_limit(payment_adapter):
         assert result.status_code == 200, result.text
         assert result.json()["amount_fen"] == 44_910
         assert result.json()["coupon_code"] == allowed["code"]
+
+
+@pytest.mark.parametrize("topup", [False, True])
+async def test_quote_matches_order_and_never_reserves_or_binds(payment_adapter, topup):
+    platform, buyer, other = await account(), await account(), await account()
+    reseller, _ = await new_reseller(platform, roles=())
+    product = ({"kind": "topup", "amount_fen": 100_000} if topup else
+               {"kind": "subscription", "plan_id": "pro", "cycle": "monthly"})
+    if topup:
+        for payer in (buyer, other):
+            await settle_payment("test", paid_receipt(await checkout(payer)))
+    coupon = await offer(platform, reseller, scope=product["kind"])
+    app = FastAPI()
+    app.include_router(router)
+    auth = {"user_id": buyer["id"]}
+    app.dependency_overrides[get_current_user] = lambda: auth
+    body = {"provider": "test", "coupon_code": coupon["code"].lower(), **product}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture.invalid") as client:
+        quote = await client.post("/api/billing/quote", json=body)
+        assert quote.status_code == 200, quote.text
+        expected = 95_000 if topup else 47_405
+        assert quote.json() == {"amount_fen": expected, "list_price_fen": 100_000 if topup else 49_900}
+        assert await attribution(buyer["default_workspace_id"]) is None
+        async with get_db_session() as db:
+            assert await db.scalar(select(func.count()).select_from(PaymentOrder).where(
+                PaymentOrder.reseller_coupon_id == coupon["id"],
+            )) == 0
+        changed = await client.post("/api/billing/orders", json={
+            **body, "request_key": uuid4().hex, "expected_amount_fen": expected - 1,
+        })
+        assert changed.json()["detail"]["code"] == "PAYMENT_PRICE_CHANGED"
+        assert await attribution(buyer["default_workspace_id"]) is None
+        made = await client.post("/api/billing/orders", json={
+            **body, "request_key": uuid4().hex, "expected_amount_fen": expected,
+        })
+        assert made.status_code == 200, made.text
+        assert made.json()["amount_fen"] == quote.json()["amount_fen"]
+        assert (await client.post("/api/billing/quote", json=body)).status_code == 200
+        auth["user_id"] = other["id"]
+        reserved = await client.post("/api/billing/quote", json=body)
+        assert reserved.json()["detail"]["code"] == "RESELLER_COUPON_RESERVED"
+        assert await attribution(other["default_workspace_id"]) is None
 
 
 async def test_reserved_coupon_survives_uncertain_close_and_releases_after_confirmed_close(payment_adapter, monkeypatch):

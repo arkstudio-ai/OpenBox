@@ -14,9 +14,6 @@ vi.mock("../../api/message-actions", () => ({
   useRegenerate: () => ({ mutate: vi.fn(), isPending: false }),
   useDismissFailedTurn: () => ({ mutate: vi.fn(), isPending: false }),
 }))
-vi.mock("../../stores/model-choice", () => ({
-  usePickedModel: () => undefined,
-}))
 afterEach(() => { cleanup(); preserve.mockReturnValue(true) })
 
 it("keeps the disconnected desktop cause visible with the original request recovery guidance", () => {

@@ -90,7 +90,7 @@ function UsageContent() {
 
   return (
     <div className="flex min-w-0 flex-col gap-5">
-      <CreditBalanceCard balance={balance.data?.balance}>
+      <CreditBalanceCard balance={balance.data?.balance} quota={balance.data?.gpt_quota} mode={balance.data?.mode}>
         <div className="border-hair grid grid-cols-2 gap-3 border-t pt-4">
           <div className="flex min-w-0 flex-col gap-1">
             <span className="text-n600 text-xs">

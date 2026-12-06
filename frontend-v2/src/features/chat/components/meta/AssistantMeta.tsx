@@ -18,7 +18,6 @@ import {
   useSetReaction,
   usePreserveAssistantEvidence,
 } from "../../api/message-actions"
-import { useModelChoiceStore } from "../../stores/model-choice"
 import { useStreamStore } from "../../stores/stream"
 import { LatencyBadge, MessageTimestamp, ModelBadge, TokenBadge } from "./MetaBadges"
 import { MetaContainer } from "./MetaContainer"
@@ -59,7 +58,6 @@ export function AssistantMeta({
   const { mutate: fork, isPending: forking } = useForkMessage(sessionId)
   const { mutate: regenerate, isPending: regenerating } = useRegenerate(sessionId)
   const errorMessage = useApiErrorMessage()
-  const pickedModel = useModelChoiceStore((s) => s.picked.get(sessionId))
   const current = reaction ?? null
   // Asked right after a thumbs-down in the personal assistant; answering is optional.
   const [asking, setAsking] = useState(false)
@@ -95,7 +93,7 @@ export function AssistantMeta({
   }
 
   const onRegenerate = () => {
-    regenerate({ messageId, model: pickedModel }, { onError: (e) => toast("error", errorMessage(e)) })
+    regenerate({ messageId }, { onError: (e) => toast("error", errorMessage(e)) })
   }
 
   return (

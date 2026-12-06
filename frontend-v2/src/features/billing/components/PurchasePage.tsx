@@ -13,7 +13,7 @@ export function PurchasePage() {
   const subscription = useBillingSubscription()
   return (
     <div className="flex min-w-0 flex-col gap-5">
-      <CreditBalanceCard balance={balance.data?.balance}>
+      <CreditBalanceCard balance={balance.data?.balance} quota={balance.data?.gpt_quota} mode={balance.data?.mode}>
         {subscription.data && (
           <div className="border-hair text-n600 flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs">
             <span>{t("plans.activePlan", { name: t(`plans.names.${subscription.data.plan_id}`) })}</span>
@@ -77,7 +77,6 @@ export function PurchasePage() {
             <summary className="text-ink cursor-pointer font-medium">{t("plans.rulesTitle")}</summary>
             <ul className="mt-3 flex list-disc flex-col gap-2 ps-4 leading-relaxed">
               <li>{t("plans.rules.periods")}</li>
-              <li>{t("plans.rules.yearly")}</li>
               <li>{t("plans.rules.balance")}</li>
               <li>{t("plans.rules.renewal")}</li>
               <li>

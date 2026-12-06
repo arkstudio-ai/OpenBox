@@ -8,6 +8,12 @@ export interface CreditBalance {
   workspace_id: string
   balance: string
   mode: "off" | "shadow" | "enforce"
+  gpt_quota?: GptQuota
+}
+
+export interface GptQuota {
+  used_percent: number
+  reset_at: string | null
 }
 
 export interface BillingSummary {
@@ -122,8 +128,9 @@ export interface PaymentProvider {
 export type BillingCycle = "monthly" | "yearly"
 export interface BillingPlan {
   id: "free" | "pro" | "max"
-  prices_fen: Record<BillingCycle, number>
+  prices_fen: { monthly: number; yearly?: number }
   credits: string
+  signup_gift_credits?: string
   credit_period: "weekly" | "monthly"
   recommended: boolean
 }
@@ -155,7 +162,7 @@ export interface BillingSubscription extends SubscriptionTerm {
 }
 export type CreatePaymentOrder = { provider: string; request_key: string } & (
   | { kind?: "topup"; amount_fen: number }
-  | { kind: "subscription"; plan_id: "pro" | "max"; cycle: BillingCycle }
+  | { kind: "subscription"; plan_id: "pro" | "max"; cycle: "monthly" }
 )
 
 function useBillingScope() {

@@ -7,7 +7,7 @@ import {
   type ColorMode,
   type FontSize,
 } from "@/shared/appearance/store"
-import type { AppLanguage } from "@/shared/i18n"
+import { SUPPORTED_LANGS, type AppLanguage } from "@/shared/i18n"
 import { cn } from "@/shared/lib/cn"
 
 // Fixed preview values — data, not translatable copy.
@@ -15,7 +15,6 @@ const AA = "Aa"
 const DARK_BG = "#1b1a18"
 const DARK_INK = "#f3f1ec"
 const SYSTEM_SPLIT = `linear-gradient(115deg, transparent 0 48%, ${DARK_BG} 48% 100%)`
-const LANGS: AppLanguage[] = ["zh-CN", "en-US"]
 const MODES: { id: ColorMode; glyph: string }[] = [
   { id: "light", glyph: "☀" },
   { id: "system", glyph: "▢" },
@@ -46,11 +45,12 @@ function LangGrid() {
   const labels: Record<AppLanguage, string> = {
     "zh-CN": t("appearance.langZh"),
     "en-US": t("appearance.langEn"),
+    "vi-VN": t("appearance.langVi"),
   }
   return (
     <Section label={t("appearance.language")}>
-      <div className="grid grid-cols-2 gap-2.5">
-        {LANGS.map((id) => {
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+        {SUPPORTED_LANGS.map((id) => {
           const on = language === id
           return (
             <button

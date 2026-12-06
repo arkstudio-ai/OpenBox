@@ -1,9 +1,16 @@
 import type { ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { Coins } from "lucide-react"
+import type { CreditBalance, GptQuota } from "@/shared/api/billing"
 import { formatCredits } from "@/shared/lib/format"
+import { GptQuotaStatus } from "@/shared/ui/GptQuotaStatus"
 
-export function CreditBalanceCard({ balance, children }: { balance?: string; children?: ReactNode }) {
+export function CreditBalanceCard({ balance, quota, mode, children }: {
+  balance?: string
+  quota?: GptQuota
+  mode?: CreditBalance["mode"]
+  children?: ReactNode
+}) {
   const { t } = useTranslation("billing")
   return (
     <section
@@ -19,6 +26,11 @@ export function CreditBalanceCard({ balance, children }: { balance?: string; chi
           {t("usage.points", { value: formatCredits(balance) })}
         </span>
       </div>
+      {quota && (
+        <div className="border-hair border-t pt-3">
+          <GptQuotaStatus quota={quota} mode={mode} />
+        </div>
+      )}
       {children}
     </section>
   )

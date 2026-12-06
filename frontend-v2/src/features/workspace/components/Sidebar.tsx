@@ -33,8 +33,6 @@ import { WorkspaceSwitcher } from "./WorkspaceSwitcher"
 import { useSidebarLayout } from "../hooks/useSidebarLayout"
 
 interface SidebarProps {
-  /** Passed to the user row; observation-only pages omit the (period-settling) balance read. */
-  showCredits?: boolean
   assistantUnread?: { count: number; lowerBound: boolean }
 }
 
@@ -44,7 +42,7 @@ interface SidebarProps {
  *  and their conversations they act on, the part people use most, which takes all
  *  the height left (on a laptop twelve 40px rows plus the scheduled jobs used to
  *  leave it a sliver, 2026-10-08). */
-export function Sidebar({ showCredits = true, assistantUnread }: SidebarProps) {
+export function Sidebar({ assistantUnread }: SidebarProps) {
   const { t } = useTranslation("workspace")
   const navigate = useNavigate()
   const width = useWorkspaceUi((s) => s.sidebarWidth)
@@ -296,7 +294,7 @@ export function Sidebar({ showCredits = true, assistantUnread }: SidebarProps) {
             </div>
           </section>
 
-          <UserRow sessionCount={(sessions.data ?? []).length} showCredits={showCredits} />
+          <UserRow sessionCount={(sessions.data ?? []).length} />
         </div>
         {!compact && (
           <button

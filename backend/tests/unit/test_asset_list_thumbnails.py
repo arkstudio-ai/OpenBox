@@ -12,7 +12,7 @@ def test_library_requests_a_signed_first_frame_only_for_video_items():
         id="asset-1", name="video.mp4", mime="application/octet-stream",
         description="", description_state=None, size=1024, source="user",
         project_id=None, session_id=None, status="ready",
-        created_at=datetime.now(timezone.utc), oss_key="uploads/video.mp4",
+        created_at=datetime.now(timezone.utc), oss_key="uploads/video.mp4", watermark=None,
     )
     assert "thumbnail" not in _to_item(video, oss)
 

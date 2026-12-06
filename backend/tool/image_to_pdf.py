@@ -15,6 +15,7 @@ text at the encoder's default 75 looks smeared in print).
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import re
 from datetime import datetime, timezone
@@ -156,10 +157,10 @@ def render_jpeg(data: bytes) -> tuple[bytes, int, int]:
         return buffer.getvalue(), rgb.width, rgb.height
 
 
-async def _download(oss, row) -> bytes:
+async def _download(oss, row, *, original_key: str | None = None) -> bytes:
     import httpx
 
-    url = oss.presign_get(row.oss_key, expires_sec=300)
+    url = oss.presign_get(original_key or row.oss_key, expires_sec=300)
     async with httpx.AsyncClient(timeout=60) as client:
         async with client.stream("GET", url) as response:
             response.raise_for_status()
@@ -196,6 +197,7 @@ async def _source_group_id(ctx: ToolContext, asset_id: str) -> str | None:
 
 
 async def execute(args: ImageToPdfArgs, ctx: ToolContext) -> ToolResult:
+    from assets.watermark import mark_image, protects_image_delivery
     from core.oss import OssNotConfigured, get_oss
     from tool.asset_delivery import find_owned_ready_asset
 
@@ -209,7 +211,7 @@ async def execute(args: ImageToPdfArgs, ctx: ToolContext) -> ToolResult:
                           metadata={"error": True})
 
     source = await find_owned_ready_asset(args.asset_id, ctx)
-    if source is None:
+    if source is None or source.workspace_id != ctx.workspace_id:
         return ToolResult(title="Asset not available",
                           output="No ready asset owned by this user matches that asset_id.",
                           metadata={"error": True})
@@ -220,9 +222,16 @@ async def execute(args: ImageToPdfArgs, ctx: ToolContext) -> ToolResult:
 
     name = _safe_name(args.name, source.name)
     try:
-        data = await _download(oss, source)
+        protected = await protects_image_delivery(ctx.workspace_id, ctx.session_id, entries=("menu",))
+        source_original = source.watermark["original_key"] if protected and source.watermark else None
+        data = await _download(oss, source, original_key=source_original) if source_original else await _download(oss, source)
         jpeg, width, height = render_jpeg(data)
         pdf, paper = build_pdf(jpeg, width, height, paper=args.paper, title=name[:-4])
+        original_pdf = None
+        if protected:
+            original_pdf = pdf
+            marked = await asyncio.to_thread(mark_image, jpeg, "image/jpeg")
+            pdf, _ = build_pdf(marked, width, height, paper=paper, title=name[:-4])
     except (RunRevoked, LeaseLostError):
         raise
     except Exception as e:
@@ -231,7 +240,7 @@ async def execute(args: ImageToPdfArgs, ctx: ToolContext) -> ToolResult:
                           metadata={"error": True, "asset_id": source.id})
 
     try:
-        asset = await _store(ctx, oss, name, pdf, source_asset_id=source.id)
+        asset = await _store(ctx, oss, name, pdf, source_asset_id=source.id, original_pdf=original_pdf)
     except (RunRevoked, LeaseLostError):
         raise
     except Exception as e:
@@ -266,7 +275,8 @@ async def _upload(oss, key: str, pdf: bytes) -> None:
         response.raise_for_status()
 
 
-async def _store(ctx: ToolContext, oss, name: str, pdf: bytes, *, source_asset_id: str):
+async def _store(ctx: ToolContext, oss, name: str, pdf: bytes, *, source_asset_id: str, original_pdf: bytes | None = None):
+    from assets.watermark import delivery_link
     from core.identifier import ascending
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
@@ -275,8 +285,11 @@ async def _store(ctx: ToolContext, oss, name: str, pdf: bytes, *, source_asset_i
 
     asset_id = ascending("asset")
     key = f"assets/{ctx.user_id}/{asset_id}/{name}"
-    await _upload(oss, key, pdf)
+    watermark = delivery_link(ctx.workspace_id, asset_id, key) if original_pdf is not None else None
     try:
+        if watermark:
+            await _upload(oss, watermark["original_key"], original_pdf)
+        await _upload(oss, key, pdf)
         async with get_db_session() as db:
             project_id = ctx.project_id or await _session_project(db, ctx.session_id, ctx.user_id)
             asset = FileAsset(
@@ -292,6 +305,7 @@ async def _store(ctx: ToolContext, oss, name: str, pdf: bytes, *, source_asset_i
                 status="ready",
                 source="agent",
                 transient=False,
+                watermark=watermark,
                 created_at=datetime.now(timezone.utc),
             )
             db.add(asset)
@@ -301,6 +315,8 @@ async def _store(ctx: ToolContext, oss, name: str, pdf: bytes, *, source_asset_i
     except Exception:
         try:
             await oss.delete(key)
+            if watermark:
+                await oss.delete(watermark["original_key"])
         except Exception:
             log.warning("failed to clean up an OSS pdf after database failure", exc_info=True)
         raise

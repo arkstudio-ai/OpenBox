@@ -668,6 +668,7 @@ async def _store_output(
 ) -> StoredImage:
     from datetime import datetime, timezone
 
+    from assets.watermark import delivery_link, mark_image, protects_image_delivery
     from core.identifier import ascending
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
@@ -689,6 +690,13 @@ async def _store_output(
         else f"assets/{ctx.user_id}/{asset_id}/{name}"
     )
     await _assert_image_current(ctx)
+    original = data
+    watermark = None
+    if not ctx.transient_output and await protects_image_delivery(
+        ctx.workspace_id, ctx.session_id, entries=("poster", "menu"),
+    ):
+        watermark = delivery_link(ctx.workspace_id, asset_id, key)
+        data = await asyncio.to_thread(mark_image, original, mime)
     if reserved_asset is not None:
         from sqlalchemy import update
 
@@ -702,11 +710,13 @@ async def _store_output(
                     FileAsset.user_id == ctx.user_id,
                     FileAsset.status == "generating",
                 )
-                .values(status="uploading", mime=mime, size=len(data))
+                .values(status="uploading", mime=mime, size=len(data), watermark=watermark)
                 .execution_options(synchronize_session=False)
             )
             if changed.rowcount != 1:
                 raise RuntimeError("image output reservation is no longer writable")
+    if watermark:
+        await _upload_bytes(oss, watermark["original_key"], mime, original)
     size = await _upload_bytes(oss, key, mime, data)
     project_id = ctx.project_id
 
@@ -729,6 +739,7 @@ async def _store_output(
                         status="ready",
                         source="agent",
                         transient=ctx.transient_output,
+                        watermark=watermark,
                         created_at=datetime.now(timezone.utc),
                     )
                 db.add(asset)
@@ -764,6 +775,8 @@ async def _store_output(
         if reserved_asset is None:
             try:
                 await oss.delete(key)
+                if watermark:
+                    await oss.delete(watermark["original_key"])
             except Exception:
                 log.warning("failed to clean up an OSS image after database failure", exc_info=True)
         raise
@@ -1102,6 +1115,7 @@ async def _store_reused(
     """
     from datetime import datetime, timezone
 
+    from assets.watermark import protects_image_delivery
     from core.identifier import ascending
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
@@ -1109,6 +1123,20 @@ async def _store_reused(
     from project.workspace import asset_sandbox_path
     from sandbox.assets import _session_project, _use_internal_oss, ensure_cli
     from session.session import save_part
+
+    watermark = getattr(cached_asset, "watermark", None)
+    if watermark or not ctx.transient_output and await protects_image_delivery(
+        ctx.workspace_id, ctx.session_id, entries=("poster", "menu"),
+    ):
+        # Keep the same protection when reusing cache hits across workspaces,
+        # including a paid workspace reusing an image first produced for a trial.
+        source_key = watermark["original_key"] if watermark else cached_asset.oss_key
+        try:
+            data = await oss.get_object(source_key)
+        except Exception:
+            return None
+        return await _store_output(ctx, oss, data, cached_asset.mime.split("/")[-1],
+                                   requested_name, prompt, mode, 0, 1)
 
     asset_id = ascending("asset")
     ext = cached_asset.name.rsplit(".", 1)[-1] if "." in cached_asset.name else "png"
@@ -2569,6 +2597,7 @@ async def _project_reconciled_images(rows: list[Any], payloads: list[bytes], fal
     """Write late images into their reserved, deterministic OSS keys and rows."""
     from sqlalchemy import update
 
+    from assets.watermark import delivery_link, mark_image, protects_image_delivery
     from core.oss import get_oss
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
@@ -2576,6 +2605,13 @@ async def _project_reconciled_images(rows: list[Any], payloads: list[bytes], fal
     oss = get_oss()
     for row, data in zip(rows, payloads, strict=True):
         mime, _ext = _detect_output(data, fallback_format)
+        watermark = row.watermark
+        if watermark or not row.transient and await protects_image_delivery(
+            row.workspace_id, row.session_id, entries=("poster", "menu"),
+        ):
+            watermark = watermark or delivery_link(row.workspace_id, row.id, row.oss_key)
+            await _upload_bytes(oss, watermark["original_key"], mime, data)
+            data = await asyncio.to_thread(mark_image, data, mime)
         size = await _upload_bytes(oss, row.oss_key, mime, data)
         async with get_db_session() as db:
             # transfer_failed included: the in-call delivery may have failed
@@ -2584,7 +2620,7 @@ async def _project_reconciled_images(rows: list[Any], payloads: list[bytes], fal
                 update(FileAsset)
                 .where(FileAsset.id == row.id, FileAsset.user_id == row.user_id,
                        FileAsset.status.in_(("generating", "outcome_unknown", "uploading", "transfer_failed")))
-                .values(status="ready", mime=mime, size=size)
+                .values(status="ready", mime=mime, size=size, watermark=watermark)
                 .execution_options(synchronize_session=False)
             )
             if changed.rowcount != 1:

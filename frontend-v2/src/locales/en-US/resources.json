@@ -39,6 +39,8 @@
     "select": "Select this file",
     "open": "Open in new tab",
     "download": "Download",
+    "removeWatermark": "Remove watermark",
+    "removeWatermarkFailed": "Could not remove the watermark. Please try again.",
     "resize": "Drag to resize the list"
   },
   "list": {

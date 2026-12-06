@@ -140,7 +140,7 @@ Future<String?> showSortSheet(
 }
 
 /// Per-row actions (web's hover buttons + the detail header).
-enum ResourceAction { rename, download, delete }
+enum ResourceAction { rename, download, removeWatermark, delete }
 
 Future<ResourceAction?> showResourceActions(
   BuildContext context,
@@ -195,6 +195,17 @@ Future<ResourceAction?> showResourceActions(
             ),
             onTap: () => Navigator.pop(sheetContext, ResourceAction.download),
           ),
+          if (resource.canRemoveWatermark)
+            ListTile(
+              dense: true,
+              leading: Icon(Icons.auto_fix_high, size: 18, color: t.n600),
+              title: Text(
+                i18n.t('resources:actions.removeWatermark'),
+                style: TextStyle(fontSize: FontSizes.base, color: t.ink),
+              ),
+              onTap: () =>
+                  Navigator.pop(sheetContext, ResourceAction.removeWatermark),
+            ),
           ListTile(
             dense: true,
             leading: Icon(Icons.delete_outline, size: 18, color: t.dangerInk),

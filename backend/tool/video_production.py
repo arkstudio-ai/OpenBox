@@ -630,6 +630,7 @@ async def _create_pending_job(
     reserve_output: bool = True,
 ) -> tuple[Any, Any, bool]:
     """Reserve job+asset before a paid/remote call; return existing on a race."""
+    from assets.watermark import delivery_link, has_paid
     from core.identifier import ascending
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
@@ -711,6 +712,9 @@ async def _create_pending_job(
     now = datetime.now(timezone.utc)
     async with get_db_session() as db:
         project_id = ctx.project_id or await _session_project(db, ctx.session_id, ctx.user_id)
+        watermark = None
+        if ctx.workspace_id and output_mime == "video/mp4" and not transient and not await has_paid(db, ctx.workspace_id):
+            watermark = delivery_link(ctx.workspace_id, asset_id, key)
         if kind == "segment":
             from video import shot_review
             review = await shot_review.policy(db, ctx, idempotency_key)
@@ -729,6 +733,7 @@ async def _create_pending_job(
             status="pending",
             source="agent",
             transient=transient,
+            watermark=watermark,
             created_at=now,
         )
         job = VideoJob(
@@ -943,7 +948,8 @@ async def _close_refused_submit(job_id: str, exc: BaseException, *, status: str 
         log.warning("could not close the refused submit of %s", job_id, exc_info=True)
 
 
-async def _mark_asset(asset_id: str | None, *, status: str, size: int | None = None) -> None:
+async def _mark_asset(asset_id: str | None, *, status: str, size: int | None = None,
+                      expected_key: str | None = None) -> None:
     if not asset_id:
         return
     from db.base import get_db_session
@@ -952,14 +958,17 @@ async def _mark_asset(asset_id: str | None, *, status: str, size: int | None = N
     values: dict[str, Any] = {"status": status}
     if size is not None:
         values["size"] = size
+    scope = [FileAsset.id == asset_id]
+    if expected_key is not None:
+        scope.extend((FileAsset.oss_key == expected_key, FileAsset.is_deleted.is_(False)))
     from trajectory import enabled
     if status != "ready" or not enabled():
         async with get_db_session() as db:
-            await db.execute(update(FileAsset).where(FileAsset.id == asset_id).values(**values))
+            await db.execute(update(FileAsset).where(*scope).values(**values))
         return
     from trajectory.artifacts import capture_asset_in_tx
     async with get_db_session() as db:
-        asset = await db.scalar(select(FileAsset).where(FileAsset.id == asset_id).with_for_update())
+        asset = await db.scalar(select(FileAsset).where(*scope).with_for_update())
         if asset is None or asset.is_deleted:
             return
         for key, value in values.items():
@@ -1499,6 +1508,7 @@ async def _finalize_segment(
             raise RuntimeError("ComfyUI returned an invalid private output URL")
     elif not source_url.startswith("https://"):
         raise RuntimeError("provider marked the task completed without a video URL")
+    from assets.watermark import publish_video
     from core.oss import get_oss
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
@@ -1528,10 +1538,15 @@ async def _finalize_segment(
     try:
         if not asset:
             raise RuntimeError("reserved output asset is missing")
+        oss = get_oss()
+        watermark = asset.watermark
+        output_key = watermark["original_key"] if watermark else asset.oss_key
         size = await _copy_provider_video_to_oss(
-            source_url, get_oss(), asset.oss_key, settings.max_provider_output_bytes,
+            source_url, oss, output_key, settings.max_provider_output_bytes,
             **({"route": route} if private_comfyui else {}),
         )
+        if watermark:
+            size = await publish_video(oss, watermark, settings.max_provider_output_bytes)
     except Exception as exc:
         if persist_guard is not None:
             await persist_guard()
@@ -1551,7 +1566,8 @@ async def _finalize_segment(
     if persist_guard is not None:
         await persist_guard()
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-    await _mark_asset(job.output_asset_id, status="ready", size=size)
+    await _mark_asset(job.output_asset_id, status="ready", size=size,
+                      **({"expected_key": asset.oss_key} if watermark else {}))
     credits = None
     try:
         from billing.media import settle_generation
@@ -2095,6 +2111,12 @@ async def _resolve_open_submission(
         settings.default_generate_audio if args.generate_audio is None else args.generate_audio
     )
     watermark = settings.default_watermark if args.watermark is None else args.watermark
+    if watermark and ctx.workspace_id:
+        from assets.watermark import has_paid
+        from db.base import get_db_session
+
+        async with get_db_session() as db:
+            watermark = await has_paid(db, ctx.workspace_id)
     run = ((getattr(session_row, "light_production", None) or {}).get("run") or {}) if getattr(ctx, "guided_video_render", False) else {}
     output_language = getattr(ctx, "production_output_language", "") or run.get("output_language")
     channel = getattr(declared, "channel", "")

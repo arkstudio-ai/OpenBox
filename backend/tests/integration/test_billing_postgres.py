@@ -34,6 +34,7 @@ QUOTA_MIGRATION = import_module("db.migrations.versions.rm03a1b2c3d4_gpt_quota_i
 SCALE_MIGRATION = import_module("db.migrations.versions.rm04a1b2c3d4_video_credit_denomination")
 REWARD_MIGRATION = import_module("db.migrations.versions.rm05a1b2c3d4_completion_reward")
 RESELLER_MIGRATION = import_module("db.migrations.versions.rm11a1b2c3d4_reseller_schema")
+WATERMARK_MIGRATION = import_module("db.migrations.versions.rm07a1b2c3d4_delivery_watermark")
 
 
 def create_migrated_schema(connection):
@@ -58,6 +59,9 @@ def create_migrated_schema(connection):
         SCALE_MIGRATION.upgrade()
         RESELLER_MIGRATION.upgrade()
         REWARD_MIGRATION.upgrade()
+        # The fixture builds file_assets from metadata before billing migrations.
+        WATERMARK_MIGRATION.downgrade()
+        WATERMARK_MIGRATION.upgrade()
 
 
 @pytest.fixture

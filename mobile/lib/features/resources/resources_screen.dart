@@ -117,6 +117,20 @@ class _ResourcesScreenState extends ConsumerState<ResourcesScreen> {
                 );
           }
         });
+      case ResourceAction.removeWatermark:
+        try {
+          await ref.read(resourcesApiProvider).removeWatermark(resource.id);
+          if (mounted) bumpResources(ref);
+        } catch (_) {
+          if (!mounted) return;
+          ref
+              .read(toastProvider.notifier)
+              .error(
+                ref
+                    .read(i18nProvider)
+                    .t('resources:actions.removeWatermarkFailed'),
+              );
+        }
       case ResourceAction.delete:
         await _deleteMany([resource]);
     }

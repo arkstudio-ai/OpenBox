@@ -80,6 +80,19 @@ export function useDeleteResource() {
   })
 }
 
+export function useRemoveWatermark() {
+  const invalidate = useInvalidateResources()
+  const qc = useQueryClient()
+  const userId = useUserId()
+  return useMutation({
+    mutationFn: (id: string) => http.post<Resource>(`/api/assets/${id}/remove-watermark`),
+    onSuccess: (_result, id) => {
+      invalidate()
+      return qc.invalidateQueries({ queryKey: ["asset-url", userId, id] })
+    },
+  })
+}
+
 export function useRenameResource() {
   const invalidate = useInvalidateResources()
   return useMutation({

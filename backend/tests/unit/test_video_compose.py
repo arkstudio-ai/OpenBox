@@ -67,10 +67,11 @@ async def _noop_none(*_a, **_k):
     return None
 
 
-async def _user_with_asset(*, mime="video/mp4", status="ready"):
+async def _user_with_asset(*, mime="video/mp4", status="ready", paid=True):
     # The unit DB is sqlite without FK enforcement (see test_video_job_recovery),
     # so users/workspaces need no rows of their own.
     from db.base import get_db_session
+    from db.models.billing import PaymentOrder
     from db.models.file_asset import FileAsset
 
     uid = "u_" + uuid.uuid4().hex[:8]
@@ -78,10 +79,54 @@ async def _user_with_asset(*, mime="video/mp4", status="ready"):
     aid = "asset_" + uuid.uuid4().hex[:8]
     now = datetime.now(timezone.utc)
     async with get_db_session() as db:
+        if paid:
+            db.add(PaymentOrder(id=uuid.uuid4().hex, user_id=uid, workspace_id=wid, request_key=uuid.uuid4().hex,
+                                provider="fixture", amount_fen=49_900, credits=52_500, status="paid", created_at=now))
         db.add(FileAsset(id=aid, user_id=uid, workspace_id=wid, session_id=None, project_id=None, name="shot1.mp4",
                          oss_key=f"assets/{uid}/{aid}/shot1.mp4", mime=mime, size=10, status=status, source="agent",
                          transient=False, created_at=now))
     return ToolContext(user_id=uid, workspace_id=wid, session_id="s1", message_id="m1"), aid
+
+
+async def test_compose_keeps_original_inputs_and_output_on_the_provider_side(env, monkeypatch):
+    from assets.watermark import delivery_link
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from db.models.video_job import VideoJob
+
+    _, ims = env
+    ctx, asset_id = await _user_with_asset(paid=False)
+    async with get_db_session() as db:
+        source = await db.get(FileAsset, asset_id)
+        source.watermark = delivery_link(ctx.workspace_id, asset_id, source.oss_key)
+    sent = await execute_compose(VideoComposeArgs(action="submit", timeline=_timeline(asset_id),
+                                                  idempotency_key="watermarked-clip"), ctx)
+    job_id = sent.metadata["job_id"]
+    upstream = ims.submits[0]
+    assert source.watermark["original_key"] in upstream["timeline"]
+    assert "delivery-originals/" in upstream["output_media_config"]
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, job_id)
+        row = await db.get(FileAsset, job.output_asset_id)
+        assert row.watermark["original_key"] in upstream["output_media_config"]
+        assert "delivery-originals/" not in json.dumps(job.request_data)
+
+    calls = []
+
+    async def watermark(_oss, link, _limit):
+        calls.append(link)
+        return 12_345
+
+    monkeypatch.setattr("assets.watermark.publish_video", watermark)
+    ims.finish(job.provider_task_id)
+    finished = await execute_compose(VideoComposeArgs(action="wait", job_id=job_id), ctx)
+    assert calls == [row.watermark]
+    assert _kv(finished)["status"] == "completed"
+    async with get_db_session() as db:
+        updated = await db.get(FileAsset, row.id)
+        job = await db.get(VideoJob, job_id)
+        assert (updated.status, updated.oss_key, updated.size) == ("ready", row.oss_key, 12_345)
+        assert job.result_data["media_url"] is None
 
 
 def _timeline(asset_ref, second_ref=None):

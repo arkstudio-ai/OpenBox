@@ -13,6 +13,10 @@
     "orders": "Orders"
   },
   "plans": {
+    "upgradeAction": "Upgrade now",
+    "upgradeChecking": "Checking the upgrade price…",
+    "upgradeTotal": "Upgrade total ¥{{amount}}",
+    "upgradeFailed": "Couldn't check the upgrade price. Try again.",
     "title": "Membership plans",
     "names": {
       "free": "Free",
@@ -71,6 +75,9 @@
     "total": "Total after coupon ¥{{amount}}",
     "failed": "Couldn't check the coupon. Try again.",
     "errors": {
+      "UPGRADE_UNAVAILABLE": "The current plan isn't eligible for an immediate upgrade.",
+      "UPGRADE_IN_PROGRESS": "An upgrade checkout is already open. Review it in Orders.",
+      "UPGRADE_REFUND_PENDING": "Resolve the original plan's refund before upgrading.",
       "RESELLER_COUPON_UNAVAILABLE": "The code is invalid, inactive or expired.",
       "RESELLER_COUPON_WRONG_PRODUCT": "This coupon doesn't apply to this product.",
       "RESELLER_COUPON_WRONG_RESELLER": "This coupon is for customers of a different reseller.",

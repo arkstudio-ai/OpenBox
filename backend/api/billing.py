@@ -220,6 +220,7 @@ class SubscriptionCheckout(CheckoutBody):
     kind: Literal["subscription"]
     plan_id: Literal["pro", "max"]
     cycle: Literal["monthly", "yearly"]
+    upgrade: bool = False
 
 
 class OrderAttempt(BaseModel):

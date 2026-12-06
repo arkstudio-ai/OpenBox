@@ -47,7 +47,7 @@ final billingProvidersProvider =
 
 typedef CouponQuoteQuery = ({
   String provider,
-  String code,
+  String? code,
   String? planId,
   int? amountFen,
 });

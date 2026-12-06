@@ -213,9 +213,10 @@ async def _publish(sample_id: str, kind: str, asset_id: str, prefix: str, starte
 
 async def _balance(workspace_id: str) -> str:
     from db.base import get_db_session
+    from billing.meter import VIDEO
     from db.models.billing import CreditBalance
     async with get_db_session() as db:
-        row = await db.get(CreditBalance, workspace_id)
+        row = await db.get(CreditBalance, (workspace_id, VIDEO))
         return str(row.balance) if row else "0"
 
 

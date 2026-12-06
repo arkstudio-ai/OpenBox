@@ -5,7 +5,9 @@ from pathlib import Path
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from billing.denomination import read_ratio
 
 
 class Plan(BaseModel):
@@ -18,6 +20,8 @@ class Plan(BaseModel):
     #: Welcome credits posted once when a workspace is created (billing/signup_gift.py);
     #: 0 disables the gift. Only the free plan is read.
     signup_gift_credits: Decimal = Field(default=Decimal("0"), ge=0)
+    gpt_weekly_allowance: Decimal = Field(default=Decimal("0"), ge=0)
+    gpt_lifetime_allowance: Decimal = Field(default=Decimal("0"), ge=0)
 
     @model_validator(mode="after")
     def validate_prices(self):
@@ -36,7 +40,12 @@ class TopupRules(BaseModel):
     min_amount_fen: int = Field(ge=100)
     max_amount_fen: int = Field(le=100_000_000)
     presets_fen: list[int]
-    credits_per_yuan: Literal["1"] = "1"
+    credits_per_yuan: str = "1"
+
+    @field_validator("credits_per_yuan", mode="before")
+    @classmethod
+    def validate_denomination(cls, value) -> str:
+        return str(read_ratio(value))
 
     @model_validator(mode="after")
     def validate_range(self):
@@ -59,6 +68,16 @@ class PlanCatalog(BaseModel):
         if sorted(plan.id for plan in self.plans) != ["free", "max", "pro"]:
             raise ValueError("Exactly one free, pro and max plan is required")
         return self
+
+    def public(self) -> dict:
+        public = self.model_dump(mode="json", exclude={
+            "plans": {"__all__": {"gpt_weekly_allowance", "gpt_lifetime_allowance"}},
+        })
+        ratio = read_ratio(self.topup.credits_per_yuan)
+        for plan, row in zip(self.plans, public["plans"]):
+            row["credits"] = str(plan.credits * ratio)
+            row["signup_gift_credits"] = str(plan.signup_gift_credits * ratio)
+        return public
 
     def plan(self, plan_id: str) -> Plan:
         return next(plan for plan in self.plans if plan.id == plan_id)

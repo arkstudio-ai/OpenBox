@@ -12,6 +12,9 @@ from light.production_narration import RATE, _voice_track, check_confirmation, f
 from light.production_usage import tts_quote
 
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 def _sample(seconds):
     out = io.BytesIO()
     with wave.open(out, "wb") as sound:

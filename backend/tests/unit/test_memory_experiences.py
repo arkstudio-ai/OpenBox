@@ -136,7 +136,7 @@ async def test_private_experience_never_grants_execution_and_renewal_is_read_fre
         db.add(BillingSubscription(id="experience-expired-plan", workspace_id=args["workspace_id"],
             plan_id="max", cycle="monthly", plan={}, starts_at=now - timedelta(days=31),
             ends_at=now - timedelta(days=1)))
-        balance = await db.get(CreditBalance, args["workspace_id"])
+        balance = await db.get(CreditBalance, (args["workspace_id"], "video"))
         if balance is not None:
             balance.balance = Decimal("2091")
         else:
@@ -156,4 +156,4 @@ async def test_private_experience_never_grants_execution_and_renewal_is_read_fre
     assert (await require_sandbox_subscription(args["workspace_id"])).plan_id == "max"
     assert await get_owned_skill(other, enabled["skill_id"], workspace_id=args["workspace_id"]) is None
     async with get_db_session() as db:
-        assert (await db.get(CreditBalance, args["workspace_id"])).balance == Decimal("2091")
+        assert (await db.get(CreditBalance, (args["workspace_id"], "video"))).balance == Decimal("2091")

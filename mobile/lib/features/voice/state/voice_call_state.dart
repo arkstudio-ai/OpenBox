@@ -60,6 +60,7 @@ class VoiceCost {
   const VoiceCost({
     this.totalYuan = 0,
     this.costsYuan = const {},
+    this.creditsPerCny = 1,
     this.settledRounds = 0,
     this.unreportedRounds = 0,
     this.pending = false,
@@ -70,6 +71,7 @@ class VoiceCost {
     final costs = json['costs_yuan'];
     return VoiceCost(
       totalYuan: _yuan(json['total_yuan']),
+      creditsPerCny: _yuan(json['credits_per_cny'] ?? 1),
       costsYuan: {
         if (costs is Map)
           for (final part in parts) part: _yuan(costs[part]),
@@ -91,6 +93,9 @@ class VoiceCost {
 
   final double totalYuan;
   final Map<String, double> costsYuan;
+  final double creditsPerCny;
+  double get totalCredits => totalYuan * creditsPerCny;
+  double creditsFor(String part) => (costsYuan[part] ?? 0) * creditsPerCny;
   final int settledRounds;
   final int unreportedRounds;
 

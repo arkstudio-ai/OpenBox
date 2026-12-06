@@ -10,7 +10,12 @@ from autopilot.template import AutopilotTemplate
 from tool.autopilot_run import AutopilotRunArgs, execute
 from tool.tool import ToolContext
 
-TPL = AutopilotTemplate(credits_cap_per_run="30", videos_per_run=2, model_tier="medium", topics_blocklist=["政治", "医疗"],
+
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+@pytest.fixture
+def template():
+    return AutopilotTemplate(credits_cap_per_run="30", videos_per_run=2, model_tier="medium", topics_blocklist=["政治", "医疗"],
                         content_forms=["口播", "画面+旁白"]).public()
 
 
@@ -23,9 +28,9 @@ def _kv(result):
     return dict(l.split("=", 1) for l in result.output.splitlines() if "=" in l and " " not in l.split("=", 1)[0])
 
 
-async def test_start_plans_from_the_template_and_budget_stop_is_final(video_gateway_config):
+async def test_start_plans_from_the_template_and_budget_stop_is_final(video_gateway_config, template):
     ctx = _ctx()
-    r = await execute(AutopilotRunArgs(action="start", template=TPL), ctx)
+    r = await execute(AutopilotRunArgs(action="start", template=template), ctx)
     plan = r.metadata["plan"]
     # T1 list: 15 s of Wan 720p is 21.00 + 0.18 analysis/compose per video, so a 30-credit cap affords one.
     assert plan["model_id"] == "wan3.0-video" and plan["resolution"] == "720p" and plan["videos_planned"] == 1
@@ -43,9 +48,9 @@ async def test_start_plans_from_the_template_and_budget_stop_is_final(video_gate
     assert st.metadata["run"]["stopped_reason"]
 
 
-async def test_judge_shot_regenerates_once_then_drops_and_accepts_good_takes():
+async def test_judge_shot_regenerates_once_then_drops_and_accepts_good_takes(template):
     ctx = _ctx()
-    await execute(AutopilotRunArgs(action="start", template=TPL), ctx)
+    await execute(AutopilotRunArgs(action="start", template=template), ctx)
     bad = await execute(AutopilotRunArgs(action="judge_shot", shot="v1s1", planned_sec=6, actual_sec=6.4, similarity=0.7), ctx)
     assert bad.metadata["verdict"] == "regenerate" and bad.metadata["attempt"] == 1 and "相似度 0.70 低于 0.85" in bad.output
     bad2 = await execute(AutopilotRunArgs(action="judge_shot", shot="v1s1", planned_sec=6, actual_sec=9.5, similarity=0.9), ctx)
@@ -57,9 +62,9 @@ async def test_judge_shot_regenerates_once_then_drops_and_accepts_good_takes():
     assert visual.metadata["verdict"] == "accept"
 
 
-async def test_candidate_blocklist_and_form_filter():
+async def test_candidate_blocklist_and_form_filter(template):
     ctx = _ctx()
-    await execute(AutopilotRunArgs(action="start", template=TPL), ctx)
+    await execute(AutopilotRunArgs(action="start", template=template), ctx)
     r = await execute(AutopilotRunArgs(action="record", kind="candidate", data={"title": "医疗科普：三招护腰", "topics": ["健康"], "form": "口播"}), ctx)
     assert r.metadata["blocked_topic"] == "医疗" and "blocked_topic=医疗" in r.output
     r = await execute(AutopilotRunArgs(action="record", kind="candidate", data={"title": "装修留白", "topics": ["家居"], "form": "混剪"}), ctx)
@@ -68,12 +73,12 @@ async def test_candidate_blocklist_and_form_filter():
     assert "form_allowed=true" in r.output
 
 
-async def test_report_reads_spend_from_billing_rows():
+async def test_report_reads_spend_from_billing_rows(template):
     from db.base import get_db_session
     from db.models.billing import UsageEvent
 
     ctx = _ctx()
-    await execute(AutopilotRunArgs(action="start", template=TPL), ctx)
+    await execute(AutopilotRunArgs(action="start", template=template), ctx)
     now = datetime.now(timezone.utc)
     async with get_db_session() as db:
         for i, (kind, credits, status) in enumerate([("video_generate", "9.00", "shadow"), ("video_analyze", "0.09", "shadow"),

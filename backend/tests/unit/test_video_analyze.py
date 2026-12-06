@@ -285,6 +285,9 @@ def test_tool_is_registered_exposed_and_build_only():
 
 from video.analysis import parse_screen_text  # noqa: E402
 
+
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
 TEXT_JSON = '{"has_text": true, "items": [{"text": "随时领券更划算", "kind": "subtitle", "frames": [10, 11, 12]},' \
             '{"text": "bossip", "kind": "watermark", "frames": [1, 99]}], "notes": "底部白字随语音出现"}'
 CLEAN_JSON = '{"has_text": false, "items": [], "notes": ""}'

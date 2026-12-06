@@ -131,7 +131,7 @@ export interface TopupRules {
   min_amount_fen: number
   max_amount_fen: number
   presets_fen: number[]
-  credits_per_yuan: "1"
+  credits_per_yuan: string
 }
 export interface BillingPlans {
   version: string

@@ -6,6 +6,8 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from billing.denomination import video_ratio
+from billing.meter import VIDEO, Meter
 from billing.plans import Plan, plan_catalog
 from billing.service import BillingError, now, post_ledger
 from db.models.billing import BillingSubscription, CreditBalance, CreditLedger, PaymentOrder
@@ -48,8 +50,13 @@ async def require_topup_allowed(db: AsyncSession, workspace_id: str, at: datetim
         raise BillingError("PAID_PLAN_REQUIRED", "积分充值需先订购付费套餐")
 
 
-async def ensure_period_allowance(db: AsyncSession, account: CreditBalance, at: datetime | None = None) -> None:
+async def ensure_period_allowance(db: AsyncSession, account: CreditBalance, at: datetime | None = None,
+                                  *, meter: Meter = VIDEO) -> None:
     """Caller holds the account lock, shared by purchases, grants and model usage."""
+    if account.meter != meter:
+        raise ValueError("Allowance meter must match the locked balance")
+    if meter != VIDEO:
+        return  # The current plans only grant video credits.
     at = at or now()
     subscription = await active_subscription(db, account.workspace_id, at)
     plan = Plan.model_validate(subscription.plan) if subscription else plan_catalog().plan("free")
@@ -57,8 +64,9 @@ async def ensure_period_allowance(db: AsyncSession, account: CreditBalance, at: 
     key = f"allowance:{account.workspace_id}:{plan.id}:{start.astimezone(CHINA).date()}"
     if await db.scalar(select(CreditLedger.id).where(CreditLedger.idempotency_key == key)):
         return
-    post_ledger(db, account, amount=plan.credits, kind="allowance",
-                reference_id=subscription.id if subscription else "free", key=key)
+    ratio = video_ratio()
+    post_ledger(db, account, amount=plan.credits * ratio, kind="allowance", ratio=ratio,
+                reference_id=subscription.id if subscription else "free", key=key, meter=meter)
     # Repeated calls in this transaction must see the grant even with autoflush disabled.
     await db.flush()
 
@@ -101,7 +109,7 @@ async def subscription_view(db: AsyncSession, account: CreditBalance, can_manage
     return {"plan_id": plan.id, "cycle": active.cycle if active else None,
             "starts_at": utc(active.starts_at) if active else None,
             "ends_at": utc(active.ends_at) if active else None,
-            "credits": str(plan.credits), "credit_period": plan.credit_period,
+            "credits": str(plan.credits * video_ratio()), "credit_period": plan.credit_period,
             "next_grant_at": min(next_grant, utc(active.ends_at)) if active else next_grant,
             "topup_allowed": active is not None, "can_manage": can_manage,
             "queued": [view(entry) for entry in queued]}

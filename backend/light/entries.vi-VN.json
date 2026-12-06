@@ -5,7 +5,7 @@
       "id": "video",
       "title": "Làm một video",
       "subtitle": "Không gian quán / Món ăn / Ghé quán",
-      "price_hint": "15 giây gói Nhanh tiêu chuẩn, khoảng 12 điểm",
+      "price_hint": "15 giây gói Nhanh tiêu chuẩn, khoảng 3.600 điểm",
       "steps": [
         {
           "id": "topic",
@@ -125,7 +125,7 @@
       "id": "poster",
       "title": "Làm poster",
       "subtitle": "Món mới / Lễ tết / Khai trương / Ưu đãi nhóm",
-      "price_hint": "Khoảng 0,5 điểm mỗi tấm",
+      "price_hint": "Khoảng 150 điểm mỗi tấm",
       "steps": [
         {
           "id": "purpose",
@@ -162,7 +162,7 @@
       "id": "footage_edit",
       "title": "Bạn quay tôi dựng",
       "subtitle": "Clip bạn tự quay, dựng thành một video",
-      "price_hint": "Thành phẩm dưới 60 giây 5 điểm + mỗi phút tư liệu 1 điểm",
+      "price_hint": "Thành phẩm ≤60 giây 1.500 điểm + 300 điểm/phút tư liệu",
       "steps": [
         {
           "id": "type",
@@ -203,7 +203,7 @@
       "id": "menu",
       "title": "Làm thực đơn",
       "subtitle": "Chụp thực đơn cũ, ra thực đơn mới",
-      "price_hint": "Khoảng 1 điểm mỗi bản",
+      "price_hint": "Khoảng 300 điểm mỗi bản",
       "steps": [
         {
           "id": "style",

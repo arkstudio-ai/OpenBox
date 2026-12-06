@@ -8,6 +8,7 @@ The model, the persistence layer and the event bus are all stubbed: the subject
 here is the branch taken, not what gets written.
 """
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -17,6 +18,7 @@ from agent import processor as P
 from agent.agent import AgentDef
 from agent.processor import StepOutcome, process_step
 from agent.retry import ContextOverflowError, RetryableError
+from billing.gpt_quota import GPTQuotaExceeded
 from tool.tool import ToolResult
 
 
@@ -112,6 +114,14 @@ async def run(monkeypatch, before_tools=None, **stream_kwargs):
         abort=NotAborted(), doom_loop_history=[],
         before_tools=before_tools,
     )
+
+
+async def test_quota_exhaustion_is_terminal_and_carries_reset_time(monkeypatch):
+    reset = datetime(2027, 1, 3, 16, tzinfo=timezone.utc)
+    result = await run(monkeypatch, raises=GPTQuotaExceeded(reset, "en-US"))
+    assert result.outcome is StepOutcome.ERROR
+    assert result.error_code == "GPT_QUOTA_EXHAUSTED"
+    assert result.error_details == {"reset_at": reset.isoformat()}
 
 
 @pytest.mark.parametrize("interrupted", [False, True])

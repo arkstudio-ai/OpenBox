@@ -54,14 +54,14 @@
     "queued": "Gói sắp có hiệu lực",
     "scheduled": "{{name}} · bắt đầu từ {{date}}",
     "extraCredits": "Nạp thêm điểm",
-    "topupRate": "¥1 = 1 điểm",
+    "topupRate": "¥1 = {{rate}} điểm",
     "rulesTitle": "Quy tắc gói điểm",
     "rules": {
       "periods": "Điểm miễn phí được cấp mỗi tuần lịch theo giờ Bắc Kinh, bắt đầu từ thứ Hai. Điểm của gói trả phí được cấp mỗi tháng lịch theo giờ Bắc Kinh.",
       "yearly": "Gói năm thanh toán trước một lần, điểm vẫn được cấp theo từng tháng. Số tiền phải trả hiển thị trên gói bạn chọn.",
       "balance": "Điểm của kỳ hiện tại được cộng khi bạn truy cập hoặc dùng lần đầu trong kỳ đó. Kỳ nào bỏ lỡ sẽ không được cấp bù; điểm đã cộng được giữ lại dùng tiếp.",
       "renewal": "Gói gia hạn thủ công, không tự động trừ tiền. Lần mua thêm sẽ bắt đầu sau thời hạn đã mua; khi gói trả phí hết hạn sẽ quay về gói Miễn phí.",
-      "topup": "Cần có gói trả phí còn hiệu lực mới nạp thêm được, mỗi lần ¥{{min}}–¥{{max}}. ¥1 cộng 1 điểm, không làm thay đổi gói hay ngày hết hạn."
+      "topup": "Cần có gói trả phí còn hiệu lực mới nạp thêm được, mỗi lần ¥{{min}}–¥{{max}}. ¥1 cộng {{rate}} điểm, không làm thay đổi gói hay ngày hết hạn."
     }
   },
   "usage": {
@@ -83,7 +83,7 @@
     "loadError": "Không tải được điểm và mức dùng",
     "retry": "Thử lại",
     "providerError": "Không tải được kênh thanh toán. Hãy làm mới trang để thử lại.",
-    "topUpPoints": "Số điểm cần nạp",
+    "topUpPoints": "Số tiền nạp",
     "paymentChannel": "Kênh thanh toán",
     "topUp": "Nạp điểm",
     "creatingOrder": "Đang tạo…",

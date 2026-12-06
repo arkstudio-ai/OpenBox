@@ -65,7 +65,7 @@ export function PurchasePage() {
           >
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h2 className="text-base font-medium">{t("plans.extraCredits")}</h2>
-              <span className="text-n600 text-xs">{t("plans.topupRate")}</span>
+              <span className="text-n600 text-xs">{t("plans.topupRate", { rate: catalog.data.topup.credits_per_yuan })}</span>
             </div>
             <CreditTopUp
               rules={catalog.data.topup}
@@ -84,6 +84,7 @@ export function PurchasePage() {
                 {t("plans.rules.topup", {
                   min: catalog.data.topup.min_amount_fen / 100,
                   max: catalog.data.topup.max_amount_fen / 100,
+                  rate: catalog.data.topup.credits_per_yuan,
                 })}
               </li>
             </ul>

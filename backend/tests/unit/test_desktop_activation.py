@@ -168,7 +168,7 @@ async def test_expired_member_with_credits_renews_original_fleet_desktop(account
     # The fleet's prepaid period is independent of the app membership.
     account.remote["desktop"]["expired_time"] = (account.clock[0] + timedelta(days=31)).isoformat()
     async with get_db_session() as db:
-        (await db.get(CreditBalance, account.workspace_id)).balance = Decimal("2091")
+        (await db.get(CreditBalance, (account.workspace_id, "video"))).balance = Decimal("2091")
         (await db.get(DesktopActivation, account.workspace_id)).attempts = 22758
     assert await worker.process(account.workspace_id)
     assert (await job_for(account)).attempts == 0

@@ -17,6 +17,9 @@ from tool import video_production as vp
 from tool.tool import ToolContext
 
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 async def _platform_session(uid: str, wid: str, *, model: str = "wan3.0-video", resolution: str = "1080p") -> str:
     """A web session (no API key): priced from the platform rate card."""
     from session import session as session_mod
@@ -117,7 +120,7 @@ async def test_confirming_the_plan_needs_the_whole_balance_in_enforce_mode(defau
         assert [item["shot"] for item in shown["items"]] == [1, 2, 3, 4, 5]
         # Topped up, the same answer goes through.
         async with get_db_session() as db:
-            (await db.get(CreditBalance, wid)).balance = total + 1
+            (await db.get(CreditBalance, (wid, "video"))).balance = total + 1
         ok = await http.post(f"/sessions/{public_sid}/questions/qst_Q1", json={"answers": [["可以"]]})
         assert ok.status_code == 200, ok.text
         assert seen["reply"] == ("Q1", [["可以"]])

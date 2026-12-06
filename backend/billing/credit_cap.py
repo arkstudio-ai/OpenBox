@@ -31,6 +31,8 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, AsyncIterator
 
+from billing.denomination import snapshot_ratio, video_ratio
+
 log = logging.getLogger(__name__)
 
 MEDIA_KINDS = ("video_generate", "video_compose", "video_transcribe", "image_gen")
@@ -123,7 +125,7 @@ def _quoted_credits(job: Any) -> Decimal:
         log.warning("credit cap: job %s (%s, %s) has no usable billing_quote; counted as 0 in flight",
                     job.id, job.kind, job.status)
         return Decimal(0)
-    return amount
+    return amount / snapshot_ratio(quote.get("snapshot"))
 
 
 async def spent_breakdown(session_id: str, since: datetime, *, exclude_job_id: str | None = None,
@@ -145,10 +147,11 @@ async def spent_breakdown(session_id: str, since: datetime, *, exclude_job_id: s
     from db.models.video_job import VideoJob
 
     async def _compute(conn) -> tuple[Decimal, Decimal]:
-        total = await conn.scalar(select(func.sum(UsageEvent.credits)).where(
-            UsageEvent.session_id == session_id, UsageEvent.created_at >= since,
-            UsageEvent.kind.in_(MEDIA_KINDS), UsageEvent.status.in_(("charged", "shadow", "pending"))))
-        settled = Decimal(str(total)) if total is not None else Decimal(0)
+        totals = (await conn.execute(select(UsageEvent.credits_per_cny, func.sum(UsageEvent.credits)).where(
+            UsageEvent.session_id == session_id, UsageEvent.created_at >= since, UsageEvent.credits.is_not(None),
+            UsageEvent.kind.in_(MEDIA_KINDS), UsageEvent.status.in_(("charged", "shadow", "pending")),
+        ).group_by(UsageEvent.credits_per_cny))).all()
+        settled = sum((Decimal(total) / ratio for ratio, total in totals), Decimal(0))
         jobs = (await conn.execute(select(VideoJob).where(
             VideoJob.session_id == session_id, VideoJob.created_at >= since,
             VideoJob.kind.in_(IN_FLIGHT_JOB_KINDS), VideoJob.status.not_in(FAILED_JOB_STATUSES)))).scalars().all()
@@ -225,7 +228,7 @@ async def guard(session_id: str | None, *, step: str, credits: Decimal | None, n
         since = datetime.fromisoformat(cap["since"])
         settled, in_flight = await spent_breakdown(session_id, since, exclude_job_id=exclude_job_id, db=db)
         spent = settled + in_flight
-        expected = Decimal(credits) if credits is not None else Decimal(0)
+        expected = Decimal(credits) / video_ratio() if credits is not None else Decimal(0)
         if spent + expected <= limit:
             return
         hit = {"code": CODE, "step": step, "expected": _text(expected), "spent": _text(spent),

@@ -489,7 +489,10 @@ async def capture_billing(context, meter, usage, credits, purpose: str) -> None:
     """Attach the existing ledger settlement; never price or charge again."""
     if context is None or context.request_id is None or meter is None:
         return
+    from billing.meter import GPT
     from trajectory import record
+    if getattr(meter, "meter", None) == GPT:
+        credits = None
     await record("request.usage", {"mode": "replace", "purpose": purpose,
         "usage": {**public_value(usage or {}), "credits": str(credits) if credits is not None else None},
         "billing_usage_event_id": getattr(meter, "event_id", None),

@@ -21,6 +21,8 @@ from typing import Any
 
 from autopilot.template import AutopilotTemplate
 from autopilot.tiers import tier
+from billing.denomination import video_ratio
+from billing.meter import VIDEO
 
 _RUNS: dict[str, "RunLedger"] = {}
 _MAX_RUNS = 500
@@ -50,7 +52,7 @@ class RunLedger:
 
     @property
     def cap(self) -> Decimal:
-        return Decimal(self.template.credits_cap_per_run)
+        return self.template.credits_cap_per_run * video_ratio()
 
     @property
     def reserved(self) -> Decimal:
@@ -177,15 +179,16 @@ async def session_spend(session_id: str) -> tuple[Decimal, dict[str, Decimal], i
     from db.models.billing import UsageEvent
 
     async with get_db_session() as db:
-        rows = (await db.execute(select(UsageEvent.kind, UsageEvent.credits).where(
-            UsageEvent.session_id == session_id, UsageEvent.status.in_(("charged", "shadow")),
+        rows = (await db.execute(select(UsageEvent.kind, UsageEvent.credits, UsageEvent.credits_per_cny).where(
+            UsageEvent.session_id == session_id, UsageEvent.meter == VIDEO, UsageEvent.status.in_(("charged", "shadow")),
         ))).all()
     per_kind: dict[str, Decimal] = {}
     total = Decimal("0")
-    for kind, credits in rows:
+    ratio = video_ratio()
+    for kind, credits, recorded_ratio in rows:
         if credits is None:
             continue
-        c = Decimal(str(credits))
+        c = Decimal(str(credits)) * ratio / recorded_ratio
         per_kind[kind] = per_kind.get(kind, Decimal("0")) + c
         total += c
     return total, per_kind, len(rows)

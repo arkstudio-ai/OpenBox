@@ -21,6 +21,9 @@ from light import autopilot, pipeline
 from light.autopilot import LightAutopilotTemplate, Recipe, When
 
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 async def _user():
     uid = uuid4().hex
     return await PgUserRepo().create(id=uid, username="ap" + uid[:8], password_hash=None)

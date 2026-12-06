@@ -5,7 +5,7 @@
       "id": "video",
       "title": "Make a video",
       "subtitle": "Shop interior / Dishes / Shop visit",
-      "price_hint": "15 seconds on Fast Standard, about 12 credits",
+      "price_hint": "15 seconds on Fast Standard, about 3,600 credits",
       "steps": [
         {
           "id": "topic",
@@ -125,7 +125,7 @@
       "id": "poster",
       "title": "Make a poster",
       "subtitle": "New dish / Holiday / Opening / Group deal",
-      "price_hint": "About 0.5 credits per poster",
+      "price_hint": "About 150 credits per poster",
       "steps": [
         {
           "id": "purpose",
@@ -162,7 +162,7 @@
       "id": "footage_edit",
       "title": "You shoot, we cut",
       "subtitle": "Your own clips, cut into one video",
-      "price_hint": "5 credits per cut (≤60 s) + 1 credit per minute of clips",
+      "price_hint": "1,500 credits per cut (≤60 s) + 300 per clip minute",
       "steps": [
         {
           "id": "type",
@@ -203,7 +203,7 @@
       "id": "menu",
       "title": "Make a menu",
       "subtitle": "Snap the old menu, get a new one",
-      "price_hint": "About 1 credit per version",
+      "price_hint": "About 300 credits per version",
       "steps": [
         {
           "id": "style",

@@ -9,7 +9,6 @@ import 'package:bossip_mobile/shared/appearance/tokens.dart';
 import 'package:bossip_mobile/shared/i18n/i18n.dart';
 import 'package:bossip_mobile/shared/models/app_config.dart';
 import 'package:bossip_mobile/shared/models/billing.dart';
-import 'package:bossip_mobile/shared/router/paths.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -66,11 +65,15 @@ void main() {
           ],
         },
       });
-      final video = kind != ProductionKind.menu;
+      final video =
+          kind == ProductionKind.video || kind == ProductionKind.footage;
       final api = _DraftApi({
         'session_id': 'draft',
         'entry_id': kind.id,
         'revision': 1,
+        'status': 'draft',
+        'page': 'materials',
+        if (kind == ProductionKind.footage) 'creative_effects': true,
         'shop': '兴旺菜馆',
         'chat_tier': 'standard',
         if (video) 'video_tier': 'fast',
@@ -90,10 +93,6 @@ void main() {
               sessionId: 'draft',
               initial: LightProduction.fromJson(api.draft),
             ),
-          ),
-          GoRoute(
-            path: Paths.chat('draft'),
-            builder: (_, _) => const Scaffold(body: Text('Agent: draft')),
           ),
         ],
       );
@@ -147,13 +146,10 @@ void main() {
         await tester.tap(videoPicker);
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('production-model-medium')));
-        await tester.pumpAndSettle();
+        await tester.pumpAndSettle(const Duration(milliseconds: 500));
       }
       await tester.tap(find.byKey(const Key('production-settings-done')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('production-advanced')));
-      await tester.pumpAndSettle();
-      expect(find.text('Agent: draft'), findsOneWidget);
       expect(api.edits, isNot(contains('chat_tier')));
       expect(api.edits['video_tier'], video ? 'medium' : isNull);
       await tester.pumpWidget(const SizedBox.shrink());

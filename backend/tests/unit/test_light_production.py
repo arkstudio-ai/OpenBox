@@ -493,7 +493,7 @@ def test_changed_promotion_brief_changes_the_confirmed_remake_plan():
     assert "Adapt only the slots permitted by the chosen recipe" in prompt
 
 
-async def test_product_chat_tier_is_pinned_on_the_same_assistant_session(monkeypatch):
+async def test_light_chat_tier_is_ignored_on_the_same_assistant_session(monkeypatch):
     from core.config import OpenBoxConfig
 
     owner = await _user()
@@ -516,13 +516,13 @@ async def test_product_chat_tier_is_pinned_on_the_same_assistant_session(monkeyp
             "dishes": [{"name": "麻辣小龙虾"}],
         })
         assert saved.status_code == 200, saved.text
-        assert saved.json()["chat_tier"] == "creative"
+        assert saved.json()["chat_tier"] == "standard"
         queued = await client.post(f"{path}/actions", json={
             "revision": saved.json()["revision"], "action": "render", "request_id": uuid4().hex,
         })
         assert queued.status_code == 200, queued.text
         session = await get_session(session_id, user_id=owner["id"])
-        assert (session.model, session.variant) == ("openai/gemini-4-neon-xhigh", "xhigh")
+        assert (session.model, session.variant) == ("openai/gpt-6.2-sol", "medium")
         async with get_db_session() as db:
             item = await db.scalar(select(AgentInboxItem).where(AgentInboxItem.session_id == session_id))
             assert (item.model, item.variant) == (session.model, session.variant)
@@ -577,7 +577,7 @@ async def test_video_template_first_preserves_draft_until_duration_conflict_is_c
         assert session.light_production["run"]["target_duration"] == length
 
 
-async def test_menu_recognition_honors_user_preference_and_pins_same_request_on_retry(monkeypatch):
+async def test_menu_recognition_uses_fixed_model_and_keeps_retry_receipt(monkeypatch):
     from core.config import OpenBoxConfig
     from db.models.file_asset import FileAsset
     from db.repository.preference_repo import PgPreferenceRepo
@@ -585,7 +585,7 @@ async def test_menu_recognition_honors_user_preference_and_pins_same_request_on_
 
     owner = await _user()
     config = OpenBoxConfig(model_tiers={"product_chat": True})
-    standard, deep, creative = ("openai/gpt-6.2-sol", "openai/gemini-4-carbon-high", "openai/gemini-4-neon-xhigh")
+    standard, deep = ("openai/gpt-6.2-sol", "openai/gemini-4-carbon-high")
     monkeypatch.setattr("core.config.get_config", lambda: config)
     prefs = PgPreferenceRepo()
     await prefs.upsert(owner["id"], default_model=deep)
@@ -601,7 +601,7 @@ async def test_menu_recognition_honors_user_preference_and_pins_same_request_on_
     asset_id = uuid4().hex
     async with _client(owner) as client:
         item = (await client.post("/api/light/productions", json={"entry_id": "menu"})).json()
-        assert (item["chat_model"], item["chat_model_source"]) == (deep, "user")
+        assert (item["chat_model"], item["chat_model_source"]) == (standard, "platform")
         now = datetime.now(timezone.utc)
         async with get_db_session() as db:
             db.add(FileAsset(id=asset_id, user_id=owner["id"], workspace_id=owner["default_workspace_id"],
@@ -613,13 +613,13 @@ async def test_menu_recognition_honors_user_preference_and_pins_same_request_on_
         assert timeout.status_code == 504
         await prefs.upsert(owner["id"], default_model=standard)
         retry = await client.post(f"{path}/dish-import", json=request)
-        assert retry.json()["model"] == deep
+        assert retry.json()["model"] == standard
         assert (await client.post(f"{path}/dish-import", json=request)).json() == retry.json()
-        assert model_calls == [deep, deep]
+        assert model_calls == [standard, standard]
         selected = (await client.patch(path, json={"revision": item["revision"], "chat_tier": "creative"})).json()
-        assert (selected["chat_model"], selected["chat_model_source"]) == (creative, "current")
+        assert (selected["chat_model"], selected["chat_model_source"]) == (standard, "platform")
         inherited = (await client.patch(path, json={"revision": selected["revision"], "chat_tier": "inherit"})).json()
-        assert (inherited["chat_model"], inherited["chat_model_source"]) == (standard, "user")
+        assert (inherited["chat_model"], inherited["chat_model_source"]) == (standard, "platform")
 
 
 async def test_chat_retry_updates_only_the_owned_analysis_result(monkeypatch):

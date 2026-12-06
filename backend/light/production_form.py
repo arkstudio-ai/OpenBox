@@ -6,7 +6,6 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from core.config import ChatTier
 from video import minimax_h3
 from light import product_story_plan, remake_case, shortcut_plan, silk_road, video_language, wan_story
 from light.production_music import MusicStyle, preference as music_preference
@@ -123,8 +122,8 @@ class EditForm(FormFields):
     video_duration: int | None = Field(default=None, ge=0, le=180)
     template_duration_choice: Literal["template", "keep"] | None = None
     replace_same_dishes: bool | None = None
-    chat_tier: ChatTier | Literal["inherit"] | None = None
-    chat_model: str | None = Field(default=None, max_length=128)
+    chat_tier: str | None = None
+    chat_model: str | None = None
     music_style: MusicStyle | None = None
     reference_example_id: str | None = Field(default=None, max_length=64)
     voice_id: str | None = Field(default=None, max_length=64)

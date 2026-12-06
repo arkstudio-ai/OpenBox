@@ -72,7 +72,7 @@ class TokenResponse(BaseModel):
 class PreferencesUpdate(BaseModel):
     theme: str | None = None
     default_model: str | None = None
-    image_generation_provider: Literal["default", "runninghub"] | None = None
+    image_generation_provider: str | None = None
     default_agent: str | None = None
     default_variant: str | None = None
     sidebar_open: bool | None = None
@@ -578,27 +578,19 @@ async def get_me(current_user: dict = Depends(get_current_user)):
 @router.get("/me/preferences")
 async def get_preferences(current_user: dict = Depends(get_current_user)):
     prefs = await _pref_repo.get(current_user["user_id"])
-    return prefs or {}
+    return _effective_preferences(prefs or {})
 
 
 @router.put("/me/preferences")
 async def update_preferences(body: PreferencesUpdate, current_user: dict = Depends(get_current_user)):
-    fields = {k: v for k, v in body.model_dump().items() if v is not None}
-    if "default_model" in body.model_fields_set:
-        fields["default_model"] = body.default_model or None
+    from session.image_pref import KEY
+
+    fields = body.model_dump(exclude_none=True, exclude={"default_model", "default_variant", KEY})
     # Portrait object references can only be written by the bounded avatar
     # upload endpoint, never supplied through arbitrary preference JSON.
     if isinstance(fields.get("extra"), dict):
-        fields["extra"].pop("assistant_companion", None)
-    from session.image_pref import KEY, options
-    from core.config import get_config
-    chosen = fields.pop(KEY, None)
-    if chosen is None and KEY in (fields.get("extra") or {}):
-        chosen = fields["extra"][KEY]
-    if chosen is not None:
-        if not any(item["id"] == chosen and item["available"] for item in options(get_config())):
-            raise HTTPException(status_code=400, detail="Image provider is not configured or unavailable")
-        fields["extra"] = {**(fields.get("extra") or {}), KEY: chosen}
+        for key in ("assistant_companion", "default_model", "default_variant", KEY):
+            fields["extra"].pop(key, None)
     from core.ui_language import PREFERENCE_KEY as LANG_KEY, is_language
     lang = fields.pop("ui_language", None)
     if lang is None and LANG_KEY in (fields.get("extra") or {}):
@@ -611,7 +603,20 @@ async def update_preferences(body: PreferencesUpdate, current_user: dict = Depen
     zone = (fields.get("extra") or {}).get(TIMEZONE_KEY)
     if zone is not None and valid_timezone(zone) is None:
         raise HTTPException(status_code=400, detail="Unknown IANA time zone")
-    result = await _pref_repo.upsert(current_user["user_id"], **fields)
+    user_id = current_user["user_id"]
+    result = await _pref_repo.upsert(user_id, **fields) if fields else await _pref_repo.get(user_id)
+    return _effective_preferences(result or {})
+
+
+def _effective_preferences(prefs: dict) -> dict:
+    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+    from session.image_pref import DEFAULT_PROVIDER, KEY
+
+    result = {**prefs, "default_model": PRODUCT_CHAT_MODEL, "default_variant": PRODUCT_CHAT_VARIANT,
+              KEY: DEFAULT_PROVIDER}
+    if isinstance(prefs.get("extra"), dict):
+        result["extra"] = {key: value for key, value in prefs["extra"].items()
+                           if key not in ("default_model", "default_variant", KEY)}
     return result
 
 

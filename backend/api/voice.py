@@ -131,13 +131,10 @@ async def _call(websocket, access, config, workspace_id, main_id, room):
     """One call. ``room``: the credits it may spend (enforce billing), None for no cap."""
     from core.device_locale import for_user, mobile_request_locale
     from functools import partial
-    from agent.model_resolve import resolve, user_preference
-    from core.config import get_config
-    from db.base import get_db_session
+    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, get_config
 
     user_id = access.user_id
-    async with get_db_session() as db:
-        recap_model, _ = resolve(await user_preference(db, user_id), get_config(), context="voice summary")
+    recap_model = PRODUCT_CHAT_MODEL
     locale = await for_user(user_id, mobile_request_locale.get())
     lang = phrases.CALL_LANG.get(locale.language) or "zh"
     local_now = locale.now if locale.timezone else prompt.local_now
@@ -172,8 +169,8 @@ async def _call(websocket, access, config, workspace_id, main_id, room):
         return
     from voice.assistant_link import observation_timeout
     link = AssistantLink(call_id=call_id, user_id=user_id, workspace_id=workspace_id, main_session_id=main_id,
-                         lang=lang, turn_timeout=observation_timeout(config.turn_timeout_seconds), model=config.turn_model,
-                         variant=config.turn_variant)
+                         lang=lang, turn_timeout=observation_timeout(config.turn_timeout_seconds),
+                         model=PRODUCT_CHAT_MODEL, variant=PRODUCT_CHAT_VARIANT)
     scope = tools.CallScope(user_id=user_id, workspace_id=workspace_id, main_session_id=main_id, call_id=call_id,
                             lang=lang)
 

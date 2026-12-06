@@ -192,7 +192,7 @@ async def test_long_handover_retains_human_constraints_and_never_promotes_genera
     assert item.origin_ref["voice_context"]["call_truncated"] is True
 
 
-async def test_voice_turns_use_the_configured_model_and_variant_else_the_main_sessions():
+async def test_voice_turns_ignore_chat_overrides():
     owner, main, link = await setup(model="test/fast", variant="low")
     fast = new_ref()
     await link.start(fast)
@@ -201,8 +201,8 @@ async def test_voice_turns_use_the_configured_model_and_variant_else_the_main_se
     await default.start(kept)
     async with get_db_session() as db:
         chosen, inherited = await db.get(AgentInboxItem, fast.inbox_id), await db.get(AgentInboxItem, kept.inbox_id)
-    assert (chosen.model, chosen.variant) == ("test/fast", "low")
-    assert inherited.model == "test/model"
+    assert (chosen.model, chosen.variant) == ("openai/gpt-6.2-sol", "medium")
+    assert (inherited.model, inherited.variant) == ("openai/gpt-6.2-sol", "medium")
 
 
 async def test_wait_reads_the_final_reply_cleaned_and_reports_the_message():

@@ -370,10 +370,7 @@ async def _generate_summary(messages, job: dict) -> str:
     )
     llm_messages.append({"role": "user", "content": prompt})
 
-    from agent.model_resolve import resolve
-    from core.config import get_config
-    config = get_config()
-    model_id, _ = resolve(job.get("model"), config, context="scheduled summary")
+    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
 
     summary = ""
     try:
@@ -388,9 +385,10 @@ async def _generate_summary(messages, job: dict) -> str:
             system=[],
             messages=llm_messages,
             tools={},
-            model_id=model_id,
+            model_id=PRODUCT_CHAT_MODEL,
             ctx=ctx,
             billing_kind="cron_summary",
+            variant=PRODUCT_CHAT_VARIANT,
         ):
             if event["type"] == "text_delta":
                 summary += event["text"]

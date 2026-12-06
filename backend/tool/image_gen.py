@@ -1472,9 +1472,9 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
     ctx._trajectory_image_capture = None
 
     try:
-        from session.image_pref import selected
-        channel = channel or await selected(ctx.user_id)
-        target, settings = _configured_target() if channel == "default" else _configured_target(channel)
+        from session.image_pref import DEFAULT_PROVIDER
+        target, settings = (_configured_target() if channel in {None, DEFAULT_PROVIDER}
+                            else _configured_target(channel))
     except Exception as exc:
         return ToolResult(title="image_gen is not configured", output=_public_error(exc))
 

@@ -309,7 +309,6 @@ async def test_original_rest_retry_and_raced_acceptance_preserve_receipt(monkeyp
     from fastapi import HTTPException
     scope, _, _, session = await setup()
     owner = scope["user_id"]
-    monkeypatch.setattr("api.sessions._resolve_prompt_model", lambda *_: "test/model")
     body = PromptBody(text="Original REST input", client_message_id="rest-before-link")
     assert await _accept_managed_prompt(session, body, owner) is None
     accepted = await _accept_prompt(session, body, owner)

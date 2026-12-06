@@ -79,7 +79,8 @@ async def _snapshot(user: str, workspace: str, sid: str, revision: int | None = 
     by_id = {asset.id: asset for asset in rows}
     if not ids or len(by_id) != len(ids):
         raise LightError("LIGHT_PRODUCTION_ASSET", "Select original clips or photos first.")
-    return row.light_production, row.model, [by_id[id_] for id_ in ids]
+    from core.config import PRODUCT_CHAT_MODEL
+    return row.light_production, PRODUCT_CHAT_MODEL, [by_id[id_] for id_ in ids]
 
 
 async def _read(asset, user: str, model: str) -> dict:
@@ -118,12 +119,9 @@ async def _read(asset, user: str, model: str) -> dict:
 
 
 async def _read_all(rows, user, workspace, sid, model):
-    from agent.model_resolve import resolve
     from billing import footage
-    from core.config import get_config
     from video.media_probe import ensure_meta
 
-    model, _ = resolve(model, get_config(), context="guided narration")
     videos = [row for row in rows if row.mime.startswith("video/")]
     if not videos:
         return await asyncio.gather(*(_read(row, user, model) for row in rows))
@@ -167,16 +165,13 @@ async def detect(user: str, workspace: str, sid: str) -> dict:
 
 
 async def _structured(model, instructions, body, locale, user, sid):
-    from agent.model_resolve import resolve
-    from core.config import get_config
     from voice.summary import complete
     from billing.service import BillingError, UsageMeter
 
-    name, _ = resolve(model or get_config().model, get_config(), context="guided narration")
     meter = None
     try:
-        meter = await UsageMeter.start(model_id=name, session_id=sid, user_id=user, kind="narration_script")
-        result = await complete(name, instructions + f" Output language: {locale or 'zh-CN'}.",
+        meter = await UsageMeter.start(model_id=model, session_id=sid, user_id=user, kind="narration_script")
+        result = await complete(model, instructions + f" Output language: {locale or 'zh-CN'}.",
                                 json.dumps(body, ensure_ascii=False), 48, meter=meter)
         start, end = result.index("{"), result.rindex("}")
         return json.loads(result[start:end + 1])

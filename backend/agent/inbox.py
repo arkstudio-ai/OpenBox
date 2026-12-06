@@ -385,7 +385,6 @@ async def accept_inbox_item(
     origin_ref: dict | None = None,
     system: bool = False,
     voice_asset_id: str | None = None,
-    production_selection: bool = False,
 ) -> InboxReceipt:
     """Persist one idempotent input before attempting to own its Session.
 
@@ -405,7 +404,6 @@ async def accept_inbox_item(
             agent=agent, model=model, video_model=video_model,
             video_resolution=video_resolution, variant=variant, output_format=output_format,
             origin=origin, origin_ref=origin_ref, system=system, voice_asset_id=voice_asset_id,
-            production_selection=production_selection,
         )
     if result.created:
         _notify((result.id,))
@@ -430,7 +428,6 @@ async def accept_inbox_item_locked(
     origin_ref: dict | None = None,
     system: bool = False,
     voice_asset_id: str | None = None,
-    production_selection: bool = False,
 ) -> InboxReceipt:
     """Accept input inside a caller-owned Session transaction and row lock.
 
@@ -490,17 +487,30 @@ async def accept_inbox_item_locked(
             )
         ).scalar_one_or_none()
     if existing is not None:
+        session_prompt = origin == "human" and (origin_ref or {}).get("entrypoint") == "session_prompt"
+        # Ordinary clients can retry a receipt created before chat selection
+        # was fixed. Check the same request with the receipt's frozen choices.
+        fixed_chat_retry = (
+            session_prompt
+            and existing.request_digest == _request_digest(
+                delivery=delivery, prompt=prompt, attachments=normalized_attachments,
+                agent=agent, model=existing.model, video_model=video_model,
+                video_resolution=video_resolution, variant=existing.variant, output_format=output_format,
+                origin=origin, origin_ref=origin_ref,
+            )
+        )
         legacy_human_retry = (
             # Linking may add routing metadata; the unchanged digest still
             # proves the original input lacked authenticated origin data.
             origin == "human" and existing.origin == "unknown"
             and existing.request_digest == _request_digest(
                 delivery=delivery, prompt=prompt, attachments=normalized_attachments,
-                agent=agent, model=model, video_model=video_model,
-                video_resolution=video_resolution, variant=variant, output_format=output_format,
+                agent=agent, model=existing.model if session_prompt else model, video_model=video_model,
+                video_resolution=video_resolution, variant=existing.variant if session_prompt else variant,
+                output_format=output_format,
             )
         )
-        if existing.request_digest != digest and not legacy_human_retry:
+        if existing.request_digest != digest and not (fixed_chat_retry or legacy_human_retry):
             raise InboxIdempotencyConflict(
                 "inbox client id is already bound to different input"
             )
@@ -568,11 +578,6 @@ async def accept_inbox_item_locked(
             created_at=now,
             updated_at=now,
         )
-        if production_selection and owner.light_production and model:
-            from light.production import pinned_chat_form
-
-            owner.light_production = pinned_chat_form(owner.light_production, model)
-            owner.model, owner.variant = model, variant
         db.add(row)
         await db.flush()
         await ensure_surface_seed_locked(db, owner)
@@ -971,15 +976,6 @@ async def _claim_inbox_boundary_once(
             message_id=turn_id,
         )
         final_row = rows[-1]
-        # A voice turn runs on the call's own faster model (VoiceConfig.turn_model),
-        # it and the card answers that resume it: for that turn only, never
-        # the conversation's default that typed turns keep using.
-        turn_only = ((final_row.origin_ref or {}).get("entrypoint") == "assistant_voice"
-                     or bool((final_row.origin_ref or {}).get("voice")))
-        if final_row.model and final_row.model != owner.model and not turn_only:
-            owner.model = final_row.model
-        if final_row.variant != owner.variant and not turn_only:
-            owner.variant = final_row.variant
         if final_row.video_model is not None:
             owner.video_model = final_row.video_model.strip() or None
         if final_row.video_resolution is not None:

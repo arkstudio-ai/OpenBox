@@ -5,6 +5,7 @@ from agent.inbox import _receipt, _validate_input, accept_inbox_item_locked, get
 from assistant.commands import _authority, accept_task_command, command_digest, task_locked
 from assistant.identities import inbox_key
 from assistant.policy import AssistantError, main_session_locked
+from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
 from db.base import get_db_session
 from db.models.agent_inbox import AgentInboxItem
 from db.models.assistant import AssistantCommand, AssistantTask
@@ -42,10 +43,9 @@ async def accept_turn(*, user_id, workspace_id, main_id, client_id, text,
                 from assistant.voice_messages import bind_locked
                 voice_ref = await bind_locked(db, asset_id=voice_asset_id, text=text,
                                              user_id=user_id, workspace_id=workspace_id)
-        # Resolve defaults only on first acceptance. A changed Session default
-        # cannot turn a network retry of the same request into a new command.
-        chosen_model = model if model is not None else existing.model if existing else main.model
-        chosen_variant = variant if variant_explicit or variant is not None else existing.variant if existing else main.variant
+        # A network retry keeps the original receipt and its frozen digest.
+        chosen_model = existing.model if existing else PRODUCT_CHAT_MODEL
+        chosen_variant = existing.variant if existing else PRODUCT_CHAT_VARIANT
         video = video_model if video_model is not None else existing.video_model if existing else main.video_model
         resolution = (video_resolution if video_resolution is not None else
                       existing.video_resolution if existing else main.video_resolution)

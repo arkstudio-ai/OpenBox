@@ -1,5 +1,24 @@
 import 'json.dart';
 
+class PaymentQuote {
+  const PaymentQuote({required this.amountFen, required this.listPriceFen});
+
+  factory PaymentQuote.fromJson(Map<String, dynamic> json) {
+    final amount = asInt(json['amount_fen']);
+    final listPrice = asInt(json['list_price_fen']);
+    if (amount == null ||
+        listPrice == null ||
+        amount < 1 ||
+        listPrice < amount) {
+      throw const FormatException('Invalid payment quote');
+    }
+    return PaymentQuote(amountFen: amount, listPriceFen: listPrice);
+  }
+
+  final int amountFen;
+  final int listPriceFen;
+}
+
 /// Billing wire models. Decimal money/credit values intentionally remain
 /// strings so presentation code never changes their value through IEEE-754.
 class CreditBalance {

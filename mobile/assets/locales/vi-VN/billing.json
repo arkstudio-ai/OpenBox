@@ -62,6 +62,27 @@
     "weeklyGpt": "Hạn mức GPT đặt lại hằng tuần",
     "cloudDesktop": "Bao gồm một máy tính đám mây"
   },
+  "coupon": {
+    "subscription": "Mã ưu đãi gói dịch vụ",
+    "topup": "Mã ưu đãi nạp điểm",
+    "openApp": "Mở trang thanh toán trong ứng dụng",
+    "invalid": "Nhập mã ưu đãi hợp lệ.",
+    "checking": "Đang kiểm tra giá sau ưu đãi…",
+    "total": "Thanh toán sau ưu đãi ¥{{amount}}",
+    "failed": "Chưa kiểm tra được mã ưu đãi. Hãy thử lại.",
+    "errors": {
+      "RESELLER_COUPON_UNAVAILABLE": "Mã không hợp lệ, chưa có hiệu lực hoặc đã hết hạn.",
+      "RESELLER_COUPON_WRONG_PRODUCT": "Mã ưu đãi không áp dụng cho sản phẩm này.",
+      "RESELLER_COUPON_WRONG_RESELLER": "Mã này dành cho khách hàng của một nhà bán lại khác.",
+      "RESELLER_COUPON_USED": "Mã ưu đãi đã được sử dụng.",
+      "RESELLER_COUPON_RESERVED": "Mã này đang được giữ cho đơn hàng khác.",
+      "RESELLER_COUPON_PRICE_TOO_LOW": "Giá sau ưu đãi thấp hơn mức tối thiểu.",
+      "RESELLER_COUPON_DURATION": "Mã ưu đãi nạp điểm có hiệu lực tối đa 30 ngày.",
+      "RESELLER_COUPON_SALES_LIMIT": "Mức ưu đãi vượt quá giới hạn của nhân viên bán hàng.",
+      "RESELLER_TOPUP_DISCOUNT_TOO_SMALL": "Mã ưu đãi nạp điểm phải giảm ít nhất 5%.",
+      "PAYMENT_PRICE_CHANGED": "Giá đã thay đổi. Hãy kiểm tra lại."
+    }
+  },
   "usage": {
     "totalTokens": "Tổng token",
     "empty": "Chưa có lượt dùng mô hình nào",

@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next"
+import { useSearchParams } from "react-router"
 import { useBillingPlans, useBillingSubscription, useCreditBalance } from "@/shared/api/billing"
 import { formatDateTime } from "@/shared/lib/format"
 import { Spinner } from "@/shared/ui/Spinner"
@@ -8,12 +9,31 @@ import { PlanOptions } from "./PlanOptions"
 
 export function PurchasePage() {
   const { t } = useTranslation("billing")
+  const [params] = useSearchParams()
+  const code = (params.get("coupon") ?? "").slice(0, 64)
+  const isTopup = params.get("kind") === "topup"
+  const initialAmount = params.get("amount_fen")
+  const amountFen = initialAmount && /^\d{1,8}$/.test(initialAmount) ? Number(initialAmount) : undefined
+  const appQuery = new URLSearchParams({ coupon: code, kind: isTopup ? "topup" : "subscription" })
+  if (amountFen !== undefined) appQuery.set("amount_fen", String(amountFen))
   const balance = useCreditBalance()
   const catalog = useBillingPlans()
   const subscription = useBillingSubscription()
   return (
     <div className="flex min-w-0 flex-col gap-5">
-      <CreditBalanceCard balance={balance.data?.balance} quota={balance.data?.gpt_quota} mode={balance.data?.mode}>
+      {code && (
+        <a
+          className="text-ink self-start text-sm underline sm:hidden"
+          href={`bossip-checkout://checkout/app/billing/purchase?${appQuery}`}
+        >
+          {t("coupon.openApp")}
+        </a>
+      )}
+      <CreditBalanceCard
+        balance={balance.data?.balance}
+        quota={balance.data?.gpt_quota}
+        mode={balance.data?.mode}
+      >
         {subscription.data && (
           <div className="border-hair text-n600 flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs">
             <span>{t("plans.activePlan", { name: t(`plans.names.${subscription.data.plan_id}`) })}</span>
@@ -42,7 +62,12 @@ export function PurchasePage() {
       {(catalog.isLoading || subscription.isLoading) && <Spinner className="size-5 self-center" />}
       {catalog.data && subscription.data && (
         <>
-          <PlanOptions catalog={catalog.data} subscription={subscription.data} />
+          <PlanOptions
+            key={isTopup ? "" : code}
+            initialCoupon={isTopup ? "" : code}
+            catalog={catalog.data}
+            subscription={subscription.data}
+          />
           {subscription.data.queued.length > 0 && (
             <section
               className="border-hair bg-card flex flex-col gap-2 rounded-xl border p-5"
@@ -65,9 +90,14 @@ export function PurchasePage() {
           >
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h2 className="text-base font-medium">{t("plans.extraCredits")}</h2>
-              <span className="text-n600 text-xs">{t("plans.topupRate", { rate: catalog.data.topup.credits_per_yuan })}</span>
+              <span className="text-n600 text-xs">
+                {t("plans.topupRate", { rate: catalog.data.topup.credits_per_yuan })}
+              </span>
             </div>
             <CreditTopUp
+              key={isTopup ? `${code}:${amountFen ?? ""}` : ""}
+              initialCoupon={isTopup ? code : ""}
+              initialAmountFen={isTopup ? amountFen : undefined}
               rules={catalog.data.topup}
               allowed={subscription.data.topup_allowed}
               canManage={subscription.data.can_manage}

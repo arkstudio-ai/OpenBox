@@ -24,10 +24,12 @@ async def find_coupon(db: AsyncSession, code: str) -> ResellerCoupon:
 
 async def checkout_reservation(
     db: AsyncSession, coupon: ResellerCoupon, *, at: datetime, kind: str, plan_id: str | None,
+    preview: bool = False,
 ) -> PaymentOrder | None:
     # Call after locking the workspace balance and the reseller's attribution.
     # Keeping the coupon locked until commit makes the reservation global.
-    await db.refresh(coupon, with_for_update=True)
+    if not preview:
+        await db.refresh(coupon, with_for_update=True)
     starts, expires = utc(coupon.valid_from), utc(coupon.expires_at)
     if coupon.status != "active" or not starts <= at < expires:
         raise BillingError("RESELLER_COUPON_UNAVAILABLE", "Coupon is unavailable")

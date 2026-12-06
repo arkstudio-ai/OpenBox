@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../shared/events/bus.dart';
@@ -42,6 +43,30 @@ final billingProvidersProvider =
     FutureProvider.autoDispose<List<PaymentProviderInfo>>((ref) {
       _watchWorkspace(ref);
       return ref.watch(billingApiProvider).getProviders();
+    });
+
+typedef CouponQuoteQuery = ({
+  String provider,
+  String code,
+  String? planId,
+  int? amountFen,
+});
+
+final couponQuoteProvider = FutureProvider.autoDispose
+    .family<PaymentQuote, CouponQuoteQuery>((ref, query) async {
+      _watchWorkspace(ref);
+      final api = ref.watch(billingApiProvider);
+      final token = CancelToken();
+      ref.onDispose(token.cancel);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      if (token.isCancelled) throw token.cancelError!;
+      return api.quote(
+        provider: query.provider,
+        coupon: query.code,
+        planId: query.planId,
+        amountFen: query.amountFen,
+        cancelToken: token,
+      );
     });
 
 class BillingUsageQuery {

@@ -6,6 +6,7 @@ import '../features/auth/login_page.dart';
 import '../features/auth/register_page.dart';
 import '../features/billing/api/billing_api.dart';
 import '../features/billing/billing_screen.dart';
+import '../features/billing/checkout_link.dart';
 import '../features/chat/api/assistant_api.dart';
 import '../features/chat/assistant_screen.dart';
 import '../features/chat/chat_screen.dart';
@@ -87,6 +88,8 @@ final routerProvider = Provider<GoRouter>((ref) {
     initialLocation: Paths.landing,
     refreshListenable: refresh,
     redirect: (context, state) async {
+      final checkout = nativeCheckoutDestination(state.uri);
+      if (checkout != null) return checkout;
       final auth = ref.read(authProvider);
       if (auth.isAuthenticated && !ref.read(uiModeProvider).ready) {
         await ref.read(uiModeProvider.notifier).whenLoaded();
@@ -291,12 +294,14 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/app/billing',
-        builder: (context, state) => const BillingScreen(),
+        builder: (context, state) =>
+            BillingScreen(checkout: checkoutPrefill(state.uri)),
         routes: [
           GoRoute(
             path: ':tab',
             builder: (context, state) => BillingScreen(
               initialTab: state.pathParameters['tab'] ?? 'purchase',
+              checkout: checkoutPrefill(state.uri),
             ),
           ),
         ],

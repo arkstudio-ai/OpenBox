@@ -1,19 +1,22 @@
 import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Check } from "lucide-react"
-import { useCreatePaymentOrder, usePaymentProviders } from "@/shared/api/billing"
+import { useCreatePaymentOrder, usePaymentProviders, usePaymentQuote } from "@/shared/api/billing"
 import type { BillingPlans, BillingSubscription } from "@/shared/api/billing"
 import { formatCredits, formatDateTime, formatNumber } from "@/shared/lib/format"
 import { cn } from "@/shared/lib/cn"
 import { useCheckoutRedirect } from "../hooks/useCheckoutRedirect"
+import { CouponField, CouponPrice, couponError, useCoupon } from "./CheckoutCoupon"
 import { PaymentChannelPicker } from "./PaymentChannelPicker"
 
 export function PlanOptions({
   catalog,
   subscription,
+  initialCoupon = "",
 }: {
   catalog: BillingPlans
   subscription: BillingSubscription
+  initialCoupon?: string
 }) {
   const { t } = useTranslation("billing")
   const [selectedProvider, setSelectedProvider] = useState("")
@@ -21,12 +24,19 @@ export function PlanOptions({
   const create = useCreatePaymentOrder()
   const redirect = useCheckoutRedirect()
   const attempt = useRef<{ params: string; key: string } | null>(null)
+  const coupon = useCoupon(initialCoupon)
   const channels = providers.data?.items ?? []
   const provider =
     channels.find((item) => item.id === selectedProvider)?.id ??
     channels.find((item) => item.id === "alipay")?.id ??
     channels[0]?.id ??
     ""
+  const quoteBody =
+    provider && coupon.code && coupon.ready && subscription.can_manage
+      ? { kind: "subscription" as const, cycle: "monthly" as const, provider, coupon_code: coupon.code }
+      : null
+  const proQuote = usePaymentQuote(quoteBody && { ...quoteBody, plan_id: "pro" })
+  const maxQuote = usePaymentQuote(quoteBody && { ...quoteBody, plan_id: "max" })
   const scheduledStart = subscription.queued.at(-1)?.ends_at ?? subscription.ends_at
   return (
     <section className="flex min-w-0 flex-col gap-4" aria-label={t("tabs.purchase")}>
@@ -36,92 +46,113 @@ export function PlanOptions({
           <PaymentChannelPicker providers={channels} value={provider} onChange={setSelectedProvider} />
         )}
       </div>
+      {provider && subscription.can_manage && <CouponField coupon={coupon} kind="subscription" />}
       <div className="grid min-w-0 grid-cols-1 gap-3 @min-[680px]/billing:grid-cols-3">
-        {catalog.plans.map((plan) => (
-          <article
-            key={plan.id}
-            aria-label={t(`plans.names.${plan.id}`)}
-            className={cn(
-              "bg-card flex min-w-0 flex-col gap-4 rounded-xl border p-5",
-              plan.recommended ? "border-ink" : "border-hair",
-            )}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-base font-medium">{t(`plans.names.${plan.id}`)}</h2>
-              {plan.id === subscription.plan_id ? (
-                <span className="bg-n200 text-2xs rounded-full px-2 py-1">{t("plans.current")}</span>
-              ) : plan.recommended ? (
-                <span className="bg-ink text-bg text-2xs rounded-full px-2 py-1">
-                  {t("plans.recommended")}
+        {catalog.plans.map((plan) => {
+          const quote = plan.id === "pro" ? proQuote : maxQuote
+          const quoted = quoteBody && !quote.isError ? quote.data?.amount_fen : undefined
+          return (
+            <article
+              key={plan.id}
+              aria-label={t(`plans.names.${plan.id}`)}
+              className={cn(
+                "bg-card flex min-w-0 flex-col gap-4 rounded-xl border p-5",
+                plan.recommended ? "border-ink" : "border-hair",
+              )}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-medium">{t(`plans.names.${plan.id}`)}</h2>
+                {plan.id === subscription.plan_id ? (
+                  <span className="bg-n200 text-2xs rounded-full px-2 py-1">{t("plans.current")}</span>
+                ) : plan.recommended ? (
+                  <span className="bg-ink text-bg text-2xs rounded-full px-2 py-1">
+                    {t("plans.recommended")}
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap items-baseline gap-1">
+                <span className="text-3xl font-medium tabular-nums">
+                  ¥{formatNumber(plan.prices_fen.monthly / 100)}
                 </span>
-              ) : null}
-            </div>
-            <div className="flex flex-wrap items-baseline gap-1">
-              <span className="text-3xl font-medium tabular-nums">
-                ¥{formatNumber(plan.prices_fen.monthly / 100)}
-              </span>
-              {plan.id !== "free" && <span className="text-n600 text-xs">{t("plans.per.monthly")}</span>}
-            </div>
-            <p className="text-sm font-medium">
-              {plan.id === "free"
-                ? t("plans.signup", { credits: formatCredits(plan.signup_gift_credits ?? "6600") })
-                : t("plans.allowance.monthly", { credits: formatCredits(plan.credits) })}
-            </p>
-            <ul className="text-n700 flex flex-1 flex-col gap-2 text-xs">
-              <li className="flex items-start gap-2">
-                <Check className="size-3.5 flex-none" />
-                {t(plan.id === "free" ? "plans.trialGpt" : "plans.weeklyGpt")}
-              </li>
-              <li className="flex items-start gap-2">
-                <Check className="size-3.5 flex-none" />
-                {plan.id === "free" ? t("plans.completion", { credits: formatCredits("4800") }) : t("plans.cloudDesktop")}
-              </li>
-              {plan.id !== "free" && (
+                {plan.id !== "free" && <span className="text-n600 text-xs">{t("plans.per.monthly")}</span>}
+              </div>
+              <p className="text-sm font-medium">
+                {plan.id === "free"
+                  ? t("plans.signup", { credits: formatCredits(plan.signup_gift_credits ?? "6600") })
+                  : t("plans.allowance.monthly", { credits: formatCredits(plan.credits) })}
+              </p>
+              <ul className="text-n700 flex flex-1 flex-col gap-2 text-xs">
                 <li className="flex items-start gap-2">
                   <Check className="size-3.5 flex-none" />
-                  {t("plans.topupAvailable")}
+                  {t(plan.id === "free" ? "plans.trialGpt" : "plans.weeklyGpt")}
                 </li>
+                <li className="flex items-start gap-2">
+                  <Check className="size-3.5 flex-none" />
+                  {plan.id === "free"
+                    ? t("plans.completion", { credits: formatCredits("4800") })
+                    : t("plans.cloudDesktop")}
+                </li>
+                {plan.id !== "free" && (
+                  <li className="flex items-start gap-2">
+                    <Check className="size-3.5 flex-none" />
+                    {t("plans.topupAvailable")}
+                  </li>
+                )}
+              </ul>
+              {plan.id !== "free" && coupon.code && !coupon.invalid && (
+                <CouponPrice
+                  price={quote.data}
+                  error={quote.error}
+                  checking={!coupon.ready || quote.isFetching}
+                />
               )}
-            </ul>
-            <button
-              type="button"
-              disabled={plan.id === "free" || !provider || !subscription.can_manage || create.isPending}
-              className={cn(
-                "rounded-full px-4 py-2.5 text-sm disabled:opacity-50",
-                plan.recommended ? "bg-ink text-bg" : "bg-n200 text-ink",
-              )}
-              onClick={() => {
-                if (plan.id === "free") return
-                const params = `${provider}:${plan.id}`
-                if (attempt.current?.params !== params || create.data?.status === "paid")
-                  attempt.current = { params, key: crypto.randomUUID() }
-                const planId = plan.id
-                const requestKey = attempt.current.key
-                void redirect(() =>
-                  create.mutateAsync({
-                    kind: "subscription",
-                    plan_id: planId,
-                    cycle: "monthly",
-                    provider,
-                    request_key: requestKey,
-                  }),
-                )
-              }}
-            >
-              {plan.id === "free"
-                ? t(subscription.plan_id === "free" ? "plans.current" : "plans.freeFallback")
-                : create.isPending &&
-                    create.variables?.kind === "subscription" &&
-                    create.variables.plan_id === plan.id
-                  ? t("usage.creatingOrder")
-                  : !subscription.can_manage
-                    ? t("plans.managerOnly")
-                    : !provider
-                      ? t("usage.paymentUnavailable")
-                      : t(scheduledStart ? "plans.renew" : "plans.subscribe")}
-            </button>
-          </article>
-        ))}
+              <button
+                type="button"
+                disabled={
+                  plan.id === "free" ||
+                  !provider ||
+                  !subscription.can_manage ||
+                  create.isPending ||
+                  (!!coupon.code && (quoted === undefined || quote.isFetching))
+                }
+                className={cn(
+                  "rounded-full px-4 py-2.5 text-sm disabled:opacity-50",
+                  plan.recommended ? "bg-ink text-bg" : "bg-n200 text-ink",
+                )}
+                onClick={() => {
+                  if (plan.id === "free") return
+                  const params = `${provider}:${plan.id}:${coupon.code}:${quoted ?? ""}`
+                  if (attempt.current?.params !== params || create.data?.status === "paid")
+                    attempt.current = { params, key: crypto.randomUUID() }
+                  const planId = plan.id
+                  const requestKey = attempt.current.key
+                  void redirect(() =>
+                    create.mutateAsync({
+                      kind: "subscription",
+                      plan_id: planId,
+                      cycle: "monthly",
+                      provider,
+                      request_key: requestKey,
+                      ...(coupon.code && { coupon_code: coupon.code, expected_amount_fen: quoted }),
+                    }),
+                  )
+                }}
+              >
+                {plan.id === "free"
+                  ? t(subscription.plan_id === "free" ? "plans.current" : "plans.freeFallback")
+                  : create.isPending &&
+                      create.variables?.kind === "subscription" &&
+                      create.variables.plan_id === plan.id
+                    ? t("usage.creatingOrder")
+                    : !subscription.can_manage
+                      ? t("plans.managerOnly")
+                      : !provider
+                        ? t("usage.paymentUnavailable")
+                        : t(scheduledStart ? "plans.renew" : "plans.subscribe")}
+              </button>
+            </article>
+          )
+        })}
       </div>
       {providers.data?.reason === "PAYMENT_REGION_UNAVAILABLE" && (
         <p role="note" className="text-n700 text-xs">
@@ -135,7 +166,7 @@ export function PlanOptions({
       )}
       {create.isError && (
         <p role="alert" className="text-n600 text-xs">
-          {t("usage.paymentError")}
+          {t(couponError(create.error) ?? "usage.paymentError")}
         </p>
       )}
       {scheduledStart && (

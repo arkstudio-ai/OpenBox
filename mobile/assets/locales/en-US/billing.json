@@ -62,6 +62,27 @@
     "weeklyGpt": "GPT quota resets weekly",
     "cloudDesktop": "One cloud desktop included"
   },
+  "coupon": {
+    "subscription": "Subscription coupon code",
+    "topup": "Top-up coupon code",
+    "openApp": "Open checkout in the app",
+    "invalid": "Enter a valid coupon code.",
+    "checking": "Checking the discounted price…",
+    "total": "Total after coupon ¥{{amount}}",
+    "failed": "Couldn't check the coupon. Try again.",
+    "errors": {
+      "RESELLER_COUPON_UNAVAILABLE": "The code is invalid, inactive or expired.",
+      "RESELLER_COUPON_WRONG_PRODUCT": "This coupon doesn't apply to this product.",
+      "RESELLER_COUPON_WRONG_RESELLER": "This coupon is for customers of a different reseller.",
+      "RESELLER_COUPON_USED": "This coupon has already been used.",
+      "RESELLER_COUPON_RESERVED": "This coupon is reserved by another order.",
+      "RESELLER_COUPON_PRICE_TOO_LOW": "The discounted price is below the minimum.",
+      "RESELLER_COUPON_DURATION": "Top-up coupons can be valid for up to 30 days.",
+      "RESELLER_COUPON_SALES_LIMIT": "This coupon exceeds the salesperson's discount limit.",
+      "RESELLER_TOPUP_DISCOUNT_TOO_SMALL": "Top-up coupons must give at least 5% off.",
+      "PAYMENT_PRICE_CHANGED": "The price has changed. Check it again."
+    }
+  },
   "usage": {
     "totalTokens": "Total tokens",
     "empty": "No model usage yet",

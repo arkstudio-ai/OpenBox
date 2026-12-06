@@ -10,15 +10,17 @@ import '../../shared/i18n/i18n.dart';
 import '../../shared/router/paths.dart';
 import '../workspace/state/active_workspace_store.dart';
 import 'api/billing_api.dart';
+import 'checkout_link.dart';
 import 'state/billing_providers.dart';
 import 'widgets/orders_tab.dart';
 import 'widgets/purchase_tab.dart';
 import 'widgets/usage_tab.dart';
 
 class BillingScreen extends ConsumerStatefulWidget {
-  const BillingScreen({super.key, this.initialTab = 'purchase'});
+  const BillingScreen({super.key, this.initialTab = 'purchase', this.checkout});
 
   final String initialTab;
+  final CheckoutPrefill? checkout;
 
   @override
   ConsumerState<BillingScreen> createState() => _BillingScreenState();
@@ -182,7 +184,11 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
       body: switch (_tab) {
         'usage' => const BillingUsageTab(),
         'orders' => const BillingOrdersTab(),
-        _ => BillingPurchaseTab(onOpenOrders: () => _selectTab('orders')),
+        _ => BillingPurchaseTab(
+          key: ValueKey(widget.checkout),
+          checkout: widget.checkout,
+          onOpenOrders: () => _selectTab('orders'),
+        ),
       },
     );
   }

@@ -123,10 +123,19 @@ async def bind_signup(
 
 async def checkout_attribution(
     db: AsyncSession, workspace_id: str, *, at: datetime, coupon: ResellerCoupon | None = None,
+    preview: bool = False,
 ) -> ResellerCustomer | None:
     """Keep the first attribution and bind an unassigned customer on eligible coupon checkout."""
     at = utc(at)
     row = await _current(db, workspace_id)
+    if preview:
+        if coupon is None:
+            return row
+        if row is not None and row.reseller_id != coupon.reseller_id:
+            raise AttributionError("RESELLER_COUPON_WRONG_RESELLER")
+        if not active_reseller(await db.get(Reseller, coupon.reseller_id), at):
+            raise AttributionError("RESELLER_COUPON_UNAVAILABLE")
+        return row
     if row is None and coupon is not None:
         row = await _bind(db, workspace_id, coupon.reseller_id, coupon.issuer_member_id, "checkout_coupon", at)
     if row is None:

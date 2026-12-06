@@ -75,6 +75,27 @@
     "weeklyGpt": "GPT 额度每周刷新",
     "cloudDesktop": "含一台云电脑"
   },
+  "coupon": {
+    "subscription": "套餐券码",
+    "topup": "充值券码",
+    "openApp": "在 App 打开付款页",
+    "invalid": "请输入有效的券码。",
+    "checking": "正在核对券后价…",
+    "total": "券后实付 ¥{{amount}}",
+    "failed": "暂时无法核对券码，请重试。",
+    "errors": {
+      "RESELLER_COUPON_UNAVAILABLE": "券码不存在、未生效或已过期。",
+      "RESELLER_COUPON_WRONG_PRODUCT": "此券不适用于这个商品。",
+      "RESELLER_COUPON_WRONG_RESELLER": "此券只对所属服务商的客户有效。",
+      "RESELLER_COUPON_USED": "此券已使用。",
+      "RESELLER_COUPON_RESERVED": "此券已被其他订单占用。",
+      "RESELLER_COUPON_PRICE_TOO_LOW": "券后价低于最低成交价。",
+      "RESELLER_COUPON_DURATION": "充值券有效期不能超过 30 天。",
+      "RESELLER_COUPON_SALES_LIMIT": "此券超过发券销售的让利上限。",
+      "RESELLER_TOPUP_DISCOUNT_TOO_SMALL": "充值券须至少优惠 5%。",
+      "PAYMENT_PRICE_CHANGED": "价格已变化，请重新核对。"
+    }
+  },
   "usage": {
     "totalTokens": "累计词元",
     "empty": "还没有模型消耗记录",

@@ -18,7 +18,7 @@ from billing.denomination import video_ratio
 from billing.gpt_quota import quota_for_workspace
 from billing.meter import VIDEO
 from billing.payments import (apply_receipt, cancel_order, continue_order, create_app_checkout,
-                              create_order, order_view, refresh_order)
+                              create_order, order_view, quote_order, refresh_order)
 from billing.providers import get_provider, providers
 from billing.service import BillingError, billing_mode, lock_balance
 from billing.plans import plan_catalog
@@ -205,23 +205,45 @@ async def payment_providers(request: Request, workspace: dict = Depends(get_work
         for name, provider in providers().items()]}
 
 
-class OrderBody(BaseModel):
+class CheckoutBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     provider: str = Field(pattern=r"^[a-z0-9_-]{1,64}$")
-    kind: Literal["topup"] = "topup"
-    amount_fen: int = Field(ge=100, le=10_000_000)
-    request_key: str = Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
     coupon_code: CouponCode | None = None
 
 
-class SubscriptionOrderBody(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    provider: str = Field(pattern=r"^[a-z0-9_-]{1,64}$")
+class TopupCheckout(CheckoutBody):
+    kind: Literal["topup"] = "topup"
+    amount_fen: int = Field(ge=100, le=10_000_000)
+
+
+class SubscriptionCheckout(CheckoutBody):
     kind: Literal["subscription"]
     plan_id: Literal["pro", "max"]
     cycle: Literal["monthly", "yearly"]
+
+
+class OrderAttempt(BaseModel):
     request_key: str = Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
-    coupon_code: CouponCode | None = None
+    expected_amount_fen: int | None = Field(default=None, ge=1, le=10_000_000)
+
+
+class OrderBody(TopupCheckout, OrderAttempt):
+    pass
+
+
+class SubscriptionOrderBody(SubscriptionCheckout, OrderAttempt):
+    pass
+
+
+@router.post("/quote", dependencies=[Depends(_payment_region)])
+async def payment_quote(body: TopupCheckout | SubscriptionCheckout,
+                        workspace: dict = Depends(require_workspace_role("owner", "admin")),
+                        user: dict = Depends(get_current_user)):
+    try:
+        return await quote_order(workspace_id=workspace["id"], user_id=user["user_id"],
+            provider_name=body.provider, **body.model_dump(exclude={"provider"}))
+    except BillingError as exc:
+        raise _error(exc) from exc
 
 
 @router.post("/orders", dependencies=[Depends(_payment_region)])

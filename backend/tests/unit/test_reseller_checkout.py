@@ -112,7 +112,9 @@ async def test_pending_direct_and_discounted_orders_are_distinct(payment_adapter
     await price_fields(discounted, (49_900, 24_800, 496, 3792))
     await price_fields(direct, (49_900, 24_800, 496, 3992))
     assert (await checkout(buyer, coupon["code"].lower(), key=coupon_key))["id"] == discounted["id"]
-    assert (await checkout(buyer, coupon["code"]))["id"] == discounted["id"]
+    successor = await checkout(buyer, coupon["code"])
+    assert successor["id"] != discounted["id"]
+    assert (await checkout(buyer, coupon["code"], key=coupon_key))["status"] == "cancelled"
     for key, code in ((direct_key, coupon["code"]), (coupon_key, None)):
         with pytest.raises(BillingError) as failure:
             await checkout(buyer, code, key=key)
@@ -254,18 +256,26 @@ async def test_quote_matches_order_and_never_reserves_or_binds(payment_adapter, 
         assert await attribution(other["default_workspace_id"]) is None
 
 
-async def test_reserved_coupon_survives_uncertain_close_and_releases_after_confirmed_close(payment_adapter, monkeypatch):
+async def test_uncreated_payment_releases_coupon_and_late_funds_require_reconciliation(payment_adapter, monkeypatch):
     platform, first, second = await account(), await account(), await account()
     seller, _ = await new_reseller(platform, roles=())
     held, released = [await offer(platform, seller) for _ in range(2)]
 
     original = await checkout(first, held["code"])
     await cancel_uncreated_order("test", TradeNotCreated(original["id"]))
+    successor = await checkout(second, held["code"])
+    receipt = paid_receipt(original)
+    assert (await settle_payment("test", receipt))["reconcile_required"]
+    assert (await settle_payment("test", receipt))["duplicate"]
+    async with get_db_session() as db:
+        row = await db.get(PaymentOrder, original["id"])
+        assert row.status == "cancelled" and row.provider_payment_id == receipt.payment_id
+        assert await db.scalar(select(ResellerCouponRedemption.id).where(
+            ResellerCouponRedemption.order_id == original["id"])) is None
+    await settle_payment("test", paid_receipt(successor))
     with pytest.raises(BillingError) as failure:
-        await checkout(second, held["code"])
-    assert failure.value.code == "RESELLER_COUPON_RESERVED"
-    assert await attribution(second["default_workspace_id"]) is None
-    await settle_payment("test", paid_receipt(original))
+        await checkout(first, held["code"])
+    assert failure.value.code == "RESELLER_COUPON_USED"
 
     original = await checkout(first, released["code"])
     closed = CancelledReceipt(order_id=original["id"], amount_fen=original["amount_fen"],
@@ -290,6 +300,53 @@ async def test_reserved_coupon_survives_uncertain_close_and_releases_after_confi
     with pytest.raises(BillingError) as conflict:
         await settle_payment("test", paid_receipt(original))
     assert conflict.value.code == "PAYMENT_RECEIPT_CONFLICT"
+
+
+@pytest.mark.parametrize("close", ["customer", "gateway", "switch_plan", "sales_transfer", "timeout"])
+async def test_coupon_can_be_retried_after_reservation_changes(payment_adapter, monkeypatch, close):
+    platform = await account()
+    reseller, [(manager, _), (_, original_sales), (_, next_sales)] = await new_reseller(
+        platform, roles=("admin", "sales", "sales"))
+    at = datetime.now(timezone.utc)
+    buyer = await seed_customer(reseller, original_sales, at)
+    workspace_id = buyer["default_workspace_id"]
+    coupon = await offer(platform, reseller)
+    old = await checkout(buyer, coupon["code"])
+    next_plan = "pro"
+    if close == "customer":
+        async def not_created(order_id, *args):
+            return TradeNotCreated(order_id)
+
+        monkeypatch.setattr(payment_adapter, "query_payment", not_created, raising=False)
+        monkeypatch.setattr(payment_adapter, "close_payment", not_created, raising=False)
+        await cancel_order(workspace_id=workspace_id, user_id=buyer["id"], order_id=old["id"])
+    elif close == "gateway":
+        receipt = CancelledReceipt(order_id=old["id"], payment_id="gateway-closed", amount_fen=old["amount_fen"],
+                                   currency="CNY", status="cancelled")
+        await apply_receipt("test", receipt)
+    elif close == "switch_plan":
+        next_plan = "max"
+    elif close == "sales_transfer":
+        from api.resellers import router as reseller_router
+
+        app = FastAPI()
+        app.include_router(reseller_router)
+        app.dependency_overrides[get_current_user] = lambda: {"user_id": manager}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture.invalid") as client:
+            response = await client.post("/api/reseller/customers/transfer", json={
+                "from_sales_member_id": original_sales, "to_sales_member_id": next_sales,
+            })
+        assert response.status_code == 200, response.text
+    else:
+        monkeypatch.setattr("billing.payments.now", lambda: old["created_at"].replace(
+            tzinfo=timezone.utc) + timedelta(minutes=30))
+        buyer = await seed_customer(reseller, original_sales, at)
+    fresh = await checkout(buyer, coupon["code"], plan_id=next_plan)
+    assert fresh["id"] != old["id"] and fresh["status"] == "pending" and fresh["plan_id"] == next_plan
+    async with get_db_session() as db:
+        assert (await db.get(PaymentOrder, old["id"])).status == "cancelled"
+        assert (await db.get(PaymentOrder, fresh["id"])).reseller_sales_member_id == (
+            next_sales if close == "sales_transfer" else original_sales)
 
 
 @pytest.mark.parametrize("state", ["revoked", "scheduled", "expired", "wrong_plan"])

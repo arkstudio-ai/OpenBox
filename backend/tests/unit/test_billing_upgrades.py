@@ -166,11 +166,13 @@ def test_upgrade_commission_preserves_the_known_rounding_bound():
     assert order.amount_fen - order.settlement_price_fen - order.payment_fee_fen - order.invoicing_fee_fen <= 40_909
 
 
-@pytest.mark.parametrize("payment_timing", ["before_midnight", "after_midnight", "missing", "legacy"])
+@pytest.mark.parametrize("payment_timing", ["before_midnight", "after_midnight", "after_reservation", "missing", "legacy"])
 async def test_upgrade_settlement_uses_signed_payment_time(payment_adapter, monkeypatch, payment_timing):
     _, _, buyer, original, clock = await paid_pro(monkeypatch)
     workspace_id = buyer["default_workspace_id"]
     opened = (clock[0] + timedelta(days=2)).replace(hour=15, minute=50, second=0, microsecond=0)
+    if payment_timing == "after_reservation":
+        opened -= timedelta(hours=1)
     boundary = opened.replace(hour=16, minute=0)
     assert boundary.tzinfo == timezone.utc
     clock[0] = opened
@@ -186,6 +188,7 @@ async def test_upgrade_settlement_uses_signed_payment_time(payment_adapter, monk
     paid_at = {
         "before_midnight": boundary - timedelta(seconds=1),
         "after_midnight": boundary,
+        "after_reservation": opened + timedelta(minutes=30),
         "missing": None,
         "legacy": boundary - timedelta(seconds=1),
     }[payment_timing]
@@ -204,3 +207,16 @@ async def test_upgrade_settlement_uses_signed_payment_time(payment_adapter, monk
             assert result["reconcile_required"] and row.cancellation_reason == "upgrade_payment_review"
             assert term.order_id == original["id"] and row.checkout_url is None
             assert await db.get(ResellerCommission, order["id"]) is None
+async def test_abandoned_upgrade_can_be_requoted_and_no_longer_blocks_refund(payment_adapter, monkeypatch):
+    _, _, buyer, original, clock = await paid_pro(monkeypatch)
+    clock[0] += timedelta(days=1)
+    first = await create_order(**upgrade_terms(buyer), request_key=uuid4().hex)
+    clock[0] += timedelta(days=1)
+    repriced = await quote_order(**upgrade_terms(buyer))
+    second = await create_order(**upgrade_terms(buyer), request_key=uuid4().hex)
+    assert second["id"] != first["id"] and second["amount_fen"] == repriced["amount_fen"] > first["amount_fen"]
+    clock[0] += timedelta(minutes=30)
+    assert (await quote_refund(original["id"]))["refund_fen"] > 0
+    async with get_db_session() as db:
+        assert (await db.get(PaymentOrder, first["id"])).status == "cancelled"
+        assert (await db.get(PaymentOrder, second["id"])).status == "cancelled"

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from billing.denomination import video_ratio
 from billing.meter import GPT, VIDEO
 from billing.order_prices import fen
+from billing.payments import close_expired_upgrade
 from billing.plans import Plan
 from billing.providers import get_provider
 from billing.service import BillingError, lock_balance, now, post_ledger
@@ -133,6 +134,10 @@ def _record_view(row: BillingRefund) -> dict:
 async def quote_refund(order_id: str) -> dict:
     async with get_db_session() as db:
         order = await _load_order(db, order_id)
+        term = await _subscription(db, order)
+    await close_expired_upgrade(order.workspace_id, term.id)
+    async with get_db_session() as db:
+        order = await _load_order(db, order_id)
         existing = await db.get(BillingRefund, order.id)
         if existing is not None:
             return _record_view(existing)
@@ -140,6 +145,10 @@ async def quote_refund(order_id: str) -> dict:
 
 
 async def _prepare_refund(order_id: str, expected: int, actor_id: str) -> bool:
+    async with get_db_session() as db:
+        order = await _load_order(db, order_id)
+        term = await _subscription(db, order)
+    await close_expired_upgrade(order.workspace_id, term.id)
     async with get_db_session() as db:
         order = await _load_order(db, order_id)
         await lock_balance(db, order.workspace_id)

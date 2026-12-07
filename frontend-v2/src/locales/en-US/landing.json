@@ -1,81 +1,167 @@
 {
-  "nav": { "capabilities": "Capabilities", "workflow": "How it works", "useCases": "Use cases", "faq": "FAQ" },
+  "nav": {
+    "video": "Video",
+    "poster": "Posters",
+    "autopilot": "Autopilot",
+    "download": "Download",
+    "faq": "FAQ"
+  },
   "signIn": "Sign in",
-  "register": "Create account",
-  "start": "Start now",
+  "start": "Start for free",
   "hero": {
-    "eyebrow": "Cloud AI workspace for owners and growing teams",
-    "title": "Give your daily operations an AI partner that stays online.",
-    "lede": "BossIP brings marketing, orders, customers, finance, and team management into one workspace, turning ideas into clear next steps.",
-    "primary": "Start now",
-    "secondary": "View capabilities",
-    "metrics": [
-      { "value": "Always on", "label": "Available in the cloud" },
-      { "value": "Full journey", "label": "From growth to review" }
-    ]
+    "eyebrow": "An AI content workspace for creators",
+    "title": "Create videos and posters",
+    "titleTail": "and publish on your schedule.",
+    "description": "Start from a template or an idea. Create videos, posters, and copy in BossIP. With a cloud desktop and an active Douyin login, Autopilot can create and publish on schedule."
   },
-  "preview": {
-    "title": "Today's business workspace",
-    "status": "AI online",
-    "rails": ["Plan", "Market", "Finance", "Team"],
-    "kicker": "Recommended next step",
-    "panelTitle": "Weekend bundle launch checklist",
-    "time": "Today 16:30",
-    "tasks": [
-      { "title": "Draft three local campaign messages", "body": "Split selling points by price, time slot, and available inventory." },
-      { "title": "Review margin and stock plan", "body": "Compare ingredient cost, expected sales, and staffing in one table." },
-      { "title": "Align customer-service replies", "body": "Summarize common questions and flag cases that need human review." }
+  "phone": {
+    "greeting": "Good afternoon",
+    "account": "My account",
+    "create": "Create content",
+    "items": [
+      "Make a video",
+      "Edit footage",
+      "Make a poster",
+      "Make a menu"
     ],
-    "signalKicker": "Business signal",
-    "signalValue": "+18%",
-    "signalBody": "Lunch conversion is up from last week"
-  },
-  "band": "One account connects daily decisions, execution tasks, and team collaboration.",
-  "capabilities": {
-    "eyebrow": "Core capabilities",
-    "title": "More than marketing: BossIP helps carry the operational weight.",
-    "items": [
-      { "title": "Marketing growth", "body": "Create campaign plans, ad copy, social content, and channel reviews so growth work closes faster." },
-      { "title": "Store and operations", "body": "Organize orders, inventory, shifts, customer service, and supplier work into clear action lists." },
-      { "title": "Finance and reporting", "body": "Summarize revenue, cost, margin, and cash flow, then explain key changes in plain business language." },
-      { "title": "Business management", "body": "Turn meetings, policies, goals, and projects into structured records with owners and deadlines." }
+    "autopilot": "Autopilot",
+    "recent": "Recent work",
+    "preview": "App preview",
+    "states": [
+      "Published to Douyin",
+      "Poster copy ready to review",
+      "Autopilot on"
+    ],
+    "notes": [
+      "Brand story ad",
+      "Weekend promotion poster",
+      "Creates at your scheduled time"
     ]
   },
-  "workflow": {
-    "eyebrow": "How it works",
-    "title": "Start with one request. End with tracked business actions.",
+  "video": {
+    "title": "Make a video from one request.",
+    "description": "Describe what you need or start with a template. Edit the script, shots, captions, and music as you go.",
+    "gallery": "Story ads · Template samples",
+    "names": [
+      "Brand story ad",
+      "One step ahead",
+      "Silk Road flavors"
+    ],
+    "features": [
+      "Start with a story template or your own idea",
+      "Upload your footage for AI editing",
+      "Choose 15 seconds, 30 seconds, or a custom duration and pick a quality tier",
+      "Save your production approach as a reusable template"
+    ]
+  },
+  "poster": {
+    "title": "Approve the copy, then create the poster.",
+    "description": "Add a subject and materials, review the headline, subtitle, and body, then generate the poster. You can also import dish names and prices from a menu photo.",
     "steps": [
-      { "title": "Name the goal", "body": "For example, “plan next week's repeat-purchase offer” or “explain why profit fell this month.”" },
-      { "title": "Break down inputs and tasks", "body": "The AI asks for missing context, organizes files and records, then turns them into executable steps." },
-      { "title": "Execute and review", "body": "Results become reusable templates, reports, and next-round suggestions, reducing repeated setup work." }
+      "Add a subject and materials",
+      "Review the copy",
+      "Generate the poster"
+    ],
+    "names": [
+      "Signature dish promotion",
+      "Menu and prices"
+    ],
+    "gallery": "Image template samples"
+  },
+  "autopilot": {
+    "title": "Create on the schedule you set.",
+    "description": "Set the schedule and the credit limit per run. Choose creation only or publish after creation. Direct publishing needs a cloud desktop with an active Douyin login.",
+    "settings": "Autopilot settings",
+    "history": "Recent runs · Sample",
+    "schedule": "Schedule",
+    "action": "Action",
+    "cap": "Maximum per run",
+    "daily": "Daily",
+    "weekday": "Weekdays",
+    "weekly": "Mondays",
+    "only": "Create only",
+    "publish": "Create and publish",
+    "points": "30 credits",
+    "published": "Published to Douyin",
+    "ready": "Awaiting review",
+    "scan": "Post using a QR code",
+    "scanDetail": "Authorize your Douyin account, then scan the post QR code in Douyin to publish.",
+    "desktop": "Publish from a cloud desktop",
+    "desktopDetail": "Stay signed in to Douyin Creator Center on your cloud desktop so the assistant can prepare, upload, and publish the video."
+  },
+  "capabilities": {
+    "title": "Create, organize, and follow up in one workspace.",
+    "items": [
+      {
+        "title": "Cloud desktop",
+        "body": "Open your provisioned cloud desktop from the web and take over when needed."
+      },
+      {
+        "title": "Knowledge base",
+        "body": "Keep account positioning, product information, and reusable copy close at hand."
+      },
+      {
+        "title": "Resource center",
+        "body": "Organize, view, download, and reuse videos, posters, and assets."
+      },
+      {
+        "title": "Personal assistant",
+        "body": "Give instructions by text or voice and review progress and requests for confirmation."
+      }
     ]
   },
-  "useCases": {
-    "eyebrow": "Use cases",
-    "title": "Let BossIP organize the work owners face every day.",
-    "items": [
-      { "title": "Owner-operated and multi-store teams", "body": "New products, local deals, review handling, shift planning, stock prep, and weekly reports." },
-      { "title": "Local commerce and brand teams", "body": "Channel content, creator briefs, campaign budgets, lead follow-up, and performance reviews." },
-      { "title": "Growing companies", "body": "Business analysis, meeting notes, project follow-through, client proposals, and management policies." }
-    ]
+  "download": {
+    "app": "BossIP App",
+    "title": "Create and publish on your phone.",
+    "description": "Use the same BossIP account on the web and in the app to view your work, Autopilot tasks, and conversations.",
+    "android": "BossIP for Android",
+    "button": "Download Android APK",
+    "heroButton": "Download for Android",
+    "metadata": "Version {{version}} · {{size}} MB · Updated {{date}}",
+    "loading": "Checking installer availability…",
+    "unavailable": "The installer is temporarily unavailable. Please try again later.",
+    "retry": "Retry",
+    "qr": "Scan to open the download page",
+    "qrAlt": "QR code for the official BossIP Android download page",
+    "wechat": "In WeChat, use the menu to open this page in your browser.",
+    "install": "For your first install, follow the Android prompts to allow the browser to install this APK.",
+    "checksum": "View SHA-256 checksum"
   },
   "faq": {
-    "eyebrow": "FAQ",
-    "title": "Questions business owners usually ask first.",
+    "title": "Before you get started",
     "items": [
-      { "q": "Is BossIP a chat tool or a business system?", "a": "It is closer to a cloud business assistant that keeps working: you can chat, but it also tracks tasks, source material, and outcomes." },
-      { "q": "Do I need to be technical?", "a": "No. Describe the goal in plain language. It asks for what's missing and handles the spreadsheets, documents, and web pages itself." },
-      { "q": "Can my team use it together?", "a": "Yes. Projects and chats live in a shared workspace. Invite colleagues to share material and split the work." }
+      {
+        "q": "Can I use BossIP without editing or design skills?",
+        "a": "Yes. Pick a template or describe your goal, then follow the steps to add materials, review the copy, and see your result."
+      },
+      {
+        "q": "Can I schedule creation without posting?",
+        "a": "Yes. Choose Create only in Autopilot, then review the result and decide whether to post it."
+      },
+      {
+        "q": "Which platforms can I post to?",
+        "a": "BossIP currently supports Douyin through QR-code posting or direct publishing from a signed-in cloud desktop."
+      },
+      {
+        "q": "How am I charged?",
+        "a": "Creation uses credits. Duration, tier, and quality can affect the cost. Check the estimate before starting."
+      },
+      {
+        "q": "How do I install the Android app?",
+        "a": "Open the downloaded official APK on your Android phone and follow the system prompts. On a computer, scan the QR code to open the official download page."
+      }
     ]
   },
   "final": {
-    "eyebrow": "Ready when you are",
-    "title": "Let AI organize today's operating work before it piles up.",
-    "cta": "Start now"
+    "title": "Make your first video today."
   },
   "footer": {
     "copy": "Cloud AI workspace for business operations.",
     "rights": "© 2026 BossIP",
-    "links": { "terms": "Terms", "privacy": "Privacy", "contact": "Contact" }
+    "links": {
+      "terms": "Terms",
+      "privacy": "Privacy",
+      "contact": "Contact"
+    }
   }
 }

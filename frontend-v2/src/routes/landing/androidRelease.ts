@@ -1,0 +1,32 @@
+export const androidDistribution = "/downloads/android"
+
+type AndroidRelease = {
+  version: string
+  build: number
+  bytes: number
+  publishedAt: string
+  sha256: string
+}
+
+export function parseAndroidRelease(value: unknown): AndroidRelease {
+  if (!value || typeof value !== "object") throw new Error("Invalid Android release metadata")
+  const { version, build, bytes, publishedAt, sha256 } = value as Partial<AndroidRelease>
+  if (
+    typeof version !== "string" ||
+    !/^\d+\.\d+\.\d+$/.test(version) ||
+    typeof build !== "number" ||
+    !Number.isSafeInteger(build) ||
+    build < 1 ||
+    typeof bytes !== "number" ||
+    !Number.isSafeInteger(bytes) ||
+    bytes < 1 ||
+    typeof publishedAt !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(publishedAt) ||
+    !Number.isFinite(Date.parse(publishedAt)) ||
+    typeof sha256 !== "string" ||
+    !/^[0-9a-f]{64}$/.test(sha256)
+  ) {
+    throw new Error("Invalid Android release metadata")
+  }
+  return { version, build, bytes, publishedAt, sha256 }
+}

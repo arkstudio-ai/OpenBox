@@ -1,6 +1,7 @@
 """Exercise the native payment boundary with ephemeral RSA keys, never live money."""
 import base64
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -71,6 +72,21 @@ def verify_request(alipay, params):
     supplied = base64.b64decode(params["sign"])
     raw = "&".join(f"{key}={value}" for key, value in sorted(params.items()) if key != "sign" and value).encode()
     alipay.app_key.public_key().verify(supplied, raw, padding.PKCS1v15(), hashes.SHA256())
+
+
+async def test_upgrade_expiration_is_in_both_signed_checkout_payloads(alipay):
+    options = {"order_id": "pay-test", "amount_fen": 50_000,
+               "callback_url": "https://app.example.test/api/billing/webhooks/alipay",
+               "expires_at": datetime(2026, 9, 5, 16, tzinfo=timezone.utc)}
+    web = await alipay.adapter.create_checkout(**options)
+    app = await alipay.adapter.create_app_checkout(**options)
+    for payload in (urlsplit(web.url).query, app.payload):
+        params = dict(parse_qsl(payload))
+        verify_request(alipay, params)
+        assert json.loads(params["biz_content"])["time_expire"] == "2026-09-06 00:00:00"
+    receipt = await alipay.adapter.verify_webhook(alipay.notify(gmt_payment="2026-09-05 23:59:59"),
+        {"content-type": "application/x-www-form-urlencoded"})
+    assert receipt.paid_at == datetime(2026, 9, 5, 15, 59, 59, tzinfo=timezone.utc)
 
 
 async def test_checkout_is_rsa2_signed_for_exact_test_amount_and_official_gateway(alipay):

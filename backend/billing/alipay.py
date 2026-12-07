@@ -75,6 +75,7 @@ def _unique_object(pairs):
 class AlipayPaymentProvider:
     webhook_acknowledgement = "success"
     refresh_checkout = True
+    supports_checkout_expiration = True
 
     def __init__(self, config: dict):
         self.display_name = config.get("display_name", "支付宝")
@@ -110,7 +111,8 @@ class AlipayPaymentProvider:
         except (InvalidSignature, ValueError, TypeError) as exc:
             raise BillingError("PAYMENT_INVALID_SIGNATURE", "Invalid Alipay signature") from exc
 
-    async def create_checkout(self, *, order_id: str, amount_fen: int, callback_url: str | None) -> Checkout:
+    async def create_checkout(self, *, order_id: str, amount_fen: int, callback_url: str | None,
+                              expires_at: datetime | None = None) -> Checkout:
         extra = {}
         if self.confirmation_mode == "callback":
             if not callback_url:
@@ -121,10 +123,13 @@ class AlipayPaymentProvider:
         # URL. The payer returns to the order and requests a signed trade query.
         if self.return_url:
             extra["return_url"] = self.return_url
-        params = self._request("alipay.trade.page.pay", {
+        biz = {
             "out_trade_no": order_id, "total_amount": f"{Decimal(amount_fen) / 100:.2f}",
             "subject": self.subject, "product_code": "FAST_INSTANT_TRADE_PAY",
-        }, **extra)
+        }
+        if expires_at is not None:
+            biz["time_expire"] = expires_at.astimezone(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M:%S")
+        params = self._request("alipay.trade.page.pay", biz, **extra)
         url = self.gateway + "?" + urlencode(params)
         if len(url) > 2048:
             raise BillingError("PAYMENT_INVALID_CHECKOUT", "Alipay checkout URL exceeds the supported length")
@@ -133,7 +138,8 @@ class AlipayPaymentProvider:
         return Checkout(url, order_id)
 
     async def create_app_checkout(
-        self, *, order_id: str, amount_fen: int, callback_url: str | None
+        self, *, order_id: str, amount_fen: int, callback_url: str | None,
+        expires_at: datetime | None = None,
     ) -> AppCheckout:
         """Build the signed order string consumed by the official mobile SDKs.
 
@@ -146,10 +152,13 @@ class AlipayPaymentProvider:
             if not callback_url:
                 raise BillingError("PAYMENT_UNAVAILABLE", "Configure an HTTPS Alipay callback URL")
             extra["notify_url"] = _https_url(callback_url)
-        params = self._request("alipay.trade.app.pay", {
+        biz = {
             "out_trade_no": order_id, "total_amount": f"{Decimal(amount_fen) / 100:.2f}",
             "subject": self.subject, "product_code": "QUICK_MSECURITY_PAY",
-        }, **extra)
+        }
+        if expires_at is not None:
+            biz["time_expire"] = expires_at.astimezone(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M:%S")
+        params = self._request("alipay.trade.app.pay", biz, **extra)
         payload = urlencode(params)
         if len(payload) > 8192:
             raise BillingError("PAYMENT_INVALID_CHECKOUT", "Alipay app order string is too large")
@@ -161,10 +170,19 @@ class AlipayPaymentProvider:
             return None
         if status not in {"TRADE_SUCCESS", "TRADE_FINISHED", "TRADE_CLOSED"}:
             raise BillingError("PAYMENT_INVALID_RECEIPT", "Unknown Alipay trade status")
-        receipt_type = CancelledReceipt if status == "TRADE_CLOSED" else PaidReceipt
-        return receipt_type(order_id=params.get("out_trade_no"), payment_id=params.get("trade_no"),
-            amount_fen=_amount_fen(params.get("total_amount")), currency="CNY",
-            status="cancelled" if status == "TRADE_CLOSED" else "paid")
+        fields = dict(order_id=params.get("out_trade_no"), payment_id=params.get("trade_no"),
+                      amount_fen=_amount_fen(params.get("total_amount")), currency="CNY")
+        if status == "TRADE_CLOSED":
+            return CancelledReceipt(**fields, status="cancelled")
+        raw_paid_at = params.get("gmt_payment") or params.get("send_pay_date")
+        paid_at = None
+        if raw_paid_at:
+            try:
+                paid_at = datetime.strptime(raw_paid_at, "%Y-%m-%d %H:%M:%S").replace(
+                    tzinfo=ZoneInfo("Asia/Shanghai"))
+            except (TypeError, ValueError) as exc:
+                raise BillingError("PAYMENT_INVALID_RECEIPT", "Invalid Alipay payment time") from exc
+        return PaidReceipt(**fields, status="paid", paid_at=paid_at)
 
     async def verify_webhook(self, body: bytes, headers: Mapping[str, str]) -> VerifiedReceipt | None:
         if headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":

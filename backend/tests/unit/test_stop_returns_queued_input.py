@@ -1,8 +1,9 @@
 """Stop cancels queued input and hands what the person typed back to their composer.
 
 Nothing queued before Stop runs after it: a later send starts a turn of its
-own. Platform input is canceled too but is not the person's to edit, so it is
-not returned. See docs/plans/stop-returns-queued-input.md.
+own. Platform input and text a product wrote for the person are canceled too
+but are not theirs to edit, so they are not returned.
+See docs/plans/stop-returns-queued-input.md.
 """
 import asyncio
 from datetime import datetime, timezone
@@ -39,6 +40,12 @@ def seen(loop_harness, monkeypatch):
     return requests
 
 
+async def _asset():
+    async with get_db_session() as db:
+        db.add(FileAsset(id="asset-1", user_id="u1", workspace_id="w1", name="brief.png", oss_key="assets/u1/asset-1/brief.png",
+                         mime="image/png", size=3, status="ready", source="user", created_at=datetime.now(timezone.utc)))
+
+
 async def _states():
     async with get_db_session() as db:
         return {row.client_id: row.state for row in await db.scalars(select(AgentInboxItem))}
@@ -47,14 +54,13 @@ async def _states():
 async def test_stop_returns_queued_human_input_in_order_and_never_runs_it(state, seen, monkeypatch):
     from agent import inbox
 
-    async with get_db_session() as db:
-        db.add(FileAsset(id="asset-1", user_id="u1", workspace_id="w1", name="brief.png", oss_key="assets/u1/asset-1/brief.png",
-                         mime="image/png", size=3, status="ready", source="user", created_at=datetime.now(timezone.utc)))
+    await _asset()
     with monkeypatch.context() as held:
         held.setattr(inbox, "wake_inbox_session", AsyncMock(return_value=None))
+        # As the Web composer sends it: Skill prefix in front, sandbox paths behind.
         await api.send_message_async("s1", api.PromptBody(
-            text="@skill:poster-kit Make a poster", client_message_id="poster", selected_skills=["poster-kit"],
-            attachments=["asset-1"]), USER)
+            text="@skill:poster-kit Make a poster\n\n[attachments]\n- /workspace/uploads/brief.png",
+            client_message_id="poster", selected_skills=["poster-kit"], attachments=["asset-1"]), USER)
         await api.send_message_async("s1", api.PromptBody(
             text="Use red", client_message_id="red", delivery="followup"), USER)
         await inbox.accept_inbox_item(session_id="s1", user_id="u1", delivery="followup",
@@ -77,6 +83,41 @@ async def test_stop_returns_queued_human_input_in_order_and_never_runs_it(state,
     await inbox.quiesce_inbox_tasks(timeout=5)
     assert len(seen) == 1 and "Check the weather" in seen[0]
     assert all(old not in seen[0] for old in ("Make a poster", "Use red", "Recovered work"))
+
+
+async def test_stop_cancels_but_does_not_return_text_a_product_wrote(state, seen, monkeypatch):
+    from agent import inbox
+
+    with monkeypatch.context() as held:
+        held.setattr(inbox, "wake_inbox_session", AsyncMock(return_value=None))
+        await inbox.accept_inbox_item(
+            session_id="s1", user_id="u1", delivery="followup", prompt="Start production\n\nReference copy",
+            client_id="light:request-1", origin="human",
+            origin_ref={"actor_user_id": "u1", "entrypoint": "light_production", "action": "start"})
+        await api.send_message_async("s1", api.PromptBody(text="Make it brighter", client_message_id="typed"), USER)
+
+    stopped = await api.abort_session("s1", USER)
+
+    assert [item["clientMessageId"] for item in stopped["returnedInputs"]] == ["typed"]
+    assert await _states() == {"light:request-1": "canceled", "typed": "canceled"}
+
+
+async def test_a_failed_file_lookup_still_returns_the_words(state, seen, monkeypatch):
+    from agent import inbox
+
+    async def unavailable(*_):
+        raise RuntimeError("storage is down")
+
+    monkeypatch.setattr("api.assets.asset_items", unavailable)
+    await _asset()
+    with monkeypatch.context() as held:
+        held.setattr(inbox, "wake_inbox_session", AsyncMock(return_value=None))
+        await api.send_message_async("s1", api.PromptBody(
+            text="Use this photo", client_message_id="photo", attachments=["asset-1"]), USER)
+
+    stopped = await api.abort_session("s1", USER)
+
+    assert [(item["text"], item["attachments"]) for item in stopped["returnedInputs"]] == [("Use this photo", [])]
 
 
 async def test_stop_cancels_and_returns_input_parked_by_an_earlier_v2_build(state, seen, monkeypatch):

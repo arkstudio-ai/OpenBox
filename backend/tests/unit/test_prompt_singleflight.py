@@ -278,10 +278,10 @@ async def test_stop_race_aborts_driver_claimed_during_inbox_cancellation(monkeyp
     leases = []
     abort_calls: list[dict] = []
 
-    async def racing_cancel(**_kwargs):
+    async def racing_cancel(*_args, **_kwargs):
         lease = await reserve_run(session_id, user_id)
         leases.append(lease)
-        return ()
+        return (), []
 
     async def exact_abort(
         called_session_id,
@@ -295,7 +295,7 @@ async def test_stop_race_aborts_driver_claimed_during_inbox_cancellation(monkeyp
 
     import session.abort as abort_module
 
-    monkeypatch.setattr(inbox, "cancel_inbox_items", racing_cancel)
+    monkeypatch.setattr(inbox, "stop_unclaimed_inputs", racing_cancel)
     monkeypatch.setattr(abort_module, "abort_session_turn", exact_abort)
     result = await sessions_api.abort_session(
         session_id,

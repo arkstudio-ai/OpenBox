@@ -9,7 +9,9 @@ import { chatKeys } from "./keys"
 import { usePendingStore } from "../stores/pending"
 import { isOptimistic, useStreamStore } from "../stores/stream"
 import { pendingTaskStop } from "../lib/session-stop"
-import type { ReturnedInput } from "../lib/returned-input"
+import { mergeReturnedInputs, type ReturnedInput } from "../lib/returned-input"
+import { confirmPendingSend } from "../lib/pending-send"
+import { useReturnedDrafts } from "../stores/returned-drafts"
 import { useChatPollInterval } from "../hooks/useChatPollInterval"
 
 export function useUserId(): string {
@@ -212,10 +214,17 @@ export function useAbortSession(sessionId: string, session?: Session) {
     onMutate: () => (usePendingStore.getState().questions.get(sessionId) ?? []).map((q) => q.id),
     onSuccess: (result, _vars, oldQuestions) => {
       // Their text goes back into the composer; the queued echoes must not
-      // read as messages still on their way.
+      // read as messages still on their way. The canceled identity is
+      // forgotten so sending the same words again starts a new message.
       for (const input of result.returnedInputs ?? []) {
-        if (input.clientMessageId) useStreamStore.getState().dropOptimistic(sessionId, input.clientMessageId)
+        if (!input.clientMessageId) continue
+        useStreamStore.getState().dropOptimistic(sessionId, input.clientMessageId)
+        confirmPendingSend(input.clientMessageId)
       }
+      // Held here, not in a mutate() callback: those are dropped when the
+      // page unmounts before Stop answers.
+      const restored = mergeReturnedInputs(result.returnedInputs)
+      if (restored) useReturnedDrafts.getState().hold(sessionId, restored)
       if (!session?.assistant_managed || session.kind === "assistant") {
         for (const id of oldQuestions ?? []) usePendingStore.getState().removeQuestion(id)
       }

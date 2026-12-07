@@ -7,6 +7,7 @@ import { useAuthStore } from "@/shared/api/auth-store"
 import { useWorkspaceStore } from "@/shared/api/workspace-store"
 import type { Session } from "@/shared/types/api"
 import { putToOss } from "@/features/chat/api/assets"
+import { useReturnedDrafts } from "@/features/chat/stores/returned-drafts"
 import ChatRoute, { ChatSessionView } from "./ChatRoute"
 import EmptyChatRoute from "./EmptyChatRoute"
 
@@ -163,6 +164,23 @@ it("keeps the ordinary shared route's legacy upload when OSS is unavailable", as
   upload(container)
   await waitFor(() => expect(calls.some(({ path }) => path.endsWith("/files/upload"))).toBe(true))
   expect(JSON.parse(String(assetCalls()[0].init?.body))).not.toHaveProperty("session_id")
+})
+
+it("puts what a Stop handed back into the composer once, even after the page was left", async () => {
+  // Stop answered while another conversation was open: the words wait for this one.
+  useReturnedDrafts.getState().hold(session.id, { text: "Use red", selectedSkills: [], attachments: [{
+    id: "asset-brief", name: "brief.png", mime: "image/png", size: 1, kind: "image",
+    sandboxPath: "/workspace/uploads/brief.png", url: "https://object.invalid/brief.png" }] })
+  const first = render(<ChatSessionView sessionId={session.id} />, { wrapper })
+  await waitFor(() => expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Use red"))
+  expect(screen.getByText("brief.png")).toBeTruthy()
+  expect(useReturnedDrafts.getState().drafts.has(session.id)).toBe(false)
+  first.unmount()
+
+  render(<ChatSessionView sessionId={session.id} />, { wrapper })
+  await screen.findByRole("button", { name: "mode.label" })
+  expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("")
+  expect(screen.queryByText("brief.png")).toBeNull()
 })
 
 it("uploads a video from the new-chat route with a stopped desktop and includes it in the first send", async () => {

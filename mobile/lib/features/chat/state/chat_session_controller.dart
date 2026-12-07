@@ -658,6 +658,14 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
     await _refetch();
   }
 
+  /// The chat screen put [inputs] into its input. Clearing them keeps a
+  /// reopened conversation from putting them back; a newer Stop's stay.
+  void takeReturned(List<ReturnedInput> inputs) {
+    if (identical(state.returned, inputs)) {
+      state = state.copyWith(returned: const []);
+    }
+  }
+
   /// Cancel running/queued/waiting work only after the server accepts it.
   Future<void> stop() async {
     if (_stopping) return;
@@ -696,9 +704,10 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
           final clientId = input.clientMessageId;
           if (clientId != null) stream.dropOptimistic(_sessionId, clientId);
         }
+        // Kept until the chat screen takes them: one not yet shown is joined.
         if (returned.isNotEmpty) {
           state = state.copyWith(
-            returned: returned,
+            returned: [...state.returned, ...returned],
             returnedStops: state.returnedStops + 1,
           );
         }

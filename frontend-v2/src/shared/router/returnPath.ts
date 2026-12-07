@@ -12,3 +12,13 @@ export function safeReturnPath(value: unknown): string | undefined {
 export function stateReturnPath(state: unknown): string | undefined {
   return safeReturnPath((state as { from?: unknown } | null)?.from)
 }
+
+/**
+ * Where an auth screen sends the visitor afterwards. A reseller referral link
+ * has no return address of its own, so it leads to the App download guide.
+ */
+export function authReturnPath(location: { state: unknown; search: string }): string | undefined {
+  const from = stateReturnPath(location.state)
+  if (from) return from
+  return new URLSearchParams(location.search).has("reseller_referral") ? "/get-app" : undefined
+}

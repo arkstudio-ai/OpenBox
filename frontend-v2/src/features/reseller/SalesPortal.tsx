@@ -1,4 +1,5 @@
-import { useState } from "react"
+import QRCode from "qrcode"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Link } from "react-router"
 import {
@@ -15,15 +16,26 @@ import { actionClass, CommandError, inputClass, PageState, secondaryClass } from
 const expiryTime = (date: string | null) => (date ? Date.parse(date) : Number.POSITIVE_INFINITY)
 const sevenDays = 7 * 86_400_000
 
+function QrCode({ url, label }: { url: string; label: string }) {
+  const ref = useRef<HTMLCanvasElement>(null)
+  useEffect(() => {
+    if (ref.current)
+      void QRCode.toCanvas(ref.current, url, { width: 200, margin: 1, errorCorrectionLevel: "M" })
+  }, [url])
+  return <canvas ref={ref} role="img" aria-label={label} className="rounded-lg bg-white" />
+}
+
 function CopyableLink({
   url,
   label,
+  qrLabel,
   copyLabel,
   copied,
   manual,
 }: {
   url: string
   label: string
+  qrLabel: string
   copyLabel: string
   copied: string
   manual: string
@@ -31,6 +43,10 @@ function CopyableLink({
   const [copyState, setCopyState] = useState<"copied" | "manual">()
   return (
     <>
+      <div className="grid justify-items-start gap-1">
+        <QrCode url={url} label={qrLabel} />
+        <p className="text-n700 text-sm">{qrLabel}</p>
+      </div>
       <label className="text-n700 grid min-w-0 gap-1 text-sm">
         {label}
         <input
@@ -78,6 +94,7 @@ function CheckoutLink({ coupon }: { coupon: ResellerCoupon }) {
           <CopyableLink
             url={new URL(path, window.location.origin).href}
             label={t("paymentLink")}
+            qrLabel={t("paymentQr")}
             copyLabel={t("copyPayment")}
             copied={t("copied")}
             manual={t("manual")}
@@ -128,6 +145,7 @@ function ReferralLink() {
             <CopyableLink
               url={link.href}
               label={t("referralLink")}
+              qrLabel={t("referralQr")}
               copyLabel={t("copyPayment")}
               copied={t("referralCopied")}
               manual={t("referralManual")}

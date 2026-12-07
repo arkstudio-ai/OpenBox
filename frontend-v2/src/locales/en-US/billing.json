@@ -70,6 +70,8 @@
     "subscription": "Subscription coupon code",
     "topup": "Top-up coupon code",
     "openApp": "Open checkout in the app",
+    "wechat": "Alipay checkout does not work inside WeChat. Tap “…” at the top right and choose “Open in browser”, or pay in the App.",
+    "getApp": "Nothing opened? Get the App first",
     "invalid": "Enter a valid coupon code.",
     "checking": "Checking the discounted price…",
     "total": "Total after coupon ¥{{amount}}",

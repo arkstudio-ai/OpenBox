@@ -13,6 +13,8 @@
   "referralCopied": "推荐链接已复制。",
   "referralManual": "请选择并复制推荐链接。",
   "referralExpiry": "有效期至 {{date}}",
+  "paymentQr": "让客户扫码打开付款页",
+  "referralQr": "让客户扫码注册",
   "expiringSoon": "7 天内到期",
   "customerExpiry": "到期 {{date}}",
   "title": "服务商管理",

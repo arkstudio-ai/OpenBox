@@ -127,6 +127,15 @@
     "install": "下载后先解压 ZIP，再打开里面的 APK 安装。首次安装时，按安卓系统提示允许安装。",
     "checksum": "查看 APK 的 SHA-256 校验值"
   },
+  "getApp": {
+    "title": "下载 App",
+    "titleSignedIn": "注册好了，下载 App",
+    "body": "装好后用同一个账号登录，网页和 App 的作品、对话是通的。",
+    "bodySignedIn": "你的账号是 {{account}}。装好 App 后用它登录，网页和 App 的作品、对话是通的。",
+    "apple": "这里只提供安卓安装包。苹果手机可以先用网页版。",
+    "plans": "开通套餐",
+    "web": "先用网页版"
+  },
   "faq": {
     "title": "开始之前，大家常问这些。",
     "items": [

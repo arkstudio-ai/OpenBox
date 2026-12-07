@@ -7,6 +7,7 @@ import { routePatterns, paths } from "@/app/router/paths"
 const LandingRoute = lazy(() => import("@/routes/landing/LandingRoute"))
 const LoginRoute = lazy(() => import("@/routes/auth/LoginRoute"))
 const RegisterRoute = lazy(() => import("@/routes/auth/RegisterRoute"))
+const GetAppRoute = lazy(() => import("@/routes/get-app/GetAppRoute"))
 const SsoCallbackRoute = lazy(() => import("@/routes/auth/SsoCallbackRoute"))
 const WorkspaceLayout = lazy(() => import("@/app/layouts/WorkspaceLayout"))
 const EmptyChatRoute = lazy(() => import("@/routes/workspace/EmptyChatRoute"))
@@ -68,6 +69,7 @@ export const router = createBrowserRouter([
         ),
       },
       { path: paths.ssoCallback, element: <SsoCallbackRoute /> },
+      { path: paths.getApp, element: <GetAppRoute /> },
       // Public: a shared topic link renders for anyone; the CTA asks to sign in.
       { path: routePatterns.topic, element: <TopicRoute /> },
       {

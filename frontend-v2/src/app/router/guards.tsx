@@ -3,7 +3,7 @@ import { Navigate, useLocation } from "react-router"
 import { useAuthStore } from "@/shared/api/auth-store"
 import { FullScreenLoader } from "@/app/providers/AppProviders"
 import { paths } from "@/app/router/paths"
-import { safeReturnPath, stateReturnPath } from "@/shared/router/returnPath"
+import { safeReturnPath, authReturnPath } from "@/shared/router/returnPath"
 
 export function RequireAuth({ children }: { children: ReactNode }) {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
@@ -37,6 +37,6 @@ export function RedirectIfAuthed({ children }: { children: ReactNode }) {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
   const isLoading = useAuthStore((s) => s.isLoading)
   if (isLoading) return <FullScreenLoader />
-  if (isAuthenticated) return <Navigate to={stateReturnPath(location.state) ?? paths.app} replace />
+  if (isAuthenticated) return <Navigate to={authReturnPath(location) ?? paths.app} replace />
   return children
 }

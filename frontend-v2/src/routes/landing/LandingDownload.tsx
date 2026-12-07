@@ -1,23 +1,12 @@
-import { useQuery } from "@tanstack/react-query"
 import { Download } from "lucide-react"
 import { useTranslation } from "react-i18next"
 
-import { androidDistribution, parseAndroidRelease } from "./androidRelease"
+import { useAndroidRelease } from "./useAndroidRelease"
 
 export function LandingDownload() {
   const { t, i18n } = useTranslation("landing")
   const language = i18n.resolvedLanguage ?? "zh-CN"
-  const release = useQuery({
-    queryKey: ["public-android-release"],
-    queryFn: async ({ signal }) => {
-      const response = await fetch(`${androidDistribution}/latest.json`, { signal, cache: "no-cache" })
-      if (!response.ok) throw new Error("Android release unavailable")
-      return parseAndroidRelease(await response.json())
-    },
-    retry: false,
-    staleTime: 60_000,
-  })
-  const metadata = release.data
+  const { release, metadata, href } = useAndroidRelease()
   return (
     <section id="download" className="landing-download">
       <div className="landing-wrap landing-download-layout">
@@ -46,11 +35,8 @@ export function LandingDownload() {
               )}
             </div>
           </div>
-          {metadata ? (
-            <a
-              href={`${androidDistribution}/BossIP-${metadata.version}-${metadata.build}.zip`}
-              className="landing-button landing-primary"
-            >
+          {href ? (
+            <a href={href} className="landing-button landing-primary">
               <Download size={18} aria-hidden />
               {t("download.button")}
             </a>

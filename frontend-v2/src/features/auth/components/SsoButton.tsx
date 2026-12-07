@@ -6,7 +6,7 @@ import { toast } from "@/shared/ui/Toast"
 import { useLogtoConfig } from "@/features/auth/api/auth"
 import { beginLogtoLogin, rememberReturnPath } from "@/features/auth/lib/logto"
 import { readSignupAttribution } from "@/features/auth/lib/signupAttribution"
-import { stateReturnPath } from "@/shared/router/returnPath"
+import { authReturnPath } from "@/shared/router/returnPath"
 
 /** Divider + single-sign-on button. Renders nothing when Logto is disabled. */
 export function SsoButton({ accepted }: { accepted: boolean }) {
@@ -21,7 +21,7 @@ export function SsoButton({ accepted }: { accepted: boolean }) {
     stageLegalConsent()
     setBusy(true)
     try {
-      const from = stateReturnPath(location.state)
+      const from = authReturnPath(location)
       rememberReturnPath(from)
       await beginLogtoLogin(config, { signup: readSignupAttribution(location.search, from) })
     } catch {

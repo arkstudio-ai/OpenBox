@@ -83,6 +83,8 @@
     "subscription": "套餐券码",
     "topup": "充值券码",
     "openApp": "在手机应用打开付款页",
+    "wechat": "微信里无法完成支付宝付款。请点右上角「…」，选「在浏览器打开」，或到 App 里付款。",
+    "getApp": "没有打开？先下载 App",
     "invalid": "请输入有效的券码。",
     "checking": "正在核对券后价…",
     "total": "券后实付 ¥{{amount}}",

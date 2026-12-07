@@ -840,7 +840,7 @@ async def recover_paid_delivery(job_id: str, *, user_id: str, workspace_id: str,
 
 
 async def _publish_rendered_watermark(job, asset, state):
-    from assets.watermark import InvalidWatermarkMedia, WatermarkFontUnavailable, publish_video, requires_delivery_watermark
+    from assets.watermark import InvalidWatermarkMedia, publish_video, requires_delivery_watermark
     from core.config import get_config
     from core.oss import get_oss
     from db.base import get_db_session
@@ -877,10 +877,10 @@ async def _publish_rendered_watermark(job, asset, state):
         except Exception as exc:
             log.warning("compose %s: delivery watermark failed (%s)", job.id, type(exc).__name__)
             failure = None
+            # A missing font is a fault of the deployment, repaired by the
+            # next image: it stays retryable. Only the media itself is final.
             if isinstance(exc, InvalidWatermarkMedia):
                 failure = ("DELIVERY_WATERMARK_INVALID_MEDIA", str(exc))
-            elif isinstance(exc, WatermarkFontUnavailable):
-                failure = ("DELIVERY_WATERMARK_FONT_UNAVAILABLE", str(exc))
             return await _finish_watermark(job.id, claim, failure=failure) if claimed else (current, None)
         if not claimed or size is None:
             return current, None

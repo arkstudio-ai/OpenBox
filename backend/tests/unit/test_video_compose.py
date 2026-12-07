@@ -535,6 +535,74 @@ async def test_recovery_sweep_settles_stale_in_flight_compositions(env):
     assert job.status == "completed"
 
 
+async def test_recovery_asks_a_stuck_render_once_per_sweep_and_caps_its_workers(env, monkeypatch):
+    from datetime import timedelta
+
+    from sqlalchemy import update
+
+    from db.base import get_db_session
+    from db.models.video_job import VideoJob
+    from video import compose_recovery
+
+    _, ims = env
+    ctx, aid = await _user_with_asset()
+    job_ids = [(await execute_compose(VideoComposeArgs(action="submit", idempotency_key=f"stuck-{n}",
+                                                      timeline=_timeline(aid)), ctx)).metadata["job_id"] for n in range(3)]
+    for task in list(compose_recovery._watching.values()):
+        task.cancel()
+    await asyncio.sleep(0)
+
+    async def age():
+        async with get_db_session() as db:
+            await db.execute(update(VideoJob).where(VideoJob.id.in_(job_ids)).values(
+                updated_at=datetime.now(timezone.utc) - timedelta(minutes=10)))
+
+    asked = []
+    status = ims.get
+
+    async def counting(provider_job_id):
+        asked.append(provider_job_id)
+        return await status(provider_job_id)
+
+    monkeypatch.setattr(vc.ims_client, "get_media_producing_job", counting)
+    monkeypatch.setattr(compose_recovery, "WATCH_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(compose_recovery, "MAX_RECOVERY_WATCHERS", 2)
+    await age()
+    assert await compose_recovery.sweep() == 2
+    workers = [compose_recovery._watching[job_id] for job_id in job_ids if job_id in compose_recovery._watching]
+    await asyncio.wait_for(asyncio.gather(*workers), 5)
+    # The renders are still running: each worker asked once and left.
+    assert len(asked) == 2 and not compose_recovery._watching and not compose_recovery._recovering
+    async with get_db_session() as db:
+        assert {(await db.get(VideoJob, job_id)).status for job_id in job_ids} == {"in_progress"}
+
+    blocked = asyncio.Event()
+
+    async def held(provider_job_id):
+        await blocked.wait()
+        return await status(provider_job_id)
+
+    monkeypatch.setattr(vc.ims_client, "get_media_producing_job", held)
+    await age()
+    assert await compose_recovery.sweep() == 2
+    assert await compose_recovery.sweep() == 0
+    blocked.set()
+    await asyncio.wait_for(asyncio.gather(*compose_recovery._watching.values()), 5)
+    # Later tests share this database and count what their own sweep finds.
+    async with get_db_session() as db:
+        await db.execute(update(VideoJob).where(VideoJob.id.in_(job_ids)).values(status="cancelled"))
+
+
+async def test_missing_watermark_font_stays_retryable(env, monkeypatch, tmp_path):
+    from assets import watermark
+
+    _, _, job, _, _, _ = await _rendered_trial_compose(env, monkeypatch)
+    monkeypatch.setattr(watermark, "_WATERMARK_FONT", tmp_path / "absent.ttf")
+    delayed = await vc.poll_compose_job(job)
+    assert delayed.status == "in_progress" and delayed.result_data["watermark_attempts"] == 1
+    assert delayed.result_data["watermark_retry_at"] and "failure_code" not in delayed.result_data
+
+
 # ── wiring ───────────────────────────────────────────────────────────────────
 
 def test_tool_is_registered_exposed_and_build_only():

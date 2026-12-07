@@ -161,6 +161,15 @@ async def test_hosted_startup_explains_missing_fixed_chat_provider(monkeypatch):
             pytest.fail("A hosted app with an unusable fixed chat route started serving")
 
 
+async def test_hosted_startup_requires_the_delivery_watermark_font(monkeypatch, tmp_path):
+    config = OpenBoxConfig(jwt_secret="fixture")
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    monkeypatch.setattr("assets.watermark._WATERMARK_FONT", tmp_path / "absent.ttf")
+    with pytest.raises(RuntimeError, match=r"absent\.ttf.*backend/assets/fonts"):
+        async with main.lifespan(main.create_app()):
+            pytest.fail("A hosted app without the delivery watermark font started serving")
+
+
 @pytest.mark.parametrize("partner_only", [True, False])
 async def test_hosted_startup_accepts_partner_only_or_configured_consumer(quiet_backend, monkeypatch, partner_only):
     providers = {} if partner_only else {"openai": {"api_key": "fixture", "base_url": "https://chat.invalid/v1"}}

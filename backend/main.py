@@ -184,6 +184,15 @@ async def lifespan(app: FastAPI):
             if config.jwt_secret:
                 raise RuntimeError(detail)
             log.error(detail)
+    from assets.watermark import WatermarkFontUnavailable, check_watermark_font
+
+    try:
+        check_watermark_font()
+    except WatermarkFontUnavailable as error:
+        # Unpaid deliveries cannot be published without it.
+        if config.jwt_secret:
+            raise RuntimeError(f"{error}. Rebuild the backend image with backend/assets/fonts.") from error
+        log.error(str(error))
     from billing.denomination import check_deployment_denomination
     from billing.plans import check_deployment_plans
 

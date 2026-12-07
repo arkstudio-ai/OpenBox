@@ -1,4 +1,4 @@
-export const androidDistribution = "/downloads/android"
+export const androidDistribution = "/api/downloads/android"
 
 type AndroidRelease = {
   version: string

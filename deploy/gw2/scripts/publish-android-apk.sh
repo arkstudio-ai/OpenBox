@@ -11,7 +11,7 @@ apk="$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"
 published_at=$2
 bucket=bossip-app-releases-sh
 region=cn-shanghai
-public_url=https://ai.bossipai.com.cn/downloads/android
+public_url=https://ai.bossipai.com.cn/api/downloads/android
 release_certificate=161650a5683223010b68accbfa0894f21498746d5559a7e2e1baebbfff016196
 
 signature="$("${APK_SIGNER:-apksigner}" verify --print-certs "$apk")"

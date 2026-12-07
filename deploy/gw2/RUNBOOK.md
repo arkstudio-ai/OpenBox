@@ -24,7 +24,7 @@ After activation, open an existing session URL in a browser and verify that the 
 ### Android download
 
 The homepage and QR code open `https://ai.bossipai.com.cn/#download`. The site
-reads `/downloads/android/latest.json` and serves versioned APKs from the dedicated
+reads `/api/downloads/android/latest.json` and serves versioned APKs from the dedicated
 `bossip-app-releases-sh` OSS bucket. The frontend uses the Shanghai VPC endpoint
 for just these paths. The bucket stays private by default, with public-read ACLs
 on the release objects only. It has no expiry rule for these objects.

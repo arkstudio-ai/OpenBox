@@ -262,8 +262,11 @@ class AlipayPaymentProvider:
             if data.get("sub_code") in {"ACQ.REFUND_NOT_EXIST", "ACQ.TRADE_NOT_EXIST"}:
                 return False
             raise BillingError("PAYMENT_REFUND_UNCONFIRMED", "Alipay refund status is unavailable")
-        if data.get("refund_status") != "REFUND_SUCCESS":
+        status = data.get("refund_status")
+        if status in (None, ""):
             return False
+        if status != "REFUND_SUCCESS":
+            raise BillingError("PAYMENT_REFUND_UNCONFIRMED", "Alipay refund status is unavailable")
         if (data.get("out_request_no") != request_id or data.get("trade_no") != payment_id
                 or _amount_fen(data.get("refund_amount")) != amount_fen):
             raise BillingError("PAYMENT_INVALID_RECEIPT", "Alipay returned a different refund")

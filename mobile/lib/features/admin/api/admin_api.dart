@@ -15,6 +15,7 @@ part 'skills_api.dart';
 part 'billing_api.dart';
 part 'push_api.dart';
 part 'messages_api.dart';
+part 'media_templates_api.dart';
 
 /// Installed only below the guarded admin route, not below a workspace role.
 final adminScopeProvider = Provider<AdminScope>(

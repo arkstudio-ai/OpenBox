@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../features/admin/admin_console.dart';
 import '../features/admin/api/admin_api.dart';
+import '../features/admin/media_templates/media_review_page.dart';
 import '../features/admin/widgets/admin_layout.dart';
 import '../features/skills/api/skills_api.dart';
 import '../features/workspace/state/active_workspace_store.dart';
@@ -67,10 +68,12 @@ class _AdminNavigatorState extends State<_AdminNavigator> {
       child: Navigator(
         key: _navigator,
         onGenerateRoute: (_) => MaterialPageRoute<void>(
-          builder: (_) => AdminConsole(
-            initialSection: widget.section,
-            onExit: widget.onExit,
-          ),
+          builder: (_) => widget.section == Paths.adminMediaTemplatesSection
+              ? AdminMediaReviewPage(onExit: widget.onExit)
+              : AdminConsole(
+                  initialSection: widget.section,
+                  onExit: widget.onExit,
+                ),
         ),
       ),
     ),

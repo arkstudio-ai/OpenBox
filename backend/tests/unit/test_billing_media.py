@@ -195,6 +195,14 @@ def test_image_quote_uses_model_price_or_default_per_image():
     assert media.quote_image("gpt-image-2", 0).credits is None
 
 
+def test_gpt_image_2_6_has_its_own_price_at_twice_its_cost():
+    """The configured image model used to fall through to the 0.30 default (its cost)."""
+    q = media.quote_image("openai/gpt-image-2.6", 3)
+    assert q.snapshot["priced_as"] == "gpt-image-2.6" and q.model_id == "image-gen:gpt-image-2.6"
+    assert (q.credits, q.cost) == (Decimal("1.80"), Decimal("0.90"))
+    assert q.credits == q.cost * 2 and q.snapshot["cost"]["basis"] == "gpt-subscription-estimate"
+
+
 def test_runninghub_image_prices_follow_the_resolution_tier():
     """RunningHub's price-preview (2026-10-10) prices by tier, not per model."""
     assert media.quote_image("seedream-v5-pro", 1, tier="1k").credits == Decimal("0.27")

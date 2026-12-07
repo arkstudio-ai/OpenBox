@@ -1,5 +1,5 @@
 {
-  "version": "2026-11-30.1",
+  "version": "2026-12-06.1",
   "verified_at": "2026-09-05",
   "credits_per_cny": "300",
   "usd_cny": "6.7787",
@@ -668,6 +668,22 @@
         "currency": "CNY",
         "per_image": "0.30",
         "source": "docs/BILLING_PLAN.md §2 占位"
+      },
+      "gpt-image-2.6": {
+        "vendor": "openai",
+        "name": "GPT Image 2.6",
+        "currency": "CNY",
+        "per_image": "0.60",
+        "verified_at": "2026-12-05",
+        "source": "标价 = 成本 × 2（bossip 服务商端业务方案 2026-12-05：全价目统一为成本的两倍）",
+        "cost": {
+          "basis": "gpt-subscription-estimate",
+          "channel": "UEE GPT 订阅号池（gpt-image-2.6 直通）",
+          "currency": "CNY",
+          "per_image": "0.30",
+          "source": "按订阅容量估算：每张约占 0.04 美元的订阅额度，折合约 0.30 元；不是按张结算的上游账单",
+          "verified_at": "2026-12-05"
+        }
       },
       "rhart-image-n-pro": {
         "vendor": "runninghub",

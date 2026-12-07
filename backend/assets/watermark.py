@@ -82,6 +82,11 @@ async def copy_original_for_removal(oss, asset) -> tuple[str, int]:
     return key, copied["size"]
 
 
+def check_watermark_font() -> None:
+    """Raise unless the bundled font loads; called at startup, before any delivery needs it."""
+    _watermark_badge(64, 64)
+
+
 def _watermark_badge(width: int, height: int):
     """Render the common RGBA badge and locate its bottom-right anchor."""
     from PIL import Image, ImageDraw, ImageFont

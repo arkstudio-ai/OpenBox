@@ -20,6 +20,8 @@ STALE_AFTER_SECONDS = 120
 LOOKBACK_DAYS = 7
 MAX_JOBS_PER_SWEEP = 10
 SWEEP_TIMEOUT_SECONDS = 2
+#: Workers the sweep may have running in this process at once.
+MAX_RECOVERY_WATCHERS = 20
 #: A watched cut is asked about this often (IMS renders a 60 s cut in 20 s–3 min).
 WATCH_INTERVAL_SECONDS = 4
 WATCH_LIMIT_SECONDS = 15 * 60
@@ -28,6 +30,7 @@ BUSY_RECHECK_SECONDS = 5
 BUSY_STATUSES = frozenset({"busy", "retry", "compacting", "queued"})
 _watching: dict[str, asyncio.Task] = {}
 _watch_again: set[str] = set()
+_recovering: set[str] = set()
 #: Idempotency-key prefixes of compositions whose own driver delivers the result.
 SELF_DELIVERED_PREFIXES = ("first_video_text:", "light_autopilot:")
 
@@ -48,6 +51,9 @@ async def sweep() -> int:
     now = datetime.now(timezone.utc)
     due = now.isoformat()
     watched_ids = [job_id for job_id, task in _watching.items() if not task.done()]
+    room = MAX_RECOVERY_WATCHERS - len(_recovering.intersection(watched_ids))
+    if room <= 0:
+        return 0
     data = type_coerce(VideoJob.result_data, JSON)
     lease_until = data["watermark_lease_until"].as_string()
     retry_at = data["watermark_retry_at"].as_string()
@@ -76,7 +82,7 @@ async def sweep() -> int:
     except TimeoutError:
         log.warning("Composition recovery scan timed out")
         return 0
-    return sum(watch(job_id, immediate=True) for job_id in (*job_ids, *finished_ids))
+    return sum(watch(job_id, immediate=True, recovery=True) for job_id in (*job_ids, *finished_ids)[:room])
 
 
 async def _deliver_story(job) -> bool:
@@ -120,16 +126,24 @@ async def wake_for(job) -> bool:
     return False
 
 
-def watch(job_id: str, *, immediate: bool = False) -> bool:
-    """Schedule a local worker; persisted claims fence attempts across processes."""
+def watch(job_id: str, *, immediate: bool = False, recovery: bool = False) -> bool:
+    """Schedule a local worker; persisted claims fence attempts across processes.
+
+    A `recovery` worker asks the renderer once and leaves an unfinished render
+    to the next sweep, so a backlog of stuck renders is polled at the sweep's
+    pace. It stays for the watermark, whose attempts are already bounded.
+    """
     if job_id in _watching and not _watching[job_id].done():
         if immediate:
             # A manual retry can be queued while the previous worker is
             # still sending the failure notice for the earlier attempt.
             _watch_again.add(job_id)
         return False
-    task = asyncio.create_task(_watch(job_id, immediate=immediate), name=f"compose-delivery:{job_id}")
+    task = asyncio.create_task(_watch(job_id, immediate=immediate, recovery=recovery),
+                               name=f"compose-delivery:{job_id}")
     _watching[job_id] = task
+    if recovery:
+        _recovering.add(job_id)
     task.add_done_callback(lambda done: _watch_finished(job_id, done))
     return True
 
@@ -138,13 +152,14 @@ def _watch_finished(job_id: str, task: asyncio.Task) -> None:
     if _watching.get(job_id) is not task:
         return
     _watching.pop(job_id)
+    _recovering.discard(job_id)
     if job_id in _watch_again:
         _watch_again.discard(job_id)
         if not task.cancelled():
             watch(job_id, immediate=True)
 
 
-async def _watch(job_id: str, *, immediate: bool = False) -> None:
+async def _watch(job_id: str, *, immediate: bool = False, recovery: bool = False) -> None:
     from db.base import get_db_session
     from db.models.video_job import VideoJob
     from tool.video_compose import poll_compose_job, watermark_delay
@@ -169,6 +184,8 @@ async def _watch(job_id: str, *, immediate: bool = False) -> None:
                 return
             if job.status != "in_progress":
                 break
+            if recovery and not (getattr(job, "result_data", None) or {}).get("watermark_rendered"):
+                return
             retry_in = watermark_delay(getattr(job, "result_data", None) or {}, datetime.now(timezone.utc))
             delay = min(retry_in, WATCH_INTERVAL_SECONDS) if retry_in else WATCH_INTERVAL_SECONDS
         # The originating turn may still attach the cut before this worker does.

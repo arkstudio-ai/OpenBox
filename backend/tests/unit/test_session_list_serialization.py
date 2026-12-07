@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from api import sessions as routes
+from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
 from session.session import Session
 
 
@@ -23,5 +24,7 @@ async def test_sidebar_list_uses_typed_serialization_without_private_fields(monk
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         reply = await client.get("/api/agent/session")
     assert reply.status_code == 200
-    assert reply.json() == [row.model_dump(mode="json") for row in rows]
+    # The sidebar reports the pinned product chat route for every conversation.
+    assert reply.json() == [row.model_copy(update={"model": PRODUCT_CHAT_MODEL, "variant": PRODUCT_CHAT_VARIANT})
+                            .model_dump(mode="json") for row in rows]
     assert "must-not-leak" not in reply.text and "memory_policy" not in reply.text

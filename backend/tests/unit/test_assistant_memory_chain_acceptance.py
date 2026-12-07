@@ -17,6 +17,7 @@ from agent.driver import reserve_run
 from agent.tool_resolution import ResolvedStepTools
 from assistant.evidence import projection_digest
 from assistant.service import ensure_main_session
+from core.config import PRODUCT_CHAT_MODEL
 from cron.validation import ensure_not_cron_session
 from db.base import close_engine, get_db_session, get_engine, init_engine
 from db.models.agent_event import AgentEvent
@@ -71,6 +72,8 @@ async def test_task_plan_child_and_managed_cron_keep_memory_isolation(
         monkeypatch, record_property, retrieval_v2):
     owner, _, workspace = await accounts()
     config = _loop_config()
+    # Task children always run on the product chat model; the deployment offers it.
+    config.model = PRODUCT_CHAT_MODEL
     config.permission = {"*": "allow"}
     config.memory = config.memory.model_copy(update={
         "allowed_user_ids": [owner], "retrieval_v2": retrieval_v2,
@@ -290,8 +293,9 @@ async def test_task_plan_child_and_managed_cron_keep_memory_isolation(
             Part.type == "tool"))).all()
         denied = next(part for part in batch if part.data.get("tool") == "batch")
         assert denied.data["status"] == "error"
-        assert denied.data["error"].count("Nested tool unavailable") == 4
-        assert denied.data["error"].count("Nested source read unavailable") == 1
+        # Availability is checked first, so the masked memory alias is unavailable too.
+        assert denied.data["error"].count("Nested tool unavailable") == 5
+        assert denied.data["error"].count("Nested source read unavailable") == 0
         assert not await questions.list_pending(owner)
         results = list((await db.scalars(select(TaskResult).join(AssistantTask,
             AssistantTask.id == TaskResult.task_id).where(AssistantTask.user_id == owner))).all())

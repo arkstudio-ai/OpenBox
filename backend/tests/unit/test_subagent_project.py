@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.config import PRODUCT_CHAT_MODEL
 from tool.task import TaskArgs, execute
 from tool.tool import ToolContext, ToolResult
 from agent.agent import AgentDef, SUBAGENT_ALL_CAPABILITIES
@@ -66,9 +67,9 @@ async def test_task_child_inherits_parent_project(monkeypatch):
     monkeypatch.setattr(
         "core.config.get_config",
         lambda: SimpleNamespace(
-            model="openai/test-parent",
+            model=PRODUCT_CHAT_MODEL,
             models=[SimpleNamespace(
-                id="openai/test-parent",
+                id=PRODUCT_CHAT_MODEL,
                 provider="openai",
                 subagent_capabilities=None,
                 subagent_reasoning_variants=None,
@@ -118,8 +119,8 @@ async def test_task_child_inherits_parent_project(monkeypatch):
     )
 
     # The gateway copies the locked parent project's identity internally;
-    # task.py supplies the inherited parent model and exact parent fence only.
-    assert captured["child_model"] == "openai/test-parent"
+    # task.py supplies the product chat model and exact parent fence only.
+    assert captured["child_model"] == PRODUCT_CHAT_MODEL
     assert captured["fork_seed"] is fork_seed
     assert captured["parent_session_id"] == "session_parent"
     assert captured["parent_run_id"] == "parent-run"

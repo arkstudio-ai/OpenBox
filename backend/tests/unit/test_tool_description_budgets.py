@@ -103,6 +103,8 @@ def test_short_descriptions_keep_non_schema_contracts():
     assert "one final screenshot" in computer and "OSS" in computer
 
     batch = batch_tool.description
-    assert "independent tool calls concurrently" in batch
-    assert "Ordering is not guaranteed" in batch
+    # Every child is approved before any runs; if one is denied none start.
+    assert "independent tool calls before dispatch" in batch
+    assert "If any child is denied" in batch and "none start" in batch
+    assert "can overlap" in batch and "unmarked tools run serially" in batch
     assert "computer(action='batch'" in batch

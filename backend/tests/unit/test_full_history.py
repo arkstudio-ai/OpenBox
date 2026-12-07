@@ -113,7 +113,7 @@ async def test_the_http_route_keeps_its_200_row_page(monkeypatch):
 
     monkeypatch.setattr(route.session_mod, "get_messages", fake_get_messages)
     monkeypatch.setattr(route.session_mod, "get_session_in_workspace",
-                        AsyncMock(return_value=SimpleNamespace(user_id="u1")))
+                        AsyncMock(return_value=SimpleNamespace(user_id="u1", kind="normal")))
 
     await route.get_messages("s1", current_user={"user_id": "u1", "workspace_id": "w1"})
 

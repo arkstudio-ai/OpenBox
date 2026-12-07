@@ -8,7 +8,8 @@ from PIL import Image
 
 from core.config import OpenBoxConfig
 from db.repository.preference_repo import PgPreferenceRepo
-from image.request import InputImage
+from image.request import ImageGenArgs, InputImage
+from image.tools import generate
 from image.tools.generate import image_gen_tool
 from tests.unit.test_video_fresh_generation import _context
 from video.providers import jusuanhub
@@ -45,8 +46,11 @@ def forbid_paid(monkeypatch):
 
 async def test_query_and_validate_follow_the_user_selection_without_payment(config, forbid_paid, monkeypatch):
     ctx = await _context()
-    async def call(**args):
-        return await image_gen_tool.execute(args, ctx)
+    async def call(channel=None, **args):
+        if channel is None:
+            return await image_gen_tool.execute(args, ctx)
+        # Only a server caller names another channel (light/wan_remake.py passes one).
+        return await generate.execute(ImageGenArgs.model_validate(args), ctx, channel=channel)
 
     current = await call(action="models")
     gpt, = json.loads(current.output)["models"]
@@ -58,32 +62,34 @@ async def test_query_and_validate_follow_the_user_selection_without_payment(conf
     assert [m["channel"] for m in choices.metadata["models"]] == ["default", "runninghub"]
     assert "secret" not in choices.output and "private.invalid" not in choices.output
 
+    # The per-user channel preference was removed: a stored value no longer moves the route.
     await PgPreferenceRepo().upsert(ctx.user_id, extra={"image_generation_provider": "runninghub"})
-    current = await call(action="models")
+    assert json.loads((await call(action="models")).output) == json.loads(current.output)
+    current = await call("runninghub", action="models")
     rh, = current.metadata["models"]
     assert rh["model"] == "seedream-v5-pro" and rh["capabilities"]["max_variants"] == 1
     assert rh["capabilities"]["mask"] is False
-    stale = await call(action="validate", expected_model=gpt["model"], prompt="Keep the previous model")
+    stale = await call("runninghub", action="validate", expected_model=gpt["model"], prompt="Keep the previous model")
     assert stale.metadata["failure_code"] == "image_model_changed" and stale.metadata["valid"] is False
     typo = await call(actoin="validate", prompt="A pear")
     assert typo.metadata.get("error_code") == "invalid_arguments"
     for options in ({"n": 2}, {"output_format": "webp"}, {"background": "transparent"}):
-        invalid = await call(action="validate", prompt="A pear", **options)
+        invalid = await call("runninghub", action="validate", prompt="A pear", **options)
         assert invalid.metadata["valid"] is False, invalid.output
-    preview = await call(action="validate", prompt="A pear", size="2048x2896")
+    preview = await call("runninghub", action="validate", prompt="A pear", size="2048x2896")
     assert preview.metadata["valid"] and preview.metadata["model"] == rh["model"]
     options = preview.metadata["provider_options"]
     assert options["width"] * options["height"] <= rh["capabilities"]["size"]["max_pixels"]
 
     monkeypatch.setattr("light.example_gate.before", AsyncMock(return_value=None))
-    stale = await call(expected_model=gpt["model"], prompt="Generate only with my original choice")
+    stale = await call("runninghub", expected_model=gpt["model"], prompt="Generate only with my original choice")
     assert stale.metadata["failure_code"] == "image_model_changed"
 
     config.provider["runninghub"].base_url = ""
-    unavailable = await call(action="models", model_scope="available")
+    unavailable = await call("runninghub", action="models", model_scope="available")
     assert unavailable.metadata["selected_channel"] == "runninghub"
     assert unavailable.metadata["models"][0] == {"channel": "runninghub", "available": False}
-    rejected = await call(action="validate", prompt="Keep my selection")
+    rejected = await call("runninghub", action="validate", prompt="Keep my selection")
     assert rejected.metadata["valid"] is False
 
 

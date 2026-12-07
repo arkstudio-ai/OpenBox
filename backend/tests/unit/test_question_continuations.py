@@ -17,12 +17,14 @@ def _row(kind, status="answered", answers=(("A",),), **continuation):
 
 def test_the_entry_point_registers_what_the_kernel_used_to_import():
     registry = main._build_kernel_extensions(None)
-    assert set(registry.question_continuations) == {"plan_exit", "memory_proposal", "memory_forget"}
+    # cron_create is the scheduled-task confirmation (cron/confirmation.py), required by kernel_plugins.
+    assert set(registry.question_continuations) == {"plan_exit", "memory_proposal", "memory_forget", "cron_create"}
     # The order question/continuation.py tried them in before the registry.
     assert [(item.name, item.order) for item in registry.answer_interpreters] == [
         ("assistant.task_setup", 100), ("assistant.placement", 200), ("assistant.confirmation", 300),
         ("desktop_takeover", 400)]
-    assert set(registry.card_kinds) == {"video_model_switch", "light_example_pick"}
+    # media_template_save is the Light template save card (light/tools/media_template.py), required by kernel_plugins.
+    assert set(registry.card_kinds) == {"video_model_switch", "light_example_pick", "media_template_save"}
 
 
 def test_the_forget_card_stays_with_the_cleanup_unit():

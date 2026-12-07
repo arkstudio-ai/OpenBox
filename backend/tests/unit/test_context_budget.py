@@ -6,7 +6,7 @@ from pydantic import ValidationError
 
 from agent import compaction, llm
 from agent.context_budget import RequestPrefix, count_payload, measure_request, request_payload, stage_summary_threshold
-from core.config import CompactionConfig, ModelConfig, OpenBoxConfig
+from core.config import PRODUCT_CHAT_MODEL, CompactionConfig, ModelConfig, OpenBoxConfig
 from tests.support.proxy_tokenizer import production_tokenizer  # noqa: F401
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_full_history import _seed
@@ -355,7 +355,8 @@ async def test_compaction_reuses_chat_wire_prefix_and_caps_output(long_chat, mon
 def _small_window(monkeypatch, *, prune):
     from core.config import get_config
     cfg = get_config()
-    cfg.models = [ModelConfig(id="openai/gpt-4o", context_limit=20000)]
+    # The loop pins product chat to one route; give that route the small window.
+    cfg.models = [ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=20000)]
     cfg.compaction.prune = prune
     monkeypatch.setattr(llm, "_get_max_output_tokens", lambda _: 2048)
     return cfg
@@ -402,7 +403,7 @@ async def test_new_input_triggers_compaction_before_provider_without_previous_us
     assert summary_call["system"] == final["system"]
     assert set(summary_call["tools"]) == set(final["tools"])
     assert summary_call["cache_key"] == final["cache_key"]
-    assert measure_request("openai/gpt-4o", final["llm_messages"] if "llm_messages" in final
+    assert measure_request(PRODUCT_CHAT_MODEL, final["llm_messages"] if "llm_messages" in final
                            else final["messages"], RequestPrefix(system=final["system"], tools=final["tools"])).input_tokens < 16000
 
 

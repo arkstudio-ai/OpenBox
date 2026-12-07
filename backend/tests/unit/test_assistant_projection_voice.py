@@ -12,6 +12,7 @@ from agent import inbox
 from agent.driver import reserve_run
 from assistant.inputs import accept_turn
 from assistant.projection import project_main_messages
+from core.config import PRODUCT_CHAT_VARIANT
 from db.base import get_db_session
 from db.models.agent_inbox import AgentInboxItem
 from db.models.assistant import TaskResult
@@ -340,6 +341,7 @@ async def test_a_voice_turns_own_model_never_becomes_the_conversation_default():
             saved = await db.get(Session, main.id)
             return saved.model, saved.variant
     assert await claim("voice:c:1", model="openai/qwen3.8-flash", variant="low", entrypoint="assistant_voice",
-                       extra_ref={"voice_call_id": "c"}) == ("test/model", None)
-    # A model the user picks for a typed turn still becomes the default, as before.
-    assert await claim("typed-1", model="other/model", variant="high") == ("other/model", "high")
+                       extra_ref={"voice_call_id": "c"}) == ("test/model", PRODUCT_CHAT_VARIANT)
+    # Chat is pinned to the product route, so a typed turn's model no longer
+    # becomes the default either.
+    assert await claim("typed-1", model="other/model", variant="high") == ("test/model", PRODUCT_CHAT_VARIANT)

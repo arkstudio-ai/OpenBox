@@ -116,6 +116,17 @@ class UsageMeter:
             partner_pricing = None
             is_partner = bool(getattr(session, "api_key_id", None))
             meter = meter_for_usage(kind, partner=is_partner)
+            if meter == GPT:
+                from billing.partner import is_partner_marketing_run, uses_partner_analysis_meter
+
+                # A scheduled partner marketing turn must reach its tools even
+                # without consumer GPT quota. Its own usage keeps platform pricing.
+                partner_meter = (
+                    await uses_partner_analysis_meter(db, session) if kind == "video_analyze"
+                    else await is_partner_marketing_run(db, session)
+                )
+                if partner_meter:
+                    meter = VIDEO
             if is_partner:
                 from billing import partner as partner_mod
                 tariff, _revision = await partner_mod.tariff_for_workspace(workspace_id)

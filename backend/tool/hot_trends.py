@@ -140,8 +140,14 @@ async def _resolve(args: HotTrendsArgs, ctx: ToolContext) -> ToolResult:
 
 
 async def execute(args: HotTrendsArgs, ctx: ToolContext) -> ToolResult:
+    from autopilot import ledger
+    from billing.service import BillingError
     from session.browser_pref import get_browser_mode
 
+    try:
+        ledger.require_running(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id)
+    except ledger.BudgetStop as exc:
+        return ToolResult(title="Hot trends refused", output=str(exc), metadata={"refused": True, "budget_stop": True})
     if not ctx.workspace_id:
         return ToolResult(title="Hot trends unavailable", output="No workspace in this context; hot lists are collected through the workspace's cloud desktop.")
     mode = await get_browser_mode(ctx.user_id) if ctx.user_id else "local"
@@ -158,6 +164,8 @@ async def execute(args: HotTrendsArgs, ctx: ToolContext) -> ToolResult:
     except GPTQuotaExceeded as exc:
         return ToolResult(title="Hot trends refused", output=str(exc),
                           metadata={"refused": True, "code": exc.code, "reset_at": exc.reset_at})
+    except BillingError as exc:
+        return ToolResult(title="Hot trends refused", output=str(exc), metadata={"refused": True, "code": exc.code})
     except trends_service.TrendsRefusal as exc:
         return ToolResult(title="Hot trends refused", output=str(exc), metadata={"refused": True})
     except KeyError as exc:
@@ -175,7 +183,8 @@ Optional board / window_hours / category (热点宝 only; labels from `sources`)
 热点宝 items already carry one (has_media_url=true); public items need this step.
 
 Collection runs in the workspace's cloud desktop browser and is cached per board per day for \
-everyone (cached=true costs nothing; a live collection uses GPT quota). Only titles, metrics \
+everyone (cached=true costs nothing). Consumer live collection uses GPT quota; /v1 scheduled \
+and active marketing-autopilot runs reserve video credits. A stopped run cannot use hot_trends. Only titles, metrics \
 and links are stored — never the videos. Failures and rate limits are reported, never retried silently."""
 
 hot_trends_tool = define_tool(

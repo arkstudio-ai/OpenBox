@@ -309,13 +309,6 @@ async def _complete(ctx: ToolContext, *, model: str, frames: list[str], duration
     from question.runtime import assert_current
     # A revoked run starts no vision request and opens no billing meter.
     await assert_current("request")
-    if autopilot_ledger.get(ctx.session_id):
-        from billing.partner import context_for_session
-
-        # Only a direct /v1 session bills vision to video credits. Its prior
-        # ten-cent vision estimate is independent of any transcription.
-        if await context_for_session(ctx.session_id):
-            autopilot_ledger.guard_paid_step(ctx.session_id, kind="analysis", credits=Decimal("0.10") * video_ratio())
     meter = await UsageMeter.start(model_id=model, session_id=ctx.session_id, user_id=ctx.user_id,
                                    message_id=ctx.message_id, kind="video_analyze")
     ctx._trajectory_billing_event_id = getattr(meter, "event_id", None)
@@ -415,9 +408,10 @@ async def _analysis_credits(job, ctx: ToolContext) -> str | None:
     credits = result.get("credits")
     if credits is None or await tool_credit_ratio(ctx.session_id) == ONE:
         return credits
-    if not await context_for_session(job.session_id):
-        # Task and cron descendants present partner units while their vision
-        # calls still use the ordinary GPT meter. Show their video spend only.
+    basis = result.get("credits_per_cny")
+    if basis is None and not await context_for_session(job.session_id):
+        # Older descendant results without a denomination can only recover
+        # the separately identified transcription charge.
         from sqlalchemy import select
 
         from db.base import get_db_session
@@ -428,7 +422,6 @@ async def _analysis_credits(job, ctx: ToolContext) -> str | None:
                 UsageEvent.idempotency_key == f"transcribe:{job.id}",
             ))).one_or_none()
         return _fmt(row.credits / row.credits_per_cny) if row and row.credits is not None else None
-    basis = result.get("credits_per_cny")
     if basis is None:
         # Before the result carried a denomination, the underlying usage rows
         # were the only place that distinguished 1:1 from 300:1.
@@ -480,12 +473,34 @@ def _fmt(value) -> str | None:
 
 # ── execute ──────────────────────────────────────────────────────────────────
 
+async def _admit_analysis(ctx: ToolContext):
+    if autopilot_ledger.get(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id):
+        from billing.partner import uses_partner_analysis_meter
+        from db.base import get_db_session
+        from db.models.session import Session
+
+        async with get_db_session() as db:
+            session = await db.get(Session, ctx.session_id)
+            partner = await uses_partner_analysis_meter(db, session)
+        autopilot_ledger.require_running(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id)
+        if partner:
+            # Retain the partner vision estimate independently of transcription.
+            autopilot_ledger.guard_paid_step(ctx.session_id, kind="analysis", credits=Decimal("0.10") * video_ratio())
+    return await admit_gpt_operation(ctx.session_id, ctx.user_id, kind="video_analyze")
+
+
 async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
     from agent.vision import supports_vision
     from core.config import get_config
     from tool import video_production as vp
     from question.runtime import RunRevoked
 
+    if args.action != "status":
+        try:
+            autopilot_ledger.require_running(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id)
+        except autopilot_ledger.BudgetStop as exc:
+            return ToolResult(title="Analysis refused", output=str(exc),
+                              metadata={"status": "failed", "budget_stop": True})
     cfg = get_config().video_analysis
     model = None
     if args.action in {"status", "retry"}:
@@ -566,7 +581,7 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
     workdir = None
     quota_token = None
     try:
-        quota_token = await admit_gpt_operation(ctx.session_id, ctx.user_id)
+        quota_token = await _admit_analysis(ctx)
         if cloud_asset:
             frames, duration, _ = await _owned_frames(oss, ffmpeg_input, seed, ctx, cfg, frames_n)
             staged = {"frames": frames, "audio_url": None, "prefix": None}
@@ -596,7 +611,7 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
         if staged["audio_url"]:
             from billing.media import quote_transcription
 
-            if autopilot_ledger.get(ctx.session_id):
+            if autopilot_ledger.get(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id):
                 price = quote_transcription(get_config().video_transcription.model, duration)
                 autopilot_ledger.guard_paid_step(ctx.session_id, kind="transcription", credits=price.credits or 0)
             await ctx.update_output("Transcribing…")
@@ -615,6 +630,7 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
                 log.info(f"analysis {job.id}: transcription failed: {type(exc).__name__}")
                 transcript = {"error": vp._public_error(exc)}
 
+        autopilot_ledger.require_running(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id)
         await ctx.update_output("Reading the frames…")
         text, usage, llm_credits = await _complete(media_ctx, model=model, frames=staged["frames"], duration=duration,
                                                    transcript=str(transcript.get("text") or ""), timeout=cfg.timeout_seconds)
@@ -739,7 +755,7 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
     workdir = None
     quota_token = None
     try:
-        quota_token = await admit_gpt_operation(ctx.session_id, ctx.user_id)
+        quota_token = await _admit_analysis(ctx)
         floor = min(cfg.min_frames, SCREEN_TEXT_MIN_FRAMES)
         prefix = None
         if cloud_asset:
@@ -765,6 +781,7 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
         interval = round(interval, 2)
         media_ctx, _asset_urls, _retained = await _retain_media(ctx, kind=kind, seed=seed, job=job, media_urls=frames)
         prompt_text = SCREEN_TEXT_PROMPT.format(n=len(frames), interval=interval, duration=round(duration, 1))
+        autopilot_ledger.require_running(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id)
         await ctx.update_output("Reading the frames for text…")
         text, usage, credits = await _complete(media_ctx, model=model, frames=frames, duration=duration,
                                                transcript="", timeout=cfg.timeout_seconds, prompt_text=prompt_text,
@@ -836,8 +853,9 @@ Pass `source` as an owned asset_id, a workspace path, or a direct media URL. \
 Frames are sampled with ffmpeg in the sandbox and shown to a vision model \
 together with the transcript; the result is cached per source. Fewer than the \
 configured minimum of frames is an error — the tool never analyses from text \
-alone. Costs: transcription per minute plus the vision call's tokens \
-(reported as credits=).
+alone. Transcription uses video credits. Vision uses GPT quota for consumers \
+and video credits for /v1 scheduled or active marketing-autopilot runs. The \
+autopilot reserves these video charges and refuses new analysis once stopped.
 
 `action="screen_text"` answers one question about a clip: does any text \
 appear in the picture (captions, titles, watermarks, logos, text on objects)? \
@@ -847,7 +865,7 @@ copied verbatim including misspellings. Owned workspace assets are sampled \
 directly from storage. Use it to resolve uncertain picture text, including accidental \
 subtitles, when the existing visual review is insufficient. A \
 retake written to the same workspace path is checked afresh (cache key \
-includes the file's md5). Cost: one vision call (credits=). \
+includes the file's md5). Cost: one vision call. \
 Use retry(job_id) after the user retries a failed analysis of an owned asset. \
 It reuses the saved chat model and never submits video generation."""
 

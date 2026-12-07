@@ -113,6 +113,7 @@ def start(lease, batch) -> None:
 
 async def _recall_claimed(entry: _Early, lease, message_id: str) -> dict[str, Any] | None:
     from agent.agent import get_agent
+    from agent.loop import _find_pending_compaction, resolve_turn_agent
     from agent.model_resolve import resolve_partner_turn
     from billing.partner import follows_partner_route
     from core.config import PRODUCT_CHAT_MODEL, get_config
@@ -141,9 +142,14 @@ async def _recall_claimed(entry: _Early, lease, message_id: str) -> dict[str, An
     model_id = PRODUCT_CHAT_MODEL
     if await follows_partner_route(session):
         parent_model, parent_variant = resolve_partner_turn(session.model, session.variant, config)
-        agent = get_agent(getattr(user_message, "agent", None) or session.agent)
+        agent = get_agent(await resolve_turn_agent(user_message, session))
         model_id, _ = resolve_partner_turn(user_message.model or parent_model, user_message.variant or parent_variant,
                                            config, agent_model=agent.model)
+        pending = _find_pending_compaction(history)
+        if pending and getattr(pending[0], "model", None):
+            message = pending[0]
+            model_id, _ = resolve_partner_turn(message.model, getattr(message, "variant", None), config,
+                                               stored_compaction=True)
     entry.inputs = recall_inputs(session, user_message, history, user_id=user_id,
                                 assistant_scope=assistant_scope, run_id=lease.run_id, model_id=model_id)
     return await recall(entry.inputs, session_id=lease.session_id, turn_id=message_id, config=config.memory)

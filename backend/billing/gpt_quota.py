@@ -118,7 +118,7 @@ async def require_gpt_start(db: AsyncSession, session_id: str | None, workspace_
         await quota.require_available(user_id)
 
 
-async def admit_gpt_operation(session_id: str, user_id: str) -> Token | None:
+async def admit_gpt_operation(session_id: str, user_id: str, *, kind: str | None = None) -> Token | None:
     """Admit a standalone job once, while allowing jobs inside an admitted turn."""
     from billing.service import now
     from db.base import get_db_session
@@ -131,6 +131,12 @@ async def admit_gpt_operation(session_id: str, user_id: str) -> Token | None:
         if session is None or session.user_id != user_id or session.is_deleted:
             raise BillingError("BILLING_SESSION_REQUIRED", "A billable session is required")
         if session.api_key_id or admitted_scope.get() == (session_id, session.workspace_id):
+            return None
+        from billing.partner import is_partner_marketing_run, uses_partner_analysis_meter
+
+        if kind == "video_analyze" and await uses_partner_analysis_meter(db, session):
+            return None
+        if await is_partner_marketing_run(db, session):
             return None
         await require_gpt_start(db, session_id, session.workspace_id, user_id, now())
         return admitted_scope.set((session_id, session.workspace_id))
@@ -218,6 +224,10 @@ async def admit_gpt_turn(session_id: str, user_id: str, message_id: str, *, run_
 
             await assert_run_fence_locked(db, session_id=session_id, user_id=user_id,
                 run_id=run_fence[1], generation=run_fence[2])
+        from billing.partner import is_partner_marketing_run
+
+        if await is_partner_marketing_run(db, session):
+            return None
         owner = await quota_turn_message(db, message_id, user_id, session.workspace_id)
         if owner is not None:
             owner = await db.scalar(select(Message).where(Message.id == owner.id).with_for_update()

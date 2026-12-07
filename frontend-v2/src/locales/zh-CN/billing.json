@@ -26,7 +26,6 @@
     "closeOldCashier": "订购已取消，请关闭此前打开的支付宝页面，勿继续付款。"
   },
   "plans": {
-    "updateRequired": "请更新应用后再购买。",
     "upgradeAction": "立即升级",
     "upgradeChecking": "正在核对升级价…",
     "upgradeTotal": "立即升级实付 ¥{{amount}}",
@@ -105,7 +104,6 @@
     }
   },
   "usage": {
-    "totalTokens": "累计词元",
     "empty": "还没有模型消耗记录",
     "balance": "当前空间视频积分",
     "points": "{{value}} 积分",

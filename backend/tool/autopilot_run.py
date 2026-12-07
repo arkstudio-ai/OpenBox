@@ -96,10 +96,11 @@ async def execute(args: AutopilotRunArgs, ctx: ToolContext) -> ToolResult:
                  f"publish_mode={p['publish_mode']} visibility={p['visibility']} hot_source={p['hot_source']} categories={p['categories'] or '*'}",
                  f"content_forms={p['content_forms']} topics_blocklist={p['topics_blocklist']}",
                  f"tolerances={p['tolerances']}",
-                 "Generation, composition and video analysis transcription reserve against this cap automatically. "
+                 "Generation, composition and transcription (including QC) reserve against this cap automatically. "
                  "Visual analysis and live trends count against GPT quota in consumer sessions. "
-                 "In direct /v1 sessions their video-credit estimates are also reserved. "
-                 "A refusal that says 预算上限 means stop new paid work. Use action=reserve only for costs no tool reserves (e.g. publish)."]
+                 "A /v1 run, including a schedule, reserves video-credit estimates for these operations. "
+                 "A refusal that says 预算上限 means the run is stopped. New analysis, transcription, and hot trends "
+                 "calls are refused. Use action=reserve only for costs no tool reserves (e.g. publish)."]
         return ToolResult(title="Autopilot run started", output="\n".join(lines), metadata={"run": run.public(), "plan": p})
     run = _need_run(ctx)
     if run is None:

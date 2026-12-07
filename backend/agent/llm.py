@@ -252,17 +252,8 @@ def provider_api_base(model_id: str, *, config: Any | None = None) -> str:
     return ""
 
 
-def _provider_config_payload(
-    model_id: str,
-    config: Any,
-) -> tuple[str, dict[str, Any] | None]:
-    """Resolve the credential slot used by the LLM wire adapters.
-
-    ``ModelConfig.provider`` is the binding authority.  The model-id prefix is
-    only the documented legacy default when the catalogue entry omits it.
-    Returning a copied model dump prevents readiness inspection from mutating
-    live configuration.
-    """
+def provider_configuration_slot(model_id: str, config: Any) -> str:
+    """The declared provider, or the model prefix for older catalogue entries."""
 
     model_config = next(
         (
@@ -274,9 +265,12 @@ def _provider_config_payload(
     declared_provider = str(
         getattr(model_config, "provider", "") or ""
     ).strip()
-    provider_slot = declared_provider or (
-        model_id.split("/", 1)[0] if "/" in model_id else model_id
-    )
+    return declared_provider or model_id.split("/", 1)[0]
+
+
+def _provider_config_payload(model_id: str, config: Any) -> tuple[str, dict[str, Any] | None]:
+    """Resolve a copy of the credential configuration used by the wire adapters."""
+    provider_slot = provider_configuration_slot(model_id, config)
     providers = getattr(config, "provider", {})
     provider_cfg = providers.get(provider_slot) if isinstance(providers, dict) else None
     if provider_cfg is None:

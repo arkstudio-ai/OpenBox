@@ -1,5 +1,8 @@
 """Bookkeeping of recalls started at an input's claim (agent.recall_ahead)."""
 import asyncio
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from agent import recall_ahead
 from agent.recall_ahead import RecallInputs
@@ -70,3 +73,44 @@ async def test_a_finished_run_and_age_or_count_drop_unadopted_recalls(monkeypatc
     assert old.task.cancelled() and ("t", "old") not in recall_ahead._early
     assert set(recall_ahead._early) == {("t", "m1")}
     recall_ahead.discard("t")
+
+
+async def test_partner_early_recall_uses_the_agent_selected_for_the_turn(monkeypatch):
+    from core.config import OpenBoxConfig, PRODUCT_CHAT_MODEL
+
+    partner_default = "openai/partner-default"
+    override = "openai/partner-build"
+    config = OpenBoxConfig(
+        model=PRODUCT_CHAT_MODEL,
+        memory={"retrieval_v2": True},
+        partner_chat={"model": partner_default, "models": [{"id": partner_default}, {"id": override}],
+                      "product_chat": False},
+    )
+    session = SimpleNamespace(id="s", user_id="u", workspace_id="w", project_id="p", kind="normal",
+                              memory_policy="standard", agent="plan", model=partner_default, variant="high")
+    message = SimpleNamespace(id="m", session_id="s", role="user", agent="plan", model=None, variant=None, parts=[])
+
+    @asynccontextmanager
+    async def session_db():
+        yield SimpleNamespace(get=AsyncMock(return_value=session))
+
+    def get_agent(name):
+        assert name == "build"
+        return SimpleNamespace(model=override)
+
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    monkeypatch.setattr("db.base.get_db_session", session_db)
+    monkeypatch.setattr("session.agent_event_log.load_canonical_model_surface",
+                        AsyncMock(return_value=SimpleNamespace(messages=[message])))
+    monkeypatch.setattr("billing.partner.follows_partner_route", AsyncMock(return_value=True))
+    monkeypatch.setattr("assistant.plans.agent_for_turn", AsyncMock(return_value="build"))
+    monkeypatch.setattr("agent.agent.get_agent", get_agent)
+    recall = AsyncMock(return_value={"items": []})
+    monkeypatch.setattr(recall_ahead, "recall", recall)
+    entry = recall_ahead._Early(started=0)
+
+    result = await recall_ahead._recall_claimed(entry, SimpleNamespace(user_id="u", session_id="s", run_id="r"), "m")
+
+    assert result == {"items": []}
+    assert entry.inputs.model_id == override
+    assert recall.await_args.args[0] == entry.inputs

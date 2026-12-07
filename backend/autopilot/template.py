@@ -34,6 +34,9 @@ class Tolerances(BaseModel):
     max_regenerations: int = Field(default=1, ge=0, le=2)
 
 
+MAX_RUN_CREDITS = Decimal("600000")
+
+
 class AutopilotTemplate(BaseModel):
     """Stored verbatim in `cron_jobs.template`; read by the marketing-autopilot skill."""
 
@@ -46,7 +49,7 @@ class AutopilotTemplate(BaseModel):
     #: Hot-list categories to follow (热点宝 taxonomy labels); empty = whole board.
     categories: list[str] = Field(default_factory=list, max_length=10)
     hot_source: Literal["auto", "douhot", "douyin_public"] = "auto"
-    credits_cap_per_run: Decimal = Field(gt=0, le=Decimal("600000"))
+    credits_cap_per_run: Decimal = Field(gt=0, le=MAX_RUN_CREDITS)
     videos_per_run: int = Field(default=1, ge=1, le=5)
     model_tier: ModelTier = "medium"
     tolerances: Tolerances = Field(default_factory=Tolerances)
@@ -78,9 +81,13 @@ class AutopilotTemplate(BaseModel):
         if divisor == ONE:
             return value
         try:
-            return Decimal(str(value)) * divisor
+            cap = Decimal(str(value)) * divisor
         except InvalidOperation as exc:
             raise ValueError("The budget must be a number") from exc
+        if cap.is_finite() and cap > MAX_RUN_CREDITS:
+            limit = format((MAX_RUN_CREDITS / divisor).normalize(), "f")
+            raise ValueError(f"The budget cannot exceed {limit} credits per run")
+        return cap
 
     @model_validator(mode="after")
     def _budget_can_buy_one_video(self, info: ValidationInfo) -> "AutopilotTemplate":

@@ -97,6 +97,22 @@ async def _execute_cron_job(job: dict) -> dict:
     trace_scope = bind(trace)
     trace_scope.__enter__()
     try:
+        from pydantic import ValidationError
+        from autopilot.template import is_marketing_template, parse_template
+
+        stored_template = job.get("template")
+        template = None
+        if is_marketing_template(stored_template):
+            try:
+                template = parse_template(stored_template)
+            except ValidationError as error:
+                if stored_template.get("version") in (None, 1):
+                    from cron.i18n import SUPPORTED_LOCALES, text
+
+                    error_locale = await resolve_locale(user_id, supported_locales=(*SUPPORTED_LOCALES, "vi-VN"))
+                    raise ValueError(text(error_locale, "legacy_marketing_template")) from error
+                raise
+
         # A missing per-desktop route is a scheduling skip, not an agent
         # failure. Check it before summary generation so the skip spends no
         # model tokens and reaches no retry path.
@@ -125,14 +141,12 @@ async def _execute_cron_job(job: dict) -> dict:
         await _attach_temp_session(run_id, temp_session_id, temp_trace, job)
 
         # 3. Build prompt and inject into temp session
-        from autopilot.template import is_marketing_template, parse_template
-        from billing.denomination import tool_credit_ratio
-
         prompt_job = job
-        if is_marketing_template(job.get("template")):
+        if template is not None:
+            from billing.denomination import tool_credit_ratio
+
             divisor = await tool_credit_ratio(temp_session_id)
-            template = parse_template(job["template"]).public(divisor)
-            prompt_job = {**job, "template": template}
+            prompt_job = {**job, "template": template.public(divisor)}
         prompt = _build_cron_prompt(prompt_job, context_summary, locale)
         with bind(temp_trace):
             await _inject_prompt(temp_session_id, user_id, prompt)
@@ -360,6 +374,15 @@ async def _get_session_summary(job: dict) -> str:
     return ""
 
 
+def _partner_job_model_override(job: dict) -> str | None:
+    from core.config import PRODUCT_CHAT_MODEL
+
+    model = job.get("model")
+    # Legacy jobs stored the product route even for /v1. Their job record
+    # has no reasoning variant to use as a marker for that fixed route.
+    return model if model != PRODUCT_CHAT_MODEL else None
+
+
 async def _generate_summary(messages, job: dict) -> str:
     """Generate a summary of conversation history using LLM."""
     from agent.loop import _to_llm_messages
@@ -394,7 +417,9 @@ async def _generate_summary(messages, job: dict) -> str:
         partner = await follows_partner_route(session)
         model_id, variant = PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
         if partner:
-            model_id, variant = resolve_partner_turn(job.get("model"), None, get_config(), context="scheduled summary")
+            model_id, variant = resolve_partner_turn(
+                _partner_job_model_override(job), None, get_config(), context="scheduled summary",
+            )
         ctx = ToolContext(session_id=job["session_id"], user_id=job["user_id"], partner_session=partner)
         async for event in stream_llm(
             agent_def=None,
@@ -441,11 +466,12 @@ async def _create_temp_session(job: dict, locale: str = "zh-CN") -> str:
     model = job.get("model") or ""
     if job.get("session_id"):
         main_session = await get_session(job["session_id"], user_id=job["user_id"])
-        if main_session and not model:
-            if await follows_partner_route(main_session):
+        if await follows_partner_route(main_session):
+            model = _partner_job_model_override(job)
+            if not model:
                 model, _ = resolve_partner_turn(main_session.model, main_session.variant, get_config())
-            else:
-                model = main_session.model
+        elif main_session and not model:
+            model = main_session.model
     if not model:
         config = get_config()
         model = config.model or ""

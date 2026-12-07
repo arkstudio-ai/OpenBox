@@ -6,5 +6,6 @@
   "check": "Kiểm tra cập nhật",
   "upToDate": "Bạn đang dùng phiên bản mới nhất",
   "checkFailed": "Không thể kiểm tra cập nhật. Vui lòng thử lại sau.",
-  "openFailed": "Không thể mở trang web. Vui lòng thử lại sau."
+  "openFailed": "Không thể mở trang web. Vui lòng thử lại sau.",
+  "purchaseRequired": "Hãy cập nhật ứng dụng để tiếp tục mua."
 }

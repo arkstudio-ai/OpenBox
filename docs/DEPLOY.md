@@ -17,6 +17,18 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 4. `OPENBOX_REQUIRE_PRODUCT_CHAT` 默认值是 `1`。托管的消费端检查固定对话模型的本地供应商配置，具体槽位由 `openbox.json` 里的模型声明确定。仅提供 `/v1` 的部署在后端的环境文件中设 `OPENBOX_REQUIRE_PRODUCT_CHAT=0`，启动日志会提示此时消费端对话的可用性无法保证。发布前由操作人员验证网关实际提供固定对话模型，并确认凭据可用。启动检查读取本地配置。
 5. 刷新已打开的账单和服务商管理页。旧版 App 1.2.13 的购买目录遇到 426 时显示通用加载失败，订阅与充值可从 Web 办理。包含 426 处理的新版本会提示更新应用。
 
+## 2026-12-08 00:55 gw2 → `20261208-reseller-db77d82b`（backend / frontend / Android）
+
+- `main@db77d82b` 干净归档全量构建，后端和前端不再叠补丁。服务商端、双计量计费、成片水印和扫码建联首次上线。轨迹 worker 未动，仍是 `20261125-chat-retry-5b822d02-worker`。
+- 停机切换，后端不可用约 2 分 40 秒（00:51:50 至 00:54:34）。顺序：停旧后端，`pg_dump -Fc` 备份并用 `pg_restore -l` 校验，换镜像和价目文件，单独执行 `alembic upgrade head`，启动后端到 healthy，再换前端。切换前活跃执行租约和进行中的视频作业均为 0。
+- 数据库从 `mt9c5e7f2a4b` 升到 `rf06a1b2c3d4`，13 步迁移 3 秒完成。视频余额按 300 积分/元换算：82 个工作区合计 149,297.083807 变为 44,789,125.142215，与快照乘 300 逐位一致。
+- 价目文件以线上原文件为底，只把 `credits_per_cny` 改为 `300`，并补入仓库有、线上缺的 4 个对话模型和 `footage` 条目，线上原有价格未改。套餐文件未单独配置，使用镜像内置的 `billing/plans.json`。新文件在 `releases/20261208-reseller-db77d82b/billing-rates.json`。
+- 切换后：后端和前端 healthy，公网首页、`/get-app`、登录配置、环境接口和安卓版本清单均返回 200，未登录访问账单和服务商接口返回 401，启动后无 5xx。
+- 内置视频技能用 `ensure_desktop_video_skill` 推到现有云电脑，结果见 `releases/20261208-reseller-db77d82b/skill-sync.log`。`footage-edit` 和 `marketing-autopilot` 的说明由后端镜像提供，随后端生效。
+- Android 1.2.18（145）正式签名包已发布，APK SHA-256 为 `842e069ddf78b90ddf728e5b8925f37f60517a2912f60c571a159a394338f793`。
+- 备份位于 `releases/20261208-reseller-db77d82b/before-20261207T165150Z`（数据库转储、三份 compose 文件、环境文件）。回滚需要停后端，用新镜像执行 `alembic downgrade mt9c5e7f2a4b`（余额换算在切换后没有新账务时才允许回退），或直接恢复转储，再恢复备份里的 `docker-compose.override.yml`，启动 `openbox-backend:20261207-template-review` 和 `openbox-frontend-v2:20261207-template-review`。
+- 没有验证的：真实支付宝下单与退款、带券购买后的分润、成片水印、对话额度用尽提示，需要登录账号在线上走一遍。切换后日志里有 5 个工作区反复报 `Desktop activation failed … retained desktop missing from ECD`，是这些工作区留存的云电脑在云上已不存在，待排查是否为切换前就有。
+
 ## 2026-12-07 16:34 gw2 → `20261207-template-review`（backend / frontend / Android）
 
 - `main@e4b5b780` 支持从原有模板草稿入口直接送审或确认试做后送审。管理员使用自己的试做会话，确认成品后可决定是否上架。

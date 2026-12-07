@@ -375,3 +375,17 @@ async def test_bundled_watermark_font_is_required_for_image_and_video(monkeypatc
         watermark.mark_image(buffer.getvalue(), "image/png")
     with pytest.raises(watermark.WatermarkFontUnavailable, match=message):
         await watermark._encode_video(tmp_path / "input.mp4", tmp_path / "output.mp4")
+
+
+def test_delivery_label_contains_exact_text_and_the_font_draws_both_chinese_glyphs():
+    from PIL import ImageFont
+
+    from assets.watermark import _WATERMARK_FONT, _WATERMARK_LABEL
+
+    assert _WATERMARK_LABEL == "bossip-AI创作"
+    with _WATERMARK_FONT.open("rb") as file:
+        font = ImageFont.truetype(file, size=32)
+    missing = bytes(font.getmask("\U0010ffff"))
+    chinese_masks = [bytes(font.getmask(char)) for char in "创作"]
+    assert all(any(mask) and mask != missing for mask in chinese_masks)
+    assert chinese_masks[0] != chinese_masks[1]

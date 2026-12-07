@@ -14,7 +14,8 @@ from db.models.billing import PaymentOrder
 from db.models.session import Session
 
 _video_encoders = asyncio.Semaphore(2)
-_WATERMARK_FONT = Path(__file__).with_name("fonts") / "AtkinsonHyperlegible-Regular.ttf"
+_WATERMARK_FONT = Path(__file__).with_name("fonts") / "BossipDeliverySans-Medium.ttf"
+_WATERMARK_LABEL = "bossip-AI创作"
 
 
 class InvalidWatermarkMedia(RuntimeError):
@@ -86,19 +87,22 @@ def _watermark_badge(width: int, height: int):
     from PIL import Image, ImageDraw, ImageFont
 
     short_side = min(width, height)
+    font_size = max(8, short_side // 32)
     try:
         # Opening the bundled file prevents Pillow from searching system fonts.
         with _WATERMARK_FONT.open("rb") as file:
-            font = ImageFont.truetype(file, size=max(8, short_side // 16))
+            font = ImageFont.truetype(file, size=font_size)
     except OSError as error:
         raise WatermarkFontUnavailable(f"Cannot load delivery watermark font: {_WATERMARK_FONT.name}") from error
-    label = "bossip"
-    left, top, right, bottom = font.getbbox(label)
-    padding = max(2, (bottom - top) // 4)
-    badge = Image.new("RGBA", (right - left + 2 * padding, bottom - top + 2 * padding))
+    stroke = font_size // 24
+    left, top, right, bottom = font.getbbox(_WATERMARK_LABEL, stroke_width=stroke)
+    pad_x, pad_y = max(3, font_size // 4), max(2, font_size // 8)
+    badge = Image.new("RGBA", (right - left + 2 * pad_x, bottom - top + 2 * pad_y))
     draw = ImageDraw.Draw(badge)
-    draw.rounded_rectangle((0, 0, badge.width - 1, badge.height - 1), radius=padding, fill=(0, 0, 0, 174))
-    draw.text((padding - left, padding - top), label, font=font, fill=(255, 255, 255, 255))
+    draw.rounded_rectangle((0, 0, badge.width - 1, badge.height - 1),
+                           radius=max(2, font_size // 6), fill=(27, 32, 39, 108))
+    draw.text((pad_x - left, pad_y - top), _WATERMARK_LABEL, font=font, fill=(248, 250, 252, 255),
+              stroke_width=stroke, stroke_fill=(18, 23, 28, 170))
     margin = max(2, short_side // 32)
     return badge, (max(0, width - badge.width - margin), max(0, height - badge.height - margin))
 

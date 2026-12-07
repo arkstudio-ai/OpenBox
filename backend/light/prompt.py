@@ -120,10 +120,16 @@ async def light_mode_fragment(user_id: str | None, session, *, lang: str | None 
         if session.light_entry == "video":
             language = video_language.TASK_OUTPUT_LANGUAGE
             guided.insert(0, video_language.task_language_data(session.light_production, lang))
+        # The output language is form data the owner or the model can type freely.
+        # Like the video entry, keep only fixed directions here and pass the
+        # name with the step's input, never in the system role.
         elif session.light_entry == "footage_edit" and "output_language" in session.light_production:
-            language = video_language.footage_direction(session.light_production, lang)
+            language = video_language.FOOTAGE_OUTPUT_LANGUAGE
+            guided.insert(0, video_language.task_language_data(session.light_production, lang))
         elif session.light_entry in IMAGE_ENTRIES and "output_language" in session.light_production:
-            language = artwork_instruction(session.light_entry, session.light_production, lang)
+            language = artwork_instruction(session.light_entry, session.light_production, lang,
+                                           language_in_step=True)
+            guided.insert(0, video_language.task_language_data(session.light_production, lang))
         else:
             language = output_language_line(lang)
         instructions = language + "\n" + production_instructions(session)

@@ -90,12 +90,16 @@ def task_language_data(form: dict, app_language: str | None = None) -> str:
     return json.dumps({"language": task_output_name(form, app_language)}, ensure_ascii=False)
 
 
+#: The fixed half of the footage direction. The language itself is form data:
+#: a guided step carries it with the step's input, never in the system role.
+FOOTAGE_OUTPUT_LANGUAGE = (
+    "本次剪辑的产出语言取自以下 JSON 的 language 字段。Agent 回复、新写的文案、画面文字、字幕和补录旁白均使用此语言。"
+    "保留品牌名、用户明确要求原样保留的文字，并按用户选择保留原声。字幕翻译应忠于原话；不改动原始录音。"
+)
+
+
 def footage_direction(form: dict, app_language: str | None = None) -> str:
-    return (
-        "本次剪辑的产出语言取自以下 JSON 的 language 字段。Agent 回复、新写的文案、画面文字、字幕和补录旁白均使用此语言。"
-        "保留品牌名、用户明确要求原样保留的文字，并按用户选择保留原声。字幕翻译应忠于原话；不改动原始录音。\n"
-        + json.dumps({"language": task_output_name(form, app_language)}, ensure_ascii=False)
-    )
+    return FOOTAGE_OUTPUT_LANGUAGE + "\n" + task_language_data(form, app_language)
 
 
 def task_direction(form: dict, app_language: str | None = None) -> str:

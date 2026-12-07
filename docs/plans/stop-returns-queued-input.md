@@ -1,6 +1,6 @@
 # 停止时把排队消息退回输入框
 
-- 状态：实施中
+- 状态：待验收
 - 负责模块：Agent Inbox（`backend/agent/inbox.py`）、会话接口（`backend/api/sessions.py`）、Web 与 Flutter 聊天
 - 基于：`v2@ed4baf98` · 关联：取代 `5f3000c5` 引入的「停止后暂停、下次发送时复活」
 
@@ -105,4 +105,5 @@ Inbox 认领与唤醒查询里的 `AgentInboxItem.outcome.is_(None)`，以及 `a
   - 后端：新增 4 项；与 Inbox、停止、v1、历史和助理停止相关的 21 个文件共 272 项通过。`make check-kernel` 190 项通过。
   - Web：TypeScript 检查通过。定向 8 个文件 46 项通过。`src/features/chat` 全量另有 2 个文件 9 项失败，它们不导入本次改动的模块。
   - Flutter：定向 18 个文件 134 项中 133 项通过。未通过的 `execution_conversation_test` 是长按复制只取到一个词，不经过停止路径。仓库内 `pubspec.lock` 与本机 Flutter 3.44.4 无法按锁定版本解析，测试使用临时解析，未提交锁文件改动。
-- 交付记录：待 PR 合入 v2 后补充提交与后续动作。
+- 交付记录：2026-12-07 经 PR #303 合入 v2，尚未部署。
+- 待验收：发布到测试环境后，Web 和 App 各做一次「运行中连发两条（含技能和附件）、按停止、确认内容回到输入框、再发送只处理新内容」。

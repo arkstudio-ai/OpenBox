@@ -211,10 +211,10 @@ class _ScopeBar extends ConsumerWidget {
   }
 }
 
-/// The menu uses the short labels ("全部 / 我上传的 / 模型产出"), the same
+/// The menu uses the short labels ("全部 / 导入 / 模型产出"), the same
 /// copy the web scope bar carries.
 String _shortSourceKey(String source) => switch (source) {
-  'user' => 'chat:composer.mention.sourceUser',
+  'user' => 'resources:source.imported',
   'agent' => 'chat:composer.mention.sourceAgent',
   _ => 'chat:composer.mention.sourceAll',
 };

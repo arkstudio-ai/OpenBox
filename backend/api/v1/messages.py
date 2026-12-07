@@ -93,7 +93,7 @@ async def _precheck_credits(workspace_id: str) -> None:
     from billing.service import BillingError, precheck_balance
 
     try:
-        await precheck_balance(workspace_id)
+        await precheck_balance(workspace_id, legacy_partner_weekly=True)
     except BillingError as exc:
         raise ApiError(402, exc.code, str(exc)) from exc
 
@@ -152,8 +152,7 @@ async def send_message(
         accept_inbox_item_locked,
         wake_inbox_session,
     )
-    from agent.model.resolve import resolve as resolve_model
-    from core.config import get_config
+    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
 
     if len(body.text.encode("utf-8")) > TEXT_MAX_BYTES:
         raise ApiError(413, "PAYLOAD_TOO_LARGE", f"text must be at most {TEXT_MAX_BYTES} bytes")
@@ -190,12 +189,12 @@ async def send_message(
                     raise ApiError(409, "SESSION_BUSY", "session is busy, wait for idle or abort it first")
                 if refusal is not None:
                     raise refusal
-                model, _ = resolve_model(owner.model, get_config(), context=f"v1 session {owner.id}")
+
                 receipt = await accept_inbox_item_locked(
                     db, owner, delivery="followup", prompt=body.text, attachments=attachments,
-                    client_id=body.client_message_id, agent=owner.agent or None, model=model,
+                    client_id=body.client_message_id, agent=owner.agent or None, model=PRODUCT_CHAT_MODEL,
                     video_model=owner.video_model or None, video_resolution=owner.video_resolution or None,
-                    variant=owner.variant, resume_paused=False,
+                    variant=PRODUCT_CHAT_VARIANT, resume_paused=False,
                 )
                 if receipt.created:
                     set_cap_locked(owner, parse_max_credits(body.max_credits))

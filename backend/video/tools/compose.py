@@ -228,6 +228,37 @@ async def _refuse_voiceover_over_spoken_shots(shots: list[Shot], audio: list, ct
         cursor = end
 
 
+async def _render_sources(timeline: Timeline, ctx: ToolContext, oss) -> tuple[Timeline, dict[str, str]]:
+    """Give IMS the clean tracks while preserving public asset references in the recipe."""
+    from sqlalchemy import select
+
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+
+    prefix = f"https://{oss.host}/"
+    keys = {clip.asset.removeprefix(prefix) for clip in (*timeline.shots, *timeline.overlays, *timeline.audio)
+            if clip.asset and clip.asset.startswith(prefix)}
+    if not keys or not ctx.workspace_id:
+        return timeline, {}
+    async with get_db_session(read_only=True) as db:
+        originals = (await db.execute(select(FileAsset.id, FileAsset.oss_key, FileAsset.watermark).where(
+            FileAsset.oss_key.in_(keys), FileAsset.user_id == ctx.user_id, FileAsset.workspace_id == ctx.workspace_id,
+            FileAsset.status == "ready", FileAsset.is_deleted.is_(False), FileAsset.watermark.is_not(None),
+        ))).all()
+    urls = {prefix + key: prefix + mark["original_key"] for _, key, mark in originals if mark}
+    if not urls:
+        return timeline, {}
+
+    def replace_source(clip):
+        return clip.model_copy(update={"asset": urls[clip.asset]}) if clip.asset in urls else clip
+
+    return timeline.model_copy(update={
+        "shots": [replace_source(clip) for clip in timeline.shots],
+        "overlays": [replace_source(clip) for clip in timeline.overlays],
+        "audio": [replace_source(clip) for clip in timeline.audio],
+    }), {prefix + mark["original_key"]: asset_id for asset_id, _, mark in originals if mark}
+
+
 def _compile(timeline: Timeline, *, output_url: str) -> CompiledJob:
     from core.config import get_config
 
@@ -523,6 +554,35 @@ def _require_target_duration(timeline: Timeline, ctx: ToolContext) -> None:
     target = plugin_state(ctx, "video.target_duration")
     if target and (timeline.duration_sec is None or abs(timeline.duration_sec - target) > 0.15):
         raise ComposeRefusal(f"The selected finished duration is {target} seconds. Set explicit shot durations so the timeline matches it.")
+    spec = plugin_state(ctx, "video.template_spec") or {}
+    if aspect := spec.get("aspect_ratio"):
+        from light.media_video_spec import ratio
+
+        if ratio(timeline.canvas.width, timeline.canvas.height) != aspect:
+            raise ComposeRefusal(f"Use the confirmed template canvas ratio {aspect}.")
+    spans = spec.get("shot_spans")
+    if spans and target == spec.get("duration_sec"):
+        actual = timeline.shot_spans()
+        if len(actual) > len(spans) and spec.get("mode") == "remake":
+            actual = timeline.picture_spans([start for start, _ in spans])
+        if len(actual) != len(spans) or any(
+            cut is None or max(abs(cut[0] - start), abs(cut[1] - end)) > 0.05
+            for cut, (start, end) in zip(actual, spans)
+        ):
+            raise ComposeRefusal("Match the confirmed template shot count, order and in/out times (seconds): " + str(spans))
+    if spec.get("mode") == "replace":
+        original = spec.get("original_key")
+        replaced = spec.get("replacement_shots")
+        kept = 0
+        for index, (shot, span) in enumerate(zip(timeline.shots, timeline.shot_spans()), 1):
+            original_trim = bool(original and urlsplit(shot.asset).path.lstrip("/") == original and span
+                                 and abs(shot.in_sec - span[0]) <= 0.05 and shot.speed == 1 and shot.volume == 1)
+            if original_trim:
+                kept += 1
+            elif replaced is not None and index not in replaced:
+                raise ComposeRefusal(f"Keep shot {index} from the selected original at its original time with its sound.")
+        if replaced is None and not kept:
+            raise ComposeRefusal("Select original video trims for the unchanged portions of this local replacement.")
 
 
 async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited_music=None) -> ToolResult:
@@ -666,7 +726,13 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
                                     title="Existing composition")
 
     try:
+        watermark = getattr(asset, "watermark", None)
         compiled = _compile(timeline, output_url=f"https://{oss.host}/{asset.oss_key}")
+        render_timeline, private_inputs = await _render_sources(timeline, ctx, oss)
+        provider_compiled = compiled
+        if private_inputs or watermark:
+            output_key = watermark["original_key"] if watermark else asset.oss_key
+            provider_compiled = _compile(render_timeline, output_url=f"https://{oss.host}/{output_key}")
     except Exception as exc:
         await compose_receipts.transition(job, status="failed", error=_public(exc), completed_at=_now(), asset_status="failed")
         return ToolResult(title="Composition refused", output=_public(exc), metadata={"error": True})
@@ -677,6 +743,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
 
         from trajectory.capture import register_owned_media_inputs, service_scope
         asset_urls = await register_owned_media_inputs(ctx, [shot.asset for shot in timeline.shots])
+        asset_urls.update(private_inputs)
         _price = await _quote_compose(ctx.session_id, timeline.canvas.width, timeline.canvas.height, compiled.duration_sec)
         _autopilot.guard_paid_step(ctx.session_id, kind="compose", credits=_price.credits if _price.credits is not None else 0,
                                    note=f"{compiled.duration_sec}s {_price.tier}")
@@ -696,7 +763,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
                 **request_data,
                 "ims_timeline": compiled.timeline,
                 "output_media_config": compiled.output_media_config,
-                "client_token": compiled.client_token,
+                "client_token": provider_compiled.client_token,
                 "compile_warnings": compiled.warnings,
                 "duration_sec": compiled.duration_sec,
                 "billing_quote": {
@@ -731,9 +798,9 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
             async with service_scope(ctx, job=job, asset_urls=asset_urls):
                 dispatched = True
                 provider_job_id = await ims_client.submit_media_producing_job(
-                    timeline=json.dumps(compiled.timeline, ensure_ascii=False, separators=(",", ":")),
-                    output_media_config=json.dumps(compiled.output_media_config, separators=(",", ":")),
-                    client_token=compiled.client_token,
+                    timeline=json.dumps(provider_compiled.timeline, ensure_ascii=False, separators=(",", ":")),
+                    output_media_config=json.dumps(provider_compiled.output_media_config, separators=(",", ":")),
+                    client_token=provider_compiled.client_token,
                     user_data=json.dumps({"openbox_job": job.id})[:512],
                 )
             await compose_receipts.transition(job, status="in_progress", provider_task_id=provider_job_id,
@@ -852,14 +919,30 @@ async def poll_compose_job(job):
     asset = await video_jobs.job_asset(job)
     size = None
     completed = state.status == "completed"
-    if completed and asset and job.status == "in_progress":
+    watermark = getattr(asset, "watermark", None)
+    if completed and asset and job.status == "in_progress" and watermark:
+        from assets.watermark import publish_video
+        from core.config import get_config
+
+        try:
+            oss = get_oss()
+            head = await oss.head(watermark["preview_key"])
+            size = int(head.get("size") or 0) if head else 0
+            if not size:
+                size = await publish_video(oss, watermark, get_config().video_generation.max_provider_output_bytes)
+        except Exception:
+            # IMS has already submitted this render. The watcher only retries
+            # fetching and publishing its existing artifact.
+            log.warning("compose %s: protected delivery pending", job.id, exc_info=True)
+            return job
+    elif completed and asset and job.status == "in_progress":
         try:
             head = await get_oss().head(asset.oss_key)
             size = int(head.get("size") or head.get("content_length") or 0) if head else None
         except Exception as exc:
             log.info(f"compose {job.id}: head after IMS success failed: {type(exc).__name__}")
     if job.status == "in_progress":
-        result = {"media_url": state.media_url, "duration_sec": state.duration_sec, "ims_status": state.raw_status,
+        result = {"media_url": None if watermark else state.media_url, "duration_sec": state.duration_sec, "ims_status": state.raw_status,
                   "completion_delivery_pending": video_ready.managed(job), "ims_settlement_pending": completed}
         changed = await compose_receipts.transition(job, status=state.status, completed_at=_now(), result_data=result,
             error=None if completed else f"IMS {state.code or 'Failed'}: {(state.message or '')[:300]}",

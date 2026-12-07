@@ -55,6 +55,8 @@ def fingerprint(form: dict) -> str:
     inputs = [form.get(key) for key in ("asset_ids", "shop", "template", "keep_original")]
     if promotion := form.get("promotion_brief"):
         inputs.append(promotion)
+    if language := form.get("output_language"):
+        inputs.append({"output_language": language})
     return _digest(inputs)
 
 
@@ -77,7 +79,8 @@ async def _snapshot(user: str, workspace: str, sid: str, revision: int | None = 
     by_id = {asset.id: asset for asset in rows}
     if not ids or len(by_id) != len(ids):
         raise LightError("LIGHT_PRODUCTION_ASSET", "Select original clips or photos first.")
-    return row.light_production, row.model, [by_id[id_] for id_ in ids]
+    from core.config import PRODUCT_CHAT_MODEL
+    return row.light_production, PRODUCT_CHAT_MODEL, [by_id[id_] for id_ in ids]
 
 
 async def _read(asset, user: str, model: str) -> dict:
@@ -116,12 +119,9 @@ async def _read(asset, user: str, model: str) -> dict:
 
 
 async def _read_all(rows, user, workspace, sid, model):
-    from agent.model.resolve import resolve
     from billing import footage
-    from core.config import get_config
     from video.media_probe import ensure_meta
 
-    model, _ = resolve(model, get_config(), context="guided narration")
     videos = [row for row in rows if row.mime.startswith("video/")]
     if not videos:
         return await asyncio.gather(*(_read(row, user, model) for row in rows))
@@ -165,16 +165,13 @@ async def detect(user: str, workspace: str, sid: str) -> dict:
 
 
 async def _structured(model, instructions, body, locale, user, sid):
-    from agent.model.resolve import resolve
-    from core.config import get_config
     from voice.summary import complete
     from billing.service import BillingError, UsageMeter
 
-    name, _ = resolve(model or get_config().model, get_config(), context="guided narration")
     meter = None
     try:
-        meter = await UsageMeter.start(model_id=name, session_id=sid, user_id=user, kind="narration_script")
-        result = await complete(name, instructions + f" Output language: {locale or 'zh-CN'}.",
+        meter = await UsageMeter.start(model_id=model, session_id=sid, user_id=user, kind="narration_script")
+        result = await complete(model, instructions + f" Output language: {locale or 'zh-CN'}.",
                                 json.dumps(body, ensure_ascii=False), 48, meter=meter)
         start, end = result.index("{"), result.rindex("}")
         return json.loads(result[start:end + 1])
@@ -205,17 +202,24 @@ async def draft(user: str, workspace: str, sid: str, req: DraftRequest, locale: 
     form, model, rows = await _snapshot(user, workspace, sid, req.revision)
     if not form.get("redo_narration"):
         raise LightError("PRODUCTION_NARRATION_STATE", "Enable narration first.", 409)
-    readings = await _read_all(rows, user, workspace, sid, model)
-    if any(r["speech"] is None for r in readings):
-        raise LightError("PRODUCTION_NARRATION_DETECTION", "Some source audio could not be checked. Try again.")
     old = form.get("narration_draft") if req.lines is not None else None
     if req.lines is not None and (not old or len(old["shots"]) != len(req.lines)):
         raise LightError("PRODUCTION_NARRATION_STATE", "Open the current voiceover draft before editing.", 409)
     promotion = form.get("promotion_brief")
-    locale = video_language.LOCALES[video_language.for_form(
-        {"reference_copy": req.emphasis, "brief": form.get("brief"), "promotion_brief": promotion}, locale)]
+    if "output_language" in form:
+        language = video_language.recognition_hint(video_language.output_name(form, locale))
+        if language not in video_language.LOCALES:
+            raise LightError("PRODUCTION_NARRATION_LANGUAGE",
+                             "Replacement narration supports Chinese, English and Vietnamese.")
+        locale = video_language.LOCALES[language]
+    else:
+        locale = video_language.LOCALES[video_language.for_form(
+            {"reference_copy": req.emphasis, "brief": form.get("brief"), "promotion_brief": promotion}, locale)]
     if old and not req.emphasis.strip():
         locale = old.get("locale") or locale
+    readings = await _read_all(rows, user, workspace, sid, model)
+    if any(r["speech"] is None for r in readings):
+        raise LightError("PRODUCTION_NARRATION_DETECTION", "Some source audio could not be checked. Try again.")
     data = await _structured(model, (
         "You edit a vertical documentary clip and its new voiceover. Return only JSON "
         '{"shots":[{"source":1,"start":0,"end":6,"label":"visible action","text":"short spoken sentence"}]}. '

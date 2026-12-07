@@ -69,6 +69,18 @@ async def upload_bytes(oss, key: str, mime: str, data: bytes) -> int:
     return head["size"] or len(data)
 
 
+async def upload_delivery(oss, key: str, mime: str, data: bytes, watermark: dict | None) -> int:
+    if watermark:
+        import asyncio
+
+        from assets.watermark import mark_image
+
+        preview = await asyncio.to_thread(mark_image, data, mime)
+        await upload_bytes(oss, watermark["original_key"], mime, data)
+        data = preview
+    return await upload_bytes(oss, key, mime, data)
+
+
 def reserved_image_id(operation_key: str, index: int) -> str:
     import hashlib
 

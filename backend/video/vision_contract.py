@@ -9,7 +9,7 @@ def selected_model(model_id: str | None = None) -> str:
         return model_id
     from core.config import get_config
 
-    return get_config().video_analysis.model
+    return get_config().model
 
 
 def request_options(model: str, function: str | None, provider: dict, *, reasoning_effort: str | None = None) -> dict:

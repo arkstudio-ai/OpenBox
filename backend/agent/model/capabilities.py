@@ -19,6 +19,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
 from core.log import create_logger
 
 log = create_logger("agent.llm")
@@ -305,6 +306,7 @@ def _get_max_output_tokens(model_id: str) -> int:
 
 # -- Reasoning ---------------------------------------------------------------------
 
+_PRODUCT_CHAT_NAME = PRODUCT_CHAT_MODEL.split("/", 1)[1]
 _COMMON_REASONING_VARIANTS = ("low", "medium", "high")
 _NO_REASONING = ReasoningProfile()
 
@@ -333,8 +335,8 @@ def reasoning_profile(model_id: str) -> ReasoningProfile:
     family = _model_family(model_id)
     provider = _detect_provider(model_id)
 
-    if model == "gpt-6.2-sol":
-        return ReasoningProfile(("low", "medium", "high", "xhigh"), "xhigh")
+    if model == _PRODUCT_CHAT_NAME:
+        return ReasoningProfile((PRODUCT_CHAT_VARIANT,), PRODUCT_CHAT_VARIANT)
 
     if provider == "openai":
         if model == "gemini-4-neon-xhigh":
@@ -410,6 +412,8 @@ def validate_reasoning_variant(model_id: str, variant: str | None) -> str | None
 
     if variant is None:
         return None
+    if _bare_model_id(model_id) == _PRODUCT_CHAT_NAME:
+        return PRODUCT_CHAT_VARIANT
     value = variant.strip()
     profile = reasoning_profile(model_id)
     if not value or value not in profile.variants:
@@ -428,7 +432,7 @@ def _reasoning_kwargs(model_id: str, variant: str) -> dict:
     family = _model_family(model_id)
     model = _bare_model_id(model_id)
 
-    if model == "gpt-6.2-sol":
+    if model == _PRODUCT_CHAT_NAME:
         return {"reasoning_effort": variant}
 
     if provider == "openai" and model in {"gemini-4-neon-xhigh", "gemini-4-carbon-high"}:
@@ -470,13 +474,23 @@ def _reasoning_kwargs(model_id: str, variant: str) -> dict:
     return {}
 
 
-def _get_variant_kwargs(model_id: str, variant: str | None) -> dict:
+def vision_reasoning_variant(model_id: str) -> str | None:
+    """Effort for direct visual inspection, selected by the server."""
+    if _bare_model_id(model_id) == _PRODUCT_CHAT_NAME:
+        return "low"
+    variants = reasoning_profile(model_id).variants
+    return next((value for value in ("none", "off", "low") if value in variants), None)
+
+
+def _get_variant_kwargs(model_id: str, variant: str | None, visual_inspection: bool = False) -> dict:
     """Map a selected model-owned variant to provider-specific parameters.
 
     Invalid historical values are dropped here as a final replay safeguard.
     New API input is rejected earlier by :func:`validate_reasoning_variant`.
     """
 
+    if visual_inspection and _bare_model_id(model_id) == _PRODUCT_CHAT_NAME:
+        return _reasoning_kwargs(model_id, "low")
     selected = variant or reasoning_profile(model_id).default_variant
     if not selected:
         return {}

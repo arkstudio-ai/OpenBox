@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../features/billing/widgets/credit_status.dart';
 import '../features/chat/api/assistant_api.dart';
 import '../features/chat/state/assistant_overview.dart';
 import '../features/cron/widgets/cron_status_pill.dart';
@@ -297,7 +298,12 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
             );
           }
         },
-        body: widget.child,
+        body: Column(
+          children: [
+            const WorkspaceCreditStatus(),
+            Expanded(child: widget.child),
+          ],
+        ),
       ),
     );
   }

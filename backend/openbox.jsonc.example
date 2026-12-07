@@ -3,10 +3,8 @@
   // Copy to openbox.json or openbox.jsonc and modify
   // Supports // and /* */ comments in both .json and .jsonc
 
-  // Default LLM model (LiteLLM format: "provider/model")
-  // Conversation titles follow the user's selected chat model; no separate title model is needed.
-  // Title generation runs in the background alongside the reply and never delays its stream.
-  "model": "openai/gemini-3.8-flash",
+  // Product chat and conversation titles run on this fixed route with medium reasoning.
+  "model": "openai/gpt-6.2-sol",
 
   // Lightweight model for MCP tool filtering (uses its declared provider).
   // A fast/cheap model that picks relevant tools from large MCP tool lists.
@@ -14,7 +12,7 @@
   "mcp_filter_model": "openai/qwen3.8-flash",
 
   // Optional model for next-step suggestions above the composer.
-  // Omit or leave empty to follow the user's selected chat model.
+  // Omit or leave empty to use the platform chat model.
   // Uses the same provider/<model> routing and credentials as ordinary chat.
   "suggestion_model": "",
   // Empty uses the lowest reasoning effort supported by the suggestion model.
@@ -25,10 +23,7 @@
   // to roll back exposure without migrating data.
   "tool_exposure": { "mode": "portable" },
 
-  // Models the frontend offers in its picker. When empty, only "model" above
-  // is offered. Ids carry the provider prefix ("openai/") because that is what
-  // selects the request format — an OpenAI-compatible gateway serves Claude and
-  // DeepSeek too, and they still need the OpenAI wire format.
+  // Provider capabilities for the product chat route and specialized background callers.
   // max_tokens caps one response; context_limit is the whole window and drives
   // both the composer's context ring and when compaction fires. Both are
   // optional — omitted, they fall back to a family heuristic keyed off the id,
@@ -36,6 +31,7 @@
   // Set "vision": false for a text-only model, so old screenshots in a
   // conversation are replaced with a note instead of failing the whole turn.
   "models": [
+    { "id": "openai/gpt-6.2-sol", "name": "GPT-6.2 Sol", "max_tokens": 128000, "context_limit": 1050000, "vision": true },
     { "id": "openai/gemini-3.8-flash", "name": "Gemini 3.8 Flash", "max_tokens": 64000, "context_limit": 1000000, "vision": true },
     { "id": "openai/deepseek-v4-pro", "name": "DeepSeek V4 Pro", "max_tokens": 64000, "context_limit": 1048576, "vision": false },
     { "id": "openai/deepseek-v4-flash", "name": "DeepSeek V4 Flash", "max_tokens": 64000, "context_limit": 1048576, "vision": false },
@@ -102,26 +98,8 @@
   // from the provider above; do not duplicate an API key here. Generated
   // images are uploaded to the configured OSS bucket and indexed in the
   // resource centre automatically.
-  // Composer tier presets. With these declared the chat and video pickers show
-  // configured tiers instead of the catalogues above; each tier resolves to one
-  // declared model (and, for video, one of its resolutions), and the UI still
-  // sends the resolved ids, so sessions and billing name the real model.
-  // A model that is not declared above fails config validation at startup.
-  // Leave both lists empty to keep the full pickers.
-  "model_tiers": {
-    "product_video": true,
-    // Enable these four product tiers only with an OpenAI-compatible gateway
-    // that serves GPT-6.2 Sol, Gemini 4 Neon/Carbon, and Gemini 3.8 Flash.
-    // OPENBOX_PRODUCT_CHAT_TIERS=true also enables them for this deployment.
-    "product_chat": false,
-    "chat": [
-      // "variant" is the reasoning strength sent with the tier; omit it to use
-      // the model's own default. Qwen 3.8 accepts none/low/medium/xhigh.
-      { "tier": "high",   "model": "openai/qwen3.8-max",     "variant": "xhigh" },
-      { "tier": "medium", "model": "openai/gemini-3.8-flash", "variant": "medium" },
-      { "tier": "low",    "model": "openai/qwen3.8-flash",   "variant": "low" }
-    ]
-  },
+  // The platform owns the chat model. Selectable video presets use the provider catalogue.
+  "model_tiers": { "product_video": true },
 
   // Built-in image_gen. A RunningHub model id selects RunningHub's async task
   // API with that provider's credential: seedream-v5-pro (Seedream v5 Pro, runs
@@ -133,7 +111,7 @@
   // Other models use the configured provider's compatible Images API.
   // See docs/media.md (RunningHub configuration).
   "image_generation": {
-    // Settings exposes Default / RunningHub; the concrete RunningHub model is centrally managed.
+    // The default channel and any explicitly registered RunningHub tools use server-owned models.
     "runninghub_provider": "runninghub",
     "runninghub_model": "seedream-v5-pro",
     "provider": "runninghub",
@@ -330,15 +308,10 @@
     "daily_job_limit": 100
   },
 
-  // Automatic upload descriptions are independent of the long video-analysis route.
-  // The model must be available and accept images; captioning uses its lowest reasoning setting.
-  "asset_description": { "model": "openai/qwen3.8-flash" },
-
   // video_analyze: sampled frames (ffmpeg in the sandbox) + transcript → structured
   // analysis by a vision-capable chat model. min_frames is a hard floor: with no
   // frames the model invents the picture.
   "video_analysis": {
-    "model": "openai/gemini-3.7-flash",
     "frames": 8,
     "min_frames": 4,
     "frame_width": 720,

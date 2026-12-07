@@ -111,7 +111,7 @@ async def light_mode_fragment(user_id: str | None, session, *, lang: str | None 
     lang = lang or await ui_language_for(user_id)
     if getattr(session, "light_production", None):
         from light.examples import production_fragment
-        from light.production_form import production_instructions, prompt_data
+        from light.production_form import IMAGE_ENTRIES, artwork_instruction, production_instructions, prompt_data
         from light.production_outputs import current_result_context
         result_context = await current_result_context(session)
         reference = await production_fragment(session, look_context=look_context)
@@ -120,6 +120,10 @@ async def light_mode_fragment(user_id: str | None, session, *, lang: str | None 
         if session.light_entry == "video":
             language = video_language.TASK_OUTPUT_LANGUAGE
             guided.insert(0, video_language.task_language_data(session.light_production, lang))
+        elif session.light_entry == "footage_edit" and "output_language" in session.light_production:
+            language = video_language.footage_direction(session.light_production, lang)
+        elif session.light_entry in IMAGE_ENTRIES and "output_language" in session.light_production:
+            language = artwork_instruction(session.light_entry, session.light_production, lang)
         else:
             language = output_language_line(lang)
         instructions = language + "\n" + production_instructions(session)

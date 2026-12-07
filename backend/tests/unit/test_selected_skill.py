@@ -375,7 +375,7 @@ async def test_pin_detects_changed_inline_reference_and_new_same_name_winner(mon
 
 @pytest.mark.parametrize("agent", ["build", "plan"])
 async def test_oversize_selected_bodies_end_turn_before_any_model_or_summary(agent, state, monkeypatch, tmp_path):
-    from core.config import ModelConfig
+    from core.config import ModelConfig, PRODUCT_CHAT_MODEL
     from session.session import update_session
 
     monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
@@ -383,7 +383,7 @@ async def test_oversize_selected_bodies_end_turn_before_any_model_or_summary(age
 
     def limited_config(case):
         config = original_config(case)
-        config.models = [ModelConfig(id=harness.MODEL, context_limit=40_000, max_tokens=2_000)]
+        config.models = [ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=40_000, max_tokens=2_000)]
         return config
     monkeypatch.setattr(harness, "build_config", limited_config)
     if agent == "plan":
@@ -465,11 +465,11 @@ async def test_steer_revalidates_selected_body_until_next_turn(revoke, compact, 
     case = {"skills": {"guide": "---\nname: guide\ndescription: Guide\n---\nSTEER_SELECTED_BODY"},
             "turns": [turn, {"user": "A new topic.", "replies": [{"text": "OK."}]}]}
     if compact:
-        from core.config import ModelConfig
+        from core.config import ModelConfig, PRODUCT_CHAT_MODEL
         build_config = harness.build_config
         def small_window(case):
             config = build_config(case)
-            config.models = [ModelConfig(id=harness.MODEL, context_limit=22_000, max_tokens=2_000)]
+            config.models = [ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=22_000, max_tokens=2_000)]
             config.compaction.prune = False
             return config
         monkeypatch.setattr(harness, "build_config", small_window)

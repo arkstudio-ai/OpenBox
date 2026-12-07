@@ -1,6 +1,6 @@
 # Agent 重构计划 4 · Skill、上下文与单步执行
 
-- **最新计划**　[远程 main 增量适配计划（2026-12-07）](#远程-main-增量适配计划2026-12-07)已完成分支对照，待分批实施。
+- **最新计划**　[远程 main 增量适配计划（2026-12-07）](#远程-main-增量适配计划2026-12-07)已在 v2 实施，生产行为待验收。
 - **状态**　前序批次与下节六项长期维护工作已在 v2 工作树实施。定向回归、真实模型行为和生产发布分别登记。12 月 3 日的工作见[图片批次、请求准备和工具执行](#图片批次请求准备和工具执行2026-12-03)。
 - **负责模块**　Web 与移动端聊天输入、Skill、Agent、Session、模型计量与轨迹。
 - **基线**　`v2@c3fb8efa67`，2026-11-30。前序为[计划 3](agent-media-refactor.md)。DSH 对照版本为 `4b399c39a6`。
@@ -902,7 +902,7 @@ N10 按主仓库配置的默认模型及高、中、低三个聊天档位验收�
 
 ## 远程 main 增量适配计划（2026-12-07）
 
-**草案。** 本节登记下一轮待实施工作。产品基线取远程 [main@8f22ffc2](https://github.com/arkstudio-ai/OpenBox/commit/8f22ffc20f5620bac5cf77e32bfb6bc7c115264d)，承接方是 [v2@644b2c2c](https://github.com/arkstudio-ai/OpenBox/commit/644b2c2c4d21ea09abc62fa321f7c2e07d9ca3cc)。代码对照截至 12 月 7 日；分支状态不能证明生产已发布。
+**待验收。** 本节记录分支对照、实施顺序与本地验证。产品基线取远程 [main@8f22ffc2](https://github.com/arkstudio-ai/OpenBox/commit/8f22ffc20f5620bac5cf77e32bfb6bc7c115264d)，承接方是 [v2@644b2c2c](https://github.com/arkstudio-ai/OpenBox/commit/644b2c2c4d21ea09abc62fa321f7c2e07d9ca3cc)。代码对照截至 12 月 7 日；分支状态不能证明生产已发布。
 
 ### 对照范围与判断依据
 
@@ -914,7 +914,7 @@ N10 按主仓库配置的默认模型及高、中、低三个聊天档位验收�
 | **视频档位、产出语言、素材与结果展示**。分辨率可决定同一档位的供应商；制作设置保留视频选择器。菜单和「你拍我剪」有自己的产出语言。Web、Flutter 区分导入素材、按制作结果分组，用内容指纹归并检查帧。见 [#263](https://github.com/arkstudio-ai/OpenBox/pull/263)、[#264](https://github.com/arkstudio-ai/OpenBox/pull/264)、[结果分组](https://github.com/arkstudio-ai/OpenBox/commit/d4b54199)。 | v2 已冻结视频渲染语言、有独立工具目录、素材关系和分析重试回执。需补菜单与剪辑入口、按画质选模型、两端呈现。main 的产品预设为快速档星海云 **768p**；省钱档 720p 走 ComfyUI、1080p 走星海云。v2 的快速档还列出 1080p。此前提出的快速档 **720p** 与两侧预设不同，应在改对外标签前核对渠道实际规格、素材能力和价格。[v2 档位预设](../../backend/core/model_tiers.py) · [语言](../../backend/light/video_language.py) · [main 档位预设](https://github.com/arkstudio-ai/OpenBox/blob/8f22ffc2/backend/core/model_tiers.py) |
 | **模板试做、成片来源、剪辑边界、逐镜流程**。从用户选中的最终成片恢复时长、画幅、镜头区间和实际采用的生成/剪辑步骤；连续镜内变速仍是一镜。试做用引导渲染，默认用当前用户素材重拍；明确替换原片时才要求原素材。渲染前复核文案，旧版本及会话固定版本有单独修复脚本。见 [#265](https://github.com/arkstudio-ai/OpenBox/pull/265)、[#266](https://github.com/arkstudio-ai/OpenBox/pull/266)、[#267](https://github.com/arkstudio-ai/OpenBox/pull/267)、[#268](https://github.com/arkstudio-ai/OpenBox/pull/268)、[#270](https://github.com/arkstudio-ai/OpenBox/pull/270)、[#271](https://github.com/arkstudio-ai/OpenBox/pull/271)。 | v2 已有模板版本、时长冲突确认、对白裁剪和音轨检查；缺 main 的 `VideoSpec`、`media_source_cuts`、`source_workflow` 及对应迁移。Light 管模板和用户决定，视频包解释时间线，图片和视频工具记录当前素材来源；仅把可复用的步骤与参数带到新会话。[v2 模板库](../../backend/light/media_templates.py) · [时间线](../../backend/video/timeline.py) · [main 来源追溯](https://github.com/arkstudio-ai/OpenBox/blob/8f22ffc2/backend/light/media_workflow.py) |
 | **H3 云端与本地的 Skill、原生对白**。同一 `minimax-h3` 指南按渠道提供参考，兼容旧 `comfyui-h3` 名称。见 [#269](https://github.com/arkstudio-ai/OpenBox/pull/269)。 | v2 的原生对白分支只对 `comfyui` 开启；工作流 JSON 已归视频供应商包。补星海云对白及旧 Skill 名解析，目录只曝光一个 Skill。用工具定义与 Skill 提供能力说明，继续由视频工具校验对白、音轨和供应商参数。[视频工具](../../backend/video/tools/production.py) · [ComfyUI 适配](../../backend/video/providers/comfyui.py) |
-| **项目专用目录永久删除**。main 要求明确确认，先登记并分离专用目录，再清理同一目录身份；共享目录只移除项目记录，缺确认的旧请求返回 409。[变更](https://github.com/arkstudio-ai/OpenBox/commit/25de86ac) | v2 的回收流程仍按宽限期处理项目和回收站。应单独发布客户端确认、API、助理工具与巡检的共同契约。旧回收站和同名替代目录不属于本次授权目标。[v2 回收逻辑](../../backend/project/reclaim.py) · [范围测试](../../backend/tests/unit/test_project_reclaim_scope.py) |
+| **项目专用目录永久删除**。main 要求明确确认，先登记并分离专用目录，再清理同一目录身份；共享目录只移除项目记录，缺确认的旧请求返回 409。[变更](https://github.com/arkstudio-ai/OpenBox/commit/25de86ac) | v2 的回收流程仍按宽限期处理项目和回收站。应单独发布客户端确认、API、助理工具与巡检的共同契约。旧回收站和同名替代目录不属于本次授权目标。[v2 回收逻辑](../../backend/project/reclaim.py) · [范围测试](../../backend/tests/unit/test_project_reclaim.py) |
 | **固定产品聊天模型、GPT 配额和视频积分**。产品聊天收敛为 `openai/gpt-6.2-sol / medium`，兼容旧 `xhigh/max`。main 区分 GPT 与视频用量，个人免费 GPT 计终身额度，订阅用户按北京时间周周期，合作方 API 沿用原合同。视频积分切换为每元 300 分。见 [推理强度](https://github.com/arkstudio-ai/OpenBox/commit/0f7923bc)、[#274](https://github.com/arkstudio-ai/OpenBox/pull/274)、[#275](https://github.com/arkstudio-ai/OpenBox/pull/275)、[#276](https://github.com/arkstudio-ai/OpenBox/pull/276)、[#277](https://github.com/arkstudio-ai/OpenBox/pull/277)。 | v2 已能用主仓库 GPT 配置，产品标准档仍声明 `xhigh`，并保留模型选择优先级；内置充值比例为每元 1 分。产品聊天、重生成、旧会话与关联 Task 统一解析到目标档；菜单识图等原有显式选择须按新产品契约逐入口更新。计量走现有 `CreditMeter → UsageMeter`，额度耗尽的错误码与 `reset_at` 经通用错误结果传给客户端。保留已验证的缓存、流式重试及媒体调用边界。[模型选择](../../backend/agent/model/resolve.py) · [现有计量插件](../../backend/billing/plugin.py) · [v2 套餐](../../backend/billing/plans.json) |
 | **月套餐、完成奖励、媒体水印和购买界面**。main 改月套餐、视频充值与 GPT 用量展示；符合条件的免费个人工作区完成海报、菜单 PDF、你拍我剪成片三类有效交付后，发放一次奖励。符合条件的未付费交付保留私有原件，付费后可去水印。见 [#279](https://github.com/arkstudio-ai/OpenBox/pull/279)、[#281](https://github.com/arkstudio-ai/OpenBox/pull/281)、[#283](https://github.com/arkstudio-ai/OpenBox/pull/283)、[#284](https://github.com/arkstudio-ai/OpenBox/pull/284)。 | v2 有账单、套餐和资产交付，但缺这套奖励依据与水印元数据。普通交付、崩溃恢复和补发共用同一公开预览规则；奖励依据与文件卡同事务持久化，发奖按工作区幂等。购买、用量和资源页消费同一后端价格、权限和重置时间。[main 奖励条件](https://github.com/arkstudio-ai/OpenBox/blob/8f22ffc2/backend/billing/completion_reward.py) · [main 原件与预览](https://github.com/arkstudio-ai/OpenBox/blob/8f22ffc2/backend/assets/watermark.py) |
 | **经销、订阅售后与运营台**。租户/销售、客户归属、优惠券预览和订单价格快照 → 支付后核销及佣金 → 退款、Pro 升 Max 补差、月结单、发票及打款 → 分权 API、经销管理员、移动销售 Web 和平台运营台。见 [#278](https://github.com/arkstudio-ai/OpenBox/pull/278)、[#280](https://github.com/arkstudio-ai/OpenBox/pull/280)、[#282](https://github.com/arkstudio-ai/OpenBox/pull/282)、[#285](https://github.com/arkstudio-ai/OpenBox/pull/285)、[#286–293 的提交](https://github.com/arkstudio-ai/OpenBox/compare/6706a107...8f22ffc2)。 | v2 有支付、订阅及管理入口，缺少 `reseller/` 领域和对应门户。经销规则放回经销模块，订单与权益由 billing 提交；客户访问由服务端按有效租户和销售归属过滤。优惠链接在 Web 与 Flutter 结算均由服务端重新报价。[main 经销 API](https://github.com/arkstudio-ai/OpenBox/blob/8f22ffc2/backend/api/resellers.py) · [main 退款](https://github.com/arkstudio-ai/OpenBox/blob/8f22ffc2/backend/billing/refunds.py) |
@@ -930,8 +930,22 @@ N10 按主仓库配置的默认模型及高、中、低三个聊天档位验收�
 | **P1 · 项目删除独立交付** | 确认契约、受理 API、桌面暂存与回收在独立批次交付。先让客户端能展示目标和后果，再启用永久删除。 | 用隔离目录验证专用目录、共享无影同名目录、活动会话、软链接、离线桌面、旧客户端和清理中断。新建的同名目录保留；巡检只处理已确认且身份匹配的暂存项。 |
 | **P2 · 经销与售后** | 先做归属、合同、优惠与订单快照，再做支付确认/佣金、退款与升档、结算单；最后开放经销 API 和三个角色的界面。复用支付回执、审计和恢复机制，退款使用固定商户退款号。 | PostgreSQL 模拟重复支付回调、退款结果未知、升档与退款竞争、月末跨期；付款、发放、冲销和分佣各有唯一凭证。覆盖停用经销商、销售转移、跨租户列表/详情和链接重放；测试替身记录外部退款调用次数与金额。 |
 
-**两个需要实测的边界。** main 的 GPT 准入读取已计费和 shadow 用量，请求进行中只有 pending 记录。给定同一工作区最后一小段额度，用两个并发长请求测实际超量和等待时间；产品要求严格上限时再引入预留及释放规则。main 的退款流程先持久化商户退款号，再在持有账户和退款行锁时查询或通知支付渠道。移植时用延迟回执测同工作区生成的准入等待；若锁等待随渠道延迟增长，将固定请求号的外部确认移出账本事务，到账、冲销和恢复仍用同一凭证。两处是从代码确认的执行顺序，生产影响尚未测量。[GPT 准入](https://github.com/arkstudio-ai/OpenBox/blob/8f22ffc2/backend/billing/gpt_quota.py) · [退款执行顺序](https://github.com/arkstudio-ai/OpenBox/blob/8f22ffc2/backend/billing/refunds.py)
+**两个并发边界。** PostgreSQL 实测 GPT 周额度剩余 0.00032 时，两个各消费 0.00032 的并发调用都能通过初次准入。合计落账 0.00064，额度耗尽后下一次被拦截。重复结算一笔 12 次只入账一次。沿用该事后计量语义，硬上限需要单独设计预留和释放。退款复现中，旧实现的渠道延迟使同工作区钱包准入等待超过 1 秒。v2 将渠道确认移到账本事务之外，用固定退款号和确认时间接续落账。慢渠道及八次并发退款回归通过。[GPT 准入](https://github.com/arkstudio-ai/OpenBox/blob/8f22ffc2/backend/billing/gpt_quota.py) · [退款执行顺序](https://github.com/arkstudio-ai/OpenBox/blob/8f22ffc2/backend/billing/refunds.py)
 
 **切换与回退。** 换算前清点余额、进行中的图片预留、未结视频、套餐快照和未支付订单。main 的换算迁移只快照并换算视频余额，历史流水保留原倍率；v2 另有图片预留和媒体准入时间。混跑旧扣费进程会产生单位歧义，切换窗口应排空或停止旧写入者后再放行。新单位发生流水后沿用迁移的降级拒绝条件，优先前向修复；在副本验证恢复备份。模板修复先出 dry-run 清单，再按原成片和版本条件更新。Android 的版本号、发布记录、线上历史数据修复和真实支付分别验收。[main 换算迁移](https://github.com/arkstudio-ai/OpenBox/blob/8f22ffc2/backend/db/migrations/versions/rm04a1b2c3d4_video_credit_denomination.py) · [v2 图片预留](../../backend/billing/image_charges.py) · [v2 账本迁移](../../backend/db/migrations/versions/cb24e8a7d319_media_admission_time.py)
 
 **当前证据。** 本次在 v2 运行 6 个定向用例，全部通过：正常批次与原生图片的未知回执重放、视频任务号归属、星海云明确拒绝的重试边界、持续续约失败到期以及视频渲染语言冻结。上述用例作为移植期间的基线。表中其余验收是实施计划；每批完成后记录实际提交、数据库版本和测试结果。涉及内核的批次另跑 `make check-kernel`，产品默认模型或提示变化按后端约定执行行为评测。
+
+
+### 实施与验证（2026-12-07）
+
+- **P0 数据和计量。** PostgreSQL 16.14 分别从空库、旧 main 迁移头、旧 v2 迁移头升级，最终均为 `fx07a3b562cd`。旧记录保留计费单位和媒体准入时间，钱包换算每元 300 视频分。旧图片预留 0.6，交付一半时两次并发结算只扣 90 视频分，原额度窗口计 0.3。旧订单价格快照与合作方的原口径通过定向回归。[合并迁移](../../backend/db/migrations/versions/fx07a3b562cd_merge_media_billing.py) · [PostgreSQL 账务回归](../../backend/tests/integration/test_billing_postgres.py)
+- **P0 聊天和 Task。** 普通产品聊天固定 GPT-6.2-Sol medium。关联制作单在原 Task 的准入事务内写入表单、命令和 Inbox，唤醒在提交后执行。定向 PostgreSQL 用例覆盖旧会话、重复提交及准入后回滚。四类稳定回合各减少一次 SQL，基线文本 198、工具 309，生产配置文本 237、工具 349。两组 24 场回放共 66 个模型请求，事件顺序和各步可见工具名称保持一致，模型、推理参数、系统提示与相关工具描述按产品契约更新。[Task 命令](../../backend/assistant/commands.py) · [单轮 SQL 预算](../../backend/tests/unit/test_kernel_turn_sql_budget.py)
+- **P1 制作、交付和项目。** 模板确认、成片追溯、引导重拍、镜内变速、逐镜裁剪、H3 别名与素材本地用例走实际 API 及工具，使用固定媒体与供应商替身。快速档使用星海云 H3 的原生 768p，省钱档的 720p 仍走 ComfyUI。未付费工作区的受保护成片仅将私有原件交付给渲染服务，公共文件卡及下载取预览。IMS 回执按已绑定资产的私有路径核对，防止进程中断后将成片当作未提交。另验证图片、菜单 PDF、视频水印字节及丢失 COPY 回执后的去水印恢复。项目确认绑定原目录身份，覆盖专用、共享、软链接、离线和恢复。[素材模板](../../backend/tests/unit/test_media_template_library.py) · [水印回归](../../backend/tests/unit/test_delivery_watermark.py) · [项目回收](../../backend/tests/unit/test_project_reclaim.py)
+- **P2 经销及售后。** 服务端报价、客户归属、订单快照、佣金、退款、升档、结算单、发票、打款与三类角色界面已接入。PG 定向覆盖竞态、重复支付、退款结果未知和租户隔离。Flutter 的经销结算链接接入 Android、iOS，移动销售工作台使用 Web。[经销 API](../../backend/api/resellers.py) · [经销结算单回归](../../backend/tests/integration/test_reseller_statements_postgres.py)
+
+固定两镜 8 秒模板的本地准备对照每组热跑 100 次。校验步骤的候选工具由 2 个降到 1 个，准备 p50 由 0.138 ms 降到 0.038 ms。生成步骤仍为 2 个工具，p50 由 0.137 ms 到 0.192 ms。按正文和工具定义估算的 token 数分别从 3,428 到 1,182 和从 3,428 到 3,756，后者增加 H3 原生对白及渠道说明。此处使用 `measure_proxy_tokens` 的本地估计，生产输入 token、缓存命中与首文本延迟单独记录。
+
+PostgreSQL 定向回归通过账务、经销、恢复及公开 API 39 项，模型和 Task 准入 25 项，IMS 付费回执并发 2 项。媒体及制作专项 498 项通过，Web 46 项和 Flutter 67 项通过。`make check-kernel` 共 190 项通过。
+
+待验收范围包括真实 GPT 行为评测、生产支付和经销回调、星海云出片和实际首文本耗时、缓存及 token 指标，以及无影生产目录删除。生产上线前用副本演练停止旧账本写入者和回滚恢复，用隔离工作区确认 IMS 能读私有输入并写私有原件，外部下载只能取对应的预览或已授权干净版本。模板历史修复保留独立 dry-run。

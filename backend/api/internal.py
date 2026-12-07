@@ -290,7 +290,7 @@ def _utc(value: datetime) -> datetime:
 
 
 async def trajectory_turn_usage(query: TrajectoryUsageQuery) -> dict:
-    """Credits the user was charged (``usage_events.status = charged``) inside each window.
+    """Video credits charged inside each window.
 
     A turn's window is its session between the turn's start and end; a user's
     window is everything of theirs in a period. Media charges carry no message
@@ -300,6 +300,8 @@ async def trajectory_turn_usage(query: TrajectoryUsageQuery) -> dict:
     the same total split by ``usage_events.kind`` (largest first).
     """
     from decimal import Decimal
+    from billing.denomination import video_ratio
+    from billing.meter import VIDEO
     from db.models.billing import UsageEvent
     result: dict[str, str | None] = {window.key: None for window in query.windows}
     parts: dict[str, dict[str, list]] = {}
@@ -314,11 +316,13 @@ async def trajectory_turn_usage(query: TrajectoryUsageQuery) -> dict:
             scopes = {w.session_id or w.user_id for w in windows}
             start = min(_utc(w.from_at) for w in windows)
             end = max(_utc(w.to_at) for w in windows)
-            rows = (await db.execute(select(column, UsageEvent.created_at, UsageEvent.credits, UsageEvent.kind).where(
-                column.in_(scopes), UsageEvent.status == "charged", UsageEvent.credits.is_not(None),
+            rows = (await db.execute(select(column, UsageEvent.created_at, UsageEvent.credits, UsageEvent.kind, UsageEvent.credits_per_cny).where(
+                column.in_(scopes), UsageEvent.meter == VIDEO, UsageEvent.status == "charged", UsageEvent.credits.is_not(None),
                 UsageEvent.created_at >= start, UsageEvent.created_at <= end))).all()
             totals: dict[str, Decimal] = {}
-            for scope, created_at, credits, kind in rows:
+            ratio = video_ratio()
+            for scope, created_at, credits, kind, event_ratio in rows:
+                credits = Decimal(credits) * ratio / event_ratio
                 moment = _utc(created_at)
                 for w in windows:
                     if (w.session_id or w.user_id) == scope and _utc(w.from_at) <= moment <= _utc(w.to_at):

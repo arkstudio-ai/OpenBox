@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 from sqlalchemy import select
 
 from billing.media import workspace_in_flight
+from billing.signup_gift import grant_signup_gift
 from db.base import get_db_session
 from db.models.billing import CreditLedger, UsageEvent
 from db.models.file_asset import FileAsset
@@ -20,6 +21,7 @@ from video.tools.compose import VideoComposeArgs, execute_compose, poll_compose_
 
 async def test_concurrent_replays_share_one_paid_submission_and_one_settlement(postgres, env, monkeypatch):
     user, session = await new_account()
+    await grant_signup_gift(user["default_workspace_id"], user["id"])
     ctx = ToolContext(user_id=user["id"], workspace_id=user["default_workspace_id"], session_id=session.id)
     args = VideoComposeArgs(action="submit", idempotency_key="master", timeline={"shots": [
         {"asset": f"oss://{env[0].bucket}/assets/{ctx.user_id}/input.mp4", "duration_sec": 3}]})
@@ -76,6 +78,7 @@ async def test_concurrent_ims_acknowledgements_claim_one_owner(postgres, env, mo
     from uuid import uuid4
 
     user, session = await new_account()
+    await grant_signup_gift(user["default_workspace_id"], user["id"])
     ctx = ToolContext(user_id=user["id"], workspace_id=user["default_workspace_id"], session_id=session.id)
     handle = "ims-" + uuid4().hex
     barrier = asyncio.Barrier(2)

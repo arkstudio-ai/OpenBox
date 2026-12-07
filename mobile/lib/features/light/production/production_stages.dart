@@ -21,6 +21,7 @@ String productionErrorText(I18nState i18n, Object error) {
     'PRODUCTION_VOICE_PROVIDER' ||
     'PRODUCTION_VOICE_CHANGED' => 'providerError',
     'PRODUCTION_NARRATION_PLAN' => 'planError',
+    'PRODUCTION_NARRATION_LANGUAGE' => 'languageUnavailable',
     'PRODUCTION_NARRATION_DETECTION' => 'speechUnknown',
     'PRODUCTION_NARRATION_PREVIEW' => 'previewError',
     'PRODUCTION_NARRATION_CONFIRM' ||

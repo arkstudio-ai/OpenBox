@@ -45,7 +45,7 @@ async def test_replay(name, profile, state, monkeypatch, tmp_path):
         f"re-record with OPENBOX_REPLAY_UPDATE=1 and review the diff.\n{diff}")
 
 
-@pytest.mark.parametrize("switch", ["relaxed_prompt"])
+@pytest.mark.parametrize("switch", ["unified_base_prompt"])
 async def test_a_deliberate_prompt_change_shows_up_as_a_diff(switch, state, monkeypatch, tmp_path):
     """The baseline is recorded with every agent_tuning switch off. Turning one on must
     change what the model is sent, and only that: the system prompt differs, the

@@ -25,9 +25,10 @@ bool _standaloneSegment(ArtifactGroup group) {
   return group.parts.any(_uploadedVideo);
 }
 
-bool _deliveredCopy(ArtifactGroup group, ArtifactGroup segment) {
-  if (group.artifactKind != 'shared_file' ||
-      group.role != 'result' ||
+bool _isSharedVideoCopy(ArtifactGroup group, ArtifactGroup segment) {
+  if (segment.artifactKind != 'video_segment' ||
+      (group.artifactKind != 'shared_file' &&
+          group.artifactKind != 'video_final') ||
       group.order <= segment.order) {
     return false;
   }
@@ -52,7 +53,11 @@ bool _deliveredCopy(ArtifactGroup group, ArtifactGroup segment) {
   return group.parts.every(
     (p) =>
         assets.contains(p.assetId) ||
-        (workspacePath != null && p.path == workspacePath),
+        (workspacePath != null &&
+            (p.path == workspacePath ||
+                (_toolInputValue(tool, 'file_path') == workspacePath &&
+                    tool?.metadata['asset_id'] == p.assetId &&
+                    tool?.metadata['path'] == p.path))),
   );
 }
 
@@ -63,20 +68,33 @@ List<ArtifactGroup> _resolveDirectVideoDelivery(
   List<ArtifactGroup> groups,
   bool completed,
 ) {
-  if (!completed || groups.any(isFinalVideoArtifact)) return groups;
+  if (!completed) return groups;
   final segments = groups
-      .where((g) => g.artifactKind == 'video_segment')
+      .where((g) => g.artifactKind == 'video_segment' && _standaloneSegment(g))
       .toList();
-  if (segments.length != 1 || !_standaloneSegment(segments.single)) {
-    return groups;
-  }
-  ArtifactGroup? delivery;
+  if (segments.isEmpty) return groups;
+  final finalAssets = groups
+      .where(isFinalVideoArtifact)
+      .expand((group) => group.parts)
+      .map((part) => part.assetId)
+      .toSet();
+  final latestBySegment = <String, ArtifactGroup>{};
   for (final group in groups) {
-    if (_deliveredCopy(group, segments.single)) delivery = group;
+    if (group.role != 'result' || group.artifactKind != 'shared_file') continue;
+    final sources = segments
+        .where((segment) => _isSharedVideoCopy(group, segment))
+        .toList();
+    if (sources.length == 1 &&
+        !sources.single.parts.any(
+          (part) => finalAssets.contains(part.assetId),
+        )) {
+      latestBySegment[sources.single.id] = group;
+    }
   }
+  final deliveries = latestBySegment.values.toSet();
   return [
     for (final group in groups)
-      if (identical(group, delivery))
+      if (deliveries.contains(group))
         ArtifactGroup(
           id: group.id,
           order: group.order,

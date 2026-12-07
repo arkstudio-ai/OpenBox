@@ -40,6 +40,7 @@ class AuthFlow {
     String username,
     String password, {
     String? email,
+    Uri? signupUri,
     bool acceptedLegal = false,
   }) async {
     final resp = await _ref
@@ -51,6 +52,7 @@ class AuthFlow {
             if (username.isNotEmpty) 'username': username,
             'password': password,
             if (email != null && email.isNotEmpty) 'email': email,
+            ..._signupAttribution(signupUri),
           },
         );
     await _completeAuth(
@@ -69,6 +71,7 @@ class AuthFlow {
   Future<void> loginWithLogto(
     LogtoSso sso, {
     bool register = false,
+    Uri? signupUri,
     bool acceptedLegal = false,
   }) async {
     final idToken = await _ref
@@ -78,9 +81,23 @@ class AuthFlow {
         .read(apiDioProvider)
         .post<Map<String, dynamic>>(
           '/api/auth/logto/id-token',
-          data: {'id_token': idToken},
+          data: {
+            'id_token': idToken,
+            if (register) ..._signupAttribution(signupUri),
+          },
         );
     await _completeAuth(resp.data ?? const {}, acceptedLegal: acceptedLegal);
+  }
+
+  Map<String, String> _signupAttribution(Uri? uri) {
+    final coupon = uri?.queryParameters['coupon_code']?.trim();
+    final referral = uri?.queryParameters['reseller_referral']?.trim();
+    return {
+      if (coupon != null && coupon.isNotEmpty && coupon.length <= 64)
+        'coupon_code': coupon,
+      if (referral != null && referral.isNotEmpty && referral.length <= 2048)
+        'reseller_referral': referral,
+    };
   }
 
   /// Best-effort prefs fetch → first-video entry + interface mode → setAuth

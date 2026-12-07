@@ -1,4 +1,4 @@
-"""Short summaries of a call by the configured small model (``voice.summary_model``).
+"""Short summaries of a call by the product chat model.
 
 Mid-call, the summary replaces early turns in the front desk's context; after
 hang-up it is saved on the call and greets the user next time. The request
@@ -38,12 +38,10 @@ CALL = ("下面是用户和个人助理语音前台的一通电话。写一段�
 async def summarize(transcript: str, previous: str = "", *, final: bool = False, model: str | None = None,
                     timeout: float | None = None) -> str:
     """A working brief (≤800 chars) or final recap (≤300); empty on failure."""
-    from core.config import get_config
-    from agent.model.resolve import resolve
+    from core.config import PRODUCT_CHAT_MODEL
     if not transcript.strip():
         return previous
-    config = get_config()
-    model, _ = resolve(model or config.voice.summary_model, config, context="voice summary")
+    model = PRODUCT_CHAT_MODEL
     body = (f"已有备忘：{previous}\n\n" if previous else "") + "通话记录：\n" + transcript
     try:
         text = await complete(model, CALL if final else SO_FAR, body,
@@ -88,15 +86,17 @@ async def warm(model: str) -> None:
 
 
 async def complete(model: str, system: str, text: str, timeout: float, *, meter=None) -> str:
-    """One plain completion with the model's reasoning turned down as far as it goes."""
+    """One plain completion using the model's supported summary effort."""
     from agent.model.llm import _get_provider_kwargs, _needs_responses_api, reasoning_profile
+    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
     provider = _get_provider_kwargs(model)
     api_key, base_url = provider.get("api_key"), (provider.get("api_base") or "").rstrip("/")
     if not api_key or not base_url:
         raise RuntimeError("provider_not_configured")
     root = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
     bare = model.split("/", 1)[-1]
-    effort = next((value for value in ("none", "low", "minimal") if value in reasoning_profile(model).variants), None)
+    effort = (PRODUCT_CHAT_VARIANT if model == PRODUCT_CHAT_MODEL else
+              next((value for value in ("none", "low", "minimal") if value in reasoning_profile(model).variants), None))
     if _needs_responses_api(model):
         url, payload = f"{root}/responses", {"model": bare, "stream": False, "max_output_tokens": MAX_TOKENS,
                                               "instructions": system, "input": text}

@@ -99,6 +99,8 @@ class BillingApi {
     required String provider,
     required int amountFen,
     required String requestKey,
+    String? couponCode,
+    int? expectedAmountFen,
   }) async {
     final response = await _dio.post<Map<String, dynamic>>(
       '/api/billing/orders',
@@ -107,6 +109,8 @@ class BillingApi {
         'kind': 'topup',
         'amount_fen': amountFen,
         'request_key': requestKey,
+        'coupon_code': ?couponCode,
+        'expected_amount_fen': ?expectedAmountFen,
       },
     );
     return PaymentOrder.fromJson(response.data ?? const {});
@@ -117,6 +121,9 @@ class BillingApi {
     required String planId,
     required String cycle,
     required String requestKey,
+    String? couponCode,
+    int? expectedAmountFen,
+    bool upgrade = false,
   }) async {
     final response = await _dio.post<Map<String, dynamic>>(
       '/api/billing/orders',
@@ -125,10 +132,39 @@ class BillingApi {
         'kind': 'subscription',
         'plan_id': planId,
         'cycle': cycle,
+        if (upgrade) 'upgrade': true,
         'request_key': requestKey,
+        'coupon_code': ?couponCode,
+        'expected_amount_fen': ?expectedAmountFen,
       },
     );
     return PaymentOrder.fromJson(response.data ?? const {});
+  }
+
+  Future<PaymentQuote> quote({
+    required String provider,
+    String? coupon,
+    String? planId,
+    int? amountFen,
+    CancelToken? cancelToken,
+  }) async {
+    final response = await _dio.post<Map<String, dynamic>>(
+      '/api/billing/quote',
+      cancelToken: cancelToken,
+      data: {
+        'provider': provider,
+        'coupon_code': ?coupon,
+        if (planId == null) ...{
+          'kind': 'topup',
+          'amount_fen': amountFen,
+        } else ...{
+          'kind': 'subscription',
+          'plan_id': planId,
+          'cycle': 'monthly',
+        },
+      },
+    );
+    return PaymentQuote.fromJson(response.data ?? const {});
   }
 
   Future<PaymentOrder> continueOrder(String orderId) =>

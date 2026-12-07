@@ -17,7 +17,6 @@ import '../onboarding/widgets/welcome_sheet.dart';
 import 'api/chat_api.dart';
 import 'state/chat_session_controller.dart';
 import 'state/config_providers.dart';
-import 'utils/reasoning.dart';
 import 'widgets/composer/composer.dart';
 import 'widgets/composer/conversation_voice_input.dart';
 import 'widgets/composer/resource_slot.dart';
@@ -88,40 +87,12 @@ class _EmptyChatScreenState extends ConsumerState<EmptyChatScreen> {
   }
 
   Future<String> _createSession() async {
-    final picked = ref.read(pickedModelProvider(draftSessionKey));
     final agent = ref.read(pickedAgentProvider(draftSessionKey)) ?? 'build';
-    // The reasoning pick belongs to the model it was made against, and the
-    // conversation stores it at birth (web `useStartChat`). Nothing is
-    // carried onto the new session key: from there the persisted value is
-    // what the picker restores.
-    final config = ref.read(appConfigProvider).valueOrNull;
-    final tier = productChatChoice(config, picked: picked);
-    final model = tier?.model ?? picked ?? '';
-    final modelId = activeModelId(
-      picked: model,
-      defaultModel: config?.defaultModel,
-    );
-    final variant = tier == null
-        ? resolveReasoning(
-            model: config?.byId(modelId),
-            pick: ref.read(
-              pickedVariantProvider(reasoningKey(draftSessionKey, modelId)),
-            ),
-          ).value
-        : Variant(tier.variant);
     final session = await ref
         .read(chatApiProvider)
-        .createSession(
-          projectId: widget.projectId,
-          model: model,
-          agent: agent,
-          variant: variant,
-        );
+        .createSession(projectId: widget.projectId, agent: agent);
     if (!mounted) return session.id;
     // Carry the draft picks onto the real session.
-    ref.read(pickedModelProvider(session.id).notifier).state = model.isEmpty
-        ? null
-        : model;
     ref.read(pickedAgentProvider(session.id).notifier).state = agent;
     // The video pick too: it is made on the empty screen like the others,
     // and dropping it here silently generated the first shot with the

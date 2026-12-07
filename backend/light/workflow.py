@@ -31,6 +31,9 @@ class ProductionTurn:
         from light.finecut import FineCutTurn
         return await FineCutTurn.for_message(self.session, self.user_message)
 
+    async def refresh_step(self):
+        self.requires_tool = await production_form.refresh_copy_check(self.session, self.action)
+
     @staticmethod
     def use_asset_references(session, origin_ref):
         """Guided actions reference owned OSS assets through their cloud tools."""
@@ -59,7 +62,7 @@ class ProductionTurn:
                 allowed = {**allowed, "video_compose": self._final_cut_tool(tool, f"{prefix}:final")}
         if len(allowed) == 1:
             name, tool = next(iter(allowed.items()))
-            if tool.id in {"light_wan_story", "light_gallery"}:
+            if tool.id in {"light_wan_story", "light_gallery", "light_production_form"}:
                 allowed = {name: replace(tool, resident_when_sole=True)}
         if action not in {"prepare", "render"} or getattr(self.session, "light_entry", None) != "poster":
             return allowed
@@ -106,8 +109,11 @@ class ProductionTurn:
         set_plugin_state(ctx, "video.guided_cloud_route", self.cloud_route)
         prefix = (run or {}).get("job_prefix")
         set_plugin_state(ctx, "video.guided_final_key", f"{prefix}:final" if prefix else None)
-        set_plugin_state(ctx, "video.target_duration", (run or {}).get("target_duration"))
+        set_plugin_state(ctx, "video.template_spec", (run or {}).get("template_video_spec"))
         form = self.session.light_production or {}
+        template = form.get("media_template") or {}
+        set_plugin_state(ctx, "video.template_workflow", template.get("workflow") if self.compact_generated else None)
+        set_plugin_state(ctx, "video.target_duration", (run or {}).get("target_duration"))
         set_plugin_state(ctx, "video.protect_template_dialogue", self.compact_generated and bool(
             form.get("template") or form.get("template_selected") or getattr(self.session, "light_example_id", None)))
 

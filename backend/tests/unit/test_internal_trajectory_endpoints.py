@@ -14,6 +14,9 @@ from db.models.push import MobileSession
 from tests.unit.test_worker_app_harness import INTERNAL_TOKEN, admin_env, business_db, internal_backend  # noqa: F401
 from trajectory.types import now
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 AUTH = {"X-Internal-Token": INTERNAL_TOKEN}
 VIEWER = "/api/internal/trajectory/viewer"
 AUDIT = "/api/internal/trajectory/audit"

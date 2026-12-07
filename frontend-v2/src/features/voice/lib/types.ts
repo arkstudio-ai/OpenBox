@@ -29,6 +29,7 @@ export type Yuan = string | number
 
 export interface CostSnapshot {
   total_yuan: Yuan
+  credits_per_cny?: string
   confirmed_yuan?: Yuan
   provisional_yuan?: Yuan
   costs_yuan?: Partial<Record<CostItem, Yuan>>

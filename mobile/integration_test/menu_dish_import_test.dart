@@ -44,7 +44,7 @@ void main() {
                               hasMaterials: true,
                               recognize: (source) async {
                                 requested.add(source);
-                                return const [ProductionDish('柠檬茶', '¥12/杯')];
+                                return const (dishes: [ProductionDish('柠檬茶', '¥12/杯')], model: null, source: null);
                               },
                             ),
                           );

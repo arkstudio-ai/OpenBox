@@ -1,9 +1,11 @@
 """Shared test fixtures for all tests."""
 import asyncio
 import atexit
+import json
 import os
 import shutil
 import tempfile
+from decimal import Decimal
 from types import SimpleNamespace
 
 # Hermetic configuration, before anything below imports core.config, litellm or main.
@@ -162,6 +164,39 @@ async def db_session():
     """Get a test database session."""
     async with get_db_session() as session:
         yield session
+
+
+@pytest.fixture(scope="session")
+def legacy_rates_file(tmp_path_factory):
+    from billing.pricing import bundled_catalogue
+
+    rates = bundled_catalogue()
+    rates["credits_per_cny"] = "1"
+    path = tmp_path_factory.mktemp("legacy-video-denomination") / "rates.json"
+    path.write_text(json.dumps(rates))
+    return path
+
+
+@pytest.fixture
+def legacy_credit_denomination(monkeypatch, legacy_rates_file):
+    """Run original tariff tests using a 1-credit/CNY test catalogue."""
+    from billing import plans
+
+    load_plans = plans._load
+
+    def legacy_plans(path):
+        catalog = load_plans(path)
+        original_grants = {"free": Decimal(10), "pro": Decimal(280), "max": Decimal(1680)}
+        terms = [plan.model_copy(update={
+            "credits": original_grants[plan.id], "monthly_video_credits": None,
+            "signup_video_credits": None, "signup_gift_credits": Decimal(4) if plan.id == "free" else Decimal(0),
+        }) for plan in catalog.plans]
+        return catalog.model_copy(update={
+            "plans": terms, "topup": catalog.topup.model_copy(update={"credits_per_yuan": "1"}),
+        })
+
+    monkeypatch.setenv("BILLING_RATES_FILE", str(legacy_rates_file))
+    monkeypatch.setattr(plans, "_load", legacy_plans)
 
 
 @pytest.fixture

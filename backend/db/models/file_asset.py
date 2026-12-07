@@ -47,6 +47,8 @@ class FileAsset(Base):
     #: Media facts of a video, read once after upload (video/media_probe.py):
     #: duration_sec, width/height as displayed, rotation, codec, has_audio, …
     meta: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    #: Server-side delivery linkage. Only the current oss_key is served.
+    watermark: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     #: Soft delete: the OSS object is removed, the row stays so old messages
     #: still know what used to hang off them.
     is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))

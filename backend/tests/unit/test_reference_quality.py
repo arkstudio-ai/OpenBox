@@ -12,8 +12,9 @@ from light.reference_plan import ShotPlan
 from tool.tool import ToolContext
 
 
-@pytest.mark.parametrize("tier", ["standard", "creative", "deep", "fast"])
-async def test_visual_schema_retry_uses_the_selected_model_and_keeps_the_original_request(monkeypatch, tier):
+@pytest.mark.parametrize("chosen", ["openai/gpt-6.2-sol", "openai/gemini-4-neon-xhigh",
+                                    "openai/gemini-4-carbon-high", "openai/gemini-3.8-flash-tiered"])
+async def test_visual_schema_retry_uses_the_selected_model_and_keeps_the_original_request(monkeypatch, chosen):
     import litellm
     from agent import llm
     from trajectory import capture as trajectory
@@ -25,8 +26,7 @@ async def test_visual_schema_retry_uses_the_selected_model_and_keeps_the_origina
 
     monkeypatch.setattr(trajectory, "service_scope", scope)
     monkeypatch.setattr(trajectory, "capture_service_dispatch", scope)
-    config_value = config.OpenBoxConfig(model_tiers={"product_chat": True})
-    chosen = next(row.model for row in config_value.model_tiers.chat if row.tier == tier)
+    config_value = config.OpenBoxConfig(models=[{"id": chosen}], model_tiers={"product_chat": True})
     monkeypatch.setattr(config, "get_config", lambda: config_value)
     monkeypatch.setattr(llm, "_get_provider_kwargs", lambda model: {})
     monkeypatch.setattr(quality, "_check", AsyncMock())

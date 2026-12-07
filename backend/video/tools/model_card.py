@@ -48,7 +48,9 @@ def default_choice(config) -> VideoChoice:
     """The preset of the configured default model, else the first preset, else the default model alone."""
     default = config.video_generation.model
     tiers = tier_options(config)
-    tier = next((row for row in tiers if row["model"] == default), None) or (tiers[0] if tiers else None)
+    resolution = config.video_generation.default_resolution
+    tier = (next((row for row in tiers if row["model"] == default and row["resolution"] == resolution), None)
+            or next((row for row in tiers if row["model"] == default), None) or (tiers[0] if tiers else None))
     if tier is not None:
         return VideoChoice(tier["model"], tier["resolution"] or default_resolution(config, tier["model"]))
     return VideoChoice(default, default_resolution(config, default))
@@ -64,14 +66,15 @@ def describe(config, choice: VideoChoice) -> dict[str, Any]:
     """Display fields for one option: tier name, description, price per second."""
     from billing.media import quote_generation
     from core.model_tiers import VIDEO_QUALITY_LABELS, video_label, video_quality
-    tier = next((row for row in tier_options(config) if row["model"] == choice.model
+    tier = next((row for row in tier_options(config)
+                 if row.get("models_by_resolution", {}).get(choice.resolution, row["model"]) == choice.model
                  and (not row["resolutions"] or choice.resolution in row["resolutions"])), None)
     per_second, currency = None, ""
     if choice.resolution:
         try:
             quote = quote_generation(choice.model, choice.resolution, 1.0)
             if quote.credits is not None:
-                per_second, currency = quote.snapshot["per_second"], quote.snapshot.get("currency", "")
+                per_second, currency = format(quote.credits.normalize(), "f"), quote.snapshot.get("currency", "")
         except Exception:  # a missing rate only hides the price
             pass
     product_video = product_presets(config) is not None

@@ -4,35 +4,15 @@ import { useNavigate } from "react-router"
 import { MoreHorizontal } from "lucide-react"
 import { env } from "@/shared/config/env"
 import { useAuthStore } from "@/shared/api/auth-store"
+import { useResellerProfile } from "@/shared/api/reseller"
 import { Menu, MenuItem } from "@/shared/ui/Menu"
 import { paths } from "@/shared/router/paths"
-import { useCreditBalance } from "@/shared/api/billing"
-import { formatCredits } from "@/shared/lib/format"
 
 interface UserRowProps {
   sessionCount: number
-  /**
-   * Show the credit balance. Reading it is not passive — the server settles the
-   * workspace's billing period on that read — so observation-only pages (the
-   * admin trajectory viewer) turn it off and the query is never mounted.
-   */
-  showCredits?: boolean
 }
 
-/** The balance line owns its query, so omitting the line omits the request. */
-function CreditLine() {
-  const { t } = useTranslation("workspace")
-  const credits = useCreditBalance()
-  return (
-    <span className="text-n600 truncate text-xs">
-      {credits.isError
-        ? t("creditsUnavailable")
-        : t("creditBalance", { value: formatCredits(credits.data?.balance) })}
-    </span>
-  )
-}
-
-export function UserRow({ sessionCount, showCredits = true }: UserRowProps) {
+export function UserRow({ sessionCount }: UserRowProps) {
   const { t } = useTranslation("workspace")
   const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
@@ -57,6 +37,14 @@ export function UserRow({ sessionCount, showCredits = true }: UserRowProps) {
         >
           {t("settings")}
         </MenuItem>
+        {menuOpen && (
+          <ResellerMenuEntry
+            onSelect={() => {
+              setMenuOpen(false)
+              navigate(paths.reseller())
+            }}
+          />
+        )}
         {user?.role === "admin" && (
           <MenuItem
             onClick={() => {
@@ -83,7 +71,6 @@ export function UserRow({ sessionCount, showCredits = true }: UserRowProps) {
           onClick={() => navigate(paths.billing("usage"))}
         >
           <span className="text-md truncate font-medium">{user?.username}</span>
-          {showCredits && <CreditLine />}
           <span className="sr-only">
             {t("userLine", { role: user?.role ?? "user", count: sessionCount })}
           </span>
@@ -100,4 +87,11 @@ export function UserRow({ sessionCount, showCredits = true }: UserRowProps) {
       </div>
     </div>
   )
+}
+
+function ResellerMenuEntry({ onSelect }: { onSelect: () => void }) {
+  const profile = useResellerProfile()
+  const { t, ready } = useTranslation("reseller", { useSuspense: false })
+  if (!ready || !profile.data) return null
+  return <MenuItem onClick={onSelect}>{t(profile.data.role === "sales" ? "salesTitle" : "title")}</MenuItem>
 }

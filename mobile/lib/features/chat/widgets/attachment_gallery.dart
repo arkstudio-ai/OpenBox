@@ -43,6 +43,7 @@ class AttachmentGallery extends ConsumerStatefulWidget {
     this.alignEnd = false,
     this.hero = false,
     this.compact = false,
+    this.coverVideo = false,
     this.artifactKind,
   });
 
@@ -54,6 +55,9 @@ class AttachmentGallery extends ConsumerStatefulWidget {
 
   /// Small checkpoint/group treatment inside another card.
   final bool compact;
+
+  /// Fill a grid preview while keeping playback at the original aspect ratio.
+  final bool coverVideo;
 
   /// Origin resolved from persisted generation evidence, including shared copies.
   final String? artifactKind;
@@ -108,6 +112,7 @@ class _AttachmentGalleryState extends ConsumerState<AttachmentGallery> {
                 _MediaThumb(
                   part: part,
                   artifactKind: widget.artifactKind,
+                  coverVideo: widget.coverVideo,
                   onOpen: () => _openViewer(context, part),
                 ),
             ],
@@ -155,11 +160,13 @@ class _MediaThumb extends ConsumerWidget {
     required this.part,
     required this.onOpen,
     this.artifactKind,
+    required this.coverVideo,
   });
 
   final FilePart part;
   final VoidCallback onOpen;
   final String? artifactKind;
+  final bool coverVideo;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -168,7 +175,7 @@ class _MediaThumb extends ConsumerWidget {
     final isVideo = (part.mimeType ?? '').startsWith('video/');
     final asset = ref.watch(assetUrlProvider(part.assetId!));
 
-    return GestureDetector(
+    final thumb = GestureDetector(
       onTap: onOpen,
       child: Container(
         clipBehavior: Clip.antiAlias,
@@ -178,7 +185,11 @@ class _MediaThumb extends ConsumerWidget {
           color: t.n200.withValues(alpha: 0.5),
         ),
         child: isVideo
-            ? _VideoTile(part: part, artifactKind: artifactKind)
+            ? _VideoTile(
+                part: part,
+                artifactKind: artifactKind,
+                cover: coverVideo,
+              )
             : asset.when(
                 loading: () => const SizedBox.expand(),
                 error: (_, _) => _failed(t, i18n),
@@ -200,6 +211,16 @@ class _MediaThumb extends ConsumerWidget {
               ),
       ),
     );
+    return isVideo && coverVideo
+        ? Semantics(
+            button: true,
+            label: i18n.t(
+              'chat:gallery.open',
+              vars: {'name': _baseName(part.path)},
+            ),
+            child: thumb,
+          )
+        : thumb;
   }
 
   Widget _failed(BossipTokens t, I18nState i18n) => Center(
@@ -214,10 +235,15 @@ class _MediaThumb extends ConsumerWidget {
 /// URL) under a play badge; falls back to the dark tile while the frame
 /// loads or when extraction fails.
 class _VideoTile extends ConsumerWidget {
-  const _VideoTile({required this.part, this.artifactKind});
+  const _VideoTile({
+    required this.part,
+    this.artifactKind,
+    required this.cover,
+  });
 
   final FilePart part;
   final String? artifactKind;
+  final bool cover;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -231,10 +257,10 @@ class _VideoTile extends ConsumerWidget {
           AiMediaOverlay(
             part: part,
             artifactKind: artifactKind,
-            bottom: 32,
+            bottom: cover ? 12 : 32,
             child: Image.memory(
               frame,
-              fit: BoxFit.contain,
+              fit: cover ? BoxFit.cover : BoxFit.contain,
               gaplessPlayback: true,
             ),
           ),
@@ -273,7 +299,7 @@ class _VideoTile extends ConsumerWidget {
           ),
         ),
         // A file name is pro-chat detail; a Light page shows only the clip.
-        if (!LightChatScope.isLight(context))
+        if (!cover && !LightChatScope.isLight(context))
           Positioned(
             left: 6,
             right: 6,

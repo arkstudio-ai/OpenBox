@@ -8,7 +8,7 @@ from typing import Any, Awaitable, Callable, Iterator, Mapping
 from core.log import create_logger
 from .contracts import (
     AgentChoice, AnswerExtra, AnswerGate, AnswerInterpreter, ApprovalInteraction, AuxiliaryContext,
-    CONTEXT_FAILURES, CallWrapper, ContextIsolation, ContextProvider, ContinuationHandler, EffectReconciler,
+    CONTEXT_FAILURES, CallWrapper, ContextIsolation, ContextProvider, ContinuationHandler, EffectReconciler, FileDelivery,
     FollowThrough, HistoryProjection, HoldCheck, ModelMeter, OutcomeClassifier, PlainSessionKind,
     InboxSubscription, Plugin, PromptSection, QuestionInteraction, Recorder, RecoveryHook, RecoveryPhase, RunParticipant,
     SessionCreation, SessionKindPolicy, Settlement, SettlementParticipant, TimingPort, ToolAdmission,
@@ -68,6 +68,7 @@ class KernelExtensions:
     settlement_participants: tuple[SettlementParticipant, ...] = ()
     #: None: model calls are neither admitted by credit nor metered.
     model_meter: ModelMeter | None = None
+    file_delivery: FileDelivery | None = None
     answer_gates: tuple[AnswerGate, ...] = ()
     outcome_classifiers: tuple[OutcomeClassifier, ...] = ()
     hold_checks: tuple[HoldCheck, ...] = ()
@@ -261,6 +262,14 @@ class KernelExtensions:
         subscription = InboxSubscription(participant.name, participant.settled_locked)
         _unique(self.settlement_participants, subscription, "inbox handler")
         self.settlement_participants = (*self.settlement_participants, participant)
+
+    def set_file_delivery(self, delivery: FileDelivery) -> None:
+        self._open()
+        if self.file_delivery is not None:
+            raise IncompleteRegistration("file delivery participant already registered")
+        if not _implements(delivery, "record_locked"):
+            raise IncompleteRegistration("file delivery participant lacks record_locked")
+        self.file_delivery = delivery
 
     def set_model_meter(self, meter: ModelMeter) -> None:
         self._open()

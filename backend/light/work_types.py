@@ -25,7 +25,7 @@ def entry_for(work_type: str | None):
 
 
 def default_tier(work_type: str | None) -> str | None:
-    """The entry's ``default_tier`` (``low`` for the Light video); None for jobs that are not a video."""
+    """The entry's default tier, if the entry selects a video model."""
     entry = entry_for(work_type)
     return entry.default_tier if entry is not None else None
 

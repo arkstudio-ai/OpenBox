@@ -1,5 +1,33 @@
 import 'json.dart';
 
+class PaymentQuote {
+  const PaymentQuote({
+    required this.amountFen,
+    required this.listPriceFen,
+    this.upgrade = false,
+  });
+
+  factory PaymentQuote.fromJson(Map<String, dynamic> json) {
+    final amount = asInt(json['amount_fen']);
+    final listPrice = asInt(json['list_price_fen']);
+    if (amount == null ||
+        listPrice == null ||
+        amount < 1 ||
+        listPrice < amount) {
+      throw const FormatException('Invalid payment quote');
+    }
+    return PaymentQuote(
+      amountFen: amount,
+      listPriceFen: listPrice,
+      upgrade: asBool(json['upgrade']) ?? false,
+    );
+  }
+
+  final int amountFen;
+  final int listPriceFen;
+  final bool upgrade;
+}
+
 /// Billing wire models. Decimal money/credit values intentionally remain
 /// strings so presentation code never changes their value through IEEE-754.
 class CreditBalance {
@@ -7,17 +35,41 @@ class CreditBalance {
     required this.workspaceId,
     required this.balance,
     required this.mode,
+    this.gptQuota,
   });
 
   factory CreditBalance.fromJson(Map<String, dynamic> json) => CreditBalance(
     workspaceId: asString(json['workspace_id']) ?? '',
     balance: asString(json['balance']) ?? '0',
     mode: asString(json['mode']) ?? 'off',
+    gptQuota: GptQuota.fromJson(asMap(json['gpt_quota'])),
   );
 
   final String workspaceId;
   final String balance;
   final String mode;
+  final GptQuota? gptQuota;
+}
+
+class GptQuota {
+  const GptQuota({required this.usedPercent, this.resetAt});
+
+  static GptQuota? fromJson(Map<String, dynamic> json) {
+    final used = asInt(json['used_percent']);
+    if (used == null) return null;
+    return GptQuota(
+      usedPercent: used.clamp(0, 100),
+      resetAt: asDate(json['reset_at']),
+    );
+  }
+
+  final int usedPercent;
+  final DateTime? resetAt;
+
+  bool exhausted(String? mode, {DateTime? now}) =>
+      mode == 'enforce' &&
+      usedPercent >= 100 &&
+      (resetAt == null || resetAt!.isAfter(now ?? DateTime.now()));
 }
 
 class BillingSummary {
@@ -264,6 +316,7 @@ class BillingPlan {
     required this.credits,
     required this.creditPeriod,
     required this.recommended,
+    this.signupGiftCredits,
   });
 
   factory BillingPlan.fromJson(Map<String, dynamic> json) {
@@ -275,6 +328,7 @@ class BillingPlan {
       credits: asString(json['credits']) ?? '0',
       creditPeriod: asString(json['credit_period']) ?? 'monthly',
       recommended: asBool(json['recommended']) ?? false,
+      signupGiftCredits: asString(json['signup_gift_credits']),
     );
   }
 
@@ -284,9 +338,7 @@ class BillingPlan {
   final String credits;
   final String creditPeriod;
   final bool recommended;
-
-  int priceFor(String cycle) =>
-      cycle == 'yearly' ? yearlyPriceFen : monthlyPriceFen;
+  final String? signupGiftCredits;
 }
 
 class TopupRules {
@@ -369,6 +421,7 @@ class BillingSubscription extends SubscriptionTerm {
     required this.topupAllowed,
     required this.canManage,
     required this.queued,
+    this.upgradeToMax = false,
   });
 
   factory BillingSubscription.fromJson(Map<String, dynamic> json) =>
@@ -382,6 +435,7 @@ class BillingSubscription extends SubscriptionTerm {
         nextGrantAt: asDate(json['next_grant_at']),
         topupAllowed: asBool(json['topup_allowed']) ?? false,
         canManage: asBool(json['can_manage']) ?? false,
+        upgradeToMax: asBool(json['upgrade_to_max']) ?? false,
         queued: asList(json['queued'])
             .whereType<Map<String, dynamic>>()
             .map(SubscriptionTerm.fromJson)
@@ -393,6 +447,7 @@ class BillingSubscription extends SubscriptionTerm {
   final DateTime? nextGrantAt;
   final bool topupAllowed;
   final bool canManage;
+  final bool upgradeToMax;
   final List<SubscriptionTerm> queued;
 }
 

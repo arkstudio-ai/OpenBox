@@ -125,6 +125,8 @@ async def ensure_engine(config: Any) -> AsyncEngine:
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
         await connection.run_sync(_upgrade_desktop_billing_columns)
+        await connection.run_sync(_upgrade_desktop_billing_meters)
+        await connection.run_sync(_upgrade_desktop_video_denomination)
         await connection.run_sync(_upgrade_desktop_skill_store_columns)
         await connection.run_sync(_upgrade_desktop_trajectory_columns)
         await connection.run_sync(_retire_desktop_trajectory_tables)
@@ -133,6 +135,7 @@ async def ensure_engine(config: Any) -> AsyncEngine:
         await connection.run_sync(_upgrade_desktop_message_center_columns)
         await connection.run_sync(_upgrade_desktop_memory_columns)
         await connection.run_sync(_upgrade_desktop_assistant_columns)
+        await connection.run_sync(_upgrade_desktop_media_admission)
         await connection.run_sync(_ensure_single_user_legacy_tables)
         await connection.run_sync(_seed_single_user_scope)
         from agent.schema import _upgrade_sqlite_subagent_schema
@@ -147,10 +150,14 @@ async def ensure_engine(config: Any) -> AsyncEngine:
 def _upgrade_desktop_assistant_columns(connection) -> None:
     """Preserve old workspace audiences and unknown input authorship on desktop."""
     additions = {
+        "media_template_editions": {"video_spec": "TEXT", "source_workflow": "TEXT"},
+        "image_charge_reservations": {"credits_per_cny": "NUMERIC(16,0) NOT NULL DEFAULT 1"},
+        "billing_refunds": {"provider_confirmed_at": "DATETIME"},
         "question_checkpoints": {"detached": "BOOLEAN NOT NULL DEFAULT 0"},
         "file_assets": {"description": "TEXT NOT NULL DEFAULT ''", "description_updated_at": "DATETIME",
                         "description_state": "VARCHAR(16) NOT NULL DEFAULT 'none'",
-                        "description_attempts": "INTEGER NOT NULL DEFAULT 0", "description_lease_until": "DATETIME"},
+                        "description_attempts": "INTEGER NOT NULL DEFAULT 0", "description_lease_until": "DATETIME",
+                        "watermark": "JSON"},
         "sessions": {
             "visibility": "VARCHAR(16) NOT NULL DEFAULT 'workspace'",
             "memory_policy": "VARCHAR(32) NOT NULL DEFAULT 'standard'",
@@ -342,6 +349,10 @@ def _index_desktop_metadata_sync(connection) -> None:
     for name, table in _METADATA_SYNC_INDEXES:
         if table in tables:
             connection.exec_driver_sql(f"CREATE INDEX IF NOT EXISTS {name} ON {table} (updated_at, id)")
+    for table, column, index in (("video_jobs", "output_asset_id", "ix_video_jobs_output_asset"),
+                                 ("image_gen_cache", "asset_id", "ix_image_gen_cache_asset_id")):
+        if table in tables:
+            connection.exec_driver_sql(f"CREATE INDEX IF NOT EXISTS {index} ON {table} ({column})")
 
 
 def _import_media_template_links(connection) -> None:
@@ -362,6 +373,18 @@ def _upgrade_desktop_billing_columns(connection) -> None:
         connection.exec_driver_sql("ALTER TABLE payment_orders ADD COLUMN cancelled_at DATETIME")
     if "cancellation_reason" not in columns:
         connection.exec_driver_sql("ALTER TABLE payment_orders ADD COLUMN cancellation_reason VARCHAR(32)")
+    additions = {
+        "list_price_fen": "BIGINT",
+        "reseller_coupon_id": "VARCHAR(64) REFERENCES reseller_coupons(id)",
+        "reseller_id": "VARCHAR(64) REFERENCES resellers(id)",
+        "reseller_sales_member_id": "VARCHAR(64) REFERENCES reseller_members(id)",
+        "settlement_price_fen": "BIGINT",
+        "payment_fee_fen": "BIGINT",
+        "invoicing_fee_fen": "BIGINT",
+    }
+    for name, ddl in additions.items():
+        if name not in columns:
+            connection.exec_driver_sql(f"ALTER TABLE payment_orders ADD COLUMN {name} {ddl}")
     inspector = sa.inspect(connection)
     if "billing_subscriptions" not in inspector.get_table_names():
         return
@@ -378,6 +401,55 @@ def _upgrade_desktop_billing_columns(connection) -> None:
             "SELECT order_id, order_id, workspace_id, plan_id, cycle, plan, starts_at, ends_at FROM billing_subscriptions_legacy"
         )
         connection.exec_driver_sql("DROP TABLE billing_subscriptions_legacy")
+
+
+def _upgrade_desktop_billing_meters(connection) -> None:
+    """Retrofit accounts on Desktop, where startup uses create_all instead of Alembic."""
+    from db.models.billing import CreditBalance
+
+    inspector = sa.inspect(connection)
+    with connection.begin_nested():
+        balance_columns = {column["name"] for column in inspector.get_columns("credit_balances")}
+        if "meter" not in balance_columns:
+            connection.exec_driver_sql("ALTER TABLE credit_balances RENAME TO credit_balances_legacy")
+            CreditBalance.__table__.create(connection)
+            connection.exec_driver_sql(
+                "INSERT INTO credit_balances (workspace_id, balance, updated_at) "
+                "SELECT workspace_id, balance, updated_at FROM credit_balances_legacy"
+            )
+            connection.exec_driver_sql("DROP TABLE credit_balances_legacy")
+        for table in ("credit_ledger", "usage_events"):
+            columns = {column["name"] for column in inspector.get_columns(table)}
+            if "meter" not in columns:
+                connection.exec_driver_sql(
+                    f"ALTER TABLE {table} ADD COLUMN meter VARCHAR(5) NOT NULL DEFAULT 'video' "
+                    "CHECK (meter IN ('video', 'gpt'))"
+                )
+        connection.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS ix_usage_workspace_meter_created "
+            "ON usage_events (workspace_id, meter, created_at)"
+        )
+
+
+def _upgrade_desktop_media_admission(connection) -> None:
+    from importlib import import_module
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    if "media_admitted_at" not in {col["name"] for col in sa.inspect(connection).get_columns("usage_events")}:
+        with Operations.context(MigrationContext.configure(connection)):
+            import_module("db.migrations.versions.cb24e8a7d319_media_admission_time").upgrade()
+
+
+def _upgrade_desktop_video_denomination(connection) -> None:
+    """Use the same balance snapshot and denomination as a PostgreSQL rollout."""
+    from importlib import import_module
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    migration = import_module("db.migrations.versions.rm04a1b2c3d4_video_credit_denomination")
+    with connection.begin_nested(), Operations.context(MigrationContext.configure(connection)):
+        migration.upgrade()
 
 
 #: Message-centre additions to ``notifications`` (migration a1c2e3b4d5f6).
@@ -641,7 +713,7 @@ def get_engine() -> AsyncEngine:
 # small, explicit list beside the engine avoids reporting a healthy service
 # whose first session query will fail with UndefinedColumnError.
 _READINESS_SCHEMA: dict[str, frozenset[str]] = {
-    "image_charge_reservations": frozenset({"key", "workspace_id", "session_id", "first_asset_id", "check_after", "price"}),
+    "image_charge_reservations": frozenset({"key", "workspace_id", "session_id", "first_asset_id", "check_after", "price", "credits_per_cny"}),
     "video_compose_aliases": frozenset({"user_id", "key", "job_id", "intent_hash"}),
     # Settings writes use receipts and clocks even when semantic recall is
     # disabled. Do not advertise readiness before the additive migration.
@@ -668,24 +740,41 @@ _READINESS_SCHEMA: dict[str, frozenset[str]] = {
         "created_at", "updated_at", "expires_at", "detached",
     }),
     "media_templates": frozenset({"id", "owner_id", "workspace_id", "entry_id"}),
-    "media_template_editions": frozenset({"id", "template_id", "source_asset_id", "status", "scene"}),
+    "media_template_editions": frozenset({"id", "template_id", "source_asset_id", "status", "scene", "video_spec", "source_workflow"}),
     "media_template_trials": frozenset({"session_id", "edition_id", "output_asset_id", "snapshot"}),
     "media_template_submissions": frozenset({"edition_id", "trial_session_id"}),
     "media_template_reviews": frozenset({"id", "edition_id", "trial_session_id", "reviewer_id"}),
     "media_template_imports": frozenset({"id", "example_id", "video_edition_id"}),
     "file_assets": frozenset({"id", "description", "description_updated_at", "description_state",
-                             "description_attempts", "description_lease_until"}),
+                             "description_attempts", "description_lease_until", "watermark"}),
     "desktop_activations": frozenset({
         "workspace_id", "request_id", "user_id", "state", "step", "attempts", "error",
         "next_run_at", "lease_owner", "lease_until", "purchase_kind", "purchase_started_at",
         "purchase_baseline", "created_at", "updated_at",
     }),
-    "credit_balances": frozenset({"workspace_id", "balance", "updated_at"}),
-    "usage_events": frozenset({"id", "workspace_id", "message_id", "tokens", "credits", "status", "pricing"}),
-    "credit_ledger": frozenset({"id", "workspace_id", "idempotency_key", "amount", "balance_after"}),
-    "payment_orders": frozenset({"id", "workspace_id", "user_id", "request_key", "provider_payment_id", "credits", "status", "kind", "product", "cancelled_at", "cancellation_reason"}),
+    "credit_balances": frozenset({"workspace_id", "meter", "balance", "updated_at"}),
+    "usage_events": frozenset({"id", "workspace_id", "meter", "message_id", "tokens", "credits", "media_admitted_at", "credits_per_cny", "status", "pricing"}),
+    "credit_ledger": frozenset({"id", "workspace_id", "meter", "idempotency_key", "amount", "balance_after", "credits_per_cny"}),
+    "payment_orders": frozenset({
+        "id", "workspace_id", "user_id", "request_key", "provider_payment_id", "credits", "credits_per_cny",
+        "status", "kind", "product", "cancelled_at", "cancellation_reason", "list_price_fen", "reseller_coupon_id",
+        "reseller_id", "reseller_sales_member_id", "settlement_price_fen", "payment_fee_fen", "invoicing_fee_fen",
+    }),
+    "resellers": frozenset({"id", "name", "status", "contract_starts_at", "contract_ends_at", "settlement_info"}),
+    "reseller_members": frozenset({"id", "reseller_id", "user_id", "role", "max_discount_bps", "status"}),
+    "reseller_customers": frozenset({"id", "workspace_id", "reseller_id", "sales_member_id",
+                                    "bound_at", "binding_source", "released_at"}),
+    "reseller_customer_reports": frozenset({"id", "reseller_id", "sales_member_id", "phone_number",
+                                           "reported_at", "expires_at"}),
+    "reseller_coupons": frozenset({"id", "code", "reseller_id", "created_by_user_id", "issuer_member_id", "scope",
+                                  "plan_id", "discount_bps", "valid_from", "expires_at", "status"}),
+    "reseller_coupon_redemptions": frozenset({"id", "coupon_id", "order_id", "workspace_id", "redeemed_at"}),
     "billing_subscriptions": frozenset({"id", "order_id", "workspace_id", "plan_id", "cycle", "plan", "starts_at", "ends_at", "cancelled_at"}),
     "payment_order_requests": frozenset({"workspace_id", "request_key", "order_id"}),
+    "billing_refunds": frozenset({"order_id", "request_id", "provider_confirmed_at", "completed_at"}),
+    "reseller_commissions": frozenset({"order_id", "status"}),
+    "reseller_statements": frozenset({"id", "reseller_id", "month", "total_fen"}),
+    "billing_completion_deliveries": frozenset({"workspace_id", "kind", "part_id", "asset_id", "delivered_at"}),
     "sessions": frozenset({"tool_exposure_state", "quality", "metadata", "api_key_id", "light_production"}),
     "api_keys": frozenset({
         "id", "user_id", "workspace_id", "name", "key_prefix", "key_hash", "scopes",

@@ -1055,3 +1055,14 @@ async def test_cancelled_provider_receipt_belongs_to_its_attempt(monkeypatch, st
         billed.assert_awaited_once_with(usage)
     else:
         billed.assert_not_awaited()
+
+
+async def test_quota_exhaustion_is_terminal_and_carries_reset_time(monkeypatch):
+    from datetime import datetime, timezone
+    from billing.gpt_quota import GPTQuotaExceeded
+
+    reset = datetime(2027, 1, 3, 16, tzinfo=timezone.utc)
+    result = await run(monkeypatch, raises=GPTQuotaExceeded(reset, "en-US"))
+    assert result.outcome is StepOutcome.ERROR
+    assert result.error_code == "GPT_QUOTA_EXHAUSTED"
+    assert result.error_details == {"reset_at": reset.isoformat()}

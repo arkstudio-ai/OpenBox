@@ -317,7 +317,7 @@ class _Run:
         "sandbox_error", "sandbox", "sandbox_directory_prepared", "remote_catalogue_requested",
         "step", "follow_through_nudge", "last_assistant_msg",
         "last_finished", "config", "device_locales",
-        "inbox_accepted_at", "retry_choice", "session_model_id", "model_id",
+        "inbox_accepted_at", "session_model_id", "model_id",
         "doom_loop_history", "fresh_reveals", "continued_tools", "turn_tools",
         "exposure_user", "context_stall", "run_id",
         "pressure",  # agent.context_pressure.ContextPressure: compaction counters and band
@@ -655,40 +655,8 @@ async def _start_run(r: _Run) -> bool:
     r.device_locales = {}
     r.inbox_accepted_at = {}  # Inbox id -> accepted_at, for this run
 
-    # A session's stored model can outlive the provider that served it.
-    # Honour it only while the deployment still offers it, and write the
-    # replacement back so the fallback happens once rather than every step.
-    from agent.model.resolve import resolve as resolve_model
-
-    r.session_model_id, replaced_from = resolve_model(
-        r.session.model,
-        r.config,
-        context=f"session {r.session_id}",
-    )
-    # Keep a durable base separate from the per-step effective model.  A
-    # temporary AgentDef.model override must not become the next step's
-    # implicit session choice when control changes agents.
-    r.model_id = r.session_model_id
-    if replaced_from:
-        log.warning(
-            f"Session {r.session_id} was on {replaced_from!r}, which this deployment no "
-            f"longer offers; continuing on {r.session_model_id!r}"
-        )
-        try:
-            # user_id is required: update_session scopes by owner, and the
-            # default would silently match nothing.
-            await update_session(
-                r.session_id,
-                user_id=r.user_id,
-                model=r.session_model_id,
-                run_fence=r.run_fence,
-            )
-        except LeaseLostError:
-            raise
-        except Exception as e:
-            if isinstance(e, question_runtime.RunRevoked):
-                raise
-            log.debug(f"Could not persist model fallback: {e}")
+    from core.config import PRODUCT_CHAT_MODEL
+    r.session_model_id = r.model_id = PRODUCT_CHAT_MODEL
     r.doom_loop_history = []  # Track tool parts across steps for doom loop detection
     r.fresh_reveals = frozenset()
     r.turn_tools = TurnToolState()
@@ -705,11 +673,9 @@ async def _start_run(r: _Run) -> bool:
     r.last_step_info = None  # Persists an explicit aborted boundary between steps.
     from agent.inbox import run_has_claimed_turn
     from db.base import get_db_session
-    from session.surface_log import regeneration_model
 
     # The run's starting facts are plain reads; one transaction reads them all.
     async with get_db_session() as db:
-        r.retry_choice = await regeneration_model(r.session_id, r.user_id, r.lease.run_id, db=db)
         await r.context_stall.restore(db, r.session_id, r.user_id)
         # A logical turn consumes at most one next-turn item. The wake path may
         # already have materialized it; direct regenerate/command triggers also
@@ -905,8 +871,7 @@ MAX_RUN_STEPS = 200
 async def _resolve_step_agent(r: _Run) -> "_StepFlow | None":
     """Open the session kind's turn budget, resolve this step's agent and model, open its trace."""
     from agent.extensions import TurnInputRefused, current_turn_budget
-    from agent.model.resolve import resolve as resolve_model
-    from agent.model.resolve import resolve_step_model
+    from core.config import PRODUCT_CHAT_VARIANT
     from agent.recording import bind as bind_trace
     from agent.recording import record as record_trace
     from question import runtime as question_runtime
@@ -960,33 +925,7 @@ async def _resolve_step_agent(r: _Run) -> "_StepFlow | None":
     r.agent_def = copy.copy(get_agent(r.agent_name))
     r.agent_def.permission = list(r.agent_def.permission)  # Deep copy the mutable list
 
-    original_model = getattr(r.last_user, "model", None)
-    primary = not r.session.parent_id and r.agent_def.mode != "subagent"
-    retry_model = r.retry_choice.get("model") if primary and r.retry_choice.get("message_id") == r.last_user.id else None
-    r.step_request.variant = None
-    if not retry_model or retry_model == original_model:
-        r.step_request.variant = getattr(r.last_user, "variant", None) or getattr(r.session, "variant", None)
-
-    step_model = resolve_step_model(
-        agent_model=r.agent_def.model,
-        message_model=original_model,
-        session_model=r.session_model_id,
-        config=r.config,
-        context=f"session {r.session_id} step {r.step + 1} agent {r.agent_name}",
-        primary=primary,
-        regeneration_model=retry_model,
-    )
-    r.model_id = step_model.model_id
-    if step_model.replaced_from:
-        log.warning(
-            "Step model %r from %s is unavailable; using %r",
-            step_model.replaced_from,
-            step_model.source,
-            r.model_id,
-        )
-
-    if r.step_request.compaction_pending and getattr(r.step_request.compaction_pending[0], "model", None):
-        r.model_id, _ = resolve_model(r.step_request.compaction_pending[0].model, r.config)
+    r.step_request.variant = PRODUCT_CHAT_VARIANT
 
     r.step += 1
     if r.step_trace_scope is not None:
@@ -1634,7 +1573,9 @@ async def _size_step_request(r: _Run) -> "_StepFlow | None":
     r.request_prefix = RequestPrefix(
         system=copy.deepcopy(request_material.system), tools=r.provider_step.tools,
         variant=r.ctx.model_variant, cache_key=cache_key, native_plan=copy.deepcopy(r.provider_step.native_plan),
-        binding_digest=r.provider_step.binding.provider_digest, tool_choice="required" if r.provider_step.structured is not None else None,
+        binding_digest=r.provider_step.binding.provider_digest,
+        tool_choice="required" if (r.provider_step.structured is not None
+                                   or getattr(r.provider_step.catalogue.scope.workflow, "requires_tool", False)) else None,
     )
 
     # Price the complete request after reminders, images and tool
@@ -2151,6 +2092,7 @@ async def _close_failed_step(r: _Run) -> "_StepFlow | None":
             start_snapshot=r.step_start.snapshot,
             duration=time.monotonic() - provider_step.started_at,
             usage=provider_step.result.usage,
+            error_details=provider_step.result.error_details,
             code=r.main_budget.error["code"] if r.main_budget is not None and r.main_budget.error else
                 provider_step.error["code"] if provider_step.error is not None else
                 provider_step.result.error_code or ("LLM_UNAVAILABLE" if exhausted else "LLM_ERROR"),

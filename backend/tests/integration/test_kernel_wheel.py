@@ -60,10 +60,10 @@ def _verify_install(installed):
     ):
         assert getattr(legacy, name) is getattr(video, name)
 
-    bundle = installed / ".openbox" / "skills" / "comfyui-h3"
-    notes = _host_bundle_note("comfyui-h3", str(bundle))
+    bundle = installed / ".openbox" / "skills" / "minimax-h3"
+    notes = _host_bundle_note("minimax-h3", str(bundle))
     assert (bundle / "SKILL.md").read_text(encoding="utf-8").strip()
-    for reference in ("prompt-writing.md", "api.md"):
+    for reference in ("prompt-writing.md", "comfyui-api.md"):
         assert (bundle / "references" / reference).read_text(encoding="utf-8") in notes
     from video.providers import comfyui
 

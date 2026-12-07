@@ -11,6 +11,7 @@ from auth.workspace import get_workspace
 from pydantic import BaseModel
 
 from video.catalog import model_options as _video_models, tier_options
+from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_TIER, PRODUCT_CHAT_TIERS, PRODUCT_CHAT_VARIANT
 from core.log import create_logger
 
 log = create_logger("api.metadata")
@@ -71,8 +72,8 @@ async def get_config():
 
     return {
         "models": models,
-        "default_model": config.model,
-        "image_providers": image_options(config),
+        "default_model": PRODUCT_CHAT_MODEL,
+        "image_providers": image_options(),
         "default_agent": default_agent_name(),
         "video_models": _video_models(config),
         "default_video_model": config.video_generation.model,
@@ -108,71 +109,33 @@ def _compaction_policy(model_id: str, variants: list[str]) -> dict:
 
 
 def _chat_models(config, *, context_limit, supports_vision) -> list[dict]:
-    """Frontend chat-model catalogue with route-owned reasoning controls."""
-
-    from agent.model.llm import reasoning_profile, request_output_tokens
-
-    # max_tokens is the per-response cap actually sent (catalogue value
-    # clamped to the built-in allowance), not the raw catalogue field.
-    declared = list(config.models or [])
-    if not declared:
-        profile = reasoning_profile(config.model)
-        return [{
-            "id": config.model,
-            "name": config.model.split("/")[-1],
-            "provider": config.model.split("/")[0] if "/" in config.model else "",
-            "max_tokens": request_output_tokens(config.model),
-            "context_limit": context_limit(config.model),
-            "vision": supports_vision(config.model),
-            "variants": list(profile.variants),
-            "default_variant": profile.default_variant,
-        }]
-
-    rows = []
-    for model in declared:
-        profile = reasoning_profile(model.id)
-        rows.append({
-            "id": model.id,
-            "name": model.name or model.id.split("/")[-1],
-            "provider": model.provider or (model.id.split("/")[0] if "/" in model.id else ""),
-            "max_tokens": request_output_tokens(model.id),
-            "context_limit": context_limit(model.id),
-            "vision": supports_vision(model.id),
-            "variants": list(profile.variants),
-            "default_variant": profile.default_variant,
-        })
-    return rows
+    """Publish the fixed chat route for clients that read the model catalogue."""
+    from agent.model.llm import request_output_tokens
+    _, model_id, variant, _, _ = PRODUCT_CHAT_TIERS[0]
+    provider, name = model_id.split("/", 1)
+    declared = next((model for model in config.models if model.id == model_id), None)
+    return [{
+        "id": model_id,
+        "name": (declared and declared.name) or name,
+        "provider": (declared and declared.provider) or provider,
+        "max_tokens": request_output_tokens(model_id),
+        "context_limit": context_limit(model_id),
+        "vision": supports_vision(model_id),
+        "variants": [variant],
+        "default_variant": variant,
+    }]
 
 
 def _model_tiers(config) -> dict:
-    """Composer tier presets, resolved to what the picker can actually send.
-
-    The chat variant is checked against the model's reasoning profile here
-    rather than in the config validator, because the profile lives with the
-    LLM adapter. A variant the model does not accept is dropped to "model
-    default" with a warning: a tier must never advertise a strength the
-    prompt route would then refuse.
-    """
-    from agent.model.llm import validate_reasoning_variant
+    """Composer tier metadata with current billing prices."""
     from billing.pricing import catalogue, quote
 
     rates = catalogue()
 
-    chat = []
-    for row in config.model_tiers.chat:
-        variant = row.variant
-        if variant is not None:
-            try:
-                variant = validate_reasoning_variant(row.model, variant)
-            except ValueError as exc:
-                log.warning("model_tiers.chat[%s]: %s; using the model default", row.tier, exc)
-                variant = None
-        item = {"tier": row.tier, "model": row.model, "variant": variant}
-        if config.model_tiers.product_chat:
-            item["prices"] = quote(row.model, {"input": 0, "output": 0}, rates=rates).snapshot.get(
-                "credits_per_million", {})
-        chat.append(item)
-    return {"chat": chat, "video": tier_options(config, rates=rates), **({"product_chat": True} if config.model_tiers.product_chat else {}),
+    chat = [{"tier": PRODUCT_CHAT_TIER, "model": PRODUCT_CHAT_MODEL, "variant": PRODUCT_CHAT_VARIANT,
+             "prices": quote(PRODUCT_CHAT_MODEL, {"input": 0, "output": 0}, rates=rates).snapshot.get(
+                 "credits_per_million", {})}]
+    return {"chat": chat, "video": tier_options(config, rates=rates), "product_chat": True,
             **({"product_video": True} if config.model_tiers.product_video else {})}
 
 

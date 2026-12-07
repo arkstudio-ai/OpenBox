@@ -67,6 +67,26 @@ it("opens the project brief from the project's menu", async () => {
   expect(screen.queryByRole("menu")).toBeNull()
 })
 
+it("waits for confirmation and keeps the dialog open when project deletion fails", async () => {
+  const remove = vi.spyOn(http, "delete").mockRejectedValueOnce(new Error("Desktop unavailable"))
+    .mockResolvedValueOnce({ ok: true, directory: "deleted" })
+  mount()
+  fireEvent.mouseEnter(screen.getAllByRole("button", { name: "Plans" })[0].parentElement!)
+  fireEvent.click(screen.getByRole("button", { name: "common:action.more" }))
+  fireEvent.click(screen.getByRole("menuitem", { name: "deleteProject" }))
+
+  const dialog = within(screen.getByRole("dialog"))
+  expect(dialog.getByText("delBody")).toBeTruthy()
+  expect(remove).not.toHaveBeenCalled()
+  const confirm = dialog.getByRole("button", { name: "common:action.delete" }) as HTMLButtonElement
+  fireEvent.click(confirm)
+  await waitFor(() => expect(remove).toHaveBeenCalledTimes(1))
+  await waitFor(() => expect(confirm.disabled).toBe(false))
+  fireEvent.click(confirm)
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(remove).toHaveBeenCalledWith("/api/agent/project/p1?permanent=true")
+})
+
 it("renames the chosen conversation with a trimmed title", async () => {
   const patch = vi.spyOn(http, "patch").mockResolvedValue({ ...session, title: "Weekend" })
   mount()

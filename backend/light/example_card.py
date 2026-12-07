@@ -154,14 +154,10 @@ def frame_times(duration: float, marks: list[float] | tuple[float, ...] = ()) ->
     return sorted(kept)
 
 
-def card_model(config) -> str:
-    """The deployment's default chat model when it reads pictures, else the one the captions use."""
-    from agent.model.resolve import is_available
-    from agent.vision import supports_vision
+def card_model() -> str:
+    """Use the global chat model for shared library cards."""
     from assets.descriptions import caption_model
-    if config.model and is_available(config.model, config) and supports_vision(config.model):
-        return config.model
-    return caption_model(config)
+    return caption_model()
 
 
 async def _fetch(client, url: str) -> str | None:
@@ -242,13 +238,12 @@ def _facts(row) -> list[str]:
 async def read(row, ctx, *, edit_sheet: dict | None = None) -> dict:
     """Have the model look at the piece and the recipe: ``{card, meta}``; raises when it cannot."""
     from agent.model.llm import reasoning_profile, stream_llm
-    from core.config import get_config
     from light import example_look, examples
     what = kind(row)
     output = examples._shown_output(row)
     if what is None or output is None:
         raise ValueError("example has no piece to read")
-    model = card_model(get_config())
+    model = card_model()
     variants = reasoning_profile(model).variants
     variant = next((value for value in ("high", "medium", "low") if value in variants), None)
     lines, started = _facts(row), time.monotonic()

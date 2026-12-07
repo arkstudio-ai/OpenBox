@@ -80,6 +80,7 @@ async def test_new_request_excludes_previous_image_before_and_after_settlement(
     from types import SimpleNamespace
     from api.v1 import messages
     from billing import credit_cap, image_charges, media
+    from billing.denomination import video_ratio
     from db.models.billing import UsageEvent
 
     monkeypatch.setenv("BILLING_MODE", "shadow")
@@ -90,7 +91,7 @@ async def test_new_request_excludes_previous_image_before_and_after_settlement(
         public = await _session(http)
         sid = internal_id(public, "session")
         ctx = SimpleNamespace(workspace_id=wid, user_id=uid, session_id=sid)
-        price = media.quote_image("gpt-image-2", 1).credits
+        price = media.quote_image("gpt-image-2", 1).credits / video_ratio()
         await credit_cap.set_cap(sid, price * 2)
 
         async def charge(key):

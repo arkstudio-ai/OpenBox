@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect } from "react"
-import { http } from "./http"
+import { ApiError, http } from "./http"
 import { useAuthStore } from "./auth-store"
 import { useWorkspaceStore } from "./workspace-store"
 
@@ -8,6 +8,12 @@ export interface CreditBalance {
   workspace_id: string
   balance: string
   mode: "off" | "shadow" | "enforce"
+  gpt_quota?: GptQuota
+}
+
+export interface GptQuota {
+  used_percent: number
+  reset_at: string | null
 }
 
 export interface BillingSummary {
@@ -122,8 +128,9 @@ export interface PaymentProvider {
 export type BillingCycle = "monthly" | "yearly"
 export interface BillingPlan {
   id: "free" | "pro" | "max"
-  prices_fen: Record<BillingCycle, number>
+  prices_fen: { monthly: number; yearly?: number }
   credits: string
+  signup_gift_credits?: string
   credit_period: "weekly" | "monthly"
   recommended: boolean
 }
@@ -131,7 +138,7 @@ export interface TopupRules {
   min_amount_fen: number
   max_amount_fen: number
   presets_fen: number[]
-  credits_per_yuan: "1"
+  credits_per_yuan: string
 }
 export interface BillingPlans {
   version: string
@@ -151,12 +158,32 @@ export interface BillingSubscription extends SubscriptionTerm {
   next_grant_at: string
   topup_allowed: boolean
   can_manage: boolean
+  upgrade_to_max?: boolean
   queued: SubscriptionTerm[]
 }
-export type CreatePaymentOrder = { provider: string; request_key: string } & (
+export type CheckoutProduct = { provider: string; coupon_code?: string } & (
   | { kind?: "topup"; amount_fen: number }
-  | { kind: "subscription"; plan_id: "pro" | "max"; cycle: BillingCycle }
+  | { kind: "subscription"; plan_id: "pro" | "max"; cycle: "monthly"; upgrade?: boolean }
 )
+
+export type CreatePaymentOrder = CheckoutProduct & { request_key: string; expected_amount_fen?: number }
+
+export interface PaymentQuote {
+  amount_fen: number
+  list_price_fen: number
+  upgrade?: boolean
+}
+
+export function usePaymentQuote(body: CheckoutProduct | null) {
+  const scope = useBillingScope()
+  return useQuery({
+    queryKey: [...scope.key, "quote", body],
+    enabled: scope.enabled && body !== null,
+    retry: false,
+    queryFn: ({ signal }) =>
+      http.post<PaymentQuote>("/api/billing/quote", body, { ...scope.options, signal }),
+  })
+}
 
 function useBillingScope() {
   const userId = useAuthStore((s) => s.user?.id)
@@ -241,7 +268,12 @@ export function useCreatePaymentOrder() {
     mutationFn: (body: CreatePaymentOrder) =>
       http.post<PaymentOrder>("/api/billing/orders", body, scope.options),
     // Even a failed response may have persisted an order that can be resumed.
-    onSettled: () => void client.invalidateQueries({ queryKey: [...scope.key, "orders"] }),
+    onSettled: (_data, error) => {
+      void client.invalidateQueries({ queryKey: [...scope.key, "orders"] })
+      if (error instanceof ApiError && error.code === "PAYMENT_PRICE_CHANGED") {
+        void client.invalidateQueries({ queryKey: [...scope.key, "quote"] })
+      }
+    },
   })
 }
 

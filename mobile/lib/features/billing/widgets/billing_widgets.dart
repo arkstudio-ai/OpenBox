@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/appearance/type_scale.dart';
 import '../../../shared/i18n/i18n.dart';
+import '../../../shared/models/billing.dart';
 import '../../../shared/utils/format.dart';
+import 'credit_status.dart';
 
 class BillingCard extends StatelessWidget {
   const BillingCard({
@@ -33,9 +35,17 @@ class BillingCard extends StatelessWidget {
 }
 
 class CreditBalanceCard extends StatelessWidget {
-  const CreditBalanceCard({super.key, this.balance, this.footer});
+  const CreditBalanceCard({
+    super.key,
+    this.balance,
+    this.quota,
+    this.mode,
+    this.footer,
+  });
 
   final String? balance;
+  final GptQuota? quota;
+  final String? mode;
   final Widget? footer;
 
   @override
@@ -69,6 +79,10 @@ class CreditBalanceCard extends StatelessWidget {
               ),
             ],
           ),
+          if (quota case final value?) ...[
+            const SizedBox(height: 12),
+            GptQuotaStatus(quota: value, mode: mode),
+          ],
           if (footer != null) ...[
             const SizedBox(height: 15),
             Divider(height: 1, color: tokens.hair),

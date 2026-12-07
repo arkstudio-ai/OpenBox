@@ -1645,11 +1645,14 @@ async def _on_step_error(s: _Step, e: Exception, *, interrupted: bool = False) -
         # A transient provider failure after output began: the raw SDK
         # text ("litellm.ServiceUnavailableError: ...") stays in the log.
         public_message = STREAM_INTERRUPTED_MESSAGE
-    s.assistant_info.error = {"message": public_message, **({"code": error_code} if error_code else {})}
+    details = getattr(e, "public_details", {})
+    details = details if isinstance(details, dict) else {}
+    s.assistant_info.error = {**details, "message": public_message, **({"code": error_code} if error_code else {})}
     await _persist_message(s, s.assistant_info, user_id=s.user_id)
     return StepResult(
         outcome=StepOutcome.ERROR,
         error=public_message,
+        error_details=details,
         error_code=error_code,
         usage=s.finish_event.get("usage") or {},
         duration=time.time() - s.step_start_time,

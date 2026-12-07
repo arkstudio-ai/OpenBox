@@ -81,8 +81,8 @@
     "step": 1,
     "input_tokens": 1200,
     "output_tokens": 40,
-    "cost": 0.00128,
-    "credits": "0.001280000000",
+    "cost": 0.0,
+    "credits": null,
     "duration": "<n>",
     "snapshot": null
    }
@@ -126,8 +126,8 @@
     "step": 2,
     "input_tokens": 1200,
     "output_tokens": 40,
-    "cost": 0.00128,
-    "credits": "0.001280000000",
+    "cost": 0.0,
+    "credits": null,
     "duration": "<n>",
     "snapshot": null
    }
@@ -174,8 +174,8 @@
     "step": 3,
     "input_tokens": 1200,
     "output_tokens": 40,
-    "cost": 0.00128,
-    "credits": "0.001280000000",
+    "cost": 0.0,
+    "credits": null,
     "duration": "<n>",
     "snapshot": null
    }
@@ -210,8 +210,8 @@
     "step": 4,
     "input_tokens": 1200,
     "output_tokens": 40,
-    "cost": 0.00128,
-    "credits": "0.001280000000",
+    "cost": 0.0,
+    "credits": null,
     "duration": "<n>",
     "snapshot": null
    }

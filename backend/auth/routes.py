@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request, Response, Depends
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from auth.jwt import create_access_token, create_refresh_token, decode_refresh_token, init_auth
 from auth.password import hash_password, verify_password, validate_password_strength
@@ -35,7 +35,12 @@ def init_auth_routes(cache):
 
 # ── Request/Response models ──
 
-class RegisterRequest(BaseModel):
+class SignupAttribution(BaseModel):
+    coupon_code: str | None = Field(default=None, max_length=64)
+    reseller_referral: str | None = Field(default=None, max_length=2048)
+
+
+class RegisterRequest(SignupAttribution):
     #: Optional for an e-mail sign-up (``core/client_region.py``): the account
     #: name is then derived from the address.
     username: str | None = None
@@ -50,12 +55,12 @@ class LoginRequest(BaseModel):
 class ExtensionAuthRequest(BaseModel):
     refresh_token: str
 
-class LogtoExchangeRequest(BaseModel):
+class LogtoExchangeRequest(SignupAttribution):
     code: str
     code_verifier: str
     redirect_uri: str | None = None
 
-class LogtoIdTokenRequest(BaseModel):
+class LogtoIdTokenRequest(SignupAttribution):
     id_token: str
 
 class TicketBody(BaseModel):
@@ -72,7 +77,7 @@ class TokenResponse(BaseModel):
 class PreferencesUpdate(BaseModel):
     theme: str | None = None
     default_model: str | None = None
-    image_generation_provider: Literal["default", "runninghub"] | None = None
+    image_generation_provider: str | None = None
     default_agent: str | None = None
     default_variant: str | None = None
     sidebar_open: bool | None = None
@@ -203,6 +208,7 @@ async def register(body: RegisterRequest, request: Request, response: Response):
 
     created = await _user_repo.create(
         id=user_id, username=username, password_hash=hashed, email=email, ui_mode=NEW_USER_MODE,
+        **body.model_dump(include={"coupon_code", "reseller_referral"}, exclude_none=True),
     )
     from billing.signup_gift import grant_signup_gift_safely
     await grant_signup_gift_safely(created.get("default_workspace_id"), user_id)
@@ -378,7 +384,8 @@ async def logto_exchange(body: LogtoExchangeRequest, request: Request, response:
         log.warning(f"Logto sign-in rejected from {ip}: {e}")
         raise HTTPException(status_code=401, detail=str(e))
 
-    return await _sign_in_logto_identity(claims, request, response)
+    return await _sign_in_logto_identity(claims, request, response,
+        **body.model_dump(include={"coupon_code", "reseller_referral"}, exclude_none=True))
 
 
 @router.post("/logto/id-token", response_model=TokenResponse)
@@ -406,11 +413,13 @@ async def logto_id_token(body: LogtoIdTokenRequest, request: Request, response: 
         log.warning(f"Logto sign-in rejected from {ip}: {e}")
         raise HTTPException(status_code=401, detail=str(e))
 
-    return await _sign_in_logto_identity(claims, request, response, native=True)
+    return await _sign_in_logto_identity(claims, request, response, native=True,
+        **body.model_dump(include={"coupon_code", "reseller_referral"}, exclude_none=True))
 
 
 async def _sign_in_logto_identity(
-    claims: dict, request: Request, response: Response, *, native: bool = False
+    claims: dict, request: Request, response: Response, *, native: bool = False,
+    coupon_code: str | None = None, reseller_referral: str | None = None,
 ) -> TokenResponse:
     """Verified Logto claims in, an OpenBox session out.
 
@@ -441,6 +450,8 @@ async def _sign_in_logto_identity(
             id=user_id, username=username, password_hash=None, email=email,
             oauth_provider=PROVIDER, oauth_id=subject, avatar_url=avatar, ui_mode=NEW_USER_MODE,
             phone_number=phone_number,
+            **({"coupon_code": coupon_code} if coupon_code else {}),
+            **({"reseller_referral": reseller_referral} if reseller_referral else {}),
         )
         from billing.signup_gift import grant_signup_gift_safely
         await grant_signup_gift_safely(created.get("default_workspace_id"), user_id)
@@ -578,25 +589,19 @@ async def get_me(current_user: dict = Depends(get_current_user)):
 @router.get("/me/preferences")
 async def get_preferences(current_user: dict = Depends(get_current_user)):
     prefs = await _pref_repo.get(current_user["user_id"])
-    return prefs or {}
+    return _effective_preferences(prefs or {})
 
 
 @router.put("/me/preferences")
 async def update_preferences(body: PreferencesUpdate, current_user: dict = Depends(get_current_user)):
-    fields = {k: v for k, v in body.model_dump().items() if v is not None}
+    from image.preferences import KEY
+
+    fields = body.model_dump(exclude_none=True, exclude={"default_model", "default_variant", KEY})
     # Portrait object references can only be written by the bounded avatar
     # upload endpoint, never supplied through arbitrary preference JSON.
     if isinstance(fields.get("extra"), dict):
-        fields["extra"].pop("assistant_companion", None)
-    from image.preferences import KEY, options
-    from core.config import get_config
-    chosen = fields.pop(KEY, None)
-    if chosen is None and KEY in (fields.get("extra") or {}):
-        chosen = fields["extra"][KEY]
-    if chosen is not None:
-        if not any(item["id"] == chosen and item["available"] for item in options(get_config())):
-            raise HTTPException(status_code=400, detail="Image provider is not configured or unavailable")
-        fields["extra"] = {**(fields.get("extra") or {}), KEY: chosen}
+        for key in ("assistant_companion", "default_model", "default_variant", KEY):
+            fields["extra"].pop(key, None)
     from core.ui_language import PREFERENCE_KEY as LANG_KEY, is_language
     lang = fields.pop("ui_language", None)
     if lang is None and LANG_KEY in (fields.get("extra") or {}):
@@ -609,7 +614,20 @@ async def update_preferences(body: PreferencesUpdate, current_user: dict = Depen
     zone = (fields.get("extra") or {}).get(TIMEZONE_KEY)
     if zone is not None and valid_timezone(zone) is None:
         raise HTTPException(status_code=400, detail="Unknown IANA time zone")
-    result = await _pref_repo.upsert(current_user["user_id"], **fields)
+    user_id = current_user["user_id"]
+    result = await _pref_repo.upsert(user_id, **fields) if fields else await _pref_repo.get(user_id)
+    return _effective_preferences(result or {})
+
+
+def _effective_preferences(prefs: dict) -> dict:
+    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+    from image.preferences import DEFAULT_PROVIDER, KEY
+
+    result = {**prefs, "default_model": PRODUCT_CHAT_MODEL, "default_variant": PRODUCT_CHAT_VARIANT,
+              KEY: DEFAULT_PROVIDER}
+    if isinstance(prefs.get("extra"), dict):
+        result["extra"] = {key: value for key, value in prefs["extra"].items()
+                           if key not in ("default_model", "default_variant", KEY)}
     return result
 
 

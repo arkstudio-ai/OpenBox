@@ -35,9 +35,13 @@ function standaloneSegment(group: ArtifactGroup): boolean {
   )
 }
 
-function deliveredCopy(group: ArtifactGroup, segment: ArtifactGroup): boolean {
+export function isSharedVideoCopy(group: ArtifactGroup, segment: ArtifactGroup): boolean {
   const tool = group.sourceTool
-  if (group.artifactKind !== "shared_file" || group.role !== "result" || group.order <= segment.order)
+  if (
+    segment.artifactKind !== "video_segment" ||
+    (group.artifactKind !== "shared_file" && group.artifactKind !== "video_final") ||
+    group.order <= segment.order
+  )
     return false
   if (
     tool?.tool !== "share_file" ||
@@ -52,7 +56,12 @@ function deliveredCopy(group: ArtifactGroup, segment: ArtifactGroup): boolean {
   // share_file can re-upload the same output under a new asset ID. Match the
   // recorded workspace path, never a basename or a guessed "final" filename.
   return group.parts.every(
-    (part) => sourceAssets.has(part.asset_id) || (Boolean(workspacePath) && part.path === workspacePath),
+    (part) => sourceAssets.has(part.asset_id) ||
+      (Boolean(workspacePath) && (
+        part.path === workspacePath ||
+        (tool.input?.file_path === workspacePath && tool.metadata?.asset_id === part.asset_id &&
+          tool.metadata?.path === part.path)
+      )),
   )
 }
 
@@ -61,11 +70,20 @@ function deliveredCopy(group: ArtifactGroup, segment: ArtifactGroup): boolean {
  * result attachment is not sufficient evidence of final delivery. Explicit
  * video_final/role=final artifacts keep their immediate streaming behaviour. */
 export function resolveDirectVideoDelivery(groups: ArtifactGroup[], completed: boolean): ArtifactGroup[] {
-  if (!completed || groups.some(isFinalVideoArtifact)) return groups
-  const segments = groups.filter((group) => group.artifactKind === "video_segment")
-  if (segments.length !== 1 || !standaloneSegment(segments[0])) return groups
-  const delivery = groups.filter((group) => deliveredCopy(group, segments[0])).at(-1)
+  if (!completed) return groups
+  const segments = groups.filter((group) => group.artifactKind === "video_segment" && standaloneSegment(group))
+  if (!segments.length) return groups
+  const finalAssets = new Set(groups.filter(isFinalVideoArtifact).flatMap((group) => group.parts.map((part) => part.asset_id)))
+  const latestBySegment = new Map<string, ArtifactGroup>()
+  for (const group of groups) {
+    if (group.role !== "result" || group.artifactKind !== "shared_file") continue
+    const sources = segments.filter((segment) => isSharedVideoCopy(group, segment))
+    if (sources.length === 1 && !sources[0].parts.some((part) => finalAssets.has(part.asset_id))) {
+      latestBySegment.set(sources[0].id, group)
+    }
+  }
+  const deliveries = new Set(latestBySegment.values())
   return groups.map((group) =>
-    group === delivery ? { ...group, artifactKind: "video_final", role: "final" } : group,
+    deliveries.has(group) ? { ...group, artifactKind: "video_final", role: "final" } : group,
   )
 }

@@ -43,6 +43,7 @@ class StepResult:
     #: A stable code carried by the failing exception (``AssistantError``,
     #: ``RuntimePreparationUncertain``); the loop prefers it to ``LLM_ERROR``.
     error_code: str | None = None
+    error_details: dict = field(default_factory=dict)
     error: str | None = None
     duration: float = 0.0
     #: The reply stopped at the provider's output limit and was kept, marked

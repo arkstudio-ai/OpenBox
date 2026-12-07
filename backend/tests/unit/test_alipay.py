@@ -25,6 +25,9 @@ from db.models.billing import CreditBalance, CreditLedger, PaymentOrder
 from db.repository.user_repo import PgUserRepo
 
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 @pytest.fixture
 def alipay(monkeypatch, tmp_path):
     app_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -188,10 +191,9 @@ async def subscribe(payer, plan="pro"):
 
 
 @pytest.mark.parametrize("plan_id", ["pro", "max"])
-@pytest.mark.parametrize("cycle", ["monthly", "yearly"])
-async def test_all_plan_checkouts_sign_exact_ten_fen_for_web_and_app(alipay, payer, plan_id, cycle):
+async def test_monthly_plan_checkouts_sign_exact_ten_fen_for_web_and_app(alipay, payer, plan_id):
     order = await create_order(workspace_id=payer.user["default_workspace_id"], user_id=payer.user["id"],
-        provider_name="alipay", request_key=uuid4().hex, kind="subscription", plan_id=plan_id, cycle=cycle)
+        provider_name="alipay", request_key=uuid4().hex, kind="subscription", plan_id=plan_id, cycle="monthly")
     assert order["amount_fen"] == 10
     web_params = dict(parse_qsl(urlsplit(order["checkout_url"]).query))
     app_checkout = await payer.client.post(f"/api/billing/orders/{order['id']}/app-checkout")
@@ -224,7 +226,7 @@ async def test_native_webhook_returns_plain_success_only_after_exact_once_credit
     assert (await payer.client.post(callback, content=alipay.notify(next_order["id"]), headers=headers)).status_code == 409
     async with get_db_session() as db:
         ws = payer.user["default_workspace_id"]
-        assert (await db.get(CreditBalance, ws)).balance == 280
+        assert (await db.get(CreditBalance, (ws, "video"))).balance == 280
         assert await db.scalar(select(func.count()).select_from(CreditLedger).where(CreditLedger.workspace_id == ws)) == 1
     assert (await payer.client.get("/api/billing/subscription")).json()["plan_id"] == "pro"
 
@@ -251,7 +253,7 @@ async def test_unpaid_notification_does_not_activate_a_plan(alipay, payer):
     assert response.text == "success"
     async with get_db_session() as db:
         assert (await db.get(PaymentOrder, order["id"])).status == "pending"
-        assert (await db.get(CreditBalance, payer.user["default_workspace_id"])).balance == 0
+        assert (await db.get(CreditBalance, (payer.user["default_workspace_id"], "video"))).balance == 0
 
 
 @pytest.mark.parametrize("confirmation_mode", ["callback", "query"])
@@ -282,7 +284,7 @@ async def test_recovery_query_settles_once_and_rejects_other_payers(alipay, paye
         assert (await payer.client.post(route)).json()["status"] == "paid"
     assert calls == [order["id"]]
     async with get_db_session() as db:
-        assert (await db.get(CreditBalance, payer.user["default_workspace_id"])).balance == 280
+        assert (await db.get(CreditBalance, (payer.user["default_workspace_id"], "video"))).balance == 280
 
 
 async def test_checkout_refresh_keeps_original_order_and_price_snapshot(alipay, payer, monkeypatch):
@@ -320,7 +322,7 @@ async def test_query_mode_needs_no_public_url_and_unpaid_order_cannot_activate_p
     monkeypatch.setattr(AlipayPaymentProvider, "query_payment", query)
     assert (await payer.client.post(f"/api/billing/orders/{order['id']}/refresh")).json()["status"] == "pending"
     async with get_db_session() as db:
-        assert (await db.get(CreditBalance, payer.user["default_workspace_id"])).balance == 0
+        assert (await db.get(CreditBalance, (payer.user["default_workspace_id"], "video"))).balance == 0
         assert (await db.get(PaymentOrder, order["id"])).status == "pending"
 
 
@@ -347,7 +349,7 @@ async def test_closed_order_cannot_resume_and_paid_receipt_wins_over_delayed_clo
     assert view["status"] == "cancelled" and view["checkout_url"] is None
     assert (await payer.client.post(f"/api/billing/orders/{order['id']}/checkout")).status_code == 409
     async with get_db_session() as db:
-        assert (await db.get(CreditBalance, payer.user["default_workspace_id"])).balance == 0
+        assert (await db.get(CreditBalance, (payer.user["default_workspace_id"], "video"))).balance == 0
         assert await db.scalar(select(func.count()).select_from(CreditLedger).where(CreditLedger.reference_id == order["id"])) == 0
     # Authenticated payment evidence wins if notifications arrive out of order.
     assert (await payer.client.post(route, content=alipay.notify(order["id"]), headers=headers)).text == "success"
@@ -355,7 +357,7 @@ async def test_closed_order_cannot_resume_and_paid_receipt_wins_over_delayed_clo
     view = (await payer.client.get(f"/api/billing/orders/{order['id']}")).json()
     assert view["status"] == "paid" and view["checkout_url"] is None
     async with get_db_session() as db:
-        assert (await db.get(CreditBalance, payer.user["default_workspace_id"])).balance == 280
+        assert (await db.get(CreditBalance, (payer.user["default_workspace_id"], "video"))).balance == 280
 
 
 async def test_closed_query_updates_order_status_without_crediting(alipay, payer, monkeypatch):
@@ -369,7 +371,7 @@ async def test_closed_query_updates_order_status_without_crediting(alipay, payer
     result = await payer.client.post(f"/api/billing/orders/{order['id']}/refresh")
     assert result.json()["status"] == "cancelled" and result.json()["checkout_url"] is None
     async with get_db_session() as db:
-        assert (await db.get(CreditBalance, payer.user["default_workspace_id"])).balance == 0
+        assert (await db.get(CreditBalance, (payer.user["default_workspace_id"], "video"))).balance == 0
 
 
 async def test_order_filters_combine_status_channel_id_and_local_dates_with_pagination(alipay, payer):
@@ -427,6 +429,40 @@ async def test_close_distinguishes_uncreated_trades_and_rejects_tampered_respons
     assert await alipay.adapter.close_payment("pay-test", 10) == TradeNotCreated("pay-test")
 
 
+async def test_refund_signs_exact_amount_and_verifies_the_matching_request(alipay, monkeypatch):
+    sent = []
+    returned_key = "refund-fixture"
+
+    def handler(request):
+        params = {**dict(request.url.params), **dict(parse_qsl(request.content.decode()))}
+        verify_request(alipay, params)
+        details = json.loads(params["biz_content"])
+        sent.append((params["method"], details))
+        fields = {"trade_no": "payment-confirmed"}
+        if params["method"] == "alipay.trade.refund":
+            return httpx.Response(200, content=alipay.response(
+                method="refund", fund_change="N", refund_fee="249.50", **fields,
+            ))
+        return httpx.Response(200, content=alipay.response(
+            method="fastpay_refund_query", out_request_no=returned_key, refund_status="REFUND_SUCCESS",
+            refund_amount="249.50", **fields,
+        ))
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs))
+    details = {"order_id": "pay-test", "payment_id": "payment-confirmed",
+               "request_id": "refund-fixture", "amount_fen": 24_950}
+    await alipay.adapter.refund_payment(**details)
+    assert sent == [
+        ("alipay.trade.refund", {"out_trade_no": "pay-test", "out_request_no": "refund-fixture", "refund_amount": "249.50"}),
+        ("alipay.trade.fastpay.refund.query", {"out_trade_no": "pay-test", "out_request_no": "refund-fixture"}),
+    ]
+    returned_key = "other-refund"
+    with pytest.raises(BillingError) as refused:
+        await alipay.adapter.query_refund(**details)
+    assert refused.value.code == "PAYMENT_INVALID_RECEIPT"
+
+
 @pytest.mark.parametrize("outcome", ["cancelled", "paid_before_close", "paid_during_close", "close_timeout", "wrong_order"])
 async def test_cancel_checks_actual_payment_and_never_loses_a_racing_receipt(alipay, payer, monkeypatch, outcome):
     from unittest.mock import AsyncMock
@@ -461,7 +497,7 @@ async def test_cancel_checks_actual_payment_and_never_loses_a_racing_receipt(ali
         assert (await payer.client.post(route)).json()["status"] == expected
     assert close_mock.await_count == (0 if outcome == "paid_before_close" else 1)
     async with get_db_session() as db:
-        assert (await db.get(CreditBalance, payer.user["default_workspace_id"])).balance == (280 if expected == "paid" else 0)
+        assert (await db.get(CreditBalance, (payer.user["default_workspace_id"], "video"))).balance == (280 if expected == "paid" else 0)
 
 
 async def test_continue_checks_gateway_before_returning_a_checkout(alipay, payer, monkeypatch):
@@ -519,7 +555,7 @@ async def test_realistic_uncreated_legacy_order_can_cancel_without_a_gateway_tra
     assert listing["items"][0]["id"] == order["id"]
     assert (await payer.client.get("/api/billing/orders", params={"status": "pending"})).json()["total"] == 0
     async with get_db_session() as db:
-        assert (await db.get(CreditBalance, payer.user["default_workspace_id"])).balance == 0
+        assert (await db.get(CreditBalance, (payer.user["default_workspace_id"], "video"))).balance == 0
         assert await db.scalar(select(func.count()).select_from(CreditLedger).where(CreditLedger.reference_id == order["id"])) == 0
 
 
@@ -556,4 +592,4 @@ async def test_cancelled_uncreated_orders_keep_reconciling_late_payments(alipay,
         await payer.client.post(f"/api/billing/orders/{order['id']}/cancel")
         await payer.client.post(f"/api/billing/orders/{order['id']}/refresh")
     async with get_db_session() as db:
-        assert (await db.get(CreditBalance, payer.user["default_workspace_id"])).balance == (280 if is_paid else 0)
+        assert (await db.get(CreditBalance, (payer.user["default_workspace_id"], "video"))).balance == (280 if is_paid else 0)

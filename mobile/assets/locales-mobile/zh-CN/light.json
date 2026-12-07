@@ -277,7 +277,7 @@
       "save": "保存"
     },
     "dishImport": {
-      "visionRequired": "当前聊天模型不支持读图。请在制作设置中切换支持图片输入的聊天模型。",
+      "visionRequired": "当前无法识别图片。你仍可以粘贴文字来导入菜品。",
       "recognitionTimeout": "菜单识别超时，原图已保留。请稍后重试。",
       "title": "批量导入",
       "review": "核对导入结果",
@@ -319,6 +319,9 @@
       "templateKeepCurrent": "保留 {{current}} 秒",
       "templateChooseAnother": "换一个模板",
       "seconds": "{{seconds}} 秒",
+      "sourceRequired": "请将获准使用的原片作为第一个视频素材。",
+      "keepTemplateScript": "保留剧本并制作",
+      "backToScript": "返回修改剧本",
       "templateDuration": "跟随模板",
       "durationWarningTitle": "更改模板时长？",
       "durationWarning": "系统会按新的时长重新安排镜头和旁白，成片节奏可能与模板示例不同。",
@@ -576,6 +579,7 @@
       "lineLength": "第 {{shot}} 段超出镜头时长，缩短后再试听。",
       "lineMismatch": "第 {{shot}} 段和画面或原稿不符，请按素材调整。",
       "planError": "暂时无法整理口播，请重试。",
+      "languageUnavailable": "重录口播支持中文、英文和越南语。请在制作设置中调整产出语言。",
       "providerError": "声音服务暂时无法完成请求，请重试。",
       "previewError": "试听视频未生成，请重试。",
       "confirmError": "请重新试听并确认当前稿件和音色。",

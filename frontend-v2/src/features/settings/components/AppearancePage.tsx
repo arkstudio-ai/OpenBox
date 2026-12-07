@@ -46,6 +46,7 @@ function LangGrid() {
   const labels: Record<AppLanguage, string> = {
     "zh-CN": t("appearance.langZh"),
     "en-US": t("appearance.langEn"),
+    "vi-VN": t("appearance.langVi"),
   }
   return (
     <Section label={t("appearance.language")}>

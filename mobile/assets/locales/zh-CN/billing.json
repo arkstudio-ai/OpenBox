@@ -26,7 +26,11 @@
     "closeOldCashier": "订购已取消，请关闭此前打开的支付宝页面，勿继续付款。"
   },
   "plans": {
-    "title": "积分套餐",
+    "upgradeAction": "立即升级",
+    "upgradeChecking": "正在核对升级价…",
+    "upgradeTotal": "立即升级实付 ¥{{amount}}",
+    "upgradeFailed": "暂时无法核对升级价，请重试。",
+    "title": "会员套餐",
     "names": {
       "free": "免费版",
       "pro": "专业版",
@@ -37,22 +41,16 @@
       "yearly": "年付"
     },
     "per": {
-      "monthly": "/ 月",
-      "yearly": "/ 年"
+      "monthly": "/ 月"
     },
     "allowance": {
-      "weekly": "每周 {{credits}} 积分",
-      "monthly": "每月 {{credits}} 积分"
+      "monthly": "每月 {{credits}} 视频积分"
     },
-    "cycleLabel": "订购周期",
     "current": "当前套餐",
     "recommended": "最受欢迎",
     "activePlan": "当前套餐 · {{name}}",
     "expires": "有效期至 {{date}}",
-    "modelUsage": "可用于模型调用",
-    "weeklyGrant": "按自然周发放额度",
-    "monthlyGrant": "按自然月发放额度",
-    "topupAvailable": "支持额外充值积分",
+    "topupAvailable": "支持额外充值视频积分",
     "topupRequiresPaid": "订购专业版或旗舰版后可额外充值积分。",
     "managerOnly": "仅空间管理员可订购",
     "freeFallback": "付费套餐到期后恢复",
@@ -67,20 +65,48 @@
     "queued": "待生效套餐",
     "scheduled": "{{name}} · {{date}} 起生效",
     "extraCredits": "额外充值",
-    "topupRate": "1 元 = 1 积分",
+    "topupRate": "1 元 = {{rate}} 积分",
     "rulesTitle": "积分订购规则",
     "rules": {
-      "periods": "免费版按北京时间自然周（周一开始），付费版按自然月发放当期积分，每个周期仅发放一次。",
-      "yearly": "年付为一次支付全年费用，积分仍按月发放。支付金额以所选套餐展示为准。",
-      "balance": "当期积分在该周期首次访问或使用时到账，未领取的往期额度不补发；已到账积分可累积使用。",
+      "periods": "免费版在注册及完成全部交付后各发放一次视频积分。付费套餐按付费账期发放视频积分，GPT 额度每周一北京时间 00:00 刷新。",
+      "balance": "已到账的视频积分可累积使用。当期积分在该账期首次访问或使用时到账。",
       "renewal": "套餐采用手动续订，不自动扣款。再次订购会接在已购买的有效期之后生效；到期且未续订时恢复免费版。",
-      "topup": "仅有效的付费套餐支持额外充值，单笔 ¥{{min}}–¥{{max}}。充值按 1 元 = 1 积分到账，不改变套餐与有效期。"
+      "topup": "仅有效的付费套餐支持额外充值，单笔 ¥{{min}}–¥{{max}}。充值按 1 元 = {{rate}} 积分到账，不改变套餐与有效期。"
+    },
+    "signup": "注册即领 {{credits}} 视频积分",
+    "completion": "完成海报、菜单和剪辑交付后加赠 {{credits}} 视频积分",
+    "trialGpt": "含 GPT 试用额度",
+    "weeklyGpt": "GPT 额度每周刷新",
+    "cloudDesktop": "含一台云电脑"
+  },
+  "coupon": {
+    "subscription": "套餐券码",
+    "topup": "充值券码",
+    "openApp": "在应用内打开付款页",
+    "invalid": "请输入有效的券码。",
+    "checking": "正在核对券后价…",
+    "total": "券后实付 ¥{{amount}}",
+    "failed": "暂时无法核对券码，请重试。",
+    "errors": {
+      "UPGRADE_UNAVAILABLE": "当前套餐不符合即时升级条件。",
+      "UPGRADE_IN_PROGRESS": "这份套餐已有待处理的升级订单，请到订单页处理。",
+      "UPGRADE_REFUND_PENDING": "请先完成原套餐的退款核对。",
+      "RESELLER_COUPON_UNAVAILABLE": "券码不存在、未生效或已过期。",
+      "RESELLER_COUPON_WRONG_PRODUCT": "此券不适用于这个商品。",
+      "RESELLER_COUPON_WRONG_RESELLER": "此券只对所属服务商的客户有效。",
+      "RESELLER_COUPON_USED": "此券已使用。",
+      "RESELLER_COUPON_RESERVED": "此券已被其他订单占用。",
+      "RESELLER_COUPON_PRICE_TOO_LOW": "券后价低于最低成交价。",
+      "RESELLER_COUPON_DURATION": "充值券有效期不能超过 30 天。",
+      "RESELLER_COUPON_SALES_LIMIT": "此券超过发券销售的让利上限。",
+      "RESELLER_TOPUP_DISCOUNT_TOO_SMALL": "充值券须至少优惠 5%。",
+      "PAYMENT_PRICE_CHANGED": "价格已变化，请重新核对。"
     }
   },
   "usage": {
     "totalTokens": "累计词元",
     "empty": "还没有模型消耗记录",
-    "balance": "当前空间可用积分",
+    "balance": "当前空间视频积分",
     "points": "{{value}} 积分",
     "totalCredits": "累计消耗积分",
     "details": "消耗明细",
@@ -96,7 +122,7 @@
     "loadError": "积分与用量加载失败",
     "retry": "重试",
     "providerError": "充值渠道加载失败，请刷新后重试。",
-    "topUpPoints": "充值积分",
+    "topUpPoints": "充值金额",
     "paymentChannel": "支付渠道",
     "topUp": "充值",
     "creatingOrder": "创建中…",
@@ -172,6 +198,15 @@
     },
     "kindFilter": "类型",
     "allKinds": "全部类型",
-    "paymentRegionNote": "当前地区暂不支持在线支付，请联系管理员为你开通套餐或充值。"
+    "paymentRegionNote": "当前地区暂不支持在线支付，请联系管理员为你开通套餐或充值。",
+    "videoBalanceShort": "视频积分 {{value}}"
+  },
+  "quota": {
+    "weeklyUsed": "本周 GPT 已用 {{percent}}%",
+    "trialUsed": "GPT 试用已用 {{percent}}%",
+    "reset": "北京时间 {{date}} 重置",
+    "exhausted": "GPT 额度已用完，北京时间 {{date}} 恢复。",
+    "trialExhausted": "GPT 试用额度已用完。",
+    "warning": "GPT 额度已使用 {{percent}}%。"
   }
 }

@@ -50,6 +50,7 @@ QUESTION_TOOL_CONTINUATIONS: dict[str, str] = {
     "example_pick": "question",
     # The same card, filed by the server when the agent went past the step
     # (light.example_gate); `question` above is the third tool it can stand on.
+    "media_template": "question",
     "image_gen": "question",
     "footage_analyze": "question",
 }

@@ -279,7 +279,7 @@
       "save": "Save"
     },
     "dishImport": {
-      "visionRequired": "This chat model cannot read images. Choose a model that supports images in Production settings.",
+      "visionRequired": "Image recognition is unavailable. You can still paste text to import dishes.",
       "recognitionTimeout": "Menu recognition timed out. Your images are kept. Try again shortly.",
       "title": "Import dishes",
       "review": "Review imported dishes",
@@ -321,6 +321,9 @@
       "templateKeepCurrent": "Keep {{current}} seconds",
       "templateChooseAnother": "Choose another template",
       "seconds": "{{seconds}} s",
+      "sourceRequired": "Select the authorized original as the first video material.",
+      "keepTemplateScript": "Keep script and render",
+      "backToScript": "Back to script",
       "templateDuration": "Follow template",
       "durationWarningTitle": "Change template duration?",
       "durationWarning": "Shots and narration will be rearranged for the new duration, and the pacing may differ from the preview.",
@@ -578,6 +581,7 @@
       "lineLength": "Line {{shot}} is too long for its shot. Shorten it and try again.",
       "lineMismatch": "Line {{shot}} conflicts with the footage or transcript. Revise it and try again.",
       "planError": "Couldn't prepare the script. Try again.",
+      "languageUnavailable": "Replacement narration supports Chinese, English and Vietnamese. Change the output language in production settings.",
       "providerError": "The voice service couldn't complete this request. Try again.",
       "previewError": "Couldn't render the preview. Try again.",
       "confirmError": "Preview and confirm the current script and voice.",

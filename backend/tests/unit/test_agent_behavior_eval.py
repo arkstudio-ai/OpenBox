@@ -363,23 +363,20 @@ async def test_assistant_new_conversation_stopped_at_a_card_fails(tmp_path, monk
         assert "('tasks.submit', 'waiting_input')" in verdict.detail and header in verdict.detail
 
 
-def test_evaluation_config_offers_the_evaluated_model(monkeypatch):
-    """The assistant arranges new work with the default task AI only if the catalogue offers it."""
+def test_evaluation_reports_the_route_the_kernel_dispatches(monkeypatch):
     import core.config
     from api.metadata import _chat_models
-    from core.config import ModelConfig, OpenBoxConfig
-    deployed = OpenBoxConfig(model="openai/deployed", models=[ModelConfig(id="openai/deployed"),
-                                                              ModelConfig(id="openai/other")])
+    from core.config import OpenBoxConfig, PRODUCT_CHAT_MODEL
+
+    deployed = OpenBoxConfig(model="openai/old", models=[{"id": "openai/old"}])
     monkeypatch.setattr(core.config, "_config", deployed)
-    config = ev.evaluation_config(ev.EvalOptions(model="openai/evaluated"))
-    assert config.model == "openai/evaluated"
-    assert [entry.id for entry in config.models] == ["openai/evaluated", "openai/deployed", "openai/other"]
-    offered = _chat_models(config, context_limit=lambda _model: 1, supports_vision=lambda _model: False)
-    assert config.model in {row["id"] for row in offered}
-    assert [entry.id for entry in deployed.models] == ["openai/deployed", "openai/other"]  # a copy
-    listed = ev.evaluation_config(ev.EvalOptions(model="openai/other"))
-    assert [entry.id for entry in listed.models] == ["openai/deployed", "openai/other"]
-    assert ev.evaluation_config(ev.EvalOptions(fake_model=True)).models == []
+    with pytest.raises(ValueError, match="cannot evaluate"):
+        ev.evaluation_config(ev.EvalOptions(model="openai/other"))
+    for fake in (True, False):
+        config = ev.evaluation_config(ev.EvalOptions(model=PRODUCT_CHAT_MODEL, fake_model=fake))
+        offered = _chat_models(config, context_limit=lambda _: 1, supports_vision=lambda _: False)
+        assert config.model == PRODUCT_CHAT_MODEL == offered[0]["id"]
+        assert config is not deployed and deployed.model == "openai/old"
 
 
 # -- metrics ------------------------------------------------------------------------

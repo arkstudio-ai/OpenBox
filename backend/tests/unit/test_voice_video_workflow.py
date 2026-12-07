@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 
 from assistant.model_choices import KIND
 from assistant.request_answers import list_waiting
+from core.config import PRODUCT_CHAT_MODEL
 from db.base import get_db_session
 from db.models.agent_inbox import AgentInboxItem
 from db.models.assistant import AssistantTask
@@ -25,6 +26,26 @@ from voice.tools import CallScope, run
 CATALOGUE = {"chat": [{"id": "test/model", "name": "Task AI", "vision": True}],
     "video": [{"id": "MiniMax-H3-Max-Turbo", "name": "MiniMax Turbo", "resolutions": ["768p", "480p"]},
               {"id": "wan3.0", "name": "Wan 3.0", "resolutions": ["720p", "1080p"]}]}
+
+
+async def issue_legacy_model_card(ctx, arguments):
+    """Create the recorded form of a model card issued before this rollout."""
+    from assistant.commands import command_digest
+
+    async def legacy_prepare(call, source, values, *, ask):
+        choices = {"Task AI": {"model": "test/model", "model_confirmed": True}, "取消": None}
+        await q.ask(call.session_id, [q.Question(header="任务 AI 模型", question="选择模型？",
+            options=[q.QuestionOption(label=label) for label in choices])],
+            tool={"callID": call.part_id, "messageID": call.message_id}, user_id=call.user_id,
+            continuation={"kind": "question", KIND: {
+                "digest": command_digest({"input": values, "resolved": values, "field": "model"}),
+                "input": values, "resolved": values, "field": "model", "choices": choices,
+            }})
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("assistant.model_choices.prepare", legacy_prepare)
+        asked, _ = await tool_call(ctx, "tasks.submit", arguments)
+    return asked["suspended"]
 
 
 @pytest.fixture
@@ -62,7 +83,7 @@ async def test_tier_question_is_not_creation_and_answer_binds_exact_model_once(t
             saved = await db.get(Session, receipt["execution_session_id"])
             assert (saved.video_model, saved.video_resolution) == ("MiniMax-H3-Max-Turbo", "768p")
             inbound = await db.scalar(select(AgentInboxItem).where(AgentInboxItem.session_id == saved.id))
-            assert inbound.origin_ref["confirmed_setup"] == {"task_model": "test/model",
+            assert inbound.origin_ref["confirmed_setup"] == {"task_model": PRODUCT_CHAT_MODEL,
                 "video_model": "MiniMax-H3-Max-Turbo", "video_resolution": "768p"}
             assert (inbound.origin_ref.get("workflow") == "video-production") == (work_type == "spoken_video")
             from agent.input_origin import provider_text
@@ -83,15 +104,13 @@ async def test_retired_chat_model_keeps_answered_fast_tier_and_setup_identity(ti
         asked, _ = await tool_call(ctx, "tasks.submit", args)
         await q.reply(asked["suspended"], [["快速档"]], owner)
         tiers["chat"] = [{"id": "test/replacement", "name": "Current task AI"}]
-        unavailable, _ = await tool_call(ctx, "tasks.submit", args)
-        assert unavailable["error"] == "ASSISTANT_MODEL_UNAVAILABLE"
-        replacement = {**args, "model": "test/replacement"}
-        receipt, _ = await tool_call(ctx, "tasks.submit", replacement)
+        receipt, _ = await tool_call(ctx, "tasks.submit", args)
         assert receipt["state"] == "accepted"
+        replacement = {**args, "model": "test/replacement"}
         assert (await tool_call(ctx, "tasks.submit", replacement))[0] == receipt
         async with get_db_session() as db:
             session = await db.get(Session, receipt["execution_session_id"])
-            assert session.model == "test/replacement"
+            assert session.model == PRODUCT_CHAT_MODEL
             assert (session.video_model, session.video_resolution) == ("MiniMax-H3-Max-Turbo", "768p")
         assert (await counts(owner))[2] == 1
     finally:
@@ -153,8 +172,12 @@ async def test_models_are_selected_before_creation_and_spoken_skill_is_preserved
     try:
         before = await counts(owner)
         for field, choice_index in (("model", 0), ("work_type", 0), ("video_model", video_index)):
-            result, _ = await tool_call(ctx, "tasks.submit", args)
-            row = await card(result["suspended"])
+            if field == "model":
+                identity = await issue_legacy_model_card(ctx, args)
+            else:
+                result, _ = await tool_call(ctx, "tasks.submit", args)
+                identity = result["suspended"]
+            row = await card(identity)
             assert row.continuation[KIND]["field"] == field
             assert await counts(owner) == before
             await q.reply(row.id, [[row.questions[0]["options"][choice_index]["label"]]], owner)
@@ -179,7 +202,7 @@ async def test_models_are_selected_before_creation_and_spoken_skill_is_preserved
         async with get_db_session() as db:
             session = await db.get(Session, receipt["execution_session_id"])
             item = await db.scalar(select(AgentInboxItem).where(AgentInboxItem.session_id == session.id))
-            assert session.model == "test/model"
+            assert session.model == PRODUCT_CHAT_MODEL
             expected = CATALOGUE["video"][video_index]
             assert session.video_model == expected["id"]
             assert session.video_resolution == expected["resolutions"][0]
@@ -196,7 +219,8 @@ async def test_models_are_selected_before_creation_and_spoken_skill_is_preserved
 async def test_setup_cancel_and_changed_work_never_create_or_reuse_selection():
     owner, _, workspace, main = await assistant()
     ctx, lease, human = await main_turn(owner, workspace, main, "做视频")
-    args = {"project_id": main.project_id, "title": "视频", "instructions": "咖啡视频", "source_message_ids": [human]}
+    args = {"project_id": main.project_id, "title": "视频", "instructions": "咖啡视频", "source_message_ids": [human],
+            "let_user_choose": True, "destination_confirmed": True, "work_type": "video"}
     try:
         result, _ = await tool_call(ctx, "tasks.submit", args)
         await q.reply(result["suspended"], [["取消"]], owner)
@@ -407,7 +431,7 @@ async def test_picture_description_reads_owned_pixels_and_refuses_foreign_assets
 
 
 @pytest.mark.parametrize("retired", [False, True])
-async def test_frame_comparison_uses_one_request_and_the_selected_model(monkeypatch, retired):
+async def test_frame_comparison_uses_one_request_and_fixed_low_effort(monkeypatch, retired):
     from assistant.asset_vision import describe
     from datetime import datetime, timezone
     from core.identifier import generate_id
@@ -430,7 +454,7 @@ async def test_frame_comparison_uses_one_request_and_the_selected_model(monkeypa
         yield b"actual-image"
     async def llm(*args, **kwargs):
         calls.append(args)
-        assert kwargs["variant"] == ("none" if retired else "low")
+        assert kwargs["variant"] == "low" and kwargs["visual_inspection"] is True
         try:
             yield {"type": "text_delta", "text": "第一张双手放下，第二张举起右手。"}
             yield {"type": "finish", "reason": "stop"}
@@ -442,7 +466,7 @@ async def test_frame_comparison_uses_one_request_and_the_selected_model(monkeypa
     ctx = SimpleNamespace(user_id=owner, workspace_id=workspace, session_id=main.id, message_id=message_id)
     result = await describe(ctx, asset_ids=[first, last], question="两张有什么区别？")
     assert len(calls) == 1 and len(calls[0][2][0]["_images"]) == 2
-    assert calls[0][4] == ("openai/qwen3.8-flash" if retired else selected)
+    assert calls[0][4] == PRODUCT_CHAT_MODEL
     assert [x["asset_id"] for x in result["images"]] == [first, last]
     assert closed == [True]
 
@@ -470,17 +494,6 @@ async def test_image_timeout_is_reported_as_read_failure_without_partial_descrip
     assert error.value.code == "ASSISTANT_VISION_TIMEOUT" and closed == [True]
 
 
-async def test_image_provider_preference_is_per_user_and_preserves_other_settings(monkeypatch):
-    from db.repository.preference_repo import PgPreferenceRepo
-    from session.image_pref import selected
-    owner, other, _, _ = await assistant()
-    repo = PgPreferenceRepo()
-    await repo.upsert(owner, extra={"locale": "zh-CN"})
-    saved = await repo.upsert(owner, extra={"image_generation_provider": "runninghub"})
-    assert saved["image_generation_provider"] == "runninghub" and saved["extra"]["locale"] == "zh-CN"
-    assert await selected(owner) == "runninghub" and await selected(other) == "default"
-
-
 async def test_builtin_skill_exposes_runtime_paths_without_claiming_other_host_files_are_readable():
     from pathlib import Path
     from tool import skill_tool
@@ -502,9 +515,13 @@ async def test_confirmed_video_type_does_not_reopen_the_answered_model(legacy):
     try:
         selected = []
         for label in ('Task AI', '口播视频'):
-            result, _ = await tool_call(ctx, 'tasks.submit', args)
-            selected.append(result['suspended'])
-            await q.reply(result['suspended'], [[label]], owner)
+            if label == 'Task AI':
+                identity = await issue_legacy_model_card(ctx, args)
+            else:
+                result, _ = await tool_call(ctx, 'tasks.submit', args)
+                identity = result['suspended']
+            selected.append(identity)
+            await q.reply(identity, [[label]], owner)
         if legacy:
             async with get_db_session() as db:
                 for identity in selected:
@@ -522,18 +539,18 @@ async def test_confirmed_video_type_does_not_reopen_the_answered_model(legacy):
             inbound = await db.scalar(select(AgentInboxItem).where(AgentInboxItem.session_id == receipt['execution_session_id']))
             assert args['instructions'] in inbound.prompt
             assert inbound.origin_ref['confirmed_setup']['video_model'] == 'wan3.0'
-        other, _ = await tool_call(ctx, 'tasks.submit', {**changed, 'instructions': '改成60秒旅游短片'})
+        other, _ = await tool_call(ctx, 'tasks.submit', {**args, 'instructions': '改成60秒旅游短片'})
         assert other['suspended'] not in selected
     finally:
         await lease.release(session_status='idle')
 
 
-@pytest.mark.parametrize('preferred,explicit,expected', [
-    (None, None, 'test/default'), ('retired/model', None, 'test/default'),
-    ('test/preferred', None, 'test/preferred'), ('test/preferred', 'test/model', 'test/model')])
-async def test_new_task_uses_account_default_without_model_question(monkeypatch, preferred, explicit, expected):
+@pytest.mark.parametrize('preferred,explicit', [
+    (None, None), ('retired/model', None),
+    ('test/preferred', None), ('test/preferred', 'test/model')])
+async def test_new_task_ignores_account_default_and_model_question(monkeypatch, preferred, explicit):
     from db.models.preference import UserPreference
-    inventory = {**CATALOGUE, 'default_chat': 'test/default', 'chat': [*CATALOGUE['chat'],
+    inventory = {**CATALOGUE, 'default_chat': PRODUCT_CHAT_MODEL, 'chat': [*CATALOGUE['chat'],
         {'id': 'test/default', 'name': 'Default'}, {'id': 'test/preferred', 'name': 'Preferred'}]}
     monkeypatch.setattr('assistant.model_choices.catalogue', lambda: inventory)
     owner, _, workspace, main = await assistant()
@@ -543,17 +560,17 @@ async def test_new_task_uses_account_default_without_model_question(monkeypatch,
     try:
         args = {'project_id': main.project_id, 'title': '已确认方案', 'instructions': '两段15秒，中文配音，不要背景音乐',
                 'source_message_ids': [human], 'destination_confirmed': True, 'work_type': 'other_video',
+                'let_user_choose': True, 'model_question': '选旧档位？',
                 'video_model': 'wan3.0', 'video_model_confirmed': True}
         if explicit:
             args.update(model=explicit, model_confirmed=True)
         receipt, _ = await tool_call(ctx, 'tasks.submit', args)
         assert receipt['state'] == 'accepted'
         async with get_db_session() as db:
-            assert (await db.get(Session, receipt['execution_session_id'])).model == expected
+            assert (await db.get(Session, receipt['execution_session_id'])).model == PRODUCT_CHAT_MODEL
             assert await db.scalar(select(QuestionCheckpoint.id)) is None
         from assistant.tools.status import models
-        assert (await models(user_id=owner, workspace_id=workspace, main_id=main.id))['default_chat'] == (
-            preferred if preferred == 'test/preferred' else 'test/default')
+        assert (await models(user_id=owner, workspace_id=workspace, main_id=main.id))['default_chat'] == PRODUCT_CHAT_MODEL
     finally:
         await lease.release(session_status='idle')
 

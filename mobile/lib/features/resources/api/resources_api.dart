@@ -31,6 +31,10 @@ class ResourcesApi {
     await _dio.delete<dynamic>('/api/assets/$id');
   }
 
+  Future<void> removeWatermark(String id) async {
+    await _dio.post<dynamic>('/api/assets/$id/remove-watermark');
+  }
+
   /// Text body for the preview pane. The bucket refuses a cross-origin read,
   /// so this one payload comes back through the API (capped server-side).
   Future<String> text(String id) async {

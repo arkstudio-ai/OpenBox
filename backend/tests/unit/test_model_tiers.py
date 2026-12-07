@@ -65,7 +65,7 @@ def test_ultra_video_tier_sits_above_high_and_stays_video_only():
     tiers = _model_tiers(cfg)["video"]
     assert [t["tier"] for t in tiers] == ["ultra", "high", "medium", "low"]
     assert tiers[0]["resolution"] == "1080p"
-    assert tiers[0]["prices"] == {"480p": "1.49", "720p": "3.35", "1080p": "8.30"}
+    assert tiers[0]["prices"] == {"480p": "447", "720p": "1005", "1080p": "2490"}
     with pytest.raises(ValidationError):
         _config(model_tiers={"chat": [{"tier": "ultra", "model": "openai/qwen3.8-max"}]})
 
@@ -82,7 +82,7 @@ def test_empty_is_the_default_and_means_no_tiers():
 
 
 def test_product_chat_presets_publish_fixed_effort_and_credit_prices():
-    from agent.llm import _get_variant_kwargs
+    from agent.model.llm import _get_variant_kwargs
     from api.metadata import _model_tiers
     from billing import pricing
 
@@ -92,14 +92,10 @@ def test_product_chat_presets_publish_fixed_effort_and_credit_prices():
     assert config.model == "openai/gpt-6.2-sol"
     assert served["product_chat"] and len(served["video"]) == len(GOOD_TIERS["video"])
     assert [(r["tier"], r["model"], r["variant"]) for r in served["chat"]] == [
-        ("standard", "openai/gpt-6.2-sol", "xhigh"),
-        ("creative", "openai/gemini-4-neon-xhigh", "xhigh"),
-        ("deep", "openai/gemini-4-carbon-high", "high"),
-        ("fast", "openai/gemini-3.8-flash-tiered", None),
+        ("standard", "openai/gpt-6.2-sol", "medium"),
     ]
     assert served["chat"][0]["prices"]["output"] == "10"
-    assert _get_variant_kwargs(config.model, None) == {"reasoning_effort": "xhigh"}
-    assert all(_get_variant_kwargs(r["model"], r["variant"]) == {} for r in served["chat"][1:])
+    assert _get_variant_kwargs(config.model, None) == {"reasoning_effort": "medium"}
     assert rates["models"]["gemini-4-neon-xhigh"]["input"] == "3"
 
 
@@ -148,31 +144,26 @@ def test_config_route_serves_resolved_tiers():
     from api.metadata import _model_tiers
 
     served = _model_tiers(_config(model_tiers=GOOD_TIERS))
-    assert served["chat"] == [
-        {"tier": "high", "model": "openai/qwen3.8-max", "variant": "xhigh"},
-        {"tier": "medium", "model": "openai/gemini-3.8-flash", "variant": "medium"},
-        {"tier": "low", "model": "openai/qwen3.8-flash", "variant": "low"},
-    ]
     high, medium, low = served["video"]
     # One resolution declared → that is the tier, and it is priced.
     assert high["label"] == "高清" and high["description"] == "画质优先"
     assert high["resolutions"] == ["1080p"] and high["resolution"] == "1080p"
-    assert high["prices"] == {"1080p": "0.50"} and high["currency"] == "CNY"
+    assert high["prices"] == {"1080p": "150"} and high["currency"] == "CNY"
     # A narrowed tier keeps the deployment default when it offers it.
     assert medium["resolutions"] == ["720p", "1080p"] and medium["resolution"] == "720p"
-    assert medium["prices"] == {"720p": "1.20", "1080p": "2.50"}
+    assert medium["prices"] == {"720p": "360", "1080p": "750"}
     # An explicit default wins over the deployment default.
-    assert low["resolution"] == "768p" and low["prices"]["512p"] == "0.17"
+    assert low["resolution"] == "768p" and low["prices"]["512p"] == "51"
 
 
-def test_config_route_drops_a_variant_the_model_rejects():
-    """Qwen 3.8 has no `high`; advertising it would make the tier unsendable."""
+def test_config_route_ignores_legacy_chat_presets():
     from api.metadata import _model_tiers
 
     served = _model_tiers(_config(model_tiers={"chat": [
         {"tier": "high", "model": "openai/qwen3.8-max", "variant": "high"},
     ]}))
-    assert served["chat"] == [{"tier": "high", "model": "openai/qwen3.8-max", "variant": None}]
+    [tier] = served["chat"]
+    assert (tier["tier"], tier["model"], tier["variant"]) == ("standard", "openai/gpt-6.2-sol", "medium")
 
 
 def test_config_route_fills_the_default_resolution():
@@ -209,9 +200,9 @@ def test_get_config_includes_tiers(monkeypatch):
 
     monkeypatch.setattr(config_mod, "_config", _config(model_tiers=GOOD_TIERS))
     payload = asyncio.run(metadata.get_config())
-    assert payload["model_tiers"]["chat"][0]["model"] == "openai/qwen3.8-max"
+    assert payload["model_tiers"]["chat"][0]["model"] == "openai/gpt-6.2-sol"
     assert payload["model_tiers"]["video"][1]["resolution"] == "720p"
-    assert payload["model_tiers"]["video"][1]["prices"]["1080p"] == "2.50"
+    assert payload["model_tiers"]["video"][1]["prices"]["1080p"] == "750"
 
 
 def test_fast_video_tier_has_its_own_model_default_and_authoritative_prices():
@@ -230,7 +221,7 @@ def test_fast_video_tier_has_its_own_model_default_and_authoritative_prices():
     })
     tiers = _model_tiers(cfg)['video']
     assert [t['tier'] for t in tiers] == ['high', 'medium', 'low', 'fast']
-    assert tiers[-1]['resolution'] == '768p' and tiers[-1]['prices'] == {'480p': '0.50', '768p': '0.77'}
+    assert tiers[-1]['resolution'] == '768p' and tiers[-1]['prices'] == {'480p': '150', '768p': '231'}
     assert cfg.video_generation.model == model.id
     # A fourth video tier must not create a fourth chat tier.
     with pytest.raises(ValidationError):

@@ -12,7 +12,7 @@ Live runs call the configured model provider and cost money. Run them from
 ``backend/.env`` the way ``assistant_placement_eval.py`` does)::
 
     .venv/bin/python -m tests.manual.agent_behavior_eval \
-        --model openai/MiniMax-M3.1-Flash --repeats 3 --label baseline-1 \
+        --model openai/gpt-6.2-sol --repeats 3 --label baseline-1 \
         --output /tmp/agent-eval/baseline-1.json
 
     # The same, with the portable tool exposure replaced by the legacy one
@@ -48,9 +48,7 @@ What is replaced, and why (everything else is the shipped code):
 - Inbox wakes are not scheduled, so work the personal assistant hands to
   another conversation is recorded but not executed (as in the placement
   evaluation).
-- ``--model`` is the default chat model and one of the catalogue's
-  ``models``, as a deployment's default is; otherwise the personal assistant
-  cannot hand work to the default task AI and raises a model-choice card.
+- ``--model`` can assert the expected product chat route before a live run.
 - Change snapshots are skipped (``snapshot.track`` returns no snapshot).
 
 Hard limits per run: 30 steps and 200,000 tokens (25.5); the run is stopped
@@ -730,24 +728,17 @@ class EvalOptions:
 
 
 def evaluation_config(options: EvalOptions):
-    """The deployment's config with the evaluated switches applied (a copy; nothing is written).
+    """Isolate evaluation settings while retaining the route the kernel dispatches."""
+    from core.config import AgentTuningConfig, MemoryConfig, PRODUCT_CHAT_MODEL, ProviderConfig, get_config
 
-    The evaluated model becomes the default chat model and, as the default is
-    in a deployment, one of the offered ones: the personal assistant hands new
-    work to "the user's saved default task AI" only when the catalogue
-    (``models``) offers it, and otherwise stops at a model-choice card.
-    """
-    from core.config import AgentTuningConfig, MemoryConfig, ModelConfig, ProviderConfig, get_config
+    if options.model and options.model != PRODUCT_CHAT_MODEL:
+        raise ValueError(f"Product chat runs on {PRODUCT_CHAT_MODEL}; cannot evaluate {options.model!r}")
     config = get_config().model_copy(deep=True)
+    config.model = PRODUCT_CHAT_MODEL
     if options.fake_model:
-        config.provider = {**config.provider, "openai": ProviderConfig(
+        config.provider = {"openai": ProviderConfig(
             api_key="fake-model-no-calls", base_url="https://fake-model.invalid/v1")}
-        config.model = options.model or "openai/fake-eval-model"
         config.models = []
-    elif options.model:
-        config.model = options.model
-    if config.models and config.model not in {entry.id for entry in config.models}:
-        config.models = [ModelConfig(id=config.model), *config.models]
     config.oss_bucket = ""  # Evaluation files stay in the synthetic workspace.
     config.tool_exposure.mode = options.exposure
     tuning = {name: False for name, info in AgentTuningConfig.model_fields.items() if info.annotation is bool}
@@ -1560,7 +1551,7 @@ def format_rules(rules: list[dict]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--model", help="Model id to evaluate (default: the configured chat model)")
+    parser.add_argument("--model", help="Expected product chat model (checked before the evaluation starts)")
     parser.add_argument("--exposure", default="portable", choices=["portable", "legacy_eager"],
                         help="tool_exposure.mode for the run")
     parser.add_argument("--tuning", action="append", default=[], metavar="SWITCH",

@@ -8,32 +8,55 @@ import '../../../shared/models/billing.dart';
 import '../../../shared/utils/format.dart';
 import '../../../shared/widgets/toast.dart';
 import '../api/billing_api.dart';
+import '../checkout_link.dart';
 import '../payment/payment_launcher.dart';
 import '../state/billing_providers.dart';
 import 'billing_widgets.dart';
+import 'checkout_coupon.dart';
 import 'purchase_controls.dart';
 
 class BillingPurchaseTab extends ConsumerStatefulWidget {
-  const BillingPurchaseTab({super.key, required this.onOpenOrders});
+  const BillingPurchaseTab({
+    super.key,
+    required this.onOpenOrders,
+    this.checkout,
+  });
 
   final VoidCallback onOpenOrders;
+  final CheckoutPrefill? checkout;
 
   @override
   ConsumerState<BillingPurchaseTab> createState() => _BillingPurchaseTabState();
 }
 
 class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
-  final _topup = TextEditingController(text: '10');
-  String _cycle = 'monthly';
+  late final _topup = TextEditingController(
+    text: _editableFen(
+      widget.checkout?.topup == true
+          ? widget.checkout?.amountFen ?? 1000
+          : 1000,
+    ),
+  );
+  late final _subscriptionCoupon = TextEditingController(
+    text: widget.checkout?.topup == false ? widget.checkout?.coupon : null,
+  );
+  late final _topupCoupon = TextEditingController(
+    text: widget.checkout?.topup == true ? widget.checkout?.coupon : null,
+  );
+
+  String get _subscriptionCode => _subscriptionCoupon.text.trim().toUpperCase();
+  String get _topupCode => _topupCoupon.text.trim().toUpperCase();
   String? _selectedProvider;
   bool _busy = false;
   String? _attemptSignature;
   String? _attemptKey;
-  bool _operationFailed = false;
+  String? _operationError;
 
   @override
   void dispose() {
     _topup.dispose();
+    _subscriptionCoupon.dispose();
+    _topupCoupon.dispose();
     super.dispose();
   }
 
@@ -68,22 +91,32 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
   Future<void> _subscribe(
     BillingPlan plan,
     PaymentProviderInfo provider,
+    PaymentQuote? quote,
   ) async {
-    if (_busy || plan.id == 'free') return;
+    final quoted = quote?.amountFen;
+    final upgrade = quote?.upgrade ?? false;
+    final code = _subscriptionCode;
+    if (_busy || plan.id == 'free' || (code.isNotEmpty && quoted == null)) {
+      return;
+    }
     setState(() {
       _busy = true;
-      _operationFailed = false;
+      _operationError = null;
     });
     final i18n = ref.read(i18nProvider);
     try {
-      final signature = '${provider.id}:${plan.id}:$_cycle';
+      final signature =
+          '${provider.id}:${plan.id}:monthly:$code:${quoted ?? ''}';
       final order = await ref
           .read(billingApiProvider)
           .createSubscriptionOrder(
             provider: provider.id,
             planId: plan.id,
-            cycle: _cycle,
+            cycle: 'monthly',
             requestKey: _requestKey(signature),
+            couponCode: code.isEmpty ? null : code,
+            expectedAmountFen: quoted,
+            upgrade: upgrade,
           );
       final result = await ref
           .read(paymentLauncherProvider)
@@ -98,35 +131,35 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
         invalidateBilling(ref);
         widget.onOpenOrders();
       }
-    } catch (_) {
-      if (mounted) setState(() => _operationFailed = true);
+    } catch (error) {
+      _reportOrderError(error);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _topUp(TopupRules rules, PaymentProviderInfo provider) async {
-    final amountFen = _parseFen(_topup.text);
-    if (_busy ||
-        amountFen == null ||
-        amountFen < rules.minAmountFen ||
-        amountFen > rules.maxAmountFen) {
-      setState(() => _operationFailed = true);
-      return;
-    }
+  Future<void> _topUp(
+    int amountFen,
+    PaymentProviderInfo provider,
+    int? quoted,
+  ) async {
+    final code = _topupCode;
+    if (_busy || (code.isNotEmpty && quoted == null)) return;
     setState(() {
       _busy = true;
-      _operationFailed = false;
+      _operationError = null;
     });
     final i18n = ref.read(i18nProvider);
     try {
-      final signature = '${provider.id}:$amountFen';
+      final signature = '${provider.id}:$amountFen:$code:${quoted ?? ''}';
       final order = await ref
           .read(billingApiProvider)
           .createTopupOrder(
             provider: provider.id,
             amountFen: amountFen,
             requestKey: _requestKey(signature),
+            couponCode: code.isEmpty ? null : code,
+            expectedAmountFen: quoted,
           );
       final result = await ref
           .read(paymentLauncherProvider)
@@ -146,12 +179,47 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
         invalidateBilling(ref);
         widget.onOpenOrders();
       }
-    } catch (_) {
-      if (mounted) setState(() => _operationFailed = true);
+    } catch (error) {
+      _reportOrderError(error);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
+
+  void _reportOrderError(Object error) {
+    if (!mounted) return;
+    final key = couponErrorKey(error);
+    if (key == 'billing:coupon.errors.PAYMENT_PRICE_CHANGED') {
+      ref.invalidate(couponQuoteProvider);
+    }
+    setState(() => _operationError = key ?? 'billing:usage.paymentError');
+  }
+
+  AsyncValue<PaymentQuote>? _quote(
+    String code,
+    String? provider, {
+    String? planId,
+    int? amountFen,
+    bool quoteUpgrade = false,
+  }) {
+    if (provider == null ||
+        (code.isEmpty ? !quoteUpgrade : !validCoupon(code))) {
+      return null;
+    }
+    return ref.watch(
+      couponQuoteProvider((
+        provider: provider,
+        code: code.isEmpty ? null : code,
+        planId: planId,
+        amountFen: amountFen,
+      )),
+    );
+  }
+
+  PaymentQuote? _usableQuote(AsyncValue<PaymentQuote>? quote) =>
+      quote == null || quote.isLoading || quote.hasError
+      ? null
+      : quote.valueOrNull;
 
   @override
   Widget build(BuildContext context) {
@@ -165,6 +233,38 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
         providers.valueOrNull ?? const <PaymentProviderInfo>[];
     final providerId = _provider(providerItems);
     final selectedProvider = _providerInfo(providerItems, providerId);
+    final rules = plans.valueOrNull?.topup;
+    final current = subscription.valueOrNull;
+    final permittedProvider = current?.canManage == true ? providerId : null;
+    final selectedAmount = _parseFen(_topup.text);
+    final validAmount =
+        rules != null &&
+            selectedAmount != null &&
+            selectedAmount >= rules.minAmountFen &&
+            selectedAmount <= rules.maxAmountFen
+        ? selectedAmount
+        : null;
+    final topupQuote = current?.topupAllowed == true && validAmount != null
+        ? _quote(_topupCode, permittedProvider, amountFen: validAmount)
+        : null;
+    final topupPrice = _usableQuote(topupQuote)?.amountFen;
+    final paidPlans =
+        plans.valueOrNull?.plans.where(
+          (plan) => plan.id != 'free' && plan.yearlyPriceFen == 0,
+        ) ??
+        const <BillingPlan>[];
+    final subscriptionQuotes = {
+      for (final plan in paidPlans)
+        plan.id: _quote(
+          _subscriptionCode,
+          permittedProvider,
+          planId: plan.id,
+          quoteUpgrade: plan.id == 'max' && current?.upgradeToMax == true,
+        ),
+    };
+    final confirmedQuotes = subscriptionQuotes.map(
+      (plan, quote) => MapEntry(plan, _usableQuote(quote)),
+    );
     final hasError =
         balance.hasError ||
         plans.hasError ||
@@ -180,6 +280,8 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
           children: [
             CreditBalanceCard(
               balance: balance.valueOrNull?.balance,
+              quota: balance.valueOrNull?.gptQuota,
+              mode: balance.valueOrNull?.mode,
               footer: subscription.valueOrNull == null
                   ? null
                   : _SubscriptionLine(subscription.valueOrNull!),
@@ -220,32 +322,47 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
                               : (value) =>
                                     setState(() => _selectedProvider = value),
                         ),
-                      _CyclePicker(
-                        value: _cycle,
-                        onChanged: _busy
-                            ? null
-                            : (value) => setState(() => _cycle = value),
-                      ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 12),
-                for (final plan in catalog.plans) ...[
-                  _PlanCard(
-                    plan: plan,
-                    cycle: _cycle,
-                    subscription: current,
-                    enabled:
-                        !_busy &&
-                        selectedProvider != null &&
-                        current.canManage &&
-                        plan.id != 'free',
-                    busy: _busy,
-                    onPressed: selectedProvider == null
-                        ? null
-                        : () => _subscribe(plan, selectedProvider),
-                  ),
-                  const SizedBox(height: 12),
+                if (catalog.plans.any((plan) => plan.yearlyPriceFen > 0))
+                  Text(i18n.t('billing:usage.paymentUnavailable'))
+                else ...[
+                  if (permittedProvider != null) ...[
+                    CouponField(
+                      controller: _subscriptionCoupon,
+                      enabled: !_busy,
+                      onChanged: (_) => setState(() => _operationError = null),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  for (final plan in catalog.plans) ...[
+                    _PlanCard(
+                      plan: plan,
+                      quote: subscriptionQuotes[plan.id],
+                      upgradeOnly: _subscriptionCode.isEmpty,
+                      subscription: current,
+                      enabled:
+                          !_busy &&
+                          selectedProvider != null &&
+                          current.canManage &&
+                          plan.id != 'free' &&
+                          ((_subscriptionCode.isEmpty &&
+                                  (plan.id != 'max' ||
+                                      !current.upgradeToMax)) ||
+                              confirmedQuotes[plan.id] != null),
+                      busy: _busy,
+                      onPressed: selectedProvider == null
+                          ? null
+                          : () => _subscribe(
+                              plan,
+                              selectedProvider,
+                              confirmedQuotes[plan.id],
+                            ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                 ],
                 if (current.queued.isNotEmpty) ...[
                   const SizedBox(height: 4),
@@ -302,78 +419,106 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
                   onProviderChanged: (value) =>
                       setState(() => _selectedProvider = value),
                   onPreset: (amountFen) =>
-                      setState(() => _topup.text = formatFen(amountFen)),
-                  onSubmit: selectedProvider == null
+                      setState(() => _topup.text = _editableFen(amountFen)),
+                  onAmountChanged: (_) =>
+                      setState(() => _operationError = null),
+                  coupon: permittedProvider == null
                       ? null
-                      : () => _topUp(catalog.topup, selectedProvider),
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            CouponField(
+                              controller: _topupCoupon,
+                              enabled: !_busy,
+                              topup: true,
+                              onChanged: (_) =>
+                                  setState(() => _operationError = null),
+                            ),
+                            if (topupQuote != null) CouponPrice(topupQuote),
+                          ],
+                        ),
+                  onSubmit:
+                      selectedProvider == null ||
+                          validAmount == null ||
+                          (_topupCode.isNotEmpty && topupPrice == null)
+                      ? null
+                      : () => _topUp(validAmount, selectedProvider, topupPrice),
                 ),
                 const SizedBox(height: 12),
                 BillingCard(
                   padding: EdgeInsets.zero,
-                  child: Theme(
-                    data: Theme.of(
-                      context,
-                    ).copyWith(dividerColor: Colors.transparent),
-                    child: ExpansionTile(
-                      title: Text(
-                        i18n.t('billing:plans.rulesTitle'),
-                        style: TextStyle(
-                          fontSize: FontSizes.sm,
-                          fontWeight: FontWeight.w500,
-                          color: tokens.ink,
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Theme(
+                      data: Theme.of(
+                        context,
+                      ).copyWith(dividerColor: Colors.transparent),
+                      child: ExpansionTile(
+                        title: Text(
+                          i18n.t('billing:plans.rulesTitle'),
+                          style: TextStyle(
+                            fontSize: FontSizes.sm,
+                            fontWeight: FontWeight.w500,
+                            color: tokens.ink,
+                          ),
                         ),
-                      ),
-                      childrenPadding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
-                      children: [
-                        for (final key in [
-                          'periods',
-                          'yearly',
-                          'balance',
-                          'renewal',
-                          'topup',
-                        ])
-                          Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '• ',
-                                  style: TextStyle(color: tokens.n600),
-                                ),
-                                Expanded(
-                                  child: Text(
-                                    i18n.t(
-                                      'billing:plans.rules.$key',
-                                      vars: {
-                                        'min': formatFen(
-                                          catalog.topup.minAmountFen,
-                                        ),
-                                        'max': formatFen(
-                                          catalog.topup.maxAmountFen,
-                                        ),
-                                      },
-                                    ),
-                                    style: TextStyle(
-                                      fontSize: FontSizes.xs,
-                                      height: 1.55,
-                                      color: tokens.n600,
+                        childrenPadding: const EdgeInsets.fromLTRB(
+                          18,
+                          0,
+                          18,
+                          18,
+                        ),
+                        children: [
+                          for (final key in [
+                            'periods',
+                            'balance',
+                            'renewal',
+                            'topup',
+                          ])
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '• ',
+                                    style: TextStyle(color: tokens.n600),
+                                  ),
+                                  Expanded(
+                                    child: Text(
+                                      i18n.t(
+                                        'billing:plans.rules.$key',
+                                        vars: {
+                                          'min': formatFen(
+                                            catalog.topup.minAmountFen,
+                                          ),
+                                          'max': formatFen(
+                                            catalog.topup.maxAmountFen,
+                                          ),
+                                          'rate': catalog.topup.creditsPerYuan,
+                                        },
+                                      ),
+                                      style: TextStyle(
+                                        fontSize: FontSizes.xs,
+                                        height: 1.55,
+                                        color: tokens.n600,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ],
             ],
-            if (_operationFailed) ...[
+            if (_operationError case final error?) ...[
               const SizedBox(height: 12),
               Text(
-                i18n.t('billing:usage.paymentError'),
+                i18n.t(error),
                 style: TextStyle(fontSize: FontSizes.xs, color: tokens.danger),
               ),
             ],
@@ -449,61 +594,20 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
-class _CyclePicker extends StatelessWidget {
-  const _CyclePicker({required this.value, required this.onChanged});
-
-  final String value;
-  final ValueChanged<String>? onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = context.tokens;
-    final i18n = I18nScope.of(context);
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: tokens.n200,
-        borderRadius: BorderRadius.circular(Radii.full),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final cycle in ['monthly', 'yearly'])
-            GestureDetector(
-              onTap: onChanged == null ? null : () => onChanged!(cycle),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 7,
-                ),
-                decoration: BoxDecoration(
-                  color: value == cycle ? tokens.card : Colors.transparent,
-                  borderRadius: BorderRadius.circular(Radii.full),
-                ),
-                child: Text(
-                  i18n.t('billing:plans.cycles.$cycle'),
-                  style: TextStyle(fontSize: FontSizes.xs, color: tokens.ink),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
 class _PlanCard extends StatelessWidget {
   const _PlanCard({
     required this.plan,
-    required this.cycle,
     required this.subscription,
     required this.enabled,
     required this.busy,
     required this.onPressed,
+    this.quote,
+    this.upgradeOnly = false,
   });
 
+  final bool upgradeOnly;
+  final AsyncValue<PaymentQuote>? quote;
   final BillingPlan plan;
-  final String cycle;
   final BillingSubscription subscription;
   final bool enabled;
   final bool busy;
@@ -524,6 +628,8 @@ class _PlanCard extends StatelessWidget {
       );
     } else if (!subscription.canManage) {
       action = i18n.t('billing:plans.managerOnly');
+    } else if (quote?.valueOrNull?.upgrade == true) {
+      action = i18n.t('billing:plans.upgradeAction');
     } else {
       action = i18n.t(
         scheduledStart == null
@@ -578,27 +684,39 @@ class _PlanCard extends StatelessWidget {
             spacing: 5,
             children: [
               Text(
-                '¥${formatFen(plan.priceFor(cycle))}',
+                '¥${formatFen(plan.monthlyPriceFen)}',
                 style: TextStyle(
                   fontSize: FontSizes.xl2,
                   fontWeight: FontWeight.w500,
                   color: tokens.ink,
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 3),
-                child: Text(
-                  i18n.t('billing:plans.per.$cycle'),
-                  style: TextStyle(fontSize: FontSizes.xs, color: tokens.n600),
+              if (plan.id != 'free')
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 3),
+                  child: Text(
+                    i18n.t('billing:plans.per.monthly'),
+                    style: TextStyle(
+                      fontSize: FontSizes.xs,
+                      color: tokens.n600,
+                    ),
+                  ),
                 ),
-              ),
             ],
           ),
           const SizedBox(height: 10),
           Text(
             i18n.t(
-              'billing:plans.allowance.${plan.creditPeriod}',
-              vars: {'credits': formatCredits(plan.credits)},
+              plan.id == 'free'
+                  ? 'billing:plans.signup'
+                  : 'billing:plans.allowance.monthly',
+              vars: {
+                'credits': formatCredits(
+                  plan.id == 'free'
+                      ? plan.signupGiftCredits ?? '6600'
+                      : plan.credits,
+                ),
+              },
             ),
             style: TextStyle(
               fontSize: FontSizes.sm,
@@ -608,12 +726,18 @@ class _PlanCard extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           for (final label in [
-            i18n.t('billing:plans.modelUsage'),
             i18n.t(
               plan.id == 'free'
-                  ? 'billing:plans.weeklyGrant'
-                  : 'billing:plans.monthlyGrant',
+                  ? 'billing:plans.trialGpt'
+                  : 'billing:plans.weeklyGpt',
             ),
+            if (plan.id == 'free')
+              i18n.t(
+                'billing:plans.completion',
+                vars: {'credits': formatCredits('4800')},
+              )
+            else
+              i18n.t('billing:plans.cloudDesktop'),
             if (plan.id != 'free') i18n.t('billing:plans.topupAvailable'),
           ])
             Padding(
@@ -634,6 +758,8 @@ class _PlanCard extends StatelessWidget {
                 ],
               ),
             ),
+          if (quote case final price?)
+            CouponPrice(price, upgradeOnly: upgradeOnly),
           const SizedBox(height: 7),
           FilledButton(
             onPressed: enabled ? onPressed : null,
@@ -654,6 +780,8 @@ class _PlanCard extends StatelessWidget {
     );
   }
 }
+
+String _editableFen(int fen) => formatFen(fen).replaceAll(',', '');
 
 int? _parseFen(String raw) {
   final match = RegExp(r'^(\d+)(?:\.(\d{1,2}))?$').firstMatch(raw.trim());

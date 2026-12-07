@@ -74,10 +74,11 @@ async def _noop_none(*_a, **_k):
     return None
 
 
-async def _user_with_asset(*, mime="video/mp4", status="ready"):
+async def _user_with_asset(*, mime="video/mp4", status="ready", paid=True):
     # The unit DB is sqlite without FK enforcement (see test_video_job_recovery),
     # so users/workspaces need no rows of their own.
     from db.base import get_db_session
+    from db.models.billing import PaymentOrder
     from db.models.file_asset import FileAsset
 
     uid = "u_" + uuid.uuid4().hex[:8]
@@ -85,10 +86,54 @@ async def _user_with_asset(*, mime="video/mp4", status="ready"):
     aid = "asset_" + uuid.uuid4().hex[:8]
     now = datetime.now(timezone.utc)
     async with get_db_session() as db:
+        if paid:
+            db.add(PaymentOrder(id=uuid.uuid4().hex, user_id=uid, workspace_id=wid, request_key=uuid.uuid4().hex,
+                                provider="fixture", amount_fen=49_900, credits=52_500, status="paid", created_at=now))
         db.add(FileAsset(id=aid, user_id=uid, workspace_id=wid, session_id=None, project_id=None, name="shot1.mp4",
                          oss_key=f"assets/{uid}/{aid}/shot1.mp4", mime=mime, size=10, status=status, source="agent",
                          transient=False, created_at=now))
     return ToolContext(user_id=uid, workspace_id=wid, session_id="s1", message_id="m1"), aid
+
+
+async def test_compose_keeps_original_inputs_and_output_on_the_provider_side(env, monkeypatch):
+    from assets.watermark import delivery_link
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from db.models.video_job import VideoJob
+
+    _, ims = env
+    ctx, asset_id = await _user_with_asset(paid=False)
+    async with get_db_session() as db:
+        source = await db.get(FileAsset, asset_id)
+        source.watermark = delivery_link(ctx.workspace_id, asset_id, source.oss_key)
+    sent = await execute_compose(VideoComposeArgs(action="submit", timeline=_timeline(asset_id),
+                                                  idempotency_key="watermarked-clip"), ctx)
+    job_id = sent.metadata["job_id"]
+    upstream = ims.submits[0]
+    assert source.watermark["original_key"] in upstream["timeline"]
+    assert "delivery-originals/" in upstream["output_media_config"]
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, job_id)
+        row = await db.get(FileAsset, job.output_asset_id)
+        assert row.watermark["original_key"] in upstream["output_media_config"]
+        assert "delivery-originals/" not in json.dumps(job.request_data)
+
+    calls = []
+
+    async def watermark(_oss, link, _limit):
+        calls.append(link)
+        return 12_345
+
+    monkeypatch.setattr("assets.watermark.publish_video", watermark)
+    ims.finish(job.provider_task_id)
+    finished = await execute_compose(VideoComposeArgs(action="wait", job_id=job_id), ctx)
+    assert calls == [row.watermark]
+    assert _kv(finished)["status"] == "completed"
+    async with get_db_session() as db:
+        updated = await db.get(FileAsset, row.id)
+        job = await db.get(VideoJob, job_id)
+        assert (updated.status, updated.oss_key, updated.size) == ("ready", row.oss_key, 12_345)
+        assert job.result_data["media_url"] is None
 
 
 def _timeline(asset_ref, second_ref=None):
@@ -168,6 +213,43 @@ async def test_guided_duration_rejects_timeline_before_submission(env):
     ProductionTurn(session, None).bind_context(ctx)  # A later free edit has its own duration.
     result = await execute_compose(VideoComposeArgs(action="validate", timeline=timeline), ctx)
     assert result.metadata["valid"] is True
+
+
+async def test_template_export_enforces_canvas_cuts_and_original_performance(env):
+    ctx, aid = await _user_with_asset()
+    ctx._plugin_state["video.target_duration"] = 25
+    ctx._plugin_state["video.template_spec"] = {"mode": "replace", "duration_sec": 25, "aspect_ratio": "4:3",
+                                 "shot_spans": [[0, 11], [11, 22], [22, 25]], "replacement_shots": [2],
+                                 "original_key": f"assets/{ctx.user_id}/{aid}/shot1.mp4"}
+    base = {"canvas": {"width": 1280, "height": 960}, "shots": [
+        {"asset": aid, "in_sec": 0, "duration_sec": 11},
+        {"asset": aid, "in_sec": 11, "duration_sec": 11},
+        {"asset": aid, "in_sec": 22, "duration_sec": 3},
+    ]}
+    for bad in ({**base, "canvas": {"width": 720, "height": 1280}},
+                {**base, "shots": [{"asset": aid, "duration_sec": 25}]},
+                {**base, "shots": [*base["shots"][:2], {**base["shots"][2], "in_sec": 0}]}):
+        result = await execute_compose(VideoComposeArgs(action="submit", timeline=bad, idempotency_key="reject"), ctx)
+        assert result.title == "Composition refused" and not env[1].submits
+    valid = await execute_compose(VideoComposeArgs(action="validate", timeline=base), ctx)
+    assert valid.metadata["valid"] and valid.metadata["duration_sec"] == 25
+
+
+def test_template_export_accepts_continuous_retimes_inside_a_shot():
+    from tool.framework.tool import ToolContext
+    from video.tools.compose import ComposeRefusal, _require_target_duration
+    from video.timeline import Timeline
+
+    spec = {"mode": "remake", "duration_sec": 4, "shot_spans": [[0, 2], [2, 4]]}
+    ctx = ToolContext(_plugin_state={"video.template_spec": spec, "video.target_duration": 4})
+    shots = [{"asset": "actor", "in_sec": 1, "duration_sec": 1},
+             {"asset": "actor", "in_sec": 2, "duration_sec": 2, "speed": 2},
+             {"asset": "ending", "duration_sec": 2}]
+    _require_target_duration(Timeline.model_validate({"shots": shots}), ctx)
+    for change in ({"in_sec": 2.3}, {"asset": "different"}, {"fit": "contain"}):
+        changed = [shots[0], {**shots[1], **change}, shots[2]]
+        with pytest.raises(ComposeRefusal):
+            _require_target_duration(Timeline.model_validate({"shots": changed}), ctx)
 
 
 async def test_validate_rejects_bad_timeline_with_field_path(env):
@@ -603,7 +685,7 @@ async def test_validate_omits_quote_but_completion_still_records_shadow_usage(en
     job_id = (await execute_compose(VideoComposeArgs(action="submit", idempotency_key="key-1", timeline=_timeline(aid)), ctx)).metadata["job_id"]
     ims.finish(ims.first_task_id)
     done = await execute_compose(VideoComposeArgs(action="wait", job_id=job_id, wait_seconds=1), ctx)
-    assert _kv(done)["credits"] == "0.045"
+    assert _kv(done)["credits"] == "13.5"
     from sqlalchemy import select
     from db.base import get_db_session
     from db.models.billing import UsageEvent
@@ -1136,6 +1218,11 @@ async def test_lost_shot_ack_restart_reuses_owned_take_for_official_cut(env, mon
                                 "resolutions": ["768p"], "duration_range": [5, 15]}]})
     monkeypatch.setattr("core.config.get_config", lambda: config)
     ctx = await gateway.new_context()
+    from db.models.billing import PaymentOrder
+    async with get_db_session() as db:
+        db.add(PaymentOrder(id=uuid.uuid4().hex, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
+                            request_key=uuid.uuid4().hex, provider="fixture", amount_fen=49_900,
+                            credits=52_500, status="paid", created_at=datetime.now(timezone.utc)))
     prefix = f"light:{ctx.session_id}:4"
     now = datetime.now(timezone.utc)
     aid = "asset-" + uuid.uuid4().hex

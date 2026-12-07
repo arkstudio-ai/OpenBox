@@ -279,19 +279,18 @@ class SubmitArgs(Arguments):
     source_message_ids: list[str] = Field(min_length=1, max_length=20,
         description="Original authenticated human message IDs that authorize this task; never report or tool IDs.")
     let_user_choose: bool = Field(default=False, strict=True, description=(
-        "True only when the cited human messages ask to pick the destination, task AI or video tier themselves, "
+        "True only when the cited human messages ask to pick the destination or video tier themselves, "
         "or ask to be asked. False (default) arranges the work at once: a suitable project_id, or the proposed "
-        "project is created; the user's saved default task AI; for video, their default tier. No card is shown; "
+        "project is created; for video, their default tier. No card is shown; "
         "say what was arranged in two sentences and the task card shows it."))
     new_despite_similar: bool = Field(default=False, strict=True, description=(
         "True only when the cited human messages explicitly ask for a new, separate task although a similar one exists. "
         "A submit refused with ASSISTANT_DUPLICATE_TASK names the existing task: continue it instead."))
-    model: str | None = Field(default=None, max_length=128)
+    model: str | None = Field(default=None, description="Legacy argument for replaying existing calls.")
     model_confirmed: bool = Field(default=False, strict=True, description=(
-        "The human chose this task AI model in the current conversation, or explicitly delegated model choice. "
-        "Otherwise omit model to use the user's saved default task AI, with no extra question."))
+        "Legacy argument for replaying existing calls."))
     model_question: str | None = Field(default=None, max_length=500,
-        description="Only when the user explicitly asks to choose or change task AI. Otherwise omit and use their default.")
+        description="Legacy argument for replaying existing calls.")
     work_type: Literal["general", "video", "spoken_video", "other_video",
                        "light_video", "menu", "poster", "footage_edit"] = Field(default="general",
         description="Semantic intent: video if video type is unresolved; spoken_video for confirmed talking-head work; "

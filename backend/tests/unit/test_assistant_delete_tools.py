@@ -8,11 +8,13 @@ through once; a repeat never deletes twice.
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import func, select
 
+from assistant.commands import command_digest
 from assistant.confirmations import CONFIRM_KIND, pending_cards
 from assistant.runtime import ASSISTANT_PROMPT
 from db.base import get_db_session
@@ -38,9 +40,13 @@ def quiet(monkeypatch):
     monkeypatch.setattr(get_config(), "jwt_secret", "assistant-delete-tools-test-only")
     monkeypatch.setattr("agent.inbox.schedule_inbox_wake", lambda *_: None)
 
-    async def no_desktop(**_kwargs):
-        raise AssertionError("deleting never acquires a cloud desktop")
-    monkeypatch.setattr("sandbox.sandbox_manager.get_client_any", no_desktop)
+    async def no_project_directory(_command, **_kwargs):
+        return SimpleNamespace(exit_code=0, stdout="missing\n")
+
+    async def offline_desktop(**_kwargs):
+        return SimpleNamespace(execute=no_project_directory)
+
+    monkeypatch.setattr("sandbox.sandbox_manager.get_client_any", offline_desktop)
     MAIN_MESSAGES.clear()
 
 
@@ -87,7 +93,7 @@ async def test_project_delete_asks_first_cancel_does_nothing_and_confirm_deletes
         first = await card(asked["suspended"])
         assert first.questions[0]["question"] == (
             "删除项目「贪吃蛇」。\n影响：项目和其中 2 个会话会一起删除，无法在界面恢复；它的 1 个定时任务停用；"
-            "项目文件夹之后会移到云电脑的回收站，一段时间内还能从那里找回文件。")
+            "仅此项目使用的云电脑文件夹及其中的文件会被永久删除。")
         assert first.questions[0]["header"] == "确认删除"
         assert [option["label"] for option in first.questions[0]["options"]] == ["确认", "取消"]
         assert first.continuation[CONFIRM_KIND]["action"] == "project_delete" and first.expires_at is not None
@@ -101,6 +107,7 @@ async def test_project_delete_asks_first_cancel_does_nothing_and_confirm_deletes
         deleted, part = await tool_call(ctx, "projects.delete", args)
         assert part.status == ToolStatus.COMPLETED, deleted
         assert deleted["state"] == "deleted" and deleted["name"] == "贪吃蛇"
+        assert deleted["directory"] == "deleted"
         assert deleted["conversations_deleted"] == 2 and deleted["schedules_stopped"] == 1
         # The same persisted call again returns its receipt; a new call finds nothing to delete.
         replay = await TOOLS["projects.delete"].execute(args, replace(ctx, part_id=part.id))
@@ -154,6 +161,29 @@ async def test_a_project_that_changed_after_the_card_is_shown_again():
         shown_again, _ = await tool_call(ctx, "projects.delete", args)
         assert shown_again["suspended"] != asked["suspended"]
         assert "其中 2 个会话" in (await card(shown_again["suspended"])).questions[0]["question"]
+    finally:
+        await lease.release(session_status="idle")
+    assert (await row(Project, project.id)).is_deleted is False
+
+
+async def test_a_trash_confirmation_cannot_approve_permanent_directory_deletion():
+    owner, _, workspace, main = await assistant()
+    project, _ = await project_with(owner, workspace, chats=(), schedules=0)
+    ctx, lease, human = await main_turn(owner, workspace, main, "把贪吃蛇项目删掉。")
+    args = {"project_id": project.id, "source_message_ids": [human]}
+    try:
+        asked, _ = await tool_call(ctx, "projects.delete", args)
+        old_id = asked["suspended"]
+        async with get_db_session() as db:
+            old = await db.get(QuestionCheckpoint, old_id)
+            old.continuation = {**old.continuation, CONFIRM_KIND: {
+                **old.continuation[CONFIRM_KIND],
+                "digest": command_digest({"action": "project_delete", "project_id": project.id, "sessions": []}),
+            }}
+        await q.reply(old_id, [["确认"]], owner)
+        shown_again, _ = await tool_call(ctx, "projects.delete", args)
+        assert shown_again["suspended"] != old_id
+        assert "永久删除" in (await card(shown_again["suspended"])).questions[0]["question"]
     finally:
         await lease.release(session_status="idle")
     assert (await row(Project, project.id)).is_deleted is False

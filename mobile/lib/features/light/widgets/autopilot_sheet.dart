@@ -5,6 +5,8 @@ import '../../../shared/appearance/tokens.dart';
 import '../../../shared/appearance/type_scale.dart';
 import '../../../shared/i18n/i18n.dart';
 import '../../../shared/models/light_autopilot.dart';
+import '../../../shared/utils/format.dart';
+import '../../billing/state/billing_providers.dart';
 
 const lightAutopilotRepeats = ['daily', 'weekdays', 'weekly'];
 const lightAutopilotTimes = ['08:00', '10:00', '12:00', '18:00'];
@@ -51,6 +53,8 @@ class _SheetState extends ConsumerState<_Sheet> {
   Widget build(BuildContext context) {
     final t = context.tokens;
     final i18n = ref.watch(i18nProvider);
+    final topup = ref.watch(billingPlansProvider).valueOrNull?.topup;
+    final ratio = int.tryParse(topup?.creditsPerYuan ?? '') ?? 1;
     Widget section(String key, List<Widget> chips) => Padding(
       padding: const EdgeInsets.only(top: 18),
       child: Column(
@@ -145,7 +149,11 @@ class _SheetState extends ConsumerState<_Sheet> {
                     key: Key('light-autopilot-cap-$cap'),
                     label: i18n.t(
                       'light:autopilot.capValue',
-                      vars: {'value': cap},
+                      vars: {
+                        'value': formatCredits(
+                          (int.parse(cap) * ratio).toString(),
+                        ),
+                      },
                     ),
                     selected: _choice.creditsCap == cap,
                     onTap: () => setState(

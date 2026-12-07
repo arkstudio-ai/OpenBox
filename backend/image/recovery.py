@@ -210,7 +210,9 @@ class ImageEffectReconciler:
                 if not row.oss_key.startswith(f"assets/{effect.tenant_id}/{asset_id}/"):
                     continue
                 try:
-                    data = await get_oss().get_object(row.oss_key, timeout=20)
+                    oss = get_oss()
+                    source_key = row.watermark["original_key"] if row.watermark else row.oss_key
+                    data = await oss.get_object(source_key, timeout=20)
                 except OssError as exc:
                     temporary = exc.status in {0, 408, 429} or 500 <= exc.status < 600
                     if temporary and effect.reconcile_count < MAX_RECONCILE_ATTEMPTS:
@@ -225,12 +227,15 @@ class ImageEffectReconciler:
                 if not data or len(data) > assets.MAX_OUTPUT_BYTES or hashlib.sha256(data).hexdigest() != digest:
                     continue
                 mime, _ = assets.detect_output(data, str(effect.safe_context.get("output_format") or "png"))
+                size = len(data)
+                if row.watermark:
+                    size = await assets.upload_delivery(oss, row.oss_key, mime, data, row.watermark)
                 async with get_db_session() as db:
                     result = await db.execute(update(FileAsset).where(FileAsset.id == asset_id,
                         FileAsset.user_id == effect.tenant_id, FileAsset.status == row.status,
-                        FileAsset.is_deleted.is_(False)).values(status="ready", size=len(data), mime=mime))
+                        FileAsset.is_deleted.is_(False)).values(status="ready", size=size, mime=mime))
                     if result.rowcount == 1:
-                        row.status, row.size = "ready", len(data)
+                        row.status, row.size = "ready", size
         if len(by_id) == len(asset_ids) and all(
             by_id[asset_id].status == "ready" and by_id[asset_id].size > 0
             for asset_id in asset_ids
@@ -352,10 +357,22 @@ async def _project_reconciled_images(rows: list[Any], payloads: list[bytes], fal
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
 
+    from assets.watermark import delivery_link, protects_image_delivery
+
     oss = get_oss()
     for row, data in zip(rows, payloads, strict=True):
         mime, _ext = assets.detect_output(data, fallback_format)
-        size = await assets.upload_bytes(oss, row.oss_key, mime, data)
+        watermark = row.watermark
+        if not watermark and not row.transient and await protects_image_delivery(
+            row.workspace_id, row.session_id, entries=("poster", "menu"),
+        ):
+            watermark = delivery_link(row.workspace_id, row.id, row.oss_key)
+            async with get_db_session() as db:
+                await db.execute(update(FileAsset).where(
+                    FileAsset.id == row.id, FileAsset.user_id == row.user_id,
+                    FileAsset.status.in_(("generating", "outcome_unknown", "uploading", "transfer_failed")),
+                ).values(watermark=watermark))
+        size = await assets.upload_delivery(oss, row.oss_key, mime, data, watermark)
         async with get_db_session() as db:
             # transfer_failed included: the in-call delivery may have failed
             # after RunningHub finished; its result URL can be fetched again.

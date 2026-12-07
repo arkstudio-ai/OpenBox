@@ -5,6 +5,7 @@ from decimal import Decimal
 from sqlalchemy import func, select, update
 
 from billing import credit_cap, media
+from billing.denomination import ONE, snapshot_ratio, video_ratio
 from billing.service import BillingError, billing_mode, lock_balance
 from core.log import create_logger
 from db.base import get_db_session
@@ -18,11 +19,13 @@ RETRY_INTERVAL = timedelta(minutes=1)
 
 async def in_flight(db, *, since=None, workspace_id=None, session_id=None):
     scope = Reservation.workspace_id == workspace_id if workspace_id is not None else Reservation.session_id == session_id
-    query = select(func.sum(Reservation.credits)).where(scope)
+    query = select(Reservation.credits_per_cny, func.sum(Reservation.credits)).where(
+        scope, Reservation.credits.is_not(None)).group_by(Reservation.credits_per_cny)
     if since is not None:
         query = query.where(Reservation.created_at >= since)
-    total = await db.scalar(query)
-    return total or Decimal(0)
+    rows = await db.execute(query)
+    total_cny = sum((amount / ratio for ratio, amount in rows), Decimal(0))
+    return total_cny * (video_ratio() if workspace_id is not None else ONE)
 
 
 async def reserve(ctx, key, asset_ids, model, tier, *, mark_submitting=None):
@@ -56,7 +59,8 @@ async def reserve(ctx, key, asset_ids, model, tier, *, mark_submitting=None):
         if price.credits is None and (mode == "enforce" or session.credit_cap):
             raise BillingError("IMAGE_PRICE_UNAVAILABLE", "The requested image generation has no confirmed price")
         if account is not None:
-            await media.check_room_locked(db, account, "图片生成", price.credits)
+            await media.check_room_locked(db, account, "图片生成", price.credits,
+                                          legacy_partner_weekly=bool(session.api_key_id))
         refusal = await credit_cap.check_locked(db, session, "image_gen", price.credits)
         if not refusal:
             if mark_submitting:
@@ -64,7 +68,7 @@ async def reserve(ctx, key, asset_ids, model, tier, *, mark_submitting=None):
             now = datetime.now(timezone.utc)
             db.add(Reservation(key=key, workspace_id=ctx.workspace_id, user_id=ctx.user_id, session_id=ctx.session_id,
                                first_asset_id=asset_ids[0], asset_ids=asset_ids, model=model, tier=tier,
-                               credits=price.credits, price={"model_id": price.model_id, "tier": price.tier,
+                               credits=price.credits, credits_per_cny=snapshot_ratio(price.snapshot), price={"model_id": price.model_id, "tier": price.tier,
                                "snapshot": price.snapshot, "cost": str(price.cost) if price.cost is not None else None},
                                created_at=now, check_after=now + RETRY_INTERVAL))
     if refusal:

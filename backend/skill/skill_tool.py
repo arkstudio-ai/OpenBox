@@ -7,9 +7,9 @@ import re
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import AliasChoices, BaseModel, Field, model_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
-from core.markdown import skill_call_name
+from core.markdown import canonical_skill_name, skill_call_name
 
 from core.log import create_logger
 from skill.invocation import catalogue_policy
@@ -26,6 +26,11 @@ class SkillArgs(BaseModel):
     name: str = Field(min_length=1, max_length=500, validation_alias=AliasChoices("name", "skill"),
                       description="Exact name of the skill to load")
     args: str = Field(default="", description="Optional arguments for the skill")
+
+    @field_validator("name")
+    @classmethod
+    def canonical_builtin_name(cls, name):
+        return canonical_skill_name(name)
 
     @model_validator(mode="before")
     @classmethod
@@ -953,7 +958,8 @@ def _rank_skill_search(
     args: SkillSearchArgs,
 ) -> list[tuple[str, str]]:
     if args.name is not None:
-        return [item for item in index if item[0] == args.name][:1]
+        name = canonical_skill_name(args.name)
+        return [item for item in index if item[0] == name][:1]
 
     query = args.query.strip().casefold()
     terms = [word.casefold() for word in _SEARCH_WORDS.findall(query)[:16] if word]

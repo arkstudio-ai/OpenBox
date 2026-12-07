@@ -16,6 +16,11 @@ def valid_skill_name(name: object) -> bool:
     return isinstance(name, str) and name not in {".", ".."} and _SKILL_NAME.fullmatch(name) is not None
 
 
+def canonical_skill_name(name: str) -> str:
+    """Resolve historical built-in names before authorizing or loading a Skill."""
+    return "minimax-h3" if name == "comfyui-h3" else name
+
+
 def skill_call_name(arguments: object) -> str | None:
     """Resolve a tool target for current calls and stored `skill` arguments."""
     if not isinstance(arguments, dict):
@@ -23,7 +28,7 @@ def skill_call_name(arguments: object) -> str | None:
     name = arguments.get("name", arguments.get("skill"))
     if "skill" in arguments and arguments["skill"] != name:
         return None
-    return name if isinstance(name, str) and name else None
+    return canonical_skill_name(name) if isinstance(name, str) and name else None
 
 
 def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:

@@ -61,7 +61,10 @@ class StepToolScope:
             index = next((i for i in range(len(history) - 1, -1, -1) if history[i].id == turn_id), None)
             grouped = index is not None and index > 0 and history[index - 1].role == "user"
             cache[turn_id] = await prepare(run_fence=run_fence, grouped=grouped)
-        return replace(self, workflow=cache[turn_id]) if cache[turn_id] is not None else self
+        workflow = cache[turn_id] if cache[turn_id] is not None else self.workflow
+        if refresh := getattr(workflow, "refresh_step", None):
+            await refresh()
+        return replace(self, workflow=workflow) if workflow is not self.workflow else self
 
     def tools(self, definitions: Mapping[str, ToolInfo], *, for_prompt: bool = False) -> dict[str, ToolInfo]:
         static = restrict_tools(definitions, self.inherited)

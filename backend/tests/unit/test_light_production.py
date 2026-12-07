@@ -14,6 +14,7 @@ from auth.middleware import get_current_user
 from auth.workspace import get_workspace
 from db.base import _upgrade_desktop_assistant_columns, get_db_session
 from db.models.agent_inbox import AgentInboxItem
+from db.models.assistant import AssistantTask, TaskSubmission
 from db.models.light_example import LightExample
 from db.models.session import Session
 from db.repository.user_repo import PgUserRepo
@@ -279,9 +280,11 @@ async def test_poster_draft_uses_library_sample_and_queues_image_render_in_same_
         response = await client.patch(path, json={
             "revision": created["revision"], "page": "review", "reference_example_id": active,
             "shop": "兴旺菜馆", "poster_title": "麻辣小龙虾上新", "script": "新鲜现做，欢迎到店",
+            "output_language": "English",
         })
         assert response.status_code == 200, response.text
         saved = response.json()
+        assert saved["output_language"] == "English"
         assert saved["reference_example_title_translations"]["en-US"] == "Fresh and spicy"
         queued = await client.post(f"{path}/actions", json={
             "revision": saved["revision"], "action": "render", "request_id": uuid4().hex,
@@ -295,6 +298,8 @@ async def test_poster_draft_uses_library_sample_and_queues_image_render_in_same_
 
     session = await get_session(session_id, user_id=owner["id"])
     instructions = await light_mode_fragment(owner["id"], session, lang="vi-VN")
+    assert session.light_production["run"]["output_language"] == "English"
+    assert "Artwork and newly written copy language: English" in instructions
     assert "Film red, cream lettering" in instructions
     assert "麻辣小龙虾上新" in instructions and "新鲜现做，欢迎到店" in instructions
     assert production._media_matches("poster", "image/webp")
@@ -304,7 +309,22 @@ async def test_poster_draft_uses_library_sample_and_queues_image_render_in_same_
         assert item.prompt == "开始生成海报。"
 
 
-async def test_video_draft_retires_old_choices_and_locks_the_model_for_render(monkeypatch):
+async def _link_production(owner, session_id):
+    from assistant.linking import candidate, link_existing
+    from assistant.service import ensure_main_session
+
+    scope = {"user_id": owner["id"], "workspace_id": owner["default_workspace_id"]}
+    main = await ensure_main_session(**scope, model="test/model")
+    async with get_db_session() as db:
+        inspected = await candidate(db, await db.get(Session, session_id))
+    return await link_existing(
+        **scope, main_id=main.id, session_id=session_id, expected_version=inspected["version"],
+        idempotency_key=f"link-production:{uuid4().hex}",
+    )
+
+
+@pytest.mark.parametrize("linked", [False, True])
+async def test_video_draft_retires_old_choices_and_locks_the_model_for_render(monkeypatch, linked):
     owner = await _user()
     from core.config import get_config
 
@@ -337,6 +357,7 @@ async def test_video_draft_retires_old_choices_and_locks_the_model_for_render(mo
                 draft = await db.get(Session, entry["session_id"])
                 draft.light_production = {**draft.light_production, "voice_id": "voice:legacy"}
             assert "voice_id" not in (await client.get(path)).json()
+            task_id = (await _link_production(owner, entry["session_id"]))["task_id"] if linked else None
             queued = await client.post(f"{path}/actions", json={
                 "revision": saved["revision"], "action": "render", "request_id": uuid4().hex,
             })
@@ -346,6 +367,11 @@ async def test_video_draft_retires_old_choices_and_locks_the_model_for_render(mo
             async with get_db_session() as db:
                 item = await db.scalar(select(AgentInboxItem).where(AgentInboxItem.session_id == session.id))
                 assert (item.video_model, item.video_resolution) == (model, resolution)
+                if task_id is not None:
+                    submission = await db.scalar(select(TaskSubmission).where(TaskSubmission.inbox_id == item.id))
+                    assert submission.task_id == item.origin_ref["task_id"] == task_id
+                    assert item.origin_ref["entrypoint"] == "light_production"
+                    assert item.origin_ref["action"] == "render"
                 row = await db.get(Session, session.id)
                 assert "voice_id" not in row.light_production
                 assert "voice_id" not in row.light_production["run"]
@@ -353,7 +379,8 @@ async def test_video_draft_retires_old_choices_and_locks_the_model_for_render(mo
                 assert "spoken_line and native audio" in forms.turn_instruction(row, "render")
 
 
-async def test_saved_draft_and_idempotent_queue_share_the_agent_session(monkeypatch):
+@pytest.mark.parametrize("linked", [False, True])
+async def test_saved_draft_and_idempotent_queue_share_the_agent_session(monkeypatch, linked):
     owner, other = await _user(), await _user()
 
     async def facts(_):
@@ -378,7 +405,17 @@ async def test_saved_draft_and_idempotent_queue_share_the_agent_session(monkeypa
         assert (await client.patch(path, json={"revision": 1, "script": "stale"})).status_code == 409
         assert (await client.patch(path, json={"revision": 2, "template": "warm_red"})).status_code == 400
         assert (await client.patch(path, json={"revision": 2, "asset_ids": ["foreign"]})).status_code == 400
+        task_id = (await _link_production(owner, session_id))["task_id"] if linked else None
         args = {"revision": 2, "action": "prepare", "request_id": uuid4().hex}
+        if linked:
+            async def link_committed_after_lookup(*_):
+                return None
+
+            with monkeypatch.context() as race:
+                race.setattr(production, "_task_for_production_action", link_committed_after_lookup)
+                conflict = await client.post(f"{path}/actions", json=args)
+            assert conflict.status_code == 409
+            assert conflict.json()["detail"]["code"] == "ASSISTANT_LINK_CHANGED"
         for _ in range(2):
             queued = await client.post(f"{path}/actions", json=args)
             assert queued.json()["status"] == "working", queued.text
@@ -395,6 +432,15 @@ async def test_saved_draft_and_idempotent_queue_share_the_agent_session(monkeypa
         assert len(items) == 1
         assert items[0].origin_ref["entrypoint"] == "light_production"
         assert items[0].prompt == f"请生成视频文案。\n\n{reference}"
+        if task_id is not None:
+            task = await db.get(AssistantTask, task_id)
+            submission = await db.scalar(select(TaskSubmission).where(TaskSubmission.task_id == task_id))
+            row = await db.get(Session, session_id)
+            assert task.control_revision == task.intent_revision == 2
+            assert submission.inbox_id == row.light_production["run"]["id"] == items[0].id
+            assert row.light_production["run"]["client_id"] == args["request_id"]
+            assert items[0].origin_ref["task_id"] == task_id
+
 
 
 @pytest.mark.parametrize(("entry", "page"), [("video", "review"), ("footage_edit", "style")])
@@ -448,7 +494,7 @@ def test_changed_promotion_brief_changes_the_confirmed_remake_plan():
     assert "Adapt only the slots permitted by the chosen recipe" in prompt
 
 
-async def test_product_chat_tier_is_pinned_on_the_same_assistant_session(monkeypatch):
+async def test_light_chat_tier_is_ignored_on_the_same_assistant_session(monkeypatch):
     from core.config import OpenBoxConfig
 
     owner = await _user()
@@ -471,13 +517,13 @@ async def test_product_chat_tier_is_pinned_on_the_same_assistant_session(monkeyp
             "dishes": [{"name": "麻辣小龙虾"}],
         })
         assert saved.status_code == 200, saved.text
-        assert saved.json()["chat_tier"] == "creative"
+        assert saved.json()["chat_tier"] == "standard"
         queued = await client.post(f"{path}/actions", json={
             "revision": saved.json()["revision"], "action": "render", "request_id": uuid4().hex,
         })
         assert queued.status_code == 200, queued.text
         session = await get_session(session_id, user_id=owner["id"])
-        assert (session.model, session.variant) == ("openai/gemini-4-neon-xhigh", "xhigh")
+        assert (session.model, session.variant) == ("openai/gpt-6.2-sol", "medium")
         async with get_db_session() as db:
             item = await db.scalar(select(AgentInboxItem).where(AgentInboxItem.session_id == session_id))
             assert (item.model, item.variant) == (session.model, session.variant)
@@ -533,7 +579,7 @@ async def test_video_template_first_preserves_draft_until_duration_conflict_is_c
         assert session.light_production["run"]["target_duration"] == length
 
 
-async def test_menu_recognition_honors_user_preference_and_pins_same_request_on_retry(monkeypatch):
+async def test_menu_recognition_uses_fixed_model_and_keeps_retry_receipt(monkeypatch):
     from core.config import OpenBoxConfig
     from db.models.file_asset import FileAsset
     from db.repository.preference_repo import PgPreferenceRepo
@@ -541,7 +587,7 @@ async def test_menu_recognition_honors_user_preference_and_pins_same_request_on_
 
     owner = await _user()
     config = OpenBoxConfig(model_tiers={"product_chat": True})
-    standard, deep, creative = ("openai/gpt-6.2-sol", "openai/gemini-4-carbon-high", "openai/gemini-4-neon-xhigh")
+    standard, deep = ("openai/gpt-6.2-sol", "openai/gemini-4-carbon-high")
     monkeypatch.setattr("core.config.get_config", lambda: config)
     prefs = PgPreferenceRepo()
     await prefs.upsert(owner["id"], default_model=deep)
@@ -557,7 +603,7 @@ async def test_menu_recognition_honors_user_preference_and_pins_same_request_on_
     asset_id = uuid4().hex
     async with _client(owner) as client:
         item = (await client.post("/api/light/productions", json={"entry_id": "menu"})).json()
-        assert (item["chat_model"], item["chat_model_source"]) == (deep, "user")
+        assert (item["chat_model"], item["chat_model_source"]) == (standard, "platform")
         now = datetime.now(timezone.utc)
         async with get_db_session() as db:
             db.add(FileAsset(id=asset_id, user_id=owner["id"], workspace_id=owner["default_workspace_id"],
@@ -568,16 +614,16 @@ async def test_menu_recognition_honors_user_preference_and_pins_same_request_on_
         timeout = await client.post(f"{path}/dish-import", json=request)
         assert timeout.status_code == 504
         await prefs.upsert(owner["id"], default_model=standard)
-        selected = (await client.patch(path, json={"revision": item["revision"], "chat_tier": "creative"})).json()
+        selected = (await client.patch(path, json={"revision": item["revision"], "shop": "新店名", "chat_tier": "creative"})).json()
         retry = await client.post(f"{path}/dish-import", json=request)
-        assert retry.json()["model"] == deep
+        assert retry.json()["model"] == standard
         assert (await client.post(f"{path}/dish-import", json=request)).json() == retry.json()
-        assert model_calls == [deep, deep]
+        assert model_calls == [standard, standard]
         assert (await client.post(f"{path}/dish-import", json={**request, "request_id": uuid4().hex})).status_code == 409
         assert (await client.post(f"{path}/dish-import", json={**request, "asset_ids": [uuid4().hex]})).status_code == 409
-        assert (selected["chat_model"], selected["chat_model_source"]) == (creative, "current")
+        assert (selected["chat_model"], selected["chat_model_source"]) == (standard, "platform")
         inherited = (await client.patch(path, json={"revision": selected["revision"], "chat_tier": "inherit"})).json()
-        assert (inherited["chat_model"], inherited["chat_model_source"]) == (standard, "user")
+        assert (inherited["chat_model"], inherited["chat_model_source"]) == (standard, "platform")
 
 
 async def test_chat_retry_updates_only_the_owned_analysis_result(monkeypatch):
@@ -895,7 +941,7 @@ async def test_wan_editor_reads_the_vision_tools_selected_frames(monkeypatch, vi
     from trajectory import capture as trajectory
     from light import wan_edit
     from core import config
-    monkeypatch.setattr(config, "get_config", lambda: SimpleNamespace(video_analysis=SimpleNamespace(model=vision_model)))
+    monkeypatch.setattr(config, "get_config", lambda: SimpleNamespace(model=vision_model))
 
     @asynccontextmanager
     async def scope(*args, **kwargs):
@@ -1059,6 +1105,7 @@ def test_menu_and_poster_use_the_artwork_language_and_keep_confirmed_text():
     from light import production_form as forms
 
     menu = forms.initial_form("menu", "Bếp Nhà", "")
+    menu.pop("output_language")
     menu.update(template="bilingual_table", dishes=[{"name": "Bánh mì bơ tỏi", "price": "32.000 ₫"}])
     menu["run"] = {"artwork_language": forms.artwork_language(menu, "zh-CN")}
     prompt = forms.turn_instruction(SimpleNamespace(light_entry="menu", light_production=menu, id="test"), "render")
@@ -1067,6 +1114,7 @@ def test_menu_and_poster_use_the_artwork_language_and_keep_confirmed_text():
     assert "中文菜名在上" not in prompt
 
     poster = forms.initial_form("poster", "Bếp Nhà", "Write the poster in Vietnamese")
+    poster.pop("output_language")
     poster["poster_title"] = "Món mới, vị quen"
     poster["script"] = "Gỏi cuốn tôm tươi"
     poster["run"] = {"artwork_language": forms.artwork_language(poster, "en-US")}
@@ -1107,10 +1155,10 @@ def test_guided_receipt_requires_the_tool_and_action_bound_to_this_button(entry,
 def test_saved_image_channel_preferences_share_the_legacy_module_identity():
     from image import preferences
     from session import image_pref
-    from session.image_pref import selected
+    from session.image_pref import available_channels
 
     assert image_pref is preferences
-    assert selected is preferences.selected
+    assert available_channels is preferences.available_channels
 
 
 
@@ -1191,7 +1239,7 @@ def test_only_guided_prepare_and_render_select_cloud_asset_references():
         assert not uses_guided_asset_delivery(SimpleNamespace(light_production=None), button)
 
 
-async def test_light_chat_model_picks_are_pinned_only_after_acceptance(monkeypatch):
+async def test_legacy_light_model_picks_cannot_override_fixed_product_chat(monkeypatch):
     from api import sessions as routes
     from core.config import OpenBoxConfig
     from db.repository.preference_repo import PgPreferenceRepo
@@ -1211,9 +1259,29 @@ async def test_light_chat_model_picks_are_pinned_only_after_acceptance(monkeypat
     body = routes.PromptBody(text="use this choice", delivery="followup", client_message_id=uuid4().hex,
                              model=picked, model_selected=True)
     await routes._accept_prompt(session, body, owner["id"])
-    assert (await routes.get_session(sid, identity))["model"] == picked
+    from core.config import PRODUCT_CHAT_MODEL
+    assert (await routes.get_session(sid, identity))["model"] == PRODUCT_CHAT_MODEL
     await prefs.upsert(owner["id"], default_model=later)
     await routes.update_session(sid, routes.UpdateSessionBody(model=later), identity)
     await routes._accept_prompt(session, body, owner["id"])
     view = await production.get(owner["id"], identity["workspace_id"], sid)
-    assert (view["chat_model"], view["chat_model_source"]) == (later, "current")
+    assert (view["chat_model"], view["chat_model_source"]) == (PRODUCT_CHAT_MODEL, "platform")
+
+
+def test_output_language_applies_to_new_menus_and_footage_edits():
+    from types import SimpleNamespace
+
+    from light import production_form as forms
+
+    menu = forms.initial_form("menu", "Bếp Nhà", "中文文案")
+    menu.update(template="bilingual_table", output_language="巴西葡萄牙语")
+    prompt = forms.turn_instruction(SimpleNamespace(light_entry="menu", light_production=menu, id="test"), "prepare")
+    assert 'Artwork and newly written copy language: "巴西葡萄牙语".' in prompt
+    assert 'Use "巴西葡萄牙语" first and English second' in prompt
+
+    footage = forms.initial_form("footage_edit", "", "中文文案")
+    footage.update(output_language="Tiếng Việt", run={"output_language": "Tiếng Việt"})
+    prompt = forms.turn_instruction(
+        SimpleNamespace(light_entry="footage_edit", light_production=footage, id="test"), "render")
+    assert '"language": "Tiếng Việt"' in prompt
+    assert "不改动原始录音" in prompt

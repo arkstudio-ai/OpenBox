@@ -10,6 +10,7 @@ terminal, grep-style):
     obx-file put <src> <presigned-url>    # sandbox → OSS (empty-CT signing)
 """
 import base64
+import re
 import shlex
 
 from core.log import create_logger
@@ -390,6 +391,14 @@ async def attach_sandbox_image(
     verified = head["size"]
     if verified != size:
         raise RuntimeError("Uploaded object size does not match the desktop file")
+    # The single PUT used here provides a stable content ETag. Multipart
+    # validators and legacy uploads without one retain their asset identity.
+    etag = (head.get("etag") or "").strip('"').lower()
+    fingerprint = (
+        {"content_fingerprint": f"oss:{verified}:{etag}"}
+        if mime.startswith("image/") and re.fullmatch(r"[0-9a-f]{32}", etag)
+        else {}
+    )
     from trajectory.artifacts import capture_result_asset_in_tx
 
     async with get_db_session() as db:
@@ -452,6 +461,7 @@ async def attach_sandbox_image(
                 # completion order. Without an explicit ordinal the renderer
                 # falls back to position and labels the last shot "第 2 段".
                 ordinal=relation_ordinal,
+                metadata=fingerprint,
             ),
             session_id=ctx.session_id,
             message_id=ctx.message_id,

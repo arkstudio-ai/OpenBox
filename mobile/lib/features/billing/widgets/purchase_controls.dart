@@ -58,6 +58,8 @@ class BillingTopupCard extends StatelessWidget {
     required this.onProviderChanged,
     required this.onPreset,
     required this.onSubmit,
+    required this.onAmountChanged,
+    this.coupon,
   });
 
   final TextEditingController controller;
@@ -70,6 +72,8 @@ class BillingTopupCard extends StatelessWidget {
   final ValueChanged<String?> onProviderChanged;
   final ValueChanged<int> onPreset;
   final VoidCallback? onSubmit;
+  final ValueChanged<String> onAmountChanged;
+  final Widget? coupon;
 
   @override
   Widget build(BuildContext context) {
@@ -92,7 +96,10 @@ class BillingTopupCard extends StatelessWidget {
                 ),
               ),
               Text(
-                i18n.t('billing:plans.topupRate'),
+                i18n.t(
+                  'billing:plans.topupRate',
+                  vars: {'rate': rules.creditsPerYuan},
+                ),
                 style: TextStyle(fontSize: FontSizes.xs, color: tokens.n600),
               ),
             ],
@@ -117,7 +124,15 @@ class BillingTopupCard extends StatelessWidget {
                     label: Text(
                       i18n.t(
                         'billing:usage.points',
-                        vars: {'value': formatFen(preset)},
+                        vars: {
+                          'value': formatCredits(
+                            (preset /
+                                    100 *
+                                    (double.tryParse(rules.creditsPerYuan) ??
+                                        1))
+                                .toString(),
+                          ),
+                        },
                       ),
                     ),
                     onPressed: busy ? null : () => onPreset(preset),
@@ -130,6 +145,7 @@ class BillingTopupCard extends StatelessWidget {
             const SizedBox(height: 12),
             TextField(
               controller: controller,
+              onChanged: onAmountChanged,
               enabled: !busy,
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: true,
@@ -146,6 +162,10 @@ class BillingTopupCard extends StatelessWidget {
                 value: providerId,
                 onChanged: busy ? null : onProviderChanged,
               ),
+            if (coupon case final entry?) ...[
+              const SizedBox(height: 12),
+              entry,
+            ],
             const SizedBox(height: 12),
             FilledButton(
               onPressed: busy ? null : onSubmit,

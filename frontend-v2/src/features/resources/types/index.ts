@@ -28,6 +28,7 @@ export interface Resource {
   projectId: string | null
   sessionId: string | null
   status: string
+  canRemoveWatermark?: boolean
   createdAt: string
   /** Where the file lands when a chat message carries it. */
   sandboxPath: string

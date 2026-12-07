@@ -370,12 +370,7 @@ async def _generate_summary(messages, job: dict) -> str:
     )
     llm_messages.append({"role": "user", "content": prompt})
 
-    # Summary model: deployment override > job model > deployment default.
-    # (The old hardcoded "openai/gpt-4o-mini" broke on deployments that never
-    # configured an OpenAI provider.)
-    from core.config import get_config
-    config = get_config()
-    model_id = config.cron_summary_model or job.get("model") or config.model
+    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
 
     summary = ""
     try:
@@ -394,9 +389,10 @@ async def _generate_summary(messages, job: dict) -> str:
             system=[],
             messages=llm_messages,
             tools={},
-            model_id=model_id,
+            model_id=PRODUCT_CHAT_MODEL,
             ctx=ctx,
             billing_kind="cron_summary",
+            variant=PRODUCT_CHAT_VARIANT,
         ):
             if event["type"] == "text_delta":
                 summary += event["text"]

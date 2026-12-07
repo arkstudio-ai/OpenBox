@@ -213,6 +213,22 @@ async def find_receipt(job, *, task_id=None):
     output_url = ((job.request_data or {}).get("output_media_config") or {}).get("MediaURL")
     if not output_url:
         return None
+    if getattr(job, "output_asset_id", None):
+        from urllib.parse import urlsplit
+
+        from db.base import get_db_session
+        from db.models.file_asset import FileAsset
+
+        async with get_db_session(read_only=True) as db:
+            asset = await db.get(FileAsset, job.output_asset_id)
+        if not asset or asset.user_id != job.user_id or asset.session_id != job.session_id:
+            return None
+        if asset.watermark:
+            # The job projection deliberately stores only public paths. The
+            # owned output reservation supplies the provider's private target.
+            output_url = urlsplit(output_url)._replace(
+                path="/" + asset.watermark["original_key"], query="", fragment="",
+            ).geturl()
     if task_id:
         result = await _rpc("GetMediaProducingJob", {"JobId": task_id})
         row = result.get("MediaProducingJob") or {}

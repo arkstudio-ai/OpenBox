@@ -1,10 +1,10 @@
 {
-  "version": "openbox-payment-test-2026-09-07-uniform-test-price",
+  "version": "bossip-reseller-m0-5-payment-test",
   "currency": "CNY",
   "plans": [
-    { "id": "free", "prices_fen": { "monthly": 0, "yearly": 0 }, "credits": "10", "credit_period": "weekly", "recommended": false },
-    { "id": "pro", "prices_fen": { "monthly": 10, "yearly": 10 }, "credits": "280", "credit_period": "monthly", "recommended": true },
-    { "id": "max", "prices_fen": { "monthly": 10, "yearly": 10 }, "credits": "1680", "credit_period": "monthly", "recommended": false }
+    {"id": "free", "prices_fen": {"monthly": 0}, "credit_period": "weekly", "monthly_video_credits": "0", "signup_video_credits": "6600", "completion_video_credits": "4800", "gpt_lifetime_allowance": "15", "gpt_completed_lifetime_allowance": "20"},
+    {"id": "pro", "prices_fen": {"monthly": 10}, "credit_period": "monthly", "monthly_video_credits": "52500", "gpt_weekly_allowance": "70", "settlement_price_fen": 24800, "payment_fee_fen": 496, "recommended": true},
+    {"id": "max", "prices_fen": {"monthly": 10}, "credit_period": "monthly", "monthly_video_credits": "127000", "gpt_weekly_allowance": "140", "settlement_price_fen": 50000, "payment_fee_fen": 1000}
   ],
-  "topup": { "min_amount_fen": 100, "max_amount_fen": 10000000, "presets_fen": [1000, 5000, 10000, 50000], "credits_per_yuan": "1" }
+  "topup": {"min_amount_fen": 100, "max_amount_fen": 10000000, "presets_fen": [1000, 5000, 10000, 50000], "credits_per_yuan": "300"}
 }

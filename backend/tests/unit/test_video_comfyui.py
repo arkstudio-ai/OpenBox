@@ -103,6 +103,18 @@ async def test_gallery_storyboard_uses_current_non_food_campaign(monkeypatch):
     assert "light_gallery" not in production_form.restrict_guided_tools(tools, session, None)
 
 
+@pytest.mark.parametrize("model,channel", [("JusuanHub-MiniMax-H3", "cloud"), ("ComfyUI-MiniMax-H3", "comfyui")])
+def test_creator_trial_automatically_gets_the_effective_h3_guidance(model, channel):
+    form = {**production_form.initial_form("video", "", ""), "template_ref": {"edition_id": "test-edition"},
+            "template_recipe": {}, "run": {"video_model": model}}
+    session = SimpleNamespace(light_entry="video", light_production=form, video_model="unrelated")
+    prompt = production_form.turn_instruction(session, "render")
+    assert prompt.count('<skill_content name="minimax-h3"') == 1
+    assert f'channel="{channel}"' in prompt and "no_speech" in prompt and "<d>[Chinese]" in prompt
+    assert ("optimizePrompt=false" in prompt) == (channel == "cloud")
+    assert '<skill_content name="minimax-h3"' not in production_form.turn_instruction(session, "prepare")
+
+
 def test_gallery_resolves_promotional_artwork_from_current_form_and_cuts_it_in_ims():
     from light import remake_case
     from light.mode import LightError
@@ -680,3 +692,15 @@ def test_pool_uses_deployed_fast_resolution_and_existing_retail_rate(monkeypatch
         pool = quote_generation(h3.MODEL, resolution, 5)
         assert pool.credits is not None and pool.cost is None
         assert pool.credits == quote_generation("MiniMax-H3-Max-Turbo", resolution, 5).credits
+
+
+def test_template_copy_review_has_no_generation_guidance_or_paid_tools():
+    form = {**production_form.initial_form("video", "Test", ""), "media_template": {"recipe": "两镜复刻"},
+            "run": {"video_model": "JusuanHub-MiniMax-H3", "copy_fit": "pending",
+                    "template_video_spec": {"mode": "remake", "duration_sec": 8, "shot_spans": [[0, 4], [4, 8]]}}}
+    session = SimpleNamespace(light_entry="video", light_production=form)
+    tools = {key: SimpleNamespace(id=key) for key in ("light_production_form", "video_generate", "video_compose")}
+    for state, expected in (("pending", {"light_production_form"}), ("review", set())):
+        form["run"]["copy_fit"] = state
+        assert set(production_form.restrict_guided_tools(tools, session, "render")) == expected
+        assert '<skill_content name="minimax-h3"' not in production_form.turn_instruction(session, "render")

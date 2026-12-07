@@ -12,6 +12,9 @@ from tool.tool import ToolContext
 from tool.video_analyze import VideoAnalyzeArgs, execute
 from video.analysis import parse_analysis, AnalysisParseError
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 GOOD_JSON = '{"form":"口播","topic":"留白","audience":"装修人群","hook":"别把家塞满","structure":[{"from_sec":0,"to_sec":5,"what":"抛观点"}],' \
             '"visual_style":"书房中景","script_text":"装修真正高级的地方是留白","on_screen_text":["留白"],"topics":["装修"],' \
             '"recreate_elements":{"presenter":"女","scene":"书房","pace":"稳","caption_style":"底部白字","music":"无"},"risk_notes":""}'
@@ -150,7 +153,7 @@ async def test_direct_media_url_is_sampled_transcribed_analysed_and_cached(env):
     # Referer + UA headers for douyin CDN, frames spread across the duration
     assert any("Referer: https://www.douyin.com/" in c for c in sb.commands)
     assert any("fps=0.316" in c for c in sb.commands)  # 8 / 25.3
-    # STT (0.05) + vision (0.09) reported
+    # The legacy billing fixture returns both STT (0.05) and vision (0.09) in original units.
     assert kv["credits"] == "0.14"
     # second call: cached, no sandbox work
     n = len(sb.commands)

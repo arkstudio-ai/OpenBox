@@ -594,7 +594,17 @@ def validate_composition_availability(
     composition: SubagentComposition,
     config: Any,
 ) -> None:
-    """Fail before acceptance/resume if an exact provider contract drifted."""
+    """Validate the provider and capability envelope before acceptance or resume."""
+    from core.config import PRODUCT_CHAT_MODEL
+
+    if getattr(getattr(config, "model_tiers", None), "product_chat", False) and composition.model != PRODUCT_CHAT_MODEL:
+        # Older descriptors keep their immutable preset and permissions. The
+        # current chat route still has to support any accepted composition.
+        current = provider_capabilities(PRODUCT_CHAT_MODEL, config)
+        if (composition.persona and "persona" not in current.capabilities
+                or composition.output_schema is not None and "output_schema" not in current.capabilities):
+            raise SubagentCompositionError("product chat model lacks the accepted subagent capabilities")
+        return
     if composition.model not in _deployment_models(config):
         raise SubagentCompositionError(
             f"accepted subagent model {composition.model!r} is no longer configured"

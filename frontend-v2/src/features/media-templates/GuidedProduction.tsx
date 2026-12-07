@@ -62,6 +62,7 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
   const gallery = task.template === "gallery_wishes"
   const requiresPlan = builtin && !task.builtin_h3 && ["shortcut_story", "silk_road"].includes(task.template)
   const [prepared, setPrepared] = useState(task.remake_prepared === true || task.builtin_h3 === true)
+  const [keepScript, setKeepScript] = useState(false)
   const [notice, setNotice] = useState("")
   const [current, setCurrent] = useState(task)
   const url = `/api/light/productions/${task.session_id}`
@@ -79,12 +80,12 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
         revision: current.revision,
         asset_ids: ids,
         shop: inputs.shop,
+        output_language: inputs.language,
         ...(menu ? { dishes: inputs.dishes.filter((dish) => dish.name.trim()) } : { script: inputs.script }),
         ...(video
           ? {
               product_name: inputs.productName,
               reference_copy: inputs.referenceCopy,
-              output_language: inputs.language,
               perfect_film: inputs.perfectFilm,
             }
           : {}),
@@ -104,6 +105,7 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
         action,
         revision: saved.revision,
         request_id: request.id,
+        ...(saved.template_script_review && action === "render" ? { keep_template_script: keepScript } : {}),
       })
     },
     onError: async () => {
@@ -129,6 +131,22 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
   }
   return (
     <form onSubmit={submit} className="grid gap-3">
+      {video && task.template_duration != null && (
+        <p className="text-sm">
+          {tx("templateTiming", { seconds: task.template_duration })} {task.template_aspect_ratio}
+        </p>
+      )}
+      {task.template_requires_original && <p className="text-sm">{tx("sourceRequired")}</p>}
+      {task.template_script_review && (
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={keepScript}
+            onChange={(event) => setKeepScript(event.target.checked)}
+          />
+          {tx("keepTemplateScript")}
+        </label>
+      )}
       <label className="grid gap-1 text-sm">
         {tx("shop")}
         <input
@@ -268,18 +286,18 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
           {tx("keepOriginal")}
         </label>
       )}
+      <label className="grid gap-1 text-sm">
+        {tx("language")}
+        <input
+          className={field}
+          value={inputs.language}
+          placeholder={tx("automaticLanguage")}
+          maxLength={80}
+          onChange={(event) => update("language", event.target.value)}
+        />
+      </label>
       {video && (
         <>
-          <label className="grid gap-1 text-sm">
-            {tx("language")}
-            <input
-              className={field}
-              value={inputs.language}
-              placeholder={tx("automaticLanguage")}
-              maxLength={80}
-              onChange={(event) => update("language", event.target.value)}
-            />
-          </label>
           <label className="flex gap-2 text-sm">
             <input
               type="checkbox"
@@ -327,7 +345,21 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
         <button className={button} type="button" disabled={run.isPending} onClick={() => run.mutate("save")}>
           {tx("save")}
         </button>
-        <button className={primary} type="submit" disabled={run.isPending}>
+        {task.template_script_review && (
+          <button
+            className={button}
+            type="button"
+            disabled={run.isPending}
+            onClick={() => run.mutate("prepare")}
+          >
+            {tx("prepare")}
+          </button>
+        )}
+        <button
+          className={primary}
+          type="submit"
+          disabled={run.isPending || (task.template_script_review && !keepScript)}
+        >
           {tx(
             run.isPending
               ? "saving"
@@ -369,6 +401,15 @@ export function GuidedProduction({
       onConfirm()
     },
   })
+  const reopen = useMutation({
+    mutationFn: (task: Production) =>
+      http.post<Production>(`/api/light/productions/${task.session_id}/actions`, {
+        revision: task.revision,
+        action: "edit",
+        request_id: crypto.randomUUID(),
+      }),
+    onSuccess: (value) => cache.setQueryData([...scope, "production", sessionId], value),
+  })
   const task = get.data
   const working = task && ["working", "blocked", "review"].includes(task.status)
   return (
@@ -386,13 +427,18 @@ export function GuidedProduction({
       {task?.status === "completed" && task.output ? (
         <>
           <Result output={task.output} />
+          {reopen.error && <p role="alert">{errorMessage(reopen.error)}</p>}
           {confirm.error && (
             <p role="alert" className="text-dangerink">
               {errorMessage(confirm.error)}
             </p>
           )}
           <DialogActions>
-            {edition ? (
+            {task.template_script_review ? (
+              <button className={primary} disabled={reopen.isPending} onClick={() => reopen.mutate(task)}>
+                {tx("reviewTemplateScript")}
+              </button>
+            ) : edition ? (
               <button
                 className={primary}
                 disabled={confirmed || confirm.isPending}

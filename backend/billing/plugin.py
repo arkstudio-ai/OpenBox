@@ -45,6 +45,14 @@ class PlanConfirmationGate:
         mark_confirmed(session, questions, answers)
 
 
+class CompletionReward:
+    async def record_locked(self, db, session, part: dict) -> None:
+        from billing.completion_reward import enqueue_reward, record_delivery
+
+        if session.light_entry and await record_delivery(db, session, part):
+            enqueue_reward(db, session.workspace_id)
+
+
 class BillingPlugin:
     name = "billing"
 
@@ -52,4 +60,5 @@ class BillingPlugin:
         from billing.image_charges import ImageChargeRecovery
         registry.add_recovery_hook(ImageChargeRecovery())
         registry.set_model_meter(CreditMeter())
+        registry.set_file_delivery(CompletionReward())
         registry.add_answer_gate(PlanConfirmationGate())

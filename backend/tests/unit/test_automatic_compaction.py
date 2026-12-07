@@ -7,6 +7,7 @@ from fastapi import BackgroundTasks
 from sqlalchemy import select, update
 
 from agent import compaction
+from core.config import ModelConfig, PRODUCT_CHAT_MODEL
 from db.base import get_db_session
 from db.models.message import Message
 from db.models.part import Part
@@ -24,7 +25,7 @@ pytestmark = pytest.mark.usefixtures("production_tokenizer")
 
 
 @pytest.mark.parametrize("trigger", ["automatic", "provider-overflow", "manual"])
-async def test_compaction_and_continuation_use_the_effective_agent_model(
+async def test_compaction_and_continuation_use_the_fixed_model(
     state, long_chat, monkeypatch, trigger,
 ):
     from agent.agent import AgentDef
@@ -33,15 +34,13 @@ async def test_compaction_and_continuation_use_the_effective_agent_model(
     from session.session import get_session
     from tests.unit.test_long_history_context import USER, _drain_tasks
 
-    effective_model = "test/agent-model"
     monkeypatch.setattr(long_chat.loop, "get_agent", lambda name: AgentDef(
-        name=name, description="Regression agent", model=effective_model,
+        name=name, description="Regression agent", model="test/retired-agent-model",
     ))
     get_config().mcp_filter_model = "test/unrelated-helper"
-    # This model is smaller than the session's GPT-4o. The pre-request check
-    # must resolve the agent override before choosing the threshold.
+    # Give the fixed model a different limit from the historical models.
     monkeypatch.setattr(compaction, "get_model_context_limit", lambda model: (
-        60000 if model == effective_model else 128000
+        60000 if model == PRODUCT_CHAT_MODEL else 128000
     ))
     ids = await _seed("s1", "u1", turns=5)
     if trigger == "automatic":
@@ -77,9 +76,8 @@ async def test_compaction_and_continuation_use_the_effective_agent_model(
         await _send(long_chat, "Continue the current task")
         expected = (["summary", "model"] if trigger == "automatic"
                     else ["model", "summary", "model"])
-    assert calls == [(kind, effective_model) for kind in expected]
-    # An agent override remains temporary, even across compaction.
-    assert (await get_session("s1", user_id="u1")).model != effective_model
+    assert calls == [(kind, PRODUCT_CHAT_MODEL) for kind in expected]
+    assert (await get_session("s1", user_id="u1")).model != PRODUCT_CHAT_MODEL
 
 
 @pytest.mark.parametrize(("previous_input", "fresh_input"), [
@@ -88,6 +86,7 @@ async def test_compaction_and_continuation_use_the_effective_agent_model(
 async def test_automatic_compaction_uses_fresh_usage_and_does_not_repeat_after_success(
     state, long_chat, monkeypatch, previous_input, fresh_input,
 ):
+    monkeypatch.setattr(compaction, "get_model_context_limit", lambda _: 128000)
     ids = await _seed("s1", "u1", turns=5)
     async with get_db_session() as db:
         await db.execute(update(Message).where(Message.id == ids[-1]).values(
@@ -329,12 +328,12 @@ async def test_stop_interrupts_a_silent_summary_and_preserves_history(state, mon
 async def test_abort_api_stops_compaction_and_next_input_can_run(state, long_chat, monkeypatch):
     from agent import llm
     from api import sessions as api
-    from core.config import get_config, ModelConfig
+    from core.config import get_config
     from tests.unit.test_long_history_context import USER, _drain_tasks
     from session.session import get_session
 
     cfg = get_config()
-    cfg.models = [ModelConfig(id="openai/gpt-4o", context_limit=30000)]
+    cfg.models = [ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=30000)]
     cfg.compaction.max_tokens = 1024
     monkeypatch.setattr(llm, "_get_max_output_tokens", lambda _model: 2048)
     # Real source size must still cross the threshold after the aborted

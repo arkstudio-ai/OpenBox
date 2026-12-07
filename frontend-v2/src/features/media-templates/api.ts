@@ -72,6 +72,10 @@ export interface Production {
   perfect_film?: boolean
   output_language?: string
   reference_example_id?: string
+  template_duration?: number
+  template_aspect_ratio?: string
+  template_script_review?: boolean
+  template_requires_original?: boolean
   media_template_trial?: boolean
   remake_prepared?: boolean
   builtin_h3?: boolean

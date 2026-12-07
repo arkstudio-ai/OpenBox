@@ -630,12 +630,6 @@ class HotTrendsConfig(BaseModel):
     media_link_ttl_hours: int = Field(default=6, ge=1, le=72)
 
 
-class AssetDescriptionConfig(BaseModel):
-    """Short upload captions use an independent, currently offered vision model."""
-
-    model: str = "openai/qwen3.8-flash"
-
-
 class VideoAnalysisConfig(BaseModel):
     """`video_analyze`: sampled frames + transcript → structured analysis.
 
@@ -645,7 +639,6 @@ class VideoAnalysisConfig(BaseModel):
     `min_frames` is a hard floor, not a preference.
     """
 
-    model: str = "openai/gemini-3.7-flash"
     frames: int = Field(default=8, ge=4, le=16)
     min_frames: int = Field(default=4, ge=1, le=16)
     frame_width: int = Field(default=720, ge=240, le=1920)
@@ -685,11 +678,11 @@ ChatTier = Literal["high", "medium", "low", "standard", "creative", "deep", "fas
 
 # These routes use the deployment's OpenAI-compatible gateway. Gemini's
 # effort-suffixed routes carry their thinking level in the model ID.
+PRODUCT_CHAT_MODEL = "openai/gpt-6.2-sol"
+PRODUCT_CHAT_VARIANT = "medium"
+PRODUCT_CHAT_TIER = "standard"
 PRODUCT_CHAT_TIERS = (
-    ("standard", "openai/gpt-6.2-sol", "xhigh", 128_000, 1_050_000),
-    ("creative", "openai/gemini-4-neon-xhigh", "xhigh", 65_536, 1_048_576),
-    ("deep", "openai/gemini-4-carbon-high", "high", 32_768, 1_048_576),
-    ("fast", "openai/gemini-3.8-flash-tiered", None, 65_536, 1_048_576),
+    (PRODUCT_CHAT_TIER, PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, 128_000, 1_050_000),
 )
 
 
@@ -737,6 +730,14 @@ class VideoTierConfig(BaseModel):
     #: The tier's default resolution. Empty = the deployment default when the
     #: tier offers it, else the first offered.
     resolution: str = ""
+    #: Overrides for qualities that use a different provider from the default.
+    models_by_resolution: dict[str, str] = {}
+
+    def model_for(self, resolution: str) -> str:
+        return self.models_by_resolution.get(resolution, self.model)
+
+    def offers(self, model: str, resolution: str) -> bool:
+        return (not self.resolutions or resolution in self.resolutions) and self.model_for(resolution) == model
 
 
 class ModelTiersConfig(BaseModel):
@@ -1105,7 +1106,6 @@ class OpenBoxConfig(BaseModel):
     tool_exposure: ToolExposureConfig = ToolExposureConfig()
     agent_tuning: AgentTuningConfig = Field(default_factory=AgentTuningConfig)
     image_generation: ImageGenerationConfig = ImageGenerationConfig()
-    asset_description: AssetDescriptionConfig = Field(default_factory=AssetDescriptionConfig)
     video_generation: VideoGenerationConfig = VideoGenerationConfig()
     video_transcription: VideoTranscriptionConfig = VideoTranscriptionConfig()
     voice_input: VoiceInputConfig = VoiceInputConfig()
@@ -1148,25 +1148,34 @@ class OpenBoxConfig(BaseModel):
         declared = {m.id: m for m in video.models}
         allowed = set(video.allowed_models or [])
         if self.model_tiers.product_video:
-            from core.model_tiers import PRODUCT_VIDEO_PRESETS
+            from core.model_tiers import PRODUCT_DEFAULT_VIDEO_TIER, PRODUCT_VIDEO_PRESETS
 
             presets = []
-            for tier, model, label, resolutions, default in PRODUCT_VIDEO_PRESETS:
-                entry = declared.get(model)
-                if entry is None or model in video.hidden_models or (allowed and model not in allowed):
-                    continue
-                offered = [res for res in resolutions if not entry.resolutions or res in entry.resolutions]
+            for tier, label, pairs, default in PRODUCT_VIDEO_PRESETS:
+                offered = {
+                    res: model for res, model in pairs
+                    if model in declared and model not in video.hidden_models
+                    and (not allowed or model in allowed)
+                    and (not declared[model].resolutions or res in declared[model].resolutions)
+                }
                 if offered:
-                    presets.append(VideoTierConfig(tier=tier, model=model, label=label, resolutions=offered,
-                                                  resolution=default if default in offered else offered[0]))
+                    resolution = default if default in offered else next(iter(offered))
+                    model = offered[resolution]
+                    presets.append(VideoTierConfig(
+                        tier=tier, model=model, label=label, resolutions=list(offered), resolution=resolution,
+                        models_by_resolution={res: target for res, target in offered.items() if target != model},
+                    ))
             self.model_tiers.video = presets
-            public_models = {row.model for row in presets}
+            public_models = {row.model_for(res) for row in presets for res in row.resolutions}
             video.hidden_models = list(dict.fromkeys([*video.hidden_models, *(model for model in declared
                                                                               if model not in public_models)]))
             if presets:
-                default = next((row for row in presets if row.model == video.model), presets[-1])
+                default = (next((row for row in presets if row.tier == PRODUCT_DEFAULT_VIDEO_TIER), None)
+                           or next((row for row in presets if row.model == video.model), presets[0]))
                 video.model, video.default_resolution = default.model, default.resolution
         for row in self.model_tiers.video:
+            if row.models_by_resolution.keys() - set(row.resolutions):
+                raise ValueError(f"model_tiers.video[{row.tier}] overrides a resolution it does not offer")
             if declared:
                 entry = declared.get(row.model)
                 if entry is None:
@@ -1175,10 +1184,14 @@ class OpenBoxConfig(BaseModel):
                         f"which is not a declared video model: {sorted(declared)}"
                     )
                 for res in row.resolutions:
-                    if entry.resolutions and res not in entry.resolutions:
+                    target = row.model_for(res)
+                    model_entry = declared.get(target)
+                    if model_entry is None or (allowed and target not in allowed):
+                        raise ValueError(f"model_tiers.video[{row.tier}] uses unavailable model {target!r} at {res!r}")
+                    if model_entry.resolutions and res not in model_entry.resolutions:
                         raise ValueError(
                             f"model_tiers.video[{row.tier}] offers {res!r} on "
-                            f"{row.model!r}, which declares {entry.resolutions}"
+                            f"{target!r}, which declares {model_entry.resolutions}"
                         )
                 offered = row.resolutions or entry.resolutions
                 if row.resolution and offered and row.resolution not in offered:
@@ -1451,21 +1464,19 @@ def _apply_env_overrides(data: dict) -> dict:
             else:
                 data[field_name] = value
 
-    # Agent model
-    model_env = os.environ.get("OPENBOX_MODEL")
-    if model_env:
-        data["model"] = model_env
-    product_chat = os.environ.get("OPENBOX_PRODUCT_CHAT_TIERS")
-    if product_chat is not None:
-        data.setdefault("model_tiers", {})["product_chat"] = product_chat.lower() == "true"
+    # Chat has one server-owned route. Retain the configured model catalogue
+    # for specialized callers and historic provider bindings.
+    data["model"] = PRODUCT_CHAT_MODEL
+    tiers = data.setdefault("model_tiers", {})
+    tiers["product_chat"] = True
+    tiers.pop("chat", None)
 
     # Provider: OPENBOX_API_KEY / OPENBOX_BASE_URL apply to the active model's provider
     api_key = os.environ.get("OPENBOX_API_KEY")
     base_url = os.environ.get("OPENBOX_BASE_URL")
     if api_key or base_url:
-        model_id = (PRODUCT_CHAT_TIERS[0][1] if data.get("model_tiers", {}).get("product_chat")
-                    else data.get("model", "anthropic/claude-sonnet-4-20250514"))
-        provider_name = model_id.split("/")[0] if "/" in model_id else model_id
+        model = next((row for row in data.get("models", []) if row.get("id") == PRODUCT_CHAT_MODEL), {})
+        provider_name = model.get("provider") or PRODUCT_CHAT_MODEL.split("/", 1)[0]
         providers = data.setdefault("provider", {})
         provider_cfg = providers.setdefault(provider_name, {})
         if api_key:

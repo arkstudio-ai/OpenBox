@@ -14,6 +14,8 @@ from api.v1.errors import ApiError
 from api.v1.ids import public_id
 from api.v1.public import credits_text, iso_z
 from billing import partner
+from billing.denomination import ONE, video_ratio
+from billing.meter import VIDEO
 from db.base import get_db_session
 from db.models.billing import CreditBalance, UsageEvent
 from db.models.partner import PartnerRebate
@@ -102,7 +104,7 @@ async def me(identity: dict = Depends(require_scope("sessions:read"))):
     summary = await partner.month_summary(workspace_id, month)
     async with get_db_session() as db:
         workspace = await db.get(Workspace, workspace_id)
-        balance = await db.get(CreditBalance, workspace_id)
+        balance = await db.get(CreditBalance, (workspace_id, VIDEO))
     spec = identity.get("rate_limit") or get_config().rate_limit_api
     try:
         rate = parse_rate(spec)
@@ -112,7 +114,7 @@ async def me(identity: dict = Depends(require_scope("sessions:read"))):
     return {
         "account_id": "acc_" + workspace_id.rsplit("_", 1)[-1],
         "name": workspace.name if workspace else "",
-        "balance": credits_text(balance.balance if balance else None),
+        "balance": credits_text(balance.balance / video_ratio() if balance else None),
         "billing_month": month,
         "month_usage": {
             "output_seconds": {q: r["output_seconds"] for q, r in summary["by_quality"].items()},
@@ -157,7 +159,7 @@ def usage_row(event: UsageEvent, task_id: str | None) -> dict:
         "id": event.id, "created_at": iso_z(event.created_at),
         "session_id": public_id(event.session_id, "session") if event.session_id else None,
         "task_id": task_id, "kind": _external_kind(event.kind), "model": event.model_id,
-        "credits": credits_text(event.credits), "status": _external_status(event.status),
+        "credits": credits_text(event.credits / (event.credits_per_cny or ONE) if event.credits is not None else None), "status": _external_status(event.status),
     }
     if event.kind in partner.LLM_KINDS:
         row["subkind"] = event.kind
@@ -202,7 +204,8 @@ async def list_usage(
         raise ApiError(400, "INVALID_REQUEST", "to must be after from")
     if end - start > timedelta(days=_USAGE_MAX_DAYS):
         raise ApiError(400, "INVALID_REQUEST", f"the range may span at most {_USAGE_MAX_DAYS} days")
-    conditions = [UsageEvent.workspace_id == workspace_id, UsageEvent.created_at >= start, UsageEvent.created_at < end]
+    conditions = [UsageEvent.workspace_id == workspace_id, partner.credit_usage_scope(),
+                  UsageEvent.created_at >= start, UsageEvent.created_at < end]
     if session_id:
         internal = internal_id(session_id, "session")
         if internal is None:

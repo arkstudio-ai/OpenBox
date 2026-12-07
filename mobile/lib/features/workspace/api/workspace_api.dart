@@ -155,8 +155,12 @@ class WorkspaceApi {
     await _dio.patch<dynamic>('/api/agent/project/$id', data: {'name': name});
   }
 
-  Future<void> deleteProject(String id) async {
-    await _dio.delete<dynamic>('/api/agent/project/$id');
+  Future<String?> deleteProject(String id) async {
+    final resp = await _dio.delete<Map<String, dynamic>>(
+      '/api/agent/project/$id',
+      queryParameters: {'permanent': true},
+    );
+    return resp.data?['directory'] as String?;
   }
 }
 

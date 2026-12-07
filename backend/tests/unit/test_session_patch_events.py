@@ -15,7 +15,7 @@ class _Saved(SimpleNamespace):
 
 
 def _owned(monkeypatch, saved: _Saved) -> list:
-    current = SimpleNamespace(id=saved.id, model=saved.model, variant=None, kind="normal",
+    current = _Saved(id=saved.id, model=saved.model, variant=None, kind="normal",
                               light_entry=None)  # the real Session carries it; the API reads it for manual titles
     monkeypatch.setattr("api.sessions._require_session_owned", AsyncMock(return_value=current))
     monkeypatch.setattr("api.sessions.session_mod.update_session", AsyncMock(return_value=saved))
@@ -41,14 +41,11 @@ async def test_a_rename_reaches_the_owners_other_devices(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_model_pick_announces_only_what_changed(monkeypatch):
+async def test_historical_model_pick_keeps_the_product_route(monkeypatch):
     published = _owned(monkeypatch, _record(model="openai/deepseek-v4-flash"))
-
-    await patch_session("s1", UpdateSessionBody(model="openai/deepseek-v4-flash"), {"user_id": "u1"})
-
-    assert published == [
-        (SESSION_UPDATED, {"userId": "u1", "sessionId": "s1", "model": "openai/deepseek-v4-flash"}),
-    ]
+    result = await patch_session("s1", UpdateSessionBody(model="openai/deepseek-v4-flash"), {"user_id": "u1"})
+    assert (result["model"], result["variant"]) == ("openai/gpt-6.2-sol", "medium")
+    assert published == []
 
 
 @pytest.mark.asyncio

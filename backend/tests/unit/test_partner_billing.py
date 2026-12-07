@@ -184,7 +184,7 @@ async def test_partner_session_llm_is_metered_from_the_tariff(partner_config):
     meter = await UsageMeter.start(model_id="openai/gemini-3.8-flash", session_id=session.id, user_id=uid)
     assert meter.partner is not None
     credits = await meter.finish({"input": 100_000, "output": 10_000, "cache_read": 0})
-    assert credits == Decimal("1.53")  # 0.1M × 10.2 + 0.01M × 51
+    assert credits == Decimal("1.53") * 300  # 0.1M × 10.2 + 0.01M × 51
     async with get_db_session() as db:
         event = await db.get(UsageEvent, meter.event_id)
     assert event.pricing["partner"]["tier"] == "medium" and event.pricing["source"] == "partner tariff"
@@ -196,7 +196,7 @@ async def test_partner_session_video_quote_and_settlement(partner_config):
     uid, wid = await seed_scope()
     session = await partner_session(uid, wid, quality="medium")
     quote = await partner.quote_generation_for_session(session.id, "wan3.0-video", "1080p", 10)
-    assert quote.credits == Decimal("28") and quote.snapshot["partner"]["quality"] == "medium"
+    assert quote.credits == Decimal("28") * 300 and quote.snapshot["partner"]["quality"] == "medium"
     async with get_db_session() as db:
         from db.models.session import Session
         row = await db.get(Session, session.id)
@@ -207,7 +207,7 @@ async def test_partner_session_video_quote_and_settlement(partner_config):
     job = SimpleNamespace(id=ascending("vjob"), user_id=uid, session_id=session.id, request_data={})
     asset = SimpleNamespace(workspace_id=wid)
     credits = await settle_generation(job, asset, model_id="wan3.0-video", resolution="1080p", duration_sec=10)
-    assert credits == Decimal("28")
+    assert credits == Decimal("28") * 300
     async with get_db_session() as db:
         event = (await db.scalars(select(UsageEvent).where(UsageEvent.workspace_id == wid))).one()
     assert event.kind == "video_generate" and event.pricing["partner"]["multiplier"] == "2"
@@ -237,6 +237,12 @@ async def test_models_me_usage_and_summary(partner_config):
         await settle_generation(job, SimpleNamespace(workspace_id=wid), model_id="wan3.0-video", resolution="1080p", duration_sec=seconds)
     meter = await UsageMeter.start(model_id="openai/gemini-3.8-flash", session_id=session.id, user_id=uid)
     await meter.finish({"input": 40_000, "output": 6_000, "cache_read": 0})
+    async with get_db_session() as db:
+        # Meter tags written during 0.2 still represent legacy credit usage in a /v1 session.
+        (await db.get(UsageEvent, meter.event_id)).meter = "gpt"
+    consumer = await partner_session(uid, wid, api_key_id=None)
+    quota = await UsageMeter.start(model_id="gpt-5.6-luna", session_id=consumer.id, user_id=uid)
+    await quota.finish({"input": 1000, "output": 100})
     async with v1_client(identity) as http:
         models = await http.get("/models")
         assert models.status_code == 200, models.text
@@ -308,7 +314,7 @@ async def test_admin_tariff_override_and_rebate_settlement(partner_config):
     assert revision == 1 and tariff["version"] == "custom-1"
     session = await partner_session(uid, wid)
     quote = await partner.quote_generation_for_session(session.id, "wan3.0-video", "720p", 10)
-    assert quote.credits == Decimal("10")
+    assert quote.credits == Decimal("10") * 300
 
     # Last month's usage: 150 s at ladder 1 (1.00/s) with thresholds 100/300 → ladder credits 100 + 50 × 0.90 = 145
     custom["video"]["ladder"]["thresholds"] = [100, 300]
@@ -337,7 +343,7 @@ async def test_admin_tariff_override_and_rebate_settlement(partner_config):
         listed = await http.get("/api/admin/partners")
         assert listed.status_code == 200
     async with get_db_session() as db:
-        assert (await db.get(CreditBalance, wid)).balance == Decimal("5")
+        assert (await db.get(CreditBalance, (wid, "video"))).balance == Decimal("1500")
         ledger = (await db.scalars(select(CreditLedger).where(CreditLedger.workspace_id == wid))).one()
         assert ledger.kind == "rebate"
         assert (await db.scalars(select(PartnerRebate).where(PartnerRebate.workspace_id == wid))).one().month == last_month

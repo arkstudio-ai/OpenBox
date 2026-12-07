@@ -25,6 +25,9 @@ import re
 import shlex
 from datetime import datetime, timezone
 from decimal import Decimal
+
+from billing.denomination import video_ratio
+from decimal import Decimal
 from typing import Any, Callable, Literal
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
@@ -315,6 +318,7 @@ async def _complete(ctx: ToolContext, *, model: str, frames: list[str], duration
     import litellm
 
     from agent.model.llm import _get_provider_kwargs
+    from billing.meter import GPT
     from billing.pricing import normalize_usage
     from billing.service import UsageMeter
 
@@ -370,7 +374,7 @@ async def _complete(ctx: ToolContext, *, model: str, frames: list[str], duration
             except asyncio.CancelledError:
                 await settlement
                 raise
-    return text, usage or {}, credits
+    return text, usage or {}, None if getattr(meter, "meter", None) == GPT else credits if getattr(meter, "expose_credits", True) else None
 
 
 # ── job plumbing ─────────────────────────────────────────────────────────────
@@ -542,7 +546,7 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
 
         # Analysis ≈ one STT minute (0.05) + a vision call (~0.10): reserve against an
         # autopilot run's cap before spending anything.
-        _autopilot.guard_paid_step(ctx.session_id, kind="analysis", credits="0.15", note=f"analyze {seed[:60]}")
+        _autopilot.guard_paid_step(ctx.session_id, kind="analysis", credits=Decimal("0.15") * video_ratio(), note=f"analyze {seed[:60]}")
     except _autopilot.BudgetStop as exc:
         await video_jobs.update_job(job.id, status="failed", error=f"budget stop: {exc}", result_data=job.result_data or {}, completed_at=datetime.now(timezone.utc))
         return ToolResult(title="Analysis refused", output=str(exc), metadata={"job_id": job.id, "status": "failed", "budget_stop": True})
@@ -719,7 +723,7 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
         from autopilot import ledger as _autopilot
 
         # One vision call, no STT: reserve less than a full analysis.
-        _autopilot.guard_paid_step(ctx.session_id, kind="analysis", credits="0.10", note=f"screen_text {seed[:60]}")
+        _autopilot.guard_paid_step(ctx.session_id, kind="analysis", credits=Decimal("0.10") * video_ratio(), note=f"screen_text {seed[:60]}")
     except _autopilot.BudgetStop as exc:
         await video_jobs.update_job(job.id, status="failed", error=f"budget stop: {exc}", result_data={}, completed_at=datetime.now(timezone.utc))
         return ToolResult(title="Screen text check refused", output=str(exc), metadata={"job_id": job.id, "status": "failed", "budget_stop": True})
@@ -806,8 +810,10 @@ async def _analysis_failure(job, exc, title, *, saved_speech=None) -> ToolResult
         detail = "画面分析服务暂未返回结果，已完成的视频素材会保留。"
     if can_retry:
         detail += f' 用户确认重试后，只调用 video_analyze(action="retry", job_id="{job.id}")，沿用原分析模型。'
+    from billing.gpt_quota import GPTQuotaExceeded
+    quota = {"code": exc.code, "reset_at": exc.reset_at} if isinstance(exc, GPTQuotaExceeded) else {}
     return ToolResult(title=title, output=detail,
-                      metadata={"job_id": job.id, "status": "failed", "model": job.model, "retryable": can_retry})
+                      metadata={"job_id": job.id, "status": "failed", "model": job.model, "retryable": can_retry, **quota})
 
 
 def _public(exc: Exception) -> str:

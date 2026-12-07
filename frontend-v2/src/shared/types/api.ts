@@ -396,6 +396,8 @@ export interface VideoTierRow {
   tier: VideoTier
   qualities?: Record<string, "standard" | "hd">
   model: string
+  /** Where a quality uses a different route from the tier default. */
+  models_by_resolution?: Record<string, string>
   /** Deployment wording; empty falls back to the UI's high/medium/low. */
   label: string
   description: string

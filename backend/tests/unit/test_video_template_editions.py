@@ -130,8 +130,8 @@ async def test_author_review_pin_and_cross_workspace_use(monkeypatch):
 def test_h3_runtime_reference_is_available_on_existing_desktops():
     from pathlib import Path
     from tool.skill_tool import _host_bundle_note
-    directory = Path(studio.__file__).resolve().parents[1] / ".openbox" / "skills" / "comfyui-h3"
-    note = "\n".join(_host_bundle_note("comfyui-h3", str(directory)))
+    directory = Path(studio.__file__).resolve().parents[1] / ".openbox" / "skills" / "minimax-h3"
+    note = "\n".join(_host_bundle_note("minimax-h3", str(directory)))
     assert "input_assets" in note and "reference_video" in note
     for content in ("<scenetrans>", "partially_copy", "overall_soundscape:", "[reference generation + audio reference]"):
         assert content in note
@@ -299,3 +299,18 @@ def test_template_advanced_retake_can_deliver_existing_ims_without_a_second_rend
     result = production._output_candidates(session, jobs, [*cards, card("asset_patch"), card("asset_next")],
                                            advanced_messages={"advanced"})
     assert result == ["asset_next", "asset_patch", "asset_film", "asset_original"]
+
+
+def test_h3_legacy_name_resolves_once_for_authorization_selection_and_search():
+    from pathlib import Path
+    from core.markdown import skill_call_name
+    from models.message import _selected_skills
+    from skill.skill_tool import SkillArgs, SkillSearchArgs, _rank_skill_search
+
+    legacy = "comfyui-h3"
+    current = "minimax-h3"
+    assert skill_call_name({"skill": legacy}) == SkillArgs(skill=legacy).name == current
+    assert _selected_skills([legacy, current]) == [current]
+    assert _rank_skill_search(((current, "native audio"),), SkillSearchArgs(name=legacy)) == [(current, "native audio")]
+    skills = Path(studio.__file__).resolve().parents[1] / ".openbox/skills"
+    assert (skills / current / "SKILL.md").is_file() and not (skills / legacy / "SKILL.md").exists()

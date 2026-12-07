@@ -40,10 +40,10 @@ def test_lock_and_guard(video_gateway_config):
         ledger.check_lock(sid, model_id="wan3.0-video", resolution="1080p")
     with pytest.raises(ledger.LockViolation, match="锁定了模型"):
         ledger.check_lock(sid, model_id="MiniMax-H3", resolution="720p")
-    assert "reserved 9" in ledger.guard_paid_step(sid, kind="generation", credits="9")
-    ledger.guard_paid_step(sid, kind="generation", credits="18")
-    with pytest.raises(ledger.BudgetStop, match="预算上限 30"):
-        ledger.guard_paid_step(sid, kind="compose", credits="3.5")
+    assert "reserved 2700" in ledger.guard_paid_step(sid, kind="generation", credits="2700")
+    ledger.guard_paid_step(sid, kind="generation", credits="5400")
+    with pytest.raises(ledger.BudgetStop, match="预算上限 9000"):
+        ledger.guard_paid_step(sid, kind="compose", credits="1050")
     with pytest.raises(ledger.BudgetStop):
         ledger.guard_paid_step(sid, kind="analysis", credits="0.15")
 
@@ -58,28 +58,40 @@ def test_lock_follows_registry_resolution(video_gateway_config):
         ledger.check_lock(sid, model_id="wan3.0-video", resolution="720p")
 
 
-async def test_hot_trends_live_collection_respects_the_cap(monkeypatch):
-    import trends.service as ts
-    from tool.hot_trends import HotTrendsArgs, execute
-    from tool.tool import ToolContext
+@pytest.mark.parametrize("partner", [False, True])
+async def test_hot_trends_only_reserves_video_budget_for_partner_contracts(monkeypatch, partner):
+    from billing import media
+    from db.base import get_db_session
+    from db.models.session import Session
+    from trends import service
+    from trends.tool import HotTrendsArgs, execute
+    from tool.framework.tool import ToolContext
+    from unittest.mock import AsyncMock
+    from datetime import datetime, timezone
 
-    async def site_status(workspace_id, site_key):
-        return "bound"
-
-    async def run_page(*a, **k):
-        raise AssertionError("desktop must not be driven once the budget is exhausted")
-
-    monkeypatch.setattr(ts, "site_status", site_status)
-    monkeypatch.setattr(ts, "run_page", run_page)
-    fixed = "2026-09-10-" + uuid.uuid4().hex[:6]
-    monkeypatch.setattr(ts, "day_key", lambda when=None: fixed)
-    ts._locks.clear()
     sid = "s_" + uuid.uuid4().hex[:6]
+    ctx = ToolContext(user_id="u", workspace_id="w_" + uuid.uuid4().hex[:6], session_id=sid)
+    if partner:
+        async with get_db_session() as db:
+            now = datetime.now(timezone.utc)
+            db.add(Session(id=sid, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
+                           project_id="partner-project", api_key_id="partner-key", status="idle",
+                           created_at=now, updated_at=now))
+    monkeypatch.setenv("BILLING_MODE", "shadow")
+    monkeypatch.setattr(service, "site_status", AsyncMock(return_value="bound"))
+    desktop = AsyncMock(return_value={"ok": True, "value": []})
+    monkeypatch.setattr(service, "run_page", desktop)
+    monkeypatch.setattr(media, "settle_hot_trends", AsyncMock(return_value=None))
+    monkeypatch.setattr(service, "day_key", lambda when=None: sid)
     run = _run(sid, cap="10", tier="low")
-    ledger.guard_paid_step(sid, kind="generation", credits="9.9")
-    ctx = ToolContext(user_id="u", workspace_id="w_" + uuid.uuid4().hex[:6], session_id=sid, message_id="m", part_id="p")
-    r = await execute(HotTrendsArgs(source="douhot"), ctx)
-    assert r.metadata.get("refused") and "预算上限 10" in r.output
+    ledger.guard_paid_step(sid, kind="generation", credits=run.cap)
+    result = await execute(HotTrendsArgs(source="douhot"), ctx)
+    if partner:
+        assert result.metadata["refused"] and f"预算上限 {run.cap}" in result.output
+        desktop.assert_not_awaited()
+    else:
+        desktop.assert_awaited_once()
+        assert run.stopped_reason is None and run.reserved == run.cap
 
 
 def test_executor_flags_aborted_runs():

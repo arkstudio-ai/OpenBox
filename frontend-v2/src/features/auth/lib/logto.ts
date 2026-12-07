@@ -9,10 +9,12 @@
 import { env } from "@/shared/config/env"
 import { getLogtoConfig, type LogtoConfig } from "@/shared/api/logto"
 import type { AuthUser } from "@/shared/types/api"
+import { readSignupAttribution, type SignupAttribution } from "./signupAttribution"
 
 const VERIFIER_KEY = "logto:code_verifier"
 const STATE_KEY = "logto:state"
 const FROM_KEY = "logto:from"
+const SIGNUP_ATTRIBUTION_KEY = "logto:signup_attribution"
 
 export interface LogtoResult {
   access_token: string
@@ -61,12 +63,17 @@ export type SsoScreen = "sign_in" | "register"
 /** Redirects the browser to Logto. Does not return. */
 export async function beginLogtoLogin(
   config: LogtoConfig,
-  opts: { firstScreen?: SsoScreen; redirect?: (url: string) => void } = {},
+  opts: { firstScreen?: SsoScreen; redirect?: (url: string) => void; signup?: SignupAttribution } = {},
 ): Promise<void> {
   const verifier = randomString(32)
   const state = randomString(16)
   sessionStorage.setItem(VERIFIER_KEY, verifier)
   sessionStorage.setItem(STATE_KEY, state)
+  if (opts.firstScreen === "register" && opts.signup) {
+    sessionStorage.setItem(SIGNUP_ATTRIBUTION_KEY, new URLSearchParams({ ...opts.signup }).toString())
+  } else {
+    sessionStorage.removeItem(SIGNUP_ATTRIBUTION_KEY)
+  }
 
   const params = new URLSearchParams({
     client_id: config.app_id,
@@ -104,8 +111,10 @@ export async function completeLogtoLogin(): Promise<LogtoResult> {
   const q = new URLSearchParams(window.location.search)
   const verifier = sessionStorage.getItem(VERIFIER_KEY)
   const expectedState = sessionStorage.getItem(STATE_KEY)
+  const signup = readSignupAttribution(sessionStorage.getItem(SIGNUP_ATTRIBUTION_KEY) ?? "")
   sessionStorage.removeItem(VERIFIER_KEY)
   sessionStorage.removeItem(STATE_KEY)
+  sessionStorage.removeItem(SIGNUP_ATTRIBUTION_KEY)
   // Strip the query string but stay on the callback path; the route navigates.
   window.history.replaceState({}, "", window.location.pathname)
 
@@ -124,7 +133,7 @@ export async function completeLogtoLogin(): Promise<LogtoResult> {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     credentials: "include", // backend sets the refresh_token cookie
-    body: JSON.stringify({ code, code_verifier: verifier, redirect_uri: config?.redirect_uri }),
+    body: JSON.stringify({ code, code_verifier: verifier, redirect_uri: config?.redirect_uri, ...signup }),
   })
   if (!resp.ok) {
     const detail = (await resp.json().catch(() => ({}))) as { detail?: string }

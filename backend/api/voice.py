@@ -130,6 +130,7 @@ async def choose_voice(body: VoiceChoice, current_user: dict = Depends(get_curre
 async def _call(websocket, access, config, workspace_id, main_id, room):
     """One call. ``room``: the credits it may spend (enforce billing), None for no cap."""
     from core.device_locale import for_user, mobile_request_locale
+    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
 
     user_id = access.user_id
     locale = await for_user(user_id, mobile_request_locale.get())
@@ -166,8 +167,8 @@ async def _call(websocket, access, config, workspace_id, main_id, room):
         return
     from voice.assistant_link import observation_timeout
     link = AssistantLink(call_id=call_id, user_id=user_id, workspace_id=workspace_id, main_session_id=main_id,
-                         lang=lang, turn_timeout=observation_timeout(config.turn_timeout_seconds), model=config.turn_model,
-                         variant=config.turn_variant)
+                         lang=lang, turn_timeout=observation_timeout(config.turn_timeout_seconds),
+                         model=PRODUCT_CHAT_MODEL, variant=PRODUCT_CHAT_VARIANT)
     scope = tools.CallScope(user_id=user_id, workspace_id=workspace_id, main_session_id=main_id, call_id=call_id,
                             lang=lang)
 

@@ -5,7 +5,7 @@ leaves every old conversation carrying a name the new gateway rejects — as an
 opaque "no channel available" the retry layer attempts five times before the
 turn fails. These pin the rule that keeps those conversations usable.
 """
-from agent.model_resolve import configured_models, is_available, resolve
+from agent.model.resolve import configured_models, is_available, resolve
 
 
 class Cfg:
@@ -44,27 +44,3 @@ def test_the_default_is_offered_even_when_absent_from_the_list():
     cfg = Cfg("openai/gpt-5.6-luna", ["openai/claude-opus-5"])
     assert "openai/gpt-5.6-luna" in configured_models(cfg)
     assert resolve("openai/gpt-5.6-luna", cfg) == ("openai/gpt-5.6-luna", None)
-
-
-def test_removed_gpt_preference_cannot_reenter_via_voice_or_old_messages():
-    from agent.model_resolve import resolve_step_model
-    config = Cfg("openai/qwen3.8-flash", ["openai/qwen3.8-flash"])
-    for field in ("agent_model", "message_model", "session_model"):
-        values = dict(agent_model=None, message_model=None, session_model=None)
-        values[field] = "openai/gpt-5.6-luna"
-        selection = resolve_step_model(**values, config=config)
-        assert selection.model_id == config.model
-        assert selection.replaced_from == "openai/gpt-5.6-luna"
-
-
-def test_product_choice_applies_to_primary_agents_only():
-    from agent.model_resolve import resolve_step_model
-    from core.config import OpenBoxConfig
-
-    config = OpenBoxConfig(model_tiers={"product_chat": True})
-    custom = "openai/gpt-6.2-sol"
-    chosen = "openai/gemini-4-neon-xhigh"
-    args = dict(agent_model=custom, message_model=chosen, session_model=custom, config=config)
-    assert resolve_step_model(**args, primary=True).model_id == chosen
-    assert resolve_step_model(**args).model_id == custom
-    assert resolve_step_model(**args, primary=True, regeneration_model=custom).model_id == custom

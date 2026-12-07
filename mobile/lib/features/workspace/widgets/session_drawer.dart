@@ -743,8 +743,19 @@ class _SessionDrawerState extends ConsumerState<SessionDrawer> {
       i18n.t('workspace:delTitle', vars: {'name': project.name}),
       i18n.t('workspace:delBody'),
     );
-    if (confirmed) {
-      await ref.read(workspaceProvider.notifier).deleteProject(project.id);
+    if (!confirmed || !mounted) return;
+    try {
+      final directory = await ref
+          .read(workspaceProvider.notifier)
+          .deleteProject(project.id);
+      if (!mounted) return;
+      final toast = ref.read(toastProvider.notifier);
+      if (directory == 'pending') toast.info(i18n.t('workspace:delPending'));
+      if (directory == 'shared') toast.info(i18n.t('workspace:delShared'));
+    } catch (error) {
+      if (mounted) {
+        ref.read(toastProvider.notifier).error(errorText(i18n, error));
+      }
     }
   }
 

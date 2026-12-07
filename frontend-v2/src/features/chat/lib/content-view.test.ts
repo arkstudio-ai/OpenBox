@@ -61,4 +61,74 @@ describe("video artifact reading order", () => {
       ["first", "revision", "second", "unknown", "final"],
     )
   })
+
+  it("keeps anonymous generations in one bounded materials entry even with many job IDs", () => {
+    const result = message("stop")
+    result.parts = Array.from({ length: 60 }, (_, index) => ({
+      type: "file", id: `clip-${index}`, path: `clip-${index}.mp4`,
+      asset_id: `clip-${index}`, mime_type: "video/mp4",
+      relation: { kind: "video_segment", metadata: { job_id: `job-${index}` } },
+    }))
+    const { productions, other } = buildAssistantContentView([result], false).productionResults
+    expect(other).toHaveLength(0)
+    expect(productions).toHaveLength(1)
+    expect(productions[0].materials).toHaveLength(60)
+  })
+
+  it("keeps a nearby unrelated image separate and puts a redelivered video in its original production", () => {
+    const result = message("stop")
+    result.parts = [
+      { type: "tool", id: "render", tool: "video_render", status: "completed", input: { production_id: "wide" } },
+      { type: "file", id: "photo", path: "photo.png", asset_id: "photo", mime_type: "image/png",
+        relation: { kind: "shared_file", role: "result", group_id: "photo" } },
+      { type: "file", id: "final", path: "final.mp4", asset_id: "video", mime_type: "video/mp4",
+        relation: { kind: "video_final", role: "final", metadata: { production_id: "wide" } } },
+      { type: "tool", id: "share", tool: "share_file", status: "completed" },
+      { type: "file", id: "repeated", path: "final.mp4", asset_id: "video", mime_type: "video/mp4",
+        relation: { kind: "video_final", role: "final", group_id: "redelivery", source_part_id: "share" } },
+    ]
+    const { productions, other } = buildAssistantContentView([result], false).productionResults
+    expect(other.map((group) => group.id)).toEqual(["photo"])
+    expect(productions).toHaveLength(1)
+    expect(productions[0].finals.flatMap((group) => group.parts.map((part) => part.id))).toEqual(["final"])
+  })
+})
+
+describe("turn evidence", () => {
+  it("deduplicates checkpoints by asset and trusted fingerprint, preferring a delivered image", () => {
+    const result = message("stop")
+    result.parts = [
+      ...[
+        ["a", "shot-a", "aaa"],
+        ["a-repeat", "shot-a", "aaa"],
+        ["a-copy", "copy-a", "aaa"],
+        ["b", "shot-b", "bbb"],
+        ["cover-check", "cover-copy", "ccc"],
+      ].map(([id, asset_id, fingerprint]) => ({
+        type: "file" as const, id, path: id + ".png", asset_id, mime_type: "image/png",
+        relation: { role: "evidence" as const, kind: "computer_screenshot", metadata: { content_fingerprint: fingerprint } },
+      })),
+      {
+        type: "file", id: "cover-delivery", path: "cover.png", asset_id: "cover-delivery", mime_type: "image/png",
+        relation: { role: "result", kind: "shared_file", metadata: { content_fingerprint: "ccc" } },
+      },
+    ]
+    const view = buildAssistantContentView([result], false)
+    expect(view.workEvents).toHaveLength(2)
+    expect(view.resultGroups[0].parts[0].id).toBe("cover-delivery")
+  })
+
+  it("shows the last screenshot once as a verification when it is the only result", () => {
+    const result = message("stop")
+    result.parts = [
+      ...["first", "last"].map((id) => ({
+        type: "file" as const, id, path: id + ".png", asset_id: "same-asset", mime_type: "image/png",
+        relation: { role: "evidence" as const, kind: "computer_screenshot" },
+      })),
+      { type: "text", id: "reply", channel: "final", text: "Done" },
+    ]
+    const view = buildAssistantContentView([result], false)
+    expect(view.verification?.parts.map((part) => part.id)).toEqual(["last"])
+    expect(view.workEvents).toHaveLength(0)
+  })
 })

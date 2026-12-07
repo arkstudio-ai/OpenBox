@@ -104,6 +104,8 @@ async def manage_billing(
             post_ledger(db, account, amount=payload.credits, kind="admin_grant",
                         reference_id=receipt_id, key=f"admin-credit:{receipt_id}")
         elif isinstance(payload, SubscriptionGrant):
+            if payload.cycle == "yearly":
+                _reject(422, "YEARLY_PLAN_UNAVAILABLE")
             terms = list(await db.scalars(select(BillingSubscription).where(
                 BillingSubscription.workspace_id == workspace_id,
                 BillingSubscription.cancelled_at.is_(None),
@@ -113,7 +115,7 @@ async def manage_billing(
             term = BillingSubscription(
                 id=ascending("subscription"), workspace_id=workspace_id,
                 plan_id=plan.id, cycle=payload.cycle, plan=plan.model_dump(mode="json"),
-                starts_at=start, ends_at=add_months(start, 12 if payload.cycle == "yearly" else 1),
+                starts_at=start, ends_at=add_months(start, 1),
             )
             if utc(term.ends_at) > add_months(at, 120):
                 _reject(422, "SUBSCRIPTION_TOO_LONG")

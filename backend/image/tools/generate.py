@@ -259,7 +259,15 @@ async def _store_output(
         if reserved_asset is not None
         else f"assets/{ctx.user_id}/{asset_id}/{name}"
     )
+    from assets.watermark import delivery_link, protects_image_delivery
+    from image.assets import upload_delivery
+
     await _assert_image_current(ctx)
+    watermark = getattr(reserved_asset, "watermark", None)
+    if not watermark and not ctx.transient_output and await protects_image_delivery(
+        ctx.workspace_id, ctx.session_id, entries=("poster", "menu"),
+    ):
+        watermark = delivery_link(ctx.workspace_id, asset_id, key)
     if reserved_asset is not None:
         from sqlalchemy import update
 
@@ -273,12 +281,12 @@ async def _store_output(
                     FileAsset.user_id == ctx.user_id,
                     FileAsset.status == "generating",
                 )
-                .values(status="uploading", mime=mime, size=len(data))
+                .values(status="uploading", mime=mime, size=len(data), watermark=watermark)
                 .execution_options(synchronize_session=False)
             )
             if changed.rowcount != 1:
                 raise RuntimeError("image output reservation is no longer writable")
-    size = await _upload_bytes(oss, key, mime, data)
+    size = await upload_delivery(oss, key, mime, data, watermark) if watermark else await _upload_bytes(oss, key, mime, data)
     project_id = ctx.project_id
 
     try:
@@ -300,6 +308,7 @@ async def _store_output(
                         status="ready",
                         source="agent",
                         transient=ctx.transient_output,
+                        watermark=watermark,
                         created_at=datetime.now(timezone.utc),
                     )
                 db.add(asset)
@@ -626,6 +635,21 @@ async def _store_reused(
     from session.session import save_part
 
     asset_id = ascending("asset")
+    from assets.watermark import protects_image_delivery
+
+    source_watermark = getattr(cached_asset, "watermark", None)
+    if source_watermark or not ctx.transient_output and await protects_image_delivery(
+        ctx.workspace_id, ctx.session_id, entries=("poster", "menu"),
+    ):
+        source_key = source_watermark["original_key"] if source_watermark else cached_asset.oss_key
+        try:
+            data = await oss.get_object(source_key)
+        except Exception:
+            return None
+        return await _store_output(
+            ctx, oss, data, cached_asset.mime.split("/")[-1], requested_name, prompt, mode, 1, 1,
+        )
+
     ext = cached_asset.name.rsplit(".", 1)[-1] if "." in cached_asset.name else "png"
     name = _safe_filename(requested_name, asset_id, 1, 1, ext)
     key = f"assets/{ctx.user_id}/{asset_id}/{name}"
@@ -866,12 +890,12 @@ def _rejected_result(mode: str, failure: _ProviderFailure, *, operation_key: str
 
 async def _models(ctx: ToolContext, scope: str, channel: str | None) -> ToolResult:
     from core.config import get_config
-    from image.preferences import options, selected
+    from image.preferences import DEFAULT_PROVIDER, available_channels
 
-    chosen = channel or await selected(ctx.user_id)
+    chosen = channel or DEFAULT_PROVIDER
     channels = [chosen]
     if scope == "available":
-        channels.extend(row["id"] for row in options(get_config()) if row["available"] and row["id"] != chosen)
+        channels.extend(row["id"] for row in available_channels(get_config()) if row["available"] and row["id"] != chosen)
     models = []
     for name in channels:
         try:
@@ -897,8 +921,8 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
         set_call_state(ctx, "image_capture", None)
 
     try:
-        from image.preferences import selected
-        channel = channel or await selected(ctx.user_id)
+        from image.preferences import DEFAULT_PROVIDER
+        channel = channel or DEFAULT_PROVIDER
         target, settings = _configured_target() if channel == "default" else _configured_target(channel)
     except Exception as exc:
         return ToolResult(title="image_gen is not configured", output=_public_error(exc))
@@ -980,6 +1004,10 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                                                route=request.effect_context)
             if prior is not None:
                 return prior
+        generation_record = {"prompt": args.prompt, "input_asset_ids": [image.asset_id for image in images],
+                             "size": size, "quality": quality, "output_format": output_format}
+        if mask:
+            generation_record["mask_asset_id"] = mask.asset_id
         if getattr(settings, "dedupe", False) and args.n == 1:
             cached = await _find_reusable_image(fingerprint)
             if cached:
@@ -987,6 +1015,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                     ctx, oss, cached[1], args.filename, args.prompt, mode
                 )
                 if reused:
+                    await _record_cache(fingerprint, mode, target.model, generation_record, [reused], ctx)
                     verb = "Edited" if mode == "edit" else "Generated"
                     return ToolResult(
                         title=f"{verb} 1 image (reused identical result)",
@@ -1587,7 +1616,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
             fingerprint,
             mode,
             target.model,
-            {"size": size, "quality": quality, "output_format": output_format},
+            generation_record,
             stored,
             ctx,
         )

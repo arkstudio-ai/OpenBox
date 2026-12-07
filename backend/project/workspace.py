@@ -12,12 +12,14 @@ agent puts one there.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 
+from core.config import get_config
 from core.identifier import generate_id
 from core.log import create_logger
 from db.base import get_db_session
@@ -32,7 +34,6 @@ WORKSPACE_ROOT = "/workspace"
 INTERNAL_ROOT = f"{WORKSPACE_ROOT}/.openbox"
 CACHE_ROOT = f"{INTERNAL_ROOT}/cache"
 PENDING_ROOT = f"{INTERNAL_ROOT}/pending"
-TRASH_ROOT = f"{INTERNAL_ROOT}/trash"
 SNAPSHOT_ROOT = f"{INTERNAL_ROOT}/snapshots"
 
 #: The slug is what the sandbox uses as a directory (/workspace/default), so
@@ -44,11 +45,18 @@ DEFAULT_NAME = "默认空间"
 #: as a shell word. Leading dots are excluded to keep projects out of the same
 #: namespace as .openbox.
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
-RESERVED_SLUGS = {"", ".", "..", ".openbox", "sessions", "skills", "trash", "snapshots"}
+RESERVED_SLUGS = {
+    "", ".", "..", ".openbox", "sessions", "skills", "trash", "snapshots",
+    "uploads", "exports", "generated_videos",
+}
 
 
 class ProjectError(Exception):
     """Something the user can fix — surfaced as a 4xx, not a 500."""
+
+
+class ProjectDirectoryUnavailable(ProjectError):
+    """The project directory could not be prepared for deletion."""
 
 
 @dataclass
@@ -270,6 +278,19 @@ async def get_by_workspace_slug(slug: str, workspace_id: str) -> ProjectInfo | N
     return _row_to_info(row) if row else None
 
 
+async def _lock_project_directory(db, slug: str) -> None:
+    # A registered slug can be reused after deletion, and some desktops are
+    # shared across workspaces. Serialize registration and detachment by slug.
+    if db.get_bind().dialect.name == "postgresql":
+        digest = hashlib.sha256(f"project-directory:{slug}".encode()).digest()
+        key = int.from_bytes(digest[:8], "big", signed=True)
+        await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+    elif db.get_bind().dialect.name == "sqlite":
+        from session.internal_parts import begin_session_write
+
+        await begin_session_write(db)
+
+
 async def create_project(
     user_id: str,
     workspace_id: str,
@@ -295,12 +316,15 @@ async def create_project(
         candidate = f"project-{generate_id()[:8].lower()}"
     validate_slug(candidate)
 
-    if await get_by_slug(candidate, user_id, workspace_id):
-        raise ProjectError(f"A project with id '{candidate}' already exists")
-
     now = datetime.now(timezone.utc)
     project_id = generate_id()
     async with get_db_session() as db:
+        await _lock_project_directory(db, candidate)
+        if await db.scalar(select(ProjectORM.id).where(
+            ProjectORM.slug == candidate, ProjectORM.user_id == user_id,
+            ProjectORM.workspace_id == workspace_id, ProjectORM.is_deleted.is_(False),
+        )):
+            raise ProjectError(f"A project with id '{candidate}' already exists")
         db.add(ProjectORM(
             id=project_id,
             user_id=user_id,
@@ -352,36 +376,55 @@ async def rename_project(
 
 async def delete_project(
     project_id: str, user_id: str, workspace_id: str, sandbox=None
-) -> None:
-    """Soft-delete a project and move its directory out of the way.
+) -> str:
+    """Delete the project record and permanently remove its exclusive directory."""
+    from project import reclaim
+    from sandbox import sandbox_manager
 
-    The directory goes to .openbox/trash rather than being removed: an agent
-    can put hours of work in there, and a mis-click should not be the end of it.
-    """
     info = await get_project(project_id, user_id, workspace_id)
     if not info:
         raise ProjectError("Project not found")
     if info.slug == DEFAULT_SLUG:
         raise ProjectError("The default project cannot be deleted")
 
-    active = await active_session_count(project_id, user_id, workspace_id)
-    if active:
-        raise ProjectError(
-            f"{active} session(s) are still running in this project. "
-            "Stop them before deleting it."
-        )
+    if sandbox is None:
+        sandbox = await sandbox_manager.get_client_any(user_id=user_id, workspace_id=workspace_id)
 
     now = datetime.now(timezone.utc)
     async with get_db_session() as db:
-        await db.execute(
-            update(ProjectORM)
-            .where(
-                ProjectORM.id == project_id,
-                ProjectORM.user_id == user_id,
-                ProjectORM.workspace_id == workspace_id,
+        await _lock_project_directory(db, info.slug)
+        project = await db.scalar(select(ProjectORM).where(
+            ProjectORM.id == project_id, ProjectORM.user_id == user_id,
+            ProjectORM.workspace_id == workspace_id, ProjectORM.is_deleted.is_(False),
+        ).with_for_update())
+        if project is None:
+            raise ProjectError("Project not found")
+
+        active = await _active_session_count(db, project_id, user_id, workspace_id)
+        if active:
+            raise ProjectError(
+                f"{active} session(s) are still running in this project. "
+                "Stop them before deleting it."
             )
-            .values(is_deleted=True, deleted_at=now, updated_at=now)
+
+        other_projects = select(ProjectORM.id).where(
+            ProjectORM.id != project_id, ProjectORM.is_deleted.is_(False),
+            (ProjectORM.slug == info.slug)
+            | ((ProjectORM.slug.is_(None) | (ProjectORM.slug == "")) & (ProjectORM.id == info.slug)),
         )
+        config = get_config()
+        shared_desktop = config.sandbox_provider == "wuying" and config.wuying_routing == "shared"
+        if not shared_desktop:
+            other_projects = other_projects.where(ProjectORM.workspace_id == workspace_id)
+        shared_directory = info.slug in RESERVED_SLUGS or await db.scalar(other_projects.limit(1)) is not None
+        if not shared_directory:
+            if not SLUG_RE.fullmatch(info.slug) and info.slug != info.id:
+                raise ProjectDirectoryUnavailable("Invalid project directory identity.")
+            if sandbox is None or getattr(sandbox, "workspace_id", None) not in (None, workspace_id):
+                raise ProjectDirectoryUnavailable("The project desktop is unavailable. Try again when it is online.")
+
+        project.is_deleted = True
+        project.deleted_at = project.updated_at = now
         # Cron jobs belong to the project; they die with it.
         from db.models.cron import CronJob
         await db.execute(
@@ -394,37 +437,33 @@ async def delete_project(
             )
             .values(enabled=False, is_deleted=True, updated_at=now)
         )
+        await db.flush()
+        staged_name = None if shared_directory else await reclaim.detach(sandbox, project_id, info.directory)
     invalidate_slug(project_id)
-
-    if sandbox is not None:
-        stamp = now.strftime("%Y%m%d-%H%M%S")
-        target = f"{TRASH_ROOT}/{info.slug}-{stamp}"
-        try:
-            await sandbox.execute(
-                f"mkdir -p {TRASH_ROOT} && "
-                f"[ -d {info.directory} ] && mv {info.directory} {target} || true",
-                timeout=60,
-            )
-            log.info(f"Moved {info.directory} to {target}")
-        except Exception as e:
-            # The row is already gone; a directory left behind is clutter, not
-            # a failure the user needs to act on.
-            log.warning(f"Could not move {info.directory} to trash: {e}")
+    if shared_directory:
+        return "shared"
+    if staged_name and not await reclaim.purge(sandbox, staged_name):
+        return "pending"
+    return "deleted"
 
 
 async def active_session_count(project_id: str, user_id: str, workspace_id: str) -> int:
+    async with get_db_session() as db:
+        return await _active_session_count(db, project_id, user_id, workspace_id)
+
+
+async def _active_session_count(db, project_id: str, user_id: str, workspace_id: str) -> int:
     from db.models.session import Session as SessionORM
     from sqlalchemy import func
-    async with get_db_session() as db:
-        return (await db.execute(
-            select(func.count()).select_from(SessionORM).where(
-                SessionORM.project_id == project_id,
-                SessionORM.user_id == user_id,
-                SessionORM.workspace_id == workspace_id,
-                SessionORM.is_deleted == False,  # noqa: E712
-                SessionORM.status != "idle",
-            )
-        )).scalar_one()
+    return (await db.execute(
+        select(func.count()).select_from(SessionORM).where(
+            SessionORM.project_id == project_id,
+            SessionORM.user_id == user_id,
+            SessionORM.workspace_id == workspace_id,
+            SessionORM.is_deleted == False,  # noqa: E712
+            SessionORM.status != "idle",
+        )
+    )).scalar_one()
 
 
 async def session_counts(workspace_id: str, *, user_id: str) -> dict[str, int]:

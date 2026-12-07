@@ -15,7 +15,8 @@ from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from db.models.session import Session
 from light.mode import LightError
-from light.production import _check_revision, _form, _lock, production_chat_choice
+from core.config import PRODUCT_CHAT_MODEL
+from light.production import _check_revision, _form, _lock
 from light.production_form import AssetId, Dish
 
 log = create_logger("light.dish_import")
@@ -35,11 +36,10 @@ class DishCandidates(BaseModel):
 
 
 async def _read_menu(row, assets, model):
-    from agent.model.llm import reasoning_profile, stream_llm
+    from agent.model.llm import stream_llm, vision_reasoning_variant
     from tool.framework.tool import ToolContext
 
-    variants = reasoning_profile(model).variants
-    variant = next((name for name in ("none", "off", "low") if name in variants), None)
+    variant = vision_reasoning_variant(model)
     ctx = ToolContext(user_id=row.user_id, workspace_id=row.workspace_id, session_id=row.id, model_id=model)
     parts, finished = [], False
     async with asyncio.timeout(105):
@@ -50,7 +50,8 @@ async def _read_menu(row, assets, model):
             "Keep spelling, script, currency and price units as printed. Use an empty price if unclear. "
             "Omit headers, totals and illegible names. Skip exact duplicates across photos. No guesses.",
         ], [{"role": "user", "content": "Read the dish list.", "_images": images}], {}, model, ctx,
-            billing_kind="asset_description", variant=variant, max_output_tokens=4000)) as stream:
+            billing_kind="asset_description", variant=variant, max_output_tokens=4000,
+            visual_inspection=True)) as stream:
             async for event in stream:
                 if event["type"] == "text_delta":
                     parts.append(event["text"])
@@ -68,9 +69,7 @@ async def _read_menu(row, assets, model):
 
 
 async def recognize(user_id: str, workspace_id: str, session_id: str, body: RecognizeDishes) -> DishCandidates:
-    from agent.model.resolve import is_available
     from agent.vision import supports_vision
-    from core.config import get_config
 
     requested_at = time.time()
     async with get_db_session() as db:
@@ -87,15 +86,12 @@ async def recognize(user_id: str, workspace_id: str, session_id: str, body: Reco
                 return DishCandidates.model_validate(previous["result"])
             if previous["state"] == "running" and requested_at - previous["start"] < 120:
                 raise LightError("LIGHT_MENU_IMPORT_RUNNING", "Menu recognition is still running.", 409)
-            model, source = previous["model"], previous["source"]
         else:
             _check_revision(_form(row), body.revision)
-            model, _, source = await production_chat_choice(db, row, get_config())
-        if not is_available(model, get_config()):
-            raise LightError("LIGHT_CHAT_TIER_UNAVAILABLE", "The selected chat model is unavailable.", 409)
+        model, source = PRODUCT_CHAT_MODEL, "platform"
         if not supports_vision(model):
             raise LightError("LIGHT_CHAT_MODEL_VISION_REQUIRED",
-                             "The selected chat model cannot read images. Choose a model that supports images.", 422)
+                             "Image recognition is unavailable for this deployment.", 422)
         assets = {asset.id: asset for asset in (await db.scalars(
             owned_ready_query(user_id, workspace_id).where(FileAsset.id.in_(body.asset_ids)),
         )).all()}

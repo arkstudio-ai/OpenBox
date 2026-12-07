@@ -37,9 +37,10 @@ async def _close_failed_provider_step(
     code: str,
     message: str,
     usage: Mapping[str, Any] | None = None,
-) -> dict[str, str]:
+    error_details: dict | None = None,
+) -> dict:
     """Persist one honest terminal boundary for a failed provider step."""
-    public_error = {"code": code, "message": message}
+    public_error = {**(error_details or {}), "code": code, "message": message}
     assistant_info.error = public_error
     assistant_info.finish = "error"
     if usage:

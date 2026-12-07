@@ -40,7 +40,7 @@ Assistant 的计划选择器可在请求构造时通过 `validate_request` 复�
 | `trajectory/plugin.py` | 平台服务 | `TrajectoryPlugin`：录制端口、调用包装、计时端口的实现，启动和关闭钩子，管理路由挂载 |
 | `memory/plugin.py` | 记忆 | `MemoryCleanup` 和 `MemoryPlugin`，见文末“记忆第一段” |
 
-生产的插件名单只有一份，在 `kernel_plugins.py`（`production_extensions()`）。`main.py` 在 `create_app()` 里用它构造注册表，先经 `verify()` 检查产品离不开的几项（模型计量、计划报价关卡、任务挂起检查、工具阶段、结局分类、助理会话类型、记忆的临时输出和隔离、结算回执、轨迹观察者、内置工具目录），缺一项启动就失败；再放在 `app.state.kernel_extensions`，lifespan 开始时 `install()`，结束时换回原来的。测试的默认注册表（`tests/conftest.py`）用的是同一份名单。进程里只有一个“当前注册表”的槽位，没有模块往里面追加东西；测试和基准用 `with use(KernelExtensions()):` 换成空的或只带一个插件的，`install(None)` 是有意装一个空内核。进程从没安装过时，访问器返回一个空注册表，只做观察的端口（录制、计时）照旧是空实现；但一轮对话（`run_loop`）、一次模型调用（`start_model_meter`）和注册内置工具（`register_builtin_tools`）会抛 `KernelExtensionsNotInstalled`，免得在没有计量、没有任务挂起检查、会话规则全按普通会话的情况下悄悄跑完（2026-11-29 审查）。插件只在启动时注册，`install()` 之后注册表封口，不支持运行中替换（9.1 设计原则 4）。
+生产的插件名单只有一份，在 `kernel_plugins.py`（`production_extensions()`）。`main.py` 在 `create_app()` 里用它构造注册表，先经 `verify()` 检查产品离不开的几项（模型计量、文件交付凭证、计划报价关卡、任务挂起检查、工具阶段、结局分类、助理会话类型、记忆的临时输出和隔离、结算回执、轨迹观察者、内置工具目录），缺一项启动就失败；再放在 `app.state.kernel_extensions`，lifespan 开始时 `install()`，结束时换回原来的。测试的默认注册表（`tests/conftest.py`）用的是同一份名单。进程里只有一个“当前注册表”的槽位，没有模块往里面追加东西；测试和基准用 `with use(KernelExtensions()):` 换成空的或只带一个插件的，`install(None)` 是有意装一个空内核。进程从没安装过时，访问器返回一个空注册表，只做观察的端口（录制、计时）照旧是空实现；但一轮对话（`run_loop`）、一次模型调用（`start_model_meter`）和注册内置工具（`register_builtin_tools`）会抛 `KernelExtensionsNotInstalled`，免得在没有计量、没有任务挂起检查、会话规则全按普通会话的情况下悄悄跑完（2026-11-29 审查）。插件只在启动时注册，`install()` 之后注册表封口，不支持运行中替换（9.1 设计原则 4）。
 
 ## 接口
 
@@ -217,6 +217,10 @@ class ToolPack(Protocol):              # 工具包（记忆第一段起有使用
 ## 记忆第二、三段：上下文提供者、隔离、临时输出、历史投影、事务参与者（2026-11-29）
 
 新增的接口（`ContextProvider` / `ContextRun` / `Contribution`、`ReadScope`、`ContextIsolation`、`TransientOutput`、`HistoryProjection`、`SettlementParticipant`）的签名、调用时机、失败策略和事务语义见 `docs/kernel-refactor/memory-stage2-3.md`。`MemoryCleanup` 多注册了隔离策略、临时输出和结算凭证（不注册功能插件时也要生效），`MemoryPlugin` 多注册了召回（上下文提供者）和记忆工具结果的重新读取（历史投影）。上面"记忆第一段"里列为"留在原处"的各项都已搬走，内核对 `memory` 的 import 为 0。
+
+## 助手文件交付
+
+`FileDelivery.record_locked(db, session, part)` 处理提交中的助手文件卡。与文件卡共用事务，沿用会话行锁，记录失败随文件卡回滚。这个注册位由计费插件提供。插件核对工作区、成品类型和已完成任务，交付事务只写凭证。奖励发放在提交后锁定余额，余额查询也可补做这一步。凭证按工作区和成品种类去重，奖励使用一个工作区账本键。[完成奖励](../../backend/billing/completion_reward.py)
 
 ## 模型计量和答复闸门（第二轮第二波，2026-11-29）
 

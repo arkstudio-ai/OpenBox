@@ -32,7 +32,7 @@ MOBILE = ROOT / "mobile/assets/locales"
 MOBILE_ONLY = ROOT / "mobile/assets/locales-mobile"
 I18N_DART = ROOT / "mobile/lib/shared/i18n/i18n.dart"
 
-WEB_ONLY = {"admin-trajectories", "admin-pricing", "companion"}
+WEB_ONLY = {"admin-trajectories", "admin-pricing", "admin-resellers", "companion", "reseller"}
 BASE, ZH, VI = "en-US", "zh-CN", "vi-VN"
 OPTIONAL_LANGS = {VI}
 # Pre-existing web->mobile drift on light-mode (found when this gate was added).
@@ -151,7 +151,8 @@ def check_purity():
                     continue
                 s = ICP_RE.sub("", VAR_RE.sub("", v))
                 if kind == "zh-latin":
-                    bad = [w for w in rx.findall(s) if w not in LATIN_ALLOW]
+                    allowed = LATIN_ALLOW | {"GPT"} if ns == "billing" else LATIN_ALLOW
+                    bad = [w for w in rx.findall(s) if w not in allowed]
                     hit = bool(bad)
                 else:
                     hit = bool(rx.search(s))

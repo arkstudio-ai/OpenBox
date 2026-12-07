@@ -18,6 +18,7 @@ from __future__ import annotations
 import math
 from decimal import Decimal
 
+from billing.denomination import snapshot_ratio, video_quote, video_ratio
 from billing.media import MediaQuote, settle
 from billing.pricing import PRECISION, catalogue
 
@@ -43,11 +44,11 @@ def quote_analysis(total_seconds: float, *, rates: dict | None = None) -> MediaQ
     minutes = max(1, math.ceil(float(total_seconds) / 60 - 1e-9))
     per_minute = Decimal(str(footage["analyze_per_minute"]))
     credits = (per_minute * minutes).quantize(PRECISION)
-    return MediaQuote("footage-analyze", "footage", minutes, credits, {
+    return video_quote(MediaQuote("footage-analyze", "footage", minutes, credits, {
         "version": data.get("version"), "kind": ANALYZE_KIND, "model": "footage-analyze",
         "per_minute": str(per_minute), "minutes_billed": minutes, "duration_sec": round(float(total_seconds), 2),
         "source": footage.get("source"),
-    })
+    }), video_ratio(data))
 
 
 def quote_review_increment(previous_ms: int, added_ms: int) -> MediaQuote:
@@ -56,7 +57,7 @@ def quote_review_increment(previous_ms: int, added_ms: int) -> MediaQuote:
     cumulative = (previous_ms + added_ms + 59999) // 60000
     minutes = cumulative - (previous_ms + 59999) // 60000
     per_minute = Decimal(total.snapshot["per_minute"])
-    return MediaQuote(total.model_id, total.tier, minutes, (per_minute * minutes).quantize(PRECISION), {
+    return MediaQuote(total.model_id, total.tier, minutes, (per_minute * minutes).quantize(PRECISION) * snapshot_ratio(total.snapshot), {
         **total.snapshot, "minutes_billed": minutes, "cumulative_minutes": cumulative,
         "previous_ms": previous_ms, "added_ms": added_ms,
     })
@@ -76,11 +77,11 @@ def quote_compose(duration_sec: float, *, rates: dict | None = None) -> MediaQuo
         extra = math.ceil((seconds - float(top["up_to_sec"])) / 60 - 1e-9)
         credits = Decimal(str(top["credits"])) + Decimal(str(footage["compose_per_extra_minute"])) * extra
     credits = credits.quantize(PRECISION)
-    return MediaQuote("footage-compose", "footage", math.ceil(seconds), credits, {
+    return video_quote(MediaQuote("footage-compose", "footage", math.ceil(seconds), credits, {
         "version": data.get("version"), "kind": COMPOSE_KIND, "model": "footage-compose",
         "duration_sec": round(seconds, 2), "ladder": ladder,
         "per_extra_minute": str(footage["compose_per_extra_minute"]), "source": footage.get("source"),
-    })
+    }), video_ratio(data))
 
 
 async def is_footage_session(session_id: str | None) -> bool:

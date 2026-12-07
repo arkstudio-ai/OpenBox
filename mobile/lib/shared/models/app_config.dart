@@ -146,6 +146,7 @@ class VideoTierRow {
     this.resolution = '',
     this.prices = const {},
     this.qualities = const {},
+    this.modelsByResolution = const {},
     this.currency = '',
   });
 
@@ -163,6 +164,10 @@ class VideoTierRow {
     qualities: {
       for (final entry in asMap(json['qualities']).entries)
         if (asString(entry.value) case final String quality) entry.key: quality,
+    },
+    modelsByResolution: {
+      for (final entry in asMap(json['models_by_resolution']).entries)
+        if (asString(entry.value) case final String model) entry.key: model,
     },
     currency: asString(json['currency']) ?? '',
   );
@@ -183,7 +188,10 @@ class VideoTierRow {
   /// Credits per second by resolution; a missing key means unpriced.
   final Map<String, String> prices;
   final Map<String, String> qualities;
+  final Map<String, String> modelsByResolution;
   final String currency;
+
+  String modelFor(String resolution) => modelsByResolution[resolution] ?? model;
 }
 
 /// Tier presets (web `ModelTiers`). Empty lists mean the deployment shows

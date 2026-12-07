@@ -163,7 +163,7 @@ async def _set_balance(workspace_id: str, amount: str) -> None:
 
 async def _balance(workspace_id: str) -> Decimal:
     async with get_db_session() as db:
-        return (await db.get(CreditBalance, workspace_id)).balance
+        return (await db.get(CreditBalance, (workspace_id, "video"))).balance
 
 
 async def _events_for(message_id: str) -> list[UsageEvent]:
@@ -238,12 +238,12 @@ async def _stream(account, log, message_id) -> list[dict]:
 
 
 # (BILLING_MODE, balance, the settled status, charged to the balance)
-METERED = [("enforce", "5", "charged", True), ("shadow", "0", "shadow", False)]
+METERED = [("enforce", "5", "charged"), ("shadow", "0", "shadow")]
 
 
-@pytest.mark.parametrize(("mode", "balance", "status", "charged"), METERED)
+@pytest.mark.parametrize(("mode", "balance", "status"), METERED)
 async def test_a_metered_stream_is_admitted_metered_and_settled_in_the_original_order(
-        mode, balance, status, charged, account, traced, monkeypatch):
+        mode, balance, status, account, traced, monkeypatch):
     monkeypatch.setenv("BILLING_MODE", mode)
     await _set_balance(account.workspace_id, balance)
     message_id = "m-" + uuid4().hex
@@ -263,13 +263,13 @@ async def test_a_metered_stream_is_admitted_metered_and_settled_in_the_original_
         ("capture_billing", True, NORMALIZED, credits, "chat"),
         ("event", "finish"),
     ]
-    assert events[-1]["usage"] == {**NORMALIZED, "cost": float(Decimal(credits)), "credits": credits}
+    assert events[-1]["usage"] == {**NORMALIZED, "cost": 0.0, "credits": None}
     assert event.status == status and event.total_tokens == 120 and event.kind == "chat"
-    assert await _balance(account.workspace_id) == Decimal(balance) - (event.credits if charged else 0)
+    assert await _balance(account.workspace_id) == Decimal(balance)
     async with get_db_session() as db:
         ledger = await db.scalar(select(func.count()).select_from(CreditLedger)
                                  .where(CreditLedger.reference_id == event.id))
-    assert ledger == (1 if charged else 0)
+    assert ledger == 0
 
 
 async def test_billing_off_and_no_plugin_send_the_same_unmetered_stream(account, traced, monkeypatch):
@@ -297,13 +297,16 @@ def _plain(event):
     return {key: value for key, value in event.items() if key != "error"}
 
 
-async def test_an_empty_balance_refuses_the_call_before_anything_is_sent(account, traced, monkeypatch):
+async def test_exhausted_quota_refuses_the_call_before_anything_is_sent(account, traced, monkeypatch):
+    from unittest.mock import AsyncMock
+    from billing.gpt_quota import GPTQuota
+    monkeypatch.setattr("billing.gpt_quota.quota_for_workspace", AsyncMock(return_value=GPTQuota(Decimal(0))))
     monkeypatch.setenv("BILLING_MODE", "enforce")
     message_id = "m-" + uuid4().hex
     with ext.use(_registry(traced)):
         with pytest.raises(BillingError) as refused:
             await _stream(account, traced, message_id)
-    assert refused.value.code == "INSUFFICIENT_CREDITS"
+    assert refused.value.code == "GPT_QUOTA_EXHAUSTED"
     assert traced == [("run_current", "request"), ("task_hold",), _meter_start(account, message_id)]
     assert await _events_for(message_id) == []
 
@@ -329,9 +332,9 @@ async def test_a_held_task_opens_no_meter(account, traced, monkeypatch):
     assert await _events_for("m-held") == []
 
 
-@pytest.mark.parametrize(("mode", "balance", "status", "charged"), METERED)
+@pytest.mark.parametrize(("mode", "balance", "status"), METERED)
 async def test_closing_a_stream_settles_the_observed_usage_once_even_when_cancelled(
-        mode, balance, status, charged, account, traced, monkeypatch):
+        mode, balance, status, account, traced, monkeypatch):
     """The consumer's close settles what was observed; cancelling the close does not abandon the charge."""
     from agent import llm
 
@@ -370,12 +373,12 @@ async def test_closing_a_stream_settles_the_observed_usage_once_even_when_cancel
     assert [entry for entry in traced if entry[0] in {"meter_finish", "capture_billing"}] == [
         ("meter_finish", {"input": 10, "output": 2}),
         ("capture_billing", True, {"input": 10, "output": 2}, _credits({"input": 10, "output": 2}), "chat")]
-    assert await _balance(account.workspace_id) == Decimal(balance) - (event.credits if charged else 0)
+    assert await _balance(account.workspace_id) == Decimal(balance)
 
 
-@pytest.mark.parametrize(("mode", "balance", "status", "charged"), METERED)
+@pytest.mark.parametrize(("mode", "balance", "status"), METERED)
 async def test_metered_completion_is_admitted_metered_and_settled_in_the_original_order(
-        mode, balance, status, charged, account, traced, monkeypatch):
+        mode, balance, status, account, traced, monkeypatch):
     from agent import llm
 
     monkeypatch.setenv("BILLING_MODE", mode)
@@ -394,7 +397,7 @@ async def test_metered_completion_is_admitted_metered_and_settled_in_the_origina
         ("capture_billing", True, NORMALIZED, _credits(NORMALIZED), "title"),
     ]
     assert event.status == status and event.kind == "title"
-    assert await _balance(account.workspace_id) == Decimal(balance) - (event.credits if charged else 0)
+    assert await _balance(account.workspace_id) == Decimal(balance)
 
 
 @pytest.mark.parametrize("mode", ["enforce", "shadow"])
@@ -447,7 +450,8 @@ def _plan_card():
 async def _with_plan(total: str = "27") -> None:
     from db.models.session import Session
     async with get_db_session() as db:
-        (await db.get(Session, "s1")).plan_quote = {"total": total, "items": [{"shot": 1}, {"shot": 2}]}
+        (await db.get(Session, "s1")).plan_quote = {"total": total, "credits_per_cny": "300",
+                                                    "items": [{"shot": 1}, {"shot": 2}]}
 
 
 async def _plan() -> dict:

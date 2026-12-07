@@ -172,6 +172,14 @@ def test_a_complete_spoken_prompt_passes():
     assert _lint(GOOD)["ok"] is True
 
 
+def test_h3_native_labels_are_accepted_without_adding_the_generic_label():
+    scene = GOOD.replace("口播台词：今天教你三招", "(S1) <d>[Chinese] 今天</d> (S2) <d>[Chinese] 教你三招</d>")
+    assert _lint(scene)["ok"]
+    assert not _lint(scene + "\n口播台词：今天教你三招")["ok"]
+    assert not _lint(scene, speech=False)["ok"]
+    assert not _lint(scene, script="换一句")["ok"]
+
+
 def test_a_missing_verbatim_line_is_caught():
     report = _lint(GOOD.replace("口播台词：今天教你三招", "说点什么"))
 
@@ -339,7 +347,7 @@ def test_the_skill_says_to_fan_out_shots_rather_than_walk_them():
     # that are, and the agent then waits on all of them at once.
     assert "other ready shots in the same response" in flowed
     assert "In the same response, dispatch other ready shots" in produce
-    assert "once with all outstanding IDs" in flowed
+    assert "once for this run’s batch" in flowed
     assert "Split first, then generate" in flowed
     # Concurrent shots finish out of order, so each needs its own number.
     assert "`shot=<N>`" in flowed
@@ -610,7 +618,7 @@ def test_the_skill_looks_at_every_takes_frames_before_card_3():
     assert "If inspection is unavailable, mark the unverified item for review" in produce
     assert "**画面文字 suspect**：存在意外文字" in quality and "或画面文字未检查" in quality
     assert "重拍该段" in quality and "用户选了“不配字幕”时尤其不能静默交付" in quality
-    assert "要在 card 3 里披露" in quality and "the sampled times and the cost" in produce
+    assert "画面文字检查使用 GPT 额度" in quality and "the sampled times" in produce
     # the stronger prompt wording is advice; the frames are the check
     assert "画面中不出现任何文字、字幕、标题、水印" in produce
     assert "Full negative wording up front lowers the odds" in flowed

@@ -132,8 +132,7 @@ def start(lease, batch) -> None:
 
 
 async def _recall_claimed(entry: _Early, lease, message_id: str) -> dict[str, Any] | None:
-    from agent.model.resolve import resolve as resolve_model
-    from core.config import get_config
+    from core.config import PRODUCT_CHAT_MODEL, get_config
     from db.base import get_db_session
     from db.models.session import Session
     from memory.session_policy import memory_isolated
@@ -156,9 +155,8 @@ async def _recall_claimed(entry: _Early, lease, message_id: str) -> dict[str, An
     user_message = next((message for message in history if message.id == message_id), None)
     if user_message is None:
         return None
-    model_id, _ = resolve_model(session.model, config, context=f"session {lease.session_id}")
     entry.inputs = recall_inputs(session, user_message, history, user_id=user_id,
-        assistant_scope=assistant_scope, run_id=lease.run_id, model_id=model_id)
+        assistant_scope=assistant_scope, run_id=lease.run_id, model_id=PRODUCT_CHAT_MODEL)
     if nothing_to_recall(entry.inputs.query, user_id, config.memory):
         return None
     return await recall(entry.inputs, session_id=lease.session_id, turn_id=message_id, config=config.memory)

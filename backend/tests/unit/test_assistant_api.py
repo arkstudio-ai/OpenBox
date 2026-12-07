@@ -352,7 +352,7 @@ async def test_task_command_hash_covers_exact_input_including_whitespace(monkeyp
         assert (await client.post("/api/assistant/tasks", json=payload)).status_code == 409
 
 
-async def test_http_variant_null_clears_and_does_not_alias_omission(monkeypatch):
+async def test_http_legacy_variant_does_not_change_persisted_choice(monkeypatch):
     owner, _, workspace = await accounts()
     main = await ensure_main_session(user_id=owner, workspace_id=workspace, model="test/model", variant="high")
     async with client_for(owner, workspace, monkeypatch) as client:
@@ -361,14 +361,14 @@ async def test_http_variant_null_clears_and_does_not_alias_omission(monkeypatch)
         assert accepted.status_code == 202
         async with get_db_session() as db:
             item = await db.get(AgentInboxItem, accepted.json()["inbox_id"])
-            assert item.variant is None
+            assert item.variant == "medium"
         assert (await client.post("/api/assistant/turns", json={key: value for key, value in body.items()
                                                                if key != "variant"})).status_code == 409
     lease = await reserve_run(main.id, owner)
     try:
         await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True)
         async with get_db_session() as db:
-            assert (await db.get(Session, main.id)).variant is None
+            assert (await db.get(Session, main.id)).variant == "high"
     finally:
         await lease.release(session_status="idle")
 
@@ -402,7 +402,7 @@ async def test_browser_turn_checks_entry_and_preserves_video_options_on_transpor
             assert await db.scalar(select(func.count()).select_from(AgentInboxItem).where(AgentInboxItem.user_id == owner)) == 2
 
 
-async def test_execution_inherits_main_choices_and_followup_preserves_explicit_video_options(monkeypatch):
+async def test_execution_has_fixed_chat_and_followup_preserves_explicit_video_options(monkeypatch):
     owner, _, workspace = await accounts()
     main = await ensure_main_session(user_id=owner, workspace_id=workspace, model="test/model", variant="high")
     async with get_db_session() as db:
@@ -415,7 +415,7 @@ async def test_execution_inherits_main_choices_and_followup_preserves_explicit_v
         async with get_db_session() as db:
             execution = await db.get(Session, created.json()["execution_session_id"])
             item = await db.get(AgentInboxItem, created.json()["inbox_id"])
-            assert execution.variant == item.variant == "high"
+            assert execution.variant == item.variant == "medium"
             assert execution.video_model == item.video_model == "video/original"
             assert execution.video_resolution == item.video_resolution == "720p"
         body = {"idempotency_key": "followup-video", "action": "input", "expected_revision": 1,
@@ -427,7 +427,7 @@ async def test_execution_inherits_main_choices_and_followup_preserves_explicit_v
         assert (await client.post(url, json=body)).json() == followup.json()
         async with get_db_session() as db:
             item = await db.get(AgentInboxItem, followup.json()["inbox_id"])
-            assert (item.video_model, item.video_resolution, item.variant) == ("video/chosen", "1080p", None)
+            assert (item.video_model, item.video_resolution, item.variant) == ("video/chosen", "1080p", "medium")
         assert (await client.post(url, json={**body, "input": {**body["input"], "video_resolution": "720p"}})).status_code == 409
 
 

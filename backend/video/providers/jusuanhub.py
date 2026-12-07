@@ -28,7 +28,7 @@ def model_guidance() -> str:
     sizes = ", ".join(f"{role}={limit}" for role, limit in SIZE_LIMITS_MIB.items())
     return ("first_frame plus optional last_frame OR visual/audio references; no mixing; "
             f"image<={MAX_IMAGES} ({MAX_IMAGES - 1} with video), video<={MAX_VIDEOS}, audio<={MAX_AUDIO}, total<={MAX_INPUTS}; "
-            f"audio requires a visual reference; prompt<={MAX_PROMPT}; native audio and no watermark; "
+            f"audio requires a visual reference; prompt<={MAX_PROMPT}; native audio and no watermark; load minimax-h3 for prompt format; "
             f"file limits in MiB: {sizes}; combined<={MAX_TOTAL_MIB} MiB")
 
 

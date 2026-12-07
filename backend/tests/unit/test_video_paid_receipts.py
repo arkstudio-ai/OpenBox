@@ -124,7 +124,10 @@ async def test_unknown_receipt_retains_both_holds_until_reconciled(env, monkeypa
     assert first.metadata["outcome_unknown"]
     async with get_db_session() as db:
         quote = job_hold(await db.get(VideoJob, job_id))
-    assert quote > 0 and seen == [(quote, quote)] and await holds() == (quote, quote)
+    from billing.denomination import video_ratio
+    # The wallet and the platform API cap deliberately retain different denominations.
+    wallet_and_cap = (quote, quote / video_ratio())
+    assert quote > 0 and seen == [wallet_and_cap] and await holds() == wallet_and_cap
     alias = await execute_compose(cut(asset, "recover"), ctx)
     assert alias.metadata["job_id"] == job_id
     receipt = env[1].submits[0]
@@ -139,7 +142,7 @@ async def test_unknown_receipt_retains_both_holds_until_reconciled(env, monkeypa
         await compose_recovery.sweep()
         async with get_db_session() as db:
             assert (await db.get(VideoJob, job_id)).provider_task_id == expected
-        assert await holds() == (quote, quote)
+        assert await holds() == wallet_and_cap
     assert rpc.await_count >= 2 and {c.args[0] for c in rpc.await_args_list} == {"ListMediaProducingJobs"}
     env[1].finish(handle)
     status = await execute_compose(VideoComposeArgs(action="status", job_id=job_id), ctx)

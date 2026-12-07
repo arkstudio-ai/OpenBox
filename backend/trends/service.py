@@ -270,13 +270,29 @@ async def get_trends(caller: Caller, *, source_key: str = "auto", board: str | N
 async def _collect(caller: Caller, source: HotSource, brd, window: int, category: str | None, key: str, *,
                    limit: int, size: int) -> TrendResult:
     from autopilot import ledger as _autopilot
+    from billing.denomination import video_ratio
+    from billing.gpt_quota import quota_for_workspace
     from billing.media import quote_hot_trends, settle_hot_trends
+    from billing.service import billing_mode
+    from db.models.session import Session
 
-    try:
-        _autopilot.guard_paid_step(caller.session_id or "", kind="hot_trends", credits=quote_hot_trends(source.key).credits or 0,
-                                   note=f"{source.key} {brd.key} live")
-    except _autopilot.BudgetStop as exc:
-        raise TrendsRefusal(str(exc)) from exc
+    partner = False
+    mode = billing_mode()
+    if mode != "off":
+        async with get_db_session() as db:
+            session = await db.get(Session, caller.session_id) if caller.session_id else None
+            partner = bool(session and session.api_key_id)
+            if mode == "enforce" and not partner:
+                quota = await quota_for_workspace(db, caller.workspace_id, _now())
+                await quota.require_available(caller.user_id)
+
+    if partner:
+        try:
+            estimate = (quote_hot_trends(source.key).credits or 0) * video_ratio()
+            _autopilot.guard_paid_step(caller.session_id, kind="hot_trends", credits=estimate,
+                                       note=f"{source.key} {brd.key} live")
+        except _autopilot.BudgetStop as exc:
+            raise TrendsRefusal(str(exc)) from exc
     plan = source.plan(source, brd, window, category, size)
     now = _now()
     items: list[HotItem] = []
@@ -299,6 +315,8 @@ async def _collect(caller: Caller, source: HotSource, brd, window: int, category
         raise TrendsRefusal(f"采集 {source.label}·{brd.label} 失败：{error}")
     credits = await settle_hot_trends(snapshot_id=row.id, source=source.key, workspace_id=caller.workspace_id,
                                       user_id=caller.user_id, session_id=caller.session_id, item_count=len(items))
+    if not partner:
+        credits = None
     if credits is not None:
         async with get_db_session() as db:
             db_row = await db.get(HotTrendSnapshot, row.id)

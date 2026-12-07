@@ -5,16 +5,17 @@ it; a failed or superseded generation falls back to the message's first
 line, or is skipped. Moved out of ``agent/loop.py`` unchanged; the loop
 re-exports these names (4bb0d546:docs/kernel-refactor/core-split.md).
 """
+from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
 from core.log import create_logger
 from models.message import MessageWithParts
-from session.session import get_session, set_session_title
+from session.session import set_session_title
 
 # The moved code keeps the logger it had in agent/loop.py.
 log = create_logger("agent.loop")
 
 
 async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: str = "default") -> None:
-    """Generate a title with the user's selected model, falling back to truncation."""
+    """Generate a title with the product chat model, falling back to truncation."""
     try:
         text = ""
         for part in (user_msg.parts or []):
@@ -31,20 +32,8 @@ async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: st
 
         # Try LLM-based title generation
         try:
-            from agent.model.resolve import resolve
-            from core.config import get_config
-
-            # The message freezes the user's choice for this turn. Only legacy
-            # messages without that snapshot need the session's current model.
-            requested_model = user_msg.model
-            if not requested_model:
-                session = await get_session(session_id, user_id=user_id)
-                if session is None:
-                    return
-                requested_model = session.model
-            model_id, _ = resolve(requested_model, get_config(), context=f"title for session {session_id}")
             title = await _generate_title_with_llm(
-                text, model_id=model_id, session_id=session_id, user_id=user_id,
+                text, model_id=PRODUCT_CHAT_MODEL, session_id=session_id, user_id=user_id,
             )
         except Exception as e:
             from question.runtime import RunRevoked
@@ -72,7 +61,7 @@ async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: st
 async def _generate_title_with_llm(
     user_text: str, *, model_id: str, session_id: str = "", user_id: str = "",
 ) -> str | None:
-    """Generate a session title with the resolved user-selected model.
+    """Generate a session title with the product chat model.
 
     No max_tokens limit — thinking models need space for reasoning before content.
     """
@@ -95,6 +84,7 @@ async def _generate_title_with_llm(
                 )},
             ],
             temperature=0.6,
+            extra_body={"reasoning_effort": PRODUCT_CHAT_VARIANT},
             **provider_kwargs,
         )
 

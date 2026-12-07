@@ -4,7 +4,7 @@
   "nav": {
     "account": "Account",
     "team": "Team",
-    "models": "Models",
+    "models": "Agents",
     "assistant": "Assistant",
     "tools": "Tools & permissions",
     "browser": "Browser",
@@ -15,7 +15,7 @@
   "hint": {
     "account": "Sign-in identity and session.",
     "team": "Workspace members, roles and invitations.",
-    "models": "Default model and agent picks.",
+    "models": "Choose the default agent for new conversations.",
     "assistant": "Its name, how it addresses you and how it talks — on the web, in the app and on calls.",
     "tools": "Which actions may run without confirmation.",
     "browser": "Choose which browser the agent uses to open web pages.",
@@ -58,13 +58,8 @@
     }
   },
   "models": {
-    "defaultModel": "Default model",
-    "defaultModelHint": "Used for new chats.",
     "defaultAgent": "Default agent",
-    "defaultAgentHint": "Agent preset for new chats.",
-    "imageProvider": "Image generation provider",
-    "imageProviderHint": "Used for images and video keyframes. The specific image model is managed by the system.",
-    "saveFailed": "Could not save this setting. Please try again."
+    "defaultAgentHint": "Agent preset for new chats."
   },
   "tools": {
     "skills": "Skills",

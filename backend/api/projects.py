@@ -105,23 +105,18 @@ async def update_project(
 
 
 @router.delete("/project/{project_id}")
-async def delete_project(project_id: str, current_user: dict = Depends(get_current_user)):
-    user_id = current_user["user_id"]
-    client = None
+async def delete_project(project_id: str, current_user: dict = Depends(get_current_user), permanent: bool = False):
+    if not permanent:
+        raise HTTPException(409, "请更新客户端，并在项目删除提示中确认永久删除项目专用文件夹。")
     try:
-        from sandbox import sandbox_manager
-        client = await sandbox_manager.get_client_any(
-            user_id=user_id, workspace_id=current_user["workspace_id"]
+        directory = await workspace.delete_project(
+            project_id, current_user["user_id"], current_user["workspace_id"]
         )
-    except Exception as e:
-        log.debug(f"No sandbox available while deleting {project_id}: {e}")
-    try:
-        await workspace.delete_project(
-            project_id, user_id, current_user["workspace_id"], sandbox=client
-        )
+    except workspace.ProjectDirectoryUnavailable as e:
+        raise HTTPException(503, str(e)) from e
     except workspace.ProjectError as e:
         raise HTTPException(400, str(e))
-    return {"ok": True}
+    return {"ok": True, "directory": directory}
 
 
 class BriefBody(BaseModel):

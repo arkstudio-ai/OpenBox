@@ -92,7 +92,8 @@ def test_audio_call_uses_its_own_rates_and_price_date_even_when_cancelled():
     assert snapshot["provisional_yuan"] == "0.001875"
     assert snapshot["price_date"] == "2026-10-10"
     quote = quote_voice_call(AUDIO_MODEL, snapshot, 10)
-    assert quote.credits == Decimal("0.026250")
+    assert snapshot["credits_per_cny"] == "300"
+    assert quote.credits == Decimal("7.875")
 
 
 def test_classic_audio_voice_missing_audio_usage_keeps_text_and_estimates_only_audio():

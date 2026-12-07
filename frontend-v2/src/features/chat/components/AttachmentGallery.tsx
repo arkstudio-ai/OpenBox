@@ -1,13 +1,14 @@
 // Preview one semantic resource group. Computer-use evidence is handled by
 // WorkLogTrace; this gallery therefore preserves producer order instead of
 // reversing a whole turn's unrelated media into a contact sheet.
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { ChevronDown, Download, Play, X } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { cn } from "@/shared/lib/cn"
 import { http } from "@/shared/api/http"
 import { formatBytes } from "@/shared/lib/format"
+import { keepFocusInside, pushOverlay } from "@/shared/ui/overlay-stack"
 import type { FilePart } from "@/shared/types/api"
 import { isGeneratedMedia, isVideoPart } from "../lib/media"
 import { useAssetUrl } from "../api/assets"
@@ -19,7 +20,12 @@ function baseName(path: string): string {
   return path.split("/").pop() ?? path
 }
 
-function Thumb({ part, generated, onOpen }: { part: FilePart; generated: boolean; onOpen: () => void }) {
+function Thumb({ part, generated, coverVideo, onOpen }: {
+  part: FilePart
+  generated: boolean
+  coverVideo: boolean
+  onOpen: () => void
+}) {
   const { t } = useTranslation("chat")
   const { data } = useAssetUrl(part.asset_id)
   const [broken, setBroken] = useState(false)
@@ -42,7 +48,7 @@ function Thumb({ part, generated, onOpen }: { part: FilePart; generated: boolean
               muted
               playsInline
               onError={() => setBroken(true)}
-              className="bg-n900 size-full object-contain"
+              className={cn("bg-n900 size-full", coverVideo ? "object-cover" : "object-contain")}
             />
             <span className="bg-bg/90 text-ink absolute inset-0 m-auto flex size-8 items-center justify-center rounded-full">
               <Play size={16} strokeWidth={2.2} className="translate-x-px" />
@@ -71,13 +77,23 @@ function Lightbox({ part, generated, onClose }: { part: FilePart; generated: boo
   const { t } = useTranslation("chat")
   const { data } = useAssetUrl(part.asset_id)
   const name = baseName(part.path)
+  const dialog = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
+    const release = pushOverlay()
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    dialog.current?.focus()
     const onKey = (e: KeyboardEvent) => {
+      if (!release.isTop()) return
       if (e.key === "Escape") onClose()
+      else if (e.key === "Tab" && dialog.current) keepFocusInside(e, dialog.current)
     }
     window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
+    return () => {
+      window.removeEventListener("keydown", onKey)
+      release()
+      if (opener?.isConnected) opener.focus()
+    }
   }, [onClose])
 
   const download = async () => {
@@ -95,7 +111,9 @@ function Lightbox({ part, generated, onClose }: { part: FilePart; generated: boo
       role="presentation"
     >
       <div
-        className="flex max-h-full min-h-0 max-w-full flex-col gap-2.5"
+        ref={dialog}
+        tabIndex={-1}
+        className="flex max-h-full min-h-0 max-w-full flex-col gap-2.5 outline-none"
         role="dialog"
         aria-modal="true"
         aria-label={name}
@@ -156,9 +174,13 @@ interface Props {
   hero?: boolean
   /** Small checkpoint/group treatment inside another card. */
   compact?: boolean
+  /** Fill a grid preview while keeping the viewer at the original aspect ratio. */
+  coverVideo?: boolean
 }
 
-export function AttachmentGallery({ parts, className, artifactKind, hero = false, compact = false }: Props) {
+export function AttachmentGallery({
+  parts, className, artifactKind, hero = false, compact = false, coverVideo = false,
+}: Props) {
   const { t } = useTranslation("chat")
   const [expanded, setExpanded] = useState(false)
   const [openIndex, setOpenIndex] = useState<number | null>(null)
@@ -188,6 +210,7 @@ export function AttachmentGallery({ parts, className, artifactKind, hero = false
             key={part.id}
             part={part}
             generated={isGeneratedMedia(part, artifactKind)}
+            coverVideo={coverVideo}
             onOpen={() => setOpenIndex(i)}
           />
         ))}

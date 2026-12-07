@@ -1,6 +1,7 @@
 """Workspace-authorized billing reads and provider-neutral payment entry points."""
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Literal
 
@@ -11,8 +12,13 @@ from sqlalchemy import case, func, select
 
 from auth.middleware import get_current_user
 from auth.workspace import get_workspace, require_workspace_role
+from billing import service
+from billing.completion_reward import grant_if_complete
+from billing.denomination import video_ratio
+from billing.gpt_quota import quota_for_workspace
+from billing.meter import VIDEO
 from billing.payments import (apply_receipt, cancel_order, continue_order, create_app_checkout,
-                              create_order, order_view, refresh_order)
+                              create_order, order_view, quote_order, refresh_order)
 from billing.providers import get_provider, providers
 from billing.service import BillingError, billing_mode, lock_balance
 from billing.plans import plan_catalog
@@ -20,6 +26,7 @@ from billing.subscriptions import ensure_period_allowance, subscription_view
 from db.base import get_db_session
 from db.models.billing import CreditLedger, PaymentOrder, UsageEvent
 from db.models.session import Session
+from reseller.coupons import CouponCode
 
 router = APIRouter(prefix="/api/billing", tags=["billing"])
 
@@ -33,8 +40,18 @@ def _error(exc: BillingError) -> HTTPException:
     status = {"PAYMENT_UNAVAILABLE": 503, "PAYMENT_INVALID_SIGNATURE": 401,
               "PAYMENT_ORDER_NOT_FOUND": 404, "PAYMENT_INVALID_CHECKOUT": 502,
               "PAYMENT_INVALID_RECEIPT": 422, "PAYMENT_QUERY_FAILED": 502, "PAYMENT_CANCEL_FAILED": 502,
-              "PAID_PLAN_REQUIRED": 403, "INVALID_PLAN": 422, "INVALID_TOPUP_AMOUNT": 422}.get(exc.code, 409)
+              "PAID_PLAN_REQUIRED": 403, "INVALID_PLAN": 422, "YEARLY_PLAN_UNAVAILABLE": 422, "INVALID_TOPUP_AMOUNT": 422,
+              "RESELLER_COUPON_WRONG_PRODUCT": 422, "RESELLER_COUPON_PRICE_TOO_LOW": 422,
+              "RESELLER_COUPON_DURATION": 422, "RESELLER_COUPON_SALES_LIMIT": 422,
+              "RESELLER_TOPUP_DISCOUNT_TOO_SMALL": 422}.get(exc.code, 409)
     return HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)})
+
+
+_YEARLY_PLAN_MESSAGES = {
+    "zh-CN": "套餐目前只支持月付。",
+    "en-US": "Only monthly subscriptions are available.",
+    "vi-VN": "Các gói hiện chỉ hỗ trợ thanh toán theo tháng.",
+}
 
 
 @dataclass(frozen=True)
@@ -88,14 +105,17 @@ def usage_scope(workspace_id: str, dates: UsageDateRange, kind: str | None = Non
 async def balance(workspace: dict = Depends(get_workspace)):
     async with get_db_session() as db:
         account = await lock_balance(db, workspace["id"])
-        await ensure_period_allowance(db, account)
+        at = service.now()
+        await ensure_period_allowance(db, account, at)
+        await grant_if_complete(db, account)
+        quota = await quota_for_workspace(db, workspace["id"], at)
         return {"workspace_id": workspace["id"], "balance": str(account.balance),
-                "mode": billing_mode()}
+                "mode": billing_mode(), "gpt_quota": quota.public()}
 
 
 @router.get("/plans")
 async def plans(workspace: dict = Depends(get_workspace)):
-    return plan_catalog().model_dump(mode="json")
+    return plan_catalog().public()
 
 
 @router.get("/subscription")
@@ -110,15 +130,21 @@ async def summary(workspace: dict = Depends(get_workspace), dates: UsageDateRang
                   kind: str | None = Depends(usage_kind), user: dict = Depends(get_current_user)):
     from session.policy import usage_audience
     async with get_db_session() as db:
-        totals = (await db.execute(select(
+        grouped = (await db.execute(select(
+            UsageEvent.meter, UsageEvent.credits_per_cny,
             func.coalesce(func.sum(UsageEvent.total_tokens), 0),
             func.coalesce(func.sum(UsageEvent.credits), 0),
             func.coalesce(func.sum(case((UsageEvent.status == "charged", UsageEvent.credits), else_=0)), 0),
             func.count(case((UsageEvent.status == "historical", 1))),
             func.count(case((UsageEvent.credits.is_(None), 1))),
-        ).where(*usage_scope(workspace["id"], dates, kind), usage_audience(user["user_id"], UsageEvent)))).one()
-        return {"total_tokens": totals[0], "total_credits": str(totals[1]),
-                "charged_credits": str(totals[2]), "historical_count": totals[3], "unpriced_count": totals[4]}
+        ).where(*usage_scope(workspace["id"], dates, kind), usage_audience(user["user_id"], UsageEvent))
+         .group_by(UsageEvent.meter, UsageEvent.credits_per_cny))).all()
+    ratio = video_ratio()
+    total_credits = sum((row[3] * ratio / row[1] for row in grouped if row[0] == VIDEO), Decimal(0))
+    charged_credits = sum((row[4] * ratio / row[1] for row in grouped if row[0] == VIDEO), Decimal(0))
+    return {"total_tokens": sum(row[2] for row in grouped), "total_credits": str(total_credits),
+            "charged_credits": str(charged_credits), "historical_count": sum(row[5] for row in grouped),
+            "unpriced_count": sum(row[6] for row in grouped)}
 
 
 @router.get("/usage")
@@ -126,6 +152,7 @@ async def usage(page: int = Query(1, ge=1, le=1_000_000), page_size: int = Query
                 workspace: dict = Depends(get_workspace), dates: UsageDateRange = Depends(usage_date_range),
                 kind: str | None = Depends(usage_kind), user: dict = Depends(get_current_user)):
     from session.policy import usage_audience
+    ratio = video_ratio()
     async with get_db_session() as db:
         scope = usage_scope(workspace["id"], dates, kind)
         scope.append(usage_audience(user["user_id"], UsageEvent))
@@ -140,7 +167,8 @@ async def usage(page: int = Query(1, ge=1, le=1_000_000), page_size: int = Query
                      "session_title": title or event.session_title, "session_available": deleted is False,
                      "model_id": event.model_id, "kind": event.kind, "tokens": event.tokens,
                      "total_tokens": event.total_tokens,
-                     "credits": str(event.credits) if event.credits is not None else None,
+                     "credits": str(event.credits * ratio / event.credits_per_cny)
+                                if event.meter == VIDEO and event.credits is not None else None,
                      "status": event.status, "created_at": event.created_at,
                      "pricing_version": event.pricing.get("version")}
                     for event, title, deleted in rows]}
@@ -158,7 +186,8 @@ async def ledger(page: int = Query(1, ge=1, le=1_000_000), page_size: int = Quer
         return {"page": page, "page_size": page_size, "total": total,
                 "total_pages": max(1, (total + page_size - 1) // page_size), "items": [
                     {"id": row.id, "kind": row.kind, "amount": str(row.amount),
-                     "balance_after": str(row.balance_after), "created_at": row.created_at} for row in rows]}
+                     "balance_after": str(row.balance_after), "credits_per_cny": str(row.credits_per_cny),
+                     "created_at": row.created_at} for row in rows]}
 
 
 @router.get("/providers")
@@ -176,31 +205,60 @@ async def payment_providers(request: Request, workspace: dict = Depends(get_work
         for name, provider in providers().items()]}
 
 
-class OrderBody(BaseModel):
+class CheckoutBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     provider: str = Field(pattern=r"^[a-z0-9_-]{1,64}$")
+    coupon_code: CouponCode | None = None
+
+
+class TopupCheckout(CheckoutBody):
     kind: Literal["topup"] = "topup"
     amount_fen: int = Field(ge=100, le=10_000_000)
-    request_key: str = Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
 
 
-class SubscriptionOrderBody(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    provider: str = Field(pattern=r"^[a-z0-9_-]{1,64}$")
+class SubscriptionCheckout(CheckoutBody):
     kind: Literal["subscription"]
     plan_id: Literal["pro", "max"]
     cycle: Literal["monthly", "yearly"]
+    upgrade: bool = False
+
+
+class OrderAttempt(BaseModel):
     request_key: str = Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    expected_amount_fen: int | None = Field(default=None, ge=1, le=10_000_000)
+
+
+class OrderBody(TopupCheckout, OrderAttempt):
+    pass
+
+
+class SubscriptionOrderBody(SubscriptionCheckout, OrderAttempt):
+    pass
+
+
+@router.post("/quote", dependencies=[Depends(_payment_region)])
+async def payment_quote(body: TopupCheckout | SubscriptionCheckout,
+                        workspace: dict = Depends(require_workspace_role("owner", "admin")),
+                        user: dict = Depends(get_current_user)):
+    try:
+        return await quote_order(workspace_id=workspace["id"], user_id=user["user_id"],
+            provider_name=body.provider, **body.model_dump(exclude={"provider"}))
+    except BillingError as exc:
+        raise _error(exc) from exc
 
 
 @router.post("/orders", dependencies=[Depends(_payment_region)])
-async def new_order(body: OrderBody | SubscriptionOrderBody,
+async def new_order(body: OrderBody | SubscriptionOrderBody, request: Request,
                     workspace: dict = Depends(require_workspace_role("owner", "admin")),
                     user: dict = Depends(get_current_user)):
     try:
         return await create_order(workspace_id=workspace["id"], user_id=user["user_id"],
             provider_name=body.provider, **body.model_dump(exclude={"provider"}))
     except BillingError as exc:
+        if exc.code == "YEARLY_PLAN_UNAVAILABLE":
+            from core.ui_language import resolve
+            language = await resolve(user["user_id"], request)
+            raise _error(BillingError(exc.code, _YEARLY_PLAN_MESSAGES[language])) from exc
         raise _error(exc) from exc
     except Exception as exc:
         # Do not return provider payloads, API keys or network internals to browsers.

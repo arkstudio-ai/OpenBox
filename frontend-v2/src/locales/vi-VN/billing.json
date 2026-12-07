@@ -13,7 +13,11 @@
     "orders": "Đơn hàng"
   },
   "plans": {
-    "title": "Gói điểm",
+    "upgradeAction": "Nâng cấp ngay",
+    "upgradeChecking": "Đang kiểm tra giá nâng cấp…",
+    "upgradeTotal": "Thanh toán nâng cấp ¥{{amount}}",
+    "upgradeFailed": "Chưa kiểm tra được giá nâng cấp. Hãy thử lại.",
+    "title": "Gói thành viên",
     "names": {
       "free": "Miễn phí",
       "pro": "Pro",
@@ -24,22 +28,16 @@
       "yearly": "Theo năm"
     },
     "per": {
-      "monthly": "/ tháng",
-      "yearly": "/ năm"
+      "monthly": "/ tháng"
     },
     "allowance": {
-      "weekly": "{{credits}} điểm mỗi tuần",
-      "monthly": "{{credits}} điểm mỗi tháng"
+      "monthly": "{{credits}} điểm video mỗi tháng"
     },
-    "cycleLabel": "Chu kỳ thanh toán",
     "current": "Gói hiện tại",
     "recommended": "Được chọn nhiều nhất",
     "activePlan": "Gói hiện tại · {{name}}",
     "expires": "Có hiệu lực đến {{date}}",
-    "modelUsage": "Dùng điểm cho các lượt gọi mô hình",
-    "weeklyGrant": "Cấp điểm theo tuần lịch",
-    "monthlyGrant": "Cấp điểm theo tháng lịch",
-    "topupAvailable": "Có thể nạp thêm điểm",
+    "topupAvailable": "Có thể nạp thêm điểm video",
     "topupRequiresPaid": "Mở gói Pro hoặc Max để nạp thêm điểm.",
     "managerOnly": "Chỉ quản trị viên không gian làm việc",
     "freeFallback": "Quay lại gói này khi gói trả phí hết hạn",
@@ -54,20 +52,48 @@
     "queued": "Gói sắp có hiệu lực",
     "scheduled": "{{name}} · bắt đầu từ {{date}}",
     "extraCredits": "Nạp thêm điểm",
-    "topupRate": "¥1 = 1 điểm",
+    "topupRate": "¥1 = {{rate}} điểm",
     "rulesTitle": "Quy tắc gói điểm",
     "rules": {
-      "periods": "Điểm miễn phí được cấp mỗi tuần lịch theo giờ Bắc Kinh, bắt đầu từ thứ Hai. Điểm của gói trả phí được cấp mỗi tháng lịch theo giờ Bắc Kinh.",
-      "yearly": "Gói năm thanh toán trước một lần, điểm vẫn được cấp theo từng tháng. Số tiền phải trả hiển thị trên gói bạn chọn.",
-      "balance": "Điểm của kỳ hiện tại được cộng khi bạn truy cập hoặc dùng lần đầu trong kỳ đó. Kỳ nào bỏ lỡ sẽ không được cấp bù; điểm đã cộng được giữ lại dùng tiếp.",
+      "periods": "Gói Miễn phí cấp điểm video một lần khi đăng ký và một lần khi bàn giao đủ sản phẩm. Gói trả phí cấp điểm video theo kỳ thanh toán tháng, còn hạn mức GPT đặt lại vào 00:00 thứ Hai theo giờ Bắc Kinh.",
+      "balance": "Điểm video đã nhận được giữ lại để dùng tiếp. Điểm của kỳ hiện tại được cấp khi bạn truy cập hoặc sử dụng lần đầu trong kỳ.",
       "renewal": "Gói gia hạn thủ công, không tự động trừ tiền. Lần mua thêm sẽ bắt đầu sau thời hạn đã mua; khi gói trả phí hết hạn sẽ quay về gói Miễn phí.",
-      "topup": "Cần có gói trả phí còn hiệu lực mới nạp thêm được, mỗi lần ¥{{min}}–¥{{max}}. ¥1 cộng 1 điểm, không làm thay đổi gói hay ngày hết hạn."
+      "topup": "Cần có gói trả phí còn hiệu lực mới nạp thêm được, mỗi lần ¥{{min}}–¥{{max}}. ¥1 cộng {{rate}} điểm, không làm thay đổi gói hay ngày hết hạn."
+    },
+    "signup": "Nhận {{credits}} điểm video khi đăng ký",
+    "completion": "Nhận thêm {{credits}} điểm video khi hoàn tất áp phích, thực đơn và video đã biên tập",
+    "trialGpt": "Có hạn mức GPT dùng thử",
+    "weeklyGpt": "Hạn mức GPT đặt lại hằng tuần",
+    "cloudDesktop": "Bao gồm một máy tính đám mây"
+  },
+  "coupon": {
+    "subscription": "Mã ưu đãi gói dịch vụ",
+    "topup": "Mã ưu đãi nạp điểm",
+    "openApp": "Mở trang thanh toán trong ứng dụng",
+    "invalid": "Nhập mã ưu đãi hợp lệ.",
+    "checking": "Đang kiểm tra giá sau ưu đãi…",
+    "total": "Thanh toán sau ưu đãi ¥{{amount}}",
+    "failed": "Chưa kiểm tra được mã ưu đãi. Hãy thử lại.",
+    "errors": {
+      "UPGRADE_UNAVAILABLE": "Gói hiện tại không đủ điều kiện nâng cấp ngay.",
+      "UPGRADE_IN_PROGRESS": "Đã có đơn nâng cấp đang chờ. Hãy xem trong Đơn hàng.",
+      "UPGRADE_REFUND_PENDING": "Hãy xử lý yêu cầu hoàn tiền của gói hiện tại trước.",
+      "RESELLER_COUPON_UNAVAILABLE": "Mã không hợp lệ, chưa có hiệu lực hoặc đã hết hạn.",
+      "RESELLER_COUPON_WRONG_PRODUCT": "Mã ưu đãi không áp dụng cho sản phẩm này.",
+      "RESELLER_COUPON_WRONG_RESELLER": "Mã này dành cho khách hàng của một nhà bán lại khác.",
+      "RESELLER_COUPON_USED": "Mã ưu đãi đã được sử dụng.",
+      "RESELLER_COUPON_RESERVED": "Mã này đang được giữ cho đơn hàng khác.",
+      "RESELLER_COUPON_PRICE_TOO_LOW": "Giá sau ưu đãi thấp hơn mức tối thiểu.",
+      "RESELLER_COUPON_DURATION": "Mã ưu đãi nạp điểm có hiệu lực tối đa 30 ngày.",
+      "RESELLER_COUPON_SALES_LIMIT": "Mức ưu đãi vượt quá giới hạn của nhân viên bán hàng.",
+      "RESELLER_TOPUP_DISCOUNT_TOO_SMALL": "Mã ưu đãi nạp điểm phải giảm ít nhất 5%.",
+      "PAYMENT_PRICE_CHANGED": "Giá đã thay đổi. Hãy kiểm tra lại."
     }
   },
   "usage": {
     "totalTokens": "Tổng token",
     "empty": "Chưa có lượt dùng mô hình nào",
-    "balance": "Điểm khả dụng của không gian làm việc",
+    "balance": "Điểm video của không gian làm việc",
     "points": "{{value}} điểm",
     "totalCredits": "Tổng điểm đã dùng",
     "details": "Chi tiết mức dùng",
@@ -83,7 +109,7 @@
     "loadError": "Không tải được điểm và mức dùng",
     "retry": "Thử lại",
     "providerError": "Không tải được kênh thanh toán. Hãy làm mới trang để thử lại.",
-    "topUpPoints": "Số điểm cần nạp",
+    "topUpPoints": "Số tiền nạp",
     "paymentChannel": "Kênh thanh toán",
     "topUp": "Nạp điểm",
     "creatingOrder": "Đang tạo…",
@@ -159,7 +185,8 @@
     },
     "kindFilter": "Loại",
     "allKinds": "Tất cả loại",
-    "paymentRegionNote": "Khu vực của bạn chưa hỗ trợ thanh toán trực tuyến. Hãy liên hệ quản trị viên để được kích hoạt gói hoặc nạp điểm."
+    "paymentRegionNote": "Khu vực của bạn chưa hỗ trợ thanh toán trực tuyến. Hãy liên hệ quản trị viên để được kích hoạt gói hoặc nạp điểm.",
+    "videoBalanceShort": "{{value}} điểm video"
   },
   "orders": {
     "filters": "Lọc đơn hàng",
@@ -173,5 +200,13 @@
     "paidAt": "Ngày thanh toán",
     "cancelledAt": "Hủy lúc",
     "closeOldCashier": "Đơn này đã hủy. Hãy đóng trang thanh toán Alipay đã mở trước đó và đừng trả tiền ở đó."
+  },
+  "quota": {
+    "weeklyUsed": "Đã dùng {{percent}}% hạn mức GPT tuần này",
+    "trialUsed": "Đã dùng {{percent}}% hạn mức GPT dùng thử",
+    "reset": "Đặt lại lúc {{date}} theo giờ Bắc Kinh",
+    "exhausted": "Đã hết hạn mức GPT. Có thể dùng lại lúc {{date}} theo giờ Bắc Kinh.",
+    "trialExhausted": "Đã dùng hết hạn mức GPT dùng thử.",
+    "warning": "Bạn đã dùng {{percent}}% hạn mức GPT."
   }
 }

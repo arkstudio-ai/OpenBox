@@ -27,15 +27,15 @@ async def test_start_plans_from_the_template_and_budget_stop_is_final(video_gate
     ctx = _ctx()
     r = await execute(AutopilotRunArgs(action="start", template=TPL), ctx)
     plan = r.metadata["plan"]
-    # T1 list: 15 s of Wan 720p is 21.00 + 0.18 analysis/compose per video, so a 30-credit cap affords one.
+    # T1 list: 15 s of Wan 720p is 21.00 + 0.18 analysis/compose per video, so the saved 30 CNY cap affords one.
     assert plan["model_id"] == "wan3.0-video" and plan["resolution"] == "720p" and plan["videos_planned"] == 1
     assert "never switch" in r.output
-    ok = await execute(AutopilotRunArgs(action="reserve", kind="analysis", credits="0.15", note="v1"), ctx)
+    ok = await execute(AutopilotRunArgs(action="reserve", kind="analysis", credits="45", note="v1"), ctx)
     assert ok.metadata["allowed"] is True
-    ok = await execute(AutopilotRunArgs(action="reserve", kind="generation", credits=18, note="v1 shots"), ctx)
-    assert ok.metadata["allowed"] is True and Decimal(ok.metadata["run"]["remaining"]) == Decimal("11.85")
-    deny = await execute(AutopilotRunArgs(action="reserve", kind="generation", credits="12", note="v2 shots"), ctx)
-    assert deny.metadata["allowed"] is False and "预算上限 30" in deny.output and "停止新的付费步骤" in deny.output
+    ok = await execute(AutopilotRunArgs(action="reserve", kind="generation", credits=5400, note="v1 shots"), ctx)
+    assert ok.metadata["allowed"] is True and Decimal(ok.metadata["run"]["remaining"]) == Decimal("3555")
+    deny = await execute(AutopilotRunArgs(action="reserve", kind="generation", credits="3600", note="v2 shots"), ctx)
+    assert deny.metadata["allowed"] is False and "预算上限 9000" in deny.output and "停止新的付费步骤" in deny.output
     # once stopped, even a tiny reservation is refused
     again = await execute(AutopilotRunArgs(action="reserve", kind="compose", credits="0.03"), ctx)
     assert again.metadata["allowed"] is False and "already stopped" in again.output
@@ -80,16 +80,17 @@ async def test_report_reads_spend_from_billing_rows():
                                                       ("video_compose", "0.03", "charged"), ("chat", "0.50", "unpriced")]):
             db.add(UsageEvent(id=f"usage_{uuid.uuid4().hex[:10]}", idempotency_key=f"k{i}-{uuid.uuid4().hex[:6]}", workspace_id=ctx.workspace_id,
                               user_id=ctx.user_id, session_id=ctx.session_id, message_id=None, session_title="t", model_id="m", kind=kind,
-                              tokens={}, total_tokens=0, credits=Decimal(credits), status=status, pricing={}, created_at=now))
-    items = [{"source": "douhot", "hot_title": "留白装修", "form": "口播", "title": "装修高级感在留白", "topics": ["装修"], "credits": "9.12",
+                              tokens={}, total_tokens=0, credits=Decimal(credits), status=status,
+                              meter="gpt" if kind == "video_analyze" else "video", pricing={}, created_at=now))
+    items = [{"source": "douhot", "hot_title": "留白装修", "form": "口播", "title": "装修高级感在留白", "topics": ["装修"], "credits": "2709",
               "publish": {"mode": "auto", "status": "published", "item_id": "768", "visibility": "公开"}},
              {"source": "douhot", "hot_title": "露营", "form": "混剪", "dropped_reason": "形态不在模版允许范围"}]
     r = await execute(AutopilotRunArgs(action="report", items=items), ctx)
-    assert r.metadata["total_credits"] == "9.12" and r.metadata["usage_events"] == 3  # unpriced row excluded
+    assert r.metadata["total_credits"] == "2709" and r.metadata["usage_events"] == 2
     assert r.metadata["published"] == 1 and r.metadata["dropped"] == 1
     md = r.output
-    assert "本次实际落账 9.12 积分" in md and "✅ 已发布（公开） 作品 768" in md and "❌ 弃用：形态不在模版允许范围" in md
-    assert "video_generate 9" in md
+    assert "本次实际落账 2709 积分" in md and "✅ 已发布（公开） 作品 768" in md and "❌ 弃用：形态不在模版允许范围" in md
+    assert "video_generate 2700" in md
 
 
 async def test_no_run_and_validation():

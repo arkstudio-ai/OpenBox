@@ -128,6 +128,12 @@ async def _stop_background_services(**services) -> None:
 async def lifespan(app: FastAPI):
     from core.config import get_config
     config = get_config()
+    from billing.denomination import check_deployment_denomination
+    from billing.plans import check_deployment_plans
+
+    check_deployment_denomination()
+    check_deployment_plans()
+
     from agent.extensions import install as install_kernel_extensions
     kernel_extensions = getattr(app.state, "kernel_extensions", None) or _build_kernel_extensions(config)
     previous_kernel_extensions = install_kernel_extensions(kernel_extensions)
@@ -443,6 +449,8 @@ def create_app() -> FastAPI:
     from api.admin_billing import router as admin_billing_router
     from api.admin_pricing import router as admin_pricing_router
     from api.admin_partners import router as admin_partners_router
+    from api.admin_resellers import router as admin_resellers_router
+    from api.resellers import router as resellers_router
     from api.admin_fleet import router as admin_fleet_router
     from api.admin_skills import router as admin_skills_router
     application.include_router(workspaces_router)
@@ -452,6 +460,8 @@ def create_app() -> FastAPI:
     application.include_router(admin_billing_router)
     application.include_router(admin_pricing_router)
     application.include_router(admin_partners_router)
+    application.include_router(admin_resellers_router)
+    application.include_router(resellers_router)
     # Plugin routes mount here, in registration order (the embedded admin
     # trajectory API first); none of them overlaps a route included above.
     application.state.kernel_extensions.mount(application)

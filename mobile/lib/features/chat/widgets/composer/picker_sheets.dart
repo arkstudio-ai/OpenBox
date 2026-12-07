@@ -9,215 +9,6 @@ import '../../../../shared/models/app_config.dart';
 import '../../../../shared/widgets/app_dialog.dart';
 import '../../state/chat_session_controller.dart';
 import '../../state/config_providers.dart';
-import '../../utils/reasoning.dart';
-
-/// Mobile model picker: models from `GET /api/agent/config`, followed by a
-/// second sheet for the reasoning strengths declared by the chosen model.
-/// Models without strengths are selected immediately.
-Future<void> showModelPicker(
-  BuildContext context,
-  WidgetRef ref, {
-  required String sessionKey,
-  required String? currentModel,
-  required String? currentVariant,
-}) async {
-  final t = context.tokens;
-  final i18n = ref.read(i18nProvider);
-  final config = ref.read(appConfigProvider).valueOrNull;
-  final models = config?.models ?? const <ModelInfo>[];
-  final active =
-      ref.read(pickedModelProvider(sessionKey)) ??
-      (currentModel?.isNotEmpty == true ? currentModel : config?.defaultModel);
-
-  ReasoningChoice choiceFor(ModelInfo model) => resolveReasoning(
-    model: model,
-    sessionModel: currentModel,
-    sessionVariant: currentVariant,
-    pick: ref.read(pickedVariantProvider(reasoningKey(sessionKey, model.id))),
-  );
-
-  void choose(ModelInfo model, [String? level]) {
-    if (model.variants.isNotEmpty) {
-      ref
-          .read(
-            pickedVariantProvider(reasoningKey(sessionKey, model.id)).notifier,
-          )
-          .state = Variant(
-        level,
-      );
-    }
-    ref.read(pickedModelProvider(sessionKey).notifier).state = model.id;
-  }
-
-  Widget modelRow(BuildContext sheetContext, ModelInfo model) {
-    final isActive = model.id == active;
-    final choice = choiceFor(model);
-    final hasReasoning = choice.variants.isNotEmpty;
-    return ListTile(
-      dense: true,
-      title: Text(
-        model.name,
-        style: TextStyle(fontSize: FontSizes.base, color: t.ink),
-      ),
-      subtitle: model.provider == null
-          ? null
-          : Text(
-              model.provider!,
-              style: TextStyle(fontSize: FontSizes.xs, color: t.n500),
-            ),
-      trailing: isActive
-          ? Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (hasReasoning) ...[
-                  Text(
-                    _reasoningChoiceLabel(i18n, choice),
-                    style: TextStyle(fontSize: FontSizes.xs, color: t.n500),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-                Icon(Icons.check, size: 18, color: t.a700),
-                if (hasReasoning)
-                  Icon(Icons.chevron_right, size: 18, color: t.n500),
-              ],
-            )
-          : (hasReasoning
-                ? Icon(Icons.chevron_right, size: 18, color: t.n500)
-                : null),
-      onTap: () async {
-        Navigator.pop(sheetContext);
-        if (!hasReasoning) {
-          choose(model);
-          return;
-        }
-        if (!context.mounted) return;
-        await _showModelReasoningPicker(
-          context,
-          model: model,
-          choice: choice,
-          onPick: (level) => choose(model, level),
-        );
-      },
-    );
-  }
-
-  await showModalBottomSheet<void>(
-    context: context,
-    builder: (sheetContext) => SafeArea(
-      child: ListView(
-        shrinkWrap: true,
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-            child: Text(
-              i18n.t('chat:model.pick'),
-              style: TextStyle(
-                fontSize: FontSizes.sm,
-                fontWeight: FontWeight.w600,
-                color: t.n600,
-              ),
-            ),
-          ),
-          for (final model in models) modelRow(sheetContext, model),
-        ],
-      ),
-    ),
-  );
-}
-
-/// Second step of the mobile model picker. The model is not committed until a
-/// strength (or its default) is chosen, so dismissing this sheet changes
-/// neither half of the pair.
-Future<void> _showModelReasoningPicker(
-  BuildContext context, {
-  required ModelInfo model,
-  required ReasoningChoice choice,
-  required void Function(String?) onPick,
-}) {
-  final t = context.tokens;
-  final container = ProviderScope.containerOf(context, listen: false);
-  final i18n = container.read(i18nProvider);
-  final defaultId = choice.defaultId;
-
-  Widget row(BuildContext sheetContext, String? id, String label) => ListTile(
-    dense: true,
-    title: Text(
-      label,
-      style: TextStyle(fontSize: FontSizes.base, color: t.ink),
-    ),
-    trailing: id == choice.activeId
-        ? Icon(Icons.check, size: 18, color: t.a700)
-        : null,
-    onTap: () {
-      onPick(id);
-      Navigator.pop(sheetContext);
-    },
-  );
-
-  return showModalBottomSheet<void>(
-    context: context,
-    builder: (sheetContext) => SafeArea(
-      child: ListView(
-        shrinkWrap: true,
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-            child: Text(
-              model.name,
-              style: TextStyle(
-                fontSize: FontSizes.sm,
-                fontWeight: FontWeight.w600,
-                color: t.n600,
-              ),
-            ),
-          ),
-          row(
-            sheetContext,
-            null,
-            defaultId == null
-                ? i18n.t('chat:reasoning.default')
-                : i18n.t(
-                    'chat:reasoning.defaultWithLevel',
-                    vars: {'level': reasoningLevelLabel(i18n, defaultId)},
-                  ),
-          ),
-          for (final id in choice.variants)
-            row(sheetContext, id, reasoningLevelLabel(i18n, id)),
-        ],
-      ),
-    ),
-  );
-}
-
-String _reasoningChoiceLabel(I18nState i18n, ReasoningChoice choice) {
-  final activeId = choice.activeId;
-  if (activeId != null) return reasoningLevelLabel(i18n, activeId);
-  final defaultId = choice.defaultId;
-  return defaultId == null
-      ? i18n.t('chat:reasoning.default')
-      : i18n.t(
-          'chat:reasoning.defaultWithLevel',
-          vars: {'level': reasoningLevelLabel(i18n, defaultId)},
-        );
-}
-
-/// Known level ids get a translated label; anything else shows the raw id,
-/// exactly as the web picker does.
-String reasoningLevelLabel(I18nState i18n, String id) {
-  const known = [
-    'off',
-    'none',
-    'minimal',
-    'low',
-    'medium',
-    'high',
-    'xhigh',
-    'max',
-  ];
-  return known.contains(id) ? i18n.t('chat:reasoning.level.$id') : id;
-}
 
 /// Mode/agent picker bottom sheet (web `ModePicker`): build vs plan.
 Future<void> showModePicker(
@@ -454,19 +245,9 @@ Future<void> _showResolutionPicker(
 
 /// Which chat tier the composer is on, if any: matched on the model, so an
 /// admin retuning the strength is still on that tier.
-String? activeChatTier(AppConfig config, String modelId) {
-  for (final row in config.modelTiers.chat) {
-    if (row.model == modelId) return row.tier;
-  }
-  return null;
-}
-
-/// Which video tier the composer is on, if any: the model must match and the
-/// resolution must be one the tier offers, since a tier is a model plus the
-/// resolutions it lets you pick.
 String? activeVideoTier(AppConfig config, String modelId, String resolution) {
   for (final row in config.modelTiers.video) {
-    if (row.model == modelId &&
+    if (row.modelFor(resolution) == modelId &&
         (row.resolutions.isEmpty || row.resolutions.contains(resolution))) {
       return row.tier;
     }
@@ -568,89 +349,6 @@ Widget _tierHeading(BossipTokens t, String text) => Padding(
   ),
 );
 
-Widget _tierRow(
-  BossipTokens t, {
-  Key? key,
-  required String label,
-  required String hint,
-  required bool selected,
-  required VoidCallback onTap,
-}) => ListTile(
-  key: key,
-  dense: true,
-  title: Text(
-    label,
-    style: TextStyle(
-      fontSize: FontSizes.base,
-      fontWeight: FontWeight.w500,
-      color: t.ink,
-    ),
-  ),
-  // What the tier resolves to, in small print: a price signal with
-  // nothing behind it is not one.
-  subtitle: hint.isEmpty
-      ? null
-      : Text(
-          hint,
-          style: TextStyle(fontSize: FontSizes.xs, color: t.n500),
-        ),
-  trailing: selected ? Icon(Icons.check, size: 18, color: t.a700) : null,
-  onTap: onTap,
-);
-
-Future<ChatTierRow?> chooseProductChatTier(
-  BuildContext context,
-  I18nState i18n,
-  List<ChatTierRow> rows,
-  String? selected, {
-  VoidCallback? onInherit,
-}) {
-  final tokens = context.tokens;
-  return showAppSheet<ChatTierRow>(
-    context,
-    (sheet) => AppDialogFrame(
-      sheet: true,
-      title: i18n.t('chat:tier.chat.pick'),
-      body: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (onInherit != null)
-            _tierRow(
-              tokens,
-              key: const Key('chat-tier-inherit'),
-              label: i18n.t(
-                'light:production.settingControls.followChatDefault',
-              ),
-              hint: '',
-              selected: selected == 'inherit',
-              onTap: () {
-                Navigator.pop(sheet);
-                onInherit();
-              },
-            ),
-          for (final row in rows)
-            _tierRow(
-              tokens,
-              key: Key('chat-tier-${row.tier}'),
-              label: tierLabel(i18n, 'chat', row.tier),
-              hint: row.inputPrice != null && row.outputPrice != null
-                  ? i18n.t(
-                      'chat:tier.chat.prices',
-                      vars: {
-                        'input': row.inputPrice!,
-                        'output': row.outputPrice!,
-                      },
-                    )
-                  : '',
-              selected: row.tier == selected,
-              onTap: () => Navigator.pop(sheet, row),
-            ),
-        ],
-      ),
-    ),
-  );
-}
-
 /// The catalogue behind the tiers is an admin's view. Everyone else reads
 /// the three tiers and nothing about routing.
 Widget? _catalogueRow(
@@ -668,102 +366,6 @@ Widget? _catalogueRow(
       style: TextStyle(fontSize: FontSizes.sm, color: t.n600),
     ),
     onTap: onTap,
-  );
-}
-
-/// Chat tier picker (web `TierPicker` for the chat model): three tiers, each
-/// resolving to a model and a strength in one tap. The strength is stored
-/// against the tier's model, exactly as the two-step picker would have.
-Future<void> showChatTierPicker(
-  BuildContext context,
-  WidgetRef ref, {
-  required String sessionKey,
-  required String? currentModel,
-  required String? currentVariant,
-}) async {
-  final t = context.tokens;
-  final i18n = ref.read(i18nProvider);
-  final config = ref.read(appConfigProvider).valueOrNull;
-  if (config == null || config.modelTiers.chat.isEmpty) return;
-  final activeId = activeModelId(
-    picked: ref.read(pickedModelProvider(sessionKey)),
-    sessionModel: currentModel,
-    defaultModel: config.defaultModel,
-  );
-  final active =
-      productChatChoice(
-        config,
-        picked: ref.read(pickedModelProvider(sessionKey)),
-        sessionModel: currentModel,
-      )?.tier ??
-      activeChatTier(config, activeId);
-
-  void choose(ChatTierRow row) {
-    final target = config.byId(row.model);
-    if (target != null && target.variants.isNotEmpty) {
-      final level = row.variant != null && target.variants.contains(row.variant)
-          ? row.variant
-          : null;
-      ref
-          .read(
-            pickedVariantProvider(reasoningKey(sessionKey, row.model)).notifier,
-          )
-          .state = Variant(
-        level,
-      );
-    }
-    ref.read(pickedModelProvider(sessionKey).notifier).state = row.model;
-  }
-
-  if (config.modelTiers.productChat) {
-    final row = await chooseProductChatTier(
-      context,
-      i18n,
-      config.modelTiers.chat,
-      active,
-    );
-    if (context.mounted && row != null) choose(row);
-    return;
-  }
-
-  await showModalBottomSheet<void>(
-    context: context,
-    builder: (sheetContext) => SafeArea(
-      child: ListView(
-        shrinkWrap: true,
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        children: [
-          _tierHeading(t, i18n.t('chat:tier.chat.pick')),
-          for (final row in config.modelTiers.chat)
-            _tierRow(
-              t,
-              label: tierLabel(i18n, 'chat', row.tier),
-              hint: config.byId(row.model)?.name ?? row.model,
-              selected: row.tier == active,
-              onTap: () {
-                choose(row);
-                Navigator.pop(sheetContext);
-              },
-            ),
-          ?_catalogueRow(
-            t,
-            i18n,
-            ref,
-            onTap: () {
-              Navigator.pop(sheetContext);
-              if (!context.mounted) return;
-              showModelPicker(
-                context,
-                ref,
-                sessionKey: sessionKey,
-                currentModel: currentModel,
-                currentVariant: currentVariant,
-              );
-            },
-          ),
-        ],
-      ),
-    ),
   );
 }
 
@@ -807,7 +409,7 @@ Future<void> showVideoTierPicker(
       config.modelTiers.video,
       selectedTier: active,
       selectedResolution: activeResolution,
-      onPick: (row, resolution) => choose(row.model, resolution),
+      onPick: (row, resolution) => choose(row.modelFor(resolution), resolution),
     );
   }
 
@@ -833,7 +435,7 @@ Future<void> showVideoTierPicker(
                 // Several: a second sheet with the price beside each, the
                 // gesture people already know from the other pickers here.
                 if (row.resolutions.length <= 1) {
-                  choose(row.model, row.resolution);
+                  choose(row.modelFor(row.resolution), row.resolution);
                   return;
                 }
                 if (!context.mounted) return;
@@ -842,7 +444,8 @@ Future<void> showVideoTierPicker(
                   i18n: i18n,
                   row: row,
                   current: row.tier == active ? activeResolution : null,
-                  onPick: (resolution) => choose(row.model, resolution),
+                  onPick: (resolution) =>
+                      choose(row.modelFor(resolution), resolution),
                 );
               },
             ),

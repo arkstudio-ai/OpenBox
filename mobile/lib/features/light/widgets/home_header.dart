@@ -1,14 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
 import '../../../shared/api/auth_store.dart';
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/appearance/type_scale.dart';
 import '../../../shared/i18n/i18n.dart';
-import '../../../shared/router/paths.dart';
-import '../../../shared/utils/format.dart';
-import '../../billing/state/billing_providers.dart';
+import '../../billing/widgets/credit_status.dart';
 import '../../store/state/store_provider.dart';
 
 /// Top of the Light home (docs `4bb0d546:docs/LIGHT_MODE_PLAN.md` §4.2): the shop (or the
@@ -23,7 +20,6 @@ class LightHomeHeader extends ConsumerWidget {
     final i18n = ref.watch(i18nProvider);
     final user = ref.watch(authProvider).user;
     final shop = ref.watch(storeProvider).valueOrNull?.name;
-    final credits = ref.watch(billingBalanceProvider);
     final name = shop ?? user?.username ?? '';
     final hour = DateTime.now().hour;
     final greeting = hour < 12
@@ -60,47 +56,10 @@ class LightHomeHeader extends ConsumerWidget {
           ),
         ),
         const SizedBox(width: 12),
-        Semantics(
-          button: true,
-          label: i18n.t('workspace:viewCredits'),
-          child: Material(
-            color: t.hairSoft,
-            borderRadius: BorderRadius.circular(Radii.full),
-            child: InkWell(
-              key: const Key('light-credits'),
-              borderRadius: BorderRadius.circular(Radii.full),
-              onTap: () => context.push(Paths.billing('usage')),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.toll_outlined, size: 15, color: t.a700),
-                    const SizedBox(width: 6),
-                    Text(
-                      credits.hasError
-                          ? i18n.t('light:home.creditsUnavailable')
-                          : i18n.t(
-                              'light:home.credits',
-                              vars: {
-                                'value': formatCreditsBrief(
-                                  credits.valueOrNull?.balance,
-                                ),
-                              },
-                            ),
-                      style: TextStyle(
-                        fontSize: FontSizes.sm,
-                        fontWeight: FontWeight.w600,
-                        color: t.ink,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+        const Flexible(
+          child: WorkspaceCreditStatus(
+            key: Key('light-credits'),
+            compact: true,
           ),
         ),
       ],

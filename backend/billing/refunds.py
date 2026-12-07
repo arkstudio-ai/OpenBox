@@ -1,0 +1,224 @@
+"""Quote and reconcile platform-authorized subscription refunds."""
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from billing.denomination import video_ratio
+from billing.meter import GPT, VIDEO
+from billing.order_prices import fen
+from billing.plans import Plan
+from billing.providers import get_provider
+from billing.service import BillingError, lock_balance, now, post_ledger
+from billing.subscriptions import allowance_period, utc
+from billing.upgrades import find_open_upgrade
+from core.identifier import ascending
+from db.base import get_db_session
+from db.models.audit_log import AuditLog
+from db.models.billing import BillingRefund, BillingSubscription, CreditLedger, PaymentOrder, UsageEvent
+from db.models.reseller import ResellerCommission
+
+REFUND_WINDOW = timedelta(days=7)
+
+
+def _fraction(value: Decimal, total: Decimal) -> Decimal:
+    return min(Decimal(1), max(Decimal(0), value / total)) if total > 0 else Decimal(0)
+
+
+async def _load_order(db: AsyncSession, order_id: str) -> PaymentOrder:
+    order = await db.get(PaymentOrder, order_id)
+    if order is None:
+        raise BillingError("PAYMENT_ORDER_NOT_FOUND", "Order not found")
+    if order.kind != "subscription":
+        raise BillingError("REFUND_TOPUP_UNSUPPORTED", "Top-up orders do not support refunds")
+    if order.status != "paid" or order.paid_at is None or order.provider_payment_id is None:
+        raise BillingError("REFUND_NOT_PAID", "Only paid subscription orders can be refunded")
+    return order
+
+
+async def _subscription(db: AsyncSession, order: PaymentOrder) -> BillingSubscription:
+    term = await db.scalar(select(BillingSubscription).where(
+        BillingSubscription.order_id == order.id,
+        BillingSubscription.workspace_id == order.workspace_id,
+    ))
+    if term is None:
+        raise BillingError("REFUND_NO_SUBSCRIPTION", "The purchased subscription could not be found")
+    return term
+
+
+def _require_eligible(order: PaymentOrder, term: BillingSubscription, at: datetime) -> None:
+    if at >= utc(order.paid_at) + REFUND_WINDOW:
+        raise BillingError("REFUND_WINDOW_EXPIRED", "The seven-day refund window has ended")
+    if term.cancelled_at is not None or utc(term.ends_at) <= at:
+        raise BillingError("REFUND_SUBSCRIPTION_ENDED", "The purchased subscription has already ended")
+
+
+async def _video_grant_and_spend(
+    db: AsyncSession, term: BillingSubscription, at: datetime,
+) -> tuple[Decimal, Decimal]:
+    start = utc(term.starts_at)
+    end = min(utc(term.ends_at), at)
+    if term.cancelled_at is not None:
+        end = min(end, utc(term.cancelled_at))
+    if end < start:
+        return Decimal(0), Decimal(0)
+    ratio = video_ratio()
+    native_amount = CreditLedger.amount * ratio / CreditLedger.credits_per_cny
+    in_term = (
+        CreditLedger.workspace_id == term.workspace_id, CreditLedger.meter == VIDEO,
+        CreditLedger.created_at >= start, CreditLedger.created_at <= end,
+    )
+    granted = await db.scalar(select(func.coalesce(func.sum(native_amount), 0)).where(
+        *in_term, CreditLedger.kind == "allowance", CreditLedger.reference_id == term.id,
+    ))
+    used = await db.scalar(select(func.coalesce(-func.sum(native_amount), 0)).where(
+        *in_term, CreditLedger.kind == "usage",
+    ))
+    return Decimal(granted), Decimal(used)
+
+
+async def _gpt_fraction(db: AsyncSession, term: BillingSubscription, at: datetime) -> Decimal:
+    limit = Plan.model_validate(term.plan).gpt_weekly_allowance
+    start = utc(term.starts_at)
+    end = min(utc(term.ends_at), at)
+    used_ratio = Decimal(0)
+    while limit > 0 and start < end:
+        _, reset = allowance_period(start, "weekly")
+        used = await db.scalar(select(func.coalesce(func.sum(UsageEvent.credits), 0)).where(
+            UsageEvent.workspace_id == term.workspace_id,
+            UsageEvent.meter == GPT,
+            UsageEvent.status.in_(("charged", "shadow")),
+            UsageEvent.created_at >= start,
+            UsageEvent.created_at < min(reset, end),
+        ))
+        used_ratio = max(used_ratio, _fraction(Decimal(used), limit))
+        start = reset
+    return used_ratio
+
+
+async def _calculate(db: AsyncSession, order: PaymentOrder, term: BillingSubscription, at: datetime) -> dict:
+    _require_eligible(order, term, at)
+    if await find_open_upgrade(db, order.workspace_id, term.id) is not None:
+        raise BillingError("REFUND_UPGRADE_PENDING", "Resolve the related upgrade checkout before refunding")
+    grant, spend = await _video_grant_and_spend(db, term, at)
+    start = utc(term.starts_at)
+    tick = timedelta(microseconds=1)
+    elapsed = Decimal((at - start) // tick)
+    duration = Decimal((utc(term.ends_at) - start) // tick)
+    ratios = {
+        "video": _fraction(spend, grant),
+        "gpt": await _gpt_fraction(db, term, at),
+        "days": _fraction(elapsed, duration),
+    }
+    factor = max(ratios, key=ratios.get)
+    return {
+        "order_id": order.id, "paid_fen": order.amount_fen,
+        "refund_fen": fen(Decimal(order.amount_fen) * (1 - ratios[factor])),
+        "used_ratios": {name: format(ratio, "f") for name, ratio in ratios.items()},
+        "limiting_factor": factor,
+        "eligible_until": (utc(order.paid_at) + REFUND_WINDOW).isoformat(),
+    }
+
+
+def _record_view(row: BillingRefund) -> dict:
+    return {
+        **row.quote, "request_id": row.request_id, "requested_at": utc(row.requested_at).isoformat(),
+        "status": "refunded" if row.completed_at is not None else "pending",
+        "refunded_at": utc(row.completed_at).isoformat() if row.completed_at is not None else None,
+        "reclaimed_video_credits": str(row.reclaimed_video_credits) if row.reclaimed_video_credits is not None else None,
+    }
+
+
+async def quote_refund(order_id: str) -> dict:
+    async with get_db_session() as db:
+        order = await _load_order(db, order_id)
+        existing = await db.get(BillingRefund, order.id)
+        if existing is not None:
+            return _record_view(existing)
+        return {**await _calculate(db, order, await _subscription(db, order), now()), "status": "quote"}
+
+
+async def _prepare_refund(order_id: str, expected: int, actor_id: str) -> None:
+    async with get_db_session() as db:
+        order = await _load_order(db, order_id)
+        await lock_balance(db, order.workspace_id)
+        existing = await db.get(BillingRefund, order.id)
+        if existing is not None:
+            if existing.amount_fen != expected:
+                raise BillingError("REFUND_PRICE_CHANGED", "Review the recorded refund amount")
+            return
+        at = now()
+        quote = await _calculate(db, order, await _subscription(db, order), at)
+        if quote["refund_fen"] != expected:
+            raise BillingError("REFUND_PRICE_CHANGED", "Review the current refund amount")
+        if not expected:
+            raise BillingError("REFUND_NOTHING_REMAINING", "There is no refundable amount")
+        provider = get_provider(order.provider)
+        if not callable(getattr(provider, "refund_payment", None)):
+            raise BillingError("REFUND_PROVIDER_UNSUPPORTED", "This payment channel cannot issue a refund")
+        db.add(BillingRefund(
+            order_id=order.id, request_id=ascending("refund"), initiated_by=actor_id,
+            amount_fen=expected, requested_at=at, quote=quote,
+        ))
+
+
+async def _confirm_provider(order: PaymentOrder, refund: BillingRefund, *, term: BillingSubscription) -> None:
+    provider = get_provider(order.provider)
+    details = {"order_id": order.id, "payment_id": order.provider_payment_id,
+               "request_id": refund.request_id, "amount_fen": refund.amount_fen}
+    query = getattr(provider, "query_refund", None)
+    if callable(query) and await query(**details):
+        return
+    _require_eligible(order, term, now())
+    send = getattr(provider, "refund_payment", None)
+    if not callable(send):
+        raise BillingError("REFUND_PROVIDER_UNSUPPORTED", "This payment channel cannot issue a refund")
+    await send(**details)
+
+
+async def refund_subscription(order_id: str, expected_amount_fen: int, *, actor_id: str,
+                              ip_address: str | None = None, user_agent: str | None = None) -> dict:
+    # Commit the amount and merchant refund ID before speaking to the provider.
+    # A timeout or process crash can only retry/reconcile that same request.
+    await _prepare_refund(order_id, expected_amount_fen, actor_id)
+    # Serialize only this refund during a remote query or send. A slow payment
+    # channel must not hold up other media admissions on the same wallet.
+    async with get_db_session() as db:
+        order = await _load_order(db, order_id)
+        refund = await db.get(BillingRefund, order.id, with_for_update=True)
+        if refund.completed_at is not None:
+            return {**_record_view(refund), "duplicate": True}
+        if refund.provider_confirmed_at is None:
+            await _confirm_provider(order, refund, term=await _subscription(db, order))
+            refund.provider_confirmed_at = now()
+    async with get_db_session() as db:
+        order = await _load_order(db, order_id)
+        account = await lock_balance(db, order.workspace_id)
+        refund = await db.get(BillingRefund, order.id, with_for_update=True, populate_existing=True)
+        if refund.completed_at is not None:
+            return {**_record_view(refund), "duplicate": True}
+        term = await _subscription(db, order)
+        at = now()
+        grant, spend = await _video_grant_and_spend(db, term, at)
+        reclaimed = min(max(account.balance, Decimal(0)), max(grant - spend, Decimal(0)))
+        if reclaimed:
+            post_ledger(db, account, amount=-reclaimed, kind="refund", reference_id=term.id,
+                        key=f"refund:{order.id}")
+        if term.cancelled_at is None:
+            term.cancelled_at = at
+        commission = await db.get(ResellerCommission, order.id, with_for_update=True)
+        if commission is not None:
+            commission.status, commission.reversed_at = "reversed", at
+        from sandbox.desktop_activation import schedule_subscription_recheck
+        await schedule_subscription_recheck(db, order.workspace_id, at)
+        refund.reclaimed_video_credits, refund.completed_at = reclaimed, at
+        result = _record_view(refund)
+        db.add(AuditLog(
+            id=refund.request_id, user_id=actor_id, workspace_id=order.workspace_id,
+            action="admin.refund_order", resource_type="payment_order", resource_id=order.id,
+            details={"initiated_by": refund.initiated_by, "result": result},
+            ip_address=ip_address, user_agent=user_agent, created_at=at,
+        ))
+        await db.flush()
+        return {**result, "duplicate": False}

@@ -80,7 +80,7 @@ abstract final class VoiceCopy {
       if (end.cost != null)
         i18n.t(
           'voice:ended.cost',
-          vars: {'yuan': formatYuan(end.cost!.totalYuan)},
+          vars: {'yuan': formatYuan(end.cost!.totalCredits)},
         ),
     ];
     return parts.isEmpty ? null : parts.join(' · ');
@@ -91,8 +91,8 @@ abstract final class VoiceCopy {
       ? i18n.t('voice:ended.pendingHint', count: end.pendingTurns)
       : null;
 
-  /// "本次消耗 0.0035 积分": calls are paid in credits (1 credit = 1 yuan).
+  /// Formats the call charge in video credits.
   static String cost(I18nState i18n, VoiceCost cost) =>
       '${i18n.t('voice:controls.cost')} '
-      '${i18n.t('voice:cost.credits', vars: {'amount': formatYuan(cost.totalYuan)})}';
+      '${i18n.t('voice:cost.credits', vars: {'amount': formatYuan(cost.totalCredits)})}';
 }

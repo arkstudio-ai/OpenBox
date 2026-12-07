@@ -125,8 +125,9 @@ async def test_caption_reads_actual_bytes_and_never_saves_partial_stream(monkeyp
         assert messages[0]["_images"][0] == "data:image/png;base64,aW1hZ2UtY29udGVudA=="
         assert row.name not in messages[0]["content"] and not tools
         assert ctx.user_id == row.user_id and kwargs["billing_kind"] == "asset_description"
-        assert model == "openai/qwen3.8-flash" and kwargs["variant"] == "none"
-        from agent.llm import request_output_tokens
+        assert model == "openai/gpt-6.2-sol" and kwargs["variant"] == "low"
+        assert kwargs["visual_inspection"] is True
+        from agent.model.llm import request_output_tokens
         assert request_output_tokens(model, kwargs["variant"], kwargs["max_output_tokens"]) == 400
         yield {"type": "text_delta", "text": "红色圆形"}
         if finish:
@@ -139,23 +140,22 @@ async def test_caption_reads_actual_bytes_and_never_saves_partial_stream(monkeyp
             await work.caption(row)
 
 
-@pytest.mark.parametrize("preferred", ["openai/gpt-5.6-luna", "openai/deepseek-v4-flash"])
-def test_caption_replaces_retired_or_text_only_model_with_available_vision(monkeypatch, preferred):
+def test_caption_does_not_use_the_historic_chat_default(monkeypatch):
     from core.config import OpenBoxConfig
     config = OpenBoxConfig(model="openai/deepseek-v4-flash", models=[
         {"id": "openai/deepseek-v4-flash", "vision": False},
-        {"id": "openai/qwen3.8-flash", "vision": True}], asset_description={"model": preferred})
+        {"id": "openai/qwen3.8-flash", "vision": True}])
     monkeypatch.setattr("core.config.get_config", lambda: config)
-    assert work.caption_model(config) == "openai/qwen3.8-flash"
+    assert work.caption_model() == "openai/gpt-6.2-sol"
 
 
 def test_caption_without_available_vision_fails_before_any_provider_call(monkeypatch):
     from core.config import OpenBoxConfig
     config = OpenBoxConfig(model="openai/deepseek-v4-flash", models=[
-        {"id": "openai/deepseek-v4-flash", "vision": False}])
+        {"id": "openai/gpt-6.2-sol", "vision": False}])
     monkeypatch.setattr("core.config.get_config", lambda: config)
-    with pytest.raises(ValueError, match="available vision"):
-        work.caption_model(config)
+    with pytest.raises(ValueError, match="vision-capable provider"):
+        work.caption_model()
 
 
 def test_queue_preserves_human_text_and_does_not_backfill_or_retry_on_duplicate_complete():

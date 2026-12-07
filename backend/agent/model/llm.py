@@ -53,6 +53,7 @@ from agent.model.capabilities import (  # noqa: F401 - the table's names stay im
     _needs_responses_api,
     model_capabilities,
     reasoning_profile,
+    vision_reasoning_variant,
     validate_reasoning_variant,
 )
 from agent.model.stream_deadline import ModelResponseDeadline, StreamLimits
@@ -723,6 +724,7 @@ def _model_request(
     native: NativeToolSearch | None = None,
     portable_fallback: bool = False,
     limits: StreamLimits | None = None,
+    visual_inspection: bool = False,
 ) -> ModelRequest:
     """Resolve one model call once: credentials, capabilities, reasoning, output allowance."""
     return ModelRequest(
@@ -733,7 +735,7 @@ def _model_request(
         capabilities=model_capabilities(model_id),
         provider_kwargs=_get_provider_kwargs(model_id),
         variant=variant,
-        variant_kwargs=_get_variant_kwargs(model_id, variant),
+        variant_kwargs=_get_variant_kwargs(model_id, variant, visual_inspection),
         output_tokens=request_output_tokens(model_id, variant, max_output_tokens),
         tool_choice=tool_choice,
         purpose=purpose,
@@ -768,6 +770,7 @@ async def _stream_responses_api(
     max_output_tokens: int | None = None,
     portable_fallback: bool = False,
     limits: StreamLimits | None = None,
+    visual_inspection: bool = False,
 ) -> AsyncIterator[dict]:
     """Stream one request through the OpenAI Responses API (GPT-5.x reasoning)."""
     native = None
@@ -785,7 +788,7 @@ async def _stream_responses_api(
                 trace_ctx=trace_ctx,
                 purpose=purpose,
                 cache_key=cache_key,
-                max_output_tokens=max_output_tokens, portable_fallback=True, limits=limits,
+                max_output_tokens=max_output_tokens, portable_fallback=True, limits=limits, visual_inspection=visual_inspection,
             )
 
         native = NativeToolSearch(
@@ -799,6 +802,7 @@ async def _stream_responses_api(
             model_id, system, messages, tools, variant=variant, tool_choice=tool_choice,
             trace_ctx=trace_ctx, purpose=purpose, cache_key=cache_key,
             max_output_tokens=max_output_tokens, native=native, portable_fallback=portable_fallback, limits=limits,
+            visual_inspection=visual_inspection,
         )
     except Exception as e:
         # agent_tuning.unified_model_channel_rules: as on the Chat Completions
@@ -826,6 +830,7 @@ async def _stream_litellm_direct(
     cache_key: str = "",
     max_output_tokens: int | None = None,
     limits: StreamLimits | None = None,
+    visual_inspection: bool = False,
 ) -> AsyncIterator[dict]:
     """Stream one Chat Completions request through LiteLLM. Only yields stream events — no tool execution.
 
@@ -836,7 +841,7 @@ async def _stream_litellm_direct(
         request = _model_request(
             model_id, system, messages, tools, variant=variant, tool_choice=tool_choice,
             trace_ctx=trace_ctx, purpose=purpose, cache_key=cache_key,
-            max_output_tokens=max_output_tokens, limits=limits,
+            max_output_tokens=max_output_tokens, limits=limits, visual_inspection=visual_inspection,
         )
     except Exception as e:
         # This channel reports every failure as an event, resolution included.
@@ -883,7 +888,9 @@ async def _settle(meter, usage, context, billing_kind: str, on_usage_settled=Non
         credits = await meter.finish(usage)
         receipt = dict(usage or {})
         if receipt or float(credits or 0):
-            if credits is not None:
+            if not getattr(meter, "expose_credits", True):
+                receipt.update(cost=0.0, credits=None)
+            elif credits is not None:
                 receipt.update(cost=float(credits), credits=str(credits))
             else:
                 receipt.setdefault("cost", 0.0)
@@ -915,6 +922,8 @@ async def stream_llm(
     max_output_tokens: int | None = None,
     prompt_tokens: int = 0,
     on_usage_settled: Callable[[dict], None] | None = None,
+    *,
+    visual_inspection: bool = False,
 ) -> AsyncIterator[dict]:
     """Stream one model response, metered and bounded by the response deadlines.
 
@@ -952,13 +961,13 @@ async def stream_llm(
             trace_ctx=ctx,
             purpose=billing_kind,
             cache_key=cache_key,
-            max_output_tokens=max_output_tokens, limits=limits,
+            max_output_tokens=max_output_tokens, limits=limits, visual_inspection=visual_inspection,
         )
     else:
         stream = _stream_litellm_direct(
             model_id, system, messages, tools, variant=variant, tool_choice=tool_choice,
             trace_ctx=ctx, purpose=billing_kind, cache_key=cache_key,
-            max_output_tokens=max_output_tokens, limits=limits,
+            max_output_tokens=max_output_tokens, limits=limits, visual_inspection=visual_inspection,
         )
     stream = bounded_stream(stream, limits)
     deadline = None

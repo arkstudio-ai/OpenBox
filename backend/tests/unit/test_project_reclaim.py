@@ -1,141 +1,219 @@
-"""Reclaiming workspace directories.
-
-This is the only thing that removes a deleted project's files: the sandbox
-outlives sessions, and WUYING's delete_container does nothing. It runs
-unattended against a directory full of the user's work, so the rules about what
-it will *not* touch matter more than what it will.
-"""
-from datetime import datetime, timedelta, timezone
+"""Explicit deletion and the reaper use exact paths on an offline test desktop."""
+import asyncio
+import shlex
+import shutil
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 
-import project.reclaim as reclaim
-from project.workspace import TRASH_ROOT, WORKSPACE_ROOT
+from api import projects
+from core.config import get_config
+from cron.reaper import _sweep_workspace
+from db.base import get_db_session
+from db.models.project import Project
+from project import reclaim, workspace
+from sandbox import sandbox_manager
+from sandbox.manager import SandboxManager
 
-#: The workspace whose desktop FakeSandbox stands for. Which workspace's
-#: projects are compared is covered in test_project_reclaim_scope.py.
-WS = "ws_reclaim"
 
+class TestDesktop:
+    __test__ = False
 
-class FakeSandbox:
-    """Records commands; answers `ls` and `find` from a scripted listing."""
-
-    def __init__(self, present=(), stale_trash=()):
-        self.present = list(present)
-        self.stale_trash = list(stale_trash)
+    def __init__(self, root: Path, mv: str, stat: str):
+        self.root = root
+        self.staging = root / ".openbox" / "project-deletions"
+        self.mv = mv
+        self.stat = stat
+        self.fail_purge = False
         self.commands = []
 
-    async def execute(self, command, timeout=None, workdir=None):
+    def directory(self, slug):
+        directory = self.root / slug
+        directory.mkdir(parents=True)
+        (directory / "user-file.txt").write_text("project data")
+        return directory
+
+    async def execute(self, command, **_kwargs):
         self.commands.append(command)
-        if command.startswith(f"ls -1 {WORKSPACE_ROOT}"):
-            return _Result("\n".join(self.present))
-        if command.startswith("stat -c %Y"):
-            # Every listed directory last changed before any deletion here.
-            return _Result("0")
-        if command.startswith("find "):
-            return _Result("\n".join(self.stale_trash))
-        return _Result("")
-
-
-class _Result:
-    def __init__(self, stdout="", exit_code=0):
-        self.stdout = stdout
-        self.stderr = ""
-        self.exit_code = exit_code
+        if self.fail_purge and "rm -rf" in command:
+            return SimpleNamespace(exit_code=1, stdout="")
+        command = command.replace("mv -T --", f"{shlex.quote(self.mv)} -T --")
+        command = command.replace("stat -c", f"{shlex.quote(self.stat)} -c")
+        process = await asyncio.create_subprocess_shell(
+            command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await process.communicate()
+        return SimpleNamespace(exit_code=process.returncode, stdout=stdout.decode(), stderr=stderr.decode())
 
 
 @pytest.fixture
-def slugs(monkeypatch):
-    """Control what the database claims is live vs expired."""
-    state = {"live": set(), "expired": set()}
-
-    async def fake_protected(workspace_id):
-        return state["live"]
-
-    async def fake_expired(workspace_id):
-        deleted_at = datetime.now(timezone.utc) - timedelta(days=30)
-        return {slug: deleted_at for slug in state["expired"]}
-
-    monkeypatch.setattr(reclaim, "_protected_slugs", fake_protected)
-    monkeypatch.setattr(reclaim, "_expired_slugs", fake_expired)
-    return state
+def desktop(tmp_path, monkeypatch):
+    mv = shutil.which("gmv" if sys.platform == "darwin" else "mv")
+    stat = shutil.which("gstat" if sys.platform == "darwin" else "stat")
+    if not mv or not stat:
+        pytest.skip("GNU coreutils are required to exercise the Linux desktop commands")
+    runtime = TestDesktop(tmp_path, mv, stat)
+    monkeypatch.setattr(workspace, "WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.setattr(reclaim, "INTERNAL_ROOT", str(tmp_path / ".openbox"))
+    monkeypatch.setattr(reclaim, "DELETION_ROOT", str(runtime.staging))
+    monkeypatch.setattr(sandbox_manager, "get_client_any", AsyncMock(return_value=runtime))
+    return runtime
 
 
-@pytest.mark.asyncio
-async def test_a_live_project_is_never_touched(slugs):
-    slugs["live"] = {"my-app"}
-    sandbox = FakeSandbox(present=["my-app"])
-    result = await reclaim.reclaim(sandbox, workspace_id=WS)
-    assert result["binned"] == []
-    assert not any("mv " in c for c in sandbox.commands)
+async def _project(tenant=None, owner="owner", slug="camera"):
+    tenant = tenant or f"workspace-{uuid4().hex}"
+    return await workspace.create_project(owner, tenant, slug, slug=slug)
 
 
-@pytest.mark.asyncio
-async def test_a_long_deleted_project_is_binned(slugs):
-    slugs["expired"] = {"gone"}
-    sandbox = FakeSandbox(present=["gone"])
-    result = await reclaim.reclaim(sandbox, workspace_id=WS)
-    assert result["binned"] == ["gone"]
-    assert any(f"mv {WORKSPACE_ROOT}/gone {TRASH_ROOT}/gone-" in c for c in sandbox.commands)
+async def _delete(project):
+    return await projects.delete_project(project.id, {
+        "user_id": project.user_id, "workspace_id": project.workspace_id,
+    }, permanent=True)
 
 
-@pytest.mark.asyncio
-async def test_a_recently_deleted_project_keeps_its_grace_period(slugs):
-    # Deleted but not yet expired: absent from both sets.
-    slugs["live"] = set()
-    slugs["expired"] = set()
-    sandbox = FakeSandbox(present=["just-deleted"])
-    result = await reclaim.reclaim(sandbox, workspace_id=WS)
-    assert result["binned"] == []
-    assert result["unknown"] == ["just-deleted"]
+async def test_old_client_cannot_permanently_remove_a_directory(desktop):
+    project = await _project()
+    directory = desktop.directory(project.slug)
+    with pytest.raises(projects.HTTPException) as error:
+        await projects.delete_project(project.id, {"user_id": project.user_id, "workspace_id": project.workspace_id})
+    assert error.value.status_code == 409
+    assert (directory / "user-file.txt").exists()
 
 
-@pytest.mark.asyncio
-async def test_an_unrecognised_directory_is_reported_not_deleted(slugs):
-    # Something the database has never heard of is far likelier to be work
-    # worth keeping than garbage worth deleting.
-    sandbox = FakeSandbox(present=["mystery"])
-    result = await reclaim.reclaim(sandbox, workspace_id=WS)
-    assert result["unknown"] == ["mystery"]
-    assert not any("rm -rf" in c for c in sandbox.commands)
+async def test_explicit_delete_removes_the_exclusive_directory(desktop):
+    project = await _project()
+    directory = desktop.directory(project.slug)
+    unrelated = desktop.directory("other-files")
+
+    assert await _delete(project) == {"ok": True, "directory": "deleted"}
+    assert not directory.exists()
+    assert list(desktop.staging.iterdir()) == []
+    assert (unrelated / "user-file.txt").exists()
+    assert await workspace.get_project(project.id, project.user_id, project.workspace_id) is None
 
 
-@pytest.mark.asyncio
-async def test_openbox_internals_are_skipped(slugs):
-    sandbox = FakeSandbox(present=[".openbox", ".hidden"])
-    result = await reclaim.reclaim(sandbox, workspace_id=WS)
-    assert result["binned"] == []
-    assert result["unknown"] == []
+async def test_deleting_a_project_with_a_shared_directory_keeps_other_projects_files(desktop):
+    project = await _project()
+    peer = await _project(project.workspace_id, owner="peer")
+    directory = desktop.directory(project.slug)
+
+    assert (await _delete(project))["directory"] == "shared"
+    assert (directory / "user-file.txt").exists()
+    assert desktop.commands == []
+    assert (await _delete(peer))["directory"] == "deleted"
+    assert not directory.exists()
 
 
-@pytest.mark.asyncio
-async def test_stale_trash_is_purged(slugs):
-    sandbox = FakeSandbox(stale_trash=[f"{TRASH_ROOT}/old-20260101-000000"])
-    result = await reclaim.reclaim(sandbox, workspace_id=WS)
-    assert result["purged"] == [f"{TRASH_ROOT}/old-20260101-000000"]
-    assert any(c == f"rm -rf {TRASH_ROOT}/old-20260101-000000" for c in sandbox.commands)
+async def test_a_shared_desktop_protects_a_same_slug_project_in_another_workspace(desktop, monkeypatch):
+    config = get_config()
+    monkeypatch.setattr(config, "sandbox_provider", "wuying")
+    monkeypatch.setattr(config, "wuying_routing", "shared")
+    project = await _project()
+    await _project()
+    directory = desktop.directory(project.slug)
+
+    assert (await _delete(project))["directory"] == "shared"
+    assert (directory / "user-file.txt").exists()
 
 
-@pytest.mark.asyncio
-async def test_a_purge_path_outside_the_trash_is_refused(slugs):
-    # A bug producing an empty or wrong path here would otherwise expand into
-    # `rm -rf /`, so the guard is checked explicitly.
-    sandbox = FakeSandbox(stale_trash=["/workspace/my-app", "/", ""])
-    await reclaim.reclaim(sandbox, workspace_id=WS)
-    assert not any("rm -rf" in c for c in sandbox.commands)
+async def test_a_legacy_project_cannot_delete_the_platform_upload_directory(desktop):
+    project = await _project()
+    async with get_db_session() as db:
+        (await db.get(Project, project.id)).slug = "uploads"
+    uploads = desktop.directory("uploads")
+
+    assert (await _delete(project))["directory"] == "shared"
+    assert (uploads / "user-file.txt").exists()
+    assert desktop.commands == []
 
 
-@pytest.mark.asyncio
-async def test_dry_run_changes_nothing(slugs):
-    slugs["expired"] = {"gone"}
-    sandbox = FakeSandbox(present=["gone"], stale_trash=[f"{TRASH_ROOT}/x-1"])
-    result = await reclaim.reclaim(sandbox, workspace_id=WS, dry_run=True)
-    assert result["binned"] == ["gone"]
-    assert not any("mv " in c or "rm -rf" in c for c in sandbox.commands)
+async def test_reaper_finishes_the_staged_deletion_without_touching_a_reused_slug(desktop, monkeypatch):
+    project = await _project()
+    desktop.directory(project.slug)
+    desktop.fail_purge = True
+    assert (await _delete(project))["directory"] == "pending"
+    staged, = desktop.staging.glob(f"{project.id}.*")
+    assert (staged / "user-file.txt").exists()
+    replacement = await _project(project.workspace_id, owner="peer")
+    replacement_path = desktop.directory(replacement.slug)
+    legacy_trash = desktop.directory(".openbox/trash/old-project")
+
+    desktop.fail_purge = False
+    monkeypatch.setattr(sandbox_manager, "get_workspace_clients",
+                        AsyncMock(return_value=[(project.workspace_id, desktop)]))
+    await _sweep_workspace()
+
+    assert not staged.exists()
+    assert (replacement_path / "user-file.txt").exists()
+    assert (legacy_trash / "user-file.txt").exists()
 
 
-@pytest.mark.asyncio
-async def test_no_sandbox_is_not_an_error(slugs):
-    result = await reclaim.reclaim(None)
-    assert result["binned"] == []
-    assert result["skipped"] == "no sandbox"
+async def test_reaper_requires_a_committed_deletion_from_the_routed_workspace(desktop):
+    live = await _project()
+    foreign = await _project()
+    async with get_db_session() as db:
+        (await db.get(Project, foreign.id)).is_deleted = True
+    staged = []
+    for project_id in [live.id, foreign.id, "unknown"]:
+        directory = desktop.directory(project_id)
+        name = await reclaim.detach(desktop, project_id, str(directory))
+        staged.append(desktop.staging / name)
+
+    await reclaim.reclaim(desktop, live.workspace_id)
+
+    assert all((path / "user-file.txt").exists() for path in staged)
+    assert all("rm -rf" not in command for command in desktop.commands)
+
+
+async def test_reaper_never_deletes_a_replacement_at_the_staging_path(desktop):
+    project = await _project()
+    desktop.directory(project.slug)
+    desktop.fail_purge = True
+    assert (await _delete(project))["directory"] == "pending"
+    staged, = desktop.staging.glob(f"{project.id}.*")
+    original = staged.rename(desktop.root / "original")
+    replacement = desktop.directory(f".openbox/project-deletions/{staged.name}")
+
+    desktop.fail_purge = False
+    await reclaim.reclaim(desktop, project.workspace_id)
+
+    assert (original / "user-file.txt").exists()
+    assert (replacement / "user-file.txt").exists()
+
+
+async def test_an_unavailable_or_unsafe_directory_does_not_delete_the_project(desktop):
+    project = await _project()
+    original = desktop.directory("original")
+    (desktop.root / project.slug).symlink_to(original, target_is_directory=True)
+
+    with pytest.raises(HTTPException) as error:
+        await _delete(project)
+
+    assert error.value.status_code == 503
+    assert (original / "user-file.txt").exists()
+    assert await workspace.get_project(project.id, project.user_id, project.workspace_id) is not None
+
+
+async def test_a_previous_detach_can_be_retried_by_the_same_project(desktop):
+    project = await _project()
+    directory = desktop.directory(project.slug)
+    staged_name = await reclaim.detach(desktop, project.id, str(directory))
+    assert staged_name is not None
+
+    assert (await _delete(project))["directory"] == "deleted"
+    assert not (desktop.staging / staged_name).exists()
+
+
+async def test_connected_workspace_clients_reject_mismatched_routes():
+    manager = SandboxManager()
+    clients = {key: SimpleNamespace(workspace_id=owner)
+               for key, owner in {"a": "a", "b": None, "bad": "elsewhere", "missing": "missing"}.items()}
+    manager._clients.update(clients)
+    manager._project_map.update({key: SimpleNamespace(user_id=key) for key in ["a", "b", "bad"]})
+
+    assert await manager.get_workspace_clients() == [("a", clients["a"]), ("b", clients["b"])]

@@ -1,58 +1,57 @@
-// The turn's work log: the tool-step prose and the evidence it produced, in
-// the order they happened.
-//
-// This reads in the answer's own column and stays open. It used to sit behind
-// a collapsed trace row, which hid the only account of what the turn actually
-// did — and because `finalMessageIndex` moves prose between "final" and
-// "progress" while a turn streams, a paragraph already on screen would drop
-// into the folded row the moment a tool part landed, reading as if it had been
-// lost. Open and inline, the narration simply accumulates above the answer.
-import { lazy, Suspense, useMemo } from "react"
+// Keep the narration in reading order. Video turns can fold it above their
+// results, and inspection media is browsed separately from the transcript.
+import { lazy, Suspense, useState } from "react"
+import { Monitor } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { cn } from "@/shared/lib/cn"
-import type { ArtifactGroup, WorkEvent } from "../lib/content-view"
+import type { WorkEvent, WorkNarration } from "../lib/content-view"
 import { isGalleryMedia } from "../lib/media"
 import { AttachmentGallery } from "./AttachmentGallery"
+import { ArtifactBrowser } from "./ArtifactBrowser"
 
 const Markdown = lazy(() => import("./Markdown"))
-const MAX_COMPUTER_CHECKPOINTS = 3
-
-function keyComputerIds(events: WorkEvent[]): Set<string> {
-  const screenshots = events.filter(
-    (event): event is ArtifactGroup =>
-      event.kind === "artifact" && event.artifactKind === "computer_screenshot",
-  )
-  if (screenshots.length <= MAX_COMPUTER_CHECKPOINTS) {
-    return new Set(screenshots.map((item) => item.id))
-  }
-  const middle = Math.round((screenshots.length - 1) / 2)
-  return new Set([screenshots[0].id, screenshots[middle].id, screenshots.at(-1)!.id])
-}
-
 interface Props {
   events: WorkEvent[]
   streaming: boolean
+  compact?: boolean
 }
 
-export function WorkLogTrace({ events, streaming }: Props) {
+export function WorkLogTrace({ events, streaming, compact = false }: Props) {
   const { t } = useTranslation("chat")
-  const keyIds = useMemo(() => keyComputerIds(events), [events])
-  const displayed = events.filter(
-    (event) =>
-      event.kind !== "artifact" || event.artifactKind !== "computer_screenshot" || keyIds.has(event.id),
-  )
-  const hiddenScreenshots = events.length - displayed.length
+  const [open, setOpen] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const displayed = events.filter((event): event is WorkNarration => event.kind === "narration")
+  const captures = events.flatMap((event) => {
+    if (event.kind !== "artifact") return []
+    const parts = event.parts.filter(isGalleryMedia)
+    return parts.length ? [{ ...event, parts }] : []
+  })
+  const count = captures.reduce((total, group) => total + group.parts.length, 0)
 
-  if (events.length === 0) return null
+  if (displayed.length === 0 && count === 0 && !open && !compact) return null
 
   const title = streaming ? t("trace.work.titleActive") : t("trace.work.titleDone")
 
   return (
     <section aria-label={title} className="mb-3">
-      <div className={cn("mb-1 text-xs font-medium", streaming ? "text-shimmer" : "text-n600")}>
-        {title}
+      <div className={cn("mb-1 flex flex-wrap items-center justify-between gap-x-2", compact && "min-h-9")}>
+        {compact && displayed.length > 0 ? (
+          <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
+            className="text-n600 hover:text-ink min-h-9 text-xs font-medium">
+            {title} <span aria-hidden>{expanded ? "⌃" : "⌄"}</span>
+          </button>
+        ) : (
+          <span className={cn("text-xs font-medium", streaming ? "text-shimmer" : "text-n600")}>{title}</span>
+        )}
+        {count > 0 || open ? (
+          <button type="button" aria-haspopup="dialog" onClick={() => setOpen(true)}
+            className="text-n600 hover:bg-hairsoft hover:text-ink flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-xs">
+            <Monitor aria-hidden className="size-3.5" />
+            {t("trace.work.captures")} · {t("trace.work.captureCount", { count })}
+          </button>
+        ) : null}
       </div>
-      <ol className="space-y-2">
+      {!compact || expanded ? <ol className="space-y-2">
         {displayed.map((event, index) => (
           <li key={event.id} className="grid grid-cols-[0.875rem_minmax(0,1fr)] gap-x-2 text-xs leading-5">
             <div className="relative flex justify-center">
@@ -60,27 +59,25 @@ export function WorkLogTrace({ events, streaming }: Props) {
               {index < displayed.length - 1 && <span className="bg-hair absolute top-1/2 -bottom-2 w-px" />}
               <span className="bg-n500 ring-bg relative z-10 mt-[0.45rem] size-1.5 rounded-full ring-4" />
             </div>
-            {event.kind === "narration" ? (
-              <div className="text-n700 min-w-0 pb-1">
-                <Suspense fallback={<span className="whitespace-pre-wrap">{event.text}</span>}>
-                  <Markdown text={event.text} streaming={streaming} variant="thinking" />
-                </Suspense>
-              </div>
-            ) : (
-              <div className="min-w-0 pb-2">
-                <div className="text-n700 mb-1 truncate font-medium">
-                  {event.sourceTool?.title || event.label || t("trace.work.checkpoint")}
-                </div>
-                <AttachmentGallery parts={event.parts.filter(isGalleryMedia)} className="max-w-110" compact />
-              </div>
-            )}
+            <div className="text-n700 min-w-0 pb-1">
+              <Suspense fallback={<span className="whitespace-pre-wrap">{event.text}</span>}>
+                <Markdown text={event.text} streaming={streaming} variant="thinking" />
+              </Suspense>
+            </div>
           </li>
         ))}
-      </ol>
-      {hiddenScreenshots > 0 ? (
-        <p className={cn("text-n600 text-2xs mt-1", displayed.length > 0 && "ms-5.5")}>
-          {t("trace.work.omitted", { count: hiddenScreenshots })}
-        </p>
+      </ol> : null}
+      {open ? (
+        <ArtifactBrowser groups={captures} grid title={t("trace.work.captures")} onClose={() => setOpen(false)}
+          description={t("trace.work.captureCount", { count })}
+          renderGroup={(group) => (
+            <div className="space-y-1">
+              <p className="text-n700 text-xs [overflow-wrap:anywhere]">
+                {group.label || group.sourceTool?.title || t("trace.work.checkpoint")}
+              </p>
+              <AttachmentGallery parts={group.parts} compact />
+            </div>
+          )} />
       ) : null}
     </section>
   )

@@ -16,7 +16,7 @@ from db.base import get_db_session
 from db.models.agent_inbox import AgentInboxItem
 from db.models.file_asset import FileAsset
 from db.models.light_example import LightExample
-from db.models.media_template import MediaTemplateImport
+from db.models.media_template import MediaTemplateEdition, MediaTemplateImport
 from db.models.message import Message
 from db.models.notification import Notification
 from db.models.part import Part
@@ -25,10 +25,13 @@ from db.models.user import User
 from db.models.video_job import VideoJob
 from db.models.workspace import Workspace
 from light import production, taxonomy
+from light.production_outputs import current_result_context
 from notifications.testing import live_admin
+from question import question
+from question.continuation import apply_answers
 from session.session import create_session
-from tool.media_template import execute
-from tool.tool import ToolContext
+from light.tools.media_template import REMAKE_LABEL, REPLACE_LABEL, REVIEW_LABEL, SAVE_LABEL, execute
+from tool.framework.tool import ToolContext
 
 
 class FixtureObjects:
@@ -76,6 +79,10 @@ async def scenario(monkeypatch, isolated_media_db):
     await get_test_config(monkeypatch)
     objects = FixtureObjects()
     monkeypatch.setattr(oss, "get_oss", lambda: objects)
+    # In-memory fixture objects are single-shot videos, without a decodable object-store URL.
+    async def no_internal_cuts(_asset):
+        return []
+    monkeypatch.setattr("light.media_source_cuts.detect", no_internal_cuts)
     monkeypatch.setattr(production, "schedule_inbox_wake", lambda *_args, **_kw: None)
     prefix = uuid4().hex[:10]
     author, other, admin = (f"{prefix}_{label}" for label in ("owner", "buyer", "admin"))
@@ -135,7 +142,8 @@ async def asset(scenario, session, mime, *, source="agent"):
     async with get_db_session() as db:
         db.add(FileAsset(id=key, user_id=session.user_id, workspace_id=session.workspace_id, session_id=session.id,
                          name="result.mp4" if mime.startswith("video") else "result.png", oss_key=key,
-                         mime=mime, status="ready", source=source, size=40, created_at=stamp))
+                         mime=mime, status="ready", source=source, size=40, created_at=stamp,
+                         meta={"duration_sec": 25, "width": 1280, "height": 960} if mime.startswith("video/") else None))
     scenario.objects.keys[key] = 40
     return key
 
@@ -168,6 +176,369 @@ async def deliver(scenario, session, asset_id, mime, *, guided):
             db.add(VideoJob(id="job_" + uuid4().hex, session_id=row.id, user_id=row.user_id, kind="compose",
                             status="completed", idempotency_key=run["job_prefix"] + ":final", output_asset_id=asset_id,
                             created_at=stamp, updated_at=stamp, completed_at=stamp))
+
+
+@pytest.mark.parametrize(("answer", "source_available", "expected_title", "entry"), (
+    (SAVE_LABEL, True, "模板草稿已保存", "poster"),
+    (SAVE_LABEL, True, "模板草稿已保存", "video"),
+    (REMAKE_LABEL, True, "模板草稿已保存", "video"),
+    (REPLACE_LABEL, True, "模板草稿已保存", "video"),
+    (REVIEW_LABEL, True, "制作说明已确认", "poster"),
+    (None, True, "模板待调整", "poster"),
+    (SAVE_LABEL, False, "模板未保存", "poster"),
+))
+async def test_template_card_applies_the_exact_user_choice(scenario, answer, source_available, expected_title, entry):
+    owner = scenario.author
+    workspace = scenario.scopes[owner]["workspace_id"]
+    pro = await create_session(user_id=owner, workspace_id=workspace, title="Professional")
+    mime = "video/mp4" if entry == "video" else "image/png"
+    original = await asset(scenario, pro, mime)
+    await deliver(scenario, pro, original, mime, guided=False)
+    draft = media_templates.library.Draft(entry_id=entry, asset_id=original, title="Approved template",
+                                         recipe="Keep the composition and visual hierarchy; adapt to the new subject.")
+    if answer in (REMAKE_LABEL, REPLACE_LABEL):
+        from light.media_video_spec import VideoSpec
+        draft = draft.model_copy(update={"video_spec": VideoSpec(mode="replace", shot_spans=[(0, 25)],
+                                        replacement_shots=[1], requires_original_audio=True)})
+    stamp = datetime.now(timezone.utc)
+    mid, pid = ("message_" + uuid4().hex, "part_" + uuid4().hex)
+    async with get_db_session() as db:
+        db.add(Message(id=mid, session_id=pro.id, user_id=owner, role="assistant",
+                       finish="waiting_input", created_at=stamp))
+        await db.flush()
+        db.add(Part(id=pid, message_id=mid, session_id=pro.id, user_id=owner, type="tool",
+                    data={"id": pid, "tool": "media_template", "status": "running", "input": draft.model_dump()},
+                    created_at=stamp))
+    ctx = ToolContext(user_id=owner, workspace_id=workspace, session_id=pro.id, message_id=mid, part_id=pid)
+    with pytest.raises(question.QuestionSuspended) as suspended:
+        await execute(draft, ctx)
+    assert (await scenario.client.get("/api/media-templates/mine")).json()["items"] == []
+    pending, = await question.list_pending(owner)
+    assert pending.id == suspended.value.request_id
+    assert draft.recipe in pending.questions[0].question
+    if entry == "video":
+        assert "25 秒 · 4:3" in pending.questions[0].question
+    assert pending.questions[0].requires_confirmation is True
+    if not source_available:
+        async with get_db_session() as db:
+            (await db.get(FileAsset, original)).status = "pending"
+    if answer is None:
+        await question.reject(pending.id, owner)
+    else:
+        await question.reply(pending.id, [[answer]], owner)
+        await question.reply(pending.id, [[answer]], owner)
+    await apply_answers(pro.id, owner)
+    await apply_answers(pro.id, owner)
+    async with get_db_session() as db:
+        result = (await db.get(Part, pid)).data
+    assert result["title"] == expected_title
+    items = (await scenario.client.get("/api/media-templates/mine")).json()["items"]
+    if answer in (SAVE_LABEL, REMAKE_LABEL, REPLACE_LABEL) and source_available:
+        saved, = items
+        assert saved["id"] == result["metadata"]["edition_id"]
+        assert saved["version"] == 1
+        assert saved["status"] == "draft"
+        assert saved["recipe"] == draft.recipe
+        async with get_db_session() as db:
+            edition = await db.get(MediaTemplateEdition, saved["id"])
+            assert edition.source_asset_id == original
+            if entry == "video":
+                assert edition.video_spec["duration_sec"] == 25 and edition.video_spec["aspect_ratio"] == "4:3"
+                assert edition.video_spec["mode"] == ("replace" if answer == REPLACE_LABEL else "remake")
+                assert edition.video_spec["requires_original_audio"] == (answer == REPLACE_LABEL)
+                assert edition.video_spec["replacement_shots"] == ([1] if answer == REPLACE_LABEL else None)
+    else:
+        assert items == []
+        assert result["metadata"]["saved"] is False
+
+
+async def test_save_reads_cuts_inside_a_flattened_export(scenario, monkeypatch, tmp_path):
+    import shutil
+    import subprocess
+
+    from light import media_source_cuts
+
+    if not shutil.which("ffmpeg"):
+        pytest.skip("export cut detection requires ffmpeg")
+    source_file = tmp_path / "source.mkv"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                    "color=black:s=64x64:r=24:d=1[a];color=white:s=64x64:r=24:d=1[b];"
+                    "color=gray:s=64x64:r=24:d=1[c];[a][b][c]concat=n=3:v=1:a=0",
+                    "-c:v", "ffv1", str(source_file)], check=True)
+    owner = scenario.author
+    workspace = scenario.scopes[owner]["workspace_id"]
+    pro = await create_session(user_id=owner, workspace_id=workspace, title="Approved cut")
+    original = await asset(scenario, pro, "video/mp4")
+    await deliver(scenario, pro, original, "video/mp4", guided=False)
+    async def detect(selected):
+        assert selected.id == original
+        return await media_source_cuts.scan(str(source_file))
+    monkeypatch.setattr(media_source_cuts, "detect", detect)
+    stamp = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        selected = await db.get(FileAsset, original)
+        selected.meta = {"duration_sec": 3, "width": 64, "height": 64}
+        db.add(VideoJob(id=uuid4().hex, user_id=owner, session_id=pro.id, kind="compose",
+                        idempotency_key="wrapper", status="completed", output_asset_id=original,
+                        request_data={"timeline": {"shots": [{"asset": "oss://bucket/p1", "duration_sec": 2},
+                                                              {"asset": "oss://bucket/p2", "duration_sec": 1}]}},
+                        created_at=stamp, updated_at=stamp, completed_at=stamp))
+    library = media_templates.library
+    draft = library.Draft(entry_id="video", asset_id=original, title="Three shots",
+                          recipe="Keep the two story sections and all three camera shots.",
+                          video_spec={"duration_sec": 3, "shot_spans": [[0, 2], [2, 3]], "section_ends": [1, 2]})
+    saved = await library.save(owner, workspace, pro.id, draft)
+    assert (await library.save(owner, workspace, pro.id, draft))["id"] == saved["id"]
+    trial = await library.start_trial(owner, workspace, saved["id"], "zh-CN")
+    async with get_db_session() as db:
+        row = await db.get(MediaTemplateEdition, saved["id"])
+        assert row.video_spec["shot_spans"] == [[0, 1], [1, 2], [2, 3]]
+        assert row.video_spec["section_ends"] == [2, 3]
+        assert (await db.get(Session, trial["session_id"])).light_production["media_template"]["video_spec"] == row.video_spec
+
+
+def test_cut_detection_preserves_transition_overlap():
+    from light.media_source_cuts import split_spans
+
+    assert split_spans([[0, 4], [3, 6]], [2, 3.01, 3.5, 4.01, 5]) == [
+        [0, 2], [2, 4], [3, 5], [5, 6],
+    ]
+
+
+async def test_nested_composite_keeps_only_visible_cuts_at_the_parent_speed(scenario, monkeypatch):
+    from light import media_source_cuts
+    from video.timeline import Timeline
+
+    owner = scenario.author
+    pro = await create_session(user_id=owner, workspace_id=scenario.scopes[owner]["workspace_id"], title="Nested edit")
+    inner_id = await asset(scenario, pro, "video/mp4")
+    outer_id = await asset(scenario, pro, "video/mp4")
+    monkeypatch.setattr(media_source_cuts, "get_oss", lambda: SimpleNamespace(bucket="clips"))
+    stamp = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        inner = await db.get(FileAsset, inner_id)
+        outer = await db.get(FileAsset, outer_id)
+        db.add(VideoJob(id=uuid4().hex, user_id=owner, session_id=pro.id, kind="compose",
+                        idempotency_key="inner", status="completed", output_asset_id=inner_id,
+                        request_data={"timeline": {"shots": [
+                            {"asset": "a", "duration_sec": 4, "transition_out": {"type": "fade", "seconds": 1}},
+                            {"asset": "b", "duration_sec": 5}, {"asset": "trimmed-away", "duration_sec": 3}]}},
+                        created_at=stamp, updated_at=stamp, completed_at=stamp))
+        await db.flush()
+        timeline = Timeline.model_validate({"shots": [
+            {"asset": "oss://clips/" + inner.oss_key, "in_sec": 2, "duration_sec": 4, "speed": 2},
+            {"asset": "ending", "duration_sec": 1}]})
+        assert await media_source_cuts.edit_spans(db, outer, timeline) == [[0, 1], [0.5, 2], [2, 3]]
+
+
+async def test_unreadable_final_does_not_save_an_empty_shot_list(scenario, monkeypatch):
+    owner = scenario.author
+    workspace = scenario.scopes[owner]["workspace_id"]
+    pro = await create_session(user_id=owner, workspace_id=workspace, title="Unavailable export")
+    original = await asset(scenario, pro, "video/mp4")
+    await deliver(scenario, pro, original, "video/mp4", guided=False)
+    async def unavailable(_asset):
+        raise ValueError("decoder could not read the frames")
+    monkeypatch.setattr("light.media_source_cuts.detect", unavailable)
+    library = media_templates.library
+    draft = library.Draft(entry_id="video", asset_id=original, title="Unreadable final",
+                          recipe="Follow the sequence in the selected finished video.")
+    with pytest.raises(production.LightError) as refused:
+        await library.save(owner, workspace, pro.id, draft)
+    assert refused.value.code == "MEDIA_TEMPLATE_SOURCE_CUTS"
+    assert (await scenario.client.get("/api/media-templates/mine")).json()["items"] == []
+
+
+async def test_legacy_shot_list_and_conflicting_delivery_specs(scenario):
+    from light import media_video_spec
+
+    owner = scenario.author
+    pro = await create_session(user_id=owner, workspace_id=scenario.scopes[owner]["workspace_id"], title="Banquet")
+    original = await asset(scenario, pro, "video/mp4")
+    times = [0, 4, 7, 15, 18, 20, 22, 25, 27, 30, 33, 36, 39, 43]
+    shots = [f"第 {i} 镜 {start}–{end} 秒｜按原切点。" for i, (start, end) in enumerate(zip(times, times[1:]), 1)]
+    recipe = "复用时交付 43 秒横屏（16:9），8 段 13 镜。\n" + "\n".join(shots)
+    async with get_db_session() as db:
+        source = await db.get(FileAsset, original)
+        spec = await media_video_spec.resolve(db, source, recipe, None)
+        media_video_spec.check_inputs(spec, [], None)
+        assert spec["duration_sec"] == 25 and spec["aspect_ratio"] == "4:3"
+        assert spec["shot_spans"] == []
+        source.meta = None
+        spec = await media_video_spec.resolve(db, source, recipe, None)
+        assert spec["duration_sec"] == 43 and spec["aspect_ratio"] == "16:9"
+        assert spec["shot_spans"] == [list(pair) for pair in zip(times, times[1:])]
+        unknown = await media_video_spec.resolve(db, source, "镜头 1 拍 15 秒，最后交给剪辑。", None)
+        assert unknown["duration_sec"] is None
+        with pytest.raises(production.LightError) as missing:
+            media_video_spec.check_inputs(unknown, [], None)
+        assert missing.value.code == "MEDIA_TEMPLATE_DURATION_MISSING"
+
+
+@pytest.mark.parametrize("keep", [False, True])
+async def test_old_trial_restores_spec_and_preserves_script_until_owner_decides(scenario, keep):
+    owner = scenario.author
+    workspace = scenario.scopes[owner]["workspace_id"]
+    pro = await create_session(user_id=owner, workspace_id=workspace, title="Hotel")
+    original = await asset(scenario, pro, "video/mp4")
+    await deliver(scenario, pro, original, "video/mp4", guided=False)
+    library = media_templates.library
+    draft = library.Draft(entry_id="video", asset_id=original, title="Hotel scene",
+                          recipe="只交付 25 秒、4:3 横屏。先做两段对戏，保留递房卡的反转。")
+    edition = await library.save(owner, workspace, pro.id, draft)
+    trial = await library.start_trial(owner, workspace, edition["id"], "zh-CN")
+    assert trial["template_duration"] == 25 and trial["template_duration_locked"]
+    url = "/api/light/productions/" + trial["session_id"]
+    async with get_db_session() as db:
+        record = await db.get(MediaTemplateEdition, edition["id"])
+        record.video_spec = None
+        row = await db.get(Session, trial["session_id"])
+        form = row.light_production.copy()
+        form["media_template"] = {k: v for k, v in form["media_template"].items() if k != "video_spec"}
+        form.update(script="Keep my revised ending", run={"action": "prepare", "id": "old", "target_duration": 15,
+                                                        "revision": form["revision"]})
+        row.light_production = form
+    if keep:
+        from scripts.repair_media_template_specs import repair
+
+        async with get_db_session() as db:
+            planned = await repair(db)
+            assert planned["editions_to_update"] == planned["sessions_to_update"] == 1
+            assert (await db.get(MediaTemplateEdition, edition["id"])).video_spec is None
+            assert await repair(db, apply=True) == planned
+        async with get_db_session() as db:
+            assert (await repair(db, apply=True))["users_to_update"] == 0
+            stored = (await db.get(Session, trial["session_id"])).light_production
+            assert stored["run"]["target_duration"] == 15 and stored["script"] == "Keep my revised ending"
+            import hashlib
+
+            edition_row = await db.get(MediaTemplateEdition, edition["id"])
+            before = edition_row.video_spec
+            reviewed = [{"id": edition_row.id, "recipe_sha256": hashlib.sha256(edition_row.recipe.encode()).hexdigest(),
+                         "before": before, "after": {**before, "shot_spans": [[0, 11], [11, 22], [22, 25]]}}]
+            assert (await repair(db, apply=True, reviewed=reviewed))["sessions_to_update"] == 1
+            assert (await repair(db, apply=True, reviewed=reviewed))["users_to_update"] == 0
+            with pytest.raises(ValueError, match="Recipe changed"):
+                await repair(db, apply=True, reviewed=[{**reviewed[0], "recipe_sha256": "invalid"}])
+    client = scenario.client
+    view = (await client.get(url)).json()
+    assert (view["duration_source"], view["template_aspect_ratio"], view["template_script_review"]) == ("template", "4:3", True)
+    action = {"action": "render", "request_id": uuid4().hex, "revision": view["revision"]}
+    rejected = await client.post(url + "/actions", json=action)
+    assert rejected.status_code == 409 and rejected.json()["detail"]["code"] == "MEDIA_TEMPLATE_REVIEW_SCRIPT"
+    assert (await client.get(url)).json()["script"] == "Keep my revised ending"
+    action.update(action="render" if keep else "prepare", keep_template_script=keep)
+    accepted = await client.post(url + "/actions", json=action)
+    assert accepted.status_code == 200, accepted.text
+    assert (await client.post(url + "/actions", json=action)).status_code == 200
+    async with get_db_session() as db:
+        row = await db.get(Session, trial["session_id"])
+        assert row.light_production["run"]["target_duration"] == 25
+        assert bool((await db.get(MediaTemplateEdition, edition["id"])).video_spec) == keep
+        prompt = production.forms.turn_instruction(row, action["action"])
+        assert "自由生成" not in prompt and "one vertical MP4" not in prompt
+        assert "Keep my revised ending" in prompt and "4:3" in prompt
+
+
+@pytest.mark.parametrize("action_name", ["prepare", "render"])
+async def test_repaired_legacy_product_trial_accepts_own_photo(scenario, action_name):
+    import hashlib
+    from light.media_video_spec import as_remake
+    from scripts.repair_media_template_specs import repair
+
+    owner = scenario.author
+    workspace = scenario.scopes[owner]["workspace_id"]
+    pro = await create_session(user_id=owner, workspace_id=workspace, title="Product")
+    sample = await asset(scenario, pro, "video/mp4")
+    await deliver(scenario, pro, sample, "video/mp4", guided=False)
+    library = media_templates.library
+    recipe = "原片换品：保留原片人物画面和剧情，只替换手中的商品和名称。"
+    edition = await library.save(owner, workspace, pro.id, library.Draft(
+        entry_id="video", asset_id=sample, title="Product remake", recipe=recipe))
+    async with get_db_session() as db:
+        row = await db.get(MediaTemplateEdition, edition["id"])
+        fixed = row.video_spec
+        assert fixed["mode"] == "remake"
+        old = {**fixed, "mode": "replace", "requires_original_audio": True}
+        row.video_spec = old
+    trial = await library.start_trial(owner, workspace, edition["id"], "zh-CN")
+    url = "/api/light/productions/" + trial["session_id"]
+    photo = await asset(scenario, pro, "image/jpeg", source="user")
+    changed = await scenario.client.patch(url, json={"revision": trial["revision"], "asset_ids": [photo],
+                                                     "shop": "Test shop", "script": "保留剧情和对白，只换商品。"})
+    assert changed.status_code == 200, changed.text
+    review = [{"id": edition["id"], "recipe_sha256": hashlib.sha256(recipe.encode()).hexdigest(),
+               "correction": "remake_mode", "before": old, "after": as_remake(old)}]
+    async with get_db_session() as db:
+        with pytest.raises(ValueError, match="Mode review"):
+            await repair(db, reviewed=[{**review[0], "after": {**fixed, "duration_sec": 15}}])
+        planned = await repair(db, reviewed=review)
+        assert planned["editions_to_update"] == planned["sessions_to_update"] == 1
+        assert await repair(db, reviewed=review, apply=True) == planned
+        assert (await repair(db, reviewed=review, apply=True))["users_to_update"] == 0
+    view = (await scenario.client.get(url)).json()
+    assert not view["template_requires_original"] and view["materials"][0]["id"] == photo
+    accepted = await scenario.client.post(url + "/actions", json={"revision": view["revision"], "action": action_name,
+                                                                  "request_id": uuid4().hex})
+    assert accepted.status_code == 200, accepted.text
+    async with get_db_session() as db:
+        row = await db.get(Session, trial["session_id"])
+        assert row.light_production["run"]["template_video_spec"] == fixed
+        if action_name == "render":
+            assert "action=check_copy" in production.forms.turn_instruction(row, action_name)
+            row.light_production["run"]["copy_fit"] = "ready"
+        assert "Recreate the shots with this user's materials" in production.forms.turn_instruction(row, action_name)
+
+
+async def test_replace_product_checks_original_before_admitting_a_turn(scenario):
+    owner = scenario.author
+    workspace = scenario.scopes[owner]["workspace_id"]
+    pro = await create_session(user_id=owner, workspace_id=workspace, title="Counter scene")
+    original = await asset(scenario, pro, "video/mp4")
+    await deliver(scenario, pro, original, "video/mp4", guided=False)
+    library = media_templates.library
+    async with get_db_session() as db:
+        source = await db.get(FileAsset, original)
+        source.meta = {"duration_sec": 28.928, "width": 524, "height": 862}
+    draft = library.Draft(entry_id="video", asset_id=original, title="Replace product",
+                          recipe="Keep the two speakers and replace the product only.",
+                          video_spec={"mode": "replace", "duration_sec": 28.928, "aspect_ratio": "262:431",
+                                      "shot_spans": [[0, 12], [12, 28.928]], "replacement_shots": [2],
+                                      "requires_original_audio": True})
+    edition = await library.save(owner, workspace, pro.id, draft)
+    trial = await library.start_trial(owner, workspace, edition["id"], "zh-CN")
+    assert trial["template_duration"] == 28.928 and trial["template_requires_original"]
+    url = "/api/light/productions/" + trial["session_id"]
+    async with get_db_session() as db:
+        row = await db.get(Session, trial["session_id"])
+    image = await asset(scenario, row, "image/png", source="user")
+    client = scenario.client
+    saved = (await client.patch(url, json={"revision": trial["revision"], "asset_ids": [image],
+                                           "script": "Replace the drink"})).json()
+    for step in ("prepare", "render"):
+        refusal = await client.post(url + "/actions", json={"revision": saved["revision"], "action": step,
+                                                            "request_id": uuid4().hex})
+        assert refusal.status_code == 409 and refusal.json()["detail"]["code"] == "MEDIA_TEMPLATE_SOURCE_REQUIRED"
+    async with get_db_session() as db:
+        assert not await db.scalar(select(AgentInboxItem.id).where(AgentInboxItem.session_id == row.id))
+    saved = (await client.patch(url, json={"revision": saved["revision"], "asset_ids": [image, original]})).json()
+    async with get_db_session() as db:
+        source = await db.get(FileAsset, original)
+        source.meta = {**source.meta, "has_audio": False}
+    action = {"revision": saved["revision"], "action": "render", "request_id": uuid4().hex}
+    silent = await client.post(url + "/actions", json=action)
+    assert silent.status_code == 409 and silent.json()["detail"]["code"] == "MEDIA_TEMPLATE_AUDIO_REQUIRED"
+    async with get_db_session() as db:
+        source = await db.get(FileAsset, original)
+        source.meta = {**source.meta, "has_audio": True}
+    accepted = await client.post(url + "/actions", json=action)
+    assert accepted.status_code == 200, accepted.text
+    async with get_db_session() as db:
+        row = await db.get(Session, trial["session_id"])
+        spec = row.light_production["run"]["template_video_spec"]
+        assert spec["original_asset_id"] == original and spec["replacement_shots"] == [2]
+        assert "directly from that original" in production.forms.turn_instruction(row, "render")
+        assert original not in str((await db.get(MediaTemplateEdition, edition["id"])).video_spec)
 
 
 async def test_retired_soda_template_is_hidden_but_saved_production_can_continue(scenario):
@@ -217,8 +588,8 @@ async def test_create_trial_review_and_reuse(scenario, entry, scene, mime):
     await deliver(scenario, pro, original, mime, guided=False)
     draft = media_templates.library.Draft(entry_id=entry, asset_id=original, title="Reusable structure",
                                          recipe="Keep the composition and visual hierarchy; adapt to current assets.")
-    result = await execute(draft, ToolContext(user_id=pro.user_id, workspace_id=pro.workspace_id, session_id=pro.id))
-    edition_id = result.metadata["edition_id"]
+    result = await media_templates.library.save(pro.user_id, pro.workspace_id, pro.id, draft)
+    edition_id = result["id"]
     edition = f"/api/media-templates/{edition_id}"
     catalog = f"/api/media-templates?entry_id={entry}&scene={scene}"
     admin = {"X-Test-User": scenario.admin}
@@ -255,7 +626,22 @@ async def test_create_trial_review_and_reuse(scenario, entry, scene, mime):
     assert draft.recipe in production.forms.turn_instruction(row, "render")
     output = await asset(scenario, row, mime)
     await deliver(scenario, row, output, mime, guided=True)
-    confirmation["output_asset_id"] = output
+    if entry == "video":
+        recut = await asset(scenario, row, mime)
+        await deliver(scenario, row, recut, mime, guided=False)
+        stamp = datetime.now(timezone.utc)
+        async with get_db_session() as db:
+            db.add(VideoJob(id=f"job_{uuid4().hex}", session_id=session_id, user_id=row.user_id,
+                            kind="compose", status="completed", idempotency_key=f"edit:{output}:recut",
+                            output_asset_id=recut, created_at=stamp, updated_at=stamp, completed_at=stamp,
+                            request_data={"timeline": {"shots": [{"asset": output}]}}))
+        assert recut in await current_result_context(row)
+        stale = await client.post(edition + "/confirm", json={"session_id": session_id, "output_asset_id": recut})
+        assert stale.status_code == 409
+    displayed = await client.get(url)
+    assert displayed.status_code == 200 and displayed.json()["status"] == "completed", displayed.text
+    assert displayed.json()["output"]["id"] == output
+    confirmation["output_asset_id"] = displayed.json()["output"]["id"]
     submission = {"session_id": session_id, "scene": scene, "share_finished_preview": True}
     assert (await client.post(edition + "/submit", json=submission)).status_code == 409
     confirmed = await client.post(edition + "/confirm", json=confirmation)
@@ -288,10 +674,11 @@ async def test_create_trial_review_and_reuse(scenario, entry, scene, mime):
     selected = await client.patch(f"/api/light/productions/{form['session_id']}", headers=other,
                                   json={"revision": form["revision"], "reference_example_id": edition_id})
     assert selected.status_code == 200 and selected.json()["reference_example_id"] == edition_id, selected.text
-    revision = await execute(draft.model_copy(update={"recipe": "Different reusable structure for the new revision.",
-                                                       "revises_edition_id": edition_id}),
-                             ToolContext(user_id=pro.user_id, workspace_id=pro.workspace_id, session_id=pro.id))
-    new_id = revision.metadata["edition_id"]
+    revision = await media_templates.library.save(pro.user_id, pro.workspace_id, pro.id,
+        draft.model_copy(update={"recipe": "Different reusable structure for the new revision.",
+                                 "revises_edition_id": edition_id}),
+    )
+    new_id = revision["id"]
     assert new_id != edition_id
     assert (await client.post(f"/api/media-templates/{new_id}/confirm", json=confirmation)).status_code == 404
     assert edition_id in (await client.get(catalog, headers=other)).text
@@ -377,3 +764,300 @@ async def test_temporary_storage_outage_does_not_hide_or_cache_a_valid_preview(m
     assert await examples.preview(row, refresh=True) is None
     assert await examples.preview(row) is None
     assert probe.await_count == 3
+
+
+@pytest.mark.parametrize("decision", ["apply", "dismiss"])
+async def test_source_timeline_and_editable_copy_review(scenario, decision):
+    from light.media_video_spec import retime
+    from light.tools.production_form import SpokenWindow
+    from tool.framework.tool import ToolContext
+    from video.tools.compose import _require_target_duration
+    from video.timeline import Timeline
+
+    owner = scenario.author
+    workspace = scenario.scopes[owner]["workspace_id"]
+    pro = await create_session(user_id=owner, workspace_id=workspace, title="Selected final cut")
+    original = await asset(scenario, pro, "video/mp4")
+    await deliver(scenario, pro, original, "video/mp4", guided=False)
+    now = datetime.now(timezone.utc)
+    timeline = {"canvas": {"width": 720, "height": 1280}, "shots": [
+        {"asset": "oss://bucket/one.mp4", "duration_sec": 17.4},
+        {"asset": "oss://bucket/two.mp4", "duration_sec": 6.2},
+    ]}
+    async with get_db_session() as db:
+        source = await db.get(FileAsset, original)
+        source.meta = {"duration_sec": 23.6, "width": 720, "height": 1280}
+        db.add(VideoJob(id="job_" + uuid4().hex, user_id=owner, session_id=pro.id, kind="compose",
+                        status="completed", idempotency_key="final", output_asset_id=original, request_data={"timeline": timeline},
+                        created_at=now, updated_at=now, completed_at=now))
+    library = media_templates.library
+    draft = library.Draft(entry_id="video", asset_id=original, title="Source timing",
+                          recipe="默认19.8秒，演员依次轮流把片尾广告词完整说两遍。", video_spec={
+                              "duration_sec": 19.8, "shot_spans": [[0, 13.6], [13.6, 19.8]]})
+    edition = await library.save(owner, workspace, pro.id, draft)
+    trial = await library.start_trial(owner, workspace, edition["id"], "zh-CN")
+    assert trial["template_duration"] == 23.6
+    sid = trial["session_id"]
+    url = "/api/light/productions/" + sid
+    async with get_db_session() as db:
+        row = await db.get(Session, sid)
+        spec = row.light_production["media_template"]["video_spec"]
+        assert spec["shot_spans"] == [[0, 17.4], [17.4, 23.6]]
+        custom = retime(spec, 30)
+        assert custom["duration_sec"] == custom["shot_spans"][-1][1] == 30
+        assert custom["shot_spans"][0][1] == custom["shot_spans"][1][0]
+        for shot, (start, end) in zip(timeline["shots"], custom["shot_spans"]):
+            shot["duration_sec"] = end - start
+        _require_target_duration(Timeline.model_validate(timeline), ToolContext(
+            _plugin_state={"video.template_spec": custom, "video.target_duration": 30}))
+    photo = await asset(scenario, row, "image/jpeg", source="user")
+    long_copy = "今年的秋冬新品茶百道固体杨枝甘露原价二十二直播间十五"
+    short = "茶百道杨枝甘露"
+    assert not SpokenWindow(start=17.4, end=23.6, line=long_copy, repetitions=2).fits(23.6)
+    assert SpokenWindow(start=17.4, end=23.6, line=short, repetitions=2).fits(23.6)
+    client = scenario.client
+    saved = (await client.patch(url, json={"revision": trial["revision"], "asset_ids": [photo], "script": long_copy})).json()
+    start = await client.post(url + "/actions", json={"revision": saved["revision"], "action": "render",
+                                                      "request_id": uuid4().hex})
+    assert start.status_code == 200, start.text
+    async with get_db_session() as db:
+        row = await db.get(Session, sid)
+        run = row.light_production["run"]
+        assert run["copy_fit"] == "pending"
+        tools = {name: SimpleNamespace(id=name) for name in ("light_production_form", "video_generate", "image_gen")}
+        assert set(production.forms.restrict_guided_tools(tools, row, "render")) == {"light_production_form"}
+        receipt = await db.get(AgentInboxItem, run["id"])
+        prompt = Message(id="message_" + uuid4().hex, user_id=owner, session_id=sid, role="user", created_at=now)
+        db.add(prompt)
+        await db.flush()
+        receipt.message_id, receipt.claim_expires_at = prompt.id, now
+        rid = "run_" + uuid4().hex
+        receipt.state, receipt.run_id, receipt.generation = "claimed", rid, 1
+        receipt.turn_id, receipt.step_id = "turn_" + uuid4().hex, "step"
+        receipt.claim_token, receipt.claim_owner, receipt.claimed_at = "test", "worker", now
+    ctx = ToolContext(user_id=owner, workspace_id=workspace, session_id=sid, run_id=rid, guided_video_render=True)
+    await production.check_template_copy(ctx, saved["revision"], {"script": short}, "片尾6.2秒需说两遍。")
+    async with get_db_session() as db:
+        receipt = await db.get(AgentInboxItem, run["id"])
+        receipt.state, receipt.settled_at, receipt.claim_expires_at = "settled", now, None
+        (await db.get(Session, sid)).status = "idle"
+    review = (await client.get(url)).json()
+    assert review["status"] == "review" and review["script"] == long_copy
+    assert review["proposal"]["changes"] == {"script": short}
+    request = {"action": decision, "revision": review["revision"], "request_id": uuid4().hex}
+    accepted = await client.post(url + "/actions", json=request)
+    assert accepted.status_code == 200, accepted.text
+    view = accepted.json()
+    assert not view.get("proposal") and view["script"] == (short if decision == "apply" else long_copy)
+    if decision == "apply":
+        assert (await client.post(url + "/actions", json=request)).status_code == 200
+    async with get_db_session() as db:
+        run = (await db.get(Session, sid)).light_production.get("run")
+        if decision == "apply":
+            assert run["action"] == "render" and run["copy_fit"] == "ready" and run["target_duration"] == 23.6
+        else:
+            assert not run and view["status"] == "draft"
+
+
+async def test_final_cut_workflow_keeps_mixed_modes_and_only_selected_takes(scenario):
+    from light import media_workflow
+    from video.tools.production import _prepare_provider_inputs, _RequestError
+
+    owner = scenario.author
+    workspace = scenario.scopes[owner]["workspace_id"]
+    pro = await create_session(user_id=owner, workspace_id=workspace, title="Final cut with two techniques")
+    other = await create_session(user_id=scenario.other, workspace_id=scenario.scopes[scenario.other]["workspace_id"])
+    foreign = await asset(scenario, other, "image/png", source="user")
+    final, pair, omni, discarded = [await asset(scenario, pro, "video/mp4") for _ in range(4)]
+    product, second = [await asset(scenario, pro, "image/png", source="user") for _ in range(2)]
+    frame = await asset(scenario, pro, "image/png")
+    await deliver(scenario, pro, final, "video/mp4", guided=False)
+    stamp = datetime.now(timezone.utc)
+
+    def job(output, kind, data, prompt=None):
+        return VideoJob(id="job_" + uuid4().hex, user_id=owner, session_id=pro.id, kind=kind,
+                        idempotency_key=output, status="completed", output_asset_id=output, request_data=data,
+                        prompt=prompt, created_at=stamp, updated_at=stamp, completed_at=stamp)
+
+    async with get_db_session() as db:
+        final_asset = await db.get(FileAsset, final)
+        final_asset.meta = {**final_asset.meta, "duration_sec": 7}
+        message = Message(id="message_" + uuid4().hex, session_id=pro.id, user_id=owner, role="assistant", created_at=stamp)
+        db.add(message)
+        await db.flush()
+        db.add(Part(id="part_" + uuid4().hex, session_id=pro.id, message_id=message.id, user_id=owner, type="tool",
+                    data={"tool": "image_gen", "status": "completed", "input": {"prompt": "private image prompt"},
+                          "metadata": {"asset_ids": [frame], "input_asset_ids": [product]}}, created_at=stamp))
+        db.add_all([
+            job(pair, "segment", {"roles": ["first_frame", "last_frame"], "input_asset_ids": [frame, second]}, "private pair"),
+            job(omni, "segment", {"roles": ["reference_image"] * 2, "input_asset_ids": [product, second]}, "private omni"),
+            job(discarded, "segment", {"roles": [], "input_asset_ids": []}, "discarded take"),
+            job(final, "compose", {"timeline": {"shots": [{"asset": omni, "duration_sec": 4},
+                                                           {"asset": pair, "in_sec": 1, "duration_sec": 3}],
+                                                "overlays": [{"asset": foreign, "from_sec": 0, "to_sec": 1}]}}),
+        ])
+    lib = media_templates.library
+    draft = lib.Draft(entry_id="video", asset_id=final, title="Mixed workflow",
+                      recipe="两镜演示商品。先跟拍运动，再用首尾帧从全景过渡到商品特写。")
+    async with get_db_session() as db:
+        trace = await media_workflow.capture(db, await db.get(FileAsset, final))
+    root = trace["steps"][trace["root"]]
+    first, last = [trace["steps"][shot["step"]] for shot in root["shots"]]
+    omni_step, pair_step = (shot["step"] for shot in root["shots"])
+    assert trace["shot_steps"] == [[omni_step], [pair_step]]
+    preparation = trace["production_order"]
+    assert preparation.index(last["inputs"][0]["step"]) < preparation.index(pair_step)
+    assert preparation.index(omni_step) < preparation.index(trace["root"])
+    from light.tools.media_template import _workflow_review
+    review = _workflow_review(trace)
+    assert "第 1 镜 · 全能参考（参考图、参考图）" in review and "第 2 镜 · 首帧 + 尾帧" in review
+    assert [i["role"] for i in first["inputs"]] == ["reference_image", "reference_image"]
+    assert [i["role"] for i in last["inputs"]] == ["first_frame", "last_frame"]
+    assert trace["steps"][last["inputs"][0]["step"]]["inputs"] == [first["inputs"][0]["step"]]
+    assert trace["steps"][last["inputs"][0]["step"]]["op"] == "image_generate"
+    assert root["overlays"][0]["step"] is None
+    assert [s["span"] for s in root["shots"]] == [[0, 4], [4, 7]]
+    assert discarded not in str(trace) and foreign not in str(trace)
+    creative = {tag: f"可复用拍摄方向 {tag}" for tag, record in trace["evidence"].items() if record.get("prompt")}
+    edition = await lib.save(owner, workspace, pro.id, draft.model_copy(update={"workflow_prompts": creative}))
+    assert (await lib.save(owner, workspace, pro.id, draft.model_copy(update={"workflow_prompts": creative})))["id"] == edition["id"]
+    async with get_db_session() as db:
+        saved = await db.get(MediaTemplateEdition, edition["id"])
+        assert "private image prompt" in str(saved.source_workflow["evidence"])
+        pin = await lib.pin(db, saved, "video")
+    assert all(x not in str(pin) for x in (product, second, frame, "private", "discarded take"))
+    assert all(direction in str(pin) for direction in creative.values())
+    with pytest.raises(_RequestError, match="requires the saved template roles"):
+        await _prepare_provider_inputs(None, {"shot": 2}, [], ["reference_image"],
+                                       ToolContext(_plugin_state={"video.template_workflow": pin["workflow"]}))
+    with pytest.raises(_RequestError, match="cut number"):
+        await _prepare_provider_inputs(None, {}, [], [], ToolContext(_plugin_state={"video.template_workflow": pin["workflow"]}))
+
+
+def test_workflow_accepts_editing_directions_with_the_recorded_shot_prompt():
+    from light import media_workflow
+    from light.mode import LightError
+
+    workflow = {"steps": {"s1": {"op": "compose"}, "s2": {"op": "video_generate"}},
+                "evidence": {"s1": {}, "s2": {"prompt": "source prompt"}}}
+    with pytest.raises(LightError, match="仍需填写：s2"):
+        media_workflow.bind_prompts(workflow, {"s1": "按切点剪辑"})
+    with pytest.raises(LightError, match="可用步骤号：s1、s2"):
+        media_workflow.bind_prompts(workflow, {"s2": "推近商品", "s3": "另一个步骤"})
+    media_workflow.bind_prompts(workflow, {"s1": "按切点剪辑", "s2": "推近商品"})
+    assert workflow["steps"]["s1"]["direction"] == "按切点剪辑"
+
+
+def test_workflow_roles_follow_camera_cuts_across_nested_speed_edits():
+    from light.media_workflow import _shot_steps, inputs_for_shot
+
+    steps = {
+        "frame_take": {"op": "video_generate", "inputs": [{"role": "first_frame", "step": "photo"}]},
+        "omni_take": {"op": "video_generate", "inputs": [{"role": "reference_image", "step": "photo"}]},
+        "photo": {"op": "material"},
+        "inner": {"op": "compose", "shots": [
+            {"step": "frame_take", "span": [0, 2], "in_sec": 1},
+            {"step": "omni_take", "span": [2, 5], "in_sec": 0},
+        ]},
+        "final": {"op": "compose", "shots": [
+            {"step": "inner", "span": [0, 1.5], "in_sec": 1},
+            {"step": "inner", "span": [1.5, 2.5], "in_sec": 2.5, "speed": 2},
+        ]},
+    }
+    # The media decoder placed the hard cut one frame after the edit-list boundary.
+    spans = [[0, 1.0333], [1.0333, 2.5]]
+    shots = _shot_steps(steps, "final", spans)
+    assert shots == [["frame_take"], ["omni_take"]]
+    workflow = {"root": "final", "steps": steps, "shot_steps": shots}
+    assert inputs_for_shot(workflow, 1) == steps["frame_take"]["inputs"]
+    assert inputs_for_shot(workflow, 2) == steps["omni_take"]["inputs"]
+
+
+async def test_workflow_reuses_one_replacement_for_identical_keyframes():
+    from video.tools.production import _prepare_provider_inputs, _RequestError
+
+    workflow = {"root": "take", "shot_steps": [["take"]], "steps": {
+        "take": {"op": "video_generate", "inputs": [
+            {"role": "first_frame", "step": "art"}, {"role": "last_frame", "step": "art"}]},
+        "art": {"op": "image_generate"},
+    }}
+    images = [SimpleNamespace(id=name, source="agent") for name in ("opening", "different-ending")]
+    with pytest.raises(_RequestError, match="same replacement asset"):
+        await _prepare_provider_inputs(None, {"shot": 1}, images, ["first_frame", "last_frame"],
+                                       ToolContext(_plugin_state={"video.template_workflow": workflow}))
+
+
+async def test_trimmed_nested_cut_excludes_unused_inner_jobs(scenario):
+    from light.media_workflow import capture
+    owner = scenario.author
+    pro = await create_session(user_id=owner, workspace_id=scenario.scopes[owner]["workspace_id"])
+    outer, inner, removed, kept = [await asset(scenario, pro, "video/mp4") for _ in range(4)]
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        for result, shots in [(outer, [{"asset": inner, "in_sec": 5, "duration_sec": 2}]),
+                              (inner, [{"asset": removed, "duration_sec": 4}, {"asset": kept, "duration_sec": 4}])]:
+            db.add(VideoJob(id="job_" + uuid4().hex, session_id=pro.id, user_id=owner, kind="compose",
+                            idempotency_key=result, output_asset_id=result, request_data={"timeline": {"shots": shots}},
+                            status="completed", created_at=now, updated_at=now, completed_at=now))
+        await db.flush()
+        trace = await capture(db, await db.get(FileAsset, outer))
+        assert removed not in str(trace)
+        outer_step = trace["steps"][trace["root"]]["shots"][0]
+        inner_cut, = trace["steps"][outer_step["step"]]["shots"]
+        assert (inner_cut["in_sec"], inner_cut["duration_sec"]) == (1, 2)
+        assert trace["evidence"][inner_cut["step"]]["asset_id"] == kept
+
+
+async def test_single_segment_keeps_cached_image_recipe_without_chat_history(scenario):
+    from db.models.image_gen_cache import ImageGenCache
+    from light import media_workflow
+
+    pro = await create_session(user_id=scenario.author, workspace_id=scenario.scopes[scenario.author]["workspace_id"])
+    final = await asset(scenario, pro, "video/mp4")
+    frame = await asset(scenario, pro, "image/png")
+    photo = await asset(scenario, pro, "image/png", source="user")
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        db.add(ImageGenCache(id="cache_" + uuid4().hex, user_id=pro.user_id, fingerprint="a" * 64,
+                             op="edit", model="image-model", asset_id=frame, created_at=now,
+                             request_data={"prompt": "Original studio staging", "input_asset_ids": [photo]}))
+        db.add(VideoJob(id="job_" + uuid4().hex, session_id=pro.id, user_id=pro.user_id, kind="segment",
+                        idempotency_key=final, output_asset_id=final, prompt="Private single shot", status="completed",
+                        request_data={"duration": 5, "ratio": "9:16", "roles": ["first_frame"], "input_asset_ids": [frame]},
+                        created_at=now, updated_at=now, completed_at=now))
+        await db.flush()
+        trace = await media_workflow.capture(db, await db.get(FileAsset, final))
+    step = trace["steps"][trace["root"]]
+    assert step["generation_ratio"] == "9:16" and not trace["partial"]
+    generator = step["inputs"][0]["step"]
+    material, = trace["steps"][generator]["inputs"]
+    assert trace["steps"][material]["op"] == "material"
+    media_workflow.bind_prompts(trace, {trace["root"]: "镜头向商品缓缓推进", generator: "用本次商品图制作首帧", material: "商品正面照"})
+    assert media_workflow.inputs_for_shot(trace, None) == media_workflow.inputs_for_shot(trace, 2)
+    assert "Original studio staging" not in str(media_workflow.portable(trace))
+
+
+async def test_extracted_tail_frame_follows_the_selected_video(scenario):
+    from light import media_workflow
+    from light.remake import _reference_id
+
+    pro = await create_session(user_id=scenario.author, workspace_id=scenario.scopes[scenario.author]["workspace_id"])
+    video, final = [await asset(scenario, pro, "video/mp4") for _ in range(2)]
+    now = datetime.now(timezone.utc)
+    key = f"shot-frame-{video}-last_frame"
+    frame = _reference_id(SimpleNamespace(session_id=pro.id, workspace_id=pro.workspace_id), key)
+    async with get_db_session() as db:
+        db.add(FileAsset(id=frame, name=key + ".jpg", user_id=pro.user_id, workspace_id=pro.workspace_id,
+                         session_id=pro.id, mime="image/jpeg", oss_key=frame, source="agent", status="ready",
+                         transient=True, created_at=now, size=2))
+        for output, roles, inputs in ((video, [], []), (final, ["first_frame"], [frame])):
+            db.add(VideoJob(id="job_" + uuid4().hex, session_id=pro.id, user_id=pro.user_id, kind="segment",
+                            idempotency_key=output, output_asset_id=output, status="completed",
+                            request_data={"roles": roles, "input_asset_ids": inputs}, created_at=now,
+                            updated_at=now, completed_at=now))
+        await db.flush()
+        trace = await media_workflow.capture(db, await db.get(FileAsset, final))
+    root = trace["steps"][trace["root"]]
+    extracted = trace["steps"][root["inputs"][0]["step"]]
+    assert extracted["op"] == "extract_frame" and extracted["position"] == "last_frame"
+    assert trace["evidence"][extracted["input"]]["asset_id"] == video

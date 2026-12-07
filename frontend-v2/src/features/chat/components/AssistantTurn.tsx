@@ -23,7 +23,7 @@ import { PatchChip } from "./PatchChip"
 import { PlanPartCard } from "./PlanPartCard"
 import { ProcessTrace } from "./ProcessTrace"
 import { CompactionTrace } from "./CompactionTrace"
-import { ResultArtifacts } from "./ResultArtifacts"
+import { ProductionResults, ResultArtifacts } from "./ResultArtifacts"
 import { SkillJobReceipts } from "./SkillJobReceipts"
 import { StepDivider } from "./StepDivider"
 import { ThinkingRow } from "./ThinkingRow"
@@ -63,6 +63,22 @@ interface Props {
 
 type ContentView = ReturnType<typeof buildAssistantContentView>
 type TurnView = ReturnType<typeof buildTurnView>
+
+function TurnOutcome({ incomplete, meta, sessionId, streaming }: {
+  incomplete: boolean; meta: Props["meta"]; sessionId: string; streaming: boolean
+}) {
+  const { t } = useTranslation("chat")
+  if (meta.error) {
+    return <InlineErrorCard error={meta.error} sessionId={sessionId} messageId={meta.messageId} streaming={streaming} />
+  }
+  if (!incomplete) return null
+  return (
+    <div className="border-hair bg-n100/50 mt-1 rounded-lg border px-3 py-2">
+      <p className="text-n700 text-sm font-medium">{t("final.missingTitle")}</p>
+      <p className="text-n600 mt-0.5 text-xs leading-5">{t("final.missingBody")}</p>
+    </div>
+  )
+}
 
 function showAiLabel(content: ContentView, streaming: boolean): boolean {
   return streaming || content.hasFinal || content.workEvents.length > 0 || content.resultGroups.length > 0
@@ -166,7 +182,8 @@ function PersonaTurn({ messages, sessionId, meta, streaming, awaitingInput = fal
       </div>
       <div className="min-w-0 ps-8">
         <div className="text-ink w-full max-w-none min-w-0 overflow-hidden text-lg leading-8 [overflow-wrap:anywhere]">
-          <WorkLogTrace events={content.workEvents} streaming={preAnswer} />
+          <WorkLogTrace events={content.workEvents} streaming={preAnswer} compact={content.productionResults.productions.length > 0} />
+          <ProductionResults productions={content.productionResults.productions} />
           {preAnswer ? (
             <PersonaActivity label={t(`assistant.activity.${assistantActivity(view.tools)}`)} retry={retry} />
           ) : content.hasFinal ? (
@@ -182,16 +199,8 @@ function PersonaTurn({ messages, sessionId, meta, streaming, awaitingInput = fal
         <AssistantTaskReceipts parts={parts} />
         <AssistantMemoryReceipts parts={parts} />
         <RecalledMemories sessionId={sessionId} messageId={replyMessages[0]?.parent_id} streaming={answer.streaming} />
-        {content.incomplete && !meta.error ? (
-          <div className="border-hair bg-n100/50 mt-1 rounded-lg border px-3 py-2">
-            <p className="text-n700 text-sm font-medium">{t("final.missingTitle")}</p>
-            <p className="text-n600 mt-0.5 text-xs leading-5">{t("final.missingBody")}</p>
-          </div>
-        ) : null}
-        {meta.error ? (
-          <InlineErrorCard error={meta.error} sessionId={sessionId} messageId={meta.messageId} streaming={streaming} />
-        ) : null}
-        <ResultArtifacts groups={content.resultGroups} verification={content.verification} />
+        <TurnOutcome incomplete={content.incomplete} meta={meta} sessionId={sessionId} streaming={streaming} />
+        <ResultArtifacts groups={content.productionResults.other} verification={content.verification} />
         <AssistantMeta
           sessionId={sessionId}
           messageId={content.finalMessageId ?? meta.messageId}
@@ -334,14 +343,9 @@ function WorkTurn({ messages, sessionId, meta, streaming, awaitingInput = false,
 
       <AiGeneratedLabel visible={showAiLabel(content, streaming)} className="mt-2 mb-1.5" />
 
-      {/* The work log and the answer share one column and read in order: the
-          narration stays open and accumulates, then the answer streams in
-          under it. Folding the log away hid the only account of what the turn
-          did — and because `finalMessageIndex` moves prose between "final"
-          and "progress" mid-stream, a paragraph already on screen would drop
-          into the folded row the moment a tool part arrived. */}
       <div className="text-ink w-full max-w-none min-w-0 overflow-hidden text-lg leading-8 [overflow-wrap:anywhere]">
-        <WorkLogTrace events={content.workEvents} streaming={preAnswer} />
+        <WorkLogTrace events={content.workEvents} streaming={preAnswer} compact={content.productionResults.productions.length > 0} />
+        <ProductionResults productions={content.productionResults.productions} />
         {streaming && !hasActivity ? (
           <ThinkingRow attempt={retry?.attempt} maxAttempts={retry?.maxAttempts} />
         ) : content.hasFinal ? (
@@ -360,23 +364,9 @@ function WorkTurn({ messages, sessionId, meta, streaming, awaitingInput = false,
       {/* What the assistant remembered or forgot, under the answer it gave. */}
       <AssistantMemoryReceipts parts={parts} />
 
-      {content.incomplete && !meta.error ? (
-        <div className="border-hair bg-n100/50 mt-1 rounded-lg border px-3 py-2">
-          <p className="text-n700 text-sm font-medium">{t("final.missingTitle")}</p>
-          <p className="text-n600 mt-0.5 text-xs leading-5">{t("final.missingBody")}</p>
-        </div>
-      ) : null}
+      <TurnOutcome incomplete={content.incomplete} meta={meta} sessionId={sessionId} streaming={streaming} />
 
-      {meta.error ? (
-        <InlineErrorCard
-          error={meta.error}
-          sessionId={sessionId}
-          messageId={meta.messageId}
-          streaming={streaming}
-        />
-      ) : null}
-
-      <ResultArtifacts groups={content.resultGroups} verification={content.verification} />
+      <ResultArtifacts groups={content.productionResults.other} verification={content.verification} />
 
       {(view.patches.length > 0 || view.plans.length > 0) && (
         <div className="mt-2 flex flex-col gap-2">

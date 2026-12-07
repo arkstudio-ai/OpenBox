@@ -18,6 +18,9 @@ from db.models.billing import PricingRule, UsageEvent
 from db.repository.user_repo import PgUserRepo
 
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 def _client(identity: dict) -> httpx.AsyncClient:
     app = FastAPI()
     app.include_router(router)

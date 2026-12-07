@@ -30,10 +30,21 @@ const form = {
 const proof = { mime: "image/jpeg", name: "试做海报", media_url: "/sample-result.jpg" }
 const original = { ...proof, name: "原作样片", media_url: "/sample-original.jpg" }
 
-async function setup(page: Page, reviewer = false) {
+async function setup(page: Page, reviewer = false, restoredVideo = false) {
   const writes: { path: string; data: Record<string, unknown> }[] = []
   const row = { ...poster, status: reviewer ? "pending" : "draft" }
-  let task = { ...form }
+  let task = {
+    ...form,
+    ...(restoredVideo
+      ? {
+          entry_id: "video",
+          script: "保留我的结尾",
+          template_duration: 25,
+          template_aspect_ratio: "4:3",
+          template_script_review: true,
+        }
+      : {}),
+  }
   let registered = false
   const errors: string[] = []
   page.on("pageerror", (error) => errors.push(error.message))
@@ -119,6 +130,21 @@ async function setup(page: Page, reviewer = false) {
   await page.goto(`/e2e/fixtures/media-templates.html${reviewer ? "?admin" : ""}`)
   return { writes, errors }
 }
+
+test("restored video trial shows its timing and waits for the script decision", async ({ page }) => {
+  const { writes } = await setup(page, false, true)
+  await page.getByRole("button", { name: "我的模板", exact: true }).click()
+  await page.getByRole("button", { name: "到精简版试做" }).click()
+  await expect(page.getByText("模板成片 · 25 秒 4:3")).toBeVisible()
+  await expect(page.getByRole("textbox", { name: "本次创意和文案" })).toHaveValue("保留我的结尾")
+  const render = page.getByRole("button", { name: "开始制作" })
+  await expect(render).toBeDisabled()
+  await page.getByRole("checkbox", { name: "保留现有剧本，按模板规格制作" }).check()
+  await render.click()
+  await expect
+    .poll(() => writes.find((item) => item.path.endsWith("/actions"))?.data.keep_template_script)
+    .toBe(true)
+})
 
 test("template catalogue and private guided publication", async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 })

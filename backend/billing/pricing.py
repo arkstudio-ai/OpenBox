@@ -16,7 +16,15 @@ MILLION = Decimal(1_000_000)
 PRECISION = Decimal("0.000000000001")
 
 
+from billing.denomination import ONE, video_ratio
+from billing.meter import GPT, VIDEO, Meter
+
+
 _base_cache: tuple[str, float, dict] | None = None
+
+
+def bundled_catalogue() -> dict:
+    return json.loads(Path(__file__).with_name("rates.json").read_text())
 
 
 def base_catalogue() -> dict:
@@ -28,17 +36,15 @@ def base_catalogue() -> dict:
     if _base_cache is not None and _base_cache[0] == str(path) and _base_cache[1] == mtime:
         return _base_cache[2]
     data = json.loads(path.read_text())
-    # Never change the product's credit denomination through a price update.
-    if Decimal(data["credits_per_cny"]) != 1:
-        raise ValueError("Billing requires 1 CNY = 1 credit")
+    if "credits_per_cny" not in data:
+        raise ValueError("The billing price list requires credits_per_cny")
+    video_ratio(data)
     if path.resolve() != packaged.resolve():
         # Deployments can mount an older rate file. Add these new routes while
         # leaving explicitly configured prices and DB overrides authoritative.
-        from core.config import PRODUCT_CHAT_TIERS
-
-        bundled = json.loads(packaged.read_text())["models"]
-        models = [model_id.rsplit("/", 1)[-1] for _, model_id, *_ in PRODUCT_CHAT_TIERS]
-        for model in [*models, "qwen-audio-3.1-tts-flash"]:
+        bundled = bundled_catalogue()["models"]
+        for model in ("gpt-6.2-sol", "gemini-4-neon-xhigh", "gemini-4-carbon-high",
+                      "gemini-3.8-flash-tiered", "qwen-audio-3.1-tts-flash"):
             data["models"].setdefault(model, bundled[model])
     _base_cache = (str(path), mtime, data)
     return data
@@ -111,13 +117,16 @@ def priced_cache_reads(usage: dict) -> int:
     return int(usage.get("cache_read") or 0)
 
 
-def quote(model_id: str, usage: dict, *, at: datetime | None = None, rates: dict | None = None) -> Quote:
+def quote(model_id: str, usage: dict, *, at: datetime | None = None, rates: dict | None = None,
+          meter: Meter = GPT) -> Quote:
     at = at or datetime.now(timezone.utc)
     if at.tzinfo is None:
         at = at.replace(tzinfo=timezone.utc)
     data = rates if rates is not None else catalogue(at=at)
     model, rate = _model_rate(model_id, data)
-    snapshot = {"version": data["version"], "verified_at": data["verified_at"], "model": model}
+    ratio = video_ratio(data) if meter == VIDEO else ONE
+    snapshot = {"version": data["version"], "verified_at": data["verified_at"], "model": model,
+                "credits_per_cny": str(ratio)}
     if rate is None:
         return Quote(None, {**snapshot, "reason": data.get("unpriced", {}).get(model, "Model has no verified price")})
     snapshot["verified_at"] = rate.get("verified_at", snapshot["verified_at"])
@@ -165,7 +174,7 @@ def quote(model_id: str, usage: dict, *, at: datetime | None = None, rates: dict
         return Quote(None, {**snapshot, "reason": "Usage contains a token category without a verified price"},
                      cost[0] if cost else None)
     credits = sum((Decimal(n) * prices.get(k, Decimal(0)) for k, n in counts.items()), Decimal(0)) / MILLION
-    return Quote(credits.quantize(PRECISION), snapshot, cost[0] if cost else None)
+    return Quote(credits.quantize(PRECISION) * ratio, snapshot, cost[0] if cost else None)
 
 
 def _token_cost(cost: dict | None, counts: dict[str, int], data: dict, *, multiplier: Decimal,

@@ -29,7 +29,7 @@ from question.runtime import RunRevoked
 from core.log import create_logger
 from tool.framework.tool import ToolContext, ToolResult, define_tool
 from video import jobs as video_jobs, ready as video_ready, transcription, transfer
-from video.catalog import product_presets
+from video.catalog import product_presets, quality_models
 from video.providers import ark, generation
 from video.tools.receipts import job_lines as _job_lines, reuse_origin_lines as _reuse_origin_lines
 
@@ -195,7 +195,7 @@ class VideoGenerateArgs(BaseModel):
     #: The words heard in this shot. Without them a model that generates audio
     #: improvises: wrong words, a closed mouth, lips no dub can match.
     spoken_line: str | None = Field(default=None, max_length=600, description=(
-        "Verbatim dialogue for a speaking shot. On ComfyUI H3 use native <d> tags in prompt. Avoid @."
+        "Verbatim dialogue for a speaking shot. On MiniMax H3 use native <d> tags in prompt; keep directions outside. Avoid @."
     ))
     no_speech: bool = Field(default=False, description=(
         "True for a silent or ambience-only shot."
@@ -615,7 +615,7 @@ _SILENT_CUES = re.compile(
 
 def resolve_spoken_line(
     prompt: str, *, spoken_line: str | None, no_speech: bool, generate_audio: bool,
-    native_dialogue: bool = False,
+    native_dialogue: bool = False, legacy_cloud: bool = False, output_language: str = "",
 ) -> tuple[str, str | None]:
     """The prompt the model will see and the line it must say, or a refusal.
 
@@ -626,18 +626,13 @@ def resolve_spoken_line(
     """
     line = (spoken_line or "").strip()
     if native_dialogue:
-        from video.providers.comfyui import dialogue
+        from video.minimax_h3 import prepare_dialogue
 
-        expected = " ".join(dialogue(prompt))
-        if expected:
-            if no_speech or not generate_audio or "@" in prompt:
-                raise _RequestError("ComfyUI 原生对白需启用音频，不能标为无台词，也不能包含 @。")
-            if line and normalize_spoken_text(line) != normalize_spoken_text(expected):
-                raise _RequestError("spoken_line 必须与 H3 <d> 标签中的对白一致。")
-            return prompt, expected
-        if line or not no_speech:
-            raise _RequestError("使用 <d>[Chinese] 台词</d> 写原生对白，或明确设置 no_speech=true。")
-        return prompt, None
+        if legacy_cloud and not line and not _SPOKEN_LABEL.search(prompt) and "<d>" not in prompt:
+            # Pre-H3 cloud callers also allowed ambient shots without a speech field.
+            no_speech = no_speech or not _SPEECH_CUES.search(prompt) or bool(_SILENT_CUES.search(prompt))
+        return prepare_dialogue(prompt, line, no_speech=no_speech, generate_audio=generate_audio,
+                                language=output_language, legacy_cloud=legacy_cloud)
     labelled = _SPOKEN_LABEL.search(prompt)
     labelled_line = labelled.group("line").strip() if labelled else ""
     if line and no_speech:
@@ -732,7 +727,7 @@ async def _resolve_open_submission(
                                      else video_model_card.default_resolution(config, wanted_model)))
         presets = product_presets(config)
         if presets is not None and not any(
-            row.model == wanted.model and wanted.resolution in row.resolutions for row in presets
+            row.offers(wanted.model, wanted.resolution) for row in presets
         ):
             raise _RequestError("请在输入框选择当前可用的视频档位和画质，再继续生成。")
         if wanted != locked:
@@ -784,15 +779,17 @@ async def _resolve_open_submission(
     watermark_default = False if guided_choice else settings.default_watermark
     generate_audio = audio_default if args.generate_audio is None else args.generate_audio
     watermark = watermark_default if args.watermark is None else args.watermark
-    prompt, spoken_line = resolve_spoken_line(
-        args.prompt or "", spoken_line=args.spoken_line, no_speech=args.no_speech,
-        generate_audio=bool(generate_audio),
-        native_dialogue=getattr(declared, "channel", "") == "comfyui",
-    )
+    channel = getattr(declared, "channel", "")
+    native_h3 = channel in {"comfyui", "jusuanhub"}
     form = (getattr(session_row, "light_production", None) or {}) if getattr(ctx, "guided_video_render", False) else {}
     run = form.get("run") or {}
     output_language = getattr(ctx, "production_output_language", "") or run.get("output_language")
-    if output_language:
+    prompt, spoken_line = resolve_spoken_line(
+        args.prompt or "", spoken_line=args.spoken_line, no_speech=args.no_speech,
+        generate_audio=bool(generate_audio), native_dialogue=native_h3,
+        legacy_cloud=channel == "jusuanhub", output_language=output_language or "",
+    )
+    if output_language and not native_h3:
         language_value = json.dumps(output_language, ensure_ascii=False)
         if run and not any(form.get(k) for k in ("template", "template_ref", "builtin_h3", "agent_recipe")):
             # Editorial captions belong to the IMS timeline. A language name in a
@@ -1051,20 +1048,19 @@ def _model_capability_lines(config, unavailable: dict[str, dict[str, Any]] | Non
     from video.catalog import model_specs
     from video.providers.router import effective_reference_support, selectable_video_models
 
-    presets = product_presets(config)
-    product_tiers = {row.model: row for row in presets or ()}
-    if product_tiers:
+    product_pairs = quality_models(config)
+    if product_pairs:
         lines.append("Use the tier and quality labels in user-facing text. IDs and resolution values are tool inputs.")
     for entry in selectable_video_models(settings):
         if only_model is not None and entry.id != only_model:
             continue
-        preset = product_tiers.get(entry.id)
-        if presets is not None and preset is None:
+        preset = (product_pairs or {}).get(entry.id)
+        if product_pairs is not None and preset is None:
             continue
         reference_support = effective_reference_support(entry)
         parts = [f"id={entry.id}"]
         if preset:
-            parts.append(f"tier={preset.label}")
+            parts.append("tier=" + "/".join(dict.fromkeys(preset.values())))
         elif entry.name:
             parts.append(f"name={entry.name}")
         if entry.tier and not preset:
@@ -1076,7 +1072,7 @@ def _model_capability_lines(config, unavailable: dict[str, dict[str, Any]] | Non
         if resolutions:
             parts.append(f"resolutions={'/'.join(resolutions)}")
         if preset:
-            parts.append("qualities=" + "/".join(VIDEO_QUALITY_LABELS[video_quality(res)] for res in resolutions))
+            parts.append("qualities=" + "/".join(f"{preset[res]}·{VIDEO_QUALITY_LABELS[video_quality(res)]}" for res in resolutions))
         if specs["ratios"]:
             parts.append("ratios=" + "/".join(specs["ratios"]))
         if specs["duration"]:
@@ -1171,6 +1167,26 @@ async def _prepare_provider_inputs(target, approved, inputs, roles, ctx, *, save
     from core.config import get_config
     from video.providers import router as video_providers
 
+    from agent.extensions import plugin_state
+    workflow = plugin_state(ctx, "video.template_workflow")
+    if workflow and (plugin_state(ctx, "video.template_spec") or {}).get("mode") != "replace":
+        from light.media_workflow import inputs_for_shot
+        try:
+            bindings = inputs_for_shot(workflow, approved.get("shot"))
+        except ValueError as exc:
+            raise _RequestError(str(exc)) from exc
+        if bindings is not None:
+            expected = [binding["role"] for binding in bindings]
+            if list(roles) != expected:
+                raise _RequestError(f"Shot {approved.get('shot')} requires the saved template roles {expected}, in order.")
+            replacements = {}
+            for binding, asset in zip(bindings, inputs):
+                step = workflow["steps"].get(binding["step"], {})
+                source = binding["step"]
+                if source is not None and replacements.setdefault(source, asset.id) != asset.id:
+                    raise _RequestError(f"Reuse the same replacement asset for template step {source} in this shot.")
+                if step.get("op") == "image_generate" and getattr(asset, "source", None) != "agent":
+                    raise _RequestError(f"Generate the template's {binding['role']} image from the current materials first.")
     video_providers.validate_request(
         target,
         resolution=approved["resolution"],

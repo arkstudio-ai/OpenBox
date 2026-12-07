@@ -14,8 +14,7 @@ deletes twice; a call that failed after the card leaves the card usable.
 
 - projects.delete: the project service deletes it, its conversations and its
   schedules. The default project and a project with active conversations are
-  refused. Its folder is binned later by project.reclaim: the assistant never
-  starts a cloud desktop to move it now.
+  refused. The card also covers permanent removal of an exclusive folder.
 - sessions.delete: the session service deletes the conversation; a watched one
   is no longer followed. The assistant's own conversation is refused.
 - tasks.delete: running work is cancelled (assistant.control) and the task is
@@ -140,6 +139,8 @@ async def _applied(ctx, command_id: str, receipt: dict, step=None) -> dict:
 
 # projects.delete -------------------------------------------------------------
 
+PROJECT_DIRECTORY_IMPACT = "仅此项目使用的云电脑文件夹及其中的文件会被永久删除"
+
 async def _owned_project(db, ctx, project_id: str, *, deleted=False):
     from project.workspace import DEFAULT_SLUG
     query = select(Project).where(Project.id == project_id, Project.user_id == ctx.user_id,
@@ -183,8 +184,13 @@ def _project_impact(scope: dict) -> str:
         parts.append(f"它的 {scope['schedules']} 个定时任务停用")
     if scope["watched"]:
         parts.append(f"其中 {scope['watched']} 个我在跟进的任务不再跟进")
-    parts.append("项目文件夹之后会移到云电脑的回收站，一段时间内还能从那里找回文件")
+    parts.append(PROJECT_DIRECTORY_IMPACT)
     return "；".join(parts) + "。"
+
+
+def _project_scope_digest(project_id: str, scope: dict) -> str:
+    return command_digest({"action": "project_delete", "project_id": project_id,
+                           "sessions": scope["sessions"], "directory": "permanent"})
 
 
 async def delete_project(ctx, *, project_id: str, source: ToolSource) -> dict:
@@ -199,15 +205,14 @@ async def delete_project(ctx, *, project_id: str, source: ToolSource) -> dict:
         project = await _owned_project(db, ctx, project_id, deleted=prior is not None)
         name, gone = project.name, project.is_deleted
         scope = await _project_scope(db, ctx, project) if not gone else {"sessions": [], "schedules": 0, "watched": 0}
-    scope_digest = command_digest({"action": "project_delete", "project_id": project_id, "sessions": scope["sessions"]})
+    scope_digest = _project_scope_digest(project_id, scope)
     if prior is None:
         impact = _project_impact(scope)
 
         async def check(db):
             current = await _owned_project(db, ctx, project_id)
             now_scope = await _project_scope(db, ctx, current)
-            if command_digest({"action": "project_delete", "project_id": project_id,
-                               "sessions": now_scope["sessions"]}) != scope_digest:
+            if _project_scope_digest(project_id, now_scope) != scope_digest:
                 raise AssistantError(409, "ASSISTANT_DELETE_SCOPE_CHANGED",
                     "The project changed after the user reviewed it; call again to show the new impact")
         command_id, confirmation = await _confirmed(ctx, source, action="project_delete", target_type="project",
@@ -216,10 +221,20 @@ async def delete_project(ctx, *, project_id: str, source: ToolSource) -> dict:
                 "description": "由个人助理删除这个项目", "target": {"project_id": project_id}})
     else:
         command_id, confirmation = prior.id, prior.source_ref.get("confirmation_id")
+        if not gone and PROJECT_DIRECTORY_IMPACT not in (prior.source_ref.get("impact") or ""):
+            error = AssistantError(409, "ASSISTANT_DELETE_SCOPE_CHANGED",
+                "Project deletion now permanently removes its exclusive folder. Request a new confirmation.")
+            await _failed(ctx, command_id, confirmation, error)
+            raise error
+    directory = None
     if not gone:
         from project import workspace
         try:
-            await workspace.delete_project(project_id, ctx.user_id, ctx.workspace_id, sandbox=None)
+            directory = await workspace.delete_project(project_id, ctx.user_id, ctx.workspace_id)
+        except workspace.ProjectDirectoryUnavailable as exc:
+            error = AssistantError(503, "ASSISTANT_PROJECT_DIRECTORY_UNAVAILABLE", str(exc))
+            await _failed(ctx, command_id, confirmation, error)
+            raise error from exc
         except workspace.ProjectError as exc:
             error = (AssistantError(409, "ASSISTANT_PROJECT_BUSY", str(exc))
                      if await workspace.active_session_count(project_id, ctx.user_id, ctx.workspace_id)
@@ -229,9 +244,12 @@ async def delete_project(ctx, *, project_id: str, source: ToolSource) -> dict:
         except BaseException as exc:
             await _failed(ctx, command_id, confirmation, exc)
             raise
-    return await _applied(ctx, command_id, {"project_id": project_id, "name": name, "state": "deleted",
+    receipt = {"project_id": project_id, "name": name, "state": "deleted",
         "conversations_deleted": len(scope["sessions"]), "schedules_stopped": scope["schedules"],
-        "note": "The project and its conversations are gone from the interface; its folder is binned later."})
+        "note": "The project and its conversations are gone from the interface."}
+    if directory is not None:
+        receipt["directory"] = directory
+    return await _applied(ctx, command_id, receipt)
 
 
 # sessions.delete -------------------------------------------------------------

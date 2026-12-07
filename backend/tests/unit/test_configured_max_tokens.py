@@ -78,8 +78,8 @@ def test_config_route_reports_the_cap_actually_sent(catalogue):
     from api.metadata import _chat_models
 
     config = catalogue(
-        ModelConfig(id="openai/qwen3.8-flash", max_tokens=4096),
+        ModelConfig(id="openai/gpt-6.2-sol", max_tokens=4096),
         ModelConfig(id="openai/deepseek-v4-pro", max_tokens=64000),
     )
     rows = _chat_models(config, context_limit=get_model_context_limit, supports_vision=supports_vision)
-    assert [row["max_tokens"] for row in rows] == [4096, OUTPUT_TOKEN_MAX]
+    assert [row["max_tokens"] for row in rows] == [4096]

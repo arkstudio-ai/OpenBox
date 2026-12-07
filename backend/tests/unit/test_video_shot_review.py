@@ -22,6 +22,9 @@ from tool.tool import ToolContext
 from video import ready, shot_review as review
 
 
+pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
+
+
 async def production():
     uid = uuid4().hex
     user = await PgUserRepo().create(id=uid, username="rv" + uid[:10], password_hash=None)
@@ -39,7 +42,7 @@ async def production():
 async def reserve(ctx, key, shot):
     job, asset, _ = await video._create_pending_job(ctx=ctx, kind="segment", idempotency_key=f"{key}:shot{shot}",
         model="test", prompt=None, request_hash=str(shot), filename=None, request_data={"submit_run_id":"r", "shot":shot})
-    await video._update_job(job.id, status="in_progress", provider_task_id="test")
+    await video._update_job(job.id, status="in_progress", provider_task_id=f"test-{job.id}")
     async with get_db_session() as db:
         row = await db.get(FileAsset, asset.id)
         row.status, row.size = "ready", 10

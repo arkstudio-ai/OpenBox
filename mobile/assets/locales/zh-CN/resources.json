@@ -6,6 +6,7 @@
   },
   "source": {
     "all": "全部来源",
+    "imported": "导入",
     "user": "我上传的",
     "agent": "模型产出"
   },
@@ -44,6 +45,8 @@
     "select": "选择此文件",
     "open": "新窗口打开",
     "download": "下载",
+    "removeWatermark": "去水印",
+    "removeWatermarkFailed": "暂时无法去水印，请重试。",
     "resize": "拖动调整列表宽度"
   },
   "list": {

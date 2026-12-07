@@ -19,6 +19,9 @@ I18nBundle _bundle() => I18nBundle({
           'titleDone': 'Work log',
           'titleActive': 'Working',
           'checkpoint': 'Checkpoint',
+          'captures': 'Process captures',
+          'captureCount_one': '{{count}} capture',
+          'captureCount_other': '{{count}} captures',
           'omitted_other': '{{count}} omitted',
         },
       },
@@ -30,7 +33,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'renders historical screenshot evidence inside the scrolling transcript',
+    'opens historical screenshot evidence in a sheet without expanding the transcript',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
@@ -91,8 +94,13 @@ void main() {
 
       expect(tester.takeException(), isNull);
       expect(find.text('Work log'), findsOneWidget);
+      expect(find.text('Browser checkpoint'), findsNothing);
+      expect(find.byType(GridView), findsNothing);
+      await tester.tap(find.textContaining('Process captures'));
+      await tester.pumpAndSettle();
       expect(find.text('Browser checkpoint'), findsOneWidget);
       expect(find.byType(GridView), findsOneWidget);
+      expect(tester.takeException(), isNull);
     },
   );
 }

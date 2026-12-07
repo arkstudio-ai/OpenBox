@@ -277,7 +277,7 @@
       "save": "Lưu"
     },
     "dishImport": {
-      "visionRequired": "Mô hình hiện tại không đọc được ảnh. Hãy chọn mô hình hỗ trợ ảnh trong cài đặt sản xuất.",
+      "visionRequired": "Hiện không thể nhận dạng ảnh. Bạn vẫn có thể dán văn bản để nhập món ăn.",
       "recognitionTimeout": "Nhận diện thực đơn hết thời gian. Ảnh gốc vẫn được giữ. Hãy thử lại sau.",
       "title": "Nhập hàng loạt",
       "review": "Kiểm tra món đã nhập",
@@ -319,6 +319,9 @@
       "templateKeepCurrent": "Giữ {{current}} giây",
       "templateChooseAnother": "Chọn mẫu khác",
       "seconds": "{{seconds}} giây",
+      "sourceRequired": "Chọn video gốc được phép sử dụng làm tư liệu video đầu tiên.",
+      "keepTemplateScript": "Giữ kịch bản và tạo video",
+      "backToScript": "Quay lại kịch bản",
       "templateDuration": "Theo mẫu",
       "durationWarningTitle": "Đổi thời lượng mẫu?",
       "durationWarning": "Các cảnh quay và lời thoại sẽ được sắp xếp lại theo thời lượng mới. Nhịp phim có thể khác bản mẫu.",
@@ -576,6 +579,7 @@
       "lineLength": "Lời {{shot}} dài hơn cảnh. Rút ngắn rồi nghe lại.",
       "lineMismatch": "Lời {{shot}} không khớp cảnh hoặc lời gốc. Hãy sửa theo tư liệu.",
       "planError": "Chưa thể soạn lời đọc. Hãy thử lại.",
+      "languageUnavailable": "Lời đọc thay thế hỗ trợ tiếng Trung, tiếng Anh và tiếng Việt. Hãy đổi ngôn ngữ đầu ra trong cài đặt sản xuất.",
       "providerError": "Dịch vụ giọng nói chưa thể xử lý. Hãy thử lại.",
       "previewError": "Chưa thể tạo video xem thử. Hãy thử lại.",
       "confirmError": "Hãy nghe thử và xác nhận lời đọc cùng giọng hiện tại.",

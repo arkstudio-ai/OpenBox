@@ -1,6 +1,7 @@
 import type { FilePart, FileRelation, MessageWithParts, TextPart, ToolPart } from "@/shared/types/api"
 import { resolveDirectVideoDelivery } from "./video-delivery"
 import { isCompactionMessage } from "./compaction-view"
+import { buildProductionResults } from "./production-results"
 
 export type ArtifactRole = NonNullable<FileRelation["role"]>
 
@@ -35,6 +36,7 @@ export interface AssistantContentView {
   progress: WorkNarration[]
   workEvents: WorkEvent[]
   resultGroups: ArtifactGroup[]
+  productionResults: ReturnType<typeof buildProductionResults>
   verification: ArtifactGroup | null
   incomplete: boolean
   awaitingInput: boolean
@@ -257,13 +259,18 @@ function groupArtifacts(
   items: Array<Omit<ArtifactGroup, "kind" | "parts"> & { part: FilePart }>,
 ): ArtifactGroup[] {
   const groups = new Map<string, ArtifactGroup>()
+  const partsByGroup = new Map<string, Set<string>>()
   for (const item of items) {
     const existing = groups.get(item.id)
+    const key = item.part.asset_id ? `asset:${item.part.asset_id}` : `part:${item.part.id}`
     if (existing) {
-      existing.parts.push(item.part)
+      const seen = partsByGroup.get(item.id)!
+      if (!seen.has(key)) existing.parts.push(item.part)
+      seen.add(key)
       existing.order = Math.min(existing.order, item.order)
       continue
     }
+    partsByGroup.set(item.id, new Set([key]))
     groups.set(item.id, {
       kind: "artifact",
       id: item.id,
@@ -280,6 +287,14 @@ function groupArtifacts(
     })
   }
   return [...groups.values()].sort((a, b) => a.order - b.order)
+}
+
+function evidenceKeys(part: FilePart): string[] {
+  const fingerprint = asString(part.relation?.metadata?.content_fingerprint)
+  return [
+    part.asset_id ? `asset:${part.asset_id}` : `part:${part.id}`,
+    ...(fingerprint ? [`content:${fingerprint}`] : []),
+  ]
 }
 
 function resultOrder(group: ArtifactGroup): number {
@@ -312,8 +327,8 @@ function groupIdFor(
   const declared = asString(part.relation?.group_id)
   if (declared) return declared
   const { segmentId, productionId } = video
-  if (artifactKind === "video_segment" && segmentId) {
-    return `video:${productionId ?? "unknown"}:segment:${segmentId}`
+  if (artifactKind === "video_segment") {
+    return segmentId ? `video:${productionId ?? "unknown"}:segment:${segmentId}` : `file:${part.id}`
   }
   if (artifactKind === "video_final" && productionId) return `video:${productionId}:final`
   return sourceTool ? `tool:${sourceTool.id}` : `file:${part.id}`
@@ -327,6 +342,21 @@ interface ArtifactContext {
 
 type ArtifactEntry = Omit<ArtifactGroup, "kind" | "parts"> & { part: FilePart }
 
+function videoOwnership(
+  part: FilePart,
+  sourceTool: ToolPart | null,
+  toolsByAsset: Map<string, ToolPart>,
+  metadata: Record<string, unknown>,
+) {
+  // A preceding tool is a fallback for display labels. It does not prove
+  // that an otherwise unrelated file belongs to that tool's production.
+  const owner = sourceTool && (part.relation?.source_part_id === sourceTool.id ||
+    (part.asset_id && toolsByAsset.get(part.asset_id)?.id === sourceTool.id)) ? sourceTool : null
+  const field = (key: string) => asString(metadata[key]) ?? asString(owner?.metadata?.[key]) ??
+    asString(owner?.input?.[key]) ?? outputValue(owner?.output, key)
+  return { segmentId: field("segment_id"), productionId: field("production_id") }
+}
+
 function buildArtifactEntry(
   part: FilePart,
   order: number,
@@ -337,17 +367,11 @@ function buildArtifactEntry(
   const artifactKind = inferKind(part, sourceTool)
   const segment = segmentFor(part, sourceTool, ctx.segmentRecords)
   const metadata = artifactMetadata(part, segment)
-  const segmentId =
-    asString(metadata.segment_id) ??
-    asString(sourceTool?.input?.segment_id) ??
-    outputValue(sourceTool?.output, "segment_id")
-  const productionId =
-    asString(metadata.production_id) ??
-    asString(sourceTool?.input?.production_id) ??
-    outputValue(sourceTool?.output, "production_id")
+  const video = videoOwnership(part, sourceTool, ctx.toolsByAsset, metadata)
+  if (video.productionId) metadata.production_id = video.productionId
 
   return {
-    id: groupIdFor(part, artifactKind, sourceTool, { segmentId, productionId }),
+    id: groupIdFor(part, artifactKind, sourceTool, video),
     order,
     artifactKind,
     role: inferRole(part, artifactKind),
@@ -359,6 +383,36 @@ function buildArtifactEntry(
     sourceTool,
     part,
   }
+}
+
+function projectEvidence(evidence: ArtifactGroup[], results: ArtifactGroup[], showVerification: boolean) {
+  const computerEvidence = evidence.filter((group) => group.artifactKind === "computer_screenshot")
+  const verificationCandidate = showVerification
+    ? computerEvidence.at(-1)
+    : undefined
+  const seen = new Set(results.flatMap((group) => group.parts.flatMap(evidenceKeys)))
+  // A delivered asset can carry its fingerprint only on the evidence part,
+  // for example after share_file reattaches it by ID.
+  for (const group of evidence) {
+    for (const part of group.parts) {
+      if (part.asset_id && seen.has(`asset:${part.asset_id}`)) {
+        for (const key of evidenceKeys(part)) seen.add(key)
+      }
+    }
+  }
+  const uniqueEvidence = (group: ArtifactGroup) => {
+    const parts = group.parts.filter((part) => {
+      const keys = evidenceKeys(part)
+      const duplicate = keys.some((key) => seen.has(key))
+      for (const key of keys) seen.add(key)
+      return !duplicate
+    })
+    return parts.length ? { ...group, parts } : null
+  }
+  const verification = verificationCandidate ? uniqueEvidence(verificationCandidate) : null
+  const workEvidence = evidence.filter((group) => group !== verificationCandidate)
+    .map(uniqueEvidence).filter((group) => group !== null)
+  return { verification, workEvidence }
 }
 
 export function buildAssistantContentView(
@@ -390,6 +444,7 @@ export function buildAssistantContentView(
   const ctx: ArtifactContext = { toolsById, toolsByAsset, segmentRecords }
   const progress: WorkNarration[] = []
   const artifacts: ArtifactEntry[] = []
+  const positionedTools: Array<{ tool: ToolPart; order: number }> = []
   let order = 0
   // Rendering is a single ordered fold over heterogeneous persisted parts.
   messages.forEach((message, messageIndex) => {
@@ -397,7 +452,10 @@ export function buildAssistantContentView(
     const finalStep = messageIndex === finalIndex && !isToolStepFinish(message.finish)
     for (const part of message.parts) {
       order += 1
-      if (part.type === "tool") precedingTools.push(part)
+      if (part.type === "tool") {
+        precedingTools.push(part)
+        positionedTools.push({ tool: part, order })
+      }
       if (part.type === "text" && !(finalStep && part.channel !== "commentary") && part.text.trim()) {
         progress.push({ kind: "narration", id: part.id, order, text: part.text })
       }
@@ -423,12 +481,10 @@ export function buildAssistantContentView(
       return a.order - b.order
     })
 
-  // Computer-use produces one screenshot per action.  Keep checkpoints in
-  // the work log, but surface the last frame as final verification only when
-  // the turn has no richer deliverable of its own.
-  const computerEvidence = evidence.filter((group) => group.artifactKind === "computer_screenshot")
-  const verification = hasFinal && results.length === 0 ? (computerEvidence.at(-1) ?? null) : null
-  const workEvidence = verification ? evidence.filter((group) => group.id !== verification.id) : evidence
+  const productionResults = buildProductionResults(results, positionedTools, streaming)
+  const { verification, workEvidence } = projectEvidence(
+    evidence, results, hasFinal && !streaming && results.length === 0 && !productionResults.productions.length,
+  )
   const workEvents: WorkEvent[] = [...progress, ...workEvidence].sort((a, b) => a.order - b.order)
   const hasWork = progress.length > 0 || tools.length > 0 || groups.length > 0
   // A durable pause deliberately has no final prose. Preserve this meaning
@@ -440,6 +496,7 @@ export function buildAssistantContentView(
     progress,
     workEvents,
     resultGroups: results,
+    productionResults,
     verification,
     incomplete: !streaming && !hasFinal && hasWork && !suspended,
     awaitingInput: suspended,

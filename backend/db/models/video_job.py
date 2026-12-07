@@ -47,6 +47,7 @@ class VideoJob(Base):
 
     __table_args__ = (
         UniqueConstraint("user_id", "kind", "idempotency_key", name="uq_video_jobs_idempotency"),
+        Index("ix_video_jobs_output_asset", "output_asset_id"),
         Index("ix_video_jobs_user_created", "user_id", "created_at"),
         Index("ix_video_jobs_status_updated", "status", "updated_at"),
         Index("ix_video_jobs_provider_task", "provider_task_id"),

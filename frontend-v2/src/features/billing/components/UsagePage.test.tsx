@@ -6,13 +6,20 @@ import { I18nextProvider } from "react-i18next"
 import i18n from "@/shared/i18n"
 import { useAuthStore } from "@/shared/api/auth-store"
 import { useWorkspaceStore } from "@/shared/api/workspace-store"
-import { http } from "@/shared/api/http"
+import { ApiError, http } from "@/shared/api/http"
 import { UsagePage } from "./UsagePage"
 import { CreditTopUp } from "./CreditTopUp"
 import { PaymentHistory } from "./PaymentHistory"
+import { PurchasePage } from "./PurchasePage"
+import { WorkspaceCreditStatus } from "./WorkspaceCreditStatus"
 import { useCreditBalance } from "@/shared/api/billing"
+import { gptQuotaExhausted } from "@/shared/ui/GptQuotaStatus"
+import { useToastStore } from "@/shared/ui/Toast"
 
-vi.mock("@/shared/api/http", () => ({ http: { get: vi.fn(), post: vi.fn() } }))
+vi.mock("@/shared/api/http", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api/http")>()),
+  http: { get: vi.fn(), post: vi.fn() },
+}))
 const redirect = vi.hoisted(() => vi.fn())
 vi.mock("../hooks/useCheckoutRedirect", () => ({
   useCheckoutRedirect: () => async (prepare: () => Promise<unknown>) => {
@@ -29,7 +36,7 @@ function BalanceProbe() {
   const balance = useCreditBalance()
   return <output>{`余额：${balance.data?.balance ?? "—"}`}</output>
 }
-function mount(element = <UsagePage />) {
+function mount(element = <UsagePage />, location = "/") {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
@@ -37,7 +44,7 @@ function mount(element = <UsagePage />) {
   return render(
     <QueryClientProvider client={client}>
       <I18nextProvider i18n={i18n}>
-        <MemoryRouter>{element}</MemoryRouter>
+        <MemoryRouter initialEntries={[location]}>{element}</MemoryRouter>
       </I18nextProvider>
     </QueryClientProvider>,
   )
@@ -86,6 +93,156 @@ afterEach(() => {
   clients.splice(0).forEach((client) => client.clear())
   vi.resetAllMocks()
   useWorkspaceStore.setState({ currentId: null })
+  useToastStore.getState().clear()
+  localStorage.clear()
+})
+
+describe("video credits and GPT quota", () => {
+  it("shows the video balance and percentage, and warns only once per weekly period", async () => {
+    const reset = new Date(Date.now() + 86_400_000).toISOString()
+    const balance = { workspace_id: "workspace", balance: "6600", mode: "enforce",
+      gpt_quota: { used_percent: 80, reset_at: reset } }
+    vi.mocked(http.get).mockResolvedValue(balance)
+    mount(<WorkspaceCreditStatus />)
+    expect(await screen.findByText("视频积分 6,600")).toBeTruthy()
+    expect(await screen.findByText("本周 GPT 已用 80%")).toBeTruthy()
+    await waitFor(() => expect(useToastStore.getState().items).toHaveLength(1))
+    useToastStore.getState().clear()
+
+    const cache = clients.at(-1)!
+    const key = ["billing", "user", "workspace", "balance"]
+    act(() => cache.setQueryData(key, { ...balance, gpt_quota: { used_percent: 93, reset_at: reset } }))
+    expect(await screen.findByText("本周 GPT 已用 93%")).toBeTruthy()
+    expect(useToastStore.getState().items).toHaveLength(0)
+
+    const nextReset = new Date(Date.now() + 8 * 86_400_000).toISOString()
+    act(() => cache.setQueryData(key, { ...balance, gpt_quota: { used_percent: 100, reset_at: nextReset } }))
+    expect(await screen.findByText(/额度已用完，北京时间 .+ 恢复/)).toBeTruthy()
+    expect(gptQuotaExhausted({ used_percent: 100, reset_at: nextReset }, "enforce")).toBe(true)
+    expect(gptQuotaExhausted({ used_percent: 100, reset_at: nextReset }, "shadow")).toBe(false)
+    expect(gptQuotaExhausted({ used_percent: 100, reset_at: "2001-01-01T00:00:00Z" }, "enforce")).toBe(false)
+  })
+
+  it("keeps the video balance visible with a legacy response that has no quota field", async () => {
+    vi.mocked(http.get).mockResolvedValue({ workspace_id: "workspace", balance: "5", mode: "shadow" })
+    mount(<WorkspaceCreditStatus />)
+    expect(await screen.findByText("视频积分 5")).toBeTruthy()
+    expect(screen.queryByText(/GPT/)).toBeNull()
+  })
+
+  it("renders the weekly balance in Vietnamese", async () => {
+    await i18n.changeLanguage("vi-VN")
+    vi.mocked(http.get).mockResolvedValue({ workspace_id: "workspace", balance: "6600", mode: "enforce",
+      gpt_quota: { used_percent: 38, reset_at: new Date(Date.now() + 86_400_000).toISOString() } })
+    mount(<WorkspaceCreditStatus />)
+    expect(await screen.findByText("Đã dùng 38% hạn mức GPT tuần này")).toBeTruthy()
+    expect(screen.getByText(/Đặt lại lúc .+ theo giờ Bắc Kinh/)).toBeTruthy()
+  })
+})
+
+it("only sells the two monthly plans and shows the one-time free grants", async () => {
+  const plans = {
+    version: "bossip-reseller", currency: "CNY",
+    plans: [
+      { id: "free", prices_fen: { monthly: 0 }, credits: "0", signup_gift_credits: "6600" },
+      { id: "pro", prices_fen: { monthly: 49900 }, credits: "52500" },
+      { id: "max", prices_fen: { monthly: 99900 }, credits: "127000" },
+    ],
+    topup: { min_amount_fen: 100, max_amount_fen: 10000000, presets_fen: [1000], credits_per_yuan: "300" },
+  }
+  vi.mocked(http.get).mockImplementation(async (path) => {
+    if (path.endsWith("/plans")) return plans
+    if (path.endsWith("/subscription")) return { plan_id: "free", queued: [], can_manage: true, topup_allowed: false }
+    if (path.endsWith("/providers")) return { items: [{ id: "alipay", name: "支付宝" }] }
+    return { workspace_id: "workspace", balance: "6600", mode: "enforce" }
+  })
+  vi.mocked(http.post).mockResolvedValue({ id: "fixture-order", status: "pending" })
+  mount(<PurchasePage />)
+  const pro = await screen.findByRole("article", { name: "专业版" })
+  const max = await screen.findByRole("article", { name: "旗舰版" })
+  expect(within(pro).getByText("¥499")).toBeTruthy()
+  expect(within(max).getByText("¥999")).toBeTruthy()
+  expect(screen.getByText(/注册即领 6,600 视频积分/)).toBeTruthy()
+  expect(screen.getByText(/加赠 4,800 视频积分/)).toBeTruthy()
+  expect(screen.queryByText(/年付|1,999/)).toBeNull()
+  fireEvent.click(within(pro).getByRole("button", { name: "订购套餐" }))
+  await waitFor(() => expect(http.post).toHaveBeenCalledWith("/api/billing/orders", expect.objectContaining({
+    kind: "subscription", plan_id: "pro", cycle: "monthly", provider: "alipay",
+  }), expect.any(Object)))
+})
+
+it("prefills a subscription coupon and submits the quoted total", async () => {
+  vi.mocked(http.get).mockImplementation(async (path) => {
+    if (path.endsWith("/plans")) return { plans: [
+      { id: "pro", prices_fen: { monthly: 49900 }, credits: "52500" },
+      { id: "max", prices_fen: { monthly: 99900 }, credits: "127000" },
+    ], topup: { min_amount_fen: 100, max_amount_fen: 10000000, presets_fen: [1000], credits_per_yuan: "300" } }
+    if (path.endsWith("/subscription")) return { plan_id: "free", queued: [], can_manage: true, topup_allowed: false }
+    if (path.endsWith("/providers")) return { items: [{ id: "alipay", name: "支付宝" }] }
+    return { workspace_id: "workspace", balance: "6600", mode: "enforce" }
+  })
+  vi.mocked(http.post).mockImplementation(async (path, body) => {
+    if (path.endsWith("/quote")) {
+      if ((body as { plan_id: string }).plan_id === "max")
+        throw new ApiError(422, "RESELLER_COUPON_WRONG_PRODUCT", "Wrong plan")
+      return { amount_fen: 47405, list_price_fen: 49900 }
+    }
+    return { id: "paid-fixture", amount_fen: 47405, status: "pending" }
+  })
+  mount(<PurchasePage />, "/app/billing/purchase?coupon=save5")
+  expect((await screen.findByLabelText("套餐券码") as HTMLInputElement).value).toBe("save5")
+  const pro = await screen.findByRole("article", { name: "专业版" })
+  await within(pro).findByText("券后实付 ¥474.05")
+  expect(await screen.findByText("此券不适用于这个商品。")).toBeTruthy()
+  fireEvent.click(within(pro).getByRole("button", { name: "订购套餐" }))
+  await waitFor(() => expect(http.post).toHaveBeenCalledWith("/api/billing/orders", expect.objectContaining({
+    plan_id: "pro", coupon_code: "SAVE5", expected_amount_fen: 47405,
+  }), expect.any(Object)))
+})
+
+it("checks the entered top-up coupon and quotes from its face value", async () => {
+  vi.mocked(http.get).mockResolvedValue({ items: [{ id: "alipay", name: "支付宝" }] })
+  const rules = { min_amount_fen: 100, max_amount_fen: 10000000, presets_fen: [100000], credits_per_yuan: "300" }
+  vi.mocked(http.post).mockImplementation(async (path, body) => {
+    if (path.endsWith("/quote") && (body as { coupon_code: string }).coupon_code === "USED")
+      throw new ApiError(409, "RESELLER_COUPON_USED", "Used")
+    if (path.endsWith("/quote")) return { amount_fen: 80000, list_price_fen: 100000 }
+    return { id: "topup-fixture", amount_fen: 80000, status: "pending" }
+  })
+  mount(<CreditTopUp rules={rules} allowed canManage initialAmountFen={100000} />)
+  const coupon = await screen.findByLabelText("充值券码")
+  fireEvent.change(coupon, { target: { value: "USED" } })
+  expect(await screen.findByText("此券已使用。")).toBeTruthy()
+  fireEvent.change(coupon, { target: { value: "SAVE20" } })
+  await screen.findByText("券后实付 ¥800")
+  const checkoutButton = screen.getAllByRole("button").find((node) => (node as HTMLButtonElement).type === "submit")!
+  fireEvent.click(checkoutButton)
+  await waitFor(() => expect(http.post).toHaveBeenCalledWith("/api/billing/orders", expect.objectContaining({
+    amount_fen: 100000, coupon_code: "SAVE20", expected_amount_fen: 80000,
+  }), expect.any(Object)))
+})
+
+it("previews the immediate Max upgrade with no coupon and confirms its quoted price", async () => {
+  vi.mocked(http.get).mockImplementation(async (path) => {
+    if (path.endsWith("/plans")) return {
+      plans: [{ id: "max", prices_fen: { monthly: 99900 }, credits: "127000" }],
+      topup: { min_amount_fen: 100, max_amount_fen: 10000000, presets_fen: [1000], credits_per_yuan: "300" },
+    }
+    if (path.endsWith("/subscription")) return {
+      plan_id: "pro", queued: [], can_manage: true, topup_allowed: true, upgrade_to_max: true,
+    }
+    if (path.endsWith("/providers")) return { items: [{ id: "alipay", name: "支付宝" }] }
+    return { workspace_id: "workspace", balance: "52500", mode: "enforce" }
+  })
+  vi.mocked(http.post).mockImplementation(async (path) => path.endsWith("/quote")
+    ? { amount_fen: 66633, list_price_fen: 66633, upgrade: true }
+    : { id: "upgrade-fixture", status: "pending" })
+  mount(<PurchasePage />)
+  expect(await screen.findByText("立即升级实付 ¥666.33")).toBeTruthy()
+  fireEvent.click(await screen.findByRole("button", { name: "立即升级" }))
+  await waitFor(() => expect(http.post).toHaveBeenCalledWith("/api/billing/orders", expect.objectContaining({
+    plan_id: "max", cycle: "monthly", upgrade: true, expected_amount_fen: 66633,
+  }), expect.any(Object)))
 })
 
 describe("credit usage", () => {

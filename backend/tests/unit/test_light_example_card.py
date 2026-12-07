@@ -85,7 +85,7 @@ async def test_a_picture_is_read_with_the_recipe_beside_it(monkeypatch):
         return "data:image/jpeg;base64,AAAA"
     monkeypatch.setattr("light.example_look._picture", picture)
     monkeypatch.setattr("agent.llm.stream_llm", _stream(REPLY, seen))
-    monkeypatch.setattr(example_card, "card_model", lambda config: "openai/gpt-6.2-sol")
+    monkeypatch.setattr(example_card, "card_model", lambda: "openai/gpt-6.2-sol")
     row = await _example(entry_id="menu", notes="版式干净", recipe="Style: 暖色手绘\nLayout: 三栏",
                          outputs=[{"asset_id": "a1", "oss_key": "k/menu.png", "name": "menu.png", "mime": "image/png"}])
     result = await example_card.read(row, SimpleNamespace(user_id="u"))
@@ -93,7 +93,7 @@ async def test_a_picture_is_read_with_the_recipe_beside_it(monkeypatch):
     assert result["meta"] == {"model": "openai/gpt-6.2-sol", "kind": "image"}
     assert seen["system"] == [example_card.IMAGE_SYSTEM] and seen["message"]["_images"] == ["data:image/jpeg;base64,AAAA"]
     assert "Layout: 三栏" in seen["message"]["content"] and "版式干净" in seen["message"]["content"]
-    assert seen["kwargs"]["billing_kind"] == "example_card" and seen["kwargs"]["variant"] == "high"
+    assert seen["kwargs"]["billing_kind"] == "example_card" and seen["kwargs"]["variant"] == "medium"
 
 
 async def test_a_clip_is_read_from_its_frames_and_speech(monkeypatch):
@@ -105,7 +105,7 @@ async def test_a_clip_is_read_from_its_frames_and_speech(monkeypatch):
                 "frames": [(0.75, "data:f1"), (2.25, "data:f2"), (3.75, "data:f3")]}
     monkeypatch.setattr(example_card, "_clip", clip)
     monkeypatch.setattr("agent.llm.stream_llm", _stream(REPLY, seen))
-    monkeypatch.setattr(example_card, "card_model", lambda config: "openai/gpt-6.2-sol")
+    monkeypatch.setattr(example_card, "card_model", lambda: "openai/gpt-6.2-sol")
     row = await _example(entry_id="video", recipe="镜头一：门头",
                          outputs=[{"asset_id": "a1", "oss_key": "k/final.mp4", "name": "final.mp4", "mime": "video/mp4"}])
     result = await example_card.read(row, SimpleNamespace(user_id="u"))

@@ -31,6 +31,12 @@ class EffectReconciler(Protocol[_EffectInput, _EffectDecision]):
     async def reconcile(self, effect: _EffectInput) -> _EffectDecision: ...
 
 
+class FileDelivery(Protocol):
+    """Record a delivered file within the transaction that commits its assistant part."""
+
+    async def record_locked(self, db, session, part: dict) -> None: ...
+
+
 class TurnObserver(Protocol):
     """Delivery tier 1: after the caller's commit, in process, at most once.
 

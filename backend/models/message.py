@@ -8,13 +8,13 @@ from typing import Annotated, Any, Literal, Union
 from pydantic import AfterValidator, BaseModel, Field
 
 from core.identifier import ascending
-from core.markdown import valid_skill_name
+from core.markdown import canonical_skill_name, valid_skill_name
 
 
 def _selected_skills(names: list[str]) -> list[str]:
     if not all(valid_skill_name(name) for name in names):
         raise ValueError("Invalid Skill name")
-    return list(dict.fromkeys(names))
+    return list(dict.fromkeys(canonical_skill_name(name) for name in names))
 
 
 # Names selected by a human composer. The server resolves their contents and permissions.

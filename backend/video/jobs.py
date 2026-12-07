@@ -289,6 +289,17 @@ async def create_pending_job(
                 raise VideoRequestError("A production shot cannot be delivered before review and assembly.")
             if review:
                 request_data = {**request_data, "background_review": review}
+        watermark = None
+        intermediate = kind == "segment" and bool(production_id or segment_id or request_data.get("shot"))
+        if output_mime == "video/mp4" and not transient and not intermediate and ctx.workspace_id:
+            from assets.watermark import delivery_link, has_paid
+            from db.models.session import Session
+
+            partner_key = await db.scalar(select(Session.api_key_id).where(
+                Session.id == ctx.session_id, Session.workspace_id == ctx.workspace_id,
+            )) if ctx.session_id else None
+            if not partner_key and not await has_paid(db, ctx.workspace_id):
+                watermark = delivery_link(ctx.workspace_id, asset_id, key)
         asset = FileAsset(
             id=asset_id,
             user_id=ctx.user_id,
@@ -302,6 +313,7 @@ async def create_pending_job(
             status="pending",
             source="agent",
             transient=transient,
+            watermark=watermark,
             created_at=now,
         )
         job = VideoJob(
@@ -846,10 +858,19 @@ async def finalize_segment(
     try:
         if not asset:
             raise RuntimeError("reserved output asset is missing")
-        size = await copy_provider_video_to_oss(
-            source_url, get_oss(), asset.oss_key, settings.max_provider_output_bytes,
-            **({"route": route} if private_comfyui else {}),
-        )
+        from assets.watermark import publish_video
+
+        oss = get_oss()
+        watermark = getattr(asset, "watermark", None)
+        output_key = watermark["original_key"] if watermark else asset.oss_key
+        original = await oss.head(output_key) if watermark else None
+        if not original or not original.get("size"):
+            size = await copy_provider_video_to_oss(
+                source_url, oss, output_key, settings.max_provider_output_bytes,
+                **({"route": route} if private_comfyui else {}),
+            )
+        if watermark:
+            size = await publish_video(oss, watermark, settings.max_provider_output_bytes)
     except Exception as exc:
         if persist_guard is not None:
             await persist_guard()

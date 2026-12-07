@@ -13,6 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from billing.gpt_quota import GPTQuotaExceeded
 from tool.framework.tool import ToolContext, ToolResult, define_tool
 from trends import service as trends_service
 from trends.sources import AUTO_ORDER, SOURCES, get_source
@@ -151,6 +152,9 @@ async def execute(args: HotTrendsArgs, ctx: ToolContext) -> ToolResult:
         if args.action == "resolve":
             return await _resolve(args, ctx)
         return await _list(args, ctx)
+    except GPTQuotaExceeded as exc:
+        return ToolResult(title="Hot trends refused", output=str(exc),
+                          metadata={"refused": True, "code": exc.code, "reset_at": exc.reset_at})
     except trends_service.TrendsRefusal as exc:
         return ToolResult(title="Hot trends refused", output=str(exc), metadata={"refused": True})
     except KeyError as exc:
@@ -168,7 +172,7 @@ Optional board / window_hours / category (热点宝 only; labels from `sources`)
 热点宝 items already carry one (has_media_url=true); public items need this step.
 
 Collection runs in the workspace's cloud desktop browser and is cached per board per day for \
-everyone (cached=true costs nothing; a live collection reports credits=). Only titles, metrics \
+everyone (cached=true costs nothing; a live collection uses GPT quota). Only titles, metrics \
 and links are stored — never the videos. Failures and rate limits are reported, never retried silently."""
 
 hot_trends_tool = define_tool(

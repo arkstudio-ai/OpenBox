@@ -652,7 +652,8 @@ async def test_image_quote_admits_once_against_in_flight_spend(fenced_image_env,
         await ensure_period_allowance(db, account)
         account.balance = price if limiting == "balance" else price * 4
     if limiting == "session_cap":
-        await credit_cap.set_cap(ctx.session_id, price)
+        from billing.denomination import video_ratio
+        await credit_cap.set_cap(ctx.session_id, price / video_ratio())
     accepted, release = asyncio.Event(), asyncio.Event()
     sends = []
     async def provider(*args, **kwargs):
@@ -664,7 +665,7 @@ async def test_image_quote_admits_once_against_in_flight_spend(fenced_image_env,
     first = asyncio.create_task(execute(ImageGenArgs(prompt="chair", n=2), ctx))
     try:
         await asyncio.wait_for(accepted.wait(), 5)
-        refused = await execute(ImageGenArgs(prompt="another chair"), context("different-quote"))
+        refused = await asyncio.wait_for(execute(ImageGenArgs(prompt="another chair"), context("different-quote")), 5)
         assert refused.metadata["failure_code"] == ("INSUFFICIENT_CREDITS" if limiting == "balance" else credit_cap.CODE)
         async with get_db_session() as db:
             assert await media.workspace_in_flight(db, ctx.workspace_id) == price

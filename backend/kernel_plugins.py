@@ -112,6 +112,7 @@ def _has_recovery_scanners(registry):
 REQUIRED = (
     ("the model meter that admits every model call by credit and meters it", "billing",
      lambda r: r.model_meter is not None),
+    ("completion reward evidence for committed file cards", "billing", lambda r: r.file_delivery is not None),
     ("the recovery of delivered image charges", "billing", _has("recovery_hooks", "billing.image_settlements")),
     ("the answer gate for priced plan confirmations", "billing", _has("answer_gates", "billing.plan_quote")),
     ("the Task hold check", "assistant", _has("hold_checks", "assistant.scheduling")),
@@ -174,6 +175,7 @@ REQUIRED = (
     ("the reasons a reply may be marked unhelpful", "assistant", lambda r: bool(r.reaction_reasons)),
     ("the desktop takeover card's answer", "tool.products", _has("answer_interpreters", "desktop_takeover")),
     ("the video model switch card", "video", lambda r: "video_model_switch" in r.card_kinds),
+    ("the media template save card", "light.prompt", lambda r: "media_template_save" in r.card_kinds),
     ("the example pick card", "light.prompt", lambda r: "light_example_pick" in r.card_kinds),
     ("user-selected Skill instructions", "tool.builtin", _has("history_projections", "skill.selected")),
     *_catalog_roles("skill", "tool.builtin", "the step's Skill directory",

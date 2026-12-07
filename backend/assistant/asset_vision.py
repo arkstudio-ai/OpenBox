@@ -8,9 +8,9 @@ from sqlalchemy import select
 from assistant.commands import _authority, command_digest
 from assistant.policy import AssistantError
 from assets.service import owned_ready_query
+from core.config import PRODUCT_CHAT_MODEL
 from db.base import get_db_session
 from db.models.file_asset import FileAsset
-from db.models.message import Message
 from db.models.project import Project
 
 MAX_BYTES = 10 * 1024 * 1024
@@ -89,19 +89,12 @@ async def observation_sources(ctx, *, asset_id=None, asset_ids=None):
 async def describe(ctx, *, asset_id=None, asset_ids=None, question):
     ids = _image_ids(asset_id, asset_ids)
     async with get_db_session() as db:
-        main, rows = await _load_images(db, ctx, ids)
+        _, rows = await _load_images(db, ctx, ids)
         source_refs = _source_refs(ctx, ids, rows)
         images = [(aid, rows[aid].oss_key, rows[aid].mime, rows[aid].name) for aid in ids]
-        message = await db.get(Message, getattr(ctx, "message_id", "")) if getattr(ctx, "message_id", "") else None
-        # Use the selected turn model, including a voice override, rather than
-        # silently dispatching image inspection to another default provider.
-        model = ((message.model_id or message.model) if message and message.session_id == main.id and message.user_id == ctx.user_id
-                 else None) or main.model
     from core.oss import get_oss
-    from core.config import get_config
-    from agent.model.resolve import resolve
     from agent.vision import supports_vision
-    model, _ = resolve(model, get_config(), context="assistant image inspection")
+    model = PRODUCT_CHAT_MODEL
     if not supports_vision(model):
         raise AssistantError(503, "ASSISTANT_VISION_UNAVAILABLE", "The assistant model cannot inspect pictures; do not guess their contents")
     data = []
@@ -121,10 +114,9 @@ async def describe(ctx, *, asset_id=None, asset_ids=None, question):
         raise
     except Exception as exc:
         raise AssistantError(503, "ASSISTANT_IMAGE_UNAVAILABLE", "Image could not be read; do not guess its contents") from exc
-    from agent.model.llm import reasoning_profile, stream_llm
+    from agent.model.llm import stream_llm, vision_reasoning_variant
     from agent.model.gateway import GatewayTimeout
-    variants = reasoning_profile(model).variants
-    variant = next((value for value in ("none", "off", "low") if value in variants), None)
+    variant = vision_reasoning_variant(model)
     instruction = ("Describe the supplied image's visible contents for a user choosing video material. "
         "Answer naturally in their language, leading with visible details relevant to their question and expanding as needed. "
         "State uncertainty and avoid invented identity or details. "
@@ -136,7 +128,7 @@ async def describe(ctx, *, asset_id=None, asset_ids=None, question):
         async with asyncio.timeout(60):
             async with aclosing(stream_llm(None, [instruction], [{"role": "user", "content": question,
                     "_images": data}], {}, model, ctx, billing_kind="chat", variant=variant,
-                    max_output_tokens=1000)) as stream:
+                    max_output_tokens=1000, visual_inspection=True)) as stream:
                 async for event in stream:
                     if event["type"] == "text_delta":
                         pieces.append(event["text"])

@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import delete, update, text
 
 from billing import payments, service, subscriptions
+from billing.denomination import video_ratio
 from billing.plans import plan_catalog
 from billing.providers import PaidReceipt
 from db.base import get_db_session
@@ -70,12 +71,14 @@ async def account(monkeypatch):
 async def order_for(account, *, kind="subscription", paid=True):
     plan = plan_catalog().plan("pro")
     amount_fen = plan.prices_fen["monthly"] if kind == "subscription" else 49900
+    ratio = video_ratio()
+    credits = plan.video_allowance(ratio) if kind == "subscription" else amount_fen * ratio / 100
     order_id = uuid4().hex
     async with get_db_session() as db:
         db.add(PaymentOrder(id=order_id, workspace_id=account.workspace_id, user_id=account.user_id,
             provider="test", request_key=uuid4().hex, amount_fen=amount_fen, currency="CNY", kind=kind,
             product={"plan": plan.model_dump(mode="json"), "cycle": "monthly"} if kind == "subscription" else None,
-            credits=plan.credits, status="pending", created_at=account.clock[0]))
+            credits=credits, credits_per_cny=ratio, status="pending", created_at=account.clock[0]))
     receipt = PaidReceipt(order_id=order_id, payment_id=uuid4().hex, amount_fen=amount_fen, currency="CNY", status="paid")
     if paid:
         await payments.settle_payment("test", receipt)
@@ -168,7 +171,7 @@ async def test_expired_member_with_credits_renews_original_fleet_desktop(account
     # The fleet's prepaid period is independent of the app membership.
     account.remote["desktop"]["expired_time"] = (account.clock[0] + timedelta(days=31)).isoformat()
     async with get_db_session() as db:
-        (await db.get(CreditBalance, account.workspace_id)).balance = Decimal("2091")
+        (await db.get(CreditBalance, (account.workspace_id, "video"))).balance = Decimal("2091")
         (await db.get(DesktopActivation, account.workspace_id)).attempts = 22758
     assert await worker.process(account.workspace_id)
     assert (await job_for(account)).attempts == 0

@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator
 from auth.middleware import get_current_user
 from auth.workspace import get_workspace
 from auth.quota import check_session_quota, check_concurrent_agents
-from core.config import get_config
+from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, get_config
 from session import session as session_mod
 from models.message import SelectedSkills, SessionStatus
 from assistant.steering import ExpectedRun
@@ -22,10 +22,6 @@ _background_tasks = set()  # prevent GC of background tasks
 router = APIRouter(dependencies=[Depends(get_workspace)])
 
 _ACTIVE_SESSION_STATUSES = {SessionStatus.BUSY, SessionStatus.COMPACTING}
-ReasoningVariant = Annotated[
-    str,
-    StringConstraints(strip_whitespace=True, min_length=1, max_length=32),
-]
 
 
 class CreateSessionBody(BaseModel):
@@ -33,7 +29,7 @@ class CreateSessionBody(BaseModel):
     video_model: str = Field(default="", max_length=160)
     video_resolution: str = Field(default="", max_length=16)
     agent: str = "build"
-    variant: ReasoningVariant | None = None
+    variant: str | None = None
     title: str | None = None
     #: Project the session runs in. Accepts an id or a slug; omitting it files
     #: the session under the user's default project.
@@ -53,7 +49,7 @@ class PromptBody(BaseModel):
     video_resolution: str | None = None
     #: Omitted keeps the conversation selection; explicit null clears it and
     #: returns to the selected model's advertised default.
-    variant: ReasoningVariant | None = None
+    variant: str | None = None
     voice_asset_id: str | None = Field(default=None, min_length=1, max_length=64)
     client_message_id: str | None = Field(default=None, max_length=64)
     #: Omission preserves main's send contract (new sends preempt). Explicit
@@ -109,7 +105,7 @@ class UpdateSessionBody(BaseModel):
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)] | None = None
     agent: str | None = None
     model: str | None = None
-    variant: ReasoningVariant | None = None
+    variant: str | None = None
     #: The video model this conversation generates with. Independent of
     #: `model`: segments snapshot it at submission, so a switch only reaches
     #: work not yet started.
@@ -204,24 +200,6 @@ async def _reserve_prompt_run(session_id: str, user_id: str, *, require_unlinked
             )
 
 
-async def _remember_model(session, requested: str | None, user_id: str) -> str:
-    """Settle on a model for this turn and keep it on the session.
-
-    Each conversation carries its own model, so reopening one restores what it
-    was last using instead of snapping back to the global default. A model the
-    deployment no longer offers is replaced here rather than at the provider,
-    where it returns an opaque "no channel for model X" that the retry layer
-    attempts five times before the turn fails.
-    """
-    from agent.model.resolve import resolve as resolve_model
-
-    chosen, _dropped = resolve_model(requested or session.model, get_config(),
-                                     context=f"session {session.id}")
-    if chosen and chosen != session.model:
-        await session_mod.update_session(session.id, model=chosen, user_id=user_id)
-    return chosen
-
-
 async def _remember_video_model(session, requested: str | None, user_id: str) -> None:
     """Keep the composer's video pick on the session.
 
@@ -251,74 +229,6 @@ async def _remember_video_resolution(session, requested: str | None, user_id: st
         await session_mod.update_session(session.id, video_resolution=value, user_id=user_id)
 
 
-def _resolve_prompt_model(session, requested: str | None) -> str:
-    """Resolve the queued turn without mutating a currently running Session."""
-    from agent.model.resolve import resolve as resolve_model
-
-    chosen, _dropped = resolve_model(
-        requested or session.model,
-        get_config(),
-        context=f"session {session.id} inbox",
-    )
-    return chosen
-
-
-async def _remember_variant(
-    session,
-    model_id: str,
-    requested: str | None,
-    *,
-    explicit: bool,
-    user_id: str,
-) -> str | None:
-    """Resolve the tri-state prompt field and persist future-turn selection.
-
-    Omitted inherits the conversation, explicit null clears it, and an
-    explicit value must be supported by the exact model route. A stale value
-    left by switching models is cleared instead of being sent to a different
-    provider family.
-    """
-
-    previous = getattr(session, "variant", None)
-    selected = requested if explicit else previous
-    if selected is not None:
-        try:
-            selected = _checked_variant(model_id, selected)
-        except HTTPException:
-            if explicit:
-                raise
-            selected = None
-    if selected != previous:
-        await session_mod.update_session(session.id, variant=selected, user_id=user_id)
-    return selected
-
-
-def _checked_variant(model_id: str, requested: str | None) -> str | None:
-    """Validate a reasoning choice against the exact configured model route."""
-    from agent.model.llm import validate_reasoning_variant
-
-    try:
-        return validate_reasoning_variant(model_id, requested)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-def _resolve_prompt_variant(session, body: PromptBody, model_id: str) -> str | None:
-    """Resolve tri-state reasoning without mutating a live Agent generation."""
-    explicit = "variant" in body.model_fields_set
-    selected = body.variant if explicit else getattr(session, "variant", None)
-    if selected is None:
-        return None
-    try:
-        return _checked_variant(model_id, selected)
-    except HTTPException:
-        # An explicit unsupported choice is a client error. An inherited value
-        # from a previous model is safely cleared for this queued turn.
-        if explicit:
-            raise
-        return None
-
-
 async def _accept_managed_prompt(session, body: PromptBody, user_id: str):
     from assistant.inputs import accept_session_input
     from assistant.policy import AssistantError
@@ -340,20 +250,6 @@ async def _accept_managed_prompt(session, body: PromptBody, user_id: str):
         raise HTTPException(409, str(exc)) from exc
     except (InboxAttachmentError, ValueError) as exc:
         raise HTTPException(400, str(exc)) from exc
-
-
-async def _prompt_chat_choice(db, owner, body: PromptBody):
-    pin = False
-    if owner.light_production:
-        from light.production import production_chat_choice
-
-        inherited, variant, _ = await production_chat_choice(db, owner, get_config())
-        pin = bool(body.model and (body.model_selected is True or
-                   (body.model_selected is None and body.model not in {owner.model, inherited})))
-        if not pin:
-            return inherited, variant, False
-    model = _resolve_prompt_model(owner, body.model)
-    return model, _resolve_prompt_variant(owner, body, model), pin
 
 
 async def _accept_prompt(session, body: PromptBody, user_id: str, *, check_quota: bool = False):
@@ -397,20 +293,15 @@ async def _accept_prompt(session, body: PromptBody, user_id: str, *, check_quota
                 await check_concurrent_agents(user_id, get_config(), db=db)
             if replace_active and existing is None:
                 reference["prompt_delivery"] = "replace"
-            chosen_model, variant, pin_model = await _prompt_chat_choice(db, owner, body)
             receipt = await accept_inbox_item_locked(
                 db, owner, delivery=body.delivery or "followup", prompt=body.text,
                 attachments=body.attachments or (), client_id=body.client_message_id, agent=body.agent or owner.agent,
-                model=chosen_model, variant=variant,
-                video_model=body.video_model if body.video_model is not None else owner.video_model,
+                model=PRODUCT_CHAT_MODEL, variant=PRODUCT_CHAT_VARIANT,
+                video_model=(body.video_model if body.video_model is not None else
+                             existing.video_model if existing is not None else owner.video_model),
                 video_resolution=body.video_resolution, output_format=body.format, voice_asset_id=body.voice_asset_id,
                 origin="human", origin_ref=reference,
             )
-            if pin_model and receipt.created:
-                from light.production import pinned_chat_form
-
-                owner.light_production = pinned_chat_form(owner.light_production, chosen_model)
-                owner.model, owner.variant = chosen_model, variant
     except AssistantError as exc:
         raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from exc
     except InboxIdempotencyConflict as exc:
@@ -562,14 +453,10 @@ async def create_session(
         raise HTTPException(409, "Use the fixed personal assistant entry point")
     config = get_config()
     await check_session_quota(user_id, config)
-    # Validate at birth so a retired model never gets stored in the first place.
-    from agent.model.resolve import resolve as resolve_model
-    model, _ = resolve_model(body.model, config, context="new session")
-    variant = _checked_variant(model, body.variant)
     session = await session_mod.create_session(
-        model=model,
+        model=PRODUCT_CHAT_MODEL,
         agent=body.agent,
-        variant=variant,
+        variant=PRODUCT_CHAT_VARIANT,
         video_model=body.video_model.strip(),
         video_resolution=body.video_resolution.strip(),
         title=body.title,
@@ -595,7 +482,8 @@ async def list_sessions(
     # The response model serializes these already validated instances once.
     # Converting the whole sidebar to dicts first forces another validation
     # pass over every conversation on each live refresh.
-    return sessions
+    return [session.model_copy(update={"model": PRODUCT_CHAT_MODEL, "variant": PRODUCT_CHAT_VARIANT})
+            for session in sessions]
 
 
 # Declared before /session/{session_id}, which would otherwise take "search" for an id.
@@ -651,11 +539,9 @@ async def get_session(session_id: str, current_user: dict = Depends(get_current_
         raise HTTPException(404, "Session not found")
     from project.workspace import get_project, workdir_for_session
     data = session.model_dump()
-    if session.light_production and session.user_id == user_id:
-        from db.base import get_db_session
-        from light.production import production_chat_choice
-        async with get_db_session() as db:
-            data["model"], data["variant"], data["chat_model_source"] = await production_chat_choice(db, session, get_config())
+    data.update(model=PRODUCT_CHAT_MODEL, variant=PRODUCT_CHAT_VARIANT)
+    if session.light_production:
+        data["chat_model_source"] = "platform"
     # The namespaced project directory this session's tools run in.
     # The files panel scopes its tree here rather than to the whole sandbox.
     data["directory"] = await workdir_for_session(session)
@@ -765,35 +651,17 @@ async def update_session(session_id: str, body: UpdateSessionBody, current_user:
     owner = agent_session_kind(body.agent)
     if (bound is not None and body.agent not in (None, bound)) or (owner is not None and owner.kind != current.kind):
         raise HTTPException(409, "The personal assistant profile cannot be changed through session settings")
-    updates = {k: v for k, v in body.model_dump().items() if v is not None}
-    target_model = updates.get("model") or current.model
-    if "variant" in body.model_fields_set:
-        # Keep explicit null: unlike the other optional PATCH fields it means
-        # "return to this model's default", not "leave unchanged".
-        updates["variant"] = _checked_variant(target_model, body.variant)
-    elif "model" in body.model_fields_set and current.variant is not None:
-        # A model switch cannot carry an adapter-owned value into a different
-        # family. Preserve it only when the new route advertises the same id.
-        try:
-            updates["variant"] = _checked_variant(target_model, current.variant)
-        except HTTPException:
-            updates["variant"] = None
-    from light.production_title import ENTRIES as PRODUCTION_ENTRIES
-
-    on_settings_locked = None
-    if "model" in updates and getattr(current, "light_production", None):
-        from light.production import pin_session_chat_selection
-
-        on_settings_locked = pin_session_chat_selection
-    session = await session_mod.update_session(
-        session_id, user_id=user_id,
-        manual_title="title" in updates and current.light_entry in PRODUCTION_ENTRIES,
-        on_settings_locked=on_settings_locked, **updates,
-    )
-    if not session:
-        raise HTTPException(404, "Session not found")
-    _announce_session_update(session, updates, user_id)
-    return session.model_dump()
+    updates = body.model_dump(exclude={"model", "variant"}, exclude_none=True)
+    if updates:
+        from light.production_title import ENTRIES
+        current = await session_mod.update_session(
+            session_id, user_id=user_id, manual_title="title" in updates and current.light_entry in ENTRIES,
+            **updates,
+        )
+        if not current:
+            raise HTTPException(404, "Session not found")
+        _announce_session_update(current, updates, user_id)
+    return {**current.model_dump(), "model": PRODUCT_CHAT_MODEL, "variant": PRODUCT_CHAT_VARIANT}
 
 
 def _announce_session_update(session, updates: dict, user_id: str) -> None:
@@ -1111,13 +979,15 @@ async def regenerate_message(
     if session.status not in _ACTIVE_SESSION_STATUSES:
         await check_concurrent_agents(user_id, config)
 
-    # Let the caller switch models on the way, so "it failed on this model"
-    # and "try it on another one" are a single action.
-    retry_model = await _remember_model(session, body.model if body else None, user_id)
     # Independent of the chat model: a retry may switch only the video model.
     if body:
-        await _remember_video_model(session, body.video_model, user_id)
-    if body:
+        from core.model_tiers import resolve_video_model_for_quality
+
+        requested = body.video_model
+        if body.video_resolution is not None:
+            requested = resolve_video_model_for_quality(config, requested if requested is not None else session.video_model,
+                                                        body.video_resolution)
+        await _remember_video_model(session, requested, user_id)
         await _remember_video_resolution(session, body.video_resolution, user_id)
     lease = await _reserve_prompt_run(session_id, user_id)
 
@@ -1128,7 +998,7 @@ async def regenerate_message(
             user_id=user_id,
             replacement_run_id=lease.run_id,
             replacement_generation=lease.generation,
-            retry_model=retry_model,
+            retry_model=PRODUCT_CHAT_MODEL,
         )
         if not last_user:
             raise HTTPException(404, "Nothing to regenerate: no prompt precedes that message")

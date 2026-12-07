@@ -302,7 +302,9 @@
       "titleActive": "Working",
       "titleDone": "Work log",
       "checkpoint": "Page checkpoint",
-      "omitted": "{{count}} repetitive process screenshots folded away"
+      "omitted": "{{count}} repetitive process screenshots folded away",
+      "captures": "Process captures",
+      "captureCount": "{{count}} captures"
     }
   },
   "final": {
@@ -323,7 +325,32 @@
     "transcript": "View transcript",
     "sttOk": "Speech QA passed",
     "sttReview": "Speech QA needs review",
-    "verification": "Final page state"
+    "verification": "Final page state",
+    "productionResults": "Video productions",
+    "productionCount": "{{count}} videos",
+    "productionNumber": "Video {{number}}",
+    "deliveryDetails": "Delivery details",
+    "materialDetails": "Material details",
+    "turnResults": "Turn outputs",
+    "viewResults": "View all",
+    "turnMaterials": "Production materials",
+    "materialCount": "{{count}} items",
+    "searchMaterials": "Search by name or segment",
+    "noMatches": "No matching materials",
+    "previousPage": "Previous",
+    "nextPage": "Next",
+    "productionStatus": {
+      "working": "In production",
+      "failed": "Production failed",
+      "materials": "Materials ready",
+      "delivered": "Final video delivered"
+    },
+    "filters": {
+      "all": "All",
+      "videos": "Videos",
+      "images": "Images",
+      "files": "Files"
+    }
   },
   "message": {
     "sentByAssistant": "Sent by {{name}}",

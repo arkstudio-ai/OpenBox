@@ -60,7 +60,7 @@ def resolve_quality(quality: str, config, resolution: str | None = None) -> tupl
                 f"resolution {requested!r} is not offered by quality {quality!r}; "
                 f"choose one of {', '.join(offered) or 'the tier default'}",
             )
-        return tier.model, requested
+        return tier.model_for(requested), requested
     if quality in ("fast", "low"):
         resolution = tier.resolution or (
             config.video_generation.default_resolution
@@ -71,4 +71,4 @@ def resolve_quality(quality: str, config, resolution: str | None = None) -> tupl
         resolution = FIXED_RESOLUTION
     else:
         resolution = tier.resolution or offered[-1]
-    return tier.model, resolution
+    return tier.model_for(resolution), resolution

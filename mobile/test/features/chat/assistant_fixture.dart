@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:bossip_mobile/features/billing/state/billing_providers.dart';
 import 'package:bossip_mobile/features/chat/api/assistant_api.dart';
 import 'package:bossip_mobile/features/chat/api/chat_api.dart';
 import 'package:bossip_mobile/features/chat/state/assistant_controller.dart';
@@ -12,6 +13,7 @@ import 'package:bossip_mobile/shared/api/containers_api.dart';
 import 'package:bossip_mobile/shared/api/providers.dart';
 import 'package:bossip_mobile/shared/i18n/i18n.dart';
 import 'package:bossip_mobile/shared/models/app_config.dart';
+import 'package:bossip_mobile/shared/models/billing.dart';
 import 'package:bossip_mobile/shared/models/message.dart';
 import 'package:bossip_mobile/shared/ws/ws_client.dart';
 import 'package:dio/dio.dart';
@@ -356,6 +358,13 @@ class Fixture {
     container = ProviderContainer(
       overrides: [
         prefsProvider.overrideWithValue(prefs),
+        billingBalanceProvider.overrideWith(
+          (ref) async => const CreditBalance(
+            workspaceId: 'workspace',
+            mode: 'off',
+            balance: '0',
+          ),
+        ),
         // The fixture's task finished two hours ago, which the real default
         // folds to one line; tests read the full card unless they ask for folding.
         if (!foldCards)

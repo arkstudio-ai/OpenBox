@@ -51,10 +51,10 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # stage once per call). Event appends now allocate their sequence inside INSERT,
 # and model reads check only the seed version on a warm log.
 BUDGET = {
-    ("baseline", "text"): (199, 54),
-    ("baseline", "tool"): (310, 92),
-    ("production", "text"): (238, 62),
-    ("production", "tool"): (350, 101),
+    ("baseline", "text"): (198, 54),
+    ("baseline", "tool"): (309, 92),
+    ("production", "text"): (237, 62),
+    ("production", "tool"): (349, 101),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2

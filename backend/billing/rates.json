@@ -1,7 +1,7 @@
 {
   "version": "2026-11-30.1",
   "verified_at": "2026-09-05",
-  "credits_per_cny": "1",
+  "credits_per_cny": "300",
   "usd_cny": "6.7787",
   "fx_date": "2026-09-04",
   "fx_source": "https://www.safe.gov.cn/AppStructured/hlw/RMBQuery.do",
@@ -358,7 +358,7 @@
     "deepseek-reasoner": "Official alias retired on 2026-07-24; configure the gateway's exact model mapping before charging."
   },
   "media": {
-    "_comment": "Per-output media prices. IMS cloud editing (视频剪辑, 中国内地), verified 2026-10-10 at https://help.aliyun.com/zh/ims/video-clip: cost is per output minute by the short side, 不足1分钟按1分钟计, 合成失败不扣费. Sale is per second (= cost/60 × 1.5, a 50% margin), billed in whole minutes like the cost so every job keeps the margin: `min_seconds`/`round_seconds` 60. 1 credit = 1 CNY.",
+    "_comment": "Per-output media prices. IMS cloud editing (视频剪辑, 中国内地), verified 2026-10-10 at https://help.aliyun.com/zh/ims/video-clip: cost is per output minute by the short side, 不足1分钟按1分钟计, 合成失败不扣费. Sale is per second (= cost/60 × 1.5, a 50% margin), billed in whole minutes like the cost so every job keeps the margin: `min_seconds`/`round_seconds` 60. Sale rates are in CNY.",
     "ims-compose-480p": {
       "vendor": "aliyun",
       "currency": "CNY",
@@ -656,7 +656,7 @@
       }
     },
     "image-gen": {
-      "_comment": "Image generation, credits per output image, by model with a default. per_image is a price, or a {resolution tier: price} map for models the provider prices by tier. The openai entries are placeholders from 4bb0d546:docs/BILLING_PLAN.md §2 (per_call 0.3); the RunningHub entries are official price-preview cost at 1 CNY = 1 credit, no margin (4bb0d546:docs/RUNNINGHUB_IMAGE_CHANNEL.md).",
+      "_comment": "Image generation, CNY per output image, by model with a default. per_image is a price, or a {resolution tier: price} map for models the provider prices by tier. The openai entries are placeholders from 4bb0d546:docs/BILLING_PLAN.md §2 (per_call 0.3); the RunningHub entries are official price-preview cost in CNY, no margin (4bb0d546:docs/RUNNINGHUB_IMAGE_CHANNEL.md).",
       "default": {
         "vendor": "openai",
         "currency": "CNY",
@@ -707,7 +707,7 @@
         "verified_at": "2026-11-16",
         "operations": ["text-to-image", "image-to-image"],
         "source": "https://docs.volcengine.com/docs/ark/model-pricing",
-        "verification": "Official list price at 1 CNY = 1 credit, no margin: an output image up to 2.61 megapixels is the 1k price, a larger one the 2k price (tool/image_volcengine.py picks the tier from the requested pixels). Ark also charges 0.02 CNY per input image after the first; that is not passed on. Paid runs 2026-11-16 (4bb0d546:docs/VOLCENGINE_IMAGE_CHANNEL.md) returned usage in output tokens (pixels / 256), not CNY."
+        "verification": "Official list price in CNY, no margin: an output image up to 2.61 megapixels is the 1k price, a larger one the 2k price (image/providers/volcengine.py picks the tier from the requested pixels). Ark also charges 0.02 CNY per input image after the first; that is not passed on. Paid runs 2026-11-16 (4bb0d546:docs/VOLCENGINE_IMAGE_CHANNEL.md) returned usage in output tokens (pixels / 256), not CNY."
       },
       "seedream-v5-pro": {
         "vendor": "runninghub",
@@ -721,7 +721,7 @@
       }
     },
     "stt": {
-      "_comment": "Speech-to-text, credits per minute of audio, 不足 1 分钟按 1 分钟计. Placeholder from 4bb0d546:docs/BILLING_PLAN.md §2 (fun-asr 0.05/min).",
+      "_comment": "Speech-to-text, CNY per minute of audio, 不足 1 分钟按 1 分钟计. Placeholder from 4bb0d546:docs/BILLING_PLAN.md §2 (fun-asr 0.05/min).",
       "fun-asr": {
         "vendor": "aliyun-dashscope",
         "currency": "CNY",
@@ -747,7 +747,7 @@
       }
     },
     "voice-realtime": {
-      "_comment": "Realtime voice calls with the personal assistant (backend/voice), credits per million tokens by modality, as Bailian bills them; a call is charged once at hang-up from the provider's usage (backend/billing/media.py settle_voice_call). Official list price, no margin yet. 1 credit = 1 CNY.",
+      "_comment": "Realtime voice calls with the personal assistant (backend/voice), CNY per million tokens by modality, as Bailian bills them; a call is charged once at hang-up from the provider's usage (backend/billing/media.py settle_voice_call). Official list price, no margin yet. Sale rates are in CNY.",
       "qwen-audio-3.1-realtime-plus": {
         "vendor": "aliyun-bailian",
         "currency": "CNY",

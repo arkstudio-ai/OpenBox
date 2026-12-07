@@ -79,11 +79,14 @@ def _create_current_schema(connection, *, missing_internal_column: str | None = 
     from db.models.cron import CronJob, CronRun
     CronJob.__table__.create(connection)
     CronRun.__table__.create(connection)
-    from db.models.billing import (BillingSubscription, CreditBalance, CreditLedger, ImageChargeReservation,
-                                   PaymentOrder, PaymentOrderRequest, UsageEvent)
-    for model in (CreditBalance, CreditLedger, PaymentOrder, UsageEvent, BillingSubscription, PaymentOrderRequest,
-                  ImageChargeReservation):
+    from db.models.billing import BillingCompletionDelivery, BillingRefund, ImageChargeReservation, BillingSubscription, CreditBalance, CreditLedger, PaymentOrder, PaymentOrderRequest, UsageEvent
+    from db.models.reseller import ResellerCommission, ResellerStatement, Reseller, ResellerCoupon, ResellerCouponRedemption, ResellerCustomer, ResellerCustomerReport, ResellerMember
+    for model in (Reseller, ResellerMember, ResellerCustomer, ResellerCustomerReport, ResellerCoupon):
         model.__table__.create(connection)
+    for model in (CreditBalance, CreditLedger, PaymentOrder, UsageEvent, BillingSubscription, PaymentOrderRequest,
+                  BillingCompletionDelivery, BillingRefund, ImageChargeReservation, ResellerCommission, ResellerStatement):
+        model.__table__.create(connection)
+    ResellerCouponRedemption.__table__.create(connection)
     connection.exec_driver_sql(
         "CREATE TABLE sessions (id VARCHAR PRIMARY KEY, tool_exposure_state TEXT, variant VARCHAR, "
         "quality VARCHAR, metadata TEXT, api_key_id VARCHAR, light_production TEXT)"
@@ -211,6 +214,35 @@ def test_desktop_upgrade_preserves_old_orders_and_is_repeatable():
     engine.dispose()
 
 
+def test_desktop_billing_meter_upgrade_preserves_legacy_rows():
+    from db.base import _upgrade_desktop_billing_meters
+
+    engine = sa.create_engine("sqlite:///:memory:")
+    with engine.begin() as connection:
+        connection.exec_driver_sql("CREATE TABLE workspaces (id TEXT PRIMARY KEY)")
+        connection.exec_driver_sql("INSERT INTO workspaces VALUES ('existing')")
+        connection.exec_driver_sql(
+            "CREATE TABLE credit_balances (workspace_id TEXT PRIMARY KEY, balance NUMERIC, updated_at DATETIME)"
+        )
+        connection.exec_driver_sql("INSERT INTO credit_balances VALUES ('existing', 25, '2026-12-06')")
+        for table in ("credit_ledger", "usage_events"):
+            connection.exec_driver_sql(
+                f"CREATE TABLE {table} (id TEXT PRIMARY KEY, workspace_id TEXT, created_at DATETIME)"
+            )
+            connection.exec_driver_sql(f"INSERT INTO {table} (id) VALUES ('existing')")
+        _upgrade_desktop_billing_meters(connection)
+        _upgrade_desktop_billing_meters(connection)
+        assert connection.exec_driver_sql("SELECT meter, balance, updated_at FROM credit_balances").one() == (
+            "video", 25, "2026-12-06",
+        )
+        for table in ("credit_ledger", "usage_events"):
+            assert connection.exec_driver_sql(f"SELECT id, meter FROM {table}").one() == ("existing", "video")
+        assert sa.inspect(connection).get_pk_constraint("credit_balances")["constrained_columns"] == [
+            "workspace_id", "meter",
+        ]
+    engine.dispose()
+
+
 def test_desktop_trace_context_upgrade_preserves_old_runs_and_is_repeatable():
     from db.base import _upgrade_desktop_trajectory_columns
     engine = sa.create_engine("sqlite:///:memory:")
@@ -237,4 +269,36 @@ def test_readiness_requires_trajectory_migration_columns(table, column):
                 connection.exec_driver_sql(f'DROP INDEX "{index["name"]}"')
         connection.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN {column}")
         assert _missing_readiness_schema(connection) == (f"{table}.{column}",)
+    engine.dispose()
+
+
+def test_desktop_upgrade_keeps_original_image_hold_currency_and_adds_media_columns():
+    from db.base import (Base, _upgrade_desktop_assistant_columns, _upgrade_desktop_media_admission)
+
+    engine = sa.create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        Base.metadata.create_all(conn)
+        conn.exec_driver_sql("ALTER TABLE image_charge_reservations DROP COLUMN credits_per_cny")
+        conn.exec_driver_sql("ALTER TABLE billing_refunds DROP COLUMN provider_confirmed_at")
+        conn.exec_driver_sql("ALTER TABLE media_template_editions DROP COLUMN source_workflow")
+        conn.exec_driver_sql("ALTER TABLE media_template_editions DROP COLUMN video_spec")
+        conn.exec_driver_sql("DROP INDEX ix_usage_session_admission")
+        conn.exec_driver_sql("ALTER TABLE usage_events DROP COLUMN media_admitted_at")
+        conn.exec_driver_sql("""
+            INSERT INTO image_charge_reservations
+                (key, workspace_id, user_id, session_id, first_asset_id, asset_ids, model,
+                 credits, price, created_at, check_after)
+            VALUES ('legacy', 'w', 'u', 's', 'a', '["a"]', 'm', 0.3, '{}',
+                    '2026-12-01', '2026-12-02')
+        """)
+        for _ in range(2):
+            _upgrade_desktop_assistant_columns(conn)
+            _upgrade_desktop_media_admission(conn)
+        assert conn.exec_driver_sql(
+            "SELECT credits, credits_per_cny, created_at FROM image_charge_reservations"
+        ).one() == (0.3, 1, "2026-12-01")
+        for table, required in (("usage_events", {"media_admitted_at"}),
+                                ("billing_refunds", {"provider_confirmed_at"}),
+                                ("media_template_editions", {"video_spec", "source_workflow"})):
+            assert required <= {col["name"] for col in sa.inspect(conn).get_columns(table)}
     engine.dispose()

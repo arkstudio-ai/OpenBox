@@ -145,8 +145,8 @@ async def test_same_board_same_day_is_collected_once_for_everyone(world, monkeyp
     monkeypatch.setattr(ts, "day_key", lambda when=None: fixed)
     a = await execute(HotTrendsArgs(source="douhot", board="video_all", window_hours=72, category="美食", limit=1), _ctx())
     assert a.title.startswith("Hot trends · 抖音热点宝 · 视频总榜")
-    assert a.metadata["cached"] is False and len(a.metadata["items"]) == 1 and a.metadata["credits"] == "0.2"
-    assert "credits=0.2" in a.output and world["runs"][-1]["summary"] == "hot_trends douhot video_all 72h 美食"
+    assert a.metadata["cached"] is False and len(a.metadata["items"]) == 1 and a.metadata["credits"] is None
+    assert "credits=" not in a.output and world["runs"][-1]["summary"] == "hot_trends douhot video_all 72h 美食"
     # another workspace, same key: served from the shared snapshot, no desktop run, nothing billed
     b = await execute(HotTrendsArgs(source="douhot", board="video_all", window_hours=72, category="美食", limit=5), _ctx())
     assert b.metadata["cached"] is True and b.metadata["snapshot_id"] == a.metadata["snapshot_id"]
@@ -158,6 +158,15 @@ async def test_same_board_same_day_is_collected_once_for_everyone(world, monkeyp
     world["value"] = DOUHOT_TOPIC
     d = await execute(HotTrendsArgs(source="douhot", board="topic"), _ctx())
     assert d.metadata["cached"] is False and d.metadata["items"][0]["kind"] == "topic" and len(world["runs"]) == 2
+
+
+async def test_unentitled_hot_trend_collection_stops_before_desktop_request(world, monkeypatch):
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    monkeypatch.setattr(ts, "day_key", lambda when=None: salt)
+    salt = "2026-09-10-" + uuid.uuid4().hex[:6]
+    result = await execute(HotTrendsArgs(source="douhot", board="video_all", window_hours=72), _ctx())
+    assert result.metadata == {"refused": True, "code": "GPT_QUOTA_EXHAUSTED", "reset_at": None}
+    assert world["runs"] == []
 
 
 async def test_auto_falls_back_to_public_when_douhot_is_not_bound(world, monkeypatch):

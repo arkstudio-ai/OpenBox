@@ -14,6 +14,7 @@ const AssistantRoute = lazy(() => import("@/routes/workspace/AssistantRoute"))
 const ChatRoute = lazy(() => import("@/routes/workspace/ChatRoute"))
 const SettingsRoute = lazy(() => import("@/routes/settings/SettingsRoute"))
 const BillingRoute = lazy(() => import("@/routes/billing/BillingRoute"))
+const ResellerRoute = lazy(() => import("@/routes/reseller/ResellerRoute"))
 const CronRoute = lazy(() => import("@/routes/cron/CronRoute"))
 const DesktopRoute = lazy(() => import("@/routes/desktop/DesktopRoute"))
 const ResourcesRoute = lazy(() => import("@/routes/resources/ResourcesRoute"))
@@ -33,6 +34,7 @@ const AdminAccountsRoute = lazy(() => import("@/routes/admin/AdminAccountsRoute"
 const AdminFleetRoute = lazy(() => import("@/routes/admin/AdminFleetRoute"))
 const AdminSkillsRoute = lazy(() => import("@/routes/admin/AdminSkillsRoute"))
 const AdminBillingRoute = lazy(() => import("@/routes/admin/AdminBillingRoute"))
+const AdminResellersRoute = lazy(() => import("@/routes/admin/AdminResellersRoute"))
 const AdminPricingRoute = lazy(() => import("@/routes/admin/AdminPricingRoute"))
 const AdminExamplesRoute = lazy(() => import("@/routes/admin/AdminExamplesRoute"))
 const AdminWorkspaceRoute = lazy(() => import("@/routes/admin/AdminWorkspaceRoute"))
@@ -88,6 +90,7 @@ export const router = createBrowserRouter([
           { path: routePatterns.assistant, element: <AssistantRoute /> },
           { path: routePatterns.settings, element: <SettingsRoute /> },
           { path: routePatterns.billing, element: <BillingRoute /> },
+          { path: routePatterns.reseller, element: <ResellerRoute /> },
           { path: routePatterns.desktop, element: <DesktopRoute /> },
           { path: routePatterns.cron, element: <CronRoute /> },
           { path: routePatterns.cronJob, element: <CronRoute /> },
@@ -121,6 +124,7 @@ export const router = createBrowserRouter([
               // so the file reads the way it resolves.
               { path: routePatterns.adminWorkspace, element: <AdminWorkspaceRoute /> },
               { path: routePatterns.adminBilling, element: <AdminBillingRoute /> },
+              { path: routePatterns.adminResellers, element: <AdminResellersRoute /> },
               { path: routePatterns.adminPricing, element: <AdminPricingRoute /> },
               { path: routePatterns.adminExamples, element: <AdminExamplesRoute /> },
               { path: routePatterns.adminTrajectories, element: <AdminTrajectoriesRoute /> },

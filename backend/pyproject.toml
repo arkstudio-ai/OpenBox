@@ -73,7 +73,7 @@ packages = [
     "agent", "api", "assistant", "blob", "bus", "command", "core", "mcp",
     "models", "permission", "project", "question", "sandbox",
     "session", "skill", "snapshot", "storage", "tool",
-    "db", "cache", "auth", "video", "billing", "notifications", "trajectory",
+    "db", "cache", "auth", "cron", "video", "billing", "reseller", "notifications", "trajectory",
 ]
 
 [tool.hatch.build.targets.wheel.force-include]

@@ -45,8 +45,8 @@ class Body(BaseModel):
 
 
 class EnsureBody(Body):
-    model: str = Field(default="", max_length=128)
-    variant: str | None = Field(default=None, max_length=32)
+    model: str = ""
+    variant: str | None = None
 
 
 class ScheduleCreateBody(CreateFields):
@@ -67,8 +67,8 @@ class InputBody(Body):
     text: str = Field(min_length=1, max_length=65536)
     attachment_ids: list[Identity] = Field(default_factory=list, max_length=32)
     delivery: Literal["followup"]
-    model: str | None = Field(default=None, min_length=1, max_length=128)
-    variant: str | None = Field(default=None, max_length=32)
+    model: str | None = None
+    variant: str | None = None
     video_model: str | None = Field(default=None, max_length=160)
     video_resolution: str | None = Field(default=None, max_length=16)
 
@@ -274,7 +274,7 @@ async def intro(body: IntroBody, current_user: dict = Depends(get_current_user))
 
 @router.post("/ensure")
 async def ensure(body: EnsureBody, current_user: dict = Depends(get_current_user)):
-    main = await service.ensure_main_session(**_actor(current_user), model=body.model, variant=body.variant)
+    main = await service.ensure_main_session(**_actor(current_user))
     return {"session_id": main.id, "kind": main.kind, "agent": main.agent}
 
 

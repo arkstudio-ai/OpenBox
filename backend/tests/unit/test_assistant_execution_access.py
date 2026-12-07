@@ -40,7 +40,7 @@ async def seed_term(workspace, *, active):
         db.add(BillingSubscription(id="fixture-plan", workspace_id=workspace,
             plan_id="max", cycle="monthly", plan={}, starts_at=at - timedelta(days=31),
             ends_at=at + timedelta(days=1) if active else at - timedelta(days=1)))
-        balance = await db.get(CreditBalance, workspace)
+        balance = await db.get(CreditBalance, (workspace, "video"))
         if balance:
             balance.balance = Decimal("2091")
         else:
@@ -67,7 +67,7 @@ async def test_expired_plan_with_credits_creates_no_task_or_command_on_repeated_
             assert await db.scalar(select(func.count()).select_from(model)) == 0
         assert await db.scalar(select(func.count()).select_from(Session)) == 1
         assert not (await db.get(FileAsset, "reference-image")).is_deleted
-        assert (await db.get(CreditBalance, workspace)).balance == Decimal("2091")
+        assert (await db.get(CreditBalance, (workspace, "video"))).balance == Decimal("2091")
     # Ordinary text work remains allowed under the existing product rule.
     assert (await accept_task_command(**kwargs))["state"] == "accepted"
 

@@ -39,7 +39,7 @@ LAYERS = {
     "kernel": "agent session question permission command snapshot",
     "exec+ext": "sandbox lsp mcp skill",
     "memory": "memory wiki_compiler",
-    "platform-services": "auth billing trajectory cron notifications project assets",
+    "platform-services": "auth billing trajectory cron notifications project assets reseller",
     "products": "assistant voice light image video platforms publish trends autopilot store",
     "interface": "api main kernel_plugins",
 }

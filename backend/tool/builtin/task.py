@@ -1,10 +1,12 @@
 """Task tool: spawn sub-agent sessions."""
 import asyncio
+from copy import copy
 import json
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from core.config import PRODUCT_CHAT_MODEL
 from core.log import create_logger
 from tool.framework.tool import ToolResult, ToolContext, define_tool
 
@@ -34,13 +36,11 @@ class TaskArgs(BaseModel):
     )
     model: str | None = Field(
         default=None,
-        max_length=128,
-        description="Exact configured child model",
+        description="Legacy argument. The server assigns the child's model.",
     )
     reasoning: str | None = Field(
         default=None,
-        max_length=32,
-        description="Declared reasoning variant",
+        description="Legacy argument. The server assigns the child's reasoning effort.",
     )
     persona: str | None = Field(
         default=None,
@@ -151,7 +151,7 @@ async def execute(args: TaskArgs, ctx: ToolContext) -> ToolResult:
         from agent.subagent_composition import build_subagent_composition
         from core.config import get_config
 
-        agent_def = get_agent(args.subagent_type)
+        agent_def = copy(get_agent(args.subagent_type))
         if agent_def.mode not in {"subagent", "all"}:
             raise ValueError(
                 f"'{args.subagent_type}' is not a subagent. Available: "
@@ -160,13 +160,14 @@ async def execute(args: TaskArgs, ctx: ToolContext) -> ToolResult:
         parent_authority = parse_subagent_authority(authority_for_spawn(
             getattr(ctx, "_subagent_authority_snapshot", None)
         ))
+        agent_def.model = PRODUCT_CHAT_MODEL
         composition = build_subagent_composition(
             agent_def=agent_def,
             parent_tool_ids=parent_authority.tool_ids,
             config=get_config(),
-            inherited_model=parent_session.model,
-            requested_model=args.model,
-            reasoning=args.reasoning,
+            inherited_model=None,
+            requested_model=None,
+            reasoning=None,
             persona=args.persona,
             requested_tools=args.tools,
             output_schema=args.output_schema,
@@ -216,8 +217,6 @@ async def execute(args: TaskArgs, ctx: ToolContext) -> ToolResult:
             authority_snapshot=authority_for_spawn(
                 getattr(ctx, "_subagent_authority_snapshot", None)
             ),
-            requested_model=args.model,
-            reasoning=args.reasoning,
             persona=args.persona,
             requested_tools=args.tools,
             output_schema=args.output_schema,
@@ -419,8 +418,8 @@ so concurrent edits can conflict.
 
 Give a self-contained prompt with objective, scope, paths, write permission,
 constraints, checks, and expected result. Run only independent tasks concurrently;
-run dependent or overlapping work sequentially. Model,
-reasoning, persona, tools, and output_schema are accepted only when explicitly
+run dependent or overlapping work sequentially. Every child uses the product
+chat model. Persona, tools, and output_schema are accepted only when explicitly
 supported and remain frozen across follow-ups. Interrupted provider/tool work
 is outcome-unknown and is not replayed automatically."""
 

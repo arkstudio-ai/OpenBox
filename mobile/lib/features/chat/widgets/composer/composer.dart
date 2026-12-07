@@ -12,11 +12,12 @@ import '../../../../shared/models/app_config.dart';
 import '../../../../shared/models/message_part.dart';
 import '../../../../shared/models/resource.dart';
 import '../../../../shared/models/session.dart';
+import '../../../billing/state/billing_providers.dart';
+import '../../../billing/widgets/credit_status.dart';
 import '../../api/mention_api.dart';
 import '../../state/chat_session_controller.dart';
 import '../../state/config_providers.dart';
 import '../../utils/mention.dart';
-import '../../utils/reasoning.dart';
 import '../ai_disclosure.dart';
 import 'attachment_strip.dart';
 import 'context_ring.dart';
@@ -111,6 +112,7 @@ class _ComposerState extends ConsumerState<Composer> {
       !widget.busy &&
       !_sending &&
       !_voiceMode &&
+      !_quotaBlocked &&
       !_uploading &&
       _controller.text.isEmpty &&
       _attachments.isEmpty &&
@@ -131,7 +133,13 @@ class _ComposerState extends ConsumerState<Composer> {
   static const _maxSelectedSkills = 32;
   bool _uploading = false;
 
+  bool get _quotaBlocked {
+    final balance = ref.read(billingBalanceProvider).valueOrNull;
+    return balance?.gptQuota?.exhausted(balance.mode) ?? false;
+  }
+
   bool get _canSend =>
+      !_quotaBlocked &&
       (_controller.text.trim().isNotEmpty ||
           _attachments.isNotEmpty ||
           _selectedSkills.isNotEmpty) &&
@@ -424,12 +432,12 @@ class _ComposerState extends ConsumerState<Composer> {
   }
 
   Future<void> _submit() async {
+    if (!_canSend) return;
     final skills = _selectedSkills.toList();
     var text = [
       for (final name in skills) '@skill:$name',
       _controller.text.trim(),
     ].join(' ').trim();
-    if ((text.isEmpty && _attachments.isEmpty) || _sending) return;
     // Files alone still make a request the assistant can read as one.
     if (widget.assistant && text.isEmpty) {
       text = ref
@@ -479,7 +487,7 @@ class _ComposerState extends ConsumerState<Composer> {
     final epoch = _suggestionEpoch;
     setState(() => _sending = true);
     try {
-      // Exactly the normal send path, with the current model/reasoning picks.
+      // A suggestion sends through the same path as typed text.
       await widget.onSend(item.prompt, const [], const []);
     } catch (_) {
       // The send path reports the error. Never overwrite a new draft or
@@ -499,20 +507,10 @@ class _ComposerState extends ConsumerState<Composer> {
     final t = context.tokens;
     final i18n = ref.watch(i18nProvider);
     final config = ref.watch(appConfigProvider).valueOrNull;
-    final pickedModel = ref.watch(pickedModelProvider(widget.sessionKey));
-
-    final modelId =
-        productChatChoice(
-          config,
-          picked: pickedModel,
-          sessionModel: widget.session?.model,
-        )?.model ??
-        activeModelId(
-          picked: pickedModel,
-          sessionModel: widget.session?.model,
-          defaultModel: config?.defaultModel,
-        );
-    final activeModel = config?.byId(modelId);
+    final activeModel = config?.byId(config.defaultModel);
+    final balance = ref.watch(billingBalanceProvider).valueOrNull;
+    final quota = balance?.gptQuota;
+    final quotaBlocked = quota?.exhausted(balance?.mode) ?? false;
 
     // The pill shows the pair, because the pair is what gets generated.
     final videoModels = config?.videoModels ?? const <VideoModelInfo>[];
@@ -539,31 +537,6 @@ class _ComposerState extends ConsumerState<Composer> {
       videoModel?.name ?? videoModelId,
       if (videoResolution.isNotEmpty) videoResolution,
     ].where((part) => part.isNotEmpty).join(' · ');
-    final reasoning = resolveReasoning(
-      model: activeModel,
-      sessionModel: widget.session?.model,
-      sessionVariant: widget.session?.variant,
-      pick: ref.watch(
-        pickedVariantProvider(reasoningKey(widget.sessionKey, modelId)),
-      ),
-    );
-    // With tiers declared, the pill names the tier and nothing about
-    // routing; the strength travels inside the tier. A choice outside the
-    // tiers (a pinned retired model, an admin's catalogue pick) still shows
-    // its real name rather than "custom".
-    final chatTiers = config?.modelTiers.chat ?? const <ChatTierRow>[];
-    final chatTier = config == null ? null : activeChatTier(config, modelId);
-    final modelLabel = chatTiers.isNotEmpty && chatTier != null
-        ? tierLabel(i18n, 'chat', chatTier)
-        : config?.modelTiers.productChat == true
-        ? i18n.t('chat:tier.chat.pick')
-        : [
-            activeModel?.name ?? (modelId.isEmpty ? '…' : modelId),
-            if (chatTiers.isEmpty && reasoning.variants.isNotEmpty)
-              reasoning.activeId == null
-                  ? i18n.t('chat:reasoning.default')
-                  : reasoningLevelLabel(i18n, reasoning.activeId!),
-          ].join(' · ');
     final videoTiers = config?.modelTiers.video ?? const <VideoTierRow>[];
     final productVideo = config?.modelTiers.productVideo == true;
     final videoTier = config == null
@@ -592,13 +565,14 @@ class _ComposerState extends ConsumerState<Composer> {
         ? null
         : ref.watch(runningContainerProvider).valueOrNull?.id;
     final mentionOpen = _trigger != null && _trigger!.key != _dismissedKey;
-    final voiceMode = _voiceMode && widget.voiceInput != null;
+    final voiceMode = !quotaBlocked && _voiceMode && widget.voiceInput != null;
     final voiceToggle = widget.voiceInput == null
         ? null
         : IconButton(
             key: const Key('voice-message-mode'),
             onPressed:
-                _sending ||
+                quotaBlocked ||
+                    _sending ||
                     _uploading ||
                     _attachments.isNotEmpty ||
                     _selectedSkills.isNotEmpty
@@ -631,6 +605,14 @@ class _ComposerState extends ConsumerState<Composer> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (quotaBlocked && quota != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: GptQuotaStatus(quota: quota, mode: balance?.mode),
+              ),
+            ),
           if (mentionOpen)
             MentionMenu(
               sections: _buildMentionSections(containerId),
@@ -744,26 +726,6 @@ class _ComposerState extends ConsumerState<Composer> {
                             ),
                             const SizedBox(width: 2),
                           ],
-                          if (!widget.assistant)
-                            _pill(
-                              t,
-                              label: modelLabel,
-                              icon: Icons.workspaces_outline,
-                              onTap: () =>
-                                  (chatTiers.isNotEmpty
-                                  ? showChatTierPicker
-                                  : showModelPicker)(
-                                    context,
-                                    ref,
-                                    sessionKey: widget.sessionKey,
-                                    currentModel: widget.session?.model,
-                                    currentVariant: widget.session?.variant,
-                                  ),
-                            ),
-                          // Beside the chat model on purpose, as on web: the
-                          // two are picked independently and someone setting up
-                          // a video turn expects both in one place. Hidden when
-                          // the deployment publishes no video models.
                           if ((productVideo && videoTiers.isNotEmpty) ||
                               (!productVideo &&
                                   videoModels.isNotEmpty &&
@@ -794,7 +756,7 @@ class _ComposerState extends ConsumerState<Composer> {
                               used: widget.session!.tokenUsage!.context,
                               limit: activeModel.contextLimit ?? 0,
                               compactionThreshold: activeModel.compaction
-                                  ?.thresholdFor(reasoning.activeId),
+                                  ?.thresholdFor('medium'),
                             ),
                           ],
                         ],

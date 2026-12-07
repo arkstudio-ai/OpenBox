@@ -9,6 +9,14 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 该手册说明目标盘点、执行服务补丁、视频技能同步、验收和回滚；须先完成旧桌面兼容更新，
 再发布依赖新回执的 Web 后端。手册不是生产已发布记录。
 
+## 2026-12-07 14:57 gw2 → `20261207-homepage-android-r2`（frontend）
+
+- 首页采用 [12 月 7 日设计稿](design/landing-redesign/README.md)的内容运营布局，接入三条线上剧情广告视频、两张图片模板和安卓下载区。首页代码在 `main@3685b41b`、`main@58abb583`。生产构建以 `78a80777` 的前端为基线，叠加本次首页和下载路由改动。
+- 正式签名包 BossIP Android 1.2.13（140）首次公开发布。专用 OSS 桶只对安装包与版本清单开放对象读取，官网通过 VPC 源站提供 [匿名下载](https://ai.bossipai.com.cn/api/downloads/android/BossIP-1.2.13-140.apk)。二维码固定指向 [官网安卓版下载区](https://ai.bossipai.com.cn/#download)。后续通过 [APK 发布脚本](../deploy/gw2/scripts/publish-android-apk.sh)上传新版并更新清单。
+- 前端切换前在回环候选实例验证静态资源与下载范围请求，并在发布锁下备份 Compose 配置和 RDS 业务库。只替换 frontend，切换期间出现过短时 502，最终所有现有服务均 healthy。
+- 公网 Chrome 实播三条样片、加载两张图片模板、检查二维码和下载安装入口。匿名下载整包 142,749,050 字节与正式签名包一致，SHA-256 为 `a22a11f774236ba007636a586e91e245d3ab24c9441475e1961c9dd642c97b57`。
+- 回滚时持有 `/opt/openbox/.deployment.lock`。恢复 `/opt/openbox/releases/20261207-homepage-android-r2/before-20261207T065448Z/docker-compose.override.yml`，再运行 `docker compose up -d --no-deps --timeout 70 frontend`。上一镜像为 `20261207-homepage-android`。
+
 ## 2026-11-29 01:46 gw2 → `20261129-hotfix-33b2dd48`（只发 backend），找回 19 日热修，修项目目录回收
 
 - 内容：分支 `hotfix/gw2-20261128`（`33b2dd48`），从线上正在跑的 `main@d395d1d7` 开出，只带紧急修复：① 项目目录回收只比对本台桌面所属工作区的项目，说不清归属就整轮跳过；回收站按移入时间算 14 天（原来按目录自己的修改时间，用户删的项目会在下一轮被永久删除）；② 19 日的四个热修，11-28 那次从 main 全量构建时丢了：云桌面磁盘满时给出明确提示并把准备记为失败、权限请求 300 秒过期、提示模型把中间文件放在 `$TMPDIR`、pip / npm 缓存放进任务临时目录（`container/cache_api.py`；这次只进镜像，桌面端 02:00–02:35 另行下发）；③ `memory.update` 对不存在的记忆返回 404；④ 英文、越南语推送标题缩到锁屏 24 字符以内，旧记录仍能翻译。这些修复随 PR #242 进过 main，PR #248 把内核重构移出 main 时一起撤掉，PR #256 单独合回：`main@2ac12010` 与 `33b2dd48` 逐文件一致。

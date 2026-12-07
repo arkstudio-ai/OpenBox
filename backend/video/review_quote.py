@@ -113,6 +113,25 @@ class VideoReviewQuote:
         row.continuation = {**row.continuation, "video_review": {**scope, "approved": True}}
 
 
+async def _released_slots(db, ctx, keys) -> set[str]:
+    """Approved slots whose attempt ended without a charge, so a technical retry may use them again.
+
+    The same rule as a direct ``:retry:N`` submission: the attempt failed or was
+    cancelled and its submission is not in doubt. An attempt that may have
+    reached the provider keeps its slot, so the approved price is never spent twice.
+    """
+    if not keys:
+        return set()
+    from db.models.video_job import VideoJob
+    from video.jobs import submission_unknown
+
+    jobs = (await db.scalars(select(VideoJob).where(
+        VideoJob.user_id == ctx.user_id, VideoJob.session_id == ctx.session_id,
+        VideoJob.idempotency_key.in_(keys)))).all()
+    return {job.idempotency_key for job in jobs
+            if job.status in {"failed", "cancelled"} and not submission_unknown(job)}
+
+
 async def admit_shot(db, ctx, *, key, model, request):
     """Consume a quoted shot in the same transaction that creates the billable job."""
     if not ctx.session_id or not ctx.message_id:
@@ -145,6 +164,7 @@ async def admit_shot(db, ctx, *, key, model, request):
     admitted = scope["admitted"]
     if key in admitted:
         return  # A concurrent retry of the same job resolves through the job's unique key.
-    if list(admitted.values()).count(duration) >= scope["seconds"].count(duration):
+    used = [slot for slot, seconds in admitted.items() if seconds == duration]
+    if len(used) - len(await _released_slots(db, ctx, used)) >= scope["seconds"].count(duration):
         raise VideoRequestError("All approved shots of this duration were submitted. Review any additional shots first.")
     checkpoint.continuation = {**checkpoint.continuation, "video_review": {**scope, "admitted": {**admitted, key: duration}}}

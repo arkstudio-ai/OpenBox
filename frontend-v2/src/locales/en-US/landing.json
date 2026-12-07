@@ -127,6 +127,15 @@
     "install": "Extract the ZIP and open the APK inside. For your first install, follow any permission prompts from Android.",
     "checksum": "View the APK SHA-256 checksum"
   },
+  "getApp": {
+    "title": "Get the App",
+    "titleSignedIn": "You're signed up. Get the App",
+    "body": "After installing, sign in with the same account. Your work and conversations are shared between the web and the App.",
+    "bodySignedIn": "Your account is {{account}}. Sign in to the App with it after installing. Your work and conversations are shared between the web and the App.",
+    "apple": "Only the Android package is available here. On an iPhone, use the web version for now.",
+    "plans": "Choose a plan",
+    "web": "Use the web version"
+  },
   "faq": {
     "title": "Before you get started",
     "items": [

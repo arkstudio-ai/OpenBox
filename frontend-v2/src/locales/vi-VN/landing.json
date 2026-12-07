@@ -127,6 +127,15 @@
     "install": "Giải nén ZIP rồi mở tệp APK bên trong. Khi cài lần đầu, hãy làm theo hướng dẫn cấp quyền của Android.",
     "checksum": "Xem mã kiểm tra SHA-256 của APK"
   },
+  "getApp": {
+    "title": "Tải ứng dụng",
+    "titleSignedIn": "Đăng ký xong rồi, hãy tải ứng dụng",
+    "body": "Sau khi cài đặt, hãy đăng nhập bằng cùng một tài khoản. Tác phẩm và cuộc trò chuyện được dùng chung giữa web và ứng dụng.",
+    "bodySignedIn": "Tài khoản của bạn là {{account}}. Sau khi cài đặt, hãy đăng nhập ứng dụng bằng tài khoản này. Tác phẩm và cuộc trò chuyện được dùng chung giữa web và ứng dụng.",
+    "apple": "Ở đây chỉ có gói cài đặt Android. Trên iPhone, tạm thời hãy dùng bản web.",
+    "plans": "Chọn gói",
+    "web": "Dùng bản web"
+  },
   "faq": {
     "title": "Trước khi bắt đầu",
     "items": [

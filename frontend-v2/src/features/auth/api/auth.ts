@@ -9,7 +9,7 @@ import { http } from "@/shared/api/http"
 import { useAuthStore } from "@/shared/api/auth-store"
 import { useAppearanceStore } from "@/shared/appearance/store"
 import { paths } from "@/shared/router/paths"
-import { stateReturnPath } from "@/shared/router/returnPath"
+import { authReturnPath } from "@/shared/router/returnPath"
 import type { AuthUser, UserPreferences } from "@/shared/types/api"
 import { takeReturnPath, type LogtoResult, type SsoScreen } from "@/features/auth/lib/logto"
 import { getLogtoConfig, getRegistrationEnabled, type LogtoConfig } from "@/shared/api/logto"
@@ -80,7 +80,7 @@ export function useSsoEntry(screen: SsoScreen = "sign_in") {
 export function useCompleteAuth() {
   const navigate = useNavigate()
   const location = useLocation()
-  const from = stateReturnPath(location.state)
+  const from = authReturnPath(location)
 
   return useCallback(
     async (result: AuthResponse | LogtoResult) => {

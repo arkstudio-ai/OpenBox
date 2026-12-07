@@ -71,6 +71,8 @@
     "subscription": "Mã ưu đãi gói dịch vụ",
     "topup": "Mã ưu đãi nạp điểm",
     "openApp": "Mở trang thanh toán trong ứng dụng",
+    "wechat": "Không thể thanh toán Alipay trong WeChat. Hãy nhấn “…” ở góc trên bên phải và chọn “Mở bằng trình duyệt”, hoặc thanh toán trong ứng dụng.",
+    "getApp": "Không mở được? Hãy tải ứng dụng trước",
     "invalid": "Nhập mã ưu đãi hợp lệ.",
     "checking": "Đang kiểm tra giá sau ưu đãi…",
     "total": "Thanh toán sau ưu đãi ¥{{amount}}",

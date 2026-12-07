@@ -4,6 +4,8 @@ export const paths = {
   login: "/login",
   register: "/register",
   ssoCallback: "/callback",
+  /** Where a referred customer lands after signing up: install the App, then sign in with the same account. */
+  getApp: "/get-app",
   invite: (token: string) => `/invite/${encodeURIComponent(token)}`,
   resellerInvitation: (token: string) => `/reseller-invitation/${encodeURIComponent(token)}`,
   app: "/app",

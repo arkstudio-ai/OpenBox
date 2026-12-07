@@ -13,6 +13,8 @@
   "referralCopied": "Referral link copied.",
   "referralManual": "Select and copy the referral link.",
   "referralExpiry": "Valid until {{date}}",
+  "paymentQr": "Customer scans to open the payment page",
+  "referralQr": "Customer scans to sign up",
   "expiringSoon": "Expires within 7 days",
   "customerExpiry": "Expires {{date}}",
   "title": "Reseller console",

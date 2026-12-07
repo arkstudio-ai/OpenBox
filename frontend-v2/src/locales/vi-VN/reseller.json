@@ -13,6 +13,8 @@
   "referralCopied": "Đã sao chép liên kết giới thiệu.",
   "referralManual": "Hãy chọn và sao chép liên kết giới thiệu.",
   "referralExpiry": "Có hiệu lực đến {{date}}",
+  "paymentQr": "Khách quét mã để mở trang thanh toán",
+  "referralQr": "Khách quét mã để đăng ký",
   "expiringSoon": "Hết hạn trong 7 ngày",
   "customerExpiry": "Hết hạn {{date}}",
   "title": "Quản lý nhà bán lại",

@@ -8,7 +8,9 @@ import { UserRow } from "@/features/workspace/components/UserRow"
 import { useAuthStore } from "@/shared/api/auth-store"
 import { ApiError, http, requestBlob } from "@/shared/api/http"
 import i18n from "@/shared/i18n"
+import QRCode from "qrcode"
 
+vi.mock("qrcode", () => ({ default: { toCanvas: vi.fn().mockResolvedValue(undefined) } }))
 vi.mock("@/shared/api/http", async (original) => ({
   ...(await original<typeof import("@/shared/api/http")>()),
   requestBlob: vi.fn(),
@@ -249,6 +251,8 @@ it("shows the sales workspace with an expiring customer and a capped payment cou
   )
   fireEvent.click(screen.getByRole("button", { name: "生成付款链接" }))
   expect(screen.getByRole("link", { name: "打开付款页" }).getAttribute("href")).toBe(checkout)
+  expect(screen.getByRole("img", { name: "让客户扫码打开付款页" })).toBeTruthy()
+  expect(vi.mocked(QRCode.toCanvas).mock.lastCall?.[1]).toBe(window.location.origin + checkout)
 })
 
 it("gives a salesperson a referral sign-up link to copy", async () => {
@@ -271,6 +275,8 @@ it("gives a salesperson a referral sign-up link to copy", async () => {
   expect((await referral.findByLabelText<HTMLInputElement>("推荐链接")).value).toBe(url)
   expect(http.post).toHaveBeenCalledWith("/api/reseller/referral", {})
   expect(referral.getByText(/有效期至/)).toBeTruthy()
+  expect(referral.getByRole("img", { name: "让客户扫码注册" })).toBeTruthy()
+  expect(vi.mocked(QRCode.toCanvas).mock.lastCall?.[1]).toBe(url)
   fireEvent.click(referral.getByRole("button", { name: "复制链接" }))
   expect(await referral.findByText("推荐链接已复制。")).toBeTruthy()
   expect(writeText).toHaveBeenCalledWith(url)

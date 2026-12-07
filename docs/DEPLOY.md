@@ -9,6 +9,13 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 该手册说明目标盘点、执行服务补丁、视频技能同步、验收和回滚；须先完成旧桌面兼容更新，
 再发布依赖新回执的 Web 后端。手册不是生产已发布记录。
 
+## 2026-12-07 16:34 gw2 → `20261207-template-review`（backend / frontend / Android）
+
+- `main@e4b5b780` 支持从原有模板草稿入口直接送审或确认试做后送审。管理员使用自己的试做会话，确认成品后可决定是否上架。
+- 生产镜像在当时运行的后端和前端镜像上叠加本次改动。RDS 从 `mw1a2b3c4d5e` 升至 `mt9c5e7f2a4b`，仓库中的分销迁移分支未在本次应用。切换按授权中止等待。第一次切换的探针误把需登录接口的 401 判为失败，自动回滚，随后改用公开样片探针重新发布。最终 backend 和 frontend 均 healthy，公网登录配置和样片接口回 200。
+- 定向回归通过后端 34 项、Web 6 项、Flutter 35 项。官网 [Android 1.2.15（142）](https://ai.bossipai.com.cn/#download) 已切到正式签名包，下载 ZIP 解出的 APK SHA-256 为 `592514644f702177d72d7740d10d0fbb66b8b49936e8c941fcd89137c00c5491`。
+- 备份位于 `/opt/openbox/releases/20261207-template-review/before-20261207T082441Z`。回滚时保留新增表和可空字段，后端使用认识新迁移版本的 `openbox-backend:20261207-template-review-rollback`，前端回到 `openbox-frontend-v2:20261207-android-oss-zip`。持发布锁逐个切换服务。
+
 ## 2026-12-07 15:33 gw2 → `20261207-android-oss-zip`（frontend）
 
 - `main@074ed256` 将官网安卓安装包切换为 [OSS 公网 ZIP 直下](https://bossip-app-releases-sh.oss-cn-shanghai.aliyuncs.com/android/BossIP-1.2.13-140.zip)。新 ZIP 链接和旧 APK 链接都返回 302，ECS 仅处理跳转和版本清单。解压后的 APK 与原签名包 SHA-256 一致。

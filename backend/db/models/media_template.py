@@ -56,6 +56,16 @@ class MediaTemplateTrial(Base):
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class MediaTemplateAdminTrial(Base):
+    __tablename__ = "media_template_admin_trials"
+    __table_args__ = (UniqueConstraint("session_id", "edition_id", name="uq_media_template_admin_trial_edition"),)
+
+    session_id: Mapped[str] = mapped_column(ForeignKey("sessions.id"), primary_key=True)
+    edition_id: Mapped[str] = mapped_column(ForeignKey("media_template_editions.id"), index=True)
+    output_asset_id: Mapped[str | None] = mapped_column(ForeignKey("file_assets.id"))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class MediaTemplateReview(Base):
     __tablename__ = "media_template_reviews"
     __table_args__ = (
@@ -63,12 +73,18 @@ class MediaTemplateReview(Base):
             ["trial_session_id", "edition_id"], ["media_template_trials.session_id", "media_template_trials.edition_id"],
             name="fk_media_template_reviews_trial",
         ),
+        ForeignKeyConstraint(
+            ["admin_trial_session_id", "edition_id"],
+            ["media_template_admin_trials.session_id", "media_template_admin_trials.edition_id"],
+            name="fk_media_template_reviews_admin_trial",
+        ),
         CheckConstraint("decision in ('listed', 'rejected', 'withdrawn')", name="ck_media_template_decision"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     edition_id: Mapped[str] = mapped_column(ForeignKey("media_template_editions.id"), index=True)
-    trial_session_id: Mapped[str] = mapped_column(String(64))
+    trial_session_id: Mapped[str | None] = mapped_column(String(64))
+    admin_trial_session_id: Mapped[str | None] = mapped_column(String(64))
     reviewer_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     decision: Mapped[str] = mapped_column(String(16))
     reason: Mapped[str] = mapped_column(Text)
@@ -85,7 +101,7 @@ class MediaTemplateSubmission(Base):
     )
 
     edition_id: Mapped[str] = mapped_column(ForeignKey("media_template_editions.id"), primary_key=True)
-    trial_session_id: Mapped[str] = mapped_column(String(64), unique=True)
+    trial_session_id: Mapped[str | None] = mapped_column(String(64), unique=True)
 
 
 class MediaTemplateImport(Base):

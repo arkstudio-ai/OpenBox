@@ -379,25 +379,32 @@ export function GuidedProduction({
   sessionId,
   edition,
   confirmed,
+  adminReview = false,
   onConfirm,
   onClose,
 }: {
   sessionId: string
   edition?: Template
   confirmed?: boolean
+  adminReview?: boolean
   onConfirm: () => void
   onClose: () => void
 }) {
-  const { tx } = useMediaText()
+  const { tx: t } = useMediaText()
   const scope = useMediaScope()
   const cache = useQueryClient()
   const get = useProduction(sessionId)
   const errorMessage = useApiErrorMessage()
   const confirm = useMutation({
     mutationFn: (outputId: string) =>
-      http.post(`${MEDIA}/${edition?.id}/confirm`, { session_id: sessionId, output_asset_id: outputId }),
+      http.post(`${MEDIA}${adminReview ? "/admin" : ""}/${edition?.id}/confirm`, {
+        session_id: sessionId,
+        output_asset_id: outputId,
+      }),
     onSuccess: async () => {
-      await cache.invalidateQueries({ queryKey: [...scope, "mine"] })
+      await cache.invalidateQueries({
+        queryKey: adminReview ? [...scope, "review", edition?.id] : [...scope, "mine"],
+      })
       onConfirm()
     },
   })
@@ -413,12 +420,12 @@ export function GuidedProduction({
   const task = get.data
   const working = task && ["working", "blocked", "review"].includes(task.status)
   return (
-    <Dialog open onClose={onClose} wide label={tx("guided")}>
-      <DialogTitle>{tx(edition ? "trialTitle" : "guided")}</DialogTitle>
+    <Dialog open onClose={onClose} wide label={t(adminReview ? "adminTrial" : "guided")}>
+      <DialogTitle>{t(adminReview ? "adminTrial" : edition ? "trialTitle" : "guided")}</DialogTitle>
       {task && (
         <DialogBody>{task.reference_example_id ? (edition?.title ?? task.title) : task.title}</DialogBody>
       )}
-      {get.isPending && <p role="status">{tx("loading")}</p>}
+      {get.isPending && <p role="status">{t("loading")}</p>}
       {get.error && (
         <p role="alert" className="text-dangerink">
           {errorMessage(get.error)}
@@ -436,7 +443,7 @@ export function GuidedProduction({
           <DialogActions>
             {task.template_script_review ? (
               <button className={primary} disabled={reopen.isPending} onClick={() => reopen.mutate(task)}>
-                {tx("reviewTemplateScript")}
+                {t("reviewTemplateScript")}
               </button>
             ) : edition ? (
               <button
@@ -444,24 +451,24 @@ export function GuidedProduction({
                 disabled={confirmed || confirm.isPending}
                 onClick={() => confirm.mutate(task.output!.id)}
               >
-                {tx(confirmed ? "confirmed" : "confirmTrial")}
+                {t(confirmed ? "confirmed" : "confirmTrial")}
               </button>
             ) : (
               <Link className={button} to={paths.chat(task.session_id)}>
-                {tx("openConversation")}
+                {t("openConversation")}
               </Link>
             )}
           </DialogActions>
         </>
       ) : working ? (
         <>
-          <p role="status">{tx(task.status === "review" ? "awaiting" : "working")}</p>
+          <p role="status">{t(task.status === "review" ? "awaiting" : "working")}</p>
           <DialogActions>
             <button className={button} onClick={() => void get.refetch()}>
-              {tx("refresh")}
+              {t("refresh")}
             </button>
             <Link className={button} to={paths.chat(task.session_id)}>
-              {tx("openConversation")}
+              {t("openConversation")}
             </Link>
           </DialogActions>
         </>

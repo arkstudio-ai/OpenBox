@@ -108,12 +108,12 @@ class LightApi {
 
   Future<void> submitTemplate(
     String editionId,
-    String sessionId,
-    String scene,
-  ) => _dio.post<void>(
+    String scene, {
+    String? sessionId,
+  }) => _dio.post<void>(
     '$_templates/$editionId/submit',
     data: {
-      'session_id': sessionId,
+      'session_id': ?sessionId,
       'scene': scene,
       'share_finished_preview': true,
     },

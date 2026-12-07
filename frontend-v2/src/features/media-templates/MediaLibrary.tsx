@@ -45,8 +45,8 @@ export function EntryTabs({ entry, onSelect }: { entry: Entry; onSelect: (entry:
   )
 }
 
-function SubmissionDialog({ row, trial, close }: { row: Template; trial: Trial; close: () => void }) {
-  const { tx } = useMediaText()
+function SubmissionDialog({ row, trial, close }: { row: Template; trial?: Trial; close: () => void }) {
+  const { tx: t } = useMediaText()
   const scope = useMediaScope()
   const cache = useQueryClient()
   const categories = useCategories()
@@ -56,7 +56,7 @@ function SubmissionDialog({ row, trial, close }: { row: Template; trial: Trial; 
   const submit = useMutation({
     mutationFn: () =>
       http.post(`${MEDIA}/${row.id}/submit`, {
-        session_id: trial.session_id,
+        ...(trial ? { session_id: trial.session_id } : {}),
         scene,
         share_finished_preview: true,
       }),
@@ -66,13 +66,13 @@ function SubmissionDialog({ row, trial, close }: { row: Template; trial: Trial; 
     },
   })
   return (
-    <Dialog open label={tx("submit")} onClose={submit.isPending ? () => {} : close}>
-      <DialogTitle>{tx("submit")}</DialogTitle>
-      <DialogBody>{tx("submitDescription")}</DialogBody>
+    <Dialog open label={t("submit")} onClose={submit.isPending ? () => {} : close}>
+      <DialogTitle>{t("submit")}</DialogTitle>
+      <DialogBody>{t(trial ? "submitDescription" : "submitWithoutTrial")}</DialogBody>
       <label className="mt-2 grid gap-1 text-sm">
-        {tx("category")}
+        {t("category")}
         <select className={field} value={scene} onChange={(event) => setScene(event.target.value)}>
-          <option value="">{tx("selectCategory")}</option>
+          <option value="">{t("selectCategory")}</option>
           {categories.data?.entries
             .find((entry) => entry.id === row.entry_id)
             ?.scenes.map((child) => (
@@ -89,7 +89,7 @@ function SubmissionDialog({ row, trial, close }: { row: Template; trial: Trial; 
           checked={allow}
           onChange={(event) => setAllow(event.target.checked)}
         />
-        {tx("consent")}
+        {t("consent")}
       </label>
       {(submit.error || categories.error) && (
         <p role="alert" className="text-dangerink text-sm">
@@ -98,7 +98,7 @@ function SubmissionDialog({ row, trial, close }: { row: Template; trial: Trial; 
       )}
       <DialogActions>
         <button type="button" className={button} disabled={submit.isPending} onClick={close}>
-          {tx("cancel")}
+          {t("cancel")}
         </button>
         <button
           type="button"
@@ -106,7 +106,7 @@ function SubmissionDialog({ row, trial, close }: { row: Template; trial: Trial; 
           disabled={!allow || !scene || submit.isPending}
           onClick={() => submit.mutate()}
         >
-          {tx("submit")}
+          {t("submit")}
         </button>
       </DialogActions>
     </Dialog>
@@ -124,7 +124,7 @@ export function MediaLibrary() {
   const [scene, setScene] = useState("")
   const [preview, setPreview] = useState<Template | null>(null)
   const [active, setActive] = useState<{ sessionId: string; editionId?: string } | null>(null)
-  const [submit, setSubmit] = useState<{ row: Template; trial: Trial } | null>(null)
+  const [submit, setSubmit] = useState<{ row: Template; trial?: Trial } | null>(null)
   const categories = useCategories()
   const children = categories.data?.entries.find((category) => category.id === entry)?.scenes ?? []
   const list = useQuery({
@@ -306,14 +306,11 @@ export function MediaLibrary() {
                           {tx(lastTrial ? "newTrial" : "startTrial")}
                         </button>
                       )}
-                      {row.status === "draft" &&
-                        row.source === "creator" &&
-                        row.can_trial !== false &&
-                        trial && (
-                          <button className={primary} onClick={() => setSubmit({ row, trial })}>
-                            {tx("submit")}
-                          </button>
-                        )}
+                      {row.status === "draft" && row.source === "creator" && row.can_trial !== false && (
+                        <button className={primary} onClick={() => setSubmit({ row, trial })}>
+                          {tx("submit")}
+                        </button>
+                      )}
                     </div>
                   </>
                 )}

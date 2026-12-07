@@ -16,7 +16,7 @@ from db.base import get_db_session
 from db.models.agent_inbox import AgentInboxItem
 from db.models.file_asset import FileAsset
 from db.models.light_example import LightExample
-from db.models.media_template import MediaTemplateEdition, MediaTemplateImport
+from db.models.media_template import MediaTemplateEdition, MediaTemplateImport, MediaTemplateReview
 from db.models.message import Message
 from db.models.notification import Notification
 from db.models.part import Part
@@ -81,13 +81,13 @@ async def scenario(monkeypatch, isolated_media_db):
     monkeypatch.setattr("light.media_source_cuts.detect", no_internal_cuts)
     monkeypatch.setattr(production, "schedule_inbox_wake", lambda *_args, **_kw: None)
     prefix = uuid4().hex[:10]
-    author, other, admin = (f"{prefix}_{label}" for label in ("owner", "buyer", "admin"))
+    author, other, admin, other_admin = (f"{prefix}_{label}" for label in ("owner", "buyer", "admin", "reviewer"))
     scopes = {key: {"user_id": key, "workspace_id": f"ws_{key}", "ui_language": "zh-CN"}
-              for key in (author, other, admin)}
+              for key in (author, other, admin, other_admin)}
     stamp = datetime.now(timezone.utc)
     async with get_db_session() as db:
         for key in scopes:
-            db.add(User(id=key, username=key, role="admin" if key == admin else "user",
+            db.add(User(id=key, username=key, role="admin" if key in {admin, other_admin} else "user",
                         created_at=stamp, updated_at=stamp))
         await db.flush()
         for key in scopes:
@@ -106,7 +106,7 @@ async def scenario(monkeypatch, isolated_media_db):
 
     def admin_only(request: Request):
         identity = authenticate(request)
-        if identity["user_id"] != admin:
+        if identity["user_id"] not in {admin, other_admin}:
             raise HTTPException(403)
         return identity
 
@@ -117,7 +117,8 @@ async def scenario(monkeypatch, isolated_media_db):
     app.dependency_overrides.update({get_current_user: authenticate, get_workspace: authenticate, live_admin: admin_only})
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://openbox.test") as client:
         client.headers["X-Test-User"] = author
-        yield SimpleNamespace(client=client, scopes=scopes, author=author, other=other, admin=admin, objects=objects)
+        yield SimpleNamespace(client=client, scopes=scopes, author=author, other=other,
+                              admin=admin, other_admin=other_admin, objects=objects)
 
 
 async def get_test_config(monkeypatch):
@@ -537,6 +538,34 @@ async def test_replace_product_checks_original_before_admitting_a_turn(scenario)
         assert original not in str((await db.get(MediaTemplateEdition, edition["id"])).video_spec)
 
 
+async def render_admin_trial(scenario, review, task, entry, mime):
+    client = scenario.client
+    admin = {"X-Test-User": scenario.admin}
+    session_id = task["session_id"]
+    url = f"/api/light/productions/{session_id}"
+    async with get_db_session() as db:
+        row = await db.get(Session, session_id)
+    assert row.user_id == scenario.admin
+    assert row.workspace_id == scenario.scopes[scenario.admin]["workspace_id"]
+    material = await asset(scenario, row, "video/mp4" if entry == "footage_edit" else "image/png", source="user")
+    fields = {"revision": task["revision"], "shop": "Reviewer shop", "asset_ids": [material]}
+    fields.update({"video": {"script": "Test a different product"}, "footage_edit": {},
+                   "menu": {"dishes": [{"name": "Reviewer noodles", "price": "7"}]},
+                   "poster": {"poster_title": "Reviewer poster"}}[entry])
+    edited = await client.patch(url, json=fields, headers=admin)
+    assert edited.status_code == 200, edited.text
+    render = await client.post(url + "/actions", headers=admin, json={
+        "revision": edited.json()["revision"], "action": "render", "request_id": uuid4().hex,
+    })
+    assert render.status_code == 200, render.text
+    assert (await client.post(review + "/decision", headers=admin, json={
+        "decision": "listed", "admin_trial_session_id": session_id,
+    })).status_code == 409
+    output = await asset(scenario, row, mime)
+    await deliver(scenario, row, output, mime, guided=True)
+    return {"session_id": session_id, "output_asset_id": output}
+
+
 async def test_retired_soda_template_is_hidden_but_saved_production_can_continue(scenario):
     client = scenario.client
     retired_id = "mtb_soda_story"
@@ -658,7 +687,18 @@ async def test_create_trial_review_and_reuse(scenario, entry, scene, mime):
     assert output in evidence.json()["trial_result"]["media_url"]
     assert "/preview." in evidence.json()["original"]["media_url"]
     assert (await client.post(review + "/decision", json={"decision": "rejected", "reason": ""}, headers=admin)).status_code == 422
-    approved = await client.post(review + "/decision", json={"decision": "listed"}, headers=admin)
+    assert (await client.post(review + "/decision", headers=admin, json={
+        "decision": "listed", "admin_trial_session_id": session_id,
+    })).status_code == 409
+    started = await client.post(review + "/trial", headers=admin)
+    assert started.status_code == 201, started.text
+    assert started.json()["reference_example_id"] == edition_id
+    admin_proof = await render_admin_trial(scenario, review, started.json(), entry, mime)
+    assert (await client.post(review + "/confirm", json=admin_proof, headers=admin)).status_code == 200
+    assert (await client.get(review, headers=admin)).json()["status"] == "pending"
+    approved = await client.post(review + "/decision", headers=admin, json={
+        "decision": "listed", "admin_trial_session_id": admin_proof["session_id"],
+    })
     assert approved.status_code == 200, approved.text
     shelf = await client.get(catalog, headers=other)
     published = next(item for item in shelf.json()["items"] if item["id"] == edition_id)
@@ -683,6 +723,66 @@ async def test_create_trial_review_and_reuse(scenario, entry, scene, mime):
             Notification.source_key.endswith(edition_id),
         ))).all()
         assert set(kinds) == {"media_template_pending", "media_template_review"}
+
+
+async def test_direct_submission_requires_the_current_reviewers_confirmed_trial(scenario):
+    client = scenario.client
+    admin = {"X-Test-User": scenario.admin}
+    second_admin = {"X-Test-User": scenario.other_admin}
+    scope = scenario.scopes[scenario.author]
+    pro = await create_session(user_id=scenario.author, workspace_id=scope["workspace_id"], title="Professional")
+    original = await asset(scenario, pro, "image/png")
+    await deliver(scenario, pro, original, "image/png", guided=False)
+    draft = media_templates.library.Draft(entry_id="poster", asset_id=original, title="Direct poster",
+                                         recipe="Keep the composition hierarchy while adapting the main content.")
+    edition = await media_templates.library.save(pro.user_id, pro.workspace_id, pro.id, draft)
+    edition_id = edition["id"]
+    author_url = f"/api/media-templates/{edition_id}"
+    review = f"/api/media-templates/admin/{edition_id}"
+    assert (await client.post(review + "/trial", headers=admin)).status_code == 404
+    assert (await client.post(review + "/trial")).status_code == 403
+    assert (await client.post(author_url + "/trial")).status_code == 201
+    assert (await client.post(author_url + "/submit", json={"scene": "opening"})).status_code == 422
+    submission = {"scene": "opening", "share_finished_preview": True}
+    assert (await client.post(author_url + "/submit", json={**submission, "scene": "invalid"})).status_code == 422
+    sent = await client.post(author_url + "/submit", json=submission)
+    assert sent.status_code == 200 and sent.json()["status"] == "pending", sent.text
+    assert (await client.post(author_url + "/submit", json=submission)).status_code == 200
+    detail = (await client.get(review, headers=admin)).json()
+    assert detail["original"]["media_url"] and detail["trial_session_id"] is None
+    assert detail["input"] is None and detail["materials"] == [] and detail["trial_result"] is None
+    assert detail["admin_trial"] is None
+
+    trial = await client.post(review + "/trial", headers=admin)
+    assert trial.status_code == 201, trial.text
+    proof = await render_admin_trial(scenario, review, trial.json(), "poster", "image/png")
+    decision = {"decision": "listed", "admin_trial_session_id": proof["session_id"]}
+    assert (await client.post(review + "/decision", headers=admin, json=decision)).status_code == 409
+    assert (await client.post(review + "/confirm", headers=second_admin, json=proof)).status_code == 409
+    assert (await client.post(review + "/confirm", headers=admin, json={**proof, "output_asset_id": original})).status_code == 409
+    confirmed = await client.post(review + "/confirm", headers=admin, json=proof)
+    assert confirmed.status_code == 200, confirmed.text
+    assert (await client.get(review, headers=second_admin)).json()["admin_trial"] is None
+    assert (await client.post(review + "/decision", headers=second_admin, json=decision)).status_code == 409
+    detail = (await client.get(review, headers=admin)).json()
+    assert detail["status"] == "pending" and detail["admin_trial"]["confirmed"] is True
+    assert (await client.get("/api/media-templates?entry_id=poster")).json()["items"] == []
+
+    second = await media_templates.library.save(pro.user_id, pro.workspace_id, pro.id,
+                                                draft.model_copy(update={"title": "Another poster"}))
+    second_url = f"/api/media-templates/{second['id']}"
+    assert (await client.post(second_url + "/submit", json=submission)).status_code == 200
+    second_review = f"/api/media-templates/admin/{second['id']}"
+    assert (await client.post(second_review + "/decision", headers=admin, json=decision)).status_code == 409
+    assert (await client.post(second_review + "/decision", headers=admin, json={
+        "decision": "rejected", "reason": "Needs changes",
+    })).status_code == 200
+
+    listed = await client.post(review + "/decision", headers=admin, json=decision)
+    assert listed.status_code == 200 and listed.json()["status"] == "listed", listed.text
+    async with get_db_session() as db:
+        record = await db.scalar(select(MediaTemplateReview).where(MediaTemplateReview.edition_id == edition_id))
+        assert record.trial_session_id is None and record.admin_trial_session_id == proof["session_id"]
 
 
 async def test_historical_examples_remain_classified_and_selectable(scenario):

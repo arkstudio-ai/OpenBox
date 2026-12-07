@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../features/app_update/android_update_widgets.dart';
 import '../features/auth/login_page.dart';
 import '../features/auth/register_page.dart';
 import '../features/billing/api/billing_api.dart';
@@ -158,7 +159,8 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: Paths.landing,
-        builder: (context, state) => const LandingPage(),
+        builder: (context, state) =>
+            const AndroidUpdatePrompt(child: LandingPage()),
       ),
       GoRoute(
         path: Paths.login,
@@ -175,7 +177,8 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: Paths.app,
-        builder: (context, state) => const _EmptyChatRoute(),
+        builder: (context, state) =>
+            const AndroidUpdatePrompt(child: _EmptyChatRoute()),
       ),
       // Light 模式 (docs `LIGHT_MODE_PLAN.md` §4.2): the four tabs and the
       // topic pages. Lives beside `/app`; `authRedirect` picks the home.

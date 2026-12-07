@@ -1,0 +1,10 @@
+{
+  "title": "发现新版本",
+  "body": "BossIP {{version}} 已发布，可前往官网下载最新版。",
+  "later": "稍后",
+  "download": "去下载",
+  "check": "检查更新",
+  "upToDate": "当前已是最新版本",
+  "checkFailed": "暂时无法检查更新，请稍后重试",
+  "openFailed": "暂时无法打开官网，请稍后重试"
+}

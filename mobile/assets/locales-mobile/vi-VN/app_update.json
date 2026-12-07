@@ -1,0 +1,10 @@
+{
+  "title": "Có phiên bản mới",
+  "body": "Bạn có thể tải BossIP {{version}} trên trang web chính thức.",
+  "later": "Để sau",
+  "download": "Đến trang tải",
+  "check": "Kiểm tra cập nhật",
+  "upToDate": "Bạn đang dùng phiên bản mới nhất",
+  "checkFailed": "Không thể kiểm tra cập nhật. Vui lòng thử lại sau.",
+  "openFailed": "Không thể mở trang web. Vui lòng thử lại sau."
+}

@@ -150,6 +150,7 @@ async def ensure_engine(config: Any) -> AsyncEngine:
 def _upgrade_desktop_assistant_columns(connection) -> None:
     """Preserve old workspace audiences and unknown input authorship on desktop."""
     additions = {
+        "messages": {"gpt_quota_admitted_at": "DATETIME"},
         "question_checkpoints": {"detached": "BOOLEAN NOT NULL DEFAULT 0"},
         "file_assets": {"description": "TEXT NOT NULL DEFAULT ''", "description_updated_at": "DATETIME",
                         "description_state": "VARCHAR(16) NOT NULL DEFAULT 'none'",

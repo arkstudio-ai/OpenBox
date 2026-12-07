@@ -271,7 +271,7 @@ async def _collect(caller: Caller, source: HotSource, brd, window: int, category
                    limit: int, size: int) -> TrendResult:
     from autopilot import ledger as _autopilot
     from billing.denomination import video_ratio
-    from billing.gpt_quota import quota_for_workspace
+    from billing.gpt_quota import require_gpt_start
     from billing.media import quote_hot_trends, settle_hot_trends
     from billing.service import billing_mode
     from db.models.session import Session
@@ -283,8 +283,7 @@ async def _collect(caller: Caller, source: HotSource, brd, window: int, category
             session = await db.get(Session, caller.session_id) if caller.session_id else None
             partner = bool(session and session.api_key_id)
             if mode == "enforce" and not partner:
-                quota = await quota_for_workspace(db, caller.workspace_id, _now())
-                await quota.require_available(caller.user_id)
+                await require_gpt_start(db, caller.session_id, caller.workspace_id, caller.user_id, _now())
 
     if partner:
         try:

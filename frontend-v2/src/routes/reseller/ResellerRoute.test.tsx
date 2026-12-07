@@ -53,7 +53,12 @@ const members = [
   { id: "old", username: "销售甲", status: "active", max_discount_bps: 600 },
   { id: "new", username: "销售乙", status: "active", max_discount_bps: 800 },
 ]
-const invitation = { id: "invite-fixture", target: "new.sales", max_discount_bps: 1025, expires_at: "2030-08-01T00:00:00Z" }
+const invitation = {
+  id: "invite-fixture",
+  target: "new.sales",
+  max_discount_bps: 1025,
+  expires_at: "2030-08-01T00:00:00Z",
+}
 let pendingInvitations: Array<typeof invitation>
 const coupon = {
   id: "coupon",
@@ -120,8 +125,9 @@ it("recovers the invitation after editing or reloading, and allows revocation", 
       max_discount_bps: 1025,
     }),
   )
-  expect((await screen.findByLabelText("邀请链接，请转发给对方") as HTMLInputElement).value)
-    .toContain("/reseller-invitation/invite-fixture")
+  expect(((await screen.findByLabelText("邀请链接，请转发给对方")) as HTMLInputElement).value).toContain(
+    "/reseller-invitation/invite-fixture",
+  )
   fireEvent.click((await screen.findAllByRole("button", { name: "编辑" }))[0])
   fireEvent.change(screen.getAllByLabelText("让利上限（%）").at(-1)!, { target: { value: "4" } })
   fireEvent.click(screen.getByRole("button", { name: "保存" }))
@@ -131,18 +137,22 @@ it("recovers the invitation after editing or reloading, and allows revocation", 
       status: "active",
     }),
   )
-  expect((await screen.findByLabelText("邀请链接，请转发给对方") as HTMLInputElement).value)
-    .toContain("/reseller-invitation/invite-fixture")
+  expect(((await screen.findByLabelText("邀请链接，请转发给对方")) as HTMLInputElement).value).toContain(
+    "/reseller-invitation/invite-fixture",
+  )
   cleanup()
   show("/app/reseller/members")
-  expect((await screen.findByLabelText("邀请链接，请转发给对方") as HTMLInputElement).value)
-    .toContain("/reseller-invitation/invite-fixture")
+  expect(((await screen.findByLabelText("邀请链接，请转发给对方")) as HTMLInputElement).value).toContain(
+    "/reseller-invitation/invite-fixture",
+  )
   vi.mocked(http.post).mockImplementationOnce(async () => {
     pendingInvitations = []
     return { status: "revoked" }
   })
   fireEvent.click(screen.getByRole("button", { name: "撤销邀请" }))
-  await waitFor(() => expect(http.post).toHaveBeenCalledWith("/api/reseller/invitations/invite-fixture/revoke", {}))
+  await waitFor(() =>
+    expect(http.post).toHaveBeenCalledWith("/api/reseller/invitations/invite-fixture/revoke", {}),
+  )
   await waitFor(() => expect(screen.queryByLabelText("邀请链接，请转发给对方")).toBeNull())
 })
 
@@ -239,4 +249,29 @@ it("shows the sales workspace with an expiring customer and a capped payment cou
   )
   fireEvent.click(screen.getByRole("button", { name: "生成付款链接" }))
   expect(screen.getByRole("link", { name: "打开付款页" }).getAttribute("href")).toBe(checkout)
+})
+
+it("gives a salesperson a referral sign-up link to copy", async () => {
+  vi.mocked(http.get).mockImplementation(async (path) => {
+    if (path.endsWith("/me")) return { ...profile, role: "sales", member_id: "old" }
+    if (path.includes("/customers?")) return page([])
+    throw new Error(`Unexpected sales endpoint ${path}`)
+  })
+  vi.mocked(http.post).mockResolvedValue({
+    path: "/register?reseller_referral=signed-token",
+    expires_at: "2027-12-31T16:00:00Z",
+  })
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true })
+
+  show("/app/reseller/members", true)
+  const referral = within(await screen.findByRole("region", { name: "推荐注册链接" }))
+  fireEvent.click(referral.getByRole("button", { name: "生成推荐链接" }))
+  const url = `${window.location.origin}/register?reseller_referral=signed-token`
+  expect((await referral.findByLabelText<HTMLInputElement>("推荐链接")).value).toBe(url)
+  expect(http.post).toHaveBeenCalledWith("/api/reseller/referral", {})
+  expect(referral.getByText(/有效期至/)).toBeTruthy()
+  fireEvent.click(referral.getByRole("button", { name: "复制链接" }))
+  expect(await referral.findByText("推荐链接已复制。")).toBeTruthy()
+  expect(writeText).toHaveBeenCalledWith(url)
 })

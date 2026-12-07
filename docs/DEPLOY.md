@@ -9,6 +9,12 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 该手册说明目标盘点、执行服务补丁、视频技能同步、验收和回滚；须先完成旧桌面兼容更新，
 再发布依赖新回执的 Web 后端。手册不是生产已发布记录。
 
+## 2026-12-07 15:33 gw2 → `20261207-android-oss-zip`（frontend）
+
+- `main@074ed256` 将官网安卓安装包切换为 [OSS 公网 ZIP 直下](https://bossip-app-releases-sh.oss-cn-shanghai.aliyuncs.com/android/BossIP-1.2.13-140.zip)。新 ZIP 链接和旧 APK 链接都返回 302，ECS 仅处理跳转和版本清单。解压后的 APK 与原签名包 SHA-256 一致。
+- 已验证手机尺寸的下载入口、旧链接跳转、OSS 范围请求和公网登录配置。切换期间 15:32:20 至 15:33:24 的抽样仍返回 502，15:33:31 确认首页恢复，新 frontend 已 healthy。
+- 回滚时持有 `/opt/openbox/.deployment.lock`。恢复 `/opt/openbox/releases/20261207-android-oss-zip/before-20261207T073003Z/docker-compose.override.yml`，再运行 `docker compose up -d --no-deps --timeout 70 frontend`。上一镜像为 `20261207-homepage-android-r2`。
+
 ## 2026-12-07 14:57 gw2 → `20261207-homepage-android-r2`（frontend）
 
 - 首页采用 [12 月 7 日设计稿](design/landing-redesign/README.md)的内容运营布局，接入三条线上剧情广告视频、两张图片模板和安卓下载区。首页代码在 `main@3685b41b`、`main@58abb583`。生产构建以 `78a80777` 的前端为基线，叠加本次首页和下载路由改动。

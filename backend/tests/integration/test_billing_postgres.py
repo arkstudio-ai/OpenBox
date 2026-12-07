@@ -40,6 +40,7 @@ REFUND_MIGRATION = import_module("db.migrations.versions.rm22a1b2c3d4_billing_re
 STATEMENT_MIGRATION = import_module("db.migrations.versions.rm24a1b2c3d4_reseller_statements")
 AUTOPILOT_MIGRATION = import_module("db.migrations.versions.rf07a1b2c3d4_autopilot_budget_units")
 TURN_QUOTA_MIGRATION = import_module("db.migrations.versions.rf02a1b2c3d4_gpt_turn_admission")
+INVITATION_MIGRATION = import_module("db.migrations.versions.rf06a1b2c3d4_reseller_sales_invitations")
 
 
 def create_migrated_schema(connection):
@@ -49,6 +50,7 @@ def create_migrated_schema(connection):
     billing_tables.add("reseller_commissions")
     billing_tables.add("billing_refunds")
     billing_tables.update(("reseller_statements", "reseller_statement_lines"))
+    billing_tables.add("reseller_sales_invitations")
     base.Base.metadata.create_all(connection, tables=[
         table for table in base.Base.metadata.sorted_tables if table.name not in billing_tables
     ])
@@ -78,6 +80,9 @@ def create_migrated_schema(connection):
         TURN_QUOTA_MIGRATION.upgrade()
         TURN_QUOTA_MIGRATION.downgrade()
         TURN_QUOTA_MIGRATION.upgrade()
+        INVITATION_MIGRATION.upgrade()
+        INVITATION_MIGRATION.downgrade()
+        INVITATION_MIGRATION.upgrade()
 
 
 @pytest.fixture

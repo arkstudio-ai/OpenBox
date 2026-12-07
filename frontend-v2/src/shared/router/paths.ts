@@ -5,6 +5,7 @@ export const paths = {
   register: "/register",
   ssoCallback: "/callback",
   invite: (token: string) => `/invite/${encodeURIComponent(token)}`,
+  resellerInvitation: (token: string) => `/reseller-invitation/${encodeURIComponent(token)}`,
   app: "/app",
   // The greeting + composer is the workspace home; a fresh chat starts there.
   // With a project it files the first message under that project.
@@ -97,6 +98,7 @@ export function readPanelRequest(params: URLSearchParams): PanelRequest | null {
 
 export const routePatterns = {
   invite: "/invite/:token",
+  resellerInvitation: "/reseller-invitation/:token",
   assistant: "assistant",
   chat: "s/:sessionId",
   settings: "settings/:tab?",

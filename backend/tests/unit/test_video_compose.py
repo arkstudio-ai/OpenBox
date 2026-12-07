@@ -1430,3 +1430,98 @@ async def test_library_loop_validates_catalog_duration_before_compile(env, monke
     assert not env[1].submits
     timeline["audio"][0]["in_sec"] = 1
     assert (await execute_compose(VideoComposeArgs(action="validate", timeline=timeline), ctx)).metadata["valid"]
+
+
+@pytest.mark.parametrize("balance", [100, 1500])
+async def test_footage_uses_the_approved_tariff_for_admission_and_settlement(env, monkeypatch, balance):
+    from decimal import Decimal
+    from sqlalchemy import select
+
+    from billing.service import lock_balance
+    from db.base import get_db_session
+    from db.models.billing import UsageEvent
+    from db.models.session import Session
+    from db.models.video_job import VideoJob
+
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    monkeypatch.setattr("video.compose_recovery.watch", lambda _: None)
+    _, ims = env
+    ctx, source = await _user_with_asset()
+    ctx.session_id = uuid.uuid4().hex
+    timestamp = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        db.add(Session(id=ctx.session_id, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
+                       project_id="p", light_entry="footage_edit", created_at=timestamp, updated_at=timestamp))
+        (await lock_balance(db, ctx.workspace_id)).balance = Decimal(balance)
+    args = VideoComposeArgs(action="submit", idempotency_key="footage-price",
+                            timeline={"shots": [{"asset": source, "duration_sec": 12}]})
+    result = await execute_compose(args, ctx)
+    if balance == 100:
+        assert result.metadata["error"] and "1500" in result.output
+        assert not ims.submits
+        return
+    job_id = result.metadata["job_id"]
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, job_id)
+        quote = job.request_data["billing_quote"]
+    assert quote["model_id"] == "footage-compose" and Decimal(quote["credits"]) == 1500
+    # A provider can report a different duration. No later catalog change or
+    # unexpected extension can produce a charge above the accepted quote.
+    ims.states[ims.first_task_id] = ImsJobState(ims.first_task_id, "completed", "Success", None, 61, None, None)
+    def changed_rates():
+        raise AssertionError("settlement must use the durable quote")
+    monkeypatch.setattr("billing.footage.catalogue", changed_rates)
+    await execute_compose(VideoComposeArgs(action="status", job_id=job_id), ctx)
+    async with get_db_session() as db:
+        account = await lock_balance(db, ctx.workspace_id)
+        event = await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == f"compose:{job_id}"))
+        assert account.balance == 0 and event.credits == 1500
+        assert event.tokens["duration_sec"] == 61
+
+
+@pytest.mark.parametrize("stops", [False, True])
+async def test_protected_preview_retries_without_repolling_or_resubmitting_the_paid_cut(env, monkeypatch, stops):
+    from datetime import timedelta
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy import select
+
+    from db.base import get_db_session
+    from db.models.billing import UsageEvent
+    from db.models.video_job import VideoJob
+
+    monkeypatch.setenv("BILLING_MODE", "shadow")
+    _, ims = env
+    ctx, asset = await _user_with_asset(paid=False)
+    args = VideoComposeArgs(action="submit", timeline=_timeline(asset), idempotency_key="preview-test")
+    job_id = (await execute_compose(args, ctx)).metadata["job_id"]
+    ims.finish(ims.first_task_id)
+    provider = AsyncMock(side_effect=ims.get)
+    monkeypatch.setattr(vc.ims_client, "get_media_producing_job", provider)
+    preview = AsyncMock(side_effect=[RuntimeError("synthetic encode failure"), 1024])
+    monkeypatch.setattr("assets.watermark.publish_video", preview)
+    if stops:
+        monkeypatch.setattr(vc.transfer, "MAX_ATTEMPTS", 1)
+    instant = datetime.now(timezone.utc)
+    monkeypatch.setattr(vc, "_now", lambda: instant)
+    action = VideoComposeArgs(action="status", job_id=job_id)
+    first = await execute_compose(action, ctx)
+    assert first.metadata["delivery_status"] == ("failed" if stops else "pending")
+    assert first.metadata["do_not_resubmit"] and first.metadata["asset_id"] is None
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, job_id)
+        charges = (await db.scalars(select(UsageEvent).where(
+            UsageEvent.idempotency_key == f"compose:{job_id}"))).all()
+    assert len(charges) == 1 and not job.result_data["ims_settlement_pending"]
+    repeat = await execute_compose(action, ctx)
+    assert repeat.metadata["status"] == first.metadata["status"] and preview.await_count == 1
+    ctx.run_id = "new-run"
+    retry = await execute_compose(args.model_copy(update={"idempotency_key": "replacement"}), ctx)
+    assert retry.metadata["job_id"] == job_id
+    assert retry.metadata["delivery_status"] == first.metadata["delivery_status"]
+    instant += timedelta(minutes=3)
+    if not stops:
+        finished = await execute_compose(action, ctx)
+        assert finished.metadata["status"] == "completed" and finished.metadata["asset_id"]
+        assert preview.await_count == 2
+    assert provider.await_count == 1 and len(ims.submits) == 1

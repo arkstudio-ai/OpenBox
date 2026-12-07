@@ -74,6 +74,11 @@ async def ensure_period_allowance(db: AsyncSession, account: CreditBalance, at: 
         return  # The current plans only grant video credits.
     at = at or now()
     subscription = await active_subscription(db, account.workspace_id, at)
+    if subscription is not None:
+        from billing.refunds import refund_pending_for_term
+
+        if await refund_pending_for_term(db, subscription):
+            return
     plan = Plan.model_validate(subscription.plan) if subscription else plan_catalog().plan("free")
     ratio = video_ratio()
     # Trusted /v1 callers keep the legacy ¥10 allowance and its existing ledger key.

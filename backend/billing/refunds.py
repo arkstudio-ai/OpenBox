@@ -2,13 +2,13 @@
 from datetime import datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import Numeric, cast, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from billing.denomination import video_ratio
 from billing.meter import GPT, VIDEO
 from billing.order_prices import fen
-from billing.plans import Plan
+from billing.plans import subscription_gpt_allowance
 from billing.providers import get_provider
 from billing.service import BillingError, lock_balance, now, post_ledger
 from billing.subscriptions import allowance_period, utc
@@ -18,6 +18,7 @@ from db.base import get_db_session
 from db.models.audit_log import AuditLog
 from db.models.billing import BillingRefund, BillingSubscription, CreditLedger, PaymentOrder, UsageEvent
 from db.models.reseller import ResellerCommission
+from db.models.voice import VoiceCall
 
 REFUND_WINDOW = timedelta(days=7)
 
@@ -78,8 +79,56 @@ async def _video_grant_and_spend(
     return Decimal(granted), Decimal(used)
 
 
+async def held_video_credits(db: AsyncSession, workspace_id: str) -> Decimal:
+    receipts = (await db.execute(select(BillingRefund, BillingSubscription).join(
+        BillingSubscription, BillingSubscription.order_id == BillingRefund.order_id,
+    ).where(BillingSubscription.workspace_id == workspace_id, BillingRefund.completed_at.is_(None)))).all()
+    total = Decimal(0)
+    for receipt, term in receipts:
+        held = receipt.quote.get("held_video_credits")
+        if held is None:
+            # Refunds initiated before the hold was introduced keep their original amount.
+            grant, used = await _video_grant_and_spend(db, term, utc(receipt.requested_at))
+            total += max(grant - used, Decimal(0))
+        else:
+            total += Decimal(held)
+    return total
+
+
+async def refund_pending_for_term(db: AsyncSession, term: BillingSubscription) -> bool:
+    refund = await db.get(BillingRefund, term.order_id) if term.order_id else None
+    return refund is not None and refund.completed_at is None
+
+
+async def require_gpt_entitlement(db: AsyncSession, term: BillingSubscription) -> None:
+    if await refund_pending_for_term(db, term):
+        raise BillingError("REFUND_IN_PROGRESS", "This subscription's GPT quota is reserved for a pending refund")
+
+
+async def _require_settled_usage(db: AsyncSession, term: BillingSubscription, at: datetime) -> None:
+    if not utc(term.starts_at) <= at < utc(term.ends_at):
+        return  # A prepaid future term has not provided any entitlements.
+    from billing.media import HOLD_WINDOW, workspace_in_flight
+
+    recent = at - HOLD_WINDOW
+    pending_model = await db.scalar(select(UsageEvent.id).where(
+        UsageEvent.workspace_id == term.workspace_id,
+        UsageEvent.status == "pending", UsageEvent.created_at >= recent,
+    ).limit(1))
+    pending_voice = await db.scalar(select(VoiceCall.id).where(
+        VoiceCall.workspace_id == term.workspace_id,
+        or_(VoiceCall.status == "active", (
+            (VoiceCall.ended_at >= recent)
+            & (cast(VoiceCall.estimated_yuan, Numeric) > 0)
+            & ~exists(select(UsageEvent.id).where(UsageEvent.idempotency_key == "voice:" + VoiceCall.id))
+        )),
+    ).limit(1))
+    if pending_model or pending_voice or await workspace_in_flight(db, term.workspace_id) > 0:
+        raise BillingError("REFUND_USAGE_PENDING", "Wait for the workspace's in-flight usage to settle before refunding")
+
+
 async def _gpt_fraction(db: AsyncSession, term: BillingSubscription, at: datetime) -> Decimal:
-    limit = Plan.model_validate(term.plan).gpt_weekly_allowance
+    limit = subscription_gpt_allowance(term.plan)
     start = utc(term.starts_at)
     end = min(utc(term.ends_at), at)
     used_ratio = Decimal(0)
@@ -142,14 +191,16 @@ async def quote_refund(order_id: str) -> dict:
 async def _prepare_refund(order_id: str, expected: int, actor_id: str) -> None:
     async with get_db_session() as db:
         order = await _load_order(db, order_id)
-        await lock_balance(db, order.workspace_id)
+        account = await lock_balance(db, order.workspace_id)
         existing = await db.get(BillingRefund, order.id)
         if existing is not None:
             if existing.amount_fen != expected:
                 raise BillingError("REFUND_PRICE_CHANGED", "Review the recorded refund amount")
             return
         at = now()
-        quote = await _calculate(db, order, await _subscription(db, order), at)
+        term = await _subscription(db, order)
+        await _require_settled_usage(db, term, at)
+        quote = await _calculate(db, order, term, at)
         if quote["refund_fen"] != expected:
             raise BillingError("REFUND_PRICE_CHANGED", "Review the current refund amount")
         if not expected:
@@ -157,20 +208,24 @@ async def _prepare_refund(order_id: str, expected: int, actor_id: str) -> None:
         provider = get_provider(order.provider)
         if not callable(getattr(provider, "refund_payment", None)):
             raise BillingError("REFUND_PROVIDER_UNSUPPORTED", "This payment channel cannot issue a refund")
+        grant, used = await _video_grant_and_spend(db, term, at)
+        available = max(account.balance - await held_video_credits(db, order.workspace_id), Decimal(0))
+        held = min(available, max(grant - used, Decimal(0)))
         db.add(BillingRefund(
             order_id=order.id, request_id=ascending("refund"), initiated_by=actor_id,
-            amount_fen=expected, requested_at=at, quote=quote,
+            amount_fen=expected, requested_at=at, quote={**quote, "held_video_credits": str(held)},
         ))
 
 
-async def _confirm_provider(order: PaymentOrder, refund: BillingRefund, *, term: BillingSubscription) -> None:
+async def _confirm_provider(order: PaymentOrder, refund: BillingRefund) -> None:
     provider = get_provider(order.provider)
     details = {"order_id": order.id, "payment_id": order.provider_payment_id,
                "request_id": refund.request_id, "amount_fen": refund.amount_fen}
     query = getattr(provider, "query_refund", None)
     if callable(query) and await query(**details):
         return
-    _require_eligible(order, term, now())
+    # Eligibility was checked before the hold was committed. Retry the accepted
+    # merchant request even if its delivery crossed the selection window.
     send = getattr(provider, "refund_payment", None)
     if not callable(send):
         raise BillingError("REFUND_PROVIDER_UNSUPPORTED", "This payment channel cannot issue a refund")
@@ -190,7 +245,7 @@ async def refund_subscription(order_id: str, expected_amount_fen: int, *, actor_
         if refund.completed_at is not None:
             return {**_record_view(refund), "duplicate": True}
         if refund.provider_confirmed_at is None:
-            await _confirm_provider(order, refund, term=await _subscription(db, order))
+            await _confirm_provider(order, refund)
             refund.provider_confirmed_at = now()
     async with get_db_session() as db:
         order = await _load_order(db, order_id)
@@ -200,8 +255,11 @@ async def refund_subscription(order_id: str, expected_amount_fen: int, *, actor_
             return {**_record_view(refund), "duplicate": True}
         term = await _subscription(db, order)
         at = now()
-        grant, spend = await _video_grant_and_spend(db, term, at)
-        reclaimed = min(max(account.balance, Decimal(0)), max(grant - spend, Decimal(0)))
+        held = refund.quote.get("held_video_credits")
+        if held is None:
+            grant, spend = await _video_grant_and_spend(db, term, at)
+            held = max(grant - spend, Decimal(0))
+        reclaimed = min(max(account.balance, Decimal(0)), Decimal(held))
         if reclaimed:
             post_ledger(db, account, amount=-reclaimed, kind="refund", reference_id=term.id,
                         key=f"refund:{order.id}")

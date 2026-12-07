@@ -81,8 +81,18 @@ async def precheck_balance(workspace_id: str, *, legacy_partner_weekly: bool = F
         account = await lock_balance(db, workspace_id)
         from billing.subscriptions import ensure_period_allowance
         await ensure_period_allowance(db, account, now(), legacy_partner_weekly=legacy_partner_weekly)
-        if account.balance <= 0:
-            raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
+        await require_spendable_balance(db, account)
+
+
+async def require_spendable_balance(db: AsyncSession, account: CreditBalance) -> Decimal:
+    from billing.refunds import held_video_credits
+
+    held = await held_video_credits(db, account.workspace_id)
+    available = account.balance - held
+    if available <= 0:
+        message = "积分正在退款处理中，暂不可使用" if held else "积分不足，请先充值后继续"
+        raise BillingError("INSUFFICIENT_CREDITS", message)
+    return available
 
 
 @dataclass
@@ -142,10 +152,14 @@ class UsageMeter:
                     raise BillingError("MODEL_UNPRICED", "This model has no verified credit price")
                 if meter == GPT:
                     from billing.gpt_quota import quota_for_workspace
-                    quota = await quota_for_workspace(db, workspace_id, started)
+                    # Refunding and GPT admission serialize the entitlement
+                    # check and insertion of its pending usage receipt.
+                    await lock_balance(db, workspace_id)
+                    started = now()
+                    quota = await quota_for_workspace(db, workspace_id, started, admission=True)
                     await quota.require_available(user_id or session.user_id)
-                elif account.balance <= 0:
-                    raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
+                else:
+                    await require_spendable_balance(db, account)
             event_id = generate_id("usage")
             db.add(UsageEvent(id=event_id, idempotency_key=f"llm:{event_id}",
                 workspace_id=workspace_id, user_id=user_id or session.user_id,

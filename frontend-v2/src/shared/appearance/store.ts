@@ -5,7 +5,7 @@
 // allowed app-global stores (ENGINEERING_SPEC §7.5). Applies data-attrs on
 // <html>; persists locally at once and to server prefs when authenticated.
 import { create } from "zustand"
-import i18n, { persistLanguage, type AppLanguage } from "@/shared/i18n"
+import i18n, { detectInitialLanguage, isAppLanguage, persistLanguage, type AppLanguage } from "@/shared/i18n"
 import { http } from "@/shared/api/http"
 import { useAuthStore } from "@/shared/api/auth-store"
 import type { UserPreferences } from "@/shared/types/api"
@@ -130,7 +130,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => {
     fontSize: (["sm", "base", "md", "lg"] as const).includes(local.fontSize as FontSize)
       ? (local.fontSize as FontSize)
       : "base",
-    language: (i18n.language === "en-US" ? "en-US" : "zh-CN") as AppLanguage,
+    language: detectInitialLanguage(),
     developerMode: local.developerMode === true,
     assistant: DEFAULT_ASSISTANT_PROFILE,
     assistantMeta: null,
@@ -213,7 +213,7 @@ export const useAppearanceStore = create<AppearanceState>((set, get) => {
       set(patch)
       const s = get()
       applyDom(s.theme, s.mode, s.fontSize)
-      if (extra.locale === "zh-CN" || extra.locale === "en-US") {
+      if (isAppLanguage(extra.locale)) {
         if (extra.locale !== s.language) {
           set({ language: extra.locale })
           void i18n.changeLanguage(extra.locale)

@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from billing.meter import GPT
-from billing.plans import Plan, plan_catalog
+from billing.plans import plan_catalog, subscription_gpt_allowance
 from billing.service import BillingError
 from billing.subscriptions import CHINA, active_subscription, allowance_period
 from core.ui_language import DEFAULT, ui_language_for
@@ -49,12 +49,17 @@ class GPTQuota:
             raise GPTQuotaExceeded(self.reset_at, await ui_language_for(user_id))
 
 
-async def quota_for_workspace(db: AsyncSession, workspace_id: str, at: datetime) -> GPTQuota:
+async def quota_for_workspace(db: AsyncSession, workspace_id: str, at: datetime, *,
+                              admission: bool = False) -> GPTQuota:
     subscription = await active_subscription(db, workspace_id, at)
     scope = [UsageEvent.workspace_id == workspace_id, UsageEvent.meter == GPT,
              UsageEvent.status.in_(("charged", "shadow"))]
     if subscription is not None:
-        limit = Plan.model_validate(subscription.plan).gpt_weekly_allowance
+        if admission:
+            from billing.refunds import require_gpt_entitlement
+
+            await require_gpt_entitlement(db, subscription)
+        limit = subscription_gpt_allowance(subscription.plan)
         start, reset = allowance_period(at, "weekly")
         scope.extend((UsageEvent.created_at >= start, UsageEvent.created_at < reset))
     else:

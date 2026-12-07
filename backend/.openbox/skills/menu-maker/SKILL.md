@@ -176,5 +176,4 @@ image, no new review.
 
 When the system prompt says Light mode, one decision per card, options rather
 than typing, and never mention model names, image sizes in pixels, quality
-levels or credits. The page shows the price from its own configuration
-("约 1 积分 / 版"); do not estimate credits yourself.
+levels or credits. Use the product quote when a budget check is needed. Do not estimate credits yourself.

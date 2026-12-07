@@ -203,3 +203,33 @@ async def test_a_make_only_run_posts_a_new_clip_into_the_conversation(monkeypatc
     skipped = await autopilot.run(tight)
     assert skipped["status"] == "skipped" and skipped["error"] == "OVER_CAP" and "generate" not in calls
     assert "vượt giới hạn" in skipped["summary_text"]
+
+
+async def test_make_only_video_uses_native_credit_cap_on_a_legacy_template(monkeypatch):
+    from unittest.mock import AsyncMock
+    from db.models.session import Session
+
+    monkeypatch.delenv("BILLING_RATES_FILE", raising=False)
+    user = await _user()
+    session = await _light_session(user)
+    async with get_db_session() as db:
+        row = await db.get(Session, session.id)
+        row.video_model = "JusuanHub-MiniMax-H3"
+        row.video_resolution = "768p"
+    template = LightAutopilotTemplate(task="video", credits_cap_per_run="10", session_id=session.id,
+        recipe=Recipe(prompt="Clip", duration=6, shop_name="Example"))
+    saved = template.public()
+    assert saved["credits_cap_per_run"] == "10"
+    assert autopilot.view({"id": "job", "template": saved})["credits_cap_per_run"] == "3000"
+    assert "3000 视频积分" in autopilot.task_prompt(template)
+    assert await autopilot._quote(template, row) == Decimal("1455")
+    job = {"template": saved, "user_id": user["id"], "workspace_id": user["default_workspace_id"]}
+    make = AsyncMock(return_value=True)
+    monkeypatch.setattr(autopilot, "_has_balance", AsyncMock(return_value=True))
+    monkeypatch.setattr(autopilot, "_make_video", make)
+    assert (await autopilot._make(job, "scheduled", "zh-CN"))[1] == "ok"
+    make.assert_awaited_once()
+    make.reset_mock()
+    job["template"] = {**saved, "credits_cap_per_run": "1"}
+    assert (await autopilot._make(job, "scheduled-again", "zh-CN"))[1:] == ("skipped", "OVER_CAP")
+    make.assert_not_awaited()

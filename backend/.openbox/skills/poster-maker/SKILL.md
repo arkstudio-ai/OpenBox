@@ -113,5 +113,4 @@ poster's photo and headline.
 
 When the system prompt says Light mode, one decision per card, options rather
 than typing, and never mention model names, pixel sizes, quality levels or
-credits. The page shows "每张约 0.5 积分" from its own configuration; do not
-estimate credits yourself.
+credits. Use the product quote when a budget check is needed. Do not estimate credits yourself.

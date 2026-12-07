@@ -63,11 +63,11 @@ async def _execute_cron_job(job: dict) -> dict:
             return {"status": "skipped", "error": "ASSISTANT_SCHEDULE_COMMAND_REQUIRED"}
 
     from light import autopilot as light_autopilot
-    if light_autopilot.is_light_autopilot(job) and light_autopilot.runs_without_desktop(job):
-        # 省心托管 that only makes something: a fixed pipeline into the Light
-        # conversation, no desktop and no agent turn (light/autopilot.py).
-        log.info(f"Executing Light autopilot {job_id} ({job_name}) for session {session_id}")
-        return await light_autopilot.run(job)
+    if light_autopilot.is_light_autopilot(job):
+        if light_autopilot.runs_without_desktop(job):
+            # Make-only tasks use the fixed pipeline in their Light conversation.
+            log.info(f"Executing Light autopilot {job_id} ({job_name}) for session {session_id}")
+            return await light_autopilot.run(job)
 
     log.info(f"Executing cron job {job_id} ({job_name}) for session {session_id}")
 
@@ -119,8 +119,9 @@ async def _execute_cron_job(job: dict) -> dict:
         if light_autopilot.is_light_autopilot(job):
             # The person's per-run limit, enforced by the paid tools themselves.
             from billing.credit_cap import set_cap
-            await set_cap(temp_session_id, light_autopilot.LightAutopilotTemplate.model_validate(
-                job["template"]).credits_cap_per_run)
+            template = light_autopilot.LightAutopilotTemplate.model_validate(job["template"])
+            await set_cap(temp_session_id, template.credits_cap_per_run)
+            job = {**job, "task_prompt": light_autopilot.task_prompt(template)}
         temp_trace = trace.derive(source_session_id=temp_session_id) if trace is not None else None
         await _attach_temp_session(run_id, temp_session_id, temp_trace, job)
 

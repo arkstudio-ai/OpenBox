@@ -144,6 +144,8 @@ async def test_failure_keeps_subscription_credit_and_coupon_then_retry_reuses_id
         assert pending.completed_at is None
         assert pending.request_id == gateway.requests[0]["request_id"]
 
+    # The accepted intent keeps the same refund number after the window closes.
+    clock[0] += timedelta(days=8)
     gateway.fail = False
     result = await refunds.refund_subscription(order["id"], amount, actor_id=operator["id"])
     assert result["refund_fen"] == 23_940

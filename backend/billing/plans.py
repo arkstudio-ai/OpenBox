@@ -115,6 +115,15 @@ def plan_catalog() -> PlanCatalog:
     return _load(os.environ.get("BILLING_PLANS_FILE") or str(Path(__file__).with_name("plans.json")))
 
 
+def subscription_gpt_allowance(snapshot: dict) -> Decimal:
+    plan = Plan.model_validate(snapshot)
+    if "gpt_weekly_allowance" in snapshot:
+        if plan.monthly_video_credits is not None or plan.gpt_weekly_allowance:
+            return plan.gpt_weekly_allowance
+        # Replayed legacy orders may have been serialized with a zero default.
+    return plan_catalog().plan(plan.id).gpt_weekly_allowance
+
+
 def check_deployment_plans() -> None:
     """Fail startup explicitly when a mounted catalog still sells legacy plans."""
     catalog = plan_catalog()

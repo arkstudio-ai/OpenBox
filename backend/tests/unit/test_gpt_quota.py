@@ -9,11 +9,11 @@ from sqlalchemy import select
 
 from api.billing import router
 from auth.middleware import get_current_user
-from billing.gpt_quota import GPTQuotaExceeded
+from billing.gpt_quota import GPTQuotaExceeded, quota_for_workspace
 from billing.plans import plan_catalog
 from billing.service import UsageMeter, now
 from db.base import get_db_session
-from db.models.billing import CreditLedger, UsageEvent
+from db.models.billing import BillingSubscription, CreditLedger, UsageEvent
 from db.models.workspace import Workspace
 from db.repository.user_repo import PgUserRepo
 from session.session import create_session
@@ -75,3 +75,35 @@ async def test_no_entitlement_denies_new_calls_only_in_enforce_mode(account, mon
         event = await db.get(UsageEvent, meter.event_id)
         assert event.meter == "gpt" and event.status == "shadow"
         assert await db.scalar(select(CreditLedger.id).where(CreditLedger.workspace_id == session.workspace_id)) is None
+
+
+@pytest.mark.parametrize("snapshot", ["legacy", "legacy_zero_default", "explicit_zero"])
+async def test_existing_paid_term_uses_effective_gpt_quota(account, snapshot):
+    _, session = account
+    plan = {"id": "pro", "prices_fen": {"monthly": 49900, "yearly": 598800},
+            "credit_period": "monthly", "credits": "280"}
+    if snapshot == "legacy_zero_default":
+        plan["gpt_weekly_allowance"] = "0"
+    elif snapshot == "explicit_zero":
+        plan = {**plan_catalog().plan("pro").model_dump(mode="json"), "gpt_weekly_allowance": "0"}
+    moment = now()
+    async with get_db_session() as db:
+        term = BillingSubscription(workspace_id=session.workspace_id, plan_id="pro", cycle="yearly",
+            plan=plan, starts_at=moment - timedelta(days=2), ends_at=moment + timedelta(days=300))
+        db.add(term)
+        await db.flush()
+        term_id = term.id
+    args = {"model_id": session.model, "session_id": session.id}
+    if snapshot == "explicit_zero":
+        with pytest.raises(GPTQuotaExceeded):
+            await UsageMeter.start(**args)
+    else:
+        meter = await UsageMeter.start(**args)
+        await meter.finish({"input": 1000, "output": 100})
+        async with get_db_session() as db:
+            quota = await quota_for_workspace(db, session.workspace_id, moment)
+            assert quota.limit == plan_catalog().plan("pro").gpt_weekly_allowance
+            assert quota.reset_at is not None
+    async with get_db_session() as db:
+        term = await db.get(BillingSubscription, term_id)
+        assert term.plan == plan and term.cycle == "yearly"

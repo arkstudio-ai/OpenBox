@@ -79,6 +79,10 @@ def retry_after(job, now: datetime | None = None) -> int:
     result_data = getattr(job, "result_data", None)
     if exhausted(result_data, now):
         return 0
+    return retry_delay(result_data, now)
+
+
+def retry_delay(result_data, now: datetime | None = None) -> int:
     due = _instant(state(result_data).get("next_retry_at"))
     return max(0, math.ceil((due - (now or datetime.now(timezone.utc))).total_seconds())) if due else 0
 

@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 from question.runtime import RunRevoked
 from core.log import create_logger
 from tool.framework.tool import ToolContext, ToolResult, define_tool
-from video import compose_receipts, ims_client
+from video import compose_receipts, ims_client, transfer
 from video.ims_compiler import CompiledJob, TimelineCompileError, compile_ims
 from video.music_catalog import MusicSelection
 from video.timeline import Overlay, Shot, Timeline
@@ -648,6 +648,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
                 VideoJob.idempotency_key.startswith(final_key + ":retry:", autoescape=True),
             ))).all()
             live = [job for job in legacy if job.status in {"dispatching", "in_progress", "completed"}
+                    or (job.result_data or {}).get("protected_provider_completed")
                     or video_jobs.submission_unknown(job)]
             if live:
                 if len(live) != 1 or live[0].request_hash != request_hash:
@@ -673,13 +674,17 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
             same_cut = or_(same_cut, VideoJob.idempotency_key == legacy_key)
         unresolved = and_(VideoJob.provider_task_id.is_(None),
                           VideoJob.status.in_(("dispatching", "submitting", "failed", "cancelled")))
-        match = unresolved
+        # Retrying a pending or stopped preview can reuse the paid receipt
+        # across runs, even when the client supplies another key.
+        protected_delivery = and_(VideoJob.status.in_(("in_progress", "failed")), type_coerce(
+            VideoJob.result_data, JSON)["protected_provider_completed"].as_boolean().is_(True))
+        match = or_(unresolved, protected_delivery)
         run_id = getattr(ctx, "run_id", None)
         if run_id or "edit_parent_id" in music_data:
             active = VideoJob.status.in_(("in_progress", "completed"))
             if "edit_parent_id" not in music_data:
                 active = and_(active, type_coerce(VideoJob.request_data, JSON)["submit_run_id"].as_string() == run_id)
-            match = or_(unresolved, active)
+            match = or_(match, active)
         candidates = await db.scalars(select(VideoJob).where(
             VideoJob.user_id == ctx.user_id, VideoJob.session_id == (ctx.session_id or None), VideoJob.kind == KIND,
             same_cut, match,
@@ -695,6 +700,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
             if final_key and candidate.idempotency_key.startswith(f"light:{ctx.session_id}:"):
                 continue  # A separately approved production revision owns its own final output.
             if (candidate.status in {"dispatching", "in_progress", "completed"}
+                    or (candidate.result_data or {}).get("protected_provider_completed")
                     or video_jobs.submission_unknown(candidate) or compose_receipts.expired(candidate)):
                 if final_key:
                     if run_id and (candidate.request_data or {}).get("submit_run_id") == run_id:
@@ -894,88 +900,169 @@ async def _execute_job_action(args: VideoComposeArgs, ctx: ToolContext) -> ToolR
     return await _status_result(job, asset, ctx, is_wait=is_wait, args=args)
 
 
-async def poll_compose_job(job):
-    """Ask IMS once and persist what changed. Shared with job recovery."""
-    from core.oss import get_oss
+_PREVIEW_TIMEOUT_SECONDS = 600
 
-    if not job.provider_task_id:
-        return job
-    from trajectory.capture import service_scope
-    from video.job_recovery import _recovery_context
-    async with service_scope(_recovery_context(job), job=job):
-        state = await ims_client.get_media_producing_job(job.provider_task_id)
+
+async def _load_compose(job_id):
     from db.base import get_db_session
     from db.models.video_job import VideoJob
 
-    async with get_db_session() as db:
-        job = await db.get(VideoJob, job.id)
-    pending = (job.result_data or {}).get("ims_settlement_pending")
-    if job.status != "in_progress" and not pending:
+    async with get_db_session(read_only=True) as db:
+        return await db.get(VideoJob, job_id)
+
+
+async def _settle_ims(job, asset, *, completed: bool, duration_sec: float | None):
+    from db.models.video_job import VideoJob
+
+    result = job.result_data or {}
+    if not result.get("ims_settlement_pending"):
+        return job
+    credits = None
+    if completed:
+        try:
+            from billing.media import settle_compose
+
+            canvas = ((job.request_data or {}).get("timeline") or {}).get("canvas") or {}
+            duration = duration_sec if duration_sec is not None else job.request_data.get("duration_sec")
+            credits = await settle_compose(job, asset, width=int(canvas.get("width") or 720),
+                                           height=int(canvas.get("height") or 1280), duration_sec=duration)
+        except Exception as exc:
+            log.warning("compose %s: settlement pending: %s", job.id, type(exc).__name__)
+            return job
+    changed = await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,),
+        result_data={**result, "ims_settlement_pending": False,
+                     "credits": _credits(credits) if credits is not None else None})
+    return changed or await _load_compose(job.id)
+
+
+async def _publish_protected_preview(job, asset):
+    """Publish a paid result without polling or dispatching another IMS job."""
+    from datetime import timedelta
+
+    from assets.watermark import publish_video
+    from core.config import get_config
+    from core.oss import get_oss
+    from db.models.video_job import VideoJob
+
+    result = job.result_data
+    recovery = {"transfer": result.get("preview_transfer")}
+    now = _now()
+    if transfer.retry_delay(recovery, now):
+        return job
+    if transfer.exhausted(recovery, now) or asset is None or asset.is_deleted:
+        changed = await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,),
+            status="failed", asset_status="failed", completed_at=now, error=transfer.LIMIT_MESSAGE,
+            result_data={**result, "completion_delivery_pending": video_ready.managed(job),
+                         "preview_transfer": {**transfer.state(recovery), "stopped": True}})
+        if changed:
+            await _notify_footage(changed, "failed")
+        return changed or await _load_compose(job.id)
+
+    # Record the attempt and its lease before I/O, so concurrent polls and
+    # restarted workers cannot produce an unlimited number of previews.
+    attempt = transfer.begin(recovery, now)
+    attempt["next_retry_at"] = (now + timedelta(seconds=_PREVIEW_TIMEOUT_SECONDS + 60)).isoformat()
+    claimed = await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,),
+        result_data={**result, "preview_transfer": attempt})
+    if claimed is None:
+        return await _load_compose(job.id)
+
+    async def publish():
+        watermark = asset.watermark
+        oss = get_oss()
+        head = await oss.head(watermark["preview_key"])
+        if head and int(head.get("size") or 0) > 0:
+            return int(head["size"])
+        return await publish_video(oss, watermark, get_config().video_generation.max_provider_output_bytes)
+
+    try:
+        size = await asyncio.wait_for(publish(), timeout=_PREVIEW_TIMEOUT_SECONDS)
+    except Exception as exc:
+        now = _now()
+        failure = transfer.failed(attempt, exc, now)
+        stopped = failure["stopped"]
+        log.warning("compose %s: preview attempt %s failed (%s)", job.id, attempt["attempts"], type(exc).__name__)
+        changed = await compose_receipts.transition(claimed, conditions=(VideoJob.updated_at == claimed.updated_at,),
+            status="failed" if stopped else "in_progress", asset_status="failed" if stopped else None,
+            completed_at=now if stopped else None, error=transfer.LIMIT_MESSAGE if stopped else None,
+            result_data={**claimed.result_data, "preview_transfer": failure,
+                         "completion_delivery_pending": stopped and video_ready.managed(job)})
+        if changed and stopped:
+            await _notify_footage(changed, "failed")
+        return changed or await _load_compose(job.id)
+
+    changed = await compose_receipts.transition(claimed, conditions=(VideoJob.updated_at == claimed.updated_at,),
+        status="completed", completed_at=_now(), asset_status="ready", size=size,
+        result_data={**claimed.result_data, "preview_transfer": {**attempt, "next_retry_at": None},
+                     "completion_delivery_pending": video_ready.managed(job)})
+    if changed:
+        await _notify_footage(changed, "completed")
+    return changed or await _load_compose(job.id)
+
+
+async def poll_compose_job(job):
+    """Persist provider completion, settlement, and public delivery independently."""
+    from core.oss import get_oss
+    from db.models.video_job import VideoJob
+
+    job = await _load_compose(job.id)
+    if not job or not job.provider_task_id:
+        return job
+    result = job.result_data or {}
+    if job.status != "in_progress" and not result.get("ims_settlement_pending"):
+        return job
+    if result.get("protected_provider_completed"):
+        asset = await video_jobs.job_asset(job)
+        job = await _settle_ims(job, asset, completed=True, duration_sec=result["duration_sec"])
+        return await _publish_protected_preview(job, asset) if job.status == "in_progress" else job
+
+    from trajectory.capture import service_scope
+    from video.job_recovery import _recovery_context
+
+    async with service_scope(_recovery_context(job), job=job):
+        state = await ims_client.get_media_producing_job(job.provider_task_id)
+    job = await _load_compose(job.id)
+    result = job.result_data or {}
+    if result.get("protected_provider_completed") or (
+            job.status != "in_progress" and not result.get("ims_settlement_pending")):
         return job
     if state.status not in {"completed", "failed"}:
-        if job.status == "in_progress" or pending:
-            await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,), result_data={**(job.result_data or {}), "ims_status": state.raw_status})
+        await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,),
+                                           result_data={**result, "ims_status": state.raw_status})
         return job
+
     asset = await video_jobs.job_asset(job)
-    size = None
     completed = state.status == "completed"
     watermark = getattr(asset, "watermark", None)
-    if completed and asset and job.status == "in_progress" and watermark:
-        from assets.watermark import publish_video
-        from core.config import get_config
-
-        try:
-            oss = get_oss()
-            head = await oss.head(watermark["preview_key"])
-            size = int(head.get("size") or 0) if head else 0
-            if not size:
-                size = await publish_video(oss, watermark, get_config().video_generation.max_provider_output_bytes)
-        except Exception:
-            # IMS has already submitted this render. The watcher only retries
-            # fetching and publishing its existing artifact.
-            log.warning("compose %s: protected delivery pending", job.id, exc_info=True)
-            return job
-    elif completed and asset and job.status == "in_progress":
-        try:
-            head = await get_oss().head(asset.oss_key)
-            size = int(head.get("size") or head.get("content_length") or 0) if head else None
-        except Exception as exc:
-            log.info(f"compose {job.id}: head after IMS success failed: {type(exc).__name__}")
     if job.status == "in_progress":
-        result = {"media_url": None if watermark else state.media_url, "duration_sec": state.duration_sec, "ims_status": state.raw_status,
-                  "completion_delivery_pending": video_ready.managed(job), "ims_settlement_pending": completed}
-        changed = await compose_receipts.transition(job, status=state.status, completed_at=_now(), result_data=result,
+        result = {**result, "media_url": None if watermark else state.media_url,
+                  "duration_sec": state.duration_sec, "ims_status": state.raw_status,
+                  "ims_settlement_pending": completed}
+        if completed and watermark:
+            changed = await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,),
+                result_data={**result, "protected_provider_completed": True})
+            if changed is None:
+                return await _load_compose(job.id)
+            job = await _settle_ims(changed, asset, completed=True, duration_sec=state.duration_sec)
+            return await _publish_protected_preview(job, asset) if job.status == "in_progress" else job
+        size = None
+        if completed and asset:
+            try:
+                head = await get_oss().head(asset.oss_key)
+                size = int(head.get("size") or head.get("content_length") or 0) if head else None
+            except Exception as exc:
+                log.info("compose %s: head after IMS success failed: %s", job.id, type(exc).__name__)
+        changed = await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,),
+            status=state.status, completed_at=_now(),
+            result_data={**result, "completion_delivery_pending": video_ready.managed(job)},
             error=None if completed else f"IMS {state.code or 'Failed'}: {(state.message or '')[:300]}",
             asset_status="ready" if completed else "failed", size=size)
-        if changed:
-            await _notify_footage(changed, state.status)
-            job = changed
-        else:
-            async with get_db_session() as db:
-                job = await db.get(VideoJob, job.id)
-    if (job.result_data or {}).get("ims_settlement_pending"):
-        # IMS cannot stop an accepted render. A cancelled delivery stays hidden,
-        # while the original provider job is settled once by its billing key.
-        credits = None
-        if completed:
-            try:
-                from billing.media import settle_compose
-                canvas = ((job.request_data or {}).get("timeline") or {}).get("canvas") or {}
-                duration = state.duration_sec if state.duration_sec is not None else job.request_data.get("duration_sec")
-                credits = await settle_compose(job, asset, width=int(canvas.get("width") or 720),
-                                               height=int(canvas.get("height") or 1280), duration_sec=duration)
-            except Exception as exc:
-                log.warning(f"compose {job.id}: settlement pending: {type(exc).__name__}")
-                await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,))
-                return job
-        from sqlalchemy import JSON, type_coerce
-        data = {**(job.result_data or {}), "ims_settlement_pending": False, "ims_status": state.raw_status,
-                "credits": _credits(credits) if credits is not None else None}
-        await compose_receipts.transition(job, result_data=data, conditions=(
-            VideoJob.updated_at == job.updated_at,
-            type_coerce(VideoJob.result_data, JSON)["ims_settlement_pending"].as_boolean().is_(True),))
-    async with get_db_session() as db:
-        return await db.get(VideoJob, job.id)
+        if changed is None:
+            return await _load_compose(job.id)
+        await _notify_footage(changed, state.status)
+        job = changed
+
+    return await _settle_ims(job, asset, completed=completed, duration_sec=state.duration_sec)
 
 
 async def _notify_footage(job, status: str) -> None:
@@ -1069,6 +1156,12 @@ async def _status_result(job, asset, ctx: ToolContext, *, is_wait: bool, args: V
             metadata["guided_action_finished"] = "render"
     if job.status == "failed":
         metadata["error"] = True
+    if (job.result_data or {}).get("protected_provider_completed") and job.status in {"in_progress", "failed"}:
+        failed = job.status == "failed"
+        metadata.update({"delivery_status": "failed" if failed else "pending", "do_not_resubmit": True})
+        lines.append("The paid render is complete. Preview delivery stopped after retries."
+                     if failed else "The paid render is complete. Preview delivery is pending.")
+        lines.append("Keep this job ID. Do not submit another paid render for this result.")
     if polling_paused:
         metadata.update({"polling_paused": True, "next_check_after_seconds": _DEFERRED_RECHECK_SECONDS, "do_not_resubmit": True})
     return ToolResult(title=title, output="\n".join(lines), metadata=metadata)

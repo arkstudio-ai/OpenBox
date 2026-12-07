@@ -6,9 +6,10 @@ import type { AppLanguage } from "@/shared/i18n"
 const LANGS: { id: AppLanguage; label: string }[] = [
   { id: "zh-CN", label: "中" },
   { id: "en-US", label: "EN" },
+  { id: "vi-VN", label: "VI" },
 ]
 
-/** 中 / EN language toggle; drives the global appearance language. */
+/** Drives the global appearance language before signing in. */
 export function LangPill() {
   const language = useAppearanceStore((s) => s.language)
   const setLanguage = useAppearanceStore((s) => s.setLanguage)

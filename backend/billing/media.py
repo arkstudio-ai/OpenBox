@@ -27,7 +27,7 @@ from typing import Any, AsyncIterator
 from billing.denomination import rebase_video_quote, snapshot_ratio, video_quote, video_ratio
 from billing.meter import GPT, VIDEO, meter_for_usage
 from billing.pricing import PRECISION, catalogue, cost_fx, cost_snapshot
-from billing.service import BillingError, billing_mode, lock_balance, post_ledger
+from billing.service import BillingError, billing_mode, lock_balance, post_ledger, require_spendable_balance
 
 USAGE_KIND = "video_compose"
 
@@ -162,6 +162,7 @@ def quote_compose(width: int, height: int, duration_sec: float | None, *, rates:
     credits = (per_minute * minutes).quantize(PRECISION)
     return video_quote(_with_cost(MediaQuote(key, tier, minutes, credits, {
         **base, "model": key, "currency": rate["currency"], "per_minute": str(per_minute),
+        "min_minutes": int(rate.get("min_minutes", 1)),
         "minutes_billed": minutes, "duration_sec": float(duration_sec), "source": rate.get("source"),
     }), cost, cost_snap, rate.get("rule_id")), video_ratio(data))
 
@@ -313,23 +314,19 @@ def quote_voice_call(model_id: str, snapshot: dict, duration_sec: float) -> Medi
     return video_quote(_with_cost(quote, None, None, entry.get("rule_id")), video_ratio(data))
 
 
-async def voice_credit_room(workspace_id: str) -> Decimal | None:
-    """What a call may spend in CNY, the unit of its live token-cost meter.
-
-    Raises ``INSUFFICIENT_CREDITS`` when there is nothing to spend, the rule
-    ``UsageMeter.start`` applies to a model call.
-    """
+async def voice_credit_room(workspace_id: str, *, db=None) -> Decimal | None:
+    """What a call may spend in CNY, the unit of its live token-cost meter."""
     if billing_mode() != "enforce":
         return None
+    from contextlib import nullcontext
+
+    from billing.subscriptions import ensure_period_allowance
     from db.base import get_db_session
 
-    async with get_db_session() as db:
-        account = await lock_balance(db, workspace_id)
-        from billing.subscriptions import ensure_period_allowance
-        await ensure_period_allowance(db, account, datetime.now(timezone.utc))
-        if account.balance <= 0:
-            raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
-        return account.balance / video_ratio()
+    async with (get_db_session() if db is None else nullcontext(db)) as session:
+        account = await lock_balance(session, workspace_id)
+        await ensure_period_allowance(session, account, datetime.now(timezone.utc))
+        return await require_spendable_balance(session, account) / video_ratio()
 
 
 async def settle_voice_call(*, call_id: str, workspace_id: str, user_id: str, session_id: str | None,
@@ -365,8 +362,7 @@ async def precheck_compose_in_tx(db, session_id: str | None) -> None:
         raise BillingError("BILLING_SESSION_REQUIRED", "A billable session is required")
     account = await lock_balance(db, session.workspace_id)
     await ensure_period_allowance(db, account, datetime.now(timezone.utc), legacy_partner_weekly=bool(session.api_key_id))
-    if account.balance <= 0:
-        raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
+    await require_spendable_balance(db, account)
 
 
 #: How long an unsettled job keeps holding credits. Generation and compose
@@ -526,34 +522,74 @@ async def check_room_locked(db, account, step, credits, exclude_job_id=None, *, 
     from billing.subscriptions import ensure_period_allowance
     await ensure_period_allowance(db, account, datetime.now(timezone.utc), legacy_partner_weekly=legacy_partner_weekly)
     need = Decimal(credits) if credits is not None and credits > 0 else Decimal(0)
+    from billing.refunds import held_video_credits
+
+    balance = account.balance - await held_video_credits(db, account.workspace_id)
     in_flight = await workspace_in_flight(db, account.workspace_id, exclude_job_id=exclude_job_id)
-    if account.balance <= 0 or account.balance - in_flight < need:
-        raise InsufficientMediaCredits(step=step, credits=credits, balance=account.balance, in_flight=in_flight)
+    if balance <= 0 or balance - in_flight < need:
+        raise InsufficientMediaCredits(step=step, credits=credits, balance=balance, in_flight=in_flight)
+
+
+def _settled_compose_quote(saved: dict, duration_sec: float | None) -> MediaQuote:
+    """Apply the approved tariff and never exceed the accepted reservation."""
+    snapshot = saved["snapshot"]
+    amount = Decimal(saved["credits"]) if saved["credits"] is not None else None
+    cost = Decimal(snapshot["cost_credits"]) if snapshot.get("cost_credits") is not None else None
+    quote = MediaQuote(saved["model_id"], saved["tier"], saved["quantity"], amount, snapshot, cost)
+    agreed = snapshot.get("duration_sec")
+    if (amount is None or duration_sec is None or agreed is None
+            or not math.isfinite(duration_sec) or not 0 < duration_sec < agreed):
+        return quote
+
+    ratio = snapshot_ratio(snapshot)
+    seconds = math.ceil(duration_sec - 1e-9)
+    if snapshot.get("model") == "footage-compose":
+        from billing.footage import quote_compose as quote_footage
+
+        price = quote_footage(duration_sec, rates={
+            "version": snapshot.get("version"),
+            "credits_per_cny": str(ratio),
+            "media": {"footage": {"compose_ladder": snapshot["ladder"],
+                                  "compose_per_extra_minute": snapshot["per_extra_minute"],
+                                  "source": snapshot.get("source")}},
+        })
+        return MediaQuote(quote.model_id, quote.tier, price.minutes_billed, min(amount, price.credits),
+                          {**snapshot, "duration_sec": duration_sec, "approved_duration_sec": agreed}, cost)
+    if "per_second" in snapshot:
+        step = snapshot["round_seconds"]
+        quantity = max(snapshot["min_seconds"], math.ceil(seconds / step) * step)
+        unit, rate = "seconds_billed", Decimal(snapshot["per_second"])
+    elif "per_minute" in snapshot:
+        quantity = max(snapshot.get("min_minutes", 1), math.ceil(seconds / 60))
+        unit, rate = "minutes_billed", Decimal(snapshot["per_minute"])
+    else:
+        return quote
+    credits = min(amount, (rate * quantity).quantize(PRECISION) * ratio)
+    return MediaQuote(quote.model_id, quote.tier, quantity, credits,
+                      {**snapshot, unit: quantity, "duration_sec": duration_sec, "approved_duration_sec": agreed}, cost)
 
 
 async def settle_compose(job, asset, *, width: int, height: int, duration_sec: float | None) -> Decimal | None:
-    """Record (and in enforce, charge) one finished composition. Idempotent on job id."""
+    """Settle once from the accepted quote, or resolve the tariff for an unquoted legacy job."""
     if asset is None:
         return None
     admitted_at = getattr(job, "started_at", None) or getattr(job, "created_at", None)
-    from billing import footage
-    if duration_sec is not None and await footage.is_footage_session(job.session_id):
-        # 你拍我剪 is priced by the finished cut, not IMS minutes (billing/footage.py).
-        price = footage.quote_compose(duration_sec)
-        return await settle(key=f"compose:{job.id}", workspace_id=asset.workspace_id, user_id=job.user_id,
-                            session_id=job.session_id, admitted_at=admitted_at,
-                            price=price, kind=USAGE_KIND, quantity_known=True,
-                            tokens={"duration_sec": duration_sec, "tier": price.tier},
-                            default_title="成片", title="成片")
-    from billing.partner import quote_compose_for_session
+    saved = (getattr(job, "request_data", None) or {}).get("billing_quote")
+    if saved is not None:
+        price = _settled_compose_quote(saved, duration_sec)
+    else:
+        from billing.partner import quote_compose_for_session
 
-    price = await quote_compose_for_session(job.session_id, width, height, duration_sec)
-    unit = "seconds_billed" if "per_second" in price.snapshot else "minutes_billed"
+        price = await quote_compose_for_session(job.session_id, width, height, duration_sec)
+    tokens = {"duration_sec": duration_sec, "tier": price.tier}
+    if price.tier != "footage":
+        unit = "seconds_billed" if "per_second" in price.snapshot else "minutes_billed"
+        tokens[unit] = price.minutes_billed
+    title = "成片" if price.tier == "footage" else "视频合成"
     return await settle(key=f"compose:{job.id}", workspace_id=asset.workspace_id, user_id=job.user_id,
-                        session_id=job.session_id, admitted_at=admitted_at,
-                        price=price, kind=USAGE_KIND, quantity_known=duration_sec is not None,
-                        tokens={"duration_sec": duration_sec, unit: price.minutes_billed, "tier": price.tier},
-                        default_title="视频合成")
+                        session_id=job.session_id, admitted_at=admitted_at, price=price, kind=USAGE_KIND,
+                        quantity_known=duration_sec is not None or saved is not None,
+                        tokens=tokens, default_title=title, title=title if price.tier == "footage" else None)
 
 
 async def settle_generation(job, asset, *, model_id: str, resolution: str | None, duration_sec: float | None) -> Decimal | None:

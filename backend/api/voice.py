@@ -81,11 +81,9 @@ async def voice_websocket(websocket: WebSocket, ticket: str = Query(default=""))
         return await _close(websocket, 4009)
     try:
         try:
-            # Calls are paid in credits like everything else; no time quota of their own.
-            room = await voice_credit_room(workspace_id)
+            await _call(websocket, access, config, workspace_id, main_id)
         except BillingError:
             return await _close(websocket, 4029)  # out of credits (docs/VOICE_CALL_SPEC.md §5.5)
-        await _call(websocket, access, config, workspace_id, main_id, room)
     finally:
         with anyio.CancelScope(shield=True):
             await calls.release_lock(access.user_id)
@@ -127,10 +125,11 @@ async def choose_voice(body: VoiceChoice, current_user: dict = Depends(get_curre
         raise HTTPException(422, {"code": "VOICE_UNKNOWN", "message": "Pick one of the listed voices"})
 
 
-async def _call(websocket, access, config, workspace_id, main_id, room):
-    """One call. ``room``: the credits it may spend (enforce billing), None for no cap."""
+async def _call(websocket, access, config, workspace_id, main_id):
+    """Start and meter one admitted call."""
     from core.device_locale import for_user, mobile_request_locale
     from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+    from db.base import get_db_session
 
     user_id = access.user_id
     locale = await for_user(user_id, mobile_request_locale.get())
@@ -141,8 +140,10 @@ async def _call(websocket, access, config, workspace_id, main_id, room):
     choice = await voices.user_selection(user_id, config)
     config = config.model_copy(update={"model": choice["model"], "voice": choice["selected"]})
     prices = call_prices(config.model)
-    call_id = await calls.create_call(user_id=user_id, workspace_id=workspace_id, main_session_id=main_id,
-                                      client=access.client or "web", model=config.model, voice=config.voice)
+    async with get_db_session() as db:
+        room = await voice_credit_room(workspace_id, db=db)
+        call_id = await calls.create_call(user_id=user_id, workspace_id=workspace_id, main_session_id=main_id,
+                                          client=access.client or "web", model=config.model, voice=config.voice, db=db)
     provider = provider_factory(config, debug=config.debug_transcripts)
     context = asyncio.create_task(prompt.front_context(user_id=user_id, workspace_id=workspace_id,
                                                        main_session_id=main_id))

@@ -310,8 +310,11 @@ def quote_compose_partner(tariff: dict, width: int, height: int, duration_sec: f
 
 
 async def quote_compose_for_session(session_id: str | None, width: int, height: int, duration_sec: float | None):
+    from billing import footage
     from billing.media import quote_compose
 
+    if duration_sec is not None and await footage.is_footage_session(session_id):
+        return footage.quote_compose(duration_sec)
     platform = quote_compose(width, height, duration_sec)
     context = await context_for_session(session_id)
     if context is None:

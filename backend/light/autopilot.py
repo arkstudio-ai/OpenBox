@@ -24,6 +24,7 @@ from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from billing.denomination import video_ratio
 from core.log import create_logger
 from light.mode import LightError
 
@@ -125,6 +126,11 @@ class LightAutopilotTemplate(BaseModel):
     @property
     def needs_desktop(self) -> bool:
         return self.mode == "make_and_publish" or self.task in DESKTOP_TASKS
+
+    @property
+    def video_credit_cap(self) -> Decimal:
+        """Convert the persisted CNY amount to the current video credit unit."""
+        return self.credits_cap_per_run * video_ratio()
 
     def public(self) -> dict:
         data = self.model_dump(mode="json")
@@ -297,16 +303,16 @@ async def create(*, user_id: str, workspace_id: str, session_id: str, asset_id: 
     name = f"省心托管 · {TASK_LABELS[task]}"
     created = await cron_service.add(user_id, CronJobCreate(
         project_id=session.project_id, session_id=session_id, name=name,
-        description=f"{template.when.label()} · 每次最多 {_plain(template.credits_cap_per_run)} 积分",
+        description=f"{template.when.label()} · 每次最多 {_plain(template.video_credit_cap)} 积分",
         schedule=CronScheduleCron(expr=template.when.cron_expr(), tz=zone),
-        task_prompt=_task_prompt(template), delivery=CronDeliveryConfig(notifications_enabled=True),
+        task_prompt=task_prompt(template), delivery=CronDeliveryConfig(notifications_enabled=True),
         max_retries=1, template=template.public(),
     ), workspace_id=workspace_id)
     job = await _job(user_id, workspace_id, created["id"])
     return {**view(job), "created": True}
 
 
-def _task_prompt(template: LightAutopilotTemplate) -> str:
+def task_prompt(template: LightAutopilotTemplate) -> str:
     """For the agent path (publishing, shop tasks); make-only runs never read it."""
     base = {
         "video": "按「模版参数」里的 recipe 做今天这一条视频（同样的样子，换一个镜头），叠上店名",
@@ -317,7 +323,8 @@ def _task_prompt(template: LightAutopilotTemplate) -> str:
     }[template.task]
     publish = "；做好后发到抖音（先做发布前检查，缺登录态就只出片并说明）" if template.mode == "make_and_publish" else ""
     return (f"【省心托管】{base}{publish}。这是定时自动运行，没有人回答问题：不要调用 question，"
-            f"每次最多花 {_plain(template.credits_cap_per_run)} 积分，超了就停下并说明。结果用一两句白话交代。")
+            f"模版预算字段保存人民币金额，本次最多花 {_plain(template.video_credit_cap)} 视频积分，"
+            "超了就停下并说明。结果用一两句白话交代。")
 
 
 async def _jobs(user_id: str, workspace_id: str) -> list[dict]:
@@ -337,13 +344,14 @@ def view(job: dict) -> dict:
     template = job.get("template") or {}
     when = template.get("when") or {}
     recipe = template.get("recipe") or {}
+    cap = template.get("credits_cap_per_run")
     return {
         "id": job["id"], "name": job.get("name") or "", "enabled": bool(job.get("enabled")),
         "task": template.get("task"), "mode": template.get("mode"), "entry_id": template.get("entry_id"),
         "session_id": template.get("session_id") or job.get("session_id"),
         "source_asset_id": template.get("source_asset_id"),
         "repeat": when.get("repeat"), "time": when.get("time"),
-        "credits_cap_per_run": template.get("credits_cap_per_run"),
+        "credits_cap_per_run": _plain(Decimal(cap) * video_ratio()) if cap is not None else None,
         "shop_name": recipe.get("shop_name") or "",
         "next_run_at": job.get("next_run_at"), "last_run_at": job.get("last_run_at"),
         "last_status": job.get("last_status"), "last_error": job.get("last_error"),
@@ -379,7 +387,7 @@ async def update(user_id: str, workspace_id: str, job_id: str, *, repeat: str | 
     await cron_service.update(job_id, user_id, CronJobUpdate(
         schedule=CronScheduleCron(expr=when.cron_expr(), tz=(job.get("schedule") or {}).get("tz") or TIMEZONE),
         template=template.public(),
-        description=f"{when.label()} · 每次最多 {_plain(template.credits_cap_per_run)} 积分",
+        description=f"{when.label()} · 每次最多 {_plain(template.video_credit_cap)} 积分",
     ), workspace_id=workspace_id)
     return view(await _job(user_id, workspace_id, job_id))
 
@@ -435,9 +443,9 @@ async def _make(job: dict, run_id: str, lang: str) -> tuple[str, str, str | None
     copy = _RUN_COPY.get(lang, {})
     user_text = (copy["input"].format(time=template.when.time) if copy
                  else f"【省心托管】{template.when.label()}，{TASK_LABELS[template.task]}")
-    if quote is not None and quote > template.credits_cap_per_run:
+    if quote is not None and quote > template.video_credit_cap:
         text = copy.get(SKIP_CAP_TEXT, SKIP_CAP_TEXT).format(
-            quote=_plain(quote), cap=_plain(template.credits_cap_per_run))
+            quote=_plain(quote), cap=_plain(template.video_credit_cap))
         await chat.exchange(session_id, user_id, user_text=user_text,
                             assistant_text=text,
                             agent=session.agent, model=None, entrypoint="light_autopilot")
@@ -509,9 +517,9 @@ async def _quote(template: LightAutopilotTemplate, session) -> Decimal | None:
         if template.task == "video":
             from billing.media import quote_generation
             quote = quote_generation(session.video_model or "", session.video_resolution, template.recipe.duration)
-            overlay = Decimal("0.05") if template.recipe.shop_name else Decimal(0)
+            overlay = Decimal("0.05") * video_ratio() if template.recipe.shop_name else Decimal(0)
             return Decimal(str(quote.credits)) + overlay if quote.credits is not None else None
-        return Decimal("1")
+        return video_ratio()
     except Exception as exc:  # no quote: let the run's own gates decide
         log.info("light autopilot: no quote error=%s", type(exc).__name__)
         return None

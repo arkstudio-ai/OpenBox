@@ -125,6 +125,8 @@ def get_model_context_limit(model_id: str) -> int:
     1. Config models[].context_limit (user override in openbox.json)
     2. Model-family heuristic (built-in defaults)
     """
+    from core.config import PRODUCT_CHAT_CONTEXT_LIMIT, PRODUCT_CHAT_MODEL
+
     # 1. Check config for per-model override
     try:
         from core.config import get_config
@@ -134,6 +136,9 @@ def get_model_context_limit(model_id: str) -> int:
                 return m.context_limit
     except Exception:
         pass
+
+    if model_id == PRODUCT_CHAT_MODEL:
+        return PRODUCT_CHAT_CONTEXT_LIMIT
 
     # 2. Model-family heuristic
     return _heuristic_context_limit(model_id)

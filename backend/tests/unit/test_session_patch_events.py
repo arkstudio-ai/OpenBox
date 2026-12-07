@@ -5,6 +5,7 @@ import pytest
 
 from api.sessions import UpdateSessionBody, update_session as patch_session
 from bus.events import SESSION_TITLE, SESSION_UPDATED
+from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
 
 
 class _Saved(SimpleNamespace):
@@ -15,7 +16,7 @@ class _Saved(SimpleNamespace):
 
 
 def _owned(monkeypatch, saved: _Saved) -> list:
-    current = SimpleNamespace(id=saved.id, model=saved.model, variant=None, kind="normal")
+    current = _Saved(id=saved.id, model=saved.model, variant=None, kind="normal")
     monkeypatch.setattr("api.sessions._require_session_owned", AsyncMock(return_value=current))
     monkeypatch.setattr("api.sessions.session_mod.update_session", AsyncMock(return_value=saved))
     published = []
@@ -40,14 +41,13 @@ async def test_a_rename_reaches_the_owners_other_devices(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_model_pick_announces_only_what_changed(monkeypatch):
+async def test_a_legacy_model_pick_cannot_change_or_announce_the_chat_route(monkeypatch):
     published = _owned(monkeypatch, _record(model="openai/deepseek-v4-flash"))
 
-    await patch_session("s1", UpdateSessionBody(model="openai/deepseek-v4-flash"), {"user_id": "u1"})
+    result = await patch_session("s1", UpdateSessionBody(model="openai/deepseek-v4-flash"), {"user_id": "u1"})
 
-    assert published == [
-        (SESSION_UPDATED, {"userId": "u1", "sessionId": "s1", "model": "openai/deepseek-v4-flash"}),
-    ]
+    assert (result["model"], result["variant"]) == (PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT)
+    assert published == []
 
 
 @pytest.mark.asyncio

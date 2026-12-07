@@ -7,13 +7,14 @@ typo in a field name is a rejected job, not a silently ignored limit.
 """
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Literal
 
-from billing.denomination import video_ratio
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from billing.denomination import ONE
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 TEMPLATE_KIND = "marketing_autopilot"
+TEMPLATE_VERSION = 2
 ModelTier = Literal["high", "medium", "low"]
 PublishMode = Literal["auto", "package"]
 Visibility = Literal["public", "friends", "private"]
@@ -39,13 +40,13 @@ class AutopilotTemplate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kind: Literal["marketing_autopilot"] = TEMPLATE_KIND
-    version: Literal[1] = 1
+    version: Literal[2] = TEMPLATE_VERSION
     #: Who the account is / what it sells — steers topic filtering and copy.
     account_profile: str = Field(default="", max_length=500)
     #: Hot-list categories to follow (热点宝 taxonomy labels); empty = whole board.
     categories: list[str] = Field(default_factory=list, max_length=10)
     hot_source: Literal["auto", "douhot", "douyin_public"] = "auto"
-    credits_cap_per_run: Decimal = Field(gt=0, le=Decimal("2000"))
+    credits_cap_per_run: Decimal = Field(gt=0, le=Decimal("600000"))
     videos_per_run: int = Field(default=1, ge=1, le=5)
     model_tier: ModelTier = "medium"
     tolerances: Tolerances = Field(default_factory=Tolerances)
@@ -70,26 +71,42 @@ class AutopilotTemplate(BaseModel):
             raise ValueError("each word must be 40 characters or fewer")
         return list(dict.fromkeys(cleaned))
 
+    @field_validator("credits_cap_per_run", mode="before")
+    @classmethod
+    def _convert_presented_cap(cls, value, info: ValidationInfo):
+        divisor = (info.context or {}).get("credit_divisor", ONE)
+        if divisor == ONE:
+            return value
+        try:
+            return Decimal(str(value)) * divisor
+        except InvalidOperation as exc:
+            raise ValueError("The budget must be a number") from exc
+
     @model_validator(mode="after")
-    def _budget_can_buy_one_video(self) -> "AutopilotTemplate":
+    def _budget_can_buy_one_video(self, info: ValidationInfo) -> "AutopilotTemplate":
         from autopilot.tiers import minimum_credits_per_video
 
         floor = minimum_credits_per_video(self.model_tier)
-        cap = self.credits_cap_per_run * video_ratio()
+        cap = self.credits_cap_per_run
         if cap < floor:
+            divisor = (info.context or {}).get("credit_divisor", ONE)
             raise ValueError(
-                f"The budget of {cap} credits cannot pay for one {self.model_tier}-tier video "
-                f"(about {floor} credits with analysis and composition); raise the cap or lower the tier"
+                f"The budget of {cap / divisor} credits cannot pay for one {self.model_tier}-tier video "
+                f"(about {floor / divisor} credits with transcription and composition); raise the cap or lower the tier"
             )
         return self
 
-    def public(self) -> dict:
+    def public(self, credit_divisor: Decimal = ONE) -> dict:
         data = self.model_dump(mode="json")
-        data["credits_cap_per_run"] = str(self.credits_cap_per_run)
+        data["credits_cap_per_run"] = format(self.credits_cap_per_run / credit_divisor, "f")
         return data
 
 
-def parse_template(value: dict | None) -> AutopilotTemplate | None:
+def is_marketing_template(value: dict | None) -> bool:
+    return bool(value and value.get("kind", TEMPLATE_KIND) == TEMPLATE_KIND)
+
+
+def parse_template(value: dict | None, *, credit_divisor: Decimal = ONE) -> AutopilotTemplate | None:
     if value is None:
         return None
-    return AutopilotTemplate.model_validate(value)
+    return AutopilotTemplate.model_validate(value, context={"credit_divisor": credit_divisor})

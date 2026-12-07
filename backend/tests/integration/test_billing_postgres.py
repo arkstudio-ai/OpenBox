@@ -38,6 +38,7 @@ WATERMARK_MIGRATION = import_module("db.migrations.versions.rm07a1b2c3d4_deliver
 COMMISSION_MIGRATION = import_module("db.migrations.versions.rm21a1b2c3d4_reseller_commissions")
 REFUND_MIGRATION = import_module("db.migrations.versions.rm22a1b2c3d4_billing_refunds")
 STATEMENT_MIGRATION = import_module("db.migrations.versions.rm24a1b2c3d4_reseller_statements")
+AUTOPILOT_MIGRATION = import_module("db.migrations.versions.rf07a1b2c3d4_autopilot_budget_units")
 
 
 def create_migrated_schema(connection):
@@ -71,6 +72,7 @@ def create_migrated_schema(connection):
         COMMISSION_MIGRATION.upgrade()
         REFUND_MIGRATION.upgrade()
         STATEMENT_MIGRATION.upgrade()
+        AUTOPILOT_MIGRATION.upgrade()
 
 
 @pytest.fixture
@@ -113,6 +115,38 @@ async def order_for(user):
             status="pending", created_at=now())
         db.add(order)
     return order
+
+
+async def test_autopilot_budget_migration_round_trip(postgres):
+    from db.models.cron import CronJob
+
+    user, _ = await new_account()
+    job_id = ascending("cron")
+    light_job_id = ascending("cron")
+    original = {"credits_cap_per_run": "4.88", "account_profile": "demo"}
+    light = {"kind": "light_autopilot", "credits_cap_per_run": "10"}
+
+    def run_migration(connection, operation):
+        with Operations.context(MigrationContext.configure(connection)):
+            operation()
+
+    async with base._engine.begin() as connection:
+        await connection.run_sync(run_migration, AUTOPILOT_MIGRATION.downgrade)
+        for ident, template in ((job_id, original), (light_job_id, light)):
+            await connection.execute(CronJob.__table__.insert().values(id=ident, user_id=user["id"],
+                workspace_id=user["default_workspace_id"], name="Demo", task_prompt="Run",
+                schedule={"kind": "every", "every_ms": 300000}, template=template,
+                created_at=now().replace(tzinfo=None), updated_at=now().replace(tzinfo=None)))
+    for operation, expected in (
+        (AUTOPILOT_MIGRATION.upgrade, {**original, "version": 2, "credits_cap_per_run": "1464"}),
+        (AUTOPILOT_MIGRATION.upgrade, {**original, "version": 2, "credits_cap_per_run": "1464"}),
+        (AUTOPILOT_MIGRATION.downgrade, {**original, "version": 1}),
+        (AUTOPILOT_MIGRATION.upgrade, {**original, "version": 2, "credits_cap_per_run": "1464"}),
+    ):
+        async with base._engine.begin() as connection:
+            await connection.run_sync(run_migration, operation)
+            rows = dict((await connection.execute(select(CronJob.id, CronJob.template))).all())
+            assert rows == {job_id: expected, light_job_id: light}
 
 
 async def test_concurrent_receipts_and_usage_have_no_lost_or_duplicate_credits(postgres):

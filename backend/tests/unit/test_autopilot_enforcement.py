@@ -10,7 +10,7 @@ from autopilot import ledger, tiers
 from autopilot.template import AutopilotTemplate
 
 
-def _run(session, cap="30", tier="medium"):
+def _run(session, cap="9000", tier="medium"):
     return ledger.start(session_id=session, workspace_id="w", user_id="u",
                         template=AutopilotTemplate(credits_cap_per_run=cap, model_tier=tier))
 
@@ -40,12 +40,13 @@ def test_lock_and_guard(video_gateway_config):
         ledger.check_lock(sid, model_id="wan3.0-video", resolution="1080p")
     with pytest.raises(ledger.LockViolation, match="锁定了模型"):
         ledger.check_lock(sid, model_id="MiniMax-H3", resolution="720p")
-    assert "reserved 9" in ledger.guard_paid_step(sid, kind="generation", credits="9")
-    ledger.guard_paid_step(sid, kind="generation", credits="18")
-    with pytest.raises(ledger.BudgetStop, match="预算上限 30"):
-        ledger.guard_paid_step(sid, kind="compose", credits="3.5")
+    assert run.cap == 9000
+    assert "reserved 2700" in ledger.guard_paid_step(sid, kind="generation", credits="2700")
+    ledger.guard_paid_step(sid, kind="generation", credits="5400")
+    with pytest.raises(ledger.BudgetStop, match="预算上限 9000"):
+        ledger.guard_paid_step(sid, kind="compose", credits="1050")
     with pytest.raises(ledger.BudgetStop):
-        ledger.guard_paid_step(sid, kind="analysis", credits="0.15")
+        ledger.guard_paid_step(sid, kind="generation", credits="45")
 
 
 def test_lock_follows_registry_resolution(video_gateway_config):
@@ -58,7 +59,8 @@ def test_lock_follows_registry_resolution(video_gateway_config):
         ledger.check_lock(sid, model_id="wan3.0-video", resolution="720p")
 
 
-async def test_hot_trends_live_collection_respects_the_cap(monkeypatch):
+async def test_hot_trends_live_collection_uses_gpt_without_reserving_video_credits(monkeypatch):
+    from tests.unit.test_hot_trends import DOUHOT_VIDEO
     import trends.service as ts
     from tool.hot_trends import HotTrendsArgs, execute
     from tool.tool import ToolContext
@@ -66,20 +68,55 @@ async def test_hot_trends_live_collection_respects_the_cap(monkeypatch):
     async def site_status(workspace_id, site_key):
         return "bound"
 
+    calls = []
+
     async def run_page(*a, **k):
-        raise AssertionError("desktop must not be driven once the budget is exhausted")
+        calls.append(k)
+        return {"value": DOUHOT_VIDEO}
+
+    async def settle(**kwargs):
+        assert kwargs["session_id"] == sid
 
     monkeypatch.setattr(ts, "site_status", site_status)
     monkeypatch.setattr(ts, "run_page", run_page)
+    monkeypatch.setattr("billing.media.settle_hot_trends", settle)
     fixed = "2026-09-10-" + uuid.uuid4().hex[:6]
     monkeypatch.setattr(ts, "day_key", lambda when=None: fixed)
     ts._locks.clear()
     sid = "s_" + uuid.uuid4().hex[:6]
-    run = _run(sid, cap="10", tier="low")
-    ledger.guard_paid_step(sid, kind="generation", credits="9.9")
+    run = _run(sid, cap="3000", tier="low")
+    ledger.guard_paid_step(sid, kind="generation", credits=run.cap)
     ctx = ToolContext(user_id="u", workspace_id="w_" + uuid.uuid4().hex[:6], session_id=sid, message_id="m", part_id="p")
     r = await execute(HotTrendsArgs(source="douhot"), ctx)
-    assert r.metadata.get("refused") and "预算上限 10" in r.output
+    assert calls and not r.metadata.get("refused"), r.output
+    assert run.reserved == run.cap and len(run.reservations) == 1
+
+
+@pytest.mark.parametrize("partner", [False, True])
+async def test_reference_budget_and_reservations_use_the_same_units(video_gateway_config, partner):
+    from db.base import get_db_session
+    from db.models.session import Session
+    from session.session import create_session
+    from tool.autopilot_run import AutopilotRunArgs, execute
+    from tool.tool import ToolContext
+
+    session = await create_session(user_id="u", title="Autopilot budget")
+    if partner:
+        async with get_db_session() as db:
+            (await db.get(Session, session.id)).api_key_id = "test-key"
+    ctx = ToolContext(user_id="u", workspace_id="w", session_id=session.id, message_id="m", part_id="p")
+    card = await execute(AutopilotRunArgs(action="tiers"), ctx)
+    published = next(row for row in card.metadata["tiers"] if row["tier"] == "medium")
+    cap = published["minimum_credits"]
+    template = {"credits_cap_per_run": cap}
+    result = await execute(AutopilotRunArgs(action="start", template=template), ctx)
+    run = ledger.get(session.id)
+    assert result.metadata["run"]["cap"] == cap
+    assert run.cap == Decimal(cap) * (300 if partner else 1)
+    held = await execute(AutopilotRunArgs(action="reserve", kind="generation", credits=cap), ctx)
+    assert held.metadata["allowed"] and held.metadata["run"]["reserved"] == cap
+    with pytest.raises(ledger.BudgetStop, match=f"预算上限 {cap}"):
+        ledger.guard_paid_step(session.id, kind="compose", credits=1)
 
 
 def test_executor_flags_aborted_runs():

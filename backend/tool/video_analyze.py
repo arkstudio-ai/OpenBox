@@ -27,8 +27,9 @@ from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, Field, model_validator
 
-from core.log import create_logger
+from autopilot import ledger as autopilot_ledger
 from billing.denomination import video_ratio
+from core.log import create_logger
 from tool.tool import ToolContext, ToolResult, define_tool
 from video.analysis import (
     PROMPT,
@@ -307,6 +308,13 @@ async def _complete(ctx: ToolContext, *, model: str, frames: list[str], duration
     from question.runtime import assert_current
     # A revoked run starts no vision request and opens no billing meter.
     await assert_current("request")
+    if autopilot_ledger.get(ctx.session_id):
+        from billing.partner import context_for_session
+
+        # Only a direct /v1 session bills vision to video credits. Its prior
+        # ten-cent vision estimate is independent of any transcription.
+        if await context_for_session(ctx.session_id):
+            autopilot_ledger.guard_paid_step(ctx.session_id, kind="analysis", credits=Decimal("0.10") * video_ratio())
     meter = await UsageMeter.start(model_id=model, session_id=ctx.session_id, user_id=ctx.user_id,
                                    message_id=ctx.message_id, kind="video_analyze")
     ctx._trajectory_billing_event_id = getattr(meter, "event_id", None)
@@ -502,15 +510,6 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
 
     workdir = None
     try:
-        from autopilot import ledger as _autopilot
-
-        # Analysis ≈ one STT minute (0.05) + a vision call (~0.10): reserve against an
-        # autopilot run's cap before spending anything.
-        _autopilot.guard_paid_step(ctx.session_id, kind="analysis", credits=Decimal("0.15") * video_ratio(), note=f"analyze {seed[:60]}")
-    except _autopilot.BudgetStop as exc:
-        await vp._update_job(job.id, status="failed", error=f"budget stop: {exc}", completed_at=datetime.now(timezone.utc))
-        return ToolResult(title="Analysis refused", output=str(exc), metadata={"job_id": job.id, "status": "failed", "budget_stop": True})
-    try:
         if cloud_asset:
             frames, duration, _ = await _owned_frames(oss, ffmpeg_input, seed, ctx, cfg, frames_n)
             staged = {"frames": frames, "audio_url": None, "prefix": None}
@@ -538,6 +537,11 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
         transcript: dict[str, Any] = {}
         stt_credits = None
         if staged["audio_url"]:
+            from billing.media import quote_transcription
+
+            if autopilot_ledger.get(ctx.session_id):
+                price = quote_transcription(get_config().video_transcription.model, duration)
+                autopilot_ledger.guard_paid_step(ctx.session_id, kind="transcription", credits=price.credits or 0)
             await ctx.update_output("Transcribing…")
             try:
                 async with service_scope(media_ctx, job=job, asset_urls=asset_urls, retained_media=retained_media):
@@ -669,14 +673,6 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
 
     workdir = None
     try:
-        from autopilot import ledger as _autopilot
-
-        # One vision call, no STT: reserve less than a full analysis.
-        _autopilot.guard_paid_step(ctx.session_id, kind="analysis", credits=Decimal("0.10") * video_ratio(), note=f"screen_text {seed[:60]}")
-    except _autopilot.BudgetStop as exc:
-        await vp._update_job(job.id, status="failed", error=f"budget stop: {exc}", completed_at=datetime.now(timezone.utc))
-        return ToolResult(title="Screen text check refused", output=str(exc), metadata={"job_id": job.id, "status": "failed", "budget_stop": True})
-    try:
         floor = min(cfg.min_frames, SCREEN_TEXT_MIN_FRAMES)
         prefix = None
         if cloud_asset:
@@ -745,6 +741,8 @@ async def _analysis_failure(vp, job, exc, title) -> ToolResult:
         detail += f' 用户确认重试后，只调用 video_analyze(action="retry", job_id="{job.id}")，沿用原分析模型。'
     from billing.gpt_quota import GPTQuotaExceeded
     quota = {"code": exc.code, "reset_at": exc.reset_at} if isinstance(exc, GPTQuotaExceeded) else {}
+    if isinstance(exc, autopilot_ledger.BudgetStop):
+        quota["budget_stop"] = True
     return ToolResult(title=title, output=detail,
                       metadata={"job_id": job.id, "status": "failed", "model": job.model, "retryable": can_retry,
                                 **quota})

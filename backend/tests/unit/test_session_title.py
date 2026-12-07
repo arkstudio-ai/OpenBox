@@ -1,4 +1,4 @@
-"""Titles use the chat selection and its provider, independent of helper models."""
+"""Titles use the fixed chat binding and finish independently of the reply."""
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from agent import llm, loop
-from core.config import OpenBoxConfig
+from core.config import OpenBoxConfig, PRODUCT_CHAT_MODEL
 from db.models.session import Session
 from session.session import create_user_message, update_session
 from tests.unit.test_durable_questions import read, state  # noqa: F401
@@ -18,10 +18,10 @@ def completion(monkeypatch):
     config = OpenBoxConfig.model_validate({
         "model": "default/model",
         "mcp_filter_model": "helper/small",
-        "models": [{"id": name} for name in ("chat/selected", "chat/later", "default/model")],
+        "models": [{"id": name} for name in ("chat/selected", "chat/later", "default/model", PRODUCT_CHAT_MODEL)],
         "provider": {
             name: {"api_key": f"{name}-test-key", "base_url": f"https://{name}.invalid/v1"}
-            for name in ("chat", "default", "helper")
+            for name in ("chat", "default", "helper", "openai")
         },
     })
     monkeypatch.setattr("core.config.get_config", lambda: config)
@@ -33,28 +33,27 @@ def completion(monkeypatch):
     return mock
 
 
-@pytest.mark.parametrize(("message_model", "session_model", "expected"), [
-    ("chat/selected", "chat/later", "chat/selected"),
-    (None, "chat/selected", "chat/selected"),
-    (None, None, "default/model"),
-    ("retired/model", "chat/selected", "default/model"),
-    (None, "retired/model", "default/model"),
+@pytest.mark.parametrize(("message_model", "session_model"), [
+    ("chat/selected", "chat/later"),
+    (None, "chat/selected"),
+    (None, None),
+    ("retired/model", "chat/selected"),
+    (None, "retired/model"),
 ])
-async def test_title_follows_turn_selection_and_matching_provider(
-    state, completion, message_model, session_model, expected,
+async def test_title_uses_fixed_model_and_matching_provider(
+    state, completion, message_model, session_model,
 ):
     message = await create_user_message("s1", "帮我规划新店活动", model=message_model, user_id="u1")
-    # A later session preference must not change the model captured at send time.
+    # Historical message and session choices both remain on the fixed route.
     await update_session("s1", user_id="u1", title="", model=session_model)
 
     await loop._ensure_title("s1", message, user_id="u1")
 
     completion.assert_awaited_once()
     request = completion.call_args.kwargs
-    assert request["model"] == expected
-    provider = expected.split("/", 1)[0]
-    assert request["api_key"] == f"{provider}-test-key"
-    assert request["api_base"] == f"https://{provider}.invalid/v1"
+    assert request["model"] == PRODUCT_CHAT_MODEL
+    assert request["api_key"] == "openai-test-key"
+    assert request["api_base"] == "https://openai.invalid/v1"
     assert request["billing_kind"] == "title"
     assert (request["ctx"].session_id, request["ctx"].user_id) == ("s1", "u1")
     assert (await read(Session, "s1")).title == "新店活动规划"
@@ -70,7 +69,7 @@ async def test_title_failure_keeps_text_fallback_without_switching_models(state,
     await loop._ensure_title("s1", message, user_id="u1")
 
     completion.assert_awaited_once()
-    assert completion.call_args.kwargs["model"] == "chat/selected"
+    assert completion.call_args.kwargs["model"] == PRODUCT_CHAT_MODEL
     assert (await read(Session, "s1")).title == "帮我规划新店活动"
 
 
@@ -88,7 +87,7 @@ async def test_reply_streams_and_finishes_while_title_is_still_pending(
     title_tasks = []
 
     async def title_provider(**kwargs):
-        assert kwargs["model"] == "openai/selected"
+        assert kwargs["model"] == PRODUCT_CHAT_MODEL
         title_tasks.append(asyncio.current_task())
         title_started.set()
         # No clock-based delay: the title cannot finish until this test has

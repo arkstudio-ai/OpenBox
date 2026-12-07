@@ -27,6 +27,17 @@ def snapshot_ratio(snapshot: dict | None) -> Decimal:
     return read_ratio((snapshot or {}).get("credits_per_cny", ONE))
 
 
+async def tool_credit_ratio(session_id: str | None) -> Decimal:
+    """Divisor for current model-visible credit amounts."""
+    if not session_id:
+        return ONE
+    from billing.partner import is_partner_session
+    from db.base import get_db_session
+
+    async with get_db_session() as db:
+        return video_ratio() if await is_partner_session(db, session_id) else ONE
+
+
 def video_quote(price, ratio: Decimal):
     """Convert a CNY quote to video credits, leaving costs and rate fields in CNY."""
     return replace(price, credits=price.credits * ratio if price.credits is not None else None,

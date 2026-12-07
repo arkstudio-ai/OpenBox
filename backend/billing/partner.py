@@ -143,6 +143,19 @@ class PartnerContext:
     revision: int | None
 
 
+async def is_partner_session(db, session_id: str | None, *, workspace_id: str | None = None) -> bool:
+    """Identify a partner session by the stored API key association."""
+    if not session_id:
+        return False
+    from sqlalchemy import select
+    from db.models.session import Session
+
+    query = select(Session.api_key_id).where(Session.id == session_id)
+    if workspace_id is not None:
+        query = query.where(Session.workspace_id == workspace_id)
+    return bool(await db.scalar(query))
+
+
 async def context_for_session(session_id: str | None) -> PartnerContext | None:
     """The partner tariff a session bills against, or None for ordinary sessions."""
     if not session_id:

@@ -111,9 +111,9 @@ def test_product_choices_are_shared_by_chat_and_guided_entries(monkeypatch, tier
     monkeypatch.setattr("core.config.get_config", lambda: config)
     options = _model_tiers(config)["video"]
     assert [(item["label"], item["qualities"], item["prices"]) for item in options] == [
-        ("省钱档", {"720p": "standard", "1080p": "hd"}, {"720p": "0.45", "1080p": "1.20"}),
-        ("快速档", {"768p": "standard"}, {"768p": "0.80"}),
-        ("质量档", {"720p": "standard", "1080p": "hd"}, {"720p": "1.20", "1080p": "2.50"}),
+        ("省钱档", {"720p": "standard", "1080p": "hd"}, {"720p": "135", "1080p": "360"}),
+        ("快速档", {"768p": "standard"}, {"768p": "240"}),
+        ("质量档", {"720p": "standard", "1080p": "hd"}, {"720p": "360", "1080p": "750"}),
     ]
     offered = video_tiers.available_tiers(config)
     assert offered == ["low", "fast", "high"]
@@ -149,7 +149,7 @@ def test_product_choices_are_shared_by_chat_and_guided_entries(monkeypatch, tier
             resolve_video_tier(chosen, inventory)
             assert chosen["video_model"] == model
     card = describe(config, VideoChoice(video_tiers.JUSUANHUB_H3, "1080p"))
-    assert (card["tier_label"], card["quality_label"], card["per_second"]) == ("省钱档", "高清", "1.20")
+    assert (card["tier_label"], card["quality_label"], card["per_second"]) == ("省钱档", "高清", "360")
     for tier, resolution in [("low", "480p"), ("fast", "1080p"), ("high", "480p"), ("medium", "1080p")]:
         with pytest.raises(video_tiers.LightError):
             video_tiers.resolve_tier(tier, resolution, config=config)

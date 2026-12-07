@@ -125,7 +125,15 @@ async def _execute_cron_job(job: dict) -> dict:
         await _attach_temp_session(run_id, temp_session_id, temp_trace, job)
 
         # 3. Build prompt and inject into temp session
-        prompt = _build_cron_prompt(job, context_summary, locale)
+        from autopilot.template import is_marketing_template, parse_template
+        from billing.denomination import tool_credit_ratio
+
+        prompt_job = job
+        if is_marketing_template(job.get("template")):
+            divisor = await tool_credit_ratio(temp_session_id)
+            template = parse_template(job["template"]).public(divisor)
+            prompt_job = {**job, "template": template}
+        prompt = _build_cron_prompt(prompt_job, context_summary, locale)
         with bind(temp_trace):
             await _inject_prompt(temp_session_id, user_id, prompt)
 

@@ -65,7 +65,7 @@ def test_ultra_video_tier_sits_above_high_and_stays_video_only():
     tiers = _model_tiers(cfg)["video"]
     assert [t["tier"] for t in tiers] == ["ultra", "high", "medium", "low"]
     assert tiers[0]["resolution"] == "1080p"
-    assert tiers[0]["prices"] == {"480p": "1.49", "720p": "3.35", "1080p": "8.30"}
+    assert tiers[0]["prices"] == {"480p": "447", "720p": "1005", "1080p": "2490"}
     with pytest.raises(ValidationError):
         _config(model_tiers={"chat": [{"tier": "ultra", "model": "openai/qwen3.8-max"}]})
 
@@ -148,12 +148,12 @@ def test_config_route_serves_resolved_tiers():
     # One resolution declared → that is the tier, and it is priced.
     assert high["label"] == "高清" and high["description"] == "画质优先"
     assert high["resolutions"] == ["1080p"] and high["resolution"] == "1080p"
-    assert high["prices"] == {"1080p": "0.50"} and high["currency"] == "CNY"
+    assert high["prices"] == {"1080p": "150"} and high["currency"] == "CNY"
     # A narrowed tier keeps the deployment default when it offers it.
     assert medium["resolutions"] == ["720p", "1080p"] and medium["resolution"] == "720p"
-    assert medium["prices"] == {"720p": "1.20", "1080p": "2.50"}
+    assert medium["prices"] == {"720p": "360", "1080p": "750"}
     # An explicit default wins over the deployment default.
-    assert low["resolution"] == "768p" and low["prices"]["512p"] == "0.17"
+    assert low["resolution"] == "768p" and low["prices"]["512p"] == "51"
 
 
 def test_config_route_ignores_legacy_chat_presets():
@@ -202,7 +202,7 @@ def test_get_config_includes_tiers(monkeypatch):
     payload = asyncio.run(metadata.get_config())
     assert payload["model_tiers"]["chat"][0]["model"] == "openai/gpt-6.2-sol"
     assert payload["model_tiers"]["video"][1]["resolution"] == "720p"
-    assert payload["model_tiers"]["video"][1]["prices"]["1080p"] == "2.50"
+    assert payload["model_tiers"]["video"][1]["prices"]["1080p"] == "750"
 
 
 def test_fast_video_tier_has_its_own_model_default_and_authoritative_prices():
@@ -221,7 +221,7 @@ def test_fast_video_tier_has_its_own_model_default_and_authoritative_prices():
     })
     tiers = _model_tiers(cfg)['video']
     assert [t['tier'] for t in tiers] == ['high', 'medium', 'low', 'fast']
-    assert tiers[-1]['resolution'] == '768p' and tiers[-1]['prices'] == {'480p': '0.50', '768p': '0.77'}
+    assert tiers[-1]['resolution'] == '768p' and tiers[-1]['prices'] == {'480p': '150', '768p': '231'}
     assert cfg.video_generation.model == model.id
     # A fourth video tier must not create a fourth chat tier.
     with pytest.raises(ValidationError):

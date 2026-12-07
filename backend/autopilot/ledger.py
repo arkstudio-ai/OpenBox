@@ -21,7 +21,7 @@ from typing import Any
 
 from autopilot.template import AutopilotTemplate
 from autopilot.tiers import tier
-from billing.denomination import video_ratio
+from billing.denomination import ONE, video_ratio
 from billing.meter import VIDEO
 
 _RUNS: dict[str, "RunLedger"] = {}
@@ -44,6 +44,7 @@ class RunLedger:
     user_id: str
     template: AutopilotTemplate
     started_at: datetime
+    credit_divisor: Decimal = ONE
     reservations: list[Reservation] = field(default_factory=list)
     events: list[dict] = field(default_factory=list)
     #: shot key -> attempts so far
@@ -52,7 +53,7 @@ class RunLedger:
 
     @property
     def cap(self) -> Decimal:
-        return self.template.credits_cap_per_run * video_ratio()
+        return self.template.credits_cap_per_run
 
     @property
     def reserved(self) -> Decimal:
@@ -62,9 +63,13 @@ class RunLedger:
     def remaining(self) -> Decimal:
         return self.cap - self.reserved
 
+    def display_credits(self, value: Decimal) -> str:
+        return _fmt(value / self.credit_divisor)
+
     def public(self) -> dict:
         return {
-            "run_id": self.run_id, "cap": str(self.cap), "reserved": str(self.reserved), "remaining": str(self.remaining),
+            "run_id": self.run_id, "cap": self.display_credits(self.cap),
+            "reserved": self.display_credits(self.reserved), "remaining": self.display_credits(self.remaining),
             "stopped_reason": self.stopped_reason, "reservations": len(self.reservations), "events": len(self.events),
         }
 
@@ -73,15 +78,18 @@ def _key(session_id: str) -> str:
     return session_id or "__no_session__"
 
 
-def start(*, session_id: str, workspace_id: str, user_id: str, template: dict | AutopilotTemplate) -> RunLedger:
+def start(*, session_id: str, workspace_id: str, user_id: str, template: dict | AutopilotTemplate,
+          credit_divisor: Decimal = ONE) -> RunLedger:
     from core.identifier import ascending
 
-    tpl = template if isinstance(template, AutopilotTemplate) else AutopilotTemplate.model_validate(template)
+    tpl = template if isinstance(template, AutopilotTemplate) else AutopilotTemplate.model_validate(
+        template, context={"credit_divisor": credit_divisor},
+    )
     if len(_RUNS) >= _MAX_RUNS:
         oldest = min(_RUNS, key=lambda k: _RUNS[k].started_at)
         _RUNS.pop(oldest, None)
     run = RunLedger(run_id=ascending("aprun"), session_id=session_id, workspace_id=workspace_id, user_id=user_id,
-                    template=tpl, started_at=datetime.now(timezone.utc))
+                    template=tpl, started_at=datetime.now(timezone.utc), credit_divisor=credit_divisor)
     _RUNS[_key(session_id)] = run
     return run
 
@@ -103,7 +111,7 @@ def plan(run: RunLedger) -> dict:
     return {
         "model_id": t.model_id, "resolution": resolution, "resolution_note": res_note, "ratio": "9:16", "tier": t.key, "tier_label": t.label,
         "videos_planned": max(0, min(run.template.videos_per_run, affordable)),
-        "videos_requested": run.template.videos_per_run, "min_credits_per_video": str(per_video),
+        "videos_requested": run.template.videos_per_run, "min_credits_per_video": run.display_credits(per_video),
         "publish_mode": run.template.publish_mode, "visibility": run.template.visibility,
         "content_forms": run.template.content_forms, "topics_blocklist": run.template.topics_blocklist,
         "categories": run.template.categories, "hot_source": run.template.hot_source,
@@ -114,17 +122,18 @@ def plan(run: RunLedger) -> dict:
 def reserve(run: RunLedger, *, kind: str, credits: Decimal | str | float, note: str = "") -> tuple[bool, str]:
     """Allow a paid step only if it fits under the cap. A denial stops the run."""
     amount = Decimal(str(credits))
-    if amount < 0:
-        return False, "negative estimate"
+    if not amount.is_finite() or amount < 0:
+        return False, "estimate must be a finite nonnegative number"
     if run.stopped_reason:
         return False, f"run already stopped: {run.stopped_reason}"
     if run.reserved + amount > run.cap:
-        run.stopped_reason = (f"预算上限 {run.cap} 积分：已预留 {run.reserved}，再加 {kind} {amount}（{note}）会超出；"
+        run.stopped_reason = (f"预算上限 {run.display_credits(run.cap)} 积分：已预留 {run.display_credits(run.reserved)}，"
+                              f"再加 {kind} {run.display_credits(amount)}（{note}）会超出；"
                               "停止新的付费步骤，已完成的照常发布并写入报告")
         run.events.append({"kind": "budget_stop", "note": run.stopped_reason, "at": time.time()})
         return False, run.stopped_reason
     run.reservations.append(Reservation(kind=kind, credits=amount, note=note, at=time.time()))
-    return True, f"reserved {amount} for {kind}; remaining {run.remaining}"
+    return True, f"reserved {run.display_credits(amount)} for {kind}; remaining {run.display_credits(run.remaining)}"
 
 
 def record(run: RunLedger, *, kind: str, note: str = "", data: dict | None = None) -> None:
@@ -203,14 +212,15 @@ async def report(run: RunLedger, *, items: list[dict]) -> dict:
     {source, hot_title, form, analysis_summary, shots, final_asset_id, title, intro, topics,
      publish: {mode, status, item_id | reason}, dropped_reason}."""
     total, per_kind, n = await session_spend(run.session_id)
+    credits = run.display_credits
     published = [i for i in items if (i.get("publish") or {}).get("status") == "published"]
     degraded = [i for i in items if (i.get("publish") or {}).get("status") in ("package", "degraded")]
     dropped = [i for i in items if i.get("dropped_reason")]
     from zoneinfo import ZoneInfo
 
     lines = [f"# 自动营销运行报告 · {run.started_at.astimezone(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M')}",
-             f"模型档位 {tier(run.template.model_tier).label}（{tier(run.template.model_tier).model_id}）· 预算上限 {_fmt(run.cap)} 积分 · "
-             f"本次实际落账 {_fmt(total)} 积分（{n} 笔）" + (f" · 预留估价 {_fmt(run.reserved)}" if run.reservations else ""),
+             f"模型档位 {tier(run.template.model_tier).label}（{tier(run.template.model_tier).model_id}）· 预算上限 {credits(run.cap)} 积分 · "
+             f"本次实际落账 {credits(total)} 积分（{n} 笔）" + (f" · 预留估价 {credits(run.reserved)}" if run.reservations else ""),
              f"成片 {len([i for i in items if i.get('final_asset_id')])} 条 · 已发布 {len(published)} · 待扫码/降级 {len(degraded)} · 弃用 {len(dropped)}"]
     lines.append("费用口径：统计到报告生成这一刻本次运行会话的账单行；报告之后的回复不计。")
     if run.stopped_reason:
@@ -241,10 +251,10 @@ async def report(run: RunLedger, *, items: list[dict]) -> dict:
                 lines.append(f"- ⚪ 发布：{status or '未发布'} {pub.get('reason') or ''}".rstrip())
     if per_kind:
         lines.append("")
-        lines.append("花费明细：" + "，".join(f"{k} {_fmt(v)}" for k, v in sorted(per_kind.items())))
+        lines.append("花费明细：" + "，".join(f"{k} {credits(v)}" for k, v in sorted(per_kind.items())))
     record(run, kind="report", note="report generated", data={"total": str(total), "items": len(items)})
-    return {"run_id": run.run_id, "markdown": "\n".join(lines), "total_credits": _fmt(total), "per_kind": {k: _fmt(v) for k, v in per_kind.items()},
-            "usage_events": n, "reserved": _fmt(run.reserved), "cap": _fmt(run.cap), "stopped_reason": run.stopped_reason,
+    return {"run_id": run.run_id, "markdown": "\n".join(lines), "total_credits": credits(total), "per_kind": {k: credits(v) for k, v in per_kind.items()},
+            "usage_events": n, "reserved": credits(run.reserved), "cap": credits(run.cap), "stopped_reason": run.stopped_reason,
             "published": len(published), "degraded": len(degraded), "dropped": len(dropped), "items": items}
 
 

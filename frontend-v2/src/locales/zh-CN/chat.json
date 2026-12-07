@@ -1,8 +1,4 @@
 {
-  "pausedInput": {
-    "label": "已暂停，下次发送时一并处理",
-    "withdraw": "撤回"
-  },
   "videoAnalysis": {
     "failed": "画面分析暂未完成",
     "completed": "画面分析完成",

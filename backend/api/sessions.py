@@ -729,10 +729,7 @@ async def get_history(
             "code": "HISTORY_CURSOR_GONE",
             "message": "That part of the conversation changed; reload the latest messages.",
         })
-    from agent.inbox import paused_human_inputs
-    paused = await paused_human_inputs(session_id, session.user_id) if not before and session.user_id == current_user["user_id"] else []
     return {
-        **({"paused_inputs": paused} if paused else {}),
         "messages": await _public_messages(session, window.messages, current_user["user_id"]),
         "has_more": window.has_more,
     }
@@ -775,11 +772,7 @@ async def send_message(
         )
     if receipt.state == "accepted" and body.delivery != "inject":
         await wake_inbox_session(session_id, user_id)
-    terminal = await wait_for_inbox_terminal(receipt.id, user_id=user_id, return_when_paused=True)
-    if terminal.outcome == "paused":
-        return JSONResponse(status_code=202, content={
-            "ok": True, "inboxId": terminal.id, "state": "accepted", "outcome": "paused", "runId": None,
-        })
+    terminal = await wait_for_inbox_terminal(receipt.id, user_id=user_id)
     if terminal.state == "canceled":
         detail = (terminal.error or {}).get("message", "Prompt canceled")
         raise HTTPException(409, detail)
@@ -1140,15 +1133,18 @@ async def abort_session(session_id: str, current_user: dict = Depends(get_curren
         raise HTTPException(exc.status, detail) from exc
     if receipt is not None:
         return {"ok": True, "marked": False, "task_control": receipt}
-    # Park pending human input before aborting the generation that owns any claimed work.
-    from agent.inbox import cancel_inbox_items
+    # Stop cancels input no generation has claimed yet and hands back what the
+    # person typed, so nothing queued before Stop runs after it. Claimed input
+    # stays with the generation aborted below and settles through its abort.
+    from agent.inbox import cancel_inbox_items, returned_human_inputs
+    from api.assets import asset_items
     from assistant.scheduling import require_runnable
     await require_runnable(session_id, user_id)
 
     canceled = await cancel_inbox_items(
         session_id=session_id,
         user_id=user_id,
-        reason="user_stop", pause_human=True,
+        reason="user_stop",
     )
     # Cancellation and a local wake race through the same durable Session row.
     # Snapshot the Driver only *after* cancellation commits, then CAS-abort that
@@ -1171,7 +1167,12 @@ async def abort_session(session_id: str, current_user: dict = Depends(get_curren
             session_id, user_id, reason="user_stop",
             was_active=session.status in _ACTIVE_SESSION_STATUSES,
         )
-    return {"ok": True, "marked": marked, "canceledInbox": len(canceled)}
+    # Assembled only once the run is stopped: file lookups must not delay it.
+    returned = [{"id": item["id"], "clientMessageId": item["client_message_id"], "text": item["text"],
+                 "selectedSkills": item["selected_skills"],
+                 "attachments": await asset_items(user_id, item["attachments"])}
+                for item in await returned_human_inputs(session_id, user_id, canceled)]
+    return {"ok": True, "marked": marked, "canceledInbox": len(canceled), "returnedInputs": returned}
 
 
 # ─── Compaction ───

@@ -7,25 +7,51 @@ import '../../../shared/models/app_config.dart';
 import '../../../shared/models/interaction.dart';
 import '../../../shared/models/json.dart';
 import '../../../shared/models/message.dart';
+import '../../../shared/models/resource.dart';
 import '../../../shared/models/session.dart';
 import '../utils/reasoning.dart';
 
-class PausedInput {
-  const PausedInput(this.id, this.clientMessageId, this.text);
+/// A queued message Stop canceled before any run claimed it, handed back
+/// for the composer (docs/plans/stop-returns-queued-input.md).
+class ReturnedInput {
+  const ReturnedInput({
+    required this.id,
+    required this.text,
+    this.clientMessageId,
+    this.selectedSkills = const [],
+    this.attachments = const [],
+  });
+
   final String id;
   final String? clientMessageId;
+
+  /// Without the `@skill:` prefix the composer adds on send.
   final String text;
+  final List<String> selectedSkills;
+
+  /// Resource-centre entries; deleted files are already left out.
+  final List<Resource> attachments;
+
+  static ReturnedInput fromJson(Map<String, dynamic> json) => ReturnedInput(
+    id: asString(json['id']) ?? '',
+    clientMessageId: asString(json['clientMessageId']),
+    text: asString(json['text']) ?? '',
+    selectedSkills: [
+      for (final name in asList(json['selectedSkills']))
+        if (name is String) name,
+    ],
+    attachments: [
+      for (final item in asList(
+        json['attachments'],
+      ).whereType<Map<String, dynamic>>())
+        Resource.fromJson(item),
+    ],
+  );
 }
 
 /// One slice of a conversation from `GET …/history`, oldest message first.
 class HistoryPage {
-  const HistoryPage({
-    this.messages = const [],
-    this.hasMore = false,
-    this.pausedInputs = const [],
-  });
-
-  final List<PausedInput> pausedInputs;
+  const HistoryPage({this.messages = const [], this.hasMore = false});
 
   final List<ChatMessage> messages;
 
@@ -70,22 +96,7 @@ class ChatApi {
         data['messages'],
       ).whereType<Map<String, dynamic>>().map(ChatMessage.fromJson).toList(),
       hasMore: asBool(data['has_more']) ?? false,
-      pausedInputs: [
-        for (final item in asList(
-          data['paused_inputs'],
-        ).whereType<Map<String, dynamic>>())
-          if (item['id'] is String && item['text'] is String)
-            PausedInput(
-              item['id'] as String,
-              asString(item['client_message_id']),
-              item['text'] as String,
-            ),
-      ],
     );
-  }
-
-  Future<void> withdraw(String sessionId, String itemId) async {
-    await _dio.delete<void>('/api/agent/session/$sessionId/inbox/$itemId');
   }
 
   Future<Session> getSession(String sessionId) async {
@@ -154,8 +165,19 @@ class ChatApi {
     );
   }
 
-  Future<void> abort(String sessionId) async {
-    await _dio.post<dynamic>('/api/agent/session/$sessionId/abort');
+  /// Stops the session; returns the queued messages the stop canceled.
+  Future<List<ReturnedInput>> abort(String sessionId) async {
+    final resp = await _dio.post<dynamic>(
+      '/api/agent/session/$sessionId/abort',
+    );
+    final data = resp.data;
+    return [
+      if (data is Map<String, dynamic>)
+        for (final item in asList(
+          data['returnedInputs'],
+        ).whereType<Map<String, dynamic>>())
+          ReturnedInput.fromJson(item),
+    ];
   }
 
   Future<Map<String, dynamic>> retryVideoAnalysis(

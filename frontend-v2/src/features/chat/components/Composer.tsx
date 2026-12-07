@@ -38,6 +38,7 @@ import { RecordedVoiceInput } from "./RecordedVoiceInput"
 import type { Session, SuggestionsPart } from "@/shared/types/api"
 import type { ChatAgent } from "../api/agents"
 import type { MentionScope } from "../hooks/useMentionMenu"
+import type { RestoredDraft } from "../lib/returned-input"
 
 export interface ComposerSubmit {
   voiceMessage?: RecordedVoice
@@ -94,9 +95,17 @@ interface Props {
    *  features do not reach across to each other (§4.2). Without it the menu
    *  falls back to sandbox files and skills only. */
   resourceScope?: MentionScope
-  /** Text put into the box from outside (a welcome card); each new nonce
-   *  replaces the draft once and focuses the box. */
-  draft?: { text: string; nonce: number }
+  /** Text put into the box from outside; each new nonce applies once and
+   *  focuses the box. */
+  draft?: ComposerDraft
+}
+
+/** A welcome card's prompt replaces the draft. Messages a Stop handed back
+ *  (`restored`) go in front of what is being typed, with their skills and files. */
+export interface ComposerDraft {
+  text: string
+  nonce: number
+  restored?: RestoredDraft
 }
 
 const EMPTY_AGENTS: ChatAgent[] = []
@@ -255,14 +264,21 @@ export function Composer({
   useEffect(() => {
     if (!externalDraft || appliedDraft.current === externalDraft.nonce) return
     appliedDraft.current = externalDraft.nonce
-    setDraft({ text: externalDraft.text, selectedSkills: [] })
+    const restored = externalDraft.restored
+    setDraft((current) => restored
+      ? {
+          text: [externalDraft.text, current.text].filter(Boolean).join("\n"),
+          selectedSkills: [...new Set([...restored.selectedSkills, ...current.selectedSkills])].slice(0, MAX_SELECTED_SKILLS),
+        }
+      : { text: externalDraft.text, selectedSkills: [] })
+    restored?.attachments.forEach(attachments.addResource)
     setCaret(externalDraft.text.length)
     const ta = taRef.current
     if (ta) {
       ta.focus()
       ta.setSelectionRange(externalDraft.text.length, externalDraft.text.length)
     }
-  }, [externalDraft])
+  }, [externalDraft, attachments.addResource])
 
   const hasAttachments = attachments.items.length > 0
   const canSend = !quotaBlocked && canSubmitText(text, attachments.items.length + selectedSkills.length, attachments.uploading)

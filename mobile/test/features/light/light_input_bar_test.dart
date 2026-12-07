@@ -1,4 +1,5 @@
 import 'package:bossip_mobile/features/chat/chat_screen.dart';
+import 'package:bossip_mobile/features/chat/widgets/composer/composer.dart';
 import 'package:bossip_mobile/features/light/api/light_api.dart';
 import 'package:bossip_mobile/features/light/widgets/light_input_bar.dart';
 import 'package:bossip_mobile/shared/api/providers.dart';
@@ -16,6 +17,7 @@ Future<List<(String, List<String>)>> _mount(
   bool busy = false,
   bool pending = false,
   List<String> chips = const ['我拍好了，看这几张', '没照片，用文字描述'],
+  ComposerDraft? returned,
 }) async {
   SharedPreferences.setMockInitialValues({'bossip:lang': 'zh-CN'});
   final prefs = await SharedPreferences.getInstance();
@@ -47,6 +49,7 @@ Future<List<(String, List<String>)>> _mount(
                   onSend: (text, attachments) async =>
                       sent.add((text, attachments)),
                   onStop: busy ? () {} : null,
+                  returned: returned,
                 ),
               ),
             ],
@@ -60,6 +63,20 @@ Future<List<(String, List<String>)>> _mount(
 }
 
 void main() {
+  testWidgets('words a Stop handed back go in front of what is typed', (
+    tester,
+  ) async {
+    await _mount(tester, userTurns: 2);
+    await tester.enterText(find.byType(TextField), 'Then check');
+    await _mount(
+      tester,
+      userTurns: 2,
+      returned: const ComposerDraft('Use red', 1, restored: true),
+    );
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.controller!.text, 'Use red\nThen check');
+  });
+
   testWidgets('the opening chips are the first reply', (tester) async {
     final sent = await _mount(tester, userTurns: 1);
     expect(find.byKey(const Key('light-chip-0')), findsOneWidget);

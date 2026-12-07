@@ -17,7 +17,7 @@ from typing import Any, Callable, Literal, Sequence
 import uuid
 import weakref
 
-from sqlalchemy import JSON, func, or_, select, type_coerce, update
+from sqlalchemy import JSON, func, or_, select, type_coerce
 
 from agent.extensions.inbox import (
     BindInput, ClaimBoundary, NewInput, SubmissionChanged, TurnResult, apply_inbox_locked, bind_voice_locked,
@@ -425,7 +425,6 @@ async def accept_inbox_item_locked(
     origin_ref: dict | None = None,
     system: bool = False,
     voice_asset_id: str | None = None,
-    resume_paused: bool = True,
 ) -> InboxReceipt:
     """Accept input inside a caller-owned Session transaction and row lock.
 
@@ -522,13 +521,6 @@ async def accept_inbox_item_locked(
             attachment_ids=normalized_attachments,
             workspace_id=owner.workspace_id,
         )
-        if resume_paused and origin not in NON_HUMAN_ORIGINS and not system and delivery != "inject":
-            # A fresh human send explicitly starts work again after Stop. An
-            # idempotent retry or a background recovery wake must not do so.
-            await db.execute(update(AgentInboxItem).where(
-                AgentInboxItem.session_id == session_id, AgentInboxItem.user_id == user_id,
-                AgentInboxItem.state == "accepted", AgentInboxItem.outcome == "paused",
-            ).values(outcome=None))
         if origin == "human" and origin_ref.get("prompt_delivery") == "replace":
             from agent.driver import mark_run_abort_locked
             previous_run = await mark_run_abort_locked(db, session_id, user_id, include_expired=True)
@@ -623,15 +615,30 @@ async def get_inbox_item(
         return _receipt(row) if row is not None else None
 
 
-async def paused_human_inputs(session_id: str, user_id: str) -> list[dict]:
-    """Owner-only pending receipts, separate from the paginated conversation."""
+async def returned_human_inputs(session_id: str, user_id: str, item_ids: Sequence[str]) -> list[dict]:
+    """What a person typed into the given canceled inputs, in send order, for their composer.
+
+    Both clients send selected Skills twice: as ``selected_skills`` and as a
+    leading ``@skill:name`` per Skill in the text. The prefix is removed here so
+    a resend does not repeat it.
+    """
+    if not item_ids:
+        return []
     async with get_db_session() as db:
-        alias = type_coerce(AgentInboxItem.origin_ref, JSON)["client_message_id"].as_string()
-        rows = (await db.execute(select(AgentInboxItem.id, func.coalesce(alias, AgentInboxItem.client_id), AgentInboxItem.prompt)
-            .where(AgentInboxItem.session_id == session_id, AgentInboxItem.user_id == user_id,
-                   AgentInboxItem.state == "accepted", AgentInboxItem.outcome == "paused")
-            .order_by(AgentInboxItem.created_at, AgentInboxItem.id))).all()
-    return [{"id": item_id, "client_message_id": client_id, "text": prompt} for item_id, client_id, prompt in rows]
+        rows = (await db.scalars(select(AgentInboxItem).where(
+            AgentInboxItem.session_id == session_id, AgentInboxItem.user_id == user_id,
+            AgentInboxItem.id.in_(item_ids), AgentInboxItem.state == "canceled", human_input(),
+        ).order_by(AgentInboxItem.created_at, AgentInboxItem.id))).all()
+    returned = []
+    for row in rows:
+        reference = row.origin_ref or {}
+        skills = [name for name in reference.get("selected_skills") or [] if isinstance(name, str)]
+        text, prefix = row.prompt, " ".join(f"@skill:{name}" for name in skills)
+        if prefix and text.startswith(prefix):
+            text = text[len(prefix):].lstrip()
+        returned.append({"id": row.id, "client_message_id": reference.get("client_message_id") or row.client_id,
+                         "text": text, "selected_skills": skills, "attachments": list(row.attachments or [])})
+    return returned
 
 
 async def wait_for_inbox_terminal(
@@ -639,7 +646,6 @@ async def wait_for_inbox_terminal(
     *,
     user_id: str,
     timeout: float | None = None,
-    return_when_paused: bool = False,
 ) -> InboxReceipt:
     """Wait for this exact item, polling so another worker can settle it."""
     loop = asyncio.get_running_loop()
@@ -653,7 +659,7 @@ async def wait_for_inbox_terminal(
             receipt = await get_inbox_item(item_id, user_id=user_id)
             if receipt is None:
                 raise LookupError("inbox item not found")
-            if receipt.state in {"canceled", "settled"} or (return_when_paused and receipt.outcome == "paused"):
+            if receipt.state in {"canceled", "settled"}:
                 return receipt
             remaining = None if deadline is None else deadline - loop.time()
             if remaining is not None and remaining <= 0:
@@ -722,6 +728,9 @@ async def _selected_boundary_rows(
     if blocked and not include_next_turn:
         return []
     next_step = []
+    # Transitional: `outcome IS NULL` here and in the wake queries keeps input
+    # parked by v2 builds from 5f3000c5 unclaimed until a Stop cancels it.
+    # Removal condition: docs/plans/stop-returns-queued-input.md.
     pending = select(AgentInboxItem).where(
         AgentInboxItem.session_id == session_id, AgentInboxItem.user_id == user_id,
         AgentInboxItem.state == "accepted", AgentInboxItem.outcome.is_(None),
@@ -1224,9 +1233,8 @@ async def cancel_inbox_items(
     item_ids: Sequence[str] | None = None,
     reason: str = "canceled",
     error_code: str | None = None,
-    pause_human: bool = False,
 ) -> tuple[str, ...]:
-    """Stop may park human input; an explicit cancellation always targets pending work."""
+    """Cancel accepted input only; a claimed item belongs to its exact run."""
     from session.agent_event_log import prepare_agent_event_write
 
     if item_ids is not None and not item_ids:
@@ -1234,16 +1242,6 @@ async def cancel_inbox_items(
     async with get_db_session() as db:
         owner = await prepare_agent_event_write(db, session_id=session_id, user_id=user_id, run_fence=None)
         filters = () if item_ids is None else (AgentInboxItem.id.in_(item_ids),)
-        if item_ids is None and pause_human:
-            # Park unclaimed human input until the next fresh send. Keep the
-            # receipt and the ability to cancel a specific pending item.
-            from question.runtime import _after_commit
-            paused = tuple(await db.scalars(update(AgentInboxItem).where(
-                AgentInboxItem.session_id == session_id, AgentInboxItem.user_id == user_id,
-                AgentInboxItem.state == "accepted", human_input(),
-            ).values(outcome="paused").returning(AgentInboxItem.id)))
-            _after_commit(db, lambda: _notify(paused))
-            filters = (~human_input(),)
         return await _cancel_accepted_locked(db, owner, *filters, reason=reason, error_code=error_code)
 
 

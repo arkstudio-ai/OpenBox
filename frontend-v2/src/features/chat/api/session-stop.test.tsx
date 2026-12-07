@@ -7,7 +7,9 @@ import { ApiError, http } from "@/shared/api/http"
 import { useAuthStore } from "@/shared/api/auth-store"
 import { useWorkspaceStore } from "@/shared/api/workspace-store"
 import type { Session } from "@/shared/types/api"
+import { optimisticUserMessage } from "../lib/message"
 import { usePendingStore } from "../stores/pending"
+import { useStreamStore } from "../stores/stream"
 import { stopSession, useAbortSession } from "./messages"
 
 vi.mock("@/shared/api/http", async (original) => ({
@@ -66,6 +68,20 @@ it("keeps ordinary conversation stop unchanged", async () => {
   const value = { ...session(), assistant_managed: false }
   await stopSession(value.id, value)
   expect(http.post).toHaveBeenCalledWith(`/api/agent/session/${value.id}/abort`)
+})
+
+it("takes down the echoes of queued messages an ordinary stop handed back", async () => {
+  const value = { ...session(), assistant_managed: false }
+  useStreamStore.setState({ messages: new Map([[value.id, [
+    optimisticUserMessage(value.id, "Use red", "queued-1"), optimisticUserMessage(value.id, "Still sending", "other")]]]) })
+  vi.mocked(http.post).mockResolvedValue({ ok: true, returnedInputs: [
+    { id: "input-1", clientMessageId: "queued-1", text: "Use red", selectedSkills: [], attachments: [] }] })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const wrapper = ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  const hook = renderHook(() => useAbortSession(value.id, value), { wrapper })
+  const receipt = await act(async () => hook.result.current.mutateAsync())
+  expect(receipt.returnedInputs?.map((input) => input.text)).toEqual(["Use red"])
+  expect(useStreamStore.getState().messages.get(value.id)?.map((m) => m.client_message_id)).toEqual(["other"])
 })
 
 it("does not hide a pending question merely because cancellation was accepted", async () => {

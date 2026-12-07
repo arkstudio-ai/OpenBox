@@ -459,6 +459,7 @@ async def test_api_message_keeps_legacy_paused_input_and_binds_only_the_new_cap(
     from agent import inbox
     from api.v1.ids import internal_id
     from billing import credit_cap
+    from sqlalchemy import update
     from db.models.agent_inbox import AgentInboxItem
 
     uid, wid = await seed_scope()
@@ -474,7 +475,9 @@ async def test_api_message_keeps_legacy_paused_input_and_binds_only_the_new_cap(
             return await http.post(route, json={"text": key, "client_message_id": key, "max_credits": limit})
 
         assert (await send("old", "1")).status_code == 202
-        await inbox.cancel_inbox_items(session_id=sid, user_id=uid, reason="user_stop", pause_human=True)
+        # Input parked by an earlier v2 build (docs/plans/stop-returns-queued-input.md).
+        async with get_db_session() as db:
+            await db.execute(update(AgentInboxItem).values(outcome="paused"))
 
         # Inject failure after modifying the cap in memory to verify rollback
         # of both the new row and its quota under the real transaction.

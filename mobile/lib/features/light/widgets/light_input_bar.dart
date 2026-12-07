@@ -128,6 +128,26 @@ class _LightInputBarState extends ConsumerState<LightInputBar> {
     super.dispose();
   }
 
+  /// The [ChatInputState.returned] nonce already put into the field.
+  int? _appliedReturn;
+
+  @override
+  void didUpdateWidget(LightInputBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final returned = widget.state.returned;
+    if (returned == null || returned.nonce == _appliedReturn) return;
+    _appliedReturn = returned.nonce;
+    // Only the words come back: this bar picks local photos, not resources.
+    final text = [
+      returned.text,
+      _controller.text,
+    ].where((part) => part.isNotEmpty).join('\n');
+    _controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: returned.text.length),
+    );
+  }
+
   bool get _busy => _sending || widget.state.busy;
 
   bool get _showChips =>

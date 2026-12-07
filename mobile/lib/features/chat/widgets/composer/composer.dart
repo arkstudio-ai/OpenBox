@@ -14,6 +14,7 @@ import '../../../../shared/models/resource.dart';
 import '../../../../shared/models/session.dart';
 import '../../../billing/state/billing_providers.dart';
 import '../../../billing/widgets/credit_status.dart';
+import '../../api/chat_api.dart';
 import '../../api/mention_api.dart';
 import '../../state/chat_session_controller.dart';
 import '../../state/config_providers.dart';
@@ -30,10 +31,44 @@ import 'suggestion_dock.dart';
 /// Text put into the composer from outside it, such as a welcome card. A
 /// new [nonce] applies the same text again.
 class ComposerDraft {
-  const ComposerDraft(this.text, this.nonce);
+  const ComposerDraft(
+    this.text,
+    this.nonce, {
+    this.selectedSkills = const [],
+    this.attachments = const [],
+    this.restored = false,
+  });
+
+  /// Queued messages a Stop handed back, in the order they were sent.
+  factory ComposerDraft.returned(List<ReturnedInput> inputs, int nonce) {
+    final files = <String, Resource>{};
+    for (final input in inputs) {
+      for (final file in input.attachments) {
+        files.putIfAbsent(file.id, () => file);
+      }
+    }
+    return ComposerDraft(
+      inputs
+          .map((input) => input.text.trim())
+          .where((text) => text.isNotEmpty)
+          .join('\n'),
+      nonce,
+      selectedSkills: {
+        for (final input in inputs) ...input.selectedSkills,
+      }.toList(),
+      attachments: files.values.toList(),
+      restored: true,
+    );
+  }
 
   final String text;
   final int nonce;
+  final List<String> selectedSkills;
+  final List<Resource> attachments;
+
+  /// Goes in front of what is being typed, keeping its selections, instead
+  /// of replacing the field.
+  final bool restored;
 }
 
 /// The chat input (web `Composer.tsx`), mobile-optimized: rounded-3xl card
@@ -161,9 +196,21 @@ class _ComposerState extends ConsumerState<Composer> {
     final draft = widget.draft;
     if (draft == null || draft.nonce == _appliedDraft) return;
     _appliedDraft = draft.nonce;
-    _selectedSkills.clear();
+    if (!draft.restored) _selectedSkills.clear();
+    for (final name in draft.selectedSkills) {
+      if (_selectedSkills.length >= _maxSelectedSkills) break;
+      _selectedSkills.add(name);
+    }
+    for (final file in draft.attachments) {
+      if (!_attachments.any((held) => held.id == file.id)) {
+        _attachments.add(file);
+      }
+    }
+    final text = draft.restored
+        ? [draft.text, _controller.text].where((t) => t.isNotEmpty).join('\n')
+        : draft.text;
     _controller.value = TextEditingValue(
-      text: draft.text,
+      text: text,
       selection: TextSelection.collapsed(offset: draft.text.length),
     );
     _focusNode.requestFocus();

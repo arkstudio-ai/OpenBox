@@ -32,7 +32,11 @@ class SessionActivity:
 
 
 async def has_pending_work(db, session_id: str) -> bool:
-    """Include accepted inputs before their driver starts; a paused input owns no run."""
+    """Include accepted inputs before their driver starts.
+
+    Transitional: rows parked by v2 builds from 5f3000c5 own no run. Removal
+    condition: docs/plans/stop-returns-queued-input.md.
+    """
     jobs = select(VideoJob.id).where(VideoJob.session_id == session_id, VideoJob.status.in_(VIDEO_JOB_IN_FLIGHT))
     inputs = select(AgentInboxItem.id).where(
         AgentInboxItem.session_id == session_id, AgentInboxItem.state == "accepted",

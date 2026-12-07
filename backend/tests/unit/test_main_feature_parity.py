@@ -208,48 +208,6 @@ async def test_new_plain_inputs_share_a_turn_before_explicit_followup(state, loo
         assert rows["b"].generation < rows["queued"].generation and rows["queued"].id == queued["inboxId"]
 
 
-async def test_stop_parks_accepted_human_input_through_recovery_until_next_new_send(state, loop_harness, monkeypatch):
-    from agent import inbox
-    from session.session import get_messages
-
-    user = {"user_id": "u1", "workspace_id": "w1"}
-    first = api.PromptBody(text="Make a poster", client_message_id="poster")
-    detail = api.PromptBody(text="Use red", client_message_id="red")
-    seen = []
-
-    async def provider(**kwargs):
-        seen.append(str(kwargs["messages"]))
-        yield {"type": "text_delta", "text": "Done"}
-        yield {"type": "finish", "reason": "stop", "usage": {}}
-
-    monkeypatch.setattr(loop_harness.processor, "stream_llm", provider)
-    monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock(return_value=[]))
-    monkeypatch.setattr(api, "_remember_prompt_history", lambda *_: None)
-    with monkeypatch.context() as paused:
-        paused.setattr(inbox, "wake_inbox_session", AsyncMock(return_value=None))
-        receipt = await api.send_message_async("s1", first, user)
-        removed = await api.send_message_async("s1", api.PromptBody(text="Discard me", client_message_id="discard"), user)
-    await api.abort_session("s1", user)
-    parked = await inbox.get_inbox_item(receipt["inboxId"], user_id="u1")
-    assert parked.state == "accepted" and parked.outcome == "paused"
-    refreshed = await api.get_history("s1", current_user=user)
-    assert [item["text"] for item in refreshed["paused_inputs"]] == ["Make a poster", "Discard me"]
-    assert not refreshed["messages"]
-    assert await inbox.resume_claimable_inbox_sessions() == []
-    assert (await api.send_message_async("s1", first, user))["inboxId"] == parked.id
-    assert (await api.send_message("s1", first, user)).status_code == 202
-    await api.cancel_inbox_item("s1", removed["inboxId"], user)
-    assert [item["id"] for item in (await api.get_history("s1", current_user=user))["paused_inputs"]] == [parked.id]
-    assert not seen
-    await api.send_message_async("s1", detail, user)
-    await inbox.quiesce_inbox_tasks(timeout=5)
-    assert len(seen) == 1 and seen[0].index("Make a poster") < seen[0].index("Use red")
-    assert "Discard me" not in seen[0]
-    users = [m for m in await get_messages("s1", user_id="u1") if m.role == "user"]
-    assert [m.client_message_id for m in users] == ["poster", "red"]
-    assert "paused_inputs" not in await api.get_history("s1", current_user=user)
-
-
 async def test_plain_prompt_interrupts_a_running_inbox_turn_once(state, loop_harness, monkeypatch):
     from agent import inbox
     first_running = asyncio.Event()

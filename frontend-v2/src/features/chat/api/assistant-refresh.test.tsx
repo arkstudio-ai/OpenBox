@@ -22,7 +22,7 @@ vi.mock("@/shared/ws/client", () => ({ wsClient: { get connected() { return sock
   return () => listeners.get(event)!.delete(callback)
 } } }))
 vi.mock("@/shared/api/http", async (original) => ({
-  ...await original<typeof import("@/shared/api/http")>(), http: { get: vi.fn(), delete: vi.fn() },
+  ...await original<typeof import("@/shared/api/http")>(), http: { get: vi.fn() },
 }))
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (value: string) => value }) }))
 vi.mock("@/shared/ui/Toast", () => ({ toast: vi.fn() }))
@@ -161,22 +161,6 @@ it("retains ordinary conversation streaming, history invalidation and reconnect 
   await tick()
   expect(calls("/history?")).toHaveLength(1)
   expect(calls("/api/assistant/")).toHaveLength(0)
-})
-
-it("restores a paused Inbox receipt separately from the transcript and withdraws it by id", async () => {
-  const item = { id: "input-1", client_message_id: "mobile-1", text: "Make a poster" }
-  let paused = [item]
-  vi.mocked(http.get).mockImplementation(async () => ({ messages: [question], has_more: false, paused_inputs: paused }))
-  vi.mocked(http.delete).mockImplementation(async () => { paused = []; return { ok: true } })
-  const wrapper = ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-  const { result } = renderHook(() => useChatHistory("main", false), { wrapper })
-  await tick()
-  expect(result.current.pausedInputs).toEqual([item])
-  expect(held().map(({ id }) => id)).toEqual(["question"])
-  await act(async () => { await result.current.withdraw(item) })
-  await tick()
-  expect(http.delete).toHaveBeenCalledWith("/api/agent/session/main/inbox/input-1")
-  expect(result.current.pausedInputs).toEqual([])
 })
 
 /** Mount the same socket, metadata and incremental history observers as ChatSessionView. */

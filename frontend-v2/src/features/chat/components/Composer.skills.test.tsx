@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
 import { toast } from "@/shared/ui/Toast"
-import { Composer } from "./Composer"
+import { Composer, type ComposerDraft } from "./Composer"
 
 vi.mock("react-i18next", async (load) => ({
   ...await load<typeof import("react-i18next")>(),
@@ -79,4 +79,24 @@ it("keeps a refused 33rd pick in the draft until a selection is removed", () => 
     [...kept.map((name) => `@skill:${name}`), "Keep this"].join(" "),
     expect.objectContaining({ selectedSkills: kept }),
   )
+})
+
+it("puts messages a Stop handed back in front of the typed text, with their skills and files", () => {
+  const send = vi.fn().mockResolvedValue(undefined)
+  const client = new QueryClient()
+  const file = { id: "asset-1", name: "brief.png", mime: "image/png", size: 3, kind: "image",
+    sandboxPath: "/workspace/uploads/brief.png", url: "https://oss.test/brief.png" }
+  const view = (draft?: ComposerDraft) => <QueryClientProvider client={client}>
+    <Composer assistant busy={false} onSubmit={send} draft={draft} />
+  </QueryClientProvider>
+  const { rerender } = render(view())
+  const field = screen.getByRole("textbox") as HTMLTextAreaElement
+  fireEvent.change(field, { target: { value: "Then check the weather" } })
+  const text = "Make a poster\nUse red"
+  rerender(view({ text, nonce: 1, restored: { text, selectedSkills: ["poster-maker"], attachments: [file] } }))
+  expect(field.value).toBe("Make a poster\nUse red\nThen check the weather")
+  expect(screen.getByRole("button", { name: /delete @skill:poster-maker/ })).toBeTruthy()
+  fireEvent.keyDown(field, { key: "Enter" })
+  expect(send).toHaveBeenCalledWith("@skill:poster-maker Make a poster\nUse red\nThen check the weather",
+    expect.objectContaining({ attachments: ["asset-1"], selectedSkills: ["poster-maker"] }))
 })

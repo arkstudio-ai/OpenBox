@@ -104,12 +104,13 @@ class SuggestionApi extends ChatApi {
       InterceptorsWrapper(
         onRequest: (options, handler) async {
           try {
-            if (options.method == 'DELETE' &&
-                options.path.contains('/inbox/')) {
-              final id = options.path.split('/').last;
-              paused.removeWhere((item) => item.id == id);
+            if (options.path.endsWith('/abort')) {
+              aborts++;
               handler.resolve(
-                Response<dynamic>(requestOptions: options, data: {'ok': true}),
+                Response<dynamic>(
+                  requestOptions: options,
+                  data: {'ok': true, 'returnedInputs': returned},
+                ),
               );
               return;
             }
@@ -130,7 +131,10 @@ class SuggestionApi extends ChatApi {
   }
   final Dio dio;
   final sends = <RequestOptions>[];
-  final paused = <PausedInput>[];
+
+  /// What the next Stop hands back, in the receipt's JSON form.
+  List<Map<String, dynamic>> returned = [];
+  int aborts = 0;
   final historyReads = <({String? before, String? after, int? turns})>[];
 
   /// While set, history reads wait for it before answering.
@@ -187,11 +191,7 @@ class SuggestionApi extends ChatApi {
       before: before,
       after: after,
     );
-    return HistoryPage(
-      messages: page.messages,
-      hasMore: page.hasMore,
-      pausedInputs: before == null ? List.of(paused) : [],
-    );
+    return HistoryPage(messages: page.messages, hasMore: page.hasMore);
   }
 
   /// The backend's `get_message_window` over a transcript held oldest first:

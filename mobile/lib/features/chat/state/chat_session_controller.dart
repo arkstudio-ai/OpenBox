@@ -41,7 +41,8 @@ class ChatSessionState {
     this.failed = false,
     this.hasMore = false,
     this.loadingOlder = false,
-    this.pausedInputs = const [],
+    this.returned = const [],
+    this.returnedStops = 0,
   });
 
   final bool loading;
@@ -56,7 +57,11 @@ class ChatSessionState {
 
   /// The page before the oldest loaded message is being fetched.
   final bool loadingOlder;
-  final List<PausedInput> pausedInputs;
+
+  /// Queued messages the last Stop canceled, for the composer to take back.
+  /// [returnedStops] counts such Stops, so the same words can return twice.
+  final List<ReturnedInput> returned;
+  final int returnedStops;
 
   ChatSessionState copyWith({
     bool? loading,
@@ -64,14 +69,16 @@ class ChatSessionState {
     bool? failed,
     bool? hasMore,
     bool? loadingOlder,
-    List<PausedInput>? pausedInputs,
+    List<ReturnedInput>? returned,
+    int? returnedStops,
   }) => ChatSessionState(
     loading: loading ?? this.loading,
     session: session ?? this.session,
     failed: failed ?? this.failed,
     hasMore: hasMore ?? this.hasMore,
     loadingOlder: loadingOlder ?? this.loadingOlder,
-    pausedInputs: pausedInputs ?? this.pausedInputs,
+    returned: returned ?? this.returned,
+    returnedStops: returnedStops ?? this.returnedStops,
   );
 }
 
@@ -408,7 +415,6 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
       ref
           .read(chatStreamProvider.notifier)
           .mergeHistory(_sessionId, page.messages);
-      _showPausedInputs(page.pausedInputs);
       if (sessionRead != null &&
           _applySession(results[1] as Session, statusAtStart, sessionRead)) {
         // The run ended and no frame said so: reload once, as it would have.
@@ -477,21 +483,7 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
       takeHasMore = true;
     }
     store.mergeHistory(_sessionId, page.messages);
-    _showPausedInputs(
-      page.pausedInputs,
-      hasMore: takeHasMore ? page.hasMore : state.hasMore,
-    );
-  }
-
-  void _showPausedInputs(List<PausedInput> inputs, {bool? hasMore}) {
-    for (final item in inputs) {
-      final clientId = item.clientMessageId;
-      if (clientId != null)
-        ref
-            .read(chatStreamProvider.notifier)
-            .dropOptimistic(_sessionId, clientId);
-    }
-    state = state.copyWith(pausedInputs: inputs, hasMore: hasMore);
+    if (takeHasMore) state = state.copyWith(hasMore: page.hasMore);
   }
 
   /// A session read landed. One that started before a read already applied
@@ -666,19 +658,6 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
     await _refetch();
   }
 
-  Future<void> withdraw(PausedInput item) async {
-    try {
-      await ref.read(chatApiProvider).withdraw(_sessionId, item.id);
-    } catch (error) {
-      if (!_disposed)
-        ref
-            .read(toastProvider.notifier)
-            .error(errorText(ref.read(i18nProvider), error));
-    } finally {
-      if (!_disposed) await _refetch();
-    }
-  }
-
   /// Cancel running/queued/waiting work only after the server accepts it.
   Future<void> stop() async {
     if (_stopping) return;
@@ -694,6 +673,7 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
         .questionsOf(_sessionId)
         .map((question) => question.id)
         .toList();
+    var returned = const <ReturnedInput>[];
     try {
       if (managed) {
         if (scope == null) throw StateError('Assistant scope unavailable');
@@ -704,13 +684,24 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
           isCurrent: current,
         );
       } else {
-        await ref.read(chatApiProvider).abort(_sessionId);
+        returned = await ref.read(chatApiProvider).abort(_sessionId);
       }
       if (!current()) return;
       if (!managed) {
-        ref
-            .read(chatStreamProvider.notifier)
-            .setStatus(_sessionId, SessionStatus.idle);
+        final stream = ref.read(chatStreamProvider.notifier);
+        stream.setStatus(_sessionId, SessionStatus.idle);
+        // Their words go back into the composer; the queued echoes must not
+        // read as messages still on their way.
+        for (final input in returned) {
+          final clientId = input.clientMessageId;
+          if (clientId != null) stream.dropOptimistic(_sessionId, clientId);
+        }
+        if (returned.isNotEmpty) {
+          state = state.copyWith(
+            returned: returned,
+            returnedStops: state.returnedStops + 1,
+          );
+        }
       }
       final pending = ref.read(pendingProvider.notifier);
       if (!managed) {

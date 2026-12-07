@@ -302,7 +302,7 @@ async def test_stop_race_aborts_driver_claimed_during_inbox_cancellation(monkeyp
         current_user={"user_id": user_id, "workspace_id": "ws_default"},
     )
     try:
-        assert result == {"ok": True, "marked": True, "canceledInbox": 0}
+        assert result == {"ok": True, "marked": True, "canceledInbox": 0, "returnedInputs": []}
         assert len(leases) == 1
         assert abort_calls == [{
             "reason": "user_stop",

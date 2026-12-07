@@ -194,7 +194,7 @@ async def send_message(
                     db, owner, delivery="followup", prompt=body.text, attachments=attachments,
                     client_id=body.client_message_id, agent=owner.agent or None, model=PRODUCT_CHAT_MODEL,
                     video_model=owner.video_model or None, video_resolution=owner.video_resolution or None,
-                    variant=PRODUCT_CHAT_VARIANT, resume_paused=False,
+                    variant=PRODUCT_CHAT_VARIANT,
                 )
                 if receipt.created:
                     set_cap_locked(owner, parse_max_credits(body.max_credits))

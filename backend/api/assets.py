@@ -12,6 +12,7 @@ whether a person or the agent produced it, which is exactly the two-level
 "project → source" filter the UI offers.
 """
 import re
+from collections.abc import Sequence
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -228,6 +229,25 @@ def _to_item(row: FileAsset, oss, *, video_thumbnails: bool = False, can_remove_
 
         item["thumbnail"] = snapshot_url(oss, row.oss_key, 0.0, width=480)
     return item
+
+
+async def asset_items(user_id: str, asset_ids: Sequence[str]) -> list[dict]:
+    """Resource-centre entries for the person's ready assets, in the given order.
+
+    Missing, deleted or unfinished assets are left out. Without OSS there is
+    nothing to sign, so the answer is empty.
+    """
+    if not asset_ids:
+        return []
+    try:
+        oss = get_oss()
+    except OssNotConfigured:
+        return []
+    from assets.service import owned_ready_query
+    async with get_db_session() as db:
+        rows = {row.id: row for row in await db.scalars(
+            owned_ready_query(user_id).where(FileAsset.id.in_(asset_ids)))}
+    return [_to_item(rows[asset_id], oss) for asset_id in asset_ids if asset_id in rows]
 
 
 async def _archive_sessions(db, user_id: str, workspace_id: str, session_ids: set[str]):

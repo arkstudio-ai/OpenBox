@@ -9,6 +9,7 @@ import {
   ChatFlow,
   MediaTemplateComposer,
   Composer,
+  type ComposerDraft,
   ExecutionEffectNotice,
   StopTaskNotice,
   TaskRoomBanner,
@@ -29,6 +30,7 @@ import {
 } from "@/features/chat"
 import { useSessionQuery } from "@/features/chat/api/message-actions"
 import { useChatHistory } from "@/features/chat/hooks/useChatHistory"
+import { mergeReturnedInputs } from "@/features/chat/lib/returned-input"
 import { useStopWithConfirm } from "@/features/chat/hooks/useStopWithConfirm"
 import { useVoiceInputEcho } from "@/features/chat/hooks/useVoiceInputEcho"
 import { useChatAgents, type ChatAgent } from "@/features/chat/api/agents"
@@ -126,6 +128,8 @@ function useAssistantQuickPrompts(turnKey: string | undefined): SuggestionsPart 
 interface AssistantExtrasInput {
   assistant: boolean
   welcome?: (fill: (prompt: string) => void) => ReactNode
+  /** Puts a prompt into the composer. */
+  fill: (prompt: string) => void
   turns: ReturnType<typeof mergeTurns>
   status?: SessionStatus
   /** Suggestions the last answer offered; they win over the quick prompts. */
@@ -140,21 +144,14 @@ interface AssistantExtrasInput {
 }
 
 /** The personal assistant's additions to an ordinary conversation view: the
- *  welcome page on an empty transcript, quick prompts when it is quiet, and a
- *  way for the welcome cards to fill the composer. */
-function useAssistantExtras({ assistant, welcome, turns, status, modelSuggestions, readOnly, runError, pendingCards, loading, busy, hasMore }: AssistantExtrasInput) {
+ *  welcome page on an empty transcript and quick prompts when it is quiet. */
+function useAssistantExtras({ assistant, welcome, fill, turns, status, modelSuggestions, readOnly, runError, pendingCards, loading, busy, hasMore }: AssistantExtrasInput) {
   const quickPrompts = useAssistantQuickPrompts(turns[turns.length - 1]?.key)
-  const [draft, setDraft] = useState<{ text: string; nonce: number }>()
-  const fill = useCallback((prompt: string) => {
-    setDraft((previous) => ({ text: prompt, nonce: (previous?.nonce ?? 0) + 1 }))
-  }, [])
   const blocked = readOnly || Boolean(runError) || pendingCards > 0
   const offerQuick = assistant && !blocked && status === "idle" && turns.length > 0
   const empty = !loading && turns.length === 0 && !busy && !hasMore
   return {
     suggestions: modelSuggestions ?? (offerQuick ? quickPrompts : undefined),
-    draft,
-    fill,
     // Settled after an answer: the person's own words alone are not yet a quiet moment.
     quiet: offerQuick && turns[turns.length - 1]?.kind === "assistant",
     welcomeView: welcome && empty ? welcome(fill) : null,
@@ -197,7 +194,6 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
   onSend?: (context: { empty: boolean }) => void
 }) {
   const { t: templateText } = useTranslation("skills")
-  const { t } = useTranslation("chat")
   const currentUserId = useAuthStore((state) => state.user?.id)
   useChatEvents(sessionId, chatEventSurface(assistant, realtimeSurface))
   // A voice call's words land here before the assistant gets to them.
@@ -242,7 +238,6 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
   }, [messagesQ.error, errorMessage])
 
   const messages = useStreamStore((s) => s.messages.get(sessionId) ?? EMPTY_MESSAGES)
-  const paused = chatHistory.pausedInputs
   const turns = useMemo(() => mergeTurns(messages), [messages])
   const historyScrollRef = useRef<HTMLDivElement>(null)
   // A tool part left as "running" is the fallback signal for busy, but only
@@ -261,10 +256,22 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
   )
   const busy = recoveredStatus === undefined ? hasRunningTool : sessionBusy
 
+  // Text put into the composer from outside: a welcome card's prompt, or the
+  // queued messages a Stop handed back instead of running them later.
+  const [draft, setDraft] = useState<ComposerDraft>()
+  const fill = useCallback((prompt: string) => {
+    setDraft((previous) => ({ text: prompt, nonce: (previous?.nonce ?? 0) + 1 }))
+  }, [])
   const send = useSendChat(sessionId, sendRequest)
   const abort = useAbortSession(sessionId, session.data)
   const stopping = useStopWithConfirm(session.data, busy, () => {
-    if (!abort.isPending) abort.mutate(undefined, { onError: (error) => toast("error", errorMessage(error)) })
+    if (!abort.isPending) abort.mutate(undefined, {
+      onSuccess: (receipt) => {
+        const restored = mergeReturnedInputs(receipt.returnedInputs)
+        if (restored) setDraft((previous) => ({ text: restored.text, nonce: (previous?.nonce ?? 0) + 1, restored }))
+      },
+      onError: (error) => toast("error", errorMessage(error)),
+    })
   })
   const stop = stopping.stop
 
@@ -298,7 +305,7 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
   const modelSuggestions = latestSuggestions(turns, recoveredStatus, {
     readOnly, hasError: Boolean(runError), permissionCount: permissions.length, questionCount: questions.length,
   })
-  const extras = useAssistantExtras({ assistant, welcome, turns, status: recoveredStatus, modelSuggestions,
+  const extras = useAssistantExtras({ assistant, welcome, fill, turns, status: recoveredStatus, modelSuggestions,
     readOnly, runError, pendingCards: permissions.length + questions.length,
     loading, busy, hasMore: chatHistory.hasMore })
 
@@ -331,7 +338,7 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
       <TaskRoomBanner session={session.data} />
       <TranscriptArea loading={loading} welcome={extras.welcomeView}>
         <MediaTemplateComposer.Provider value={!editableChat ? null : (assetId) => {
-          extras.fill(templateText("mediaTemplates.makePrompt", { assetId }))
+          fill(templateText("mediaTemplates.makePrompt", { assetId }))
         }}>
         <ChatFlow key={sessionId} turns={turns} sessionId={sessionId} busy={busy} compact={compact}
           historyScrollRef={historyScrollRef}
@@ -360,7 +367,7 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
           <button type="button" className="text-a700 text-sm underline" onClick={() => {
             const editionId = searchParams.get("reviseTemplate")
             const assetId = searchParams.get("templateAsset")
-            extras.fill(editionId ? templateText("mediaTemplates.revisePrompt", { editionId })
+            fill(editionId ? templateText("mediaTemplates.revisePrompt", { editionId })
               : templateText("mediaTemplates.makePrompt", { assetId }))
             const next = new URLSearchParams(searchParams)
             next.delete("templateAsset")
@@ -368,16 +375,7 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
             setSearchParams(next, { replace: true })
           }}>{templateText(searchParams.has("reviseTemplate") ? "mediaTemplates.revise" : "mediaTemplates.make")}</button>
         </div>}
-      {aside?.({ fill: extras.fill, quiet: extras.quiet })}
-      {!readOnly && paused && paused.length > 0 && (
-        <section className="mx-auto max-h-36 w-full max-w-3xl overflow-y-auto px-4 text-sm">
-          <p className="text-muted-foreground">{t("pausedInput.label")}</p>
-          {paused.map((item) => <div key={item.id} className="flex items-center justify-between gap-3 py-1">
-            <span className="min-w-0 whitespace-pre-wrap break-words">{item.text}</span>
-            <button type="button" className="shrink-0 underline" onClick={() => void chatHistory.withdraw(item)}>{t("pausedInput.withdraw")}</button>
-          </div>)}
-        </section>
-      )}
+      {aside?.({ fill, quiet: extras.quiet })}
       <ComposerAccess readOnly={readOnly}>
         <Composer
           key={sessionId}
@@ -403,7 +401,7 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
           sessionAgent={sessionAgent}
           onPickAgent={setPickedAgent}
           resourceScope={resourceScope}
-          draft={extras.draft}
+          draft={draft}
         />
       </ComposerAccess>
     </div>

@@ -31,7 +31,8 @@ class _Api extends ChatApi {
   final reads = <Completer<List<QuestionRequest>>>[];
 
   @override
-  Future<void> abort(String sessionId) => abortGate.future;
+  Future<List<ReturnedInput>> abort(String sessionId) =>
+      abortGate.future.then((_) => const []);
 
   @override
   Future<Session> getSession(String sessionId) async =>

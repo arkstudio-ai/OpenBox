@@ -43,9 +43,13 @@ class ChatInputState {
     this.onStop,
     this.status,
     this.voiceInput,
+    this.returned,
   });
 
   final Widget? voiceInput;
+
+  /// Queued messages a Stop handed back (see [ComposerDraft.returned]).
+  final ComposerDraft? returned;
   final bool busy;
   final Future<void> Function(String text, List<String> attachments) onSend;
   final VoidCallback? onStop;
@@ -185,7 +189,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final readOnly =
         ownerId != null && currentUserId != null && ownerId != currentUserId;
 
-    final paused = sessionState.pausedInputs;
+    final returned = sessionState.returned.isEmpty
+        ? null
+        : ComposerDraft.returned(
+            sessionState.returned,
+            Object.hash('returned', sessionState.returnedStops),
+          );
     final rows = buildChatRows(messages);
     final olderCount = _olderCount(rows, canLoadOlder: sessionState.hasMore);
     final permissions = pending.permissionsOf(sessionId);
@@ -350,33 +359,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             onDismiss: () =>
                 ref.read(chatStreamProvider.notifier).clearRunError(sessionId),
           ),
-        if (!readOnly && paused.isNotEmpty)
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 132),
-            child: ListView(
-              shrinkWrap: true,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              children: [
-                Text(ref.watch(i18nProvider).t('chat:pausedInput.label')),
-                for (final item in paused)
-                  Row(
-                    children: [
-                      Expanded(child: Text(item.text)),
-                      TextButton(
-                        onPressed: () => ref
-                            .read(chatSessionProvider(sessionId).notifier)
-                            .withdraw(item),
-                        child: Text(
-                          ref
-                              .watch(i18nProvider)
-                              .t('chat:pausedInput.withdraw'),
-                        ),
-                      ),
-                    ],
-                  ),
-              ],
-            ),
-          ),
         if (_confirmStop && busy)
           StopTaskNotice(
             onConfirm: () {
@@ -417,6 +399,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 ChatInputState(
                   busy: busy,
                   status: status,
+                  returned: returned,
                   userTurns: rows.whereType<UserRowData>().length,
                   hasPendingInput:
                       permissions.isNotEmpty || questions.isNotEmpty,
@@ -447,7 +430,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 busy: busy,
                 resources: resources,
                 historyController: _historyController,
-                draft: widget.draft,
+                draft: returned ?? widget.draft,
                 suggestions: latestSuggestions(
                   rows,
                   status,

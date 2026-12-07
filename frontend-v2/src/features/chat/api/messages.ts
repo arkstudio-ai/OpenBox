@@ -9,6 +9,7 @@ import { chatKeys } from "./keys"
 import { usePendingStore } from "../stores/pending"
 import { isOptimistic, useStreamStore } from "../stores/stream"
 import { pendingTaskStop } from "../lib/session-stop"
+import type { ReturnedInput } from "../lib/returned-input"
 import { useChatPollInterval } from "../hooks/useChatPollInterval"
 
 export function useUserId(): string {
@@ -19,10 +20,7 @@ export function useUserId(): string {
  *  run of tool steps never straddles two pages. */
 export const HISTORY_TURNS = 8
 
-export interface PausedInput { id: string; client_message_id: string | null; text: string }
-
 export interface HistoryPage {
-  paused_inputs?: PausedInput[]
   messages: MessageWithParts[]
   /** Older messages exist before the first one returned (never after a cursor). */
   has_more: boolean
@@ -169,13 +167,16 @@ export function useSendMessage(sessionId: string, submit?: SendRequest) {
   })
 }
 
-export function cancelPendingInput(sessionId: string, itemId: string) {
-  return http.delete(`/api/agent/session/${sessionId}/inbox/${itemId}`)
+export interface StopReceipt {
+  ok: boolean
+  /** Queued messages Stop canceled, for the composer; absent on a task stop. */
+  returnedInputs?: ReturnedInput[]
+  task_control?: { command_id: string }
 }
 
-export async function stopSession(sessionId: string, session?: Session) {
+export async function stopSession(sessionId: string, session?: Session): Promise<StopReceipt> {
   if (session?.kind === "assistant" || !session?.assistant_managed) {
-    return http.post<{ ok: boolean }>(`/api/agent/session/${sessionId}/abort`)
+    return http.post<StopReceipt>(`/api/agent/session/${sessionId}/abort`)
   }
   const target = session.task_control
   if (!target || session.id !== sessionId) throw new ApiError(409, "ASSISTANT_TASK_CONTROL_REQUIRED",
@@ -190,7 +191,7 @@ export async function stopSession(sessionId: string, session?: Session) {
     throw new ApiError(409, "ASSISTANT_STOP_TARGET_CHANGED", "The task stop target is unavailable; reload this conversation")
   }
   try {
-    const receipt = await http.post<{ ok: boolean; task_control?: { command_id: string } }>(
+    const receipt = await http.post<StopReceipt>(
       `/api/agent/session/${sessionId}/abort`,
       { task_control: identity.body },
       { headers: { "X-Workspace-Id": workspace } })
@@ -209,7 +210,12 @@ export function useAbortSession(sessionId: string, session?: Session) {
   return useMutation({
     mutationFn: () => stopSession(sessionId, session),
     onMutate: () => (usePendingStore.getState().questions.get(sessionId) ?? []).map((q) => q.id),
-    onSuccess: (_result, _vars, oldQuestions) => {
+    onSuccess: (result, _vars, oldQuestions) => {
+      // Their text goes back into the composer; the queued echoes must not
+      // read as messages still on their way.
+      for (const input of result.returnedInputs ?? []) {
+        if (input.clientMessageId) useStreamStore.getState().dropOptimistic(sessionId, input.clientMessageId)
+      }
       if (!session?.assistant_managed || session.kind === "assistant") {
         for (const id of oldQuestions ?? []) usePendingStore.getState().removeQuestion(id)
       }

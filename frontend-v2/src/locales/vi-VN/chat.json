@@ -1,8 +1,4 @@
 {
-  "pausedInput": {
-    "label": "Đã tạm dừng đến khi bạn gửi tin nhắn tiếp theo",
-    "withdraw": "Thu hồi"
-  },
   "videoAnalysis": {
     "failed": "Phân tích hình ảnh chưa hoàn tất",
     "completed": "Đã phân tích xong hình ảnh",

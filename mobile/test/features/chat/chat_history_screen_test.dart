@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:bossip_mobile/features/chat/chat_screen.dart';
-import 'package:bossip_mobile/features/chat/api/chat_api.dart';
 import 'package:bossip_mobile/features/chat/state/chat_session_controller.dart';
 import 'package:bossip_mobile/features/chat/state/stream_store.dart';
 import 'package:bossip_mobile/features/chat/widgets/chat_flow.dart';
@@ -66,22 +65,59 @@ void main() {
   int olderReads() =>
       fixture.api.historyReads.where((read) => read.before != null).length;
 
-  testWidgets(
-    'reopening a stopped chat shows and withdraws a paused receipt outside history',
-    (tester) async {
-      fixture.api.paused.add(
-        const PausedInput('receipt-1', 'phone-1', 'Make a poster'),
-      );
-      await tester.pumpWidget(fixture.app(const ChatScreen(sessionId: 's1')));
-      await tester.pumpAndSettle();
-      expect(find.text('Make a poster'), findsOneWidget);
-      await tester.tap(find.text('撤回'));
-      await tester.pumpAndSettle();
-      expect(fixture.api.paused, isEmpty);
-      expect(find.text('Make a poster'), findsNothing);
-      expect(fixture.api.messages.where((m) => m.id == 'receipt-1'), isEmpty);
-    },
-  );
+  testWidgets('stopping puts queued messages back in front of the typed text', (
+    tester,
+  ) async {
+    await tester.pumpWidget(fixture.app(const ChatScreen(sessionId: 's1')));
+    await tester.pumpAndSettle();
+    final controller = fixture.container.read(
+      chatSessionProvider('s1').notifier,
+    );
+    // Sent while a run holds the session: it waits as a queued echo.
+    await tester.runAsync(
+      () => controller.send('Use red', clientId: 'queued-1'),
+    );
+    await tester.pump();
+    final stream = fixture.container.read(chatStreamProvider);
+    expect(
+      stream.messagesOf('s1').map((m) => m.clientMessageId),
+      contains('queued-1'),
+    );
+    fixture.api.returned = [
+      {
+        'id': 'input-1',
+        'clientMessageId': 'queued-1',
+        'text': 'Use red',
+        'selectedSkills': <String>[],
+        'attachments': [
+          {
+            'id': 'asset-1',
+            'name': 'brief.pdf',
+            'mime': 'application/pdf',
+            'size': 3,
+            'kind': 'document',
+            'sandboxPath': '/workspace/uploads/brief.pdf',
+            'url': 'https://oss.invalid/brief.pdf',
+          },
+        ],
+      },
+    ];
+    await tester.enterText(find.byType(TextField).last, 'Then check');
+    await tester.runAsync(controller.stop);
+    await tester.pumpAndSettle();
+
+    expect(fixture.api.aborts, 1);
+    final field = tester.widget<TextField>(find.byType(TextField).last);
+    expect(field.controller!.text, 'Use red\nThen check');
+    expect(find.text('brief.pdf'), findsOneWidget);
+    expect(
+      fixture.container
+          .read(chatStreamProvider)
+          .messagesOf('s1')
+          .map((m) => m.clientMessageId),
+      isNot(contains('queued-1')),
+    );
+  });
 
   testWidgets('reaching the top loads the turns before, in place', (
     tester,

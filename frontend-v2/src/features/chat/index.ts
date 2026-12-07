@@ -5,7 +5,7 @@ export { ExecutionEffectNotice, StopTaskNotice } from "./components/ExecutionEff
 export { TaskRoomBanner } from "./components/TaskRoomBanner"
 export { AssistantTourHost } from "./components/AssistantTour"
 export { openAssistantTour } from "./stores/assistant-tour"
-export { Composer } from "./components/Composer"
+export { Composer, type ComposerDraft } from "./components/Composer"
 export { EmptyState } from "./components/EmptyState"
 export { PermissionCard } from "./components/PermissionCard"
 export { QuestionDock } from "./components/QuestionDock"

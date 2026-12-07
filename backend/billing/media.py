@@ -623,10 +623,8 @@ async def settle_locked(db, account, *, key: str, workspace_id: str, user_id: st
     if mode == "off":
         return None
     session = await db.get(Session, session_id) if session_id else None
-    uses_video_meter = bool(session and session.api_key_id)
-    if not uses_video_meter and kind == TRENDS_KIND:
-        from billing.partner import uses_partner_analysis_meter
-        uses_video_meter = await uses_partner_analysis_meter(db, session)
+    from billing.partner import spends_partner_credits
+    uses_video_meter = await spends_partner_credits(db, session)
     meter = meter_for_usage(kind, partner=uses_video_meter)
     if meter == VIDEO:
         price = rebase_video_quote(price, video_ratio())

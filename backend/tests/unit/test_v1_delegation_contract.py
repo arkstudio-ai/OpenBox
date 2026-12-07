@@ -16,12 +16,13 @@ from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, load_config
 from cron.service import CronService
 from db.base import get_db_session
 from db.models.agent_inbox import AgentInboxItem
-from db.models.billing import PaymentOrder
+from db.models.billing import PaymentOrder, UsageEvent
 from db.models.cron import CronJob, CronRun
 from db.models.file_asset import FileAsset
 from db.models.session import Session
 from db.models.subagent import SubagentDescriptor
 from db.models.video_job import VideoJob
+from db.models.workspace import Workspace
 from tests.unit.test_delivery_watermark import Oss
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_reasoning_contract import client, run_accepted  # noqa: F401
@@ -240,3 +241,57 @@ async def test_v1_scheduled_job_recovers_a_stored_fixed_model(client, production
         client, monkeypatch, scripted_wire, partner=True, stored_model=PRODUCT_CHAT_MODEL)
     assert temporary.model == PARTNER_MODEL
     assert wire_routes(scheduled_requests) == [PARTNER_WIRE, PARTNER_WIRE]
+
+
+async def _partner_without_gpt_allowance(monkeypatch):
+    from decimal import Decimal
+
+    from billing.gpt_quota import quota_for_workspace
+    from billing.service import lock_balance, now
+
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    async with get_db_session() as db:
+        (await db.get(Workspace, "w1")).kind = "team"
+        (await lock_balance(db, "w1")).balance = Decimal("100000")
+        assert (await quota_for_workspace(db, "w1", now())).limit == 0
+
+
+async def _charged_meters(session_id):
+    async with get_db_session() as db:
+        events = (await db.scalars(select(UsageEvent).where(UsageEvent.session_id == session_id))).all()
+    assert events and all(event.status == "charged" and event.credits > 0 for event in events)
+    return {event.meter for event in events}
+
+
+async def test_v1_task_child_spends_credits_without_gpt_allowance(client, production_route, scripted_wire, monkeypatch):
+    """A partner workspace holds no GPT allowance; its Task children billed credits before the allowance existed."""
+    await _partner_without_gpt_allowance(monkeypatch)
+    scripts, requests = scripted_wire
+    scripts.extend((provider_tool("task", {"description": "A child", "prompt": "Child work"}),
+                    provider_reply("Child finished."), provider_reply("Parent finished.")))
+    async with partner_client(key_identity("u1", "w1")) as http:
+        parent_id = await send_v1_message(http, await create_v1_session(http), "Delegate one item.")
+    async with get_db_session() as db:
+        descriptor = await db.scalar(select(SubagentDescriptor).where(SubagentDescriptor.parent_session_id == parent_id))
+    assert len(requests) == 3
+    assert await _charged_meters(descriptor.child_session_id) == {"video"}
+    assert await _charged_meters(parent_id) == {"video"}
+
+
+async def test_v1_scheduled_conversation_spends_credits_without_gpt_allowance(client, production_route, scripted_wire, monkeypatch):
+    await _partner_without_gpt_allowance(monkeypatch)
+    temporary, scheduled_requests = await run_scheduled_conversation(client, monkeypatch, scripted_wire, partner=True)
+    assert wire_routes(scheduled_requests) == [PARTNER_WIRE, PARTNER_WIRE]
+    assert await _charged_meters(temporary.id) == {"video"}
+
+
+async def test_consumer_task_child_still_draws_on_the_gpt_allowance(client, production_route, scripted_wire, monkeypatch):
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    scripts, _ = scripted_wire
+    scripts.extend((provider_tool("task", {"description": "A child", "prompt": "Child work"}),
+                    provider_reply("Child finished."), provider_reply("Parent finished.")))
+    result = await client.post("/session/s1/message", json={"text": "Delegate one item."})
+    assert result.status_code == 200, result.text
+    async with get_db_session() as db:
+        descriptor = await db.scalar(select(SubagentDescriptor).where(SubagentDescriptor.parent_session_id == "s1"))
+    assert await _charged_meters(descriptor.child_session_id) == {"gpt"}

@@ -475,18 +475,18 @@ def _fmt(value) -> str | None:
 
 async def _admit_analysis(ctx: ToolContext):
     if autopilot_ledger.get(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id):
-        from billing.partner import uses_partner_analysis_meter
+        from billing.partner import spends_partner_credits
         from db.base import get_db_session
         from db.models.session import Session
 
         async with get_db_session() as db:
             session = await db.get(Session, ctx.session_id)
-            partner = await uses_partner_analysis_meter(db, session)
+            partner = await spends_partner_credits(db, session)
         autopilot_ledger.require_running(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id)
         if partner:
             # Retain the partner vision estimate independently of transcription.
             autopilot_ledger.guard_paid_step(ctx.session_id, kind="analysis", credits=Decimal("0.10") * video_ratio())
-    return await admit_gpt_operation(ctx.session_id, ctx.user_id, kind="video_analyze")
+    return await admit_gpt_operation(ctx.session_id, ctx.user_id)
 
 
 async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:

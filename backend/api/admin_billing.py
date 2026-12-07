@@ -11,7 +11,7 @@ from auth.middleware import require_admin
 from billing.plans import plan_catalog
 from billing.admin import (CreditGrant, SubscriptionGrant, SubscriptionChange,
                            SubscriptionCancel, manage_billing, subscription_record)
-from billing.refunds import quote_refund, refund_subscription
+from billing.refunds import cancel_refund, quote_refund, refund_subscription
 from billing.service import BillingError, now
 from billing.subscriptions import active_subscription, utc
 from billing.meter import VIDEO
@@ -50,7 +50,7 @@ class RefundRequest(BaseModel):
 
 def _refund_error(error: BillingError) -> HTTPException:
     status = {
-        "PAYMENT_ORDER_NOT_FOUND": 404, "REFUND_TOPUP_UNSUPPORTED": 422,
+        "PAYMENT_ORDER_NOT_FOUND": 404, "REFUND_NOT_FOUND": 404, "REFUND_TOPUP_UNSUPPORTED": 422,
         "REFUND_PROVIDER_UNSUPPORTED": 422, "PAYMENT_UNAVAILABLE": 503,
         "PAYMENT_QUERY_FAILED": 502, "PAYMENT_REFUND_UNCONFIRMED": 502,
         "PAYMENT_INVALID_RECEIPT": 502, "PAYMENT_INVALID_SIGNATURE": 502,
@@ -70,6 +70,17 @@ async def refund_order_quote(order_id: str):
 async def refund_order(order_id: str, body: RefundRequest, request: Request, admin: dict = Depends(require_admin)):
     try:
         return await refund_subscription(order_id, body.expected_amount_fen, actor_id=admin["user_id"],
+            ip_address=request.client.host if request.client else None,
+            user_agent=(request.headers.get("user-agent") or "")[:512] or None)
+    except BillingError as error:
+        raise _refund_error(error) from error
+
+
+@router.post("/orders/{order_id}/refund/cancel")
+async def cancel_order_refund(order_id: str, request: Request, admin: dict = Depends(require_admin)):
+    """Release a pending refund only after the payment channel confirms it did not pay out."""
+    try:
+        return await cancel_refund(order_id, actor_id=admin["user_id"],
             ip_address=request.client.host if request.client else None,
             user_agent=(request.headers.get("user-agent") or "")[:512] or None)
     except BillingError as error:

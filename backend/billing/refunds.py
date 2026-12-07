@@ -115,9 +115,11 @@ async def _require_settled_usage(db: AsyncSession, term: BillingSubscription, at
         UsageEvent.workspace_id == term.workspace_id,
         UsageEvent.status == "pending", UsageEvent.created_at >= recent,
     ).limit(1))
+    # A call row left "active" by a crashed worker never ends; like every other
+    # hold here it stops blocking refunds after HOLD_WINDOW.
     pending_voice = await db.scalar(select(VoiceCall.id).where(
         VoiceCall.workspace_id == term.workspace_id,
-        or_(VoiceCall.status == "active", (
+        or_((VoiceCall.status == "active") & (VoiceCall.started_at >= recent), (
             (VoiceCall.ended_at >= recent)
             & (cast(VoiceCall.estimated_yuan, Numeric) > 0)
             & ~exists(select(UsageEvent.id).where(UsageEvent.idempotency_key == "voice:" + VoiceCall.id))
@@ -230,6 +232,45 @@ async def _confirm_provider(order: PaymentOrder, refund: BillingRefund) -> None:
     if not callable(send):
         raise BillingError("REFUND_PROVIDER_UNSUPPORTED", "This payment channel cannot issue a refund")
     await send(**details)
+
+
+async def cancel_refund(order_id: str, *, actor_id: str,
+                        ip_address: str | None = None, user_agent: str | None = None) -> dict:
+    """Withdraw a pending refund that the payment channel confirms it never carried out.
+
+    The refund record holds the customer's remaining video credits and GPT
+    quota from the moment it is written, before the channel is asked. If the
+    channel refuses or never confirms, the record would hold them for good.
+    Releasing it is safe only when the channel's own signed query says this
+    refund number did not pay out; otherwise the refund must be finished.
+    """
+    async with get_db_session() as db:
+        order = await _load_order(db, order_id)
+        refund = await db.get(BillingRefund, order.id, with_for_update=True)
+        if refund is None:
+            raise BillingError("REFUND_NOT_FOUND", "No refund was requested for this order")
+        if refund.completed_at is not None or refund.provider_confirmed_at is not None:
+            raise BillingError("REFUND_ALREADY_CONFIRMED",
+                               "The payment channel confirmed this refund; finish it instead")
+        provider = get_provider(order.provider)
+        query = getattr(provider, "query_refund", None)
+        if not callable(query):
+            raise BillingError("REFUND_PROVIDER_UNSUPPORTED",
+                               "This payment channel cannot confirm that the refund did not happen")
+        if await query(order_id=order.id, payment_id=order.provider_payment_id,
+                       request_id=refund.request_id, amount_fen=refund.amount_fen):
+            raise BillingError("REFUND_ALREADY_CONFIRMED",
+                               "The payment channel reports this refund as paid; finish it instead")
+        at = now()
+        view = {**_record_view(refund), "status": "cancelled", "cancelled_at": at.isoformat()}
+        await db.delete(refund)
+        db.add(AuditLog(
+            id=ascending("audit"), user_id=actor_id, workspace_id=order.workspace_id,
+            action="admin.cancel_refund", resource_type="payment_order", resource_id=order.id,
+            details={"initiated_by": refund.initiated_by, "refund": view},
+            ip_address=ip_address, user_agent=user_agent, created_at=at,
+        ))
+        return view
 
 
 async def refund_subscription(order_id: str, expected_amount_fen: int, *, actor_id: str,

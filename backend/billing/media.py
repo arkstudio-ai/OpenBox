@@ -436,7 +436,12 @@ async def workspace_in_flight(db, workspace_id: str, *, exclude_job_id: str | No
     )).scalars().all()
     jobs = [job for job in jobs if job.id != exclude_job_id]
     from billing.image_charges import in_flight
-    image_hold = await in_flight(db, workspace_id=workspace_id)
+    # An image whose provider outcome stays unknown (manual review, a lost
+    # transfer) is never settled or released; like an unsettled video job it
+    # stops holding the workspace's credits after HOLD_WINDOW. Recovery can
+    # still charge it later from the same reservation.
+    image_hold = await in_flight(db, workspace_id=workspace_id,
+                                 since=datetime.now(timezone.utc) - HOLD_WINDOW)
     if not jobs:
         return image_hold
     keys = [SETTLE_KEY_PREFIX[job.kind] + job.id for job in jobs]

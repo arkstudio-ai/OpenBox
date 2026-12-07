@@ -24,10 +24,12 @@ After activation, open an existing session URL in a browser and verify that the 
 ### Android download
 
 The homepage and QR code open `https://ai.bossipai.com.cn/#download`. The site
-reads `/api/downloads/android/latest.json` and serves versioned APKs from the dedicated
-`bossip-app-releases-sh` OSS bucket. The frontend uses the Shanghai VPC endpoint
-for just these paths. The bucket stays private by default, with public-read ACLs
-on the release objects only. It has no expiry rule for these objects.
+reads `/api/downloads/android/latest.json` through the Shanghai VPC endpoint. The
+download route redirects to a versioned ZIP on the public endpoint of the dedicated
+`bossip-app-releases-sh` OSS bucket. Older `.apk` links redirect to the same ZIP.
+The ZIP contains the original signed APK, which users extract before installing.
+The bucket stays private by default, with public-read ACLs on the release objects only.
+It has no expiry rule for these objects.
 
 After building a release with the BossIP production certificate, publish it from
 an operator machine with the configured Alibaba Cloud CLI and Android build tools:
@@ -36,9 +38,9 @@ an operator machine with the configured Alibaba Cloud CLI and Android build tool
 deploy/gw2/scripts/publish-android-apk.sh /path/to/BossIP-release.apk YYYY-MM-DD
 ```
 
-The script checks the certificate, package, and build number, then verifies the
-anonymous HTTPS download against the local SHA-256 before advancing the manifest.
-The versioned APK paths and the QR code stay valid across releases.
+The script checks the certificate, package, and build number, then downloads the
+public archive over HTTPS and verifies the extracted APK's SHA-256 before advancing
+the manifest. The versioned download paths and the QR code stay valid across releases.
 
 ## 1. Topology
 

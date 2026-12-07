@@ -115,7 +115,7 @@
     "title": "Tạo và đăng trên điện thoại.",
     "description": "Dùng cùng tài khoản BossIP trên web và ứng dụng để xem sản phẩm, việc tự động và cuộc trò chuyện.",
     "android": "BossIP cho Android",
-    "button": "Tải APK Android",
+    "button": "Tải bộ cài Android (ZIP)",
     "heroButton": "Tải cho Android",
     "metadata": "Phiên bản {{version}} · {{size}} MB · Cập nhật {{date}}",
     "loading": "Đang kiểm tra bộ cài…",
@@ -124,8 +124,8 @@
     "qr": "Quét mã để mở trang tải",
     "qrAlt": "Mã QR trang tải BossIP Android chính thức",
     "wechat": "Nếu dùng WeChat, hãy mở trang này trong trình duyệt từ menu.",
-    "install": "Lần đầu cài đặt, làm theo hướng dẫn của Android để cho phép trình duyệt cài APK này.",
-    "checksum": "Xem mã kiểm tra SHA-256"
+    "install": "Giải nén ZIP rồi mở tệp APK bên trong. Khi cài lần đầu, hãy làm theo hướng dẫn cấp quyền của Android.",
+    "checksum": "Xem mã kiểm tra SHA-256 của APK"
   },
   "faq": {
     "title": "Trước khi bắt đầu",

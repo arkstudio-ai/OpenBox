@@ -115,7 +115,7 @@
     "title": "Create and publish on your phone.",
     "description": "Use the same BossIP account on the web and in the app to view your work, Autopilot tasks, and conversations.",
     "android": "BossIP for Android",
-    "button": "Download Android APK",
+    "button": "Download Android installer (ZIP)",
     "heroButton": "Download for Android",
     "metadata": "Version {{version}} · {{size}} MB · Updated {{date}}",
     "loading": "Checking installer availability…",
@@ -124,8 +124,8 @@
     "qr": "Scan to open the download page",
     "qrAlt": "QR code for the official BossIP Android download page",
     "wechat": "In WeChat, use the menu to open this page in your browser.",
-    "install": "For your first install, follow the Android prompts to allow the browser to install this APK.",
-    "checksum": "View SHA-256 checksum"
+    "install": "Extract the ZIP and open the APK inside. For your first install, follow any permission prompts from Android.",
+    "checksum": "View the APK SHA-256 checksum"
   },
   "faq": {
     "title": "Before you get started",

@@ -48,7 +48,7 @@ export function LandingDownload() {
           </div>
           {metadata ? (
             <a
-              href={`${androidDistribution}/BossIP-${metadata.version}-${metadata.build}.apk`}
+              href={`${androidDistribution}/BossIP-${metadata.version}-${metadata.build}.zip`}
               className="landing-button landing-primary"
             >
               <Download size={18} aria-hidden />

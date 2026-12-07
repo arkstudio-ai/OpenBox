@@ -115,7 +115,7 @@
     "title": "手机上也能出片、发布。",
     "description": "用同一个 BossIP 账号在网页和 App 查看作品、托管任务与对话。",
     "android": "BossIP 安卓版",
-    "button": "下载安卓 APK",
+    "button": "下载安卓安装包（ZIP）",
     "heroButton": "下载安卓 App",
     "metadata": "版本 {{version}} · {{size}} MB · {{date}} 更新",
     "loading": "正在读取安装包信息…",
@@ -124,8 +124,8 @@
     "qr": "手机扫码打开下载页",
     "qrAlt": "BossIP 官方安卓下载页二维码",
     "wechat": "在微信里请点右上角「…」，选「在浏览器打开」。",
-    "install": "首次安装时，按安卓系统提示允许浏览器安装此 APK。",
-    "checksum": "查看 SHA-256 校验值"
+    "install": "下载后先解压 ZIP，再打开里面的 APK 安装。首次安装时，按安卓系统提示允许安装。",
+    "checksum": "查看 APK 的 SHA-256 校验值"
   },
   "faq": {
     "title": "开始之前，大家常问这些。",

@@ -2,6 +2,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 import io
+import re
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
@@ -13,6 +14,19 @@ from db.models.billing import PaymentOrder
 from db.models.session import Session
 
 _video_encoders = asyncio.Semaphore(2)
+_WATERMARK_FONT = Path(__file__).with_name("fonts") / "AtkinsonHyperlegible-Regular.ttf"
+
+
+class InvalidWatermarkMedia(RuntimeError):
+    """The original cannot produce a valid watermarked deliverable."""
+
+
+class WatermarkFontUnavailable(RuntimeError):
+    """The bundled watermark font could not be loaded."""
+
+
+class WatermarkOriginalUnavailable(RuntimeError):
+    """The private original could not be copied for paid delivery."""
 
 
 async def has_paid(db: AsyncSession, workspace_id: str) -> bool:
@@ -54,52 +68,98 @@ def clean_delivery_key(asset) -> str:
     return str(marked.parent / "unwatermarked" / marked.name)
 
 
+async def copy_original_for_removal(oss, asset) -> tuple[str, int]:
+    """Copy an already authorized asset's private original to its clean destination."""
+    key = clean_delivery_key(asset)
+    try:
+        async with asyncio.timeout(15):
+            copied = await oss.copy(asset.watermark["original_key"], key)
+    except Exception as error:
+        raise WatermarkOriginalUnavailable from error
+    if not copied or not copied.get("size"):
+        raise WatermarkOriginalUnavailable
+    return key, copied["size"]
+
+
+def _watermark_badge(width: int, height: int):
+    """Render the common RGBA badge and locate its bottom-right anchor."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    short_side = min(width, height)
+    try:
+        # Opening the bundled file prevents Pillow from searching system fonts.
+        with _WATERMARK_FONT.open("rb") as file:
+            font = ImageFont.truetype(file, size=max(8, short_side // 16))
+    except OSError as error:
+        raise WatermarkFontUnavailable(f"Cannot load delivery watermark font: {_WATERMARK_FONT.name}") from error
+    label = "bossip"
+    left, top, right, bottom = font.getbbox(label)
+    padding = max(2, (bottom - top) // 4)
+    badge = Image.new("RGBA", (right - left + 2 * padding, bottom - top + 2 * padding))
+    draw = ImageDraw.Draw(badge)
+    draw.rounded_rectangle((0, 0, badge.width - 1, badge.height - 1), radius=padding, fill=(0, 0, 0, 174))
+    draw.text((padding - left, padding - top), label, font=font, fill=(255, 255, 255, 255))
+    margin = max(2, short_side // 32)
+    return badge, (max(0, width - badge.width - margin), max(0, height - badge.height - margin))
+
+
 def mark_image(data: bytes, mime: str) -> bytes:
-    from PIL import Image, ImageDraw, ImageFont, ImageOps
+    from PIL import Image, ImageOps
 
     output_format = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}[mime]
     with Image.open(io.BytesIO(data)) as source:
         image = ImageOps.exif_transpose(source).convert("RGBA")
-    layer = Image.new("RGBA", image.size)
-    canvas = ImageDraw.Draw(layer)
-    font = ImageFont.load_default(size=max(8, min(image.width, image.height) // 16))
-    _, _, text_width, text_height = canvas.textbbox((0, 0), "bossip", font=font, anchor="lt")
-    padding = max(2, text_height // 4)
-    margin = max(2, min(image.width, image.height) // 32)
-    x = max(0, image.width - text_width - 2 * padding - margin)
-    y = max(0, image.height - text_height - 2 * padding - margin)
-    canvas.rounded_rectangle((x, y, x + text_width + 2 * padding, y + text_height + 2 * padding),
-                             radius=padding, fill=(0, 0, 0, 174))
-    canvas.text((x + padding, y + padding), "bossip", font=font, anchor="lt", fill=(255, 255, 255, 255))
-    marked = Image.alpha_composite(image, layer)
+    badge, origin = _watermark_badge(*image.size)
+    image.alpha_composite(badge, origin)
     if output_format == "JPEG":
-        marked = marked.convert("RGB")
+        image = image.convert("RGB")
     output = io.BytesIO()
-    marked.save(output, format=output_format, **{"JPEG": {"quality": 95}, "WEBP": {"lossless": True}}.get(output_format, {}))
+    image.save(output, format=output_format, **{"JPEG": {"quality": 95}, "WEBP": {"lossless": True}}.get(output_format, {}))
     return output.getvalue()
 
 
-async def _encode_video(source: Path, destination: Path) -> None:
-    mark = (
-        "drawtext=font=DejaVu Sans:text=bossip:fontsize=h/24:fontcolor=white:"
-        "box=1:boxcolor=black@0.68:boxborderw=6:x=w-tw-w/32:y=h-th-h/32"
-    )
+async def _ffmpeg(*args: str, capture_stderr: bool = False) -> bytes:
     process = await asyncio.create_subprocess_exec(
-        "ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", str(source),
-        "-map", "0:v:0", "-map", "0:a?", "-filter_threads", "1",
-        "-vf", f"pad=ceil(iw/2)*2:ceil(ih/2)*2,{mark}",
-        "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-map_metadata", "-1", "-movflags", "+faststart", str(destination),
-        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        "ffmpeg", "-nostdin", "-hide_banner", *args,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE if capture_stderr else asyncio.subprocess.DEVNULL,
     )
     try:
-        await process.wait()
+        _, stderr = await process.communicate()
     finally:
         if process.returncode is None:
-            process.kill()
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
             await process.wait()
     if process.returncode:
         raise RuntimeError("Delivery video watermark encoding failed")
+    return stderr or b""
+
+
+async def _encode_video(source: Path, destination: Path) -> None:
+    if not _WATERMARK_FONT.is_file():
+        raise WatermarkFontUnavailable(f"Cannot load delivery watermark font: {_WATERMARK_FONT.name}")
+    # Read the first displayed frame so rotated sources use the intended axes.
+    probe = await _ffmpeg("-v", "info", "-i", str(source), "-map", "0:v:0", "-vf", "showinfo",
+                          "-frames:v", "1", "-f", "null", "-", capture_stderr=True)
+    size = re.search(rb"\bs:(\d+)x(\d+)\b", probe)
+    if size is None:
+        raise InvalidWatermarkMedia("Delivery video has no displayable frame")
+    width, height = map(int, size.groups())
+    badge, (x, y) = _watermark_badge(width, height)
+    with TemporaryDirectory(prefix="bossip-badge-") as directory:
+        badge_path = Path(directory) / "badge.png"
+        badge.save(badge_path)
+        await _ffmpeg(
+            "-v", "error", "-y", "-i", str(source), "-i", str(badge_path),
+            "-filter_complex_threads", "1", "-filter_complex",
+            f"[0:v:0]pad=ceil(iw/2)*2:ceil(ih/2)*2[base];[base][1:v]overlay={x}:{y}:format=yuv444[marked]",
+            "-map", "[marked]", "-map", "0:a?",
+            "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-map_metadata", "-1", "-movflags", "+faststart", str(destination),
+        )
 
 
 async def publish_video(oss, link: dict, max_bytes: int, *, processing_seconds: float = 360,
@@ -116,13 +176,13 @@ async def publish_video(oss, link: dict, max_bytes: int, *, processing_seconds: 
                     async for chunk in oss.get_object_chunks(link["original_key"]):
                         total += len(chunk)
                         if total > max_bytes:
-                            raise RuntimeError("Delivery video exceeds the output size limit")
+                            raise InvalidWatermarkMedia("Delivery video exceeds the output size limit")
                         file.write(chunk)
                 if total <= 0:
-                    raise RuntimeError("Delivery video is empty")
+                    raise InvalidWatermarkMedia("Delivery video is empty")
                 await _encode_video(source, output)
                 size = output.stat().st_size
                 if not 0 < size <= max_bytes:
-                    raise RuntimeError("Watermarked delivery video exceeds the output size limit")
+                    raise InvalidWatermarkMedia("Watermarked delivery video is empty or exceeds the output size limit")
                 await oss.put_object_file(link["preview_key"], output, content_type="video/mp4")
                 return size

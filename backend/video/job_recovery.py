@@ -172,7 +172,7 @@ async def resume_unattached_completions() -> None:
     past temporarily unavailable sessions so they cannot starve later jobs.
     """
     global _completion_scan_after
-    from sqlalchemy import JSON, and_, or_, select, type_coerce
+    from sqlalchemy import JSON, and_, func, or_, select, type_coerce
 
     from db.base import get_db_session
     from db.models.agent_inbox import AgentInboxItem
@@ -195,7 +195,9 @@ async def resume_unattached_completions() -> None:
         ~select(AgentInboxItem.id).where(
             AgentInboxItem.session_id == VideoJob.session_id,
             AgentInboxItem.user_id == VideoJob.user_id,
-            AgentInboxItem.client_id.like("vjob:" + VideoJob.id + "%"),
+            AgentInboxItem.client_id.like(func.coalesce(
+                type_coerce(VideoJob.result_data, JSON)["delivery_wake_key"].as_string(), "vjob:" + VideoJob.id,
+            ) + "%"),
             # A wake closed unrun because a card owned the turn handed nothing over: it is tried again.
             or_(AgentInboxItem.outcome.is_(None), AgentInboxItem.outcome != "not_run"),
         ).exists(),
@@ -421,6 +423,10 @@ SUPERSEDED_TEXT = {
 }
 
 
+def _wake_key_base(job) -> str:
+    return (getattr(job, "result_data", None) or {}).get("delivery_wake_key", f"vjob:{job.id}")
+
+
 async def _wake_key(job) -> str:
     """The wake's inbox key: the job's own, or a fresh one after wakes a pending card closed unrun."""
     from sqlalchemy import func, select
@@ -428,11 +434,12 @@ async def _wake_key(job) -> str:
     from db.base import get_db_session
     from db.models.agent_inbox import AgentInboxItem
 
+    key = _wake_key_base(job)
     async with get_db_session() as db:
         unrun = await db.scalar(select(func.count()).select_from(AgentInboxItem).where(
             AgentInboxItem.session_id == job.session_id, AgentInboxItem.user_id == job.user_id,
-            AgentInboxItem.client_id.like(f"vjob:{job.id}%"), AgentInboxItem.outcome == "not_run")) or 0
-    return f"vjob:{job.id}" if not unrun else f"vjob:{job.id}:{unrun}"
+            AgentInboxItem.client_id.like(f"{key}%"), AgentInboxItem.outcome == "not_run")) or 0
+    return f"{key}:{unrun}" if unrun else key
 
 
 async def deliver_superseded(job) -> bool:
@@ -515,7 +522,7 @@ async def _covering_wake(db, job) -> bool:
                                       AgentInboxItem.claimed_at >= job.completed_at))
     return await db.scalar(select(AgentInboxItem.id).where(
         AgentInboxItem.session_id == job.session_id, AgentInboxItem.user_id == job.user_id,
-        AgentInboxItem.client_id.like("vjob:%"), AgentInboxItem.client_id != f"vjob:{job.id}", covering,
+        AgentInboxItem.client_id.like("vjob:%"), AgentInboxItem.client_id != _wake_key_base(job), covering,
     ).limit(1)) is not None
 
 

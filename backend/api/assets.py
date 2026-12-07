@@ -475,9 +475,9 @@ async def remove_watermark(
     current_user: dict = Depends(get_current_user),
     _workspace: dict = Depends(get_workspace),
 ):
-    from assets.watermark import clean_delivery_key, has_paid, is_watermarked
+    from assets.watermark import WatermarkOriginalUnavailable, copy_original_for_removal, has_paid, is_watermarked
     from db.models.video_job import VideoJob
-    from tool.video_compose import retry_watermark_delivery
+    from tool.video_compose import recover_paid_delivery
 
     oss = _oss_or_503()
     user_id, workspace_id = current_user["user_id"], current_user["workspace_id"]
@@ -487,11 +487,10 @@ async def remove_watermark(
             raise HTTPException(403, detail={"code": "WATERMARK_PAYMENT_REQUIRED"})
         if row.status == "ready":
             if is_watermarked(row):
-                key = clean_delivery_key(row)
-                copied = await oss.copy(row.watermark["original_key"], key)
-                if not copied or not copied.get("size"):
-                    raise HTTPException(502, detail={"code": "WATERMARK_ORIGINAL_UNAVAILABLE"})
-                row.oss_key, row.size = key, copied["size"]
+                try:
+                    row.oss_key, row.size = await copy_original_for_removal(oss, row)
+                except WatermarkOriginalUnavailable as error:
+                    raise HTTPException(502, detail={"code": "WATERMARK_ORIGINAL_UNAVAILABLE"}) from error
                 await db.commit()
                 _updated(row)
             return _to_item(row, oss)
@@ -501,11 +500,16 @@ async def remove_watermark(
             VideoJob.kind == "compose", VideoJob.output_asset_id == row.id, VideoJob.user_id == user_id,
         ))
     # Release the asset lock before recovery acquires the job and asset locks.
-    job = await retry_watermark_delivery(job_id, user_id=user_id, workspace_id=workspace_id) if job_id else None
-    if job is None or job.status != "completed":
+    try:
+        job = await recover_paid_delivery(job_id, user_id=user_id, workspace_id=workspace_id, oss=oss) if job_id else None
+    except WatermarkOriginalUnavailable as error:
+        raise HTTPException(502, detail={"code": "WATERMARK_ORIGINAL_UNAVAILABLE"}) from error
+    if job is None:
         raise HTTPException(409, detail="Delivery is not ready")
     async with get_db_session() as db:
         row = await _owned_asset(db, asset_id, user_id, workspace_id)
+        if row.status != "ready":
+            raise HTTPException(409, detail="Delivery is not ready")
         return _to_item(row, oss)
 
 

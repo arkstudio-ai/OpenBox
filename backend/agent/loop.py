@@ -710,6 +710,14 @@ def resolve_agent_name(last_user, session, is_child: bool = False) -> str:
     return name
 
 
+async def resolve_turn_agent(last_user, session) -> str:
+    from assistant.plans import agent_for_turn
+
+    name = resolve_agent_name(last_user, session, is_child=bool(getattr(session, "parent_id", None)))
+    plan_agent = await agent_for_turn(session, last_user.id)
+    return plan_agent if plan_agent is not None else name
+
+
 # The registry already folds config into every agent it hands out, so this is
 # re-exported only for callers (and tests) that layer overrides by hand.
 from agent.agent import apply_agent_overrides  # noqa: E402,F401
@@ -1408,7 +1416,8 @@ async def run_loop(
                     last_assistant_msg = last_step_info
                     break
                 quota_checked = True
-            _start_memory_prefetch(last_user, msgs)
+            if not partner_session:
+                _start_memory_prefetch(last_user, msgs)
 
             if session.kind == "assistant" and main_budget is None:
                 from assistant.policy import AssistantError
@@ -1440,13 +1449,7 @@ async def run_loop(
             # Get agent definition (copy to avoid mutating global).
             # A child session is exactly where a subagent belongs, so the
             # guard below only applies to top-level conversations.
-            agent_name = resolve_agent_name(
-                last_user, session, is_child=bool(getattr(session, "parent_id", None))
-            )
-            from assistant.plans import agent_for_turn
-            plan_agent = await agent_for_turn(session, last_user.id)
-            if plan_agent is not None:
-                agent_name = plan_agent
+            agent_name = await resolve_turn_agent(last_user, session)
 
             # Sync session agent if the user message requests a different one
             # (e.g. plan_exit creates a synthetic user message with agent="build")
@@ -1486,6 +1489,7 @@ async def run_loop(
                     pending = compaction_pending[0]
                     model_id, _ = resolve_partner_turn(pending.model, getattr(pending, "variant", None), config,
                                                        stored_compaction=True)
+                _start_memory_prefetch(last_user, msgs)
 
             step += 1
             if step_trace_scope is not None:

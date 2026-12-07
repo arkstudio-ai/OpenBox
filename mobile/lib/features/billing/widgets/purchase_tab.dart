@@ -297,7 +297,7 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
               BillingErrorBar(
                 label: i18n.t(
                   updateRequired
-                      ? 'billing:plans.updateRequired'
+                      ? 'app_update:purchaseRequired'
                       : 'billing:usage.loadError',
                 ),
                 onRetry: updateRequired ? null : () => invalidateBilling(ref),

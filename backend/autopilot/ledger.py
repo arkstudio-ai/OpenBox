@@ -94,8 +94,13 @@ def start(*, session_id: str, workspace_id: str, user_id: str, template: dict | 
     return run
 
 
-def get(session_id: str) -> RunLedger | None:
-    return _RUNS.get(_key(session_id))
+def get(session_id: str, *, workspace_id: str | None = None, user_id: str | None = None) -> RunLedger | None:
+    run = _RUNS.get(_key(session_id))
+    if run is None:
+        return None
+    if (workspace_id is not None and run.workspace_id != workspace_id) or (user_id is not None and run.user_id != user_id):
+        return None
+    return run
 
 
 def plan(run: RunLedger) -> dict:
@@ -269,6 +274,13 @@ class LockViolation(Exception):
     """Raised by video_generate when a run is active and the request leaves the template's model/resolution."""
 
     public_message = True
+
+
+def require_running(session_id: str | None, *, workspace_id: str, user_id: str) -> None:
+    """Refuse new work from this caller's run once its budget has stopped it."""
+    run = get(session_id or "", workspace_id=workspace_id, user_id=user_id)
+    if run is not None and run.stopped_reason:
+        raise BudgetStop(f"run already stopped: {run.stopped_reason}")
 
 
 def guard_paid_step(session_id: str, *, kind: str, credits, note: str = "") -> str | None:

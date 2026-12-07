@@ -13,7 +13,6 @@
     "orders": "Đơn hàng"
   },
   "plans": {
-    "updateRequired": "Hãy cập nhật ứng dụng để tiếp tục mua.",
     "upgradeAction": "Nâng cấp ngay",
     "upgradeChecking": "Đang kiểm tra giá nâng cấp…",
     "upgradeTotal": "Thanh toán nâng cấp ¥{{amount}}",
@@ -92,7 +91,6 @@
     }
   },
   "usage": {
-    "totalTokens": "Tổng token",
     "empty": "Chưa có lượt dùng mô hình nào",
     "balance": "Điểm video của không gian làm việc",
     "points": "{{value}} điểm",

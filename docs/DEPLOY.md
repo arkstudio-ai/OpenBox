@@ -9,6 +9,14 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 该手册说明目标盘点、执行服务补丁、视频技能同步、验收和回滚；须先完成旧桌面兼容更新，
 再发布依赖新回执的 Web 后端。手册不是生产已发布记录。
 
+## 服务商端上线顺序
+
+1. 准备数据库备份和回滚方案，先停掉所有仍运行旧版本的后端进程及调度执行器，再启动迁移。旧进程写入的营销模板可能仍使用上一版预算单位，所以这次切换需要停机，避免滚动发布。完成迁移后才启动新版本及其 worker。若线上已有旧模板报 `AUTOPILOT_TEMPLATE_VERSION_UNSUPPORTED`，升级完后暂停旧任务，按视频积分重新确认预算并重建任务。
+2. 首次执行 `rm04a1b2c3d4` 前，将外部价目文件 `BILLING_RATES_FILE` 的 `credits_per_cny` 和外部套餐文件 `BILLING_PLANS_FILE` 的 `topup.credits_per_yuan` 都设成 `300`。迁移会在改写余额前核对两个值。该次余额换算使用迁移快照回滚。`rf07a1b2c3d4` 把旧营销预算乘 300 并标记版本 2，回退该迁移会还原为按元保存的版本 1。回退 `rf06a1b2c3d4` 会移除尚未接受的销售邀请，已确认的成员仍存于成员表。
+3. 同步现有云桌面上的 `footage-edit/SKILL.md`、`marketing-autopilot/SKILL.md` 和 `marketing-autopilot/references/recipes.md`。文件在仓库的 `backend/.openbox/skills/` 下。
+4. `OPENBOX_REQUIRE_PRODUCT_CHAT` 默认值是 `1`。托管的消费端检查固定对话模型的本地供应商配置，具体槽位由 `openbox.json` 里的模型声明确定。仅提供 `/v1` 的部署在后端的环境文件中设 `OPENBOX_REQUIRE_PRODUCT_CHAT=0`，启动日志会提示此时消费端对话的可用性无法保证。发布前由操作人员验证网关实际提供固定对话模型，并确认凭据可用。启动检查读取本地配置。
+5. 刷新已打开的账单和服务商管理页。旧版 App 1.2.13 的购买目录遇到 426 时显示通用加载失败，订阅与充值可从 Web 办理。包含 426 处理的新版本会提示更新应用。
+
 ## 2026-12-07 16:34 gw2 → `20261207-template-review`（backend / frontend / Android）
 
 - `main@e4b5b780` 支持从原有模板草稿入口直接送审或确认试做后送审。管理员使用自己的试做会话，确认成品后可决定是否上架。

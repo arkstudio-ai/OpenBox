@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -3926,8 +3927,40 @@ async def _speech_language(explicit: str | None, user_id: str | None) -> str:
     return speech_language(await stored_ui_language(user_id))
 
 
+async def _reserve_automatic_transcription(ctx: ToolContext, source, model: str, *, facts: dict | None = None) -> None:
+    from autopilot import ledger
+    from billing.media import quote_transcription
+
+    if ledger.get(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id) is None:
+        return
+    ledger.require_running(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id)
+    if facts is None:
+        facts = getattr(source, "meta", None) or {}
+        if not facts.get("duration_sec") and source.mime.startswith("video/"):
+            from video.media_probe import ensure_meta
+            facts = await ensure_meta(source.id, user_id=ctx.user_id) or {}
+    try:
+        duration = float(facts.get("duration_sec") or 0)
+    except (TypeError, ValueError):
+        duration = 0
+    if duration <= 0 or not math.isfinite(duration):
+        raise _RequestError("自动运营无法预留转写预算：未能确定素材时长。")
+    price = quote_transcription(model, duration)
+    if price.credits is None:
+        raise _RequestError("自动运营无法预留转写预算：转写模型缺少可用报价。")
+    ledger.guard_paid_step(ctx.session_id, kind="transcription", credits=price.credits)
+
+
 async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> ToolResult:
     """Transcribe an owned audio/video asset directly, without sandbox extraction."""
+    from autopilot import ledger
+
+    if args.action in {"submit", "retry"}:
+        try:
+            ledger.require_running(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id)
+        except ledger.BudgetStop as exc:
+            return ToolResult(title="Transcription refused", output=str(exc), metadata={"budget_stop": True})
+
     try:
         target = _configured_transcription_target()
         from core.config import get_config
@@ -3950,6 +3983,7 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
                 raise _RequestError(
                     f"asset '{args.asset_id}' is {source.mime}; transcription needs audio or a video with sound."
                 )
+            facts = getattr(source, "meta", None) or {}
             if source.mime.startswith("video/"):
                 # The ASR engine reads the video's sound track directly from
                 # the signed URL (measured 2026-11-02); no ffmpeg step.
@@ -3986,6 +4020,7 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
                     output="\n".join(await _tool_transcription_lines(job, ctx)),
                     metadata={"job_id": job.id, "status": job.status, "idempotent_reuse": True},
                 )
+            await _reserve_automatic_transcription(ctx, source, target.model, facts=facts or {})
             await ctx.update_output("Transcribing the audio…")
             await _update_job(job.id, status="transcribing", started_at=datetime.now(timezone.utc))
             audio_url = oss.presign_get(
@@ -4036,7 +4071,8 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
                     error=_public_error(exc),
                     completed_at=datetime.now(timezone.utc),
                 )
-            return ToolResult(title="Transcription failed", output=_public_error(exc))
+            return ToolResult(title="Transcription failed", output=_public_error(exc),
+                              metadata={"budget_stop": True} if isinstance(exc, ledger.BudgetStop) else {})
 
     job = await _owned_job(args.job_id or "", ctx, "stt")
     if not job:
@@ -4069,6 +4105,7 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
             )
             if not source:
                 raise RuntimeError("the source audio asset is no longer available")
+            await _reserve_automatic_transcription(ctx, source, target.model)
             await _update_job(job.id, status="transcribing", error=None, completed_at=None)
             audio_url = oss.presign_get(
                 source.oss_key, expires_sec=video_settings.provider_input_url_ttl_seconds
@@ -4095,7 +4132,8 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
                 error=_public_error(exc),
                 completed_at=datetime.now(timezone.utc),
             )
-            return ToolResult(title="Transcription retry failed", output=_public_error(exc))
+            return ToolResult(title="Transcription retry failed", output=_public_error(exc),
+                              metadata={"budget_stop": True} if isinstance(exc, ledger.BudgetStop) else {})
         job = await _owned_job(job.id, ctx, "stt")
 
     # status / wait: the call itself is synchronous, so there is nothing to
@@ -4122,6 +4160,7 @@ Use a new key for a requested fresh take. fetch materializes an owned video; att
 VIDEO_TRANSCRIBE_DESCRIPTION = """\
 Transcribe owned audio/video directly using asset_id and idempotency_key. \
 Returns speech and measured sentence/word times (seconds) for cuts and captions. \
+Marketing autopilot reserves its duration-based quote before submitting or retrying. \
 The recogniser expects the user's interface language; pass language (zh, en, vi) when the recording is in another."""
 
 video_generate_tool = define_tool(

@@ -2,6 +2,7 @@
 import asyncio
 import uuid
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -145,6 +146,24 @@ def stubbed_pipeline(monkeypatch):
     monkeypatch.setattr(executor, "_collect_token_usage", fake_tokens)
     monkeypatch.setattr(runlog_mod, "append_run_log", fake_append)
     return logged
+
+
+@pytest.mark.parametrize("legacy_version", [{}, {"version": 1}])
+async def test_unreadable_legacy_budget_reports_how_to_replace_the_template(stubbed_pipeline, monkeypatch, legacy_version):
+    summary = AsyncMock()
+    loop = AsyncMock()
+    monkeypatch.setattr(executor, "_get_session_summary", summary)
+    monkeypatch.setattr(executor, "_run_agent_loop", loop)
+    job = _job_dict(template={"kind": "marketing_autopilot", "credits_cap_per_run": 12, **legacy_version})
+
+    result = await executor.execute_cron_job(job)
+
+    assert result["status"] == "error"
+    assert "AUTOPILOT_TEMPLATE_VERSION_UNSUPPORTED" in result["error"]
+    run = await _run_entry(result["run_id"])
+    assert run.error_message == result["error"]
+    summary.assert_not_awaited()
+    loop.assert_not_awaited()
 
 
 async def test_cancellation_closes_the_run_record(stubbed_pipeline, monkeypatch):

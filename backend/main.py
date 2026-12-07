@@ -171,15 +171,20 @@ async def _stop_background_services(**services) -> None:
 async def lifespan(app: FastAPI):
     from core.config import PRODUCT_CHAT_MODEL, get_config
     config = get_config()
-    # Deployments that expose only /v1 use the configured partner route.
-    if config.model_tiers.product_chat and os.getenv("OPENBOX_REQUIRE_PRODUCT_CHAT", "1").strip() != "0":
-        from agent.llm import provider_configuration_readiness
+    if os.getenv("OPENBOX_REQUIRE_PRODUCT_CHAT", "1").strip() == "0":
+        log.warning(
+            "OPENBOX_REQUIRE_PRODUCT_CHAT=0 disables the startup model check for /v1-only deployments. "
+            "Consumer chat availability is not guaranteed on this deployment."
+        )
+    elif config.model_tiers.product_chat:
+        from agent.llm import provider_configuration_readiness, provider_configuration_slot
 
         route = provider_configuration_readiness(PRODUCT_CHAT_MODEL, config)
         if not route["ready"]:
+            slot = provider_configuration_slot(PRODUCT_CHAT_MODEL, config)
             detail = (
                 f"Required chat model {PRODUCT_CHAT_MODEL} is unavailable: {route['reason']}. "
-                "Set api_key and base_url on the model's provider (by default provider.openai) in openbox.json."
+                f"Configure api_key and the gateway base_url as needed under provider.{slot} in openbox.json."
             )
             if config.jwt_secret:
                 raise RuntimeError(detail)

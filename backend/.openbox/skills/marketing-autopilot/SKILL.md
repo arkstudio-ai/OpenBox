@@ -20,7 +20,7 @@ allowed-tools:
 
 # 自动营销（marketing-autopilot）
 
-一条流水线：热点 → 拆解 → 按配方复刻 → 合成 → 发布 → 报告。`autopilot_run` 管预算和容差。生成、合成和分析中的转写自动预留视频积分。消费端的画面分析和实时热点采集使用 GPT 额度。直接通过 `/v1` 执行时，画面分析和实时热点采集也预留视频积分。收到「预算上限」后停止新的付费步骤。`video_generate` 会拒绝与模版不一致的模型或分辨率。配方在 `references/recipes.md`，口播沿用 video-production 的 `references/prompt-recipes.md`。
+一条流水线：热点 → 拆解 → 按配方复刻 → 合成 → 发布 → 报告。`autopilot_run` 管预算和容差。生成、合成、拆解转写和质检转写自动预留视频积分。消费端的画面分析和实时热点采集使用 GPT 额度。`/v1` 会话及其定时运行中的画面分析和实时热点采集预留视频积分。收到「预算上限」后停止新分析、转写、热点调用和其他付费步骤。`video_generate` 会拒绝与模版不一致的模型或分辨率。配方在 `references/recipes.md`，口播沿用 video-production 的 `references/prompt-recipes.md`。
 
 ## 两种模式
 
@@ -43,7 +43,7 @@ allowed-tools:
 `autopilot_run(action="start", template=…)`（定时：模版块原样；对话：当次确认的字段）。记下 `model / resolution / videos_planned / tolerances`。**模型和分辨率以 `start` 输出为准**（它已按本部署的能力表把档位换算成可用分辨率）；`video_generate` 会拒绝别的组合，`estimate` 报「不支持某分辨率」时就是你没照抄 `start` 的值，不是让你换档。`creator_context(action="get_user_context")` 读人设补充。
 
 ### 1. 选题
-按类目调用 `hot_trends(action="list", source=<模版 hot_source>, category=<categories 之一>, limit=20)`。缓存命中免费，实时采集使用 GPT 额度，直接通过 `/v1` 采集时自动预留视频积分。用 `autopilot_run(action="record", kind="candidate", data={id,title,topics,form?})` 登记每个候选，跳过命中 `blocked_topic` 或 `form_allowed=false` 的条目。取前 `videos_planned × 2` 个候选备用。对话模式把候选列成表出**选题卡**。
+按类目调用 `hot_trends(action="list", source=<模版 hot_source>, category=<categories 之一>, limit=20)`。缓存命中免费。消费端实时采集使用 GPT 额度。`/v1` 会话及其定时运行按视频积分预留实时采集费用。用 `autopilot_run(action="record", kind="candidate", data={id,title,topics,form?})` 登记每个候选，跳过命中 `blocked_topic` 或 `form_allowed=false` 的条目。取前 `videos_planned × 2` 个候选备用。对话模式把候选列成表出**选题卡**。
 
 ### 2. 拆解
 对候选逐个调用 `video_analyze(source=<media_url 或 resolve 出的直链>)`。热点宝条目 `has_media_url=true` 时直接用链接，公开榜先调用 `hot_trends(action="resolve")`。有音频需要转写时按音频时长自动预留视频积分，画面分析在消费端使用 GPT 额度。拿到 `form` 后用 `autopilot_run(action="record", kind="candidate", data={id,title,topics,form})` 登记。跳过 `form_allowed=false` 或「其他」的条目，并在报告写明原因。够 `videos_planned` 条合格拆解即停。
@@ -52,7 +52,7 @@ allowed-tools:
 查 `references/recipes.md` 取该 `form` 的段数、时长、声音与字幕方案。写每段 prompt（口播按 video-production 的骨架；其余形态按配方）。对每段：`video_generate(action="estimate", model=<start 给的模型>, resolution=<start 给的分辨率>, ratio="9:16", duration=<秒>, …)`，然后 `submit`（提交时会自动按估价预留预算并校验锁定；被拒就停）；同一条视频的各段同一响应并发提交，然后一起 `wait`。
 
 ### 4. 质检
-每段拿到成片后：口播段 `video_transcribe` 取转写和时长，其余形态只量时长。`autopilot_run(action="judge_shot", shot="v1s2", planned_sec=…, actual_sec=…, similarity=…, spoken=<是否口播>)`：
+每段拿到成片后：口播段用 `video_transcribe` 取转写和时长，提交前自动按素材时长报价预留。时长或报价无法确定时工具会拒绝。其余形态只量时长。`autopilot_run(action="judge_shot", shot="v1s2", planned_sec=…, actual_sec=…, similarity=…, spoken=<是否口播>)`：
 - `accept` → 进合成；
 - `regenerate` → 只重生这一段（同 prompt 先试一次，再改 prompt）；
 - `drop` → 这条视频弃用，报告写原因，继续下一条。
@@ -70,7 +70,7 @@ allowed-tools:
 `autopilot_run(action="report", items=[…])`（费用统计到报告生成这一刻，报告后的回复不计——报告就是最后一条回复，后面不要再说话），每条一个对象：`{source, hot_title, form, analysis_summary, shots, final_asset_id, title, intro, topics, credits, publish:{mode,status,item_id|reason,visibility}, dropped_reason}`。把返回的 markdown 作为最终回复原样发出（定时任务会注入到用户的会话）。报告里的花费来自账单，不要自己改数字。
 
 ## 硬规则
-1. 付费工具自动预留预算；任何工具返回「预算上限」后**不再提交任何付费任务**，已成片的照常发布，报告写「预算到顶」。`action="reserve"` 只用于工具不会自动预留的花费。
+1. 付费工具自动预留预算；任何工具返回「预算上限」后**停止分析、转写、热点调用及其他付费任务**，已成片的照常发布，报告写「预算到顶」。`action="reserve"` 只用于工具不会自动预留的花费。
 2. 一段最多重生 `max_regenerations` 次，由 `judge_shot` 计数；不要自己再试。
 3. 不换模型、不换分辨率（`start` 给什么用什么）、不拆更多条数、不建议开多账号。
 4. 定时模式下没有人回答问题：遇到需要人的事（登录失效、余额不足）就降级或跳过，写进报告，`NO_REPLY` 只在**没有任何**可报告内容时使用。

@@ -60,3 +60,64 @@ async def test_concurrent_public_sends_keep_one_input_and_its_original_cap(postg
         assert first.json() == second.json()
     else:
         assert (only.prompt, cap) == (("A", "2") if first.status_code == 202 else ("B", "8"))
+
+@pytest.fixture(params=["UTC", "Asia/Singapore"])
+def cap_timezone(request, monkeypatch):
+    import time
+    try:
+        with monkeypatch.context() as patch:
+            patch.setenv("TZ", request.param)
+            time.tzset()
+            yield
+    finally:
+        time.tzset()
+
+
+async def test_new_request_excludes_previous_image_before_and_after_settlement(
+        postgres, default_config, monkeypatch, cap_timezone):
+    from datetime import datetime, timezone
+    from decimal import Decimal
+    from types import SimpleNamespace
+    from api.v1 import messages
+    from billing import credit_cap, image_charges, media
+    from db.models.billing import UsageEvent
+
+    monkeypatch.setenv("BILLING_MODE", "shadow")
+    monkeypatch.setattr("agent.inbox.wake_inbox_session", AsyncMock())
+    monkeypatch.setattr(messages, "_wait_for_user_message", AsyncMock(return_value=None))
+    uid, wid = await seed_scope()
+    async with client(key_identity(uid, wid)) as http:
+        public = await _session(http)
+        sid = internal_id(public, "session")
+        ctx = SimpleNamespace(workspace_id=wid, user_id=uid, session_id=sid)
+        price = media.quote_image("gpt-image-2", 1).credits
+        await credit_cap.set_cap(sid, price * 2)
+
+        async def charge(key):
+            await media.settle_image(key=key, workspace_id=wid, user_id=uid, session_id=sid,
+                                     model_id="gpt-image-2", count=1)
+
+        for key in ("image:finished", "image:late"):
+            await image_charges.reserve(ctx, key, [key + "-asset"], "gpt-image-2", None)
+        await charge("image:finished")
+        receipt = await http.post(f"/sessions/{public}/messages", json={
+            "text": "a new image", "client_message_id": "new", "max_credits": format(price.normalize(), "f")})
+        assert receipt.status_code == 202
+        async with get_db_session() as db:
+            row = await db.get(Session, sid)
+            since = datetime.fromisoformat(row.credit_cap["since"])
+            assert since.utcoffset().total_seconds() == 0
+            # Exercise requests already stored by the pre-upgrade API.
+            row.credit_cap = {**row.credit_cap, "since": since.replace(tzinfo=None).isoformat()}
+        assert (await credit_cap.status(row))["spent"] == "0"
+        await charge("image:late")
+        async with get_db_session() as db:
+            event = await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == "image:late"))
+            assert event.media_admitted_at < since <= event.created_at
+        assert (await credit_cap.status(row))["spent"] == "0"
+        await image_charges.reserve(ctx, "image:current", ["current-asset"], "gpt-image-2", None)
+        assert Decimal((await credit_cap.status(row))["in_flight"]) == price
+        await charge("image:current")
+        view = await credit_cap.status(row)
+        assert Decimal(view["settled"]) == price and view["in_flight"] == "0"
+        assert datetime.fromisoformat(view["since"]) == since.astimezone(timezone.utc)

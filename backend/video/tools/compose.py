@@ -528,6 +528,7 @@ def _require_target_duration(timeline: Timeline, ctx: ToolContext) -> None:
 async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited_music=None) -> ToolResult:
 
     from agent.extensions import plugin_state
+    from db.models.video_job import VideoJob
 
     key = args.idempotency_key or ""
     final_key = plugin_state(ctx, "video.guided_final_key")
@@ -574,7 +575,6 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
     async def admit(db):
         from sqlalchemy import JSON, and_, or_, select, type_coerce
         from db.models.file_asset import FileAsset
-        from db.models.video_job import VideoJob
         from billing.media import precheck_compose_in_tx
 
         alias = await compose_receipts.alias_job(db, ctx, key, intent_hash, legacy_key=legacy_key, request_hash=request_hash)
@@ -726,6 +726,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
         return ToolResult(title="Composition refused", output=_public(exc), metadata={"job_id": job.id, "budget_stop": True, "error": True})
     async def dispatch_and_record():
         dispatched = False
+        provider_job_id = None
         try:
             async with service_scope(ctx, job=job, asset_urls=asset_urls):
                 dispatched = True
@@ -735,6 +736,8 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
                     client_token=compiled.client_token,
                     user_data=json.dumps({"openbox_job": job.id})[:512],
                 )
+            await compose_receipts.transition(job, status="in_progress", provider_task_id=provider_job_id,
+                                              attempt=max(job.attempt, 1))
         except RunRevoked as exc:
             # A refused dispatch never reached IMS: close the job, keep the refusal.
             await video_jobs.close_refused_submit(job.id, exc)
@@ -743,13 +746,13 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
             outcome = "not_sent"
             if dispatched:
                 outcome = "rejected" if ims_client.submission_refused(exc) else "ambiguous"
-            await compose_receipts.transition(job, status="failed", error=_public(exc), completed_at=_now(),
+            candidate = {"candidate_task_id": provider_job_id} if provider_job_id else {}
+            await compose_receipts.transition(job, conditions=(VideoJob.provider_task_id.is_(None),),
+                status="failed", error=_public(exc), completed_at=_now(),
                 asset_status="pending" if outcome == "ambiguous" else "failed",
-                result_data={"submit_error": {"submission_outcome": outcome}})
+                result_data={"submit_error": {"submission_outcome": outcome}, **candidate})
             failed = await video_jobs.owned_job(job.id, ctx, KIND)
             return await _status_result(failed, asset, ctx, is_wait=False, args=args, title="Composition submit failed")
-        await compose_receipts.transition(job, status="in_progress", provider_task_id=provider_job_id,
-                                          attempt=max(job.attempt, 1))
 
     refusal = await video_jobs.finish_paid_submission(dispatch_and_record())
     if refusal:

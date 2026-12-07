@@ -217,7 +217,7 @@ async def test_real_http_client_submits_size_and_reuses_accepted_task(monkeypatc
         calls.append(request)
         assert request.method == "POST" and request.url.path == "/v1/videos"
         assert json.loads(request.content)["size"] == size
-        return httpx.Response(202, json={"id": "task-mock-accepted", "status": "queued"})
+        return httpx.Response(202, json={"id": f"task-{ctx.user_id}", "status": "queued"})
 
     client = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(handler), **kw))
@@ -243,6 +243,7 @@ async def test_runninghub_durable_submit_is_single_and_saves_quote(monkeypatch, 
     target = replace(route(), model=MODEL, channel='runninghub', wire_format='runninghub_v2')
     monkeypatch.setattr('core.config.get_config', lambda: config)
     monkeypatch.setattr('video.providers.generation.configured_target', lambda _model: (target, config.video_generation))
+    task_id = str(uuid4().int >> 64)
     if outcome == 'persist_failure':
         original_update = vp._update_job
         writes = 0
@@ -266,7 +267,7 @@ async def test_runninghub_durable_submit_is_single_and_saves_quote(monkeypatch, 
             raise httpx.ReadTimeout('SECRET', request=request)
         if outcome == 'rejected':
             return httpx.Response(200, json={'errorCode': '605', 'errorMessage': 'SECRET', 'taskId': None})
-        return httpx.Response(200, json={'taskId': '2102958721100820482', 'status': 'QUEUED'})
+        return httpx.Response(200, json={'taskId': task_id, 'status': 'QUEUED'})
     client = httpx.AsyncClient
     monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: client(transport=httpx.MockTransport(handler), **kw))
     args = vp.VideoGenerateArgs(action='submit', prompt='小狗玩球', idempotency_key='same')
@@ -276,7 +277,7 @@ async def test_runninghub_durable_submit_is_single_and_saves_quote(monkeypatch, 
     price = quote_generation(MODEL, '768p', 5)
     assert job.request_data['billing_quote']['credits'] == str(price.credits)
     if outcome in {'accepted', 'persist_failure'}:
-        assert job.provider_task_id == '2102958721100820482'
+        assert job.provider_task_id == task_id
     elif outcome == 'rejected':
         assert job.status == 'failed' and job.provider_task_id is None
         assert first.metadata['submission_outcome'] == 'rejected'
@@ -736,3 +737,34 @@ async def test_guided_rejection_scope_uses_shot_or_route(monkeypatch, status, bl
         assert "Other approved shots may continue" in first.output
         assert second.metadata["job_id"] != first.metadata["job_id"] and not second.metadata.get("error")
         assert len(calls) == 2
+
+async def test_successful_receipt_cannot_claim_another_jobs_reconciled_task(monkeypatch):
+    from video.reconcile_submission import reconcile
+    handle = "task-" + uuid4().hex
+    posts = []
+
+    def provider(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"id": handle, "status": "in_progress"})
+        posts.append(request)
+        if len(posts) == 1:
+            raise httpx.ReadTimeout("lost acknowledgement", request=request)
+        return httpx.Response(202, json={"id": handle, "status": "queued"})
+
+    _gateway_env(monkeypatch, provider)
+    ctx = await new_context()
+    first = vp.VideoGenerateArgs(**SHOT, idempotency_key="first")
+    original = await vp.execute_generate(first, ctx)
+    original_id = original.metadata["job_id"]
+    assert original.metadata["outcome_unknown"]
+    await reconcile(ctx.user_id, original_id, task_id=handle, evidence="first provider ledger entry")
+    second = first.model_copy(update={"prompt": "another landscape", "idempotency_key": "second"})
+    conflict = await vp.execute_generate(second, ctx)
+    second_id = conflict.metadata["job_id"]
+    assert second_id != original_id and conflict.metadata["outcome_unknown"]
+    unresolved = await reconcile(ctx.user_id, second_id)
+    assert unresolved["provider_task_id"] is None and unresolved["candidate_task_id"] == handle
+    assert (await vp._owned_job(original_id, ctx, "segment")).provider_task_id == handle
+    replay = await vp.execute_generate(second, ctx)
+    assert replay.metadata["job_id"] == second_id and replay.metadata["do_not_resubmit"]
+    assert len(posts) == 2

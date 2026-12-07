@@ -1,7 +1,7 @@
 """Durable edit-key bindings and compare-and-swap transitions for IMS jobs."""
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, or_, select, text, type_coerce, update
+from sqlalchemy import JSON, type_coerce, update
 
 from db.base import get_db_session
 from db.models.file_asset import FileAsset
@@ -46,7 +46,7 @@ def expired(job):
     return job.status == "failed" and (job.result_data or {}).get("reservation_expired") is True
 
 
-async def transition(job, *, conditions=(), asset_status=None, size=None, check_provider_identity=False, **values):
+async def transition(job, *, conditions=(), asset_status=None, size=None, **values):
     """Fence stale workers and commit delivery state and asset visibility together."""
     from trajectory.jobs import CONTEXT_KEY, record_job_in_tx
 
@@ -55,22 +55,7 @@ async def transition(job, *, conditions=(), asset_status=None, size=None, check_
             if key in (job.request_data or {}):
                 values["request_data"].setdefault(key, job.request_data[key])
     async with get_db_session() as db:
-        if check_provider_identity:
-            task_id = values["provider_task_id"]
-            if db.get_bind().dialect.name == "postgresql":
-                await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:scope, 0))"),
-                                 {"scope": f"video-receipt:{job.kind}:{task_id}"})
-            # Evaluate in the write itself for SQLite as well as under the PostgreSQL lock.
-            other = VideoJob.__table__.alias("other_receipt")
-            assigned = select(other.c.id).where(other.c.id != job.id, other.c.kind == job.kind,
-                                                  other.c.provider_task_id == task_id)
-            route = (job.request_data or {}).get("provider_route_fingerprint")
-            if job.kind == "segment" and route:
-                # Models on one upstream account share a task namespace. A legacy receipt
-                # without a route cannot safely establish an independent namespace.
-                previous = type_coerce(other.c.request_data, JSON)["provider_route_fingerprint"].as_string()
-                assigned = assigned.where(or_(previous.is_(None), previous == "", previous == route))
-            conditions = (*conditions, ~assigned.exists())
+        task_id = values.pop("provider_task_id", None)
         changed = await db.execute(update(VideoJob).where(
             VideoJob.id == job.id, VideoJob.status == job.status, VideoJob.attempt == job.attempt,
             *conditions,
@@ -78,6 +63,8 @@ async def transition(job, *, conditions=(), asset_status=None, size=None, check_
         if not changed.rowcount:
             return None
         stored = await db.get(VideoJob, job.id)
+        if task_id:
+            await jobs.bind_provider_task(db, stored, task_id)
         trace = await record_job_in_tx(db, stored)
         if asset_status and stored.output_asset_id:
             asset = await db.get(FileAsset, stored.output_asset_id)
@@ -112,8 +99,11 @@ async def recover_identity(job, task_id, *, evidence=None):
     cancelled = job.kind == "compose" and job.status == "cancelled"
     if cancelled:
         data["ims_settlement_pending"] = True
-    return await transition(job, conditions=(VideoJob.provider_task_id.is_(None), VideoJob.updated_at == job.updated_at),
-        request_data=request, check_provider_identity=True,
-        status="cancelled" if cancelled else "in_progress", provider_task_id=task_id, result_data=data,
-        completed_at=job.completed_at if cancelled else None, error=job.error if cancelled else None,
-        asset_status="failed" if cancelled else "pending", attempt=max(job.attempt, 1))
+    try:
+        return await transition(job, conditions=(VideoJob.provider_task_id.is_(None), VideoJob.updated_at == job.updated_at),
+            request_data=request,
+            status="cancelled" if cancelled else "in_progress", provider_task_id=task_id, result_data=data,
+            completed_at=job.completed_at if cancelled else None, error=job.error if cancelled else None,
+            asset_status="failed" if cancelled else "pending", attempt=max(job.attempt, 1))
+    except jobs.ProviderTaskConflict:
+        return None

@@ -82,13 +82,18 @@ def parse_max_credits(value: str | int | float | None) -> Decimal | None:
     return amount
 
 
-def _now() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+def _utc(value: datetime) -> datetime:
+    # Older cap JSON stored UTC wall time without an offset.
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def _timestamp(value: datetime) -> str:
+    return _utc(value).isoformat().replace("+00:00", "Z")
 
 
 def set_cap_locked(row, max_credits: Decimal | None) -> None:
     """Bind the new request's cap inside its owner's transaction."""
-    row.credit_cap = None if max_credits is None else {"max": _text(max_credits), "since": _now().isoformat(), "hit": None}
+    row.credit_cap = None if max_credits is None else {"max": _text(max_credits), "since": _timestamp(datetime.now(timezone.utc)), "hit": None}
 
 
 async def set_cap(session_id: str, max_credits: Decimal | None) -> None:
@@ -132,7 +137,7 @@ async def spent_breakdown(session_id: str, since: datetime, *, exclude_job_id: s
                           db: Any | None = None) -> tuple[Decimal, Decimal]:
     """``(settled, in_flight)`` credits of this request's media steps.
 
-    ``settled`` is the sum of media ``usage_events`` since the cap was set.
+    ``settled`` is the sum of charges admitted since the cap was set, including late settlements.
     ``in_flight`` is the quoted price of every generation or compose job of
     the session created since then that has not failed and has no settlement
     row yet (matched on the settlement idempotency key, so a finished job is
@@ -140,22 +145,26 @@ async def spent_breakdown(session_id: str, since: datetime, *, exclude_job_id: s
     output cost nothing and are skipped. ``exclude_job_id`` leaves out the
     job the caller is about to admit, whose price it passes as ``expected``.
     """
-    from sqlalchemy import func, select
+    from sqlalchemy import case, func, select
 
     from db.base import get_db_session
     from db.models.billing import UsageEvent
     from db.models.video_job import VideoJob
 
     from billing.media import HOLD_WINDOW, holds_unsettled_job
+    since = _utc(since)
     recent_since = datetime.now(timezone.utc) - HOLD_WINDOW
 
     async def _compute(conn) -> tuple[Decimal, Decimal]:
         total = await conn.scalar(select(func.sum(UsageEvent.credits)).where(
-            UsageEvent.session_id == session_id, UsageEvent.created_at >= since,
+            UsageEvent.session_id == session_id,
+            func.coalesce(UsageEvent.media_admitted_at, UsageEvent.created_at) >= since,
             UsageEvent.kind.in_(MEDIA_KINDS), UsageEvent.status.in_(("charged", "shadow", "pending"))))
         settled = Decimal(str(total)) if total is not None else Decimal(0)
         jobs = (await conn.execute(select(VideoJob).where(
-            VideoJob.session_id == session_id, func.coalesce(VideoJob.started_at, VideoJob.created_at) >= since,
+            VideoJob.session_id == session_id, case(
+                (VideoJob.kind.in_(("compose", "render")), func.coalesce(VideoJob.started_at, VideoJob.created_at)),
+                else_=VideoJob.created_at) >= since,
             VideoJob.kind.in_(IN_FLIGHT_JOB_KINDS), holds_unsettled_job(FAILED_JOB_STATUSES, recent_since)))).scalars().all()
         jobs = [job for job in jobs if job.id != exclude_job_id]
         from billing.image_charges import in_flight
@@ -250,7 +259,7 @@ async def check_locked(db, row, step, credits, note="", exclude_job_id=None):
         return
     hit = {"code": CODE, "step": step, "expected": _text(expected), "spent": _text(spent),
            "settled": _text(settled), "in_flight": _text(in_flight),
-           "max": _text(limit), "at": _now().isoformat(), "note": note}
+           "max": _text(limit), "at": _timestamp(datetime.now(timezone.utc)), "note": note}
     await db.execute(update(Session).where(Session.id == session_id).values({Session.credit_cap: {**cap, "hit": hit}}))
     return CreditCapExceeded(cap=limit, spent=spent, expected=expected, step=step, note=note)
 
@@ -304,9 +313,9 @@ async def status(row: Any) -> dict | None:
     return {
         "max_credits": _text(limit), "spent": _text(spent), "remaining": _text(max(Decimal(0), limit - spent)),
         "settled": _text(settled), "in_flight": _text(in_flight),
-        "since": cap["since"] + "Z" if not cap["since"].endswith("Z") else cap["since"],
+        "since": _timestamp(datetime.fromisoformat(cap["since"])),
         "exceeded": {"code": hit["code"], "step": hit["step"], "expected": hit["expected"], "spent": hit["spent"],
-                     "at": hit["at"] + "Z"} if hit else None,
+                     "at": _timestamp(datetime.fromisoformat(hit["at"]))} if hit else None,
     }
 
 

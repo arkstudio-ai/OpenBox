@@ -36,6 +36,7 @@ def create_migrated_schema(connection):
     with Operations.context(MigrationContext.configure(connection)):
         migration.upgrade()
         import_module("db.migrations.versions.im24a7c9e31f_image_charge_reservations").upgrade()
+        import_module("db.migrations.versions.cb24e8a7d319_media_admission_time").upgrade()
         import_module("db.migrations.versions.b9d1f3a5c7e9_subscription_plans").upgrade()
         import_module("db.migrations.versions.c0e2f4a6b8d0_payment_request_aliases").upgrade()
         import_module("db.migrations.versions.d1f3a5b7c9e1_cancel_uncreated_orders").upgrade()

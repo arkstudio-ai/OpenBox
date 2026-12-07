@@ -430,6 +430,37 @@ async def claim_failed_analysis(job) -> bool:
         return True
 
 
+class ProviderTaskConflict(ValueError):
+    def __init__(self, task_id: str):
+        self.task_id = task_id
+        super().__init__("Provider task identity conflicts with an existing receipt; reconcile before retrying.")
+
+
+async def bind_provider_task(db, job, task_id: str) -> None:
+    """Bind once inside the job update transaction. Legacy routes share every namespace."""
+    from sqlalchemy import JSON, or_, text, type_coerce
+    from sqlalchemy.orm.attributes import set_committed_value
+    from db.models.video_job import VideoJob
+
+    if db.get_bind().dialect.name == "postgresql":
+        await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:scope, 0))"),
+                         {"scope": f"video-receipt:{job.kind}:{task_id}"})
+    other = VideoJob.__table__.alias("other_receipt")
+    assigned = select(other.c.id).where(other.c.id != job.id, other.c.kind == job.kind,
+                                        other.c.provider_task_id == task_id)
+    route = (job.request_data or {}).get("provider_route_fingerprint")
+    if job.kind == "segment" and route:
+        previous = type_coerce(other.c.request_data, JSON)["provider_route_fingerprint"].as_string()
+        assigned = assigned.where(or_(previous.is_(None), previous == "", previous == route))
+    changed = await db.execute(update(VideoJob).where(
+        VideoJob.id == job.id, or_(VideoJob.provider_task_id.is_(None), VideoJob.provider_task_id == task_id),
+        ~assigned.exists(),
+    ).values(provider_task_id=task_id).execution_options(synchronize_session=False))
+    if not changed.rowcount:
+        raise ProviderTaskConflict(task_id)
+    set_committed_value(job, "provider_task_id", task_id)
+
+
 async def update_job(job_id: str, *, expected_statuses=None, **values) -> bool:
     from db.base import get_db_session
     from db.models.video_job import VideoJob
@@ -439,6 +470,8 @@ async def update_job(job_id: str, *, expected_statuses=None, **values) -> bool:
         job = await db.scalar(select(VideoJob).where(VideoJob.id == job_id).with_for_update())
         if job is None or (expected_statuses is not None and job.status not in expected_statuses):
             return False
+        if task_id := values.pop("provider_task_id", None):
+            await bind_provider_task(db, job, task_id)
         from trajectory.jobs import CONTEXT_KEY, record_job_in_tx
         if "request_data" in values and (job.request_data or {}).get(CONTEXT_KEY):
             values["request_data"] = {**values["request_data"],

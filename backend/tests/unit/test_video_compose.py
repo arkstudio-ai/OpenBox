@@ -36,9 +36,13 @@ class FakeIms:
 
     async def submit(self, **kw):
         self.submits.append(kw)
-        job_id = f"ims-{len(self.submits)}"
+        job_id = f"ims-{kw['client_token']}"
         self.states[job_id] = ImsJobState(job_id, "in_progress", "Processing", None, None, None, None)
         return job_id
+
+    @property
+    def first_task_id(self):
+        return next(iter(self.states))
 
     async def get(self, job_id):
         return self.states[job_id]
@@ -218,7 +222,7 @@ async def test_submit_reserves_job_and_asset_then_sends_compiled_request(env):
     ctx, aid = await _user_with_asset()
     result = await execute_compose(VideoComposeArgs(action="submit", idempotency_key="key-1", timeline=_timeline(aid), filename="成片 v1.mp4"), ctx)
     kv = _kv(result)
-    assert kv["status"] == "in_progress" and kv["provider_task_id"] == "ims-1"
+    assert kv["status"] == "in_progress" and kv["provider_task_id"] == env[1].first_task_id
     sent = ims.submits[0]
     output = json.loads(sent["output_media_config"])
     assert output["MediaURL"].startswith(f"https://{HOST}/assets/{ctx.user_id}/") and output["MediaURL"].endswith("/成片_v1.mp4")
@@ -399,7 +403,7 @@ async def test_only_delivery_of_the_authorized_final_settles_guided_render(env, 
         job = await db.get(VideoJob, job_id)
         asset = await db.get(FileAsset, job.output_asset_id)
     oss.heads[asset.oss_key] = {"size": 12345}
-    ims.finish("ims-1")
+    ims.finish(ims.first_task_id)
     wait = VideoComposeArgs(action="wait", job_id=job_id, wait_seconds=1)
     ready = await execute_compose(wait, ctx)
     assert ready.metadata["asset_id"] and "guided_action_finished" not in ready.metadata
@@ -429,7 +433,7 @@ async def test_wait_completes_marks_asset_ready_with_size(env):
         from db.models.file_asset import FileAsset
         asset = await db.get(FileAsset, job.output_asset_id)
     oss.heads[asset.oss_key] = {"size": 1234567}
-    ims.finish("ims-1")
+    ims.finish(ims.first_task_id)
     done = await execute_compose(VideoComposeArgs(action="wait", job_id=job_id, wait_seconds=1), ctx)
     kv = _kv(done)
     assert kv["status"] == "completed" and kv["asset_id"] == asset.id and kv["bytes"] == "1234567"
@@ -444,7 +448,7 @@ async def test_ims_failure_surfaces_code_and_fails_asset(env):
     oss, ims = env
     ctx, aid = await _user_with_asset()
     job_id = (await execute_compose(VideoComposeArgs(action="submit", idempotency_key="key-1", timeline=_timeline(aid)), ctx)).metadata["job_id"]
-    ims.finish("ims-1", ok=False)
+    ims.finish(ims.first_task_id, ok=False)
     result = await execute_compose(VideoComposeArgs(action="status", job_id=job_id), ctx)
     kv = _kv(result)
     assert kv["status"] == "failed" and "InvalidMaterial" in kv["error"]
@@ -481,7 +485,7 @@ async def test_cancellation_during_ims_submit_preserves_receipt(env, monkeypatch
         await turn
     result = await vc.video_compose_tool.interrupted_receipt(args.model_dump(), ctx, "part")
     job = await vc.video_jobs.owned_job(result.metadata["job_id"], ctx, "compose")
-    assert job.provider_task_id == "ims-1" and job.status == "in_progress"
+    assert job.provider_task_id == env[1].first_task_id and job.status == "in_progress"
     assert (await execute_compose(args, ctx)).metadata["job_id"] == job.id
     assert len(env[1].submits) == 1
 
@@ -553,7 +557,7 @@ async def test_recovery_sweep_settles_stale_in_flight_compositions(env):
     async with get_db_session() as db:
         await db.execute(update(VideoJob).where(VideoJob.id == job_id).values(
             updated_at=datetime.now(timezone.utc) - timedelta(minutes=10)))
-    ims.finish("ims-1")
+    ims.finish(ims.first_task_id)
     from video import compose_recovery
     assert await compose_recovery.sweep() == 1
     async with get_db_session() as db:
@@ -597,7 +601,7 @@ async def test_validate_omits_quote_but_completion_still_records_shadow_usage(en
     assert kv["valid"] == "true"
     assert "estimated_credits" not in kv and "seconds_billed" not in kv
     job_id = (await execute_compose(VideoComposeArgs(action="submit", idempotency_key="key-1", timeline=_timeline(aid)), ctx)).metadata["job_id"]
-    ims.finish("ims-1")
+    ims.finish(ims.first_task_id)
     done = await execute_compose(VideoComposeArgs(action="wait", job_id=job_id, wait_seconds=1), ctx)
     assert _kv(done)["credits"] == "0.045"
     from sqlalchemy import select
@@ -821,7 +825,7 @@ async def test_advanced_edit_requires_no_dummy_shot_for_caption_or_music(env, ch
     async with get_db_session() as db:
         job = await db.get(VideoJob, source)
         original_shots = job.request_data["timeline"]["shots"]
-    env[1].finish("ims-1")
+    env[1].finish(env[1].first_task_id)
     await execute_compose(VideoComposeArgs(action="status", job_id=source), ctx)
     edited = await execute_compose(VideoComposeArgs(
         action="submit", job_id=source, timeline=change, idempotency_key="edit"), ctx)
@@ -1122,7 +1126,7 @@ async def test_lost_shot_ack_restart_reuses_owned_take_for_official_cut(env, mon
         calls.append(request)
         if len(calls) == 1:
             return httpx.Response(503, json={"error": {"message": "response unavailable"}})
-        return httpx.Response(202, json={"task_id": "next-shot"})
+        return httpx.Response(202, json={"task_id": f"next-shot-{ctx.user_id}"})
 
     gateway._gateway_env(monkeypatch, post)
     name = "JusuanHub-MiniMax-H3"
@@ -1177,7 +1181,7 @@ async def test_lost_shot_ack_restart_reuses_owned_take_for_official_cut(env, mon
     result = await execute_compose(args, resumed)
     assert result.metadata.get("job_id"), result.output
     _, ims = env
-    ims.finish("ims-1")
+    ims.finish(ims.first_task_id)
     ready = await execute_compose(VideoComposeArgs(action="status", job_id=result.metadata["job_id"]), resumed)
     assert ready.metadata["status"] == "completed"
     again = await execute_compose(args, replace(resumed, run_id="after-delivery"))

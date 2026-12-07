@@ -17,6 +17,7 @@ from db.models.external_effect import ExternalEffect
 from db.models.project import Project
 from db.models.session import Session
 from db.models.user import User
+from db.models.workspace import Workspace
 
 
 async def _seed(prefix: str = "effect"):
@@ -32,16 +33,21 @@ async def _seed(prefix: str = "effect"):
             created_at=now,
             updated_at=now,
         ))
+        await db.flush()
+        workspace_id = f"ws-{suffix}"
+        db.add(Workspace(id=workspace_id, owner_user_id=user_id, name="Effects", created_at=now, updated_at=now))
+        await db.flush()
         db.add(Project(
             id=project_id,
             user_id=user_id,
-            name="Effect test",
+            workspace_id=workspace_id, name="Effect test",
             slug=f"effect-{suffix}",
             created_at=now,
             updated_at=now,
         ))
+        await db.flush()
         db.add(Session(
-            id=session_id,
+            id=session_id, workspace_id=workspace_id,
             user_id=user_id,
             project_id=project_id,
             status="idle",
@@ -608,7 +614,7 @@ async def test_transient_heartbeat_revalidates_before_publishing_result(monkeypa
     async def renew(current):
         nonlocal tries
         tries += 1
-        if tries == 1:
+        if tries <= 2:
             raise OperationalError("renew", {}, OSError("connection interrupted"))
         if lost:
             raise effects.EffectLeaseLostError("another worker owns generation")
@@ -626,7 +632,7 @@ async def test_transient_heartbeat_revalidates_before_publishing_result(monkeypa
                 await effects.run_with_effect_claim_heartbeat(claim, op(), heartbeat_interval_seconds=.02)
         else:
             assert await effects.run_with_effect_claim_heartbeat(claim, op(), heartbeat_interval_seconds=.02) == "receipt"
-        assert tries >= 2 and op.await_count == 1
+        assert tries >= 3 and op.await_count == 1
     finally:
         await lease.release(session_status="idle")
 
@@ -650,6 +656,27 @@ async def test_provider_result_racing_unconfirmed_renewal_needs_a_live_fence(mon
 
     monkeypatch.setattr(effects, "renew_effect_claim", renew)
     with pytest.raises(effects.EffectLeaseLostError):
-        await effects.run_with_effect_claim_heartbeat(SimpleNamespace(effect_id="race", generation=1), operation(),
+        await effects.run_with_effect_claim_heartbeat(SimpleNamespace(effect_id="race", generation=1,
+            lease_expires_at=datetime.now(timezone.utc) + timedelta(seconds=5)), operation(),
                                                       heartbeat_interval_seconds=.05)
     assert checks == 3
+
+async def test_continuous_renewal_outage_stops_at_last_confirmed_expiry(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    from unittest.mock import AsyncMock
+    expiry = datetime.now(timezone.utc) + timedelta(seconds=.2)
+    claim = SimpleNamespace(effect_id="outage", generation=1, lease_expires_at=expiry)
+    renew = AsyncMock(side_effect=OperationalError("renew", {}, OSError("offline")))
+    monkeypatch.setattr(effects, "renew_effect_claim", renew)
+    stopped = asyncio.Event()
+
+    async def request():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    with pytest.raises(effects.EffectLeaseLostError):
+        await asyncio.wait_for(effects.run_with_effect_claim_heartbeat(
+            claim, request(), heartbeat_interval_seconds=.015), 2)
+    assert stopped.is_set() and renew.await_count >= 2 and datetime.now(timezone.utc) >= expiry

@@ -1701,6 +1701,15 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         async def failed_submission(exc):
             log.warning("video submit/reconcile failed job_id=%s model=%s error_type=%s accepted=%s",
                         job.id, target.model, type(exc).__name__, bool(accepted_task_id))
+            if isinstance(exc, video_jobs.ProviderTaskConflict):
+                from video import compose_receipts
+                from db.models.video_job import VideoJob
+                detail = {"http_status": None, "code": "unverified_video_receipt",
+                          "submission_outcome": "ambiguous", "retryable": False, "message": str(exc)}
+                await compose_receipts.transition(job, conditions=(VideoJob.provider_task_id.is_(None),),
+                    status="failed", completed_at=datetime.now(timezone.utc), asset_status="pending",
+                    error=str(exc), result_data={"submit_error": detail, "candidate_task_id": exc.task_id})
+                return _rejected_submission_result(job, detail)
             provider_task_id = accepted_task_id
             if provider_task_id:
                 # The POST definitely returned a provider identity.  Keep

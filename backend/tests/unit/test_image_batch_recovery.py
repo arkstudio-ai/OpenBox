@@ -712,7 +712,8 @@ async def test_image_charge_recovery_settles_only_delivered_outputs_once(fenced_
         await lease.release(session_status="idle")
 
 
-async def test_native_retry_reuses_unknown_receipt_until_a_new_human_input(fenced_image_env, monkeypatch):
+@pytest.mark.parametrize("nested", [False, True], ids=["native", "completed-batch"])
+async def test_retry_reuses_unknown_receipt_until_a_new_human_input(fenced_image_env, monkeypatch, nested):
     from models.message import ToolPartData
     from session.session import create_assistant_message, create_user_message, save_part
     from unittest.mock import AsyncMock
@@ -726,11 +727,19 @@ async def test_native_retry_reuses_unknown_receipt_until_a_new_human_input(fence
         human = await create_user_message(ctx.session_id, "draw", user_id=user, run_fence=ctx.run_fence, bind_trigger=True)
         msg = await create_assistant_message(ctx.session_id, human.id, user_id=user, run_fence=ctx.run_fence)
         ctx.message_id = msg.id
-        await save_part(ToolPartData(tool="image_gen", id=ctx.part_id, canonical_tool_id="image_gen",
-            wire_tool_name="image_gen", provider_binding_digest="a"*64, provider_dialect="responses",
-            stream_seq=1, call_id="one", input={"prompt": request.prompt}, session_id=ctx.session_id, message_id=msg.id),
-            is_new=True, user_id=user, run_fence=ctx.run_fence)
-        assert (await execute(request, ctx)).metadata["outcome_unknown"]
+        if nested:
+            ctx._tool_execution_lookup = {"image_gen": image_gen_tool}
+            ctx.available_tools = frozenset({"batch", "image_gen"})
+            hooks = ToolHooks(ctx.session_id, user)
+            hooks.authorize_tool = AsyncMock(return_value=None)
+            first, = await NestedToolRuntime(hooks, ctx).execute_batch([("image_gen", {"prompt": request.prompt})])
+            assert first.metadata["outcome_unknown"]
+        else:
+            await save_part(ToolPartData(tool="image_gen", id=ctx.part_id, canonical_tool_id="image_gen",
+                wire_tool_name="image_gen", provider_binding_digest="a"*64, provider_dialect="responses",
+                stream_seq=1, call_id="one", input={"prompt": request.prompt}, session_id=ctx.session_id, message_id=msg.id),
+                is_new=True, user_id=user, run_fence=ctx.run_fence)
+            assert (await execute(request, ctx)).metadata["outcome_unknown"]
         msg = await create_assistant_message(ctx.session_id, human.id, user_id=user, run_fence=ctx.run_fence)
         ctx.message_id, ctx.part_id = msg.id, "retry"
         receipt = await execute(request.model_copy(update={"filename": "retry-name.png"}), ctx)

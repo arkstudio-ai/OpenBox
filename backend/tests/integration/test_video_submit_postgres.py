@@ -12,6 +12,7 @@ from tests.unit.test_video_submit_regression import (
     test_rejection_blocks_new_keys_in_same_run_but_not_the_next_run,
     test_rejection_guard_is_scoped_to_user_session_model_and_route,
     test_real_http_client_submits_size_and_reuses_accepted_task,
+    test_successful_receipt_cannot_claim_another_jobs_reconciled_task,
 )
 
 pytestmark = pytest.mark.usefixtures("video_postgres")

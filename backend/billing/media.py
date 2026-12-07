@@ -527,12 +527,14 @@ async def settle_compose(job, asset, *, width: int, height: int, duration_sec: f
     """Record (and in enforce, charge) one finished composition. Idempotent on job id."""
     if asset is None:
         return None
+    admitted_at = getattr(job, "started_at", None) or getattr(job, "created_at", None)
     from billing import footage
     if duration_sec is not None and await footage.is_footage_session(job.session_id):
         # 你拍我剪 is priced by the finished cut, not IMS minutes (billing/footage.py).
         price = footage.quote_compose(duration_sec)
         return await settle(key=f"compose:{job.id}", workspace_id=asset.workspace_id, user_id=job.user_id,
-                            session_id=job.session_id, price=price, kind=USAGE_KIND, quantity_known=True,
+                            session_id=job.session_id, admitted_at=admitted_at,
+                            price=price, kind=USAGE_KIND, quantity_known=True,
                             tokens={"duration_sec": duration_sec, "tier": price.tier},
                             default_title="成片", title="成片")
     from billing.partner import quote_compose_for_session
@@ -540,7 +542,8 @@ async def settle_compose(job, asset, *, width: int, height: int, duration_sec: f
     price = await quote_compose_for_session(job.session_id, width, height, duration_sec)
     unit = "seconds_billed" if "per_second" in price.snapshot else "minutes_billed"
     return await settle(key=f"compose:{job.id}", workspace_id=asset.workspace_id, user_id=job.user_id,
-                        session_id=job.session_id, price=price, kind=USAGE_KIND, quantity_known=duration_sec is not None,
+                        session_id=job.session_id, admitted_at=admitted_at,
+                        price=price, kind=USAGE_KIND, quantity_known=duration_sec is not None,
                         tokens={"duration_sec": duration_sec, unit: price.minutes_billed, "tier": price.tier},
                         default_title="视频合成")
 
@@ -571,7 +574,7 @@ async def settle_generation(job, asset, *, model_id: str, resolution: str | None
 
         price = await quote_generation_for_session(job.session_id, model_id, resolution, duration_sec)
     return await settle(key=f"generate:{job.id}", workspace_id=asset.workspace_id, user_id=job.user_id,
-                        session_id=job.session_id, price=price, kind=GENERATION_KIND,
+                        session_id=job.session_id, admitted_at=getattr(job, "created_at", None), price=price, kind=GENERATION_KIND,
                         quantity_known=bool(duration_sec and duration_sec > 0),
                         tokens={"duration_sec": duration_sec, "seconds_billed": price.minutes_billed, "resolution": resolution, "model": model_id},
                         default_title="视频生成")
@@ -579,7 +582,7 @@ async def settle_generation(job, asset, *, model_id: str, resolution: str | None
 
 async def settle_image(*, key: str, workspace_id: str, user_id: str, session_id: str | None,
                        model_id: str, count: int, tier: str | None = None,
-                       legacy_blank_key: bool = False) -> Decimal | None:
+                       legacy_blank_key: bool = False, admitted_at: datetime | None = None) -> Decimal | None:
     """Record (and in enforce, charge) one image_gen call that stored ``count`` images.
 
     ``key`` must be stable per call (the tool-call part id): a retried call
@@ -618,7 +621,8 @@ async def settle_image(*, key: str, workspace_id: str, user_id: str, session_id:
             return None
         price = delivered_quote(hold, count) if hold else quote_image(model_id, count, tier=tier)
         amount = await settle_locked(db, account, key=key, workspace_id=workspace_id, user_id=user_id,
-                            session_id=session_id, price=price, kind=IMAGE_KIND, quantity_known=count > 0,
+                            session_id=session_id, admitted_at=hold.created_at if hold else admitted_at,
+                            price=price, kind=IMAGE_KIND, quantity_known=count > 0,
                             tokens={"images": count, "model": model_id, **({"tier": tier} if tier else {})},
                             default_title="图片生成")
         if hold:
@@ -630,7 +634,7 @@ async def settle_transcription(job, *, workspace_id: str, model_id: str, duratio
     """Record (and in enforce, charge) one completed transcription. Idempotent on job id."""
     price = quote_transcription(model_id, duration_sec)
     return await settle(key=f"transcribe:{job.id}", workspace_id=workspace_id, user_id=job.user_id,
-                        session_id=job.session_id, price=price, kind=STT_KIND,
+                        session_id=job.session_id, admitted_at=getattr(job, "created_at", None), price=price, kind=STT_KIND,
                         quantity_known=bool(duration_sec and duration_sec > 0),
                         tokens={"duration_sec": duration_sec, "minutes_billed": price.minutes_billed, "model": model_id},
                         default_title="语音转写")
@@ -649,7 +653,7 @@ async def settle_hot_trends(*, snapshot_id: str, source: str, workspace_id: str,
 
 async def settle(*, key: str, workspace_id: str, user_id: str, session_id: str | None, price: MediaQuote,
                  kind: str, quantity_known: bool, tokens: dict[str, Any], default_title: str,
-                 title: str | None = None) -> Decimal | None:
+                 title: str | None = None, admitted_at: datetime | None = None) -> Decimal | None:
     """One ``usage_events`` row per key; ledger post only in enforce.
 
     Status: ``unreported`` when the billable quantity never arrived (visible,
@@ -668,12 +672,12 @@ async def settle(*, key: str, workspace_id: str, user_id: str, session_id: str |
             await lock_reservation(db, session_id)
         return await settle_locked(db, account, key=key, workspace_id=workspace_id, user_id=user_id,
                                    session_id=session_id, price=price, kind=kind, quantity_known=quantity_known,
-                                   tokens=tokens, default_title=default_title, title=title)
+                                   tokens=tokens, default_title=default_title, title=title, admitted_at=admitted_at)
 
 
 async def settle_locked(db, account, *, key: str, workspace_id: str, user_id: str, session_id: str | None,
                         price: MediaQuote, kind: str, quantity_known: bool, tokens: dict[str, Any],
-                        default_title: str, title: str | None = None) -> Decimal | None:
+                        default_title: str, title: str | None = None, admitted_at: datetime | None = None) -> Decimal | None:
     """Record the usage and debit together with the caller's changes under its balance lock."""
     from sqlalchemy import select
 
@@ -700,6 +704,7 @@ async def settle_locked(db, account, *, key: str, workspace_id: str, user_id: st
         session_title=title or (session.title if session and session.title else default_title),
         model_id=price.model_id, kind=kind, tokens=tokens, total_tokens=0,
         credits=price.credits, cost_credits=price.cost, status=status, pricing=price.snapshot,
+        media_admitted_at=admitted_at,
         created_at=datetime.now(timezone.utc),
     )
     db.add(event)

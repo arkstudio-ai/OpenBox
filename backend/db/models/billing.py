@@ -2,7 +2,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from db.base import Base, JSONType
@@ -39,10 +39,13 @@ class UsageEvent(Base):
     # charged | shadow | historical | unpriced. NULL price never means free.
     status: Mapped[str] = mapped_column(String(24), nullable=False)
     pricing: Mapped[dict] = mapped_column(JSONType, nullable=False)
+    # Original media reservation time; created_at remains the actual ledger posting time.
+    media_admitted_at: Mapped[datetime | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(nullable=False)
     __table_args__ = (
         Index("ix_usage_workspace_created", "workspace_id", "created_at", "id"),
         Index("ix_usage_message", "message_id"),
+        Index("ix_usage_session_admission", "session_id", func.coalesce(media_admitted_at, created_at)),
         Index("ix_usage_model_created", "model_id", "created_at"),
         CheckConstraint("total_tokens >= 0", name="ck_usage_tokens_nonnegative"),
         CheckConstraint("credits IS NULL OR credits >= 0", name="ck_usage_credits_nonnegative"),

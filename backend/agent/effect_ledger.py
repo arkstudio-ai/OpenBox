@@ -1059,65 +1059,72 @@ async def run_with_effect_claim_heartbeat(
     if not isinstance(interval, (int, float)) or interval <= 0:
         raise ValueError("effect heartbeat interval must be positive")
 
-    operation_task = asyncio.ensure_future(operation)
+    from sqlalchemy.exc import DBAPIError, OperationalError, TimeoutError as PoolTimeout
 
-    renewal_uncertain = False
+    current = claim
+    loop = asyncio.get_running_loop()
+
+    def lease_deadline() -> float:
+        remaining = (_aware(current.lease_expires_at) - datetime.now(timezone.utc)).total_seconds()
+        return loop.time() + remaining
+
+    deadline = lease_deadline()
+    if deadline <= loop.time():
+        # A previous phase may have renewed this same token in the DB.
+        # Verify before starting the next phase with the original claim snapshot.
+        try:
+            async with asyncio.timeout(min(interval, 3.0)):
+                current = await renew_effect_claim(current)
+            deadline = lease_deadline()
+        except BaseException:
+            task = asyncio.ensure_future(operation)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+
+    renewing = False
+
+    async def renew() -> None:
+        nonlocal current, deadline, renewing
+        renewing = True
+        delay = min(interval, 0.1)
+        try:
+            async with asyncio.timeout_at(deadline):
+                while True:
+                    try:
+                        current = await renew_effect_claim(current)
+                        break
+                    except (DBAPIError, PoolTimeout) as exc:
+                        if isinstance(exc, DBAPIError) and not (isinstance(exc, OperationalError) or exc.connection_invalidated):
+                            raise
+                        await asyncio.sleep(delay)
+                        delay = min(delay * 2, interval, 3.0)
+        except TimeoutError as exc:
+            raise EffectLeaseLostError("external-effect renewal exceeded the last confirmed lease") from exc
+        deadline = lease_deadline()
+        renewing = False
 
     async def heartbeat() -> None:
-        nonlocal renewal_uncertain
-        from sqlalchemy.exc import DBAPIError, OperationalError, TimeoutError as PoolTimeout
-
-        current = claim
         while True:
-            await asyncio.sleep(float(interval))
-            try:
-                current = await renew_effect_claim(current)
-            except (DBAPIError, PoolTimeout) as exc:
-                if isinstance(exc, DBAPIError) and not (isinstance(exc, OperationalError) or exc.connection_invalidated):
-                    raise
-                # A DB outage did not prove ownership loss. Require one fresh,
-                # fenced DB acknowledgement before accepting any provider result.
-                renewal_uncertain = True
-                async with asyncio.timeout(min(float(interval), 3.0)):
-                    current = await renew_effect_claim(current)
-                renewal_uncertain = False
+            await asyncio.sleep(min(interval, max(0, deadline - loop.time()) / 2))
+            await renew()
 
-    heartbeat_task = asyncio.create_task(
-        heartbeat(),
-        name=f"effect-heartbeat:{claim.effect_id}:{claim.generation}",
-    )
+    operation_task = asyncio.ensure_future(operation)
+    heartbeat_task = asyncio.create_task(heartbeat(), name=f"effect-heartbeat:{claim.effect_id}:{claim.generation}")
     try:
-        done, _pending = await asyncio.wait(
-            {operation_task, heartbeat_task},
-            return_when=asyncio.FIRST_COMPLETED,
-        )
+        done, _ = await asyncio.wait({operation_task, heartbeat_task}, return_when=asyncio.FIRST_COMPLETED)
         if heartbeat_task in done:
-            # A heartbeat only terminates on cancellation or failure.  Treat a
-            # renewal failure as authority loss even if the provider response
-            # raced it; the stale worker must not publish that response.
-            heartbeat_error = heartbeat_task.exception()
-            operation_task.cancel()
-            with suppress(BaseException):
-                await operation_task
-            if heartbeat_error is None:
-                raise EffectLeaseLostError("external-effect heartbeat stopped")
-            raise heartbeat_error
-
+            await heartbeat_task  # loss of ownership wins even if the result arrived
         heartbeat_task.cancel()
         with suppress(asyncio.CancelledError):
             await heartbeat_task
-        if renewal_uncertain:
-            async with asyncio.timeout(min(float(interval), 3.0)):
-                await renew_effect_claim(claim)
+        if renewing or loop.time() >= deadline:
+            await renew()
         return await operation_task
-    except BaseException:
-        operation_task.cancel()
+    finally:
         heartbeat_task.cancel()
-        with suppress(BaseException):
-            await operation_task
-        with suppress(BaseException):
-            await heartbeat_task
-        raise
+        operation_task.cancel()
+        await asyncio.gather(heartbeat_task, operation_task, return_exceptions=True)
 
 
 async def record_effect_dispatch_progress(claim: EffectClaim, *, phase: str, evidence: dict) -> None:

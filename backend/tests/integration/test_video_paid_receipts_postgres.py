@@ -48,7 +48,7 @@ async def test_concurrent_replays_share_one_paid_submission_and_one_settlement(p
         assert await workspace_in_flight(db, ctx.workspace_id) > 0
 
     payload = env[1].submits[0]
-    handle = "ims-1"
+    handle = env[1].first_task_id
     row = {"JobId": handle, "UserData": payload["user_data"], "MediaURL": json.loads(payload["output_media_config"])["MediaURL"]}
     monkeypatch.setattr(ims_client, "_rpc", AsyncMock(return_value={"MediaProducingJob": row}))
     await reconcile(ctx.user_id, job_id, task_id=handle, evidence="provider-ledger")
@@ -71,3 +71,35 @@ async def test_concurrent_replays_share_one_paid_submission_and_one_settlement(p
         entries = (await db.scalars(select(CreditLedger.amount).where(
             CreditLedger.reference_id == event.id, CreditLedger.kind == "usage"))).all()
         assert entries == [-event.credits]
+
+async def test_concurrent_ims_acknowledgements_claim_one_owner(postgres, env, monkeypatch):
+    from uuid import uuid4
+
+    user, session = await new_account()
+    ctx = ToolContext(user_id=user["id"], workspace_id=user["default_workspace_id"], session_id=session.id)
+    handle = "ims-" + uuid4().hex
+    barrier = asyncio.Barrier(2)
+    submissions = []
+
+    async def submit(**kwargs):
+        submissions.append(kwargs["client_token"])
+        await asyncio.wait_for(barrier.wait(), 10)
+        return handle
+
+    monkeypatch.setattr(ims_client, "submit_media_producing_job", submit)
+    def cut(key):
+        return VideoComposeArgs(action="submit", idempotency_key=key, timeline={"shots": [
+            {"asset": f"oss://{env[0].bucket}/assets/{ctx.user_id}/{key}.mp4", "duration_sec": 3}]})
+
+    results = await asyncio.gather(*(execute_compose(cut(key), ctx) for key in ("left", "right")))
+    ids = [result.metadata["job_id"] for result in results]
+    async with get_db_session() as db:
+        jobs = (await db.scalars(select(VideoJob).where(VideoJob.id.in_(ids)))).all()
+    assert len(set(submissions)) == 2 and len(jobs) == 2
+    owner, = [job for job in jobs if job.provider_task_id == handle]
+    conflict, = [job for job in jobs if job.provider_task_id is None]
+    assert owner.status == "in_progress" and conflict.result_data["candidate_task_id"] == handle
+    assert (await reconcile(ctx.user_id, conflict.id))["outcome_unknown"]
+    replay = await execute_compose(cut(conflict.idempotency_key), ctx)
+    assert replay.metadata["job_id"] == conflict.id and replay.metadata["outcome_unknown"]
+    assert len(submissions) == 2

@@ -109,7 +109,7 @@ async def previous_image_receipt(ctx, args, *, fingerprint, provider, route):
     from image.request import ImageGenArgs
     from session.tool_part_identity import interrupted_nested_inputs
 
-    sources = interrupted_nested_inputs(ctx, "image_gen", include_pending_native=True).c
+    sources = interrupted_nested_inputs(ctx, "image_gen", include_pending_steps=True).c
     billing_key = type_coerce(ExternalEffect.safe_context, JSON)["billing_key"].as_string()
     query = _owned_image_effects(ctx).add_columns(sources.arguments, sources.pending_only).where(
         billing_key == literal("image:") + sources.part_id, ExternalEffect.run_id == sources.run_id,
@@ -117,15 +117,16 @@ async def previous_image_receipt(ctx, args, *, fingerprint, provider, route):
         ExternalEffect.request_hash == fingerprint,
         or_(sources.pending_only.is_(False), ExternalEffect.state.in_(("accepted", "submitting", "outcome_unknown", "manual_review"))),
     ).order_by(ExternalEffect.created_at.desc())
-    receipts = []
+    by_effect = {}
     async with get_db_session() as db:
         for effect, arguments, pending_only in (await db.execute(query)).all():
-            if not pending_only and ImageGenArgs.model_validate(arguments) != args:
+            if effect.id in by_effect or (not pending_only and ImageGenArgs.model_validate(arguments) != args):
                 continue
             if all(effect.safe_context.get(key) == value for key, value in route.items()):
                 receipt = await _image_receipt(db, effect)
                 if receipt is not None:
-                    receipts.append(receipt)
+                    by_effect[effect.id] = receipt
+    receipts = list(by_effect.values())
     if len(receipts) < 2:
         return receipts[0] if receipts else None
     return ToolResult(title="Existing image submissions",
@@ -335,7 +336,7 @@ async def _settle_reconciled_image_charge(effect, rows: list[Any], *, fallback_k
             return
         key += first
     from billing.media import settle_image
-    await settle_image(key=key, workspace_id=rows[0].workspace_id,
+    await settle_image(key=key, workspace_id=rows[0].workspace_id, admitted_at=rows[0].created_at,
                        user_id=effect.tenant_id, session_id=effect.session_id,
                        model_id=str(effect.safe_context.get("model") or ""),
                        **({"legacy_blank_key": True} if legacy_blank_key else {}),

@@ -58,6 +58,7 @@ def env(monkeypatch):
     # No chat attachment or sandbox delivery in unit tests.
     monkeypatch.setattr("tool.video_production._attach_completed", _noop_false)
     monkeypatch.setattr("tool.video_production._try_materialize", _noop_none)
+    monkeypatch.setattr("video.compose_recovery.wake_for", _noop_false)
     return oss, ims
 
 
@@ -528,6 +529,7 @@ async def test_recovery_sweep_settles_stale_in_flight_compositions(env):
     ims.finish("ims-1")
     from video import compose_recovery
     assert await compose_recovery.sweep() == 1
+    await asyncio.wait_for(compose_recovery._watching[job_id], 5)
     async with get_db_session() as db:
         job = await db.get(VideoJob, job_id)
     assert job.status == "completed"
@@ -717,8 +719,11 @@ async def test_failed_watermark_can_recover_the_rendered_composition(env, monkey
             output.write_bytes(source.read_bytes() + b" with watermark")
 
         monkeypatch.setattr(watermark, "_encode_video", encode)
+        monkeypatch.setattr(vc, "_now", lambda: datetime.now(timezone.utc))
         result = await execute_compose(VideoComposeArgs(action="retry_delivery", job_id=job.id), ctx)
-        assert result.metadata["status"] == "completed", result.output
+        assert result.metadata["status"] == "in_progress", result.output
+        from video import compose_recovery
+        await asyncio.wait_for(compose_recovery._watching[job.id], 5)
         assert orig in oss.objects
     assert len(ims.submits) == 1
     async with get_db_session() as db:
@@ -726,6 +731,316 @@ async def test_failed_watermark_can_recover_the_rendered_composition(env, monkey
         assert ready.status == "ready" and (ready.watermark is None) is paid
         assert await db.scalar(charge) == 1
     assert oss.objects[ready.oss_key] == (b"rendered bytes" if paid else b"rendered bytes with watermark")
+
+
+async def test_due_watermark_does_not_hold_the_cron_timer(env, monkeypatch):
+    from assets import watermark
+    from cron import timer
+    from db.base import get_db_session
+    from db.models.video_job import VideoJob
+    from tests.unit.test_cron_timer import _insert_job
+    from video import compose_recovery, job_recovery
+
+    _, _, job, _, _, _ = await _rendered_trial_compose(env, monkeypatch)
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def encode(source, output):
+        started.set()
+        await finish.wait()
+        output.write_bytes(source.read_bytes())
+
+    monkeypatch.setattr(watermark, "_encode_video", encode)
+    monkeypatch.setattr(job_recovery, "_last_sweep_at_ms", 0)
+    for name in ("video.job_recovery.sweep", "cron.reaper.sweep_if_due", "cron.warmup.check_warmup",
+                 "cron.warmup.update_keepalive_users", "assistant.schedule_runs.dispatch_due_schedules",
+                 "assistant.briefing.dispatch_due_briefings", "cron.internal_tasks.tick"):
+        monkeypatch.setattr(name, _noop_none)
+    monkeypatch.setattr(timer, "arm_timer", lambda _: None)
+    monkeypatch.setattr(timer, "_arm_watchdog", lambda _: None)
+    async with get_db_session() as db:
+        row = await db.get(VideoJob, job.id)
+        # The fresh updated_at would have excluded this job from the old sweep.
+        row.result_data = {"watermark_retry_at": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()}
+    state = timer.TimerState()
+    await asyncio.wait_for(timer.on_timer(state), compose_recovery.SWEEP_TIMEOUT_SECONDS + 0.5)
+    await asyncio.wait_for(started.wait(), 3)
+    worker = compose_recovery._watching[job.id]
+    try:
+        assert not state.running and not worker.done()
+        ran = []
+        due = await _insert_job()
+
+        async def execute(row):
+            ran.append(row["id"])
+            return {"status": "ok"}
+
+        state.execute_job = execute
+        await asyncio.wait_for(timer.on_timer(state), compose_recovery.SWEEP_TIMEOUT_SECONDS + 0.5)
+        assert due in ran and not state.running and not worker.done()
+    finally:
+        finish.set()
+        await asyncio.wait_for(worker, 5)
+
+
+async def test_expired_watermark_claim_counts_once_and_then_resumes(env, monkeypatch):
+    from assets import watermark
+    from db.base import get_db_session
+    from db.models.video_job import VideoJob
+    from video import compose_recovery
+
+    _, _, job, _, _, _ = await _rendered_trial_compose(env, monkeypatch)
+    clock = [datetime.now(timezone.utc) - timedelta(seconds=20)]
+    monkeypatch.setattr(vc, "_now", lambda: clock[0])
+    async with get_db_session() as db:
+        row = await db.get(VideoJob, job.id)
+        row.result_data = {"watermark_rendered": True, "watermark_attempts": 1, "watermark_attempt": "dead-worker",
+                           "watermark_lease_until": (clock[0] - timedelta(seconds=1)).isoformat(), "duration_sec": 9.5}
+    attempts = []
+
+    async def encode(source, output):
+        attempts.append(source)
+        output.write_bytes(source.read_bytes())
+
+    monkeypatch.setattr(watermark, "_encode_video", encode)
+    assert await compose_recovery.sweep() == 1
+    first = compose_recovery._watching[job.id]
+    async with asyncio.timeout(5):
+        while True:
+            async with get_db_session() as db:
+                row = await db.get(VideoJob, job.id)
+            if "watermark_retry_at" in row.result_data:
+                break
+            await asyncio.sleep(0.01)
+    assert row.result_data["watermark_attempts"] == 1 and attempts == []
+    assert row.result_data["watermark_retry_at"] == (clock[0] + timedelta(seconds=15)).isoformat()
+    assert "watermark_lease_until" not in row.result_data
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    clock[0] += timedelta(seconds=15)
+    assert await compose_recovery.sweep() == 1
+    await asyncio.wait_for(compose_recovery._watching[job.id], 5)
+    async with get_db_session() as db:
+        assert (await db.get(VideoJob, job.id)).status == "completed"
+    assert len(attempts) == 1
+
+
+@pytest.mark.parametrize("media", ["large-original", "empty-original", "large-output"])
+async def test_invalid_watermark_media_fails_once(env, monkeypatch, media):
+    from assets import watermark
+    from core.config import get_config
+
+    _, _, job, asset, _, oss = await _rendered_trial_compose(env, monkeypatch)
+    maximum = 32
+    monkeypatch.setattr(get_config().video_generation, "max_provider_output_bytes", maximum)
+    if media != "large-output":
+        oss.objects[asset.watermark["original_key"]] = b"a" * (maximum + 1) if media == "large-original" else b""
+
+    async def encode(source, output):
+        assert media == "large-output"
+        output.write_bytes(b"b" * (maximum + 1))
+
+    monkeypatch.setattr(watermark, "_encode_video", encode)
+    failed = await vc.poll_compose_job(job)
+    assert failed.status == "failed" and failed.result_data["watermark_attempts"] == 1
+    assert failed.result_data["failure_code"] == "DELIVERY_WATERMARK_INVALID_MEDIA"
+    assert "watermark_retry_at" not in failed.result_data
+    assert (await vc.poll_compose_job(failed)).result_data["watermark_attempts"] == 1
+
+
+async def test_long_watermark_retry_queues_and_cancelled_encoding_refunds_attempt(env, monkeypatch):
+    from assets import watermark
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from db.models.video_job import VideoJob
+    from video import compose_recovery
+
+    ctx, _, job, asset, _, _ = await _rendered_trial_compose(env, monkeypatch)
+    await _fail_delivery_with_backoff(job, monkeypatch)
+    monkeypatch.setattr(vc, "_now", lambda: datetime.now(timezone.utc))
+    async with get_db_session() as db:
+        saved = await db.get(VideoJob, job.id)
+        saved.result_data = {**saved.result_data, "duration_sec": 250}
+    started = asyncio.Event()
+    publication = watermark.publish_video
+
+    async def verify_timeout(oss, link, max_bytes, *, processing_seconds, begin):
+        assert processing_seconds == 680
+        return await publication(oss, link, max_bytes, processing_seconds=processing_seconds, begin=begin)
+
+    async def blocked(*_):
+        started.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(watermark, "_encode_video", blocked)
+    monkeypatch.setattr(watermark, "publish_video", verify_timeout)
+    result = await asyncio.wait_for(execute_compose(VideoComposeArgs(action="retry_delivery", job_id=job.id), ctx), 2)
+    assert result.metadata["status"] == "in_progress" and "notified" in result.output
+    await asyncio.wait_for(started.wait(), 3)
+    worker = compose_recovery._watching[job.id]
+    async with get_db_session() as db:
+        saved = await db.get(VideoJob, job.id)
+        assert saved.result_data["watermark_attempts"] == 1 and saved.result_data["watermark_lease_until"]
+        assert (await db.get(FileAsset, asset.id)).status == "failed"
+    worker.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await worker
+    async with get_db_session() as db:
+        saved = await db.get(VideoJob, job.id)
+    assert "watermark_lease_until" not in saved.result_data
+    assert "watermark_attempt" not in saved.result_data and saved.result_data["watermark_attempts"] == 0
+
+    async def encode(source, output):
+        output.write_bytes(source.read_bytes())
+
+    monkeypatch.setattr(watermark, "_encode_video", encode)
+    assert await compose_recovery.sweep() == 1
+    await asyncio.wait_for(compose_recovery._watching[job.id], 5)
+    async with get_db_session() as db:
+        saved = await db.get(VideoJob, job.id)
+        assert saved.status == "completed" and saved.result_data["watermark_manual_retries"] == 1
+        assert (await db.get(FileAsset, asset.id)).status == "ready"
+
+
+async def test_exhausted_manual_retries_offer_support_or_paid_takeback(env, monkeypatch):
+    from db.base import get_db_session
+    from db.models.video_job import VideoJob
+    from video import compose_recovery
+
+    ctx, _, job, _, _, _ = await _rendered_trial_compose(env, monkeypatch)
+    failed = await _fail_delivery_with_backoff(job, monkeypatch)
+    queued = []
+    monkeypatch.setattr(compose_recovery, "watch", lambda job_id, **_: queued.append(job_id))
+    action = VideoComposeArgs(action="retry_delivery", job_id=job.id)
+    for count in range(1, vc._WATERMARK_MANUAL_RETRIES + 1):
+        assert (await execute_compose(action, ctx)).metadata["status"] == "in_progress"
+        async with get_db_session() as db:
+            saved = await db.get(VideoJob, job.id)
+            assert saved.result_data["watermark_manual_retries"] == count
+            saved.status = "failed"
+            saved.result_data = {**saved.result_data, "failure_code": failed.result_data["failure_code"]}
+    status = await execute_compose(VideoComposeArgs(action="status", job_id=job.id), ctx)
+    assert "retry_delivery" not in status.output and "Contact support" in status.output
+    assert (await execute_compose(action, ctx)).title == "Delivery retry unavailable"
+    assert queued == [job.id] * vc._WATERMARK_MANUAL_RETRIES
+
+
+async def test_failed_paid_copy_keeps_asset_visible_and_retryable(env, monkeypatch):
+    from tests.unit.test_delivery_watermark import client_for, record_payment
+
+    _, user, job, asset, _, oss = await _rendered_trial_compose(env, monkeypatch)
+    await _fail_delivery_with_backoff(job, monkeypatch)
+    await record_payment(user)
+    copy = oss.copy
+    attempts = []
+
+    async def fail_once(source, target):
+        attempts.append(target)
+        return await copy(source, target) if len(attempts) > 1 else None
+
+    monkeypatch.setattr(oss, "copy", fail_once)
+    async with client_for(user) as client:
+        path = f"/api/assets/{asset.id}/remove-watermark"
+        assert (await client.post(path)).status_code == 502
+        items = (await client.get("/api/assets")).json()["items"]
+        visible = next(item for item in items if item["id"] == asset.id)
+        assert visible["status"] == "failed" and visible["url"] == "" and visible["canRemoveWatermark"]
+        recovered = await client.post(path)
+        assert recovered.status_code == 200 and recovered.json()["status"] == "ready"
+        assert recovered.json()["url"] and "delivery-originals" not in recovered.json()["url"]
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+
+
+@pytest.mark.parametrize("status", ["in_progress", "failed"])
+async def test_delayed_ims_status_preserves_a_newer_watermark_claim(env, monkeypatch, status):
+    from assets import watermark
+    from db.base import get_db_session
+    from db.models.video_job import VideoJob
+
+    _, _, job, _, ims, _ = await _rendered_trial_compose(env, monkeypatch)
+    fetching, fetch_done, encoding, encode_done = (asyncio.Event() for _ in range(4))
+    stale_status = ImsJobState(job.provider_task_id, status, "Stale", None, None, "Fixture", "delayed status")
+
+    async def delayed_status(provider_job_id):
+        fetching.set()
+        await fetch_done.wait()
+        return stale_status
+
+    async def encode(source, output):
+        encoding.set()
+        await encode_done.wait()
+        output.write_bytes(source.read_bytes())
+
+    monkeypatch.setattr(vc.ims_client, "get_media_producing_job", delayed_status)
+    stale_poll = asyncio.create_task(vc.poll_compose_job(job))
+    await asyncio.wait_for(fetching.wait(), 3)
+    monkeypatch.setattr(vc.ims_client, "get_media_producing_job", ims.get)
+    monkeypatch.setattr(watermark, "_encode_video", encode)
+    owner = asyncio.create_task(vc.poll_compose_job(job))
+    try:
+        await asyncio.wait_for(encoding.wait(), 3)
+        fetch_done.set()
+        await asyncio.wait_for(stale_poll, 3)
+        async with get_db_session() as db:
+            current = await db.get(VideoJob, job.id)
+        assert current.status == "in_progress" and current.result_data["watermark_attempts"] == 1
+        assert current.result_data["watermark_attempt"] and current.result_data["watermark_lease_until"]
+    finally:
+        fetch_done.set()
+        encode_done.set()
+        result = await asyncio.wait_for(owner, 5)
+    assert result.status == "completed"
+
+
+async def test_cancelled_watermark_settlement_also_releases_the_claim(env, monkeypatch):
+    from assets import watermark
+    from db.base import get_db_session
+    from db.models.video_job import VideoJob
+
+    _, _, job, _, _, _ = await _rendered_trial_compose(env, monkeypatch)
+    finalizing = asyncio.Event()
+
+    async def encode(source, output):
+        output.write_bytes(source.read_bytes())
+
+    async def finish(*args, **kwargs):
+        finalizing.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(watermark, "_encode_video", encode)
+    monkeypatch.setattr(vc, "_finish_watermark", finish)
+    running = asyncio.create_task(vc.poll_compose_job(job))
+    await asyncio.wait_for(finalizing.wait(), 3)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    async with get_db_session() as db:
+        current = await db.get(VideoJob, job.id)
+    assert current.result_data["watermark_attempts"] == 0
+    assert "watermark_lease_until" not in current.result_data
+
+
+async def test_paid_copy_can_win_after_a_retry_publishes_the_watermark(env, monkeypatch):
+    from assets import watermark
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from tests.unit.test_delivery_watermark import record_payment
+
+    ctx, user, job, asset, _, oss = await _rendered_trial_compose(env, monkeypatch)
+
+    async def encode(source, output):
+        output.write_bytes(source.read_bytes() + b" marked")
+
+    monkeypatch.setattr(watermark, "_encode_video", encode)
+    assert (await vc.poll_compose_job(job)).status == "completed"
+    await record_payment(user)
+    # The API selected the recovery path from the previous failed resource;
+    # the worker then made it ready before the paid copy took its row locks.
+    await vc.recover_paid_delivery(job.id, user_id=ctx.user_id, workspace_id=ctx.workspace_id, oss=oss)
+    async with get_db_session() as db:
+        ready = await db.get(FileAsset, asset.id)
+    assert ready.status == "ready" and not watermark.is_watermarked(ready)
+    assert oss.objects[ready.oss_key] == b"rendered bytes"
 
 
 async def test_a_composition_that_settles_after_its_turn_wakes_the_conversation(monkeypatch):

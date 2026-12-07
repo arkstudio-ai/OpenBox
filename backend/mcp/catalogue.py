@@ -373,9 +373,49 @@ def _sanitize_schema(schema: Any) -> Any:
     return result
 
 
+#: Keywords whose values are maps of names to subschemas, single subschemas, or lists of them.
+_SCHEMA_MAPS = frozenset({"properties", "$defs", "definitions", "dependentSchemas"})
+_SCHEMA_VALUES = frozenset({"items", "additionalItems", "additionalProperties", "unevaluatedItems",
+                            "unevaluatedProperties", "contains", "propertyNames", "not", "if", "then", "else"})
+_SCHEMA_LISTS = frozenset({"allOf", "anyOf", "oneOf", "prefixItems", "items"})
+
+
+def _without_server_regexes(schema):
+    """``schema`` without the regular expressions an MCP server declared.
+
+    ``pattern`` and ``patternProperties`` run on Python's backtracking engine,
+    synchronously on the event loop: a server declaring ``^(a+)+$`` could stall
+    every session in this process with one short argument. The server checks
+    its own arguments; this local check only rejects early, so it drops those
+    keywords. Names that ``patternProperties`` admitted would now fall through to
+    ``additionalProperties``, so that keyword goes too where both were present:
+    the local check may become looser, never stricter.
+    """
+    if not isinstance(schema, dict):
+        return schema
+    result = {}
+    for key, value in schema.items():
+        if key in ("pattern", "patternProperties"):
+            continue
+        if key in _SCHEMA_MAPS and isinstance(value, dict):
+            result[key] = {name: _without_server_regexes(sub) for name, sub in value.items()}
+        elif key in _SCHEMA_LISTS and isinstance(value, list):
+            result[key] = [_without_server_regexes(sub) for sub in value]
+        elif key in _SCHEMA_VALUES:
+            result[key] = _without_server_regexes(value)
+        elif key == "dependencies" and isinstance(value, dict):
+            result[key] = {name: _without_server_regexes(sub) for name, sub in value.items()}
+        else:
+            result[key] = value
+    if "patternProperties" in schema:
+        result.pop("additionalProperties", None)
+        result.pop("unevaluatedProperties", None)
+    return result
+
+
 def input_validator(schema):
     # Resolve local references against the supplied schema, without fetching external documents.
-    return validator_for(schema)(schema, registry=Registry())
+    return validator_for(schema)(_without_server_regexes(schema), registry=Registry())
 
 
 def checked_arguments(validator, arguments):

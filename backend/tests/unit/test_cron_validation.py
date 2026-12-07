@@ -133,7 +133,9 @@ def test_webhook_ssrf_rules():
         "http://192.168.1.1/hook",
         "http://172.16.0.9/hook",
         "http://169.254.169.254/latest/meta-data",  # cloud metadata
+        "http://100.100.100.200/latest/meta-data",  # Alibaba Cloud metadata, in the shared 100.64.0.0/10 range
         "http://[::1]/hook",
+        "http://[::ffff:10.0.0.1]/hook",
     ):
         with pytest.raises(ValueError):
             check_webhook_url(bad)

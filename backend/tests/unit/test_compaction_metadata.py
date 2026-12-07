@@ -2,25 +2,27 @@
 import pytest
 
 from api.metadata import get_config
-from core.config import ModelConfig, OpenBoxConfig
+from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, ModelConfig, OpenBoxConfig
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reserved, expected", [(None, 80000), (50000, 50000)])
 async def test_config_advertises_context_and_reasoning_output_ceiling(monkeypatch, reserved, expected):
-    cfg = OpenBoxConfig(model="openai/gpt-5", models=[
-        ModelConfig(id="openai/gpt-5", context_limit=100000),
+    # Clients see only the pinned product chat route and its one variant.
+    cfg = OpenBoxConfig(model=PRODUCT_CHAT_MODEL, models=[
+        ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=100000),
     ])
     cfg.compaction.reserved = reserved
     monkeypatch.setattr("core.config.get_config", lambda: cfg)
     monkeypatch.setattr("agent.llm.request_output_tokens",
-                        lambda model, variant=None: 64000 if variant == "high" else 8192)
+                        lambda model, variant=None: 64000 if variant == PRODUCT_CHAT_VARIANT else 8192)
     result = await get_config()
     model = result["models"][0]
+    assert model["id"] == PRODUCT_CHAT_MODEL
     assert model["context_limit"] == 100000
     assert model["compaction"]["enabled"] is True
     assert model["compaction"]["threshold"] == expected
-    assert model["compaction"]["variants"]["high"] == 36000
+    assert model["compaction"]["variants"] == {PRODUCT_CHAT_VARIANT: 36000}
 
 
 @pytest.mark.asyncio

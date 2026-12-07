@@ -57,7 +57,7 @@ async def test_replacement_reuses_original_visuals_captions_and_non_music_audio(
         "captions": [{"text": "欢迎", "from_sec": 0.12, "to_sec": 1.2}],
         "audio": [{"asset": base_url + "original.mp4", "to_sec": 3, "volume": 0.65}],
     }
-    ctx = SimpleNamespace(user_id="test-user", session_id="session")
+    ctx = SimpleNamespace(user_id="test-user", workspace_id="test-workspace", session_id="session")
     oss = SimpleNamespace(bucket="test", host=HOST)
     monkeypatch.setattr(music_catalog, "catalogue", lambda: [track(1, "轻快"), track(2, "俏皮")])
     first, data = await video_compose._prepare_timeline(

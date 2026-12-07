@@ -12,10 +12,13 @@ from urllib.parse import quote, urljoin, urlsplit
 from pydantic import BaseModel, Field
 
 from core.document_parser import DocumentError, parse_isolated
+from core.public_address import PrivateAddressError, is_public_address, require_public_url
 from tool.framework.tool import ToolResult, ToolContext, define_tool
 from tool.framework.truncation import MAX_BYTES, MAX_LINES, head_within
 
 MAX_RESPONSE_SIZE = 5 * 1024 * 1024  # 5MB
+#: Redirects are followed one hop at a time so that every target is checked.
+MAX_REDIRECTS = 10
 #: Ends a page that was cut. web_fetch shows the page's beginning, in one
 #: piece, and stays within the generic tool-output limits with this marker,
 #: so the generic head-and-tail cut never runs over a page (it kept a "tail"
@@ -283,6 +286,26 @@ def _static_history(ctx: ToolContext, url: str, format: str) -> tuple[bool, bool
     return False, nearby
 
 
+def _through_proxy(url: str) -> bool:
+    """Whether httpx sends this request through an environment proxy, whose address is then the peer."""
+    import urllib.request
+
+    parts = urlsplit(url)
+    proxies = urllib.request.getproxies_environment()
+    if not (proxies.get(parts.scheme) or proxies.get("all")):
+        return False
+    return not urllib.request.proxy_bypass_environment(parts.hostname or "")
+
+
+def _peer_is_public(resp, url: str) -> bool:
+    """The connected address, checked after DNS so a name that re-resolves to a private address is refused."""
+    stream = resp.extensions.get("network_stream")
+    if stream is None or _through_proxy(url):
+        return True
+    peer = stream.get_extra_info("server_addr")
+    return not peer or is_public_address(str(peer[0]))
+
+
 async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
     """Fetch a web page and extract content."""
     import httpx
@@ -316,12 +339,27 @@ async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
     timeout = min(max(args.timeout, 5), 120)
 
     try:
-        async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
-            for attempt in range(2):
-                async with client.stream("GET", url, headers=headers) as resp:
-                    if (attempt == 0 and resp.status_code == 403
+        # The tool runs in the backend process, next to internal services and
+        # the cloud metadata endpoint. Check the URL, every redirect target and
+        # the connected address before reading any body.
+        await require_public_url(url)
+        async with httpx.AsyncClient(follow_redirects=False, timeout=timeout) as client:
+            target, hops, challenged = url, 0, False
+            while True:
+                async with client.stream("GET", target, headers=headers) as resp:
+                    if not _peer_is_public(resp, target):
+                        raise PrivateAddressError("The URL points to a private, local or reserved network address")
+                    if resp.next_request is not None:
+                        if hops >= MAX_REDIRECTS:
+                            raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=resp.request)
+                        target = str(resp.next_request.url)
+                        await require_public_url(target)
+                        hops += 1
+                        continue
+                    if (not challenged and resp.status_code == 403
                             and resp.headers.get("cf-mitigated") == "challenge"):
                         headers["User-Agent"] = "openbox"
+                        challenged = True
                         continue
                     resp.raise_for_status()
                     final_url = str(resp.url)
@@ -338,7 +376,7 @@ async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
                             return size_error
                         body.extend(chunk)
                     content_type = resp.headers.get("content-type", "").partition(";")[0].strip().lower()
-                    redirected = bool(resp.history)
+                    redirected = hops > 0
                     break
 
         if content_type in {"application/pdf", "application/x-pdf"} or (
@@ -398,6 +436,12 @@ async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
         if cut:
             metadata["truncated"] = True
         return ToolResult(title=title, output=content, metadata=metadata)
+    except PrivateAddressError as e:
+        return ToolResult(
+            title="Address not allowed",
+            output=f"web_fetch cannot read {url}: {e}. Only public internet addresses can be fetched.",
+            metadata={"error": True, "error_code": "private_address"},
+        )
     except httpx.HTTPStatusError as e:
         return ToolResult(
             title=f"HTTP {e.response.status_code}",

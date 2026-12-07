@@ -17,13 +17,15 @@ from core.config import AgentTuningConfig, OpenBoxConfig
 from tool import registry
 
 
-#: sha256 of each variant at commit a9da02c8, before any switch existed.
+#: sha256 of each variant at commit a9da02c8, before any switch existed, except
+#: that 10164316 deliberately rewrote the browser manual and the tool-first line
+#: of every family but trinity; those five are recorded as of 10164316.
 BASELINE_SHA256 = {
-    "qwen": ("PROMPT_QWEN", "1e6657e199facca28a9bd6bbe91aed1199909e5eab8dbd68cd04b0e52210f493"),
-    "gemini": ("PROMPT_GEMINI", "4166607873c33022b47d98ded11160811e928fc192450d3e01fe0089c3ed0987"),
-    "anthropic": ("PROMPT_ANTHROPIC", "7f1e4770d2df8598006c3ca7cf03b5e458dbceab3c85fbac3f8211b16dd363b5"),
-    "openai": ("PROMPT_OPENAI", "8d16a2c8cbb3fde8558124c0a4c24b9d6865b6d25d71921e72188e9c6565846c"),
-    "codex": ("PROMPT_CODEX", "e1c631ec0b16a910ed38539feecb2e208c262ea64281d3e8c74cbb7f0c7bbc17"),
+    "qwen": ("PROMPT_QWEN", "03743131b1f6522daa2efb8ed1ad237395ebe182fed31157506accce2bf591b3"),
+    "gemini": ("PROMPT_GEMINI", "a4061339111433f2f8843aee7939bbc770438f6f42bdb76d472976c5ce7bfbf4"),
+    "anthropic": ("PROMPT_ANTHROPIC", "259b80266bbb356a90caf4e342937521e35e8db764870cab987e08ed6341cd18"),
+    "openai": ("PROMPT_OPENAI", "e42d1e7dc322865b87793d5f4c336e974bb24c11f856eaca8cfb87a8f0ca6f43"),
+    "codex": ("PROMPT_CODEX", "55ecbe06c17de0ca9c0de3efb505ad4d26a54c6994892a782c7706d3628be7e1"),
     "trinity": ("PROMPT_TRINITY", "b108d30471d3b33cec23814763624fa5fa09ff562ab32ce0012f83642a18b08a"),
 }
 

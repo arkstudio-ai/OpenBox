@@ -200,6 +200,12 @@ async def test_ask_answer_after_200_turns_reaches_the_resumed_model_once(state, 
 async def test_over_200_turns_automatically_compacts_then_accepts_input_after_manual_compaction(
     state, long_chat, monkeypatch,
 ):
+    from core.config import PRODUCT_CHAT_MODEL, ModelConfig, get_config
+
+    # The loop pins product chat to one route; give it a 128k window.
+    config = get_config()
+    config.models = [*(model for model in config.models if model.id != PRODUCT_CHAT_MODEL),
+                     ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=128_000)]
     ids = await _seed("s1", "u1", turns=201)
     requests, summaries = [], []
 
@@ -207,7 +213,7 @@ async def test_over_200_turns_automatically_compacts_then_accepts_input_after_ma
         requests.append(kwargs)
         if len(requests) == 1:
             yield {"type": "tool_call", "tool": "read", "args": {}, "call_id": "read-before-compaction"}
-            # Exercise the real token threshold: GPT-4o's 128k context minus
+            # Exercise the real token threshold: the 128k context minus
             # reserved output space, independent of the number of messages.
             yield {"type": "finish", "reason": "tool_calls", "usage": {"input": 127000, "output": 10}}
         else:

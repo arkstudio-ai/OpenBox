@@ -10,6 +10,7 @@ import pytest
 
 from core.config import OpenBoxConfig, VideoGenerationConfig, VideoModelConfig
 from db.base import get_db_session
+from db.models.billing import PaymentOrder
 from db.models.file_asset import FileAsset
 from db.models.project import Project
 from db.models.user import User
@@ -53,15 +54,21 @@ def generation(monkeypatch):
     copies = AsyncMock(return_value={"size": 1234, "etag": "old-video"})
     monkeypatch.setattr("core.oss.get_oss", lambda: SimpleNamespace(copy=copies))
     calls = []
+    # A provider task id binds to one job per route, and the database outlives
+    # this test, so every fixture issues its own ids.
+    run = uuid4().hex
+
+    def task_id(take):
+        return f"provider-{run}-take-{take}"
 
     def handler(request):
         assert request.method == "POST" and request.url.path == "/v1/videos"
         calls.append(request)
-        return httpx.Response(202, json={"id": f"provider-take-{len(calls)}", "status": "queued"})
+        return httpx.Response(202, json={"id": task_id(len(calls)), "status": "queued"})
 
     client = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(handler), **kw))
-    return SimpleNamespace(calls=calls, copies=copies, args=vp.VideoGenerateArgs(
+    return SimpleNamespace(calls=calls, copies=copies, task_id=task_id, args=vp.VideoGenerateArgs(
         action="submit", model=entry.id, prompt=f"A couple walking through a park after the rain. Case {uuid4().hex}",
         resolution="720p", ratio="9:16", duration=4, idempotency_key="park:take1:shot1"))
 
@@ -104,6 +111,13 @@ async def test_original_job_recovers_after_switching_new_submissions_to_another_
     skill = registry.get_tool("skill")
     generate = registry.get_tool("video_generate")
     ctx = await _context()
+    # A paid workspace's final video carries no delivery watermark (video/jobs.py),
+    # so finalizing only needs the copy mocked below, not the bare OSS stand-in.
+    async with get_db_session() as db:
+        now = datetime.now(timezone.utc)
+        db.add(PaymentOrder(id="paid-" + ctx.workspace_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id,
+                            request_key="paid-" + ctx.workspace_id, provider="fixture", amount_fen=100, credits=1,
+                            status="paid", created_at=now, paid_at=now))
     guide = await skill.execute(skill.parameters(skill="video-production"), ctx)
     assert guide.metadata["skill_sha256"]
     assert 'video_generate(action="models")' in guide.output
@@ -175,7 +189,7 @@ async def test_new_take_with_identical_content_reaches_provider(generation, scop
     fresh = await vp._owned_job(second.metadata["job_id"], next_ctx, "segment")
     assert fresh.prompt_hash == original.prompt_hash
     assert fresh.request_hash == original.request_hash
-    assert fresh.provider_task_id == "provider-take-2"
+    assert fresh.provider_task_id == generation.task_id(2)
     assert fresh.output_asset_id != original.output_asset_id
     assert fresh.id != original.id and not fresh.result_data.get("reuse")
     assert len(generation.calls) == 2

@@ -65,7 +65,9 @@ def test_the_entry_point_registers_memory_cleanup_and_the_feature_plugin():
     assert [pack.name for pack in registry.tool_packs][0] == "memory"
     assert set(registry.tool_packs[0].tools()) == MEMORY_TOOLS
     assert all(not pack.tools() for pack in registry.tool_packs[1:])
-    assert [hook.name for hook in registry.recovery_hooks] == ["memory.extraction_jobs"]
+    # Other plugins add their own recovery hooks (billing.image_settlements).
+    assert [hook.name for hook in registry.recovery_hooks if hook.name.startswith("memory.")] == [
+        "memory.extraction_jobs"]
 
 
 async def test_without_the_feature_plugin_prompts_and_tools_carry_no_memory(monkeypatch):

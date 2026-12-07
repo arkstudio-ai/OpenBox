@@ -35,12 +35,12 @@ async def test_price_is_scoped_to_review_and_frozen_across_retry(state, guided, 
     request_id = await checkpoint(questions=qs)
     request = await q.get_request(request_id, "u1")
     quote = request.questions[0].detail["video_quote"]
-    assert quote["seconds"] == 15 and quote["credits"] == "12"
+    assert quote["seconds"] == 15 and quote["credits"] == "3600"
     assert request.questions[0].requires_confirmation
     assert request.questions[1].detail is None
     expected = [15] if guided else [5, 10]
     assert sorted(calls) == [(None, "JusuanHub-MiniMax-H3", "768p", seconds) for seconds in expected]
-    assert request.questions[0].options[0].estimated_credits == "12"
+    assert request.questions[0].options[0].estimated_credits == "3600"
 
     async with get_db_session() as db:
         (await db.get(Session, "s1")).video_resolution = "1080p"
@@ -93,7 +93,7 @@ async def test_paid_job_consumes_only_the_reviewed_shots_in_its_turn(state, seco
             {"label": "Revise"}, {"label": "Go", "video_seconds": seconds}]}]}))
     request_id = await checkpoint(questions=qs)
     ctx = ToolContext(session_id="s1", user_id="u1", project_id="p1", workspace_id="w1", message_id="m-p1")
-    async def submit(key, price="12", duration=15, final_clip=False):
+    async def submit(key, price="3600", duration=15, final_clip=False):
         return await create_pending_job(ctx=ctx, kind="segment", idempotency_key=key, model="JusuanHub-MiniMax-H3",
             prompt="puppy", request_data={"resolution": "768p", "duration": duration, "final_clip": final_clip,
                                          "billing_quote": {"credits": price}},
@@ -103,17 +103,17 @@ async def test_paid_job_consumes_only_the_reviewed_shots_in_its_turn(state, seco
     await q.reply(request_id, [["Go"]], "u1")
     if len(seconds) > 1:
         with pytest.raises(VideoRequestError, match="approved sequence"):
-            await submit("not-a-finished-video", "4", 5, final_clip=True)
-        assert (await submit("source", "4", 5))[2]
+            await submit("not-a-finished-video", "1200", 5, final_clip=True)
+        assert (await submit("source", "1200", 5))[2]
         return
     # A whole-production plan may be replaced before the resumed Agent submits.
     # It cannot overwrite the per-question spend scope or its used shot slots.
     from billing.plan_quote import PlanItem, register
     await register("s1", [PlanItem(kind="generation", seconds=15)])
     with pytest.raises(VideoRequestError, match="approved video quote"):
-        await submit("rate-changed", "24")
+        await submit("rate-changed", "7200")
     with pytest.raises(VideoRequestError, match="approved video quote"):
-        await submit("longer", "12", 20)
+        await submit("longer", "3600", 20)
     job, _, created = await submit("first", final_clip=True)
     assert created
     duplicate, _, created = await submit("first")
@@ -127,7 +127,7 @@ async def test_paid_job_consumes_only_the_reviewed_shots_in_its_turn(state, seco
         db.add(Message(id="later-answer", role="assistant", parent_id="later-turn", session_id="s1",
                        user_id="u1", created_at=runtime.now()))
     ctx.message_id = "later-answer"
-    assert (await submit("later", "24"))[2]
+    assert (await submit("later", "7200"))[2]
 
 
 @pytest.mark.parametrize("argument", ["name", "skill"])
@@ -182,7 +182,7 @@ async def test_parallel_jobs_cannot_buy_two_takes_on_one_approved_shot(state):
     ctx = ToolContext(session_id="s1", user_id="u1", project_id="p1", workspace_id="w1", message_id="m-p1")
     results = await asyncio.gather(*(create_pending_job(
         ctx=ctx, kind="segment", idempotency_key=key, model="JusuanHub-MiniMax-H3", prompt="test",
-        request_data={"duration": 15, "resolution": "768p", "billing_quote": {"credits": "12"}},
+        request_data={"duration": 15, "resolution": "768p", "billing_quote": {"credits": "3600"}},
         filename=None, request_hash=key) for key in ("a", "b")), return_exceptions=True)
     assert sum(isinstance(result, tuple) and result[2] for result in results) == 1
     assert sum(isinstance(result, VideoRequestError) for result in results) == 1

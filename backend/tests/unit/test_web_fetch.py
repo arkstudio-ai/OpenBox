@@ -21,6 +21,20 @@ def _host_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(truncation, "_data_dir", str(tmp_path))
 
 
+def _stub_public_dns(monkeypatch):
+    """Offline tests: every host name resolves to a public address unless a test says otherwise."""
+    import core.public_address as public_address
+
+    async def resolve(host, port):
+        return ["93.184.216.34"]
+    monkeypatch.setattr(public_address, "_resolve", resolve)
+
+
+@pytest.fixture(autouse=True)
+def _public_dns(monkeypatch):
+    _stub_public_dns(monkeypatch)
+
+
 def _transport(monkeypatch, handler):
     import httpx
     client = httpx.AsyncClient
@@ -245,6 +259,7 @@ async def test_http_error_and_undeclared_response_size(monkeypatch):
     assert result.metadata["http_status"] == 404
     assert result.metadata["error"] is True
     monkeypatch.undo()
+    _stub_public_dns(monkeypatch)
     monkeypatch.setattr(web_fetch, "MAX_RESPONSE_SIZE", 12)
     _transport(monkeypatch, lambda _: httpx.Response(200, stream=httpx.ByteStream(b"x" * 13)))
     result = await _fetch()
@@ -477,3 +492,93 @@ def test_pdf_character_limit_counts_only_emitted_separators(monkeypatch):
     monkeypatch.setattr(document_parser, "MAX_CHARS", length - 1)
     with pytest.raises(document_parser.DocumentError, match="document_text_limit"):
         document_parser.parse(data, "notice.pdf")
+
+
+# ─── Server-side request forgery ───
+# web_fetch runs in the backend process, next to Redis, PostgreSQL, the desktop
+# tunnels and the cloud metadata service. None of them may be read through it.
+
+@pytest.mark.parametrize("url", [
+    "http://127.0.0.1:8000/admin", "http://10.0.0.5/internal", "http://192.168.1.1/",
+    "http://100.100.100.200/latest/meta-data/", "http://169.254.169.254/latest/meta-data/",
+    "http://[::1]/", "http://[::ffff:127.0.0.1]/", "http://[fd00::1]/", "http://0.0.0.0/",
+    "http://localhost:6379/", "http://api.localhost/",
+])
+async def test_private_and_local_targets_are_refused_before_any_request(monkeypatch, url):
+    import httpx
+    sent = []
+    _transport(monkeypatch, lambda request: sent.append(request) or httpx.Response(200, text="secret"))
+    result = await web_fetch_tool.execute({"url": url}, ToolContext())
+    assert result.metadata["error"] is True and result.metadata["error_code"] == "private_address"
+    assert "secret" not in result.output and sent == []
+
+
+async def test_a_name_that_resolves_to_a_private_address_is_refused(monkeypatch):
+    import httpx
+    import core.public_address as public_address
+
+    async def resolve(host, port):
+        return ["93.184.216.34", "10.20.30.40"] if host == "mixed.example.test" else ["10.20.30.40"]
+    monkeypatch.setattr(public_address, "_resolve", resolve)
+    sent = []
+    _transport(monkeypatch, lambda request: sent.append(request) or httpx.Response(200, text="secret"))
+    for url in ("https://intranet.example.test/", "https://mixed.example.test/"):
+        result = await web_fetch_tool.execute({"url": url}, ToolContext())
+        assert result.metadata["error_code"] == "private_address"
+    assert sent == []
+
+
+@pytest.mark.parametrize("location", [
+    "http://127.0.0.1:8000/admin", "http://100.100.100.200/latest/meta-data/", "http://localhost/",
+])
+async def test_a_redirect_to_a_private_address_is_not_followed(monkeypatch, location):
+    import httpx
+    sent = []
+
+    def reply(request):
+        sent.append(str(request.url))
+        if request.url.host == "example.test":
+            return httpx.Response(302, headers={"Location": location})
+        return httpx.Response(200, text="secret")
+
+    _transport(monkeypatch, reply)
+    result = await _fetch()
+    assert result.metadata["error_code"] == "private_address" and "secret" not in result.output
+    assert sent == ["https://example.test/page"]
+
+
+async def test_redirect_hops_are_bounded(monkeypatch):
+    import httpx
+    from tool.builtin import web_fetch
+    sent = []
+
+    def reply(request):
+        sent.append(request)
+        return httpx.Response(302, headers={"Location": f"/hop{len(sent)}"})
+
+    _transport(monkeypatch, reply)
+    result = await _fetch()
+    assert result.metadata["error"] is True and "redirect" in result.output.lower()
+    assert len(sent) == web_fetch.MAX_REDIRECTS + 1
+
+
+def test_the_connected_address_is_checked_unless_a_proxy_carries_the_request(monkeypatch):
+    from tool.builtin import web_fetch
+
+    def response(peer):
+        stream = SimpleNamespace(get_extra_info=lambda name: peer if name == "server_addr" else None)
+        return SimpleNamespace(extensions={"network_stream": stream})
+
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
+                 "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    # A public name that re-resolved to a private address after the check.
+    assert not web_fetch._peer_is_public(response(("10.0.0.7", 443)), "https://example.test/")
+    assert not web_fetch._peer_is_public(response(("::ffff:127.0.0.1", 443, 0, 0)), "https://example.test/")
+    assert web_fetch._peer_is_public(response(("93.184.216.34", 443)), "https://example.test/")
+    assert web_fetch._peer_is_public(SimpleNamespace(extensions={}), "https://example.test/")
+    # Through an environment proxy the peer is the proxy; the URL itself was checked already.
+    monkeypatch.setenv("HTTPS_PROXY", "http://10.0.0.2:3128")
+    assert web_fetch._peer_is_public(response(("10.0.0.2", 3128)), "https://example.test/")
+    monkeypatch.setenv("NO_PROXY", "example.test")
+    assert not web_fetch._peer_is_public(response(("10.0.0.7", 443)), "https://example.test/")

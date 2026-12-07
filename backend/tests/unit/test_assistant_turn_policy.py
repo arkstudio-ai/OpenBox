@@ -27,7 +27,6 @@ def _agent_run(*, kind="normal", agent="build"):
     r.kind_policy = session_kind(r.session)
     r.main_budget = None
     r.last_user = SimpleNamespace(id="message-1", agent=agent, model=None)
-    r.retry_choice = {}
     r.config = _loop_config()
     r.session_model_id = r.config.model
     r.step_request.compaction_pending = None

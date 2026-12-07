@@ -475,7 +475,8 @@ def test_suggestions_are_never_replayed_into_main_model():
     assert "Final answer" in replay and "context_summary" not in replay and "精简开头" not in replay
 
 
-@pytest.mark.parametrize(("choice", "expected"), [("", "low"), ("medium", "medium"), ("off", "low")])
+# The product chat route offers only "medium", so an unsupported choice falls back to it.
+@pytest.mark.parametrize(("choice", "expected"), [("", "medium"), ("medium", "medium"), ("off", "medium")])
 async def test_auxiliary_effort_is_supported_and_independent_of_deep_chat(chat, monkeypatch, choice, expected):
     monkeypatch.setattr(suggestions, "get_config", lambda: OpenBoxConfig(suggestion_variant=choice))
     await suggestions.generate_suggestions(chat[2], await completed(chat), "openai/gpt-6.2-sol")

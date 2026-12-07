@@ -693,11 +693,20 @@ def artwork_language(form: dict, lang: str | None) -> video_language.Language:
     return video_language.for_form({"reference_copy": approved_copy, "brief": form.get("brief")}, lang)
 
 
-def artwork_instruction(entry: str, form: dict, app_language: str | None = None) -> str:
+def artwork_instruction(entry: str, form: dict, app_language: str | None = None, *,
+                        language_in_step: bool = False) -> str:
+    """The artwork language direction.
+
+    ``language_in_step``: the caller puts this text in the system role and the
+    form's language name (free text the owner or the model typed) in the step's
+    input, so an unrecognized name is referred to rather than quoted here.
+    """
     if "output_language" in form:
         name = video_language.task_output_name(form, app_language)
         language = video_language.recognition_hint(name)
-        label = _ARTWORK_NAMES.get(language) or json.dumps(name, ensure_ascii=False)
+        label = _ARTWORK_NAMES.get(language) or (
+            'the language named by the "language" field of the JSON in this step\'s input' if language_in_step
+            else json.dumps(name, ensure_ascii=False))
     else:
         language = (form.get("run") or {}).get("artwork_language", "zh")
         label = _ARTWORK_NAMES[language]

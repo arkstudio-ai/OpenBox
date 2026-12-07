@@ -44,8 +44,10 @@ def endless_provider(monkeypatch, processor) -> asyncio.Event:
 
 async def test_parent_revoked_by_another_worker_stops_its_subagent_within_the_bound(
         state, loop_harness, monkeypatch):
-    from core.config import get_config, ProviderConfig
+    from core.config import PRODUCT_CHAT_MODEL, get_config, ProviderConfig
     config = get_config().model_copy(deep=True)
+    # Every Task child runs on the product chat model; the deployment offers it.
+    config.model = PRODUCT_CHAT_MODEL
     config.provider["openai"] = ProviderConfig(api_key="test-key", base_url="https://provider.invalid/v1")
     monkeypatch.setattr("core.config.get_config", lambda: config)
     from session.session import create_assistant_message, create_user_message, save_part, update_part_data

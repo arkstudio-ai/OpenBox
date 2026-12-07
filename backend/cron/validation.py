@@ -177,19 +177,16 @@ def check_webhook_url(url: str) -> None:
         except OSError:
             return  # unresolvable now; delivery will fail harmlessly later
 
+    from core.public_address import is_public_address
+
     for addr in candidates:
         try:
-            ip = ipaddress.ip_address(addr)
+            ipaddress.ip_address(addr)
         except ValueError:
             continue
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_reserved
-            or ip.is_multicast
-            or ip.is_unspecified
-        ):
+        # Only globally routable unicast: this also refuses the 100.64.0.0/10
+        # shared range that holds the cloud metadata service (100.100.100.200).
+        if not is_public_address(addr):
             raise ValueError(
                 "Webhook URL resolves to a private or local address, which is not allowed"
             )

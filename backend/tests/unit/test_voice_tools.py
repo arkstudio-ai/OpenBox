@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from assistant.service import ensure_main_session
+from core.config import PRODUCT_CHAT_MODEL
 from db.base import get_db_session
 from db.models.voice import VoiceCall
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
@@ -79,13 +80,14 @@ async def test_voice_and_assistant_read_current_model_catalogue_after_removal(mo
         {"id": "openai/qwen3.8-flash", "name": "Qwen3.8 Flash", "vision": True}])
     monkeypatch.setattr("core.config.get_config", lambda: config)
     scope = scope_of(owner, workspace, main.id)
-    assert len((await tools.run("models_available", scope, "{}"))["chat"]) == 2
+    # Chat offers only the pinned product route, whatever else the catalogue declares.
+    assert [row["id"] for row in (await tools.run("models_available", scope, "{}"))["chat"]] == [PRODUCT_CHAT_MODEL]
     config.models = [row for row in config.models if row.id == config.model]
     spoken = await tools.run("models_available", scope, "{}")
     assert [{k: v for k, v in row.items() if k != "name"} for row in spoken["chat"]] == [
         {k: v for k, v in row.items() if k != "name"} for row in catalogue()["chat"]]
     assert spoken["chat"][0]["name"] == "其他任务档位"
-    assert [row["id"] for row in spoken["chat"]] == [config.model]
+    assert [row["id"] for row in spoken["chat"]] == [PRODUCT_CHAT_MODEL]
 
 
 async def test_voice_summary_never_calls_a_removed_model(monkeypatch):
@@ -94,7 +96,8 @@ async def test_voice_summary_never_calls_a_removed_model(monkeypatch):
                            voice={"summary_model": "openai/gpt-5.6-luna"})
     monkeypatch.setattr("core.config.get_config", lambda: config)
     async def complete(model, *args):
-        assert model == "openai/qwen3.8-flash"
+        # Summaries use the product chat model, never the removed summary_model.
+        assert model == PRODUCT_CHAT_MODEL
         return "聊了水果店的招聘海报。"
     monkeypatch.setattr(summary, "complete", complete)
     assert await summary.summarize("用户：这是水果店的招聘海报。") == "聊了水果店的招聘海报。"

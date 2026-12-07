@@ -115,18 +115,15 @@ class UsageMeter:
             workspace_id = session.workspace_id  # never an HTTP workspace header
             partner_pricing = None
             is_partner = bool(getattr(session, "api_key_id", None))
+            partner_descendant = False
             meter = meter_for_usage(kind, partner=is_partner)
             if meter == GPT:
-                from billing.partner import is_partner_marketing_run, uses_partner_analysis_meter
+                from billing.partner import spends_partner_credits
 
-                # A scheduled partner marketing turn must reach its tools even
-                # without consumer GPT quota. Its own usage keeps platform pricing.
-                partner_meter = (
-                    await uses_partner_analysis_meter(db, session) if kind == "video_analyze"
-                    else await is_partner_marketing_run(db, session)
-                )
-                if partner_meter:
-                    meter = VIDEO
+                # Task and scheduled sessions under /v1 keep spending credits
+                # at platform prices, as they did before the GPT allowance.
+                if await spends_partner_credits(db, session):
+                    meter, partner_descendant = VIDEO, True
             if is_partner:
                 from billing import partner as partner_mod
                 tariff, _revision = await partner_mod.tariff_for_workspace(workspace_id)
@@ -137,7 +134,7 @@ class UsageMeter:
             if meter == VIDEO:
                 from billing.subscriptions import ensure_period_allowance
                 account = await lock_balance(db, workspace_id)
-                await ensure_period_allowance(db, account, started, legacy_partner_weekly=is_partner)
+                await ensure_period_allowance(db, account, started, legacy_partner_weekly=is_partner or partner_descendant)
             preview = quote(model_id, {"input": 0, "output": 0}, at=started, rates=rates, meter=meter)
             if partner_pricing is not None:
                 from billing.partner import quote_llm

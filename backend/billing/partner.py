@@ -182,34 +182,17 @@ async def follows_partner_route(session) -> bool:
         return await is_partner_session(db, session.id, workspace_id=getattr(session, "workspace_id", None))
 
 
-async def is_partner_marketing_run(db, session) -> bool:
-    """Recognise scheduler-created marketing runs before their first model call."""
-    if session.kind != "cron" or not session.parent_id:
-        return False
-    from sqlalchemy import select
+async def spends_partner_credits(db, session) -> bool:
+    """A /v1 session, and each Task or scheduled session it starts, spends video credits.
 
-    from autopilot.template import is_marketing_template
-    from db.models.cron import CronJob, CronRun
-
-    template = await db.scalar(select(CronJob.template).join(CronRun, CronRun.job_id == CronJob.id).where(
-        CronJob.session_id == session.parent_id, CronJob.workspace_id == session.workspace_id,
-        CronJob.user_id == session.user_id, CronRun.user_id == session.user_id,
-        CronRun.temp_session_id == session.id,
-    ).limit(1))
-    return is_marketing_template(template) and await is_partner_session(
-        db, session.id, workspace_id=session.workspace_id,
-    )
-
-
-async def uses_partner_analysis_meter(db, session) -> bool:
-    """Use the video meter for partner analysis and live trends, including scheduled runs."""
+    Descendants have no API key of their own. Without this they would draw on
+    the consumer GPT allowance, which a partner workspace does not hold.
+    """
     if session is None:
         return False
     if session.api_key_id:
         return True
-    return session.kind == "cron" and bool(session.parent_id) and await is_partner_session(
-        db, session.id, workspace_id=session.workspace_id,
-    )
+    return bool(session.parent_id) and await is_partner_session(db, session.id, workspace_id=session.workspace_id)
 
 
 async def context_for_session(session_id: str | None) -> PartnerContext | None:

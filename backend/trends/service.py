@@ -273,7 +273,7 @@ async def _collect(caller: Caller, source: HotSource, brd, window: int, category
     from billing.denomination import video_ratio
     from billing.gpt_quota import require_gpt_start
     from billing.media import quote_hot_trends, settle_hot_trends
-    from billing.partner import uses_partner_analysis_meter
+    from billing.partner import spends_partner_credits
     from billing.service import billing_mode, precheck_balance
     from db.models.session import Session
 
@@ -284,7 +284,7 @@ async def _collect(caller: Caller, source: HotSource, brd, window: int, category
         async with get_db_session() as db:
             session = await db.get(Session, caller.session_id) if caller.session_id else None
             if session is not None and session.workspace_id == caller.workspace_id:
-                partner = await uses_partner_analysis_meter(db, session)
+                partner = await spends_partner_credits(db, session)
                 direct = bool(session.api_key_id)
             if mode == "enforce" and not partner:
                 await require_gpt_start(db, caller.session_id, caller.workspace_id, caller.user_id, _now())

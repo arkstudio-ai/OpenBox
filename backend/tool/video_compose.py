@@ -600,7 +600,7 @@ async def _execute_job_action(args: VideoComposeArgs, ctx: ToolContext) -> ToolR
 
     if args.action == "cancel":
         if job.status in _TERMINAL:
-            return ToolResult(title="Composition already finished", output="\n".join(vp._job_lines(job, asset)),
+            return ToolResult(title="Composition already finished", output="\n".join(await vp._tool_job_lines(job, ctx, asset)),
                               metadata={"job_id": job.id, "status": job.status})
         # IMS has no cancel for producing jobs; the render may still complete
         # and land in OSS, but the job is closed and the asset stays hidden.
@@ -608,7 +608,7 @@ async def _execute_job_action(args: VideoComposeArgs, ctx: ToolContext) -> ToolR
                              error="cancelled locally; IMS cannot cancel a running composition")
         await vp._mark_asset(job.output_asset_id, status="failed")
         job = await vp._owned_job(job.id, ctx, KIND)
-        return ToolResult(title="Composition cancelled", output="\n".join(vp._job_lines(job)))
+        return ToolResult(title="Composition cancelled", output="\n".join(await vp._tool_job_lines(job, ctx)))
 
     is_wait = args.action == "wait"
     from core.config import get_config
@@ -652,15 +652,32 @@ async def poll_compose_job(job):
         size = None
         watermark = getattr(asset, "watermark", None)
         if watermark and asset.status != "ready":
-            from assets.watermark import publish_video
+            from assets.watermark import publish_video, requires_delivery_watermark
             from core.config import get_config
+            from db.base import get_db_session
 
             try:
-                size = await publish_video(get_oss(), watermark, get_config().video_generation.max_provider_output_bytes)
+                async with get_db_session() as db:
+                    needs_mark = await requires_delivery_watermark(db, asset.workspace_id, job.session_id)
+                oss = get_oss()
+                if not needs_mark:
+                    copied = await oss.copy(watermark["original_key"], asset.oss_key)
+                    if not copied or not copied.get("size"):
+                        raise RuntimeError("Composition output was not copied")
+                    size = copied["size"]
+                else:
+                    size = await publish_video(oss, watermark, get_config().video_generation.max_provider_output_bytes)
             except Exception as exc:
                 log.warning("compose %s: delivery watermark pending (%s)", job.id, type(exc).__name__)
                 return job
-            await vp._mark_asset(asset.id, status="ready", size=size, expected_key=asset.oss_key)
+            delivered = await vp._mark_asset(asset.id, status="ready", size=size, expected_key=asset.oss_key,
+                                             clear_watermark=not needs_mark)
+            if delivered and not needs_mark:
+                try:
+                    if not await oss.delete(watermark["original_key"]):
+                        log.warning("compose %s: original cleanup was declined", job.id)
+                except Exception as exc:
+                    log.warning("compose %s: original cleanup failed (%s)", job.id, type(exc).__name__)
         elif asset and not watermark:
             try:
                 head = await get_oss().head(asset.oss_key)
@@ -739,7 +756,7 @@ async def _status_result(job, asset, ctx: ToolContext, *, is_wait: bool, args: V
     from core.config import get_config
 
     interval = round(float(get_config().video_compose.poll_interval_seconds))
-    lines = vp._job_lines(job, asset, retry_after=interval)
+    lines = await vp._tool_job_lines(job, ctx, asset, retry_after=interval)
     duration = (job.request_data or {}).get("duration_sec")
     if duration is not None:
         lines.append(f"duration_sec={duration}")
@@ -749,12 +766,6 @@ async def _status_result(job, asset, ctx: ToolContext, *, is_wait: bool, args: V
     if workspace_path:
         lines.append(f"workspace_path={workspace_path}")
     if job.status == "completed":
-        credits = (job.result_data or {}).get("credits")
-        if credits is not None:
-            from billing.media import billing_status_lines
-
-            lines.append(f"credits={credits}")
-            lines += billing_status_lines()
         lines.append("handoff_instruction=deliver with the attached final-video card; to show it again later call video_generate action=attach with asset_id; never write a link")
     lines.extend(extra or [])
     version = vp._job_snapshot_version(job)

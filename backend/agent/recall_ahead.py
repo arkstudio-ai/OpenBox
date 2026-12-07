@@ -112,6 +112,9 @@ def start(lease, batch) -> None:
 
 
 async def _recall_claimed(entry: _Early, lease, message_id: str) -> dict[str, Any] | None:
+    from agent.agent import get_agent
+    from agent.model_resolve import resolve_partner_turn
+    from billing.partner import follows_partner_route
     from core.config import PRODUCT_CHAT_MODEL, get_config
     from db.base import get_db_session
     from db.models.session import Session
@@ -135,8 +138,14 @@ async def _recall_claimed(entry: _Early, lease, message_id: str) -> dict[str, An
     user_message = next((message for message in history if message.id == message_id), None)
     if user_message is None:
         return None
+    model_id = PRODUCT_CHAT_MODEL
+    if await follows_partner_route(session):
+        parent_model, parent_variant = resolve_partner_turn(session.model, session.variant, config)
+        agent = get_agent(getattr(user_message, "agent", None) or session.agent)
+        model_id, _ = resolve_partner_turn(user_message.model or parent_model, user_message.variant or parent_variant,
+                                           config, agent_model=agent.model)
     entry.inputs = recall_inputs(session, user_message, history, user_id=user_id,
-        assistant_scope=assistant_scope, run_id=lease.run_id, model_id=PRODUCT_CHAT_MODEL)
+                                assistant_scope=assistant_scope, run_id=lease.run_id, model_id=model_id)
     return await recall(entry.inputs, session_id=lease.session_id, turn_id=message_id, config=config.memory)
 
 

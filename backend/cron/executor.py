@@ -378,7 +378,10 @@ async def _generate_summary(messages, job: dict) -> str:
     )
     llm_messages.append({"role": "user", "content": prompt})
 
-    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+    from agent.model_resolve import resolve_partner_turn
+    from billing.partner import follows_partner_route
+    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, get_config
+    from session.session import get_session
 
     summary = ""
     try:
@@ -387,16 +390,21 @@ async def _generate_summary(messages, job: dict) -> str:
         # Same shape as compaction's summarizer call: a bare context is enough
         # for a tool-less LLM turn. (This call used to omit ctx entirely, so
         # summary generation had never actually succeeded.)
-        ctx = ToolContext(session_id=job["session_id"], user_id=job["user_id"])
+        session = await get_session(job["session_id"], user_id=job["user_id"])
+        partner = await follows_partner_route(session)
+        model_id, variant = PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+        if partner:
+            model_id, variant = resolve_partner_turn(job.get("model"), None, get_config(), context="scheduled summary")
+        ctx = ToolContext(session_id=job["session_id"], user_id=job["user_id"], partner_session=partner)
         async for event in stream_llm(
             agent_def=None,
             system=[],
             messages=llm_messages,
             tools={},
-            model_id=PRODUCT_CHAT_MODEL,
+            model_id=model_id,
             ctx=ctx,
             billing_kind="cron_summary",
-            variant=PRODUCT_CHAT_VARIANT,
+            variant=variant,
         ):
             if event["type"] == "text_delta":
                 summary += event["text"]
@@ -424,16 +432,20 @@ async def _update_summary_cache(job_id: str, summary: str, msg_id: str | None) -
 
 async def _create_temp_session(job: dict, locale: str = "zh-CN") -> str:
     """Create a temporary session for cron execution."""
-    from session.session import create_session
+    from agent.model_resolve import resolve_partner_turn
+    from billing.partner import follows_partner_route
+    from session.session import create_session, get_session
     from core.config import get_config
 
     # Resolve model: job override > notify session model > config default
     model = job.get("model") or ""
-    if not model and job.get("session_id"):
-        from session.session import get_session
+    if job.get("session_id"):
         main_session = await get_session(job["session_id"], user_id=job["user_id"])
-        if main_session and main_session.model:
-            model = main_session.model
+        if main_session and not model:
+            if await follows_partner_route(main_session):
+                model, _ = resolve_partner_turn(main_session.model, main_session.variant, get_config())
+            else:
+                model = main_session.model
     if not model:
         config = get_config()
         model = config.model or ""

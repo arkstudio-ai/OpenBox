@@ -630,7 +630,7 @@ async def _create_pending_job(
     reserve_output: bool = True,
 ) -> tuple[Any, Any, bool]:
     """Reserve job+asset before a paid/remote call; return existing on a race."""
-    from assets.watermark import delivery_link, has_paid
+    from assets.watermark import delivery_link, requires_delivery_watermark
     from core.identifier import ascending
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
@@ -713,7 +713,8 @@ async def _create_pending_job(
     async with get_db_session() as db:
         project_id = ctx.project_id or await _session_project(db, ctx.session_id, ctx.user_id)
         watermark = None
-        if ctx.workspace_id and output_mime == "video/mp4" and not transient and not await has_paid(db, ctx.workspace_id):
+        if (output_mime == "video/mp4" and not transient
+                and await requires_delivery_watermark(db, ctx.workspace_id, ctx.session_id)):
             watermark = delivery_link(ctx.workspace_id, asset_id, key)
         if kind == "segment":
             from video import shot_review
@@ -949,28 +950,30 @@ async def _close_refused_submit(job_id: str, exc: BaseException, *, status: str 
 
 
 async def _mark_asset(asset_id: str | None, *, status: str, size: int | None = None,
-                      expected_key: str | None = None) -> None:
+                      expected_key: str | None = None, clear_watermark: bool = False) -> bool:
     if not asset_id:
-        return
+        return False
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
 
     values: dict[str, Any] = {"status": status}
     if size is not None:
         values["size"] = size
+    if clear_watermark:
+        values["watermark"] = None
     scope = [FileAsset.id == asset_id]
     if expected_key is not None:
         scope.extend((FileAsset.oss_key == expected_key, FileAsset.is_deleted.is_(False)))
     from trajectory import enabled
     if status != "ready" or not enabled():
         async with get_db_session() as db:
-            await db.execute(update(FileAsset).where(*scope).values(**values))
-        return
+            result = await db.execute(update(FileAsset).where(*scope).values(**values))
+        return result.rowcount == 1
     from trajectory.artifacts import capture_asset_in_tx
     async with get_db_session() as db:
         asset = await db.scalar(select(FileAsset).where(*scope).with_for_update())
         if asset is None or asset.is_deleted:
-            return
+            return False
         for key, value in values.items():
             setattr(asset, key, value)
         # The immutable job->output_asset relation supplies the original
@@ -981,6 +984,7 @@ async def _mark_asset(asset_id: str | None, *, status: str, size: int | None = N
         if job is not None:
             trace = await record_job_in_tx(db, job)
             await capture_asset_in_tx(db, trace, asset)
+    return True
 
 
 async def _attach_completed(job, ctx: ToolContext, *, claimed_as: str | None = None) -> bool:
@@ -1508,7 +1512,7 @@ async def _finalize_segment(
             raise RuntimeError("ComfyUI returned an invalid private output URL")
     elif not source_url.startswith("https://"):
         raise RuntimeError("provider marked the task completed without a video URL")
-    from assets.watermark import publish_video
+    from assets.watermark import publish_video, requires_delivery_watermark
     from core.oss import get_oss
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
@@ -1530,6 +1534,9 @@ async def _finalize_segment(
             return stored
         if transfer.retry_after(stored, now):
             return stored
+        if asset and asset.watermark and not await requires_delivery_watermark(db, asset.workspace_id, stored.session_id):
+            # The delivery exemption can change before a pending segment is recovered.
+            asset.watermark = None
         attempt = transfer.begin(result_data, now)
         result_data = {**result_data, "provider_status": data.get("status"), "transfer": attempt}
         stored.status, stored.result_data, stored.updated_at = "finalizing", result_data, now
@@ -1615,6 +1622,7 @@ def _job_lines(
     *,
     queue_position: int | None = None,
     retry_after: int | None = 5,
+    credits: str | None = None,
 ) -> list[str]:
     lines = [f"job_id={job.id}", f"status={job.status}", *_reuse_origin_lines(job)]
     roles = (getattr(job, "request_data", None) or {}).get("roles")
@@ -1667,7 +1675,6 @@ def _job_lines(
                 "handoff_instruction=use the attached final-video card or "
                 "action=attach; never construct a markdown URL from path or asset_id"
             )
-    credits = (job.result_data or {}).get("credits") if isinstance(getattr(job, "result_data", None), dict) else None
     if credits is not None and job.status == "completed":
         from billing.media import billing_status_lines
 
@@ -1688,6 +1695,21 @@ def _job_lines(
             ]
         )
     return lines
+
+
+async def _tool_job_lines(job, ctx: ToolContext, asset=None, *, retry_after: int | None = 5) -> list[str]:
+    from billing.denomination import ONE, present_tool_credits, snapshot_ratio
+
+    result = getattr(job, "result_data", None) or {}
+    if job.status != "completed" or result.get("credits") is None:
+        return _job_lines(job, asset, retry_after=retry_after)
+    prefix = "compose" if getattr(job, "kind", None) == "compose" else "generate"
+    quote = (job.request_data or {}).get("billing_quote") or {}
+    credits = await present_tool_credits(
+        result["credits"], ctx.session_id, usage_key=f"{prefix}:{job.id}",
+        recorded_ratio=snapshot_ratio(quote.get("snapshot")) if quote else ONE,
+    )
+    return _job_lines(job, asset, retry_after=retry_after, credits=credits)
 
 
 def _job_snapshot_version(job) -> int:
@@ -2112,11 +2134,11 @@ async def _resolve_open_submission(
     )
     watermark = settings.default_watermark if args.watermark is None else args.watermark
     if watermark and ctx.workspace_id:
-        from assets.watermark import has_paid
+        from assets.watermark import requires_delivery_watermark
         from db.base import get_db_session
 
         async with get_db_session() as db:
-            watermark = await has_paid(db, ctx.workspace_id)
+            watermark = not await requires_delivery_watermark(db, ctx.workspace_id, ctx.session_id)
     run = ((getattr(session_row, "light_production", None) or {}).get("run") or {}) if getattr(ctx, "guided_video_render", False) else {}
     output_language = getattr(ctx, "production_output_language", "") or run.get("output_language")
     channel = getattr(declared, "channel", "")
@@ -3268,7 +3290,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             if not created:
                 if job.status == "completed":
                     await _attach_completed(job, ctx)
-                lines = _job_lines(job, asset)
+                lines = await _tool_job_lines(job, ctx, asset)
                 ambiguous_submit = job.status == "submitting" and not job.provider_task_id
                 if ambiguous_submit:
                     lines.extend(
@@ -3432,7 +3454,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             elif state in {"failed", "cancelled"}:
                 await _mark_asset(job.output_asset_id, status="failed")
                 job = await _owned_job(job.id, ctx, "segment")
-            lines = _job_lines(job, asset)
+            lines = await _tool_job_lines(job, ctx, asset)
             if video_ready.managed(job) and job.status not in _SEGMENT_TERMINAL:
                 video_ready.watch(job)
                 if not (job.request_data or {}).get("background_review"):
@@ -3510,7 +3532,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                                 if current.status == "completed"
                                 else "Video generation accepted; reconciliation pending"
                             ),
-                            output="\n".join(_job_lines(current, current_asset)),
+                            output="\n".join(await _tool_job_lines(current, ctx, current_asset)),
                             metadata={
                                 "job_id": current.id,
                                 "status": current.status,
@@ -3575,7 +3597,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         asset = await _job_asset(job)
         return ToolResult(
             title="Video generation already finished",
-            output="\n".join(_job_lines(job, asset)),
+            output="\n".join(await _tool_job_lines(job, ctx, asset)),
             metadata={"job_id": job.id, "status": job.status},
         )
     if args.action == "cancel" and job.status == "finalizing":
@@ -3639,7 +3661,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         )
         await _mark_asset(job.output_asset_id, status="failed")
         job = await _owned_job(job.id, ctx, "segment")
-        return ToolResult(title="Video generation cancelled", output="\n".join(_job_lines(job)))
+        return ToolResult(title="Video generation cancelled", output="\n".join(await _tool_job_lines(job, ctx)))
 
     is_wait = args.action == "wait"
     deadline = asyncio.get_running_loop().time() + (args.wait_seconds if is_wait else 0)
@@ -3781,7 +3803,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         )
     transfer_delay = transfer.retry_after(job)
     retry_delay = transfer_delay or round(poll_interval_seconds)
-    lines = _job_lines(job, asset, retry_after=retry_delay)
+    lines = await _tool_job_lines(job, ctx, asset, retry_after=retry_delay)
     if workspace_path:
         lines.append(f"workspace_path={workspace_path}")
     version = _job_snapshot_version(job)
@@ -3864,7 +3886,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
     )
 
 
-def _transcription_lines(job) -> list[str]:
+def _transcription_lines(job, *, credits: str | None = None) -> list[str]:
     lines = [f"job_id={job.id}", f"status={job.status}"]
     result = job.result_data or {}
     transcript = result.get("transcript") if isinstance(result.get("transcript"), dict) else {}
@@ -3875,10 +3897,10 @@ def _transcription_lines(job) -> list[str]:
         for field in ("sentences", "words"):
             if transcript.get(field):
                 lines.append(field + "=" + json.dumps(transcript[field], ensure_ascii=False))
-    if result.get("credits") is not None:
+    if credits is not None:
         from billing.media import billing_status_lines
 
-        lines.append(f"credits={result['credits']}")
+        lines.append(f"credits={credits}")
         lines += billing_status_lines()
     source = (job.request_data or {}).get("source_asset_id")
     if source:
@@ -3886,6 +3908,14 @@ def _transcription_lines(job) -> list[str]:
     if job.error:
         lines.append(f"error={job.error}")
     return lines
+
+
+async def _tool_transcription_lines(job, ctx: ToolContext) -> list[str]:
+    from billing.denomination import ONE, present_tool_credits
+
+    credits = await present_tool_credits((job.result_data or {}).get("credits"), ctx.session_id,
+                                        usage_key=f"transcribe:{job.id}", recorded_ratio=ONE)
+    return _transcription_lines(job, credits=credits)
 
 
 async def _speech_language(explicit: str | None, user_id: str | None) -> str:
@@ -3953,7 +3983,7 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
             if not created:
                 return ToolResult(
                     title="Existing transcription job",
-                    output="\n".join(_transcription_lines(job)),
+                    output="\n".join(await _tool_transcription_lines(job, ctx)),
                     metadata={"job_id": job.id, "status": job.status, "idempotent_reuse": True},
                 )
             await ctx.update_output("Transcribing the audio…")
@@ -3987,7 +4017,7 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
             job = await _owned_job(job.id, ctx, "stt")
             return ToolResult(
                 title="Transcription ready",
-                output="\n".join(_transcription_lines(job)),
+                output="\n".join(await _tool_transcription_lines(job, ctx)),
                 metadata={
                     "job_id": job.id,
                     "status": job.status,
@@ -4017,7 +4047,7 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
     if args.action == "cancel":
         if job.status in {"completed", "failed", "cancelled"}:
             return ToolResult(
-                title="Nothing to cancel", output="\n".join(_transcription_lines(job))
+                title="Nothing to cancel", output="\n".join(await _tool_transcription_lines(job, ctx))
             )
         await _update_job(
             job.id,
@@ -4026,7 +4056,7 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
             completed_at=datetime.now(timezone.utc),
         )
         job = await _owned_job(job.id, ctx, "stt")
-        return ToolResult(title="Transcription cancelled", output="\n".join(_transcription_lines(job)))
+        return ToolResult(title="Transcription cancelled", output="\n".join(await _tool_transcription_lines(job, ctx)))
 
     if args.action == "retry":
         if job.status != "failed":
@@ -4072,7 +4102,7 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
     # poll — an in-flight row means another turn is mid-call.
     return ToolResult(
         title=("Transcription ready" if job.status == "completed" else "Transcription status"),
-        output="\n".join(_transcription_lines(job)),
+        output="\n".join(await _tool_transcription_lines(job, ctx)),
         metadata={"job_id": job.id, "status": job.status},
     )
 

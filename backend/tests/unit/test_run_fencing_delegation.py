@@ -15,6 +15,7 @@ from db.models.cron import CronRun
 from db.models.message import Message
 from db.models.part import Part
 from db.models.question import SessionExecution
+from db.models.session import Session
 from models.message import ToolPartData, ToolStatus
 from question import runtime
 from tests.unit.test_durable_questions import read, state  # noqa: F401
@@ -40,6 +41,92 @@ def endless_provider(monkeypatch, processor) -> asyncio.Event:
         yield {}
     monkeypatch.setattr(processor, "stream_llm", stream)
     return started
+
+
+@pytest.mark.parametrize("partner", [True, False])
+async def test_child_delivery_and_provider_follow_the_parent_route(state, loop_harness, monkeypatch, partner):
+    from agent import driver
+    from agent.subagent_authority import compose_subagent_authority
+    from billing.partner import context_for_session, is_partner_session
+    from core.config import OpenBoxConfig, PRODUCT_CHAT_MODEL
+    from permission.permission import Rule
+    from session.session import create_assistant_message, create_user_message, save_part
+    from tests.unit.test_delivery_watermark import Oss
+    from tool import task, video_production as vp
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    legacy_model = "openai/gpt-5.6-luna"
+    config = OpenBoxConfig(model=legacy_model, models=[{"id": legacy_model}, {"id": PRODUCT_CHAT_MODEL}],
+                           provider={"openai": {"api_key": "fixture", "base_url": "https://provider.invalid/v1",
+                               "subagent_capabilities": ["model", "reasoning", "tool_filter"],
+                               "subagent_reasoning_variants": ["high"]}})
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    oss = Oss()
+    monkeypatch.setattr("core.oss.get_oss", lambda: oss)
+    monkeypatch.setenv("BILLING_MODE", "shadow")
+    async with database.get_db_session() as db:
+        source = await db.get(Session, "s1")
+        source.model = legacy_model
+        if partner:
+            source.api_key_id = "partner-fixture"
+    await add_session("ordinary-fork", parent_id="s1")
+    async with database.get_db_session() as db:
+        assert not await is_partner_session(db, "ordinary-fork")
+
+    requests = []
+
+    async def provider(**kwargs):
+        requests.append((kwargs["model_id"], kwargs["variant"], kwargs["ctx"].partner_session))
+        yield {"type": "text_delta", "text": "Completed the child task."}
+        yield {"type": "finish", "reason": "stop", "usage": {"input": 10, "output": 2}}
+
+    monkeypatch.setattr(loop_harness.processor, "stream_llm", provider)
+    prompt = await create_user_message("s1", "Delegate the work", user_id="u1")
+    lease = await driver.reserve_run("s1", "u1", trigger_message_id=prompt.id)
+    parent = await runtime.start_run("s1", "u1", driver_lease=lease)
+    token = driver.bind_current_lease(lease)
+    try:
+        with acting_as(parent):
+            assistant = await create_assistant_message("s1", prompt.id, user_id="u1")
+            card = ToolPartData(tool="task", status=ToolStatus.RUNNING, input={}, call_id="delegate",
+                                session_id="s1", message_id=assistant.id)
+            await save_part(card, is_new=True, user_id="u1")
+            ctx = ToolContext(session_id="s1", user_id="u1", workspace_id="w1", message_id=assistant.id,
+                              part_id=card.id, run_id=lease.run_id, run_generation=lease.generation)
+            ctx._subagent_authority_snapshot = compose_subagent_authority(
+                tool_ids=("task",), permission_rules=[Rule(permission="*", pattern="*", action="allow")], guard_rules=(),
+            ).to_json()
+            result = await task.execute(task.TaskArgs(description="Delegate", prompt="Produce a video", reasoning="high"), ctx)
+            child_id = result.metadata["child_session_id"]
+    finally:
+        driver.reset_current_lease(token)
+        await lease.release()
+    expected = (legacy_model, "high", True) if partner else (PRODUCT_CHAT_MODEL, "medium", False)
+    assert requests == [expected]
+    assert await context_for_session(child_id) is None
+
+    async def transfer(_url, store, key, _limit):
+        return await store.upload(key, "video/mp4", b"original")
+
+    async def publish(store, link, _limit):
+        return await store.upload(link["preview_key"], "video/mp4", b"watermarked")
+
+    publisher = AsyncMock(side_effect=publish)
+    monkeypatch.setattr(vp, "_copy_provider_video_to_oss", transfer)
+    monkeypatch.setattr("assets.watermark.publish_video", publisher)
+    child_ctx = ToolContext(session_id=child_id, user_id="u1", workspace_id="w1", message_id="video")
+    job, _, _ = await vp._create_pending_job(ctx=child_ctx, kind="segment", idempotency_key=uuid4().hex,
+                                            model="wan3.0-video", prompt=None, request_data={"duration": 5, "resolution": "720p"},
+                                            filename="test.mp4", request_hash=uuid4().hex)
+    await vp._update_job(job.id, status="queued")
+    completed = await vp._finalize_segment(job, {"video_url": "https://fixture.invalid/render.mp4"}, child_ctx,
+                                           SimpleNamespace(max_provider_output_bytes=4096))
+    asset = await vp._job_asset(completed)
+    assert completed.status == "completed" and asset.status == "ready"
+    assert bool(asset.watermark) is not partner
+    assert oss.objects[asset.oss_key] == (b"original" if partner else b"watermarked")
+    assert publisher.await_count == (0 if partner else 1)
 
 
 async def test_parent_revoked_by_another_worker_stops_its_subagent_within_the_bound(

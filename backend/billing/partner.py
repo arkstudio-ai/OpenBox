@@ -144,16 +144,42 @@ class PartnerContext:
 
 
 async def is_partner_session(db, session_id: str | None, *, workspace_id: str | None = None) -> bool:
-    """Identify a partner session by the stored API key association."""
+    """Identify delivery and model routes via a verified API-session lineage."""
     if not session_id:
         return False
-    from sqlalchemy import select
+    from sqlalchemy import and_, or_, select
+    from sqlalchemy.orm import aliased
     from db.models.session import Session
+    from db.models.subagent import SubagentDescriptor
 
-    query = select(Session.api_key_id).where(Session.id == session_id)
+    root = select(Session.id, Session.parent_id, Session.api_key_id, Session.workspace_id,
+                  Session.user_id, Session.kind).where(Session.id == session_id)
     if workspace_id is not None:
-        query = query.where(Session.workspace_id == workspace_id)
-    return bool(await db.scalar(query))
+        root = root.where(Session.workspace_id == workspace_id)
+    lineage = root.cte(recursive=True)
+    parent = aliased(Session)
+    edges = lineage.join(parent, and_(parent.id == lineage.c.parent_id,
+                                     parent.workspace_id == lineage.c.workspace_id,
+                                     parent.user_id == lineage.c.user_id))
+    edges = edges.outerjoin(SubagentDescriptor, and_(SubagentDescriptor.child_session_id == lineage.c.id,
+                                                    SubagentDescriptor.parent_session_id == parent.id,
+                                                    SubagentDescriptor.user_id == lineage.c.user_id))
+    # Normal conversation forks do not inherit the exemption. A persisted Task
+    # descriptor or a server-created cron session establishes the parent edge.
+    lineage = lineage.union(select(parent.id, parent.parent_id, parent.api_key_id, parent.workspace_id,
+                                   parent.user_id, parent.kind).select_from(edges).where(
+        or_(lineage.c.kind == "cron", SubagentDescriptor.id.is_not(None)),
+    ))
+    return bool(await db.scalar(select(lineage.c.api_key_id).where(lineage.c.api_key_id.is_not(None)).limit(1)))
+
+
+async def follows_partner_route(session) -> bool:
+    if session is None or not getattr(session, "parent_id", None):
+        return bool(getattr(session, "api_key_id", None))
+    from db.base import get_db_session
+
+    async with get_db_session() as db:
+        return await is_partner_session(db, session.id, workspace_id=getattr(session, "workspace_id", None))
 
 
 async def context_for_session(session_id: str | None) -> PartnerContext | None:

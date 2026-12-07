@@ -78,11 +78,11 @@ def rebase_video_quote(price, ratio: Decimal):
     return video_quote(replace(price, credits=amount), ratio)
 
 
-def check_deployment_denomination() -> None:
+def check_deployment_denomination(*, expected_ratio: int | None = None) -> None:
     from billing.plans import plan_catalog
     from billing.pricing import bundled_catalogue
 
-    installed_ratio = video_ratio(bundled_catalogue())
+    installed_ratio = read_ratio(expected_ratio) if expected_ratio is not None else video_ratio(bundled_catalogue())
     if video_ratio() != installed_ratio or read_ratio(plan_catalog().topup.credits_per_yuan) != installed_ratio:
         raise RuntimeError(
             f"Video balances use {installed_ratio} credits per CNY. Configure matching "

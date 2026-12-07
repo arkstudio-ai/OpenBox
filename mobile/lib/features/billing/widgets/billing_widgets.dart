@@ -120,7 +120,7 @@ class BillingErrorBar extends StatelessWidget {
   });
 
   final String label;
-  final VoidCallback onRetry;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
@@ -134,10 +134,11 @@ class BillingErrorBar extends StatelessWidget {
             style: TextStyle(fontSize: FontSizes.sm, color: tokens.danger),
           ),
         ),
-        TextButton(
-          onPressed: onRetry,
-          child: Text(i18n.t('billing:usage.retry')),
-        ),
+        if (onRetry != null)
+          TextButton(
+            onPressed: onRetry,
+            child: Text(i18n.t('billing:usage.retry')),
+          ),
       ],
     );
   }

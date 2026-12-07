@@ -104,6 +104,26 @@ async def test_refund_hand_calculations(payment_adapter, monkeypatch, days, vide
     }[expected]
 
 
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_refund_gpt_ratio_uses_catalog_only_when_weekly_snapshot_is_missing(payment_adapter, monkeypatch, legacy):
+    _, buyer, order, clock = await subscription_fixture(monkeypatch)
+    async with get_db_session() as db:
+        term = await db.get(BillingSubscription, order["id"])
+        snapshot = dict(term.plan)
+        if legacy:
+            snapshot.pop("gpt_weekly_allowance")
+        else:
+            snapshot["gpt_weekly_allowance"] = "0"
+        term.plan = snapshot
+    clock[0] += timedelta(minutes=1)
+    await usage(buyer["default_workspace_id"], gpt=Decimal(35), at=clock[0])
+    clock[0] += timedelta(minutes=1)
+    quote = await refunds.quote_refund(order["id"])
+    assert Decimal(quote["used_ratios"]["gpt"]) == (Decimal("0.5") if legacy else Decimal(0))
+    if legacy:
+        assert quote["refund_fen"] == 24_950
+
+
 async def test_quote_rejects_day_eight_and_topups_and_requires_admin(payment_adapter, monkeypatch):
     operator, buyer, order, clock = await subscription_fixture(monkeypatch)
     # The test's checkout timestamp is held by the subscription fixture.

@@ -59,7 +59,8 @@
   },
   "models": {
     "defaultAgent": "Agent mặc định",
-    "defaultAgentHint": "Cấu hình agent dùng cho cuộc trò chuyện mới."
+    "defaultAgentHint": "Cấu hình agent dùng cho cuộc trò chuyện mới.",
+    "saveFailed": "Không lưu được cài đặt này. Vui lòng thử lại."
   },
   "tools": {
     "skills": "Kỹ năng",
@@ -116,7 +117,6 @@
     "language": "Ngôn ngữ",
     "langZh": "Tiếng Trung",
     "langEn": "Tiếng Anh",
-    "langVi": "Tiếng Việt",
     "langVi": "Tiếng Việt",
     "current": "Hiện tại",
     "theme": "Chủ đề",

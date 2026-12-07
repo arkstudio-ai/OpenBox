@@ -4,10 +4,11 @@ from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, cast, func, or_, select
 
 from audit import record
 from auth.middleware import require_admin
+from billing.denomination import video_ratio
 from billing.plans import plan_catalog
 from billing.admin import (CreditGrant, SubscriptionGrant, SubscriptionChange,
                            SubscriptionCancel, manage_billing, subscription_record)
@@ -17,6 +18,7 @@ from billing.subscriptions import active_subscription, utc
 from billing.meter import VIDEO
 from db.base import get_db_session
 from db.models.billing import (
+    CREDITS,
     BillingSubscription,
     CreditBalance,
     CreditLedger,
@@ -404,14 +406,18 @@ async def get_workspace_billing(
         )).all()
         usage = (await db.execute(
             select(
+                UsageEvent.meter,
                 UsageEvent.status,
                 func.count(),
                 func.coalesce(func.sum(UsageEvent.total_tokens), 0),
-                func.coalesce(func.sum(UsageEvent.credits), 0),
+                func.coalesce(func.sum(cast(case(
+                    (UsageEvent.meter == VIDEO, UsageEvent.credits * video_ratio() / UsageEvent.credits_per_cny),
+                    else_=UsageEvent.credits,
+                ), CREDITS)), 0),
             )
             .where(UsageEvent.workspace_id == workspace_id, UsageEvent.created_at >= since)
-            .group_by(UsageEvent.status)
-            .order_by(UsageEvent.status)
+            .group_by(UsageEvent.meter, UsageEvent.status)
+            .order_by(UsageEvent.meter, UsageEvent.status)
         )).all()
     catalog = plan_catalog()
     result = {
@@ -453,12 +459,13 @@ async def get_workspace_billing(
             "days": USAGE_WINDOW_DAYS,
             "items": [
                 {
+                    "meter": meter,
                     "status": status,
                     "events": events,
                     "total_tokens": int(tokens or 0),
                     "credits": _amount(credits or 0),
                 }
-                for status, events, tokens, credits in usage
+                for meter, status, events, tokens, credits in usage
             ],
         },
     }

@@ -1,5 +1,6 @@
 """Prepare public deliverables while retaining their server-only originals."""
 import asyncio
+from collections.abc import Awaitable, Callable
 import io
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -92,7 +93,7 @@ async def _encode_video(source: Path, destination: Path) -> None:
         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
     )
     try:
-        await asyncio.wait_for(process.wait(), timeout=300)
+        await process.wait()
     finally:
         if process.returncode is None:
             process.kill()
@@ -101,23 +102,27 @@ async def _encode_video(source: Path, destination: Path) -> None:
         raise RuntimeError("Delivery video watermark encoding failed")
 
 
-async def publish_video(oss, link: dict, max_bytes: int) -> int:
+async def publish_video(oss, link: dict, max_bytes: int, *, processing_seconds: float = 360,
+                        begin: Callable[[], Awaitable[bool]] | None = None) -> int | None:
     async with _video_encoders:
-        with TemporaryDirectory(prefix="bossip-delivery-") as directory:
-            source = Path(directory) / "original.mp4"
-            output = Path(directory) / "marked.mp4"
-            total = 0
-            with source.open("wb") as file:
-                async for chunk in oss.get_object_chunks(link["original_key"]):
-                    total += len(chunk)
-                    if total > max_bytes:
-                        raise RuntimeError("Delivery video exceeds the output size limit")
-                    file.write(chunk)
-            if total <= 0:
-                raise RuntimeError("Delivery video is empty")
-            await _encode_video(source, output)
-            size = output.stat().st_size
-            if not 0 < size <= max_bytes:
-                raise RuntimeError("Watermarked delivery video exceeds the output size limit")
-            await oss.put_object_file(link["preview_key"], output, content_type="video/mp4")
-    return size
+        if begin is not None and not await begin():
+            return None
+        async with asyncio.timeout(processing_seconds):
+            with TemporaryDirectory(prefix="bossip-delivery-") as directory:
+                source = Path(directory) / "original.mp4"
+                output = Path(directory) / "marked.mp4"
+                total = 0
+                with source.open("wb") as file:
+                    async for chunk in oss.get_object_chunks(link["original_key"]):
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise RuntimeError("Delivery video exceeds the output size limit")
+                        file.write(chunk)
+                if total <= 0:
+                    raise RuntimeError("Delivery video is empty")
+                await _encode_video(source, output)
+                size = output.stat().st_size
+                if not 0 < size <= max_bytes:
+                    raise RuntimeError("Watermarked delivery video exceeds the output size limit")
+                await oss.put_object_file(link["preview_key"], output, content_type="video/mp4")
+                return size

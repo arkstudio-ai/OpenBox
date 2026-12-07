@@ -59,7 +59,8 @@
   },
   "models": {
     "defaultAgent": "Default agent",
-    "defaultAgentHint": "Agent preset for new chats."
+    "defaultAgentHint": "Agent preset for new chats.",
+    "saveFailed": "Could not save this setting. Please try again."
   },
   "tools": {
     "skills": "Skills",
@@ -116,7 +117,6 @@
     "language": "Language",
     "langZh": "Chinese",
     "langEn": "English",
-    "langVi": "Tiếng Việt",
     "langVi": "Vietnamese",
     "current": "Current",
     "theme": "Theme",

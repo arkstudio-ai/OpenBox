@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from secrets import token_hex
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -38,10 +39,12 @@ _TERMINAL = {"completed", "failed", "cancelled"}
 _VIDEO_MIMES = {"video/mp4", "video/quicktime", "video/webm", "video/x-m4v"}
 _MAX_INLINE_WAITS = 13          # same in-turn budget as video_generate
 _DEFERRED_RECHECK_SECONDS = 60
+_WATERMARK_MAX_ATTEMPTS = 5
+_WATERMARK_BACKOFF = (15, 30, 60, 120)
 
 
 class VideoComposeArgs(BaseModel):
-    action: Literal["schema", "validate", "submit", "replace_music", "status", "await_ready", "wait", "cancel"]
+    action: Literal["schema", "validate", "submit", "replace_music", "status", "await_ready", "wait", "retry_delivery", "cancel"]
     #: An OpenBox timeline (action="schema" returns the exact format). Shots
     #: reference assets you own by asset_id; oss:// and OSS https URLs are
     #: accepted only when they point at your own objects.
@@ -598,6 +601,12 @@ async def _execute_job_action(args: VideoComposeArgs, ctx: ToolContext) -> ToolR
         return ToolResult(title="Composition job not found", output="No owned composition job has that job_id.")
     asset = await vp._job_asset(job)
 
+    if args.action == "retry_delivery":
+        job = await retry_watermark_delivery(job.id, user_id=ctx.user_id, workspace_id=ctx.workspace_id)
+        if job is None:
+            return ToolResult(title="Delivery retry unavailable", output="Only a failed watermark delivery can be retried.")
+        return await _status_result(job, await vp._job_asset(job), ctx, is_wait=False, args=args)
+
     if args.action == "cancel":
         if job.status in _TERMINAL:
             return ToolResult(title="Composition already finished", output="\n".join(await vp._tool_job_lines(job, ctx, asset)),
@@ -636,57 +645,202 @@ async def _execute_job_action(args: VideoComposeArgs, ctx: ToolContext) -> ToolR
     return await _status_result(job, asset, ctx, is_wait=is_wait, args=args)
 
 
-async def poll_compose_job(job):
-    """Ask IMS once and persist what changed. Shared with job recovery."""
+def _watermark_delayed(data: dict, at: datetime) -> bool:
+    return any(data.get(key) and datetime.fromisoformat(data[key]) > at
+               for key in ("watermark_lease_until", "watermark_retry_at"))
+
+
+async def _record_watermark_failure(db, job, data: dict, at: datetime) -> None:
+    from db.models.file_asset import FileAsset
+    from trajectory.jobs import record_job_in_tx
+
+    attempt = data["watermark_attempts"]
+    data.pop("watermark_attempt", None)
+    data.pop("watermark_lease_until", None)
+    if attempt < _WATERMARK_MAX_ATTEMPTS:
+        data["watermark_retry_at"] = (at + timedelta(seconds=_WATERMARK_BACKOFF[attempt - 1])).isoformat()
+    else:
+        job.status, job.completed_at = "failed", at
+        job.error = f"Delivery watermark failed after {_WATERMARK_MAX_ATTEMPTS} attempts"
+        data.update(failure_code="DELIVERY_WATERMARK_FAILED", completion_delivery_pending=video_ready.managed(job))
+        asset = await db.get(FileAsset, job.output_asset_id, with_for_update=True)
+        if asset is not None and asset.status != "ready" and asset.watermark:
+            asset.status = "failed"
+            asset.watermark = {**asset.watermark, "delivery_failed": True}
+    job.result_data, job.updated_at = data, at
+    if job.status == "failed":
+        await record_job_in_tx(db, job)
+
+
+async def _claim_watermark(job_id: str, state, processing_seconds: float):
+    from db.base import get_db_session
+    from db.models.video_job import VideoJob
+
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, job_id, with_for_update=True)
+        if job is None or job.status != "in_progress":
+            return job, None
+        data = dict(job.result_data or {})
+        at = _now()
+        if _watermark_delayed(data, at) or data.get("watermark_ready"):
+            return job, None
+        attempt = data.get("watermark_attempts", 0)
+        if data.get("watermark_lease_until") or attempt >= _WATERMARK_MAX_ATTEMPTS:
+            await _record_watermark_failure(db, job, data, at)
+            return job, None
+        claim = token_hex(12)
+        data.pop("watermark_retry_at", None)
+        data.update(watermark_attempts=attempt + 1, watermark_attempt=claim, watermark_rendered=True,
+                    watermark_lease_until=(at + timedelta(seconds=processing_seconds + 30)).isoformat(),
+                    duration_sec=state.duration_sec, ims_status=state.raw_status)
+        job.result_data, job.updated_at = data, at
+        return job, claim
+
+
+async def _finish_watermark(job_id: str, claim: str, *, size: int | None = None, clear: bool = False):
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from db.models.video_job import VideoJob
+    from trajectory.artifacts import capture_asset_in_tx
+    from trajectory.jobs import record_job_in_tx
+
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, job_id, with_for_update=True)
+        data = dict(job.result_data or {}) if job else {}
+        if not job or job.status != "in_progress" or data.get("watermark_attempt") != claim:
+            return job, None
+        at = _now()
+        if size is None:
+            await _record_watermark_failure(db, job, data, at)
+            return job, None
+        asset = await db.get(FileAsset, job.output_asset_id, with_for_update=True)
+        if not asset or asset.is_deleted or not asset.watermark or asset.watermark["preview_key"] != asset.oss_key:
+            return job, None
+        asset.status, asset.size = "ready", size
+        if clear:
+            asset.watermark = None
+        data.pop("watermark_attempt", None)
+        data.pop("watermark_lease_until", None)
+        data["watermark_ready"] = True
+        job.result_data, job.updated_at = data, at
+        trace = await record_job_in_tx(db, job)
+        await capture_asset_in_tx(db, trace, asset)
+        return job, asset
+
+
+async def retry_watermark_delivery(job_id: str, *, user_id: str, workspace_id: str):
+    """Resume delivery of the existing rendered bytes, with a new attempt budget."""
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from db.models.video_job import VideoJob
+    from trajectory.jobs import record_job_in_tx
+
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, job_id, with_for_update=True)
+        if not job or job.kind != KIND or job.user_id != user_id or job.status != "failed":
+            return None
+        data = dict(job.result_data or {})
+        if data.get("failure_code") != "DELIVERY_WATERMARK_FAILED":
+            return None
+        asset = await db.get(FileAsset, job.output_asset_id, with_for_update=True)
+        if not asset or asset.is_deleted or not asset.watermark or asset.workspace_id != workspace_id:
+            return None
+        asset.status = "pending"
+        asset.watermark = {key: value for key, value in asset.watermark.items() if key != "delivery_failed"}
+        for key in ("failure_code", "completion_delivery_pending", "watermark_attempt", "watermark_lease_until",
+                    "watermark_retry_at", "watermark_ready"):
+            data.pop(key, None)
+        data.update(watermark_attempts=0, watermark_rendered=True)
+        job.status, job.error, job.completed_at = "in_progress", None, None
+        job.result_data, job.updated_at = data, _now()
+        await record_job_in_tx(db, job)
+    return await poll_compose_job(job)
+
+
+async def _publish_rendered_watermark(job, asset, state):
+    from assets.watermark import publish_video, requires_delivery_watermark
+    from core.config import get_config
     from core.oss import get_oss
+    from db.base import get_db_session
+
+    if _watermark_delayed(job.result_data or {}, _now()):
+        return job, None
+    duration = state.duration_sec or (job.request_data or {}).get("duration_sec") or 0
+    processing_seconds = min(1800, max(360, 180 + 2 * duration))
+    current, claim = job, None
+
+    async def begin():
+        nonlocal current, claim
+        current, claim = await _claim_watermark(job.id, state, processing_seconds)
+        return claim is not None
+
+    watermark = asset.watermark
+    async with get_db_session() as db:
+        needs_mark = await requires_delivery_watermark(db, asset.workspace_id, job.session_id)
+    try:
+        oss = get_oss()
+        if needs_mark:
+            size = await publish_video(oss, watermark, get_config().video_generation.max_provider_output_bytes,
+                                       processing_seconds=processing_seconds, begin=begin)
+        elif await begin():
+            async with asyncio.timeout(processing_seconds):
+                copied = await oss.copy(watermark["original_key"], asset.oss_key)
+            if not copied or not copied.get("size"):
+                raise RuntimeError("Composition output was not copied")
+            size = copied["size"]
+        else:
+            return current, None
+    except Exception as exc:
+        log.warning("compose %s: delivery watermark failed (%s)", job.id, type(exc).__name__)
+        return await _finish_watermark(job.id, claim) if claim is not None else (current, None)
+    if claim is None or size is None:
+        return current, None
+    current, delivered = await _finish_watermark(job.id, claim, size=size, clear=not needs_mark)
+    if delivered is not None and not needs_mark:
+        try:
+            if not await oss.delete(watermark["original_key"]):
+                log.warning("compose %s: original cleanup was declined", job.id)
+        except Exception as exc:
+            log.warning("compose %s: original cleanup failed (%s)", job.id, type(exc).__name__)
+    return current, delivered
+
+
+async def poll_compose_job(job):
+    """Advance the renderer or delivery state. Shared with job recovery."""
+    from core.oss import get_oss
+    from db.base import get_db_session
+    from db.models.video_job import VideoJob
     from tool import video_production as vp
 
-    if not job.provider_task_id:
+    if not job.provider_task_id or job.status in _TERMINAL:
         return job
-    from agent.trajectory import service_scope
-    from video.job_recovery import _recovery_context
-    async with service_scope(_recovery_context(job), job=job):
-        state = await ims_client.get_media_producing_job(job.provider_task_id)
+    rendered = job.result_data or {}
+    if rendered.get("watermark_rendered"):
+        state = ims_client.ImsJobState(job.provider_task_id, "completed", rendered.get("ims_status", "Success"),
+                                      None, rendered.get("duration_sec"), None, None)
+    else:
+        from agent.trajectory import service_scope
+        from video.job_recovery import _recovery_context
+        async with service_scope(_recovery_context(job), job=job):
+            state = await ims_client.get_media_producing_job(job.provider_task_id)
     if state.status == "completed":
         asset = await vp._job_asset(job)
-        size = None
         watermark = getattr(asset, "watermark", None)
         if watermark and asset.status != "ready":
-            from assets.watermark import publish_video, requires_delivery_watermark
-            from core.config import get_config
-            from db.base import get_db_session
-
-            try:
-                async with get_db_session() as db:
-                    needs_mark = await requires_delivery_watermark(db, asset.workspace_id, job.session_id)
-                oss = get_oss()
-                if not needs_mark:
-                    copied = await oss.copy(watermark["original_key"], asset.oss_key)
-                    if not copied or not copied.get("size"):
-                        raise RuntimeError("Composition output was not copied")
-                    size = copied["size"]
-                else:
-                    size = await publish_video(oss, watermark, get_config().video_generation.max_provider_output_bytes)
-            except Exception as exc:
-                log.warning("compose %s: delivery watermark pending (%s)", job.id, type(exc).__name__)
+            job, asset = await _publish_rendered_watermark(job, asset, state)
+            if asset is None:
+                if job is not None and job.status == "failed":
+                    await _notify_footage(job, "failed")
                 return job
-            delivered = await vp._mark_asset(asset.id, status="ready", size=size, expected_key=asset.oss_key,
-                                             clear_watermark=not needs_mark)
-            if delivered and not needs_mark:
-                try:
-                    if not await oss.delete(watermark["original_key"]):
-                        log.warning("compose %s: original cleanup was declined", job.id)
-                except Exception as exc:
-                    log.warning("compose %s: original cleanup failed (%s)", job.id, type(exc).__name__)
-        elif asset and not watermark:
+        elif asset and not watermark and asset.status != "ready":
+            size = None
             try:
                 head = await get_oss().head(asset.oss_key)
                 size = int(head.get("size") or head.get("content_length") or 0) if head else None
-            except Exception as exc:  # the object is there per IMS; size is a nicety
-                log.info(f"compose {job.id}: head after IMS success failed: {type(exc).__name__}")
+            except Exception as exc:
+                log.info("compose %s: output metadata unavailable (%s)", job.id, type(exc).__name__)
             await vp._mark_asset(asset.id, status="ready", size=size)
-        planned = (job.request_data or {}).get("duration_sec")
-        duration = state.duration_sec if state.duration_sec is not None else planned
+        duration = state.duration_sec if state.duration_sec is not None else (job.request_data or {}).get("duration_sec")
         credits = None
         try:
             from billing.media import settle_compose
@@ -694,10 +848,10 @@ async def poll_compose_job(job):
             credits = await settle_compose(job, asset, width=int(canvas.get("width") or 720),
                                            height=int(canvas.get("height") or 1280), duration_sec=duration)
         except Exception as exc:  # billing must never strand a finished video
-            log.warning(f"compose {job.id}: settlement failed: {type(exc).__name__}: {exc}")
+            log.warning("compose %s: settlement failed (%s)", job.id, type(exc).__name__)
         await vp._update_job(job.id, expected_statuses={"in_progress"}, status="completed", completed_at=_now(),
-                             result_data={"media_url": None if watermark else state.media_url, "duration_sec": state.duration_sec,
-                                          "ims_status": state.raw_status,
+                             result_data={"media_url": None if watermark or rendered.get("watermark_rendered") else state.media_url,
+                                          "duration_sec": duration, "ims_status": state.raw_status,
                                           "completion_delivery_pending": video_ready.managed(job),
                                           "credits": _credits(credits) if credits is not None else None})
     elif state.status == "failed":
@@ -710,9 +864,6 @@ async def poll_compose_job(job):
         await vp._update_job(job.id, expected_statuses={"in_progress"}, status="in_progress", result_data={"ims_status": state.raw_status})
     if state.status in ("completed", "failed"):
         await _notify_footage(job, state.status)
-    from db.base import get_db_session
-    from db.models.video_job import VideoJob
-
     async with get_db_session() as db:
         return await db.get(VideoJob, job.id)
 
@@ -746,6 +897,8 @@ async def _status_result(job, asset, ctx: ToolContext, *, is_wait: bool, args: V
     attached = False
     if job.status == "failed":
         await video_ready.acknowledge_failure(job)
+        if (job.result_data or {}).get("failure_code") == "DELIVERY_WATERMARK_FAILED":
+            extra = [*(extra or []), 'Use action="retry_delivery" to retry watermark delivery for this job.']
     if job.status == "completed":
         attached = await vp._attach_completed(job, ctx)
         job = await vp._owned_job(job.id, ctx, KIND) or job
@@ -866,7 +1019,7 @@ idempotency_key to preserve all cuts of a completed composition in this chat. \
 job_id may be omitted to use the latest completed cut. Shots \
 reference asset_ids from video_generate or share_file; assets never leave the \
 account. Use action="validate" first: it is free and reports duration and \
-warnings. Then submit and use await_ready(job_id) once for the finished playable cut."""
+warnings. Then submit and use await_ready(job_id) once for the finished playable cut. Use retry_delivery(job_id) after a watermark failure to reuse the render."""
 
 video_compose_tool = define_tool(
     "video_compose",

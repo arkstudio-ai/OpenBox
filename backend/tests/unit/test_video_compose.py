@@ -1,7 +1,8 @@
 """video_compose: own the assets, compile safely, submit once, settle durably."""
+import asyncio
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -114,7 +115,8 @@ async def test_compose_keeps_original_inputs_and_output_on_the_provider_side(env
 
     calls = []
 
-    async def watermark(_oss, link, _limit):
+    async def watermark(_oss, link, _limit, *, processing_seconds, begin):
+        assert processing_seconds >= 360 and await begin()
         calls.append(link)
         return 12_345
 
@@ -577,6 +579,153 @@ async def test_validate_omits_quote_but_completion_still_records_shadow_usage(en
         event = (await db.execute(select(UsageEvent).where(UsageEvent.idempotency_key == f"compose:{job_id}"))).scalar_one()
     assert event.status == "shadow" and event.workspace_id == ctx.workspace_id and event.kind == "video_compose"
     assert event.credits == Decimal("13.5") and event.credits_per_cny == 300
+
+
+async def _rendered_trial_compose(env, monkeypatch):
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from db.models.video_job import VideoJob
+    from tests.unit.test_delivery_watermark import Oss, account, context
+
+    _, ims = env
+    oss = Oss()
+    oss.bucket, oss.host = BUCKET, HOST
+    monkeypatch.setattr("core.oss.get_oss", lambda: oss)
+    monkeypatch.setattr("api.assets._oss_or_503", lambda: oss)
+    monkeypatch.setenv("BILLING_MODE", "shadow")
+    user = await account()
+    ctx = await context(user)
+    source = f"asset_{uuid.uuid4().hex}"
+    async with get_db_session() as db:
+        db.add(FileAsset(id=source, user_id=ctx.user_id, workspace_id=ctx.workspace_id, session_id=ctx.session_id,
+                         name="source.mp4", oss_key=f"assets/{source}.mp4", mime="video/mp4", size=9, status="ready",
+                         source="agent", transient=False, created_at=datetime.now(timezone.utc)))
+    submitted = await execute_compose(VideoComposeArgs(action="submit", idempotency_key="mark-fail",
+                                                       timeline=_timeline(source)), ctx)
+    assert "job_id" in submitted.metadata, submitted.output
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, submitted.metadata["job_id"])
+        asset = await db.get(FileAsset, job.output_asset_id)
+    await oss.upload(asset.watermark["original_key"], "video/mp4", b"rendered bytes")
+    ims.finish(job.provider_task_id)
+    return ctx, user, job, asset, ims, oss
+
+
+async def test_waiting_for_an_encoder_does_not_count_as_an_attempt(env, monkeypatch):
+    from assets import watermark
+    from db.base import get_db_session
+    from db.models.video_job import VideoJob
+
+    _, _, job, _, _, _ = await _rendered_trial_compose(env, monkeypatch)
+    queued, released = asyncio.Event(), asyncio.Event()
+
+    class OccupiedEncoders:
+        async def __aenter__(self):
+            queued.set()
+            await released.wait()
+
+        async def __aexit__(self, *_):
+            pass
+
+    async def encode(source, output):
+        output.write_bytes(source.read_bytes() + b" with watermark")
+
+    monkeypatch.setattr(watermark, "_video_encoders", OccupiedEncoders())
+    monkeypatch.setattr(watermark, "_encode_video", encode)
+    poll = asyncio.create_task(vc.poll_compose_job(job))
+    try:
+        await asyncio.wait_for(queued.wait(), 3)
+        async with get_db_session() as db:
+            waiting = await db.get(VideoJob, job.id)
+            assert waiting.status == "in_progress"
+            assert not (waiting.result_data or {}).get("watermark_attempts")
+    finally:
+        released.set()
+        outcome = await asyncio.wait_for(poll, 5)
+    assert outcome.status == "completed"
+
+
+async def _fail_delivery_with_backoff(job, monkeypatch):
+    from assets import watermark
+
+    clock = [datetime.now(timezone.utc)]
+    starts = []
+    monkeypatch.setattr(vc, "_now", lambda: clock[0])
+
+    async def unavailable(*_):
+        starts.append(clock[0])
+        raise RuntimeError("Fixture transcode failure")
+
+    monkeypatch.setattr(watermark, "_encode_video", unavailable)
+    for interval in (15, 30, 60, 120):
+        job = await vc.poll_compose_job(job)
+        assert job.status == "in_progress"
+        count = len(starts)
+        clock[0] += timedelta(seconds=interval - 1)
+        job = await vc.poll_compose_job(job)
+        assert len(starts) == count
+        assert job.result_data["watermark_retry_at"] == (clock[0] + timedelta(seconds=1)).isoformat()
+        clock[0] += timedelta(seconds=1)
+    job = await vc.poll_compose_job(job)
+    assert len(starts) == 5 and job.status == "failed"
+    assert job.result_data["failure_code"] == "DELIVERY_WATERMARK_FAILED"
+    assert (await vc.poll_compose_job(job)).status == "failed" and len(starts) == 5
+    return job
+
+
+async def test_delivery_watermark_failure_closes_compose_after_five_attempts(env, monkeypatch):
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+
+    _, _, job, asset, _, oss = await _rendered_trial_compose(env, monkeypatch)
+    await _fail_delivery_with_backoff(job, monkeypatch)
+    async with get_db_session() as db:
+        assert (await db.get(FileAsset, asset.id)).status == "failed"
+    assert asset.watermark["original_key"] in oss.objects
+
+
+@pytest.mark.parametrize("paid", [True, False])
+async def test_failed_watermark_can_recover_the_rendered_composition(env, monkeypatch, paid):
+    from assets import watermark
+    from db.base import get_db_session
+    from db.models.billing import UsageEvent
+    from db.models.file_asset import FileAsset
+    from sqlalchemy import func, select
+    from tests.unit.test_delivery_watermark import client_for, record_payment
+
+    ctx, user, job, asset, ims, oss = await _rendered_trial_compose(env, monkeypatch)
+    await _fail_delivery_with_backoff(job, monkeypatch)
+    orig = asset.watermark["original_key"]
+    charge = select(func.count()).select_from(UsageEvent).where(UsageEvent.idempotency_key == f"compose:{job.id}")
+    async with get_db_session() as db:
+        assert await db.scalar(charge) == 0
+    if paid:
+        async with client_for(user) as client:
+            path = f"/api/assets/{asset.id}/remove-watermark"
+            assert (await client.post(path)).status_code == 403
+            await record_payment(user)
+            listing = (await client.get("/api/assets")).json()["items"]
+            pending = next(item for item in listing if item["id"] == asset.id)
+            assert pending["canRemoveWatermark"] is True and pending["url"] == ""
+            result = await client.post(path)
+            assert result.status_code == 200, result.text
+            assert "delivery-originals" not in result.json()["url"]
+            assert (await client.post(path)).status_code == 200
+        assert orig not in oss.objects
+    else:
+        async def encode(source, output):
+            output.write_bytes(source.read_bytes() + b" with watermark")
+
+        monkeypatch.setattr(watermark, "_encode_video", encode)
+        result = await execute_compose(VideoComposeArgs(action="retry_delivery", job_id=job.id), ctx)
+        assert result.metadata["status"] == "completed", result.output
+        assert orig in oss.objects
+    assert len(ims.submits) == 1
+    async with get_db_session() as db:
+        ready = await db.get(FileAsset, asset.id)
+        assert ready.status == "ready" and (ready.watermark is None) is paid
+        assert await db.scalar(charge) == 1
+    assert oss.objects[ready.oss_key] == (b"rendered bytes" if paid else b"rendered bytes with watermark")
 
 
 async def test_a_composition_that_settles_after_its_turn_wakes_the_conversation(monkeypatch):

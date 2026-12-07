@@ -299,6 +299,8 @@ async def _download(ctx, asset_id, path):
 
 
 async def _publish(ctx, key, path, plan, request, measured):
+    from assets.watermark import delivery_link, publish_video, requires_delivery_watermark
+    from core.config import get_config
     from session.agent_event_log import prepare_agent_event_write
     from trajectory.jobs import record_job_in_tx
 
@@ -307,7 +309,21 @@ async def _publish(ctx, key, path, plan, request, measured):
             or "product-story") + ".mp4"
     oss_key = f"assets/{ctx.user_id}/{asset_id}/{name}"
     await _check(ctx)
-    await get_oss().put_object_file(oss_key, path, content_type="video/mp4", forbid_overwrite=True)
+    async with get_db_session() as db:
+        existing = await db.scalar(select(VideoJob).where(
+            VideoJob.user_id == ctx.user_id, VideoJob.kind == "compose", VideoJob.idempotency_key == key,
+        ))
+        if existing:
+            return existing
+        marked = await requires_delivery_watermark(db, ctx.workspace_id, ctx.session_id)
+    watermark = delivery_link(ctx.workspace_id, asset_id, oss_key) if marked else None
+    oss = get_oss()
+    private_key = watermark["original_key"] if watermark else oss_key
+    if not await oss.head(private_key):
+        await oss.put_object_file(private_key, path, content_type="video/mp4", forbid_overwrite=True)
+    size = await publish_video(oss, watermark, get_config().video_generation.max_provider_output_bytes) if watermark else (
+        path.stat().st_size
+    )
     now = datetime.now(timezone.utc)
     async with get_db_session() as db:
         row = await prepare_agent_event_write(db, session_id=ctx.session_id, user_id=ctx.user_id,
@@ -319,7 +335,7 @@ async def _publish(ctx, key, path, plan, request, measured):
             return existing
         db.add(FileAsset(id=asset_id, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
                          session_id=row.id, project_id=row.project_id, name=name, mime="video/mp4",
-                         size=path.stat().st_size, oss_key=oss_key, created_at=now, status="ready",
+                         size=size, oss_key=oss_key, watermark=watermark, created_at=now, status="ready",
                          source="agent", transient=False, meta={
                              "width": 1280, "height": 720, "fps": measured["fps"], "duration_sec": measured["duration_sec"],
                              "has_audio": True, "subtitles_srt": measured["subtitles_srt"],

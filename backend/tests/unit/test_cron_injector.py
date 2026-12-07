@@ -68,22 +68,28 @@ async def _run_injected(run_id: str) -> bool:
 async def test_overflow_triggers_compaction_before_injection(monkeypatch):
     import agent.compaction as compaction
     import session.session as sess
+    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
     from models.message import TokenUsage
 
     class FullSession:
         model = "m"
-        token_usage = TokenUsage(input=0, output=0, total=0, limit=1000, context=990)
+        token_usage = TokenUsage(input=0, output=0, total=0, limit=10_000, context=990)
 
     async def full(sid, user_id=None, **kw):
         return FullSession()
 
     compactions = []
 
-    async def fake_create(sid, auto=False, user_id=None, **kw):
-        compactions.append(sid)
+    def context_limit(model_id):
+        assert model_id == PRODUCT_CHAT_MODEL
+        return 1000
 
-    async def fake_process(*a, **kw):
-        return None
+    async def fake_create(sid, auto=False, user_id=None, **kw):
+        assert kw["model_id"] == PRODUCT_CHAT_MODEL
+
+    async def fake_process(sid, _messages, model_id, **kw):
+        assert model_id == PRODUCT_CHAT_MODEL and kw["prefix"].variant == PRODUCT_CHAT_VARIANT
+        compactions.append(sid)
 
     async def fake_messages(sid, user_id=None, **kw):
         return []
@@ -92,6 +98,7 @@ async def test_overflow_triggers_compaction_before_injection(monkeypatch):
     monkeypatch.setattr(sess, "get_messages", fake_messages)
     monkeypatch.setattr(compaction, "create_compaction", fake_create)
     monkeypatch.setattr(compaction, "process_compaction", fake_process)
+    monkeypatch.setattr(compaction, "get_model_context_limit", context_limit)
 
     await injector._check_and_compact_if_needed("s1", "u1", "job", "x" * 400)
     assert compactions == ["s1"]

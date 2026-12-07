@@ -13,6 +13,7 @@
     "orders": "Đơn hàng"
   },
   "plans": {
+    "updateRequired": "Hãy cập nhật ứng dụng để tiếp tục mua.",
     "upgradeAction": "Nâng cấp ngay",
     "upgradeChecking": "Đang kiểm tra giá nâng cấp…",
     "upgradeTotal": "Thanh toán nâng cấp ¥{{amount}}",

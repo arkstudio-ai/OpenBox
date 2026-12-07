@@ -18,6 +18,40 @@ from tool.light_remake import wan_tool_for_action
 from tool.video_runninghub import MODEL, validate as validate_runninghub
 
 
+async def test_product_story_delivers_marked_preview_and_private_original(monkeypatch, tmp_path):
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from tests.unit.test_admin_resellers import account
+    from tests.unit.test_delivery_watermark import Oss, context
+
+    class StoryOss(Oss):
+        async def head(self, key):
+            return {"size": len(self.objects[key])} if key in self.objects else None
+
+        async def put_object_file(self, key, path, *, content_type, forbid_overwrite=False):
+            return await super().put_object_file(key, path, content_type=content_type)
+
+    oss = StoryOss()
+    monkeypatch.setattr(director, "get_oss", lambda: oss)
+
+    async def transcode(source, destination):
+        assert source.read_bytes() == b"story"
+        destination.write_bytes(b"marked-story")
+
+    monkeypatch.setattr("assets.watermark._encode_video", transcode)
+    ctx = await context(await account())
+    plan = SimpleNamespace(product="Item", title="Preview")
+    path = tmp_path / "render.mp4"
+    path.write_bytes(b"story")
+    measured = {"fps": 25, "duration_sec": 3, "subtitles_srt": ""}
+    job = await director._publish(ctx, "story-fixture", path, plan, {}, measured)
+    assert (await director._publish(ctx, "story-fixture", path, plan, {}, measured)).id == job.id
+    async with get_db_session() as db:
+        asset = await db.get(FileAsset, job.output_asset_id)
+        assert asset.status == "ready" and asset.oss_key == asset.watermark["preview_key"]
+        assert oss.objects == {asset.watermark["original_key"]: b"story", asset.oss_key: b"marked-story"}
+
+
 def brand_plan(product, material, opening, details, line=""):
     lengths = (6, 6, 6, 6, 6, 6, 7, 7)
     return recipe.BrandPlan(

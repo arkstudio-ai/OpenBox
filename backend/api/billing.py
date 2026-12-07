@@ -114,7 +114,15 @@ async def balance(workspace: dict = Depends(get_workspace)):
 
 
 @router.get("/plans")
-async def plans(workspace: dict = Depends(get_workspace)):
+async def plans(request: Request, workspace: dict = Depends(get_workspace),
+                user: dict = Depends(get_current_user)):
+    from auth.mobile import is_mobile_request
+
+    # Legacy native builds render a monthly/yearly switch unconditionally.
+    native = is_mobile_request(request) or user.get("client") == "mobile"
+    if native and request.headers.get("X-Billing-Plans") != "monthly-only":
+        raise HTTPException(426, detail={"code": "BILLING_CLIENT_UPGRADE_REQUIRED",
+                                        "message": "Update the app to view monthly plans."})
     return plan_catalog().public()
 
 
@@ -142,7 +150,7 @@ async def summary(workspace: dict = Depends(get_workspace), dates: UsageDateRang
     ratio = video_ratio()
     total_credits = sum((row[3] * ratio / row[1] for row in grouped if row[0] == VIDEO), Decimal(0))
     charged_credits = sum((row[4] * ratio / row[1] for row in grouped if row[0] == VIDEO), Decimal(0))
-    return {"total_tokens": sum(row[2] for row in grouped), "total_credits": str(total_credits),
+    return {"total_tokens": sum(row[2] for row in grouped if row[0] == VIDEO), "total_credits": str(total_credits),
             "charged_credits": str(charged_credits), "historical_count": sum(row[5] for row in grouped),
             "unpriced_count": sum(row[6] for row in grouped)}
 
@@ -165,8 +173,9 @@ async def usage(page: int = Query(1, ge=1, le=1_000_000), page_size: int = Query
                 "total_pages": max(1, (total + page_size - 1) // page_size), "items": [
                     {"id": event.id, "session_id": event.session_id,
                      "session_title": title or event.session_title, "session_available": deleted is False,
-                     "model_id": event.model_id, "kind": event.kind, "tokens": event.tokens,
-                     "total_tokens": event.total_tokens,
+                     "kind": event.kind,
+                     **({"model_id": event.model_id, "tokens": event.tokens,
+                         "total_tokens": event.total_tokens} if event.meter == VIDEO else {}),
                      "credits": str(event.credits * ratio / event.credits_per_cny)
                                 if event.meter == VIDEO and event.credits is not None else None,
                      "status": event.status, "created_at": event.created_at,

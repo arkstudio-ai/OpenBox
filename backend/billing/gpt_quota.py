@@ -4,15 +4,15 @@ from contextvars import ContextVar, Token
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from billing.meter import GPT
-from billing.plans import Plan, plan_catalog
+from billing.plans import Plan, PlanCatalog, plan_catalog
 from billing.service import BillingError, billing_mode
-from billing.subscriptions import CHINA, active_subscription, allowance_period
+from billing.subscriptions import CHINA, allowance_period
 from core.ui_language import DEFAULT, ui_language_for
-from db.models.billing import UsageEvent
+from db.models.billing import BillingSubscription, UsageEvent
 from db.models.workspace import Workspace
 
 
@@ -55,29 +55,60 @@ class GPTQuota:
 
 
 async def quota_for_workspace(db: AsyncSession, workspace_id: str, at: datetime) -> GPTQuota:
-    subscription = await active_subscription(db, workspace_id, at)
-    scope = [UsageEvent.workspace_id == workspace_id, UsageEvent.meter == GPT,
-             UsageEvent.status.in_(("charged", "shadow"))]
-    if subscription is not None:
-        limit = Plan.model_validate(subscription.plan).gpt_weekly_allowance
-        start, reset = allowance_period(at, "weekly")
-        scope.extend((UsageEvent.created_at >= start, UsageEvent.created_at < reset))
-    else:
-        from billing.completion_reward import eligible_personal_workspace, reward_granted
+    return (await quotas_for_workspaces(db, [workspace_id], at))[workspace_id]
 
-        workspace = await db.get(Workspace, workspace_id)
-        if not eligible_personal_workspace(workspace):
-            return GPTQuota(Decimal(0))
-        plan = plan_catalog().plan("free")
-        limit = plan.gpt_lifetime_allowance
-        if plan.gpt_completed_lifetime_allowance is not None and await reward_granted(db, workspace_id):
-            limit = plan.gpt_completed_lifetime_allowance
-        reset = None
-        scope.append(UsageEvent.created_at >= workspace.created_at)
-    if not limit:
-        return GPTQuota(limit, reset_at=reset)
-    used = await db.scalar(select(func.coalesce(func.sum(UsageEvent.credits), 0)).where(*scope))
-    return GPTQuota(limit, used, reset)
+
+def weekly_gpt_allowance(term: BillingSubscription, *, catalog: PlanCatalog | None = None) -> Decimal:
+    plan = Plan.model_validate(term.plan)
+    if "gpt_weekly_allowance" in plan.model_fields_set:
+        return plan.gpt_weekly_allowance
+    return (catalog or plan_catalog()).plan(term.plan_id).gpt_weekly_allowance
+
+
+async def quotas_for_workspaces(db: AsyncSession, workspace_ids: list[str], at: datetime) -> dict[str, GPTQuota]:
+    from billing.completion_reward import eligible_personal_workspace, rewarded_workspaces
+
+    quotas = {workspace_id: GPTQuota(Decimal(0)) for workspace_id in workspace_ids}
+    if not quotas:
+        return quotas
+    active_term = select(BillingSubscription.id).where(
+        BillingSubscription.workspace_id == Workspace.id, BillingSubscription.starts_at <= at,
+        BillingSubscription.ends_at > at,
+        or_(BillingSubscription.cancelled_at.is_(None), BillingSubscription.cancelled_at > at),
+    ).order_by(BillingSubscription.starts_at.desc()).limit(1).correlate(Workspace).scalar_subquery()
+    rows = (await db.execute(select(Workspace, BillingSubscription).outerjoin(
+        BillingSubscription, BillingSubscription.id == active_term,
+    ).where(Workspace.id.in_(workspace_ids)))).all()
+    catalog = plan_catalog()
+    free = catalog.plan("free")
+    rewarded = await rewarded_workspaces(db, [
+        workspace.id for workspace, term in rows if term is None and eligible_personal_workspace(workspace)
+    ]) if free.gpt_completed_lifetime_allowance is not None else set()
+    week_start, week_reset = allowance_period(at, "weekly")
+    windows = []
+    for workspace, term in rows:
+        if term is not None:
+            limit = weekly_gpt_allowance(term, catalog=catalog)
+            start, reset = week_start, week_reset
+        elif eligible_personal_workspace(workspace):
+            limit = free.gpt_completed_lifetime_allowance if workspace.id in rewarded else free.gpt_lifetime_allowance
+            start, reset = workspace.created_at, None
+        else:
+            continue
+        quotas[workspace.id] = GPTQuota(limit, reset_at=reset)
+        if limit:
+            scope = [UsageEvent.workspace_id == workspace.id, UsageEvent.created_at >= start]
+            if reset is not None:
+                scope.append(UsageEvent.created_at < reset)
+            windows.append(and_(*scope))
+    if windows:
+        rows = await db.execute(select(UsageEvent.workspace_id, func.coalesce(func.sum(UsageEvent.credits), 0))
+            .where(UsageEvent.meter == GPT, UsageEvent.status.in_(("charged", "shadow")), or_(*windows))
+            .group_by(UsageEvent.workspace_id))
+        for workspace_id, used in rows:
+            quota = quotas[workspace_id]
+            quotas[workspace_id] = GPTQuota(quota.limit, used, quota.reset_at)
+    return quotas
 
 
 async def require_gpt_start(db: AsyncSession, session_id: str | None, workspace_id: str,

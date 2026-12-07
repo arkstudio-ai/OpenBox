@@ -98,18 +98,20 @@ async def estate():
             id=f"led-{suffix}", workspace_id=live_ws, idempotency_key=f"led-{suffix}",
             kind="allowance", amount=Decimal("20"), balance_after=Decimal("12.5"),
             reference_id=ids.live, created_at=at - timedelta(days=1)))
-        for index, (status, tokens, credits, age) in enumerate((
-            ("charged", 100, Decimal("1.5"), 1), ("charged", 200, Decimal("2.5"), 2),
-            ("shadow", 50, Decimal("0.5"), 3),
+        for index, (meter, ratio, status, tokens, credits, age) in enumerate((
+            ("video", 1, "charged", 0, Decimal("1.5"), 1),
+            ("video", 300, "charged", 0, Decimal("450"), 2),
+            ("gpt", 1, "charged", 200, Decimal("2.5"), 2),
+            ("gpt", 1, "shadow", 50, Decimal("0.5"), 3),
             # Older than the 30-day window: must not reach the summary.
-            ("charged", 999, Decimal("99"), 45),
+            ("video", 1, "charged", 999, Decimal("99"), 45),
         )):
             db.add(UsageEvent(
                 id=f"use-{suffix}-{index}", idempotency_key=f"use-{suffix}-{index}",
                 workspace_id=live_ws, user_id=live["id"], session_id=f"ses-{suffix}",
                 session_title="usage", model_id="gpt-5.6-luna", kind="message",
                 tokens={"input": tokens}, total_tokens=tokens, credits=credits,
-                status=status, pricing={}, created_at=at - timedelta(days=age)))
+                meter=meter, credits_per_cny=ratio, status=status, pricing={}, created_at=at - timedelta(days=age)))
     async with _client({"user_id": admin["id"], "role": "admin"}) as client:
         yield SimpleNamespace(client=client, suffix=suffix, admin=admin, at=at,
                               orders=ids, active=live, expired=lapsed, free=idle)
@@ -288,12 +290,14 @@ async def test_workspace_detail_summarises_history_orders_and_usage(estate):
     assert [row["reference_id"] for row in body["ledger"]] == [estate.orders.live]
     assert "checkout_url" not in response.text
 
-    usage = {row["status"]: row for row in body["usage"]["items"]}
+    usage = {(row["meter"], row["status"]): row for row in body["usage"]["items"]}
     assert body["usage"]["days"] == 30
     # The 45-day-old event is outside the window, so charged stops at two.
-    assert (usage["charged"]["events"], usage["charged"]["total_tokens"]) == (2, 300)
-    assert Decimal(usage["charged"]["credits"]) == Decimal("4")
-    assert Decimal(usage["shadow"]["credits"]) == Decimal("0.5")
+    video = usage["video", "charged"]
+    gpt = usage["gpt", "charged"]
+    assert (video["events"], video["total_tokens"], Decimal(video["credits"])) == (2, 0, Decimal("900"))
+    assert (gpt["events"], gpt["total_tokens"], Decimal(gpt["credits"])) == (1, 200, Decimal("2.5"))
+    assert Decimal(usage["gpt", "shadow"]["credits"]) == Decimal("0.5")
 
     missing = await estate.client.get("/api/admin/billing/workspaces/no-such-workspace")
     assert missing.status_code == 404

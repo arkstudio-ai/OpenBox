@@ -281,7 +281,7 @@ async def approved_hold(ctx, index, shot, pair, frames, download):
         "光线照亮或在构图上连接两个物体不代表光线在移动。先核对action是否真的要求这种变化。"
         "没有指定变化时，画面中微小的明暗生成差异无需复现。"
         "只有分镜要求改变视角、光影、对焦、商品或道具位置时，才因此填写eligible=false。",
-        {"shot": shot.model_dump()}, list(pair), max_tokens=1400, timeout=50, reasoning_effort="high",
+        {"shot": shot.model_dump()}, list(pair), max_tokens=1400, timeout=50, reasoning_effort="medium",
     )
     if not HoldCheck.model_validate(result["report"]).eligible:
         return None

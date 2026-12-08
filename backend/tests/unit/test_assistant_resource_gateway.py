@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from agent import effect_ledger as effects
+from agent.execution_space import request_context_capture
 from db.base import close_engine, get_db_session, get_engine, init_engine
 from db.models.agent_event import AgentEvent
 from db.models.external_effect import ExternalEffect
@@ -86,7 +87,8 @@ async def new_tool_call(ctx, tool_id, arguments, *, resource_images=None):
         request_id="fixture:" + message.id, model_id="test/model", provider_binding_digest="a" * 64,
         tool_schema_digest="b" * 64, prompt_shape_digest="c" * 64,
         expected_event_sequence=surface.event_sequence, expected_event_digest=surface.event_digest,
-        message_id=message.id, resource_desktop_id=ctx.sandbox.desktop_id, resource_images=resource_images)
+        message_id=message.id,
+        resource_context=request_context_capture(ctx, images=resource_images, run_fence=ctx.run_fence))
     part = ToolPartData(session_id=ctx.session_id, message_id=message.id, tool=tool_id,
         canonical_tool_id=tool_id, call_id=tool_id + "-" + message.id, status=ToolStatus.RUNNING,
         input=arguments, wire_tool_name=tool_id,
@@ -250,7 +252,8 @@ async def test_later_provider_checkpoint_does_not_rebind_an_existing_tool_call(g
         request_id="later:" + ctx.message_id, model_id="test/model", provider_binding_digest="a" * 64,
         tool_schema_digest="b" * 64, prompt_shape_digest="c" * 64,
         expected_event_sequence=surface.event_sequence, expected_event_digest=surface.event_digest,
-        message_id=ctx.message_id, resource_desktop_id=ctx.sandbox.desktop_id)
+        message_id=ctx.message_id,
+        resource_context=request_context_capture(ctx, images=None, run_fence=ctx.run_fence))
     assert (await invocation(ctx)).metadata["error"]
     assert not sent and not await recorded(ctx)
 

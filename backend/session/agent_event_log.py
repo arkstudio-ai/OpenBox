@@ -41,7 +41,7 @@ writer's constant to N.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -3190,8 +3190,7 @@ async def checkpoint_model_request(
     step_id: str | None = None,
     message_id: str | None = None,
     kind_context: dict | None = None,
-    resource_desktop_id: str | None = None,
-    resource_images: list[dict] | None = None,
+    resource_context: Callable[[AsyncSession, Session], Awaitable[dict | None]] | None = None,
 ) -> CanonicalModelSurface:
     """CAS and cite the exact Event prefix immediately before dispatch.
 
@@ -3201,6 +3200,8 @@ async def checkpoint_model_request(
     re-project and rebuild instead of sending the stale payload. A projected
     candidate lets dispatch reuse its detached model view once this lock
     confirms the same immutable head. Other callers receive a fresh view.
+    ``resource_context`` binds the request to its execution space in this
+    transaction (agent.execution_space.request_context_capture).
     """
     digests = {
         "provider_binding_digest": provider_binding_digest,
@@ -3265,12 +3266,10 @@ async def checkpoint_model_request(
         if kind_context:
             # What the session's kind records of its step view (agent.extensions.SessionKindPolicy).
             payload.update(session_kind(session_row).model_request_context(kind_context) or {})
-        if resource_desktop_id is not None:
-            if not isinstance(resource_desktop_id, str) or not 1 <= len(resource_desktop_id) <= 128:
-                raise ValueError("Invalid provider desktop identity")
-            from assistant.resource_control import capture_desktop_context_locked
-            payload["resource_context"] = await capture_desktop_context_locked(
-                db, session_row, resource_desktop_id, images=resource_images, run_fence=run_fence)
+        if resource_context is not None:
+            context = await resource_context(db, session_row)
+            if context is not None:
+                payload["resource_context"] = context
         await append_agent_event_locked(
             db,
             session_row,

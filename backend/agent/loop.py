@@ -45,6 +45,7 @@ from agent.context.pressure import (
 )
 from agent.context.stall import CONTEXT_STALLED_MESSAGE, ContextStallDetector
 from agent.extensions import KindStep, agent_session_kind, context_isolated, session_kind
+from agent.execution_space import request_context_capture
 from agent.hooks import ToolHooks
 from agent.input_origin import is_plain_greeting
 from agent.tools.permission import _get_permission_rules, _get_platform_guard_rules
@@ -1838,9 +1839,8 @@ async def _prepare_provider_attempt(
             step_id=f"{scope.run_id}:{scope.generation}:{step}",
             message_id=message_id,
             kind_context=request_context() if request_context else None,
-            resource_desktop_id=(ctx.sandbox.desktop_id if isinstance(getattr(ctx.sandbox, "desktop_id", None), str)
-                                 and ctx.sandbox.desktop_id else None),
-            resource_images=list((ctx._resource_image_inputs or {}).values()),
+            resource_context=request_context_capture(
+                ctx, images=list((ctx._resource_image_inputs or {}).values()), run_fence=run_fence),
         )
 
     try:

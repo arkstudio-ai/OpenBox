@@ -77,6 +77,16 @@ def test_a_tool_reaches_the_sandbox_through_files_and_processes():
     assert ToolContext().files is None
 
 
+async def test_only_a_physical_desktop_binds_the_model_request_and_it_cannot_skip_it():
+    assert es.request_context_capture(ToolContext(sandbox=object()), images=[], run_fence=None) is None
+    with pytest.raises(RuntimeError, match="request context"):
+        es.request_context_capture(ToolContext(sandbox=SimpleNamespace(desktop_id="d1")), images=[], run_fence=None)
+    client = sandbox_client.SandboxClient("localhost", 1, "key")
+    assert isinstance(client, es.DesktopRequestContext)
+    capture = es.request_context_capture(ToolContext(sandbox=client), images=None, run_fence=None)
+    assert await capture(None, None) is None  # a client with no desktop binds nothing
+
+
 def test_a_registered_execution_space_chooses_both_services():
     files, processes = object(), object()
 

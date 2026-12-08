@@ -165,6 +165,7 @@ async def run_step(
     abort: asyncio.Event,
     stream,
     tool_body_timeout_seconds: float | None = None,
+    binding=None,
 ):
     monkeypatch.setattr(processor_mod, "stream_llm", stream)
     timeout_kwargs = (
@@ -185,7 +186,7 @@ async def run_step(
         assistant_info=SimpleNamespace(id="assistant", error=None),
         abort=abort,
         doom_loop_history=[],
-        binding=step_binding(tools),
+        binding=binding or step_binding(tools),
         **timeout_kwargs,
     )
 

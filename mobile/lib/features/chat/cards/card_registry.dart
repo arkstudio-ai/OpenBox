@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/appearance/type_scale.dart';
 import '../../../shared/models/json.dart';
+import 'approval_card.dart';
 import 'server_card.dart';
 
 /// Per-kind extras for a server card. A kind without an entry still pops up
@@ -10,16 +11,21 @@ import 'server_card.dart';
 /// Adding a card kind means registering it on the backend
 /// (`question/cards.py`) and, only if it needs more than labels, here.
 class CardRenderer {
-  const CardRenderer({this.optionDetail});
+  const CardRenderer({this.optionDetail, this.cardDetail});
 
   /// Extra line(s) under one option's label and description.
   final Widget? Function(BuildContext context, ServerCardOption option)?
   optionDetail;
+
+  /// What the whole card is about, under its question.
+  final Widget? Function(BuildContext context, ServerCard card)? cardDetail;
 }
 
 final Map<String, CardRenderer> cardRenderers = {
   // backend tool/video_model_card.py
   'video_model_switch': CardRenderer(optionDetail: _videoOptionDetail),
+  // A tool call waiting for approval (docs/plans/durable-approvals.md).
+  'approval': CardRenderer(cardDetail: approvalCardDetail),
 };
 
 Widget? _videoOptionDetail(BuildContext context, ServerCardOption option) {

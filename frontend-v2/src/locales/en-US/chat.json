@@ -117,6 +117,7 @@
     "alwaysScopeProject": "Always allow remembers only these targets, only in this project and the same kind of environment (sandbox or cloud desktop): {{patterns}}",
     "alwaysNotRemembered": "A target here is a wildcard, so Always allow covers this call only and the next one will ask again",
     "details": "View full operation details",
+    "countdown": "If there is no reply within {{time}}, the assistant continues without this permission",
     "expired": "This approval request expired (no reply within 5 minutes). The assistant continued without it; nothing more to do here."
   },
   "question": {

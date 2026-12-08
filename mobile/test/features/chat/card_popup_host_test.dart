@@ -68,6 +68,44 @@ QuestionRequest _switchCard(String id, {String present = 'sheet'}) =>
       ],
     });
 
+/// An approval card (docs/plans/durable-approvals.md「卡片」) as
+/// `question.asked` carries it.
+QuestionRequest _approvalCard(
+  String id, {
+  String kind = 'approval',
+  String? liveDeadline,
+  List<String> always = const ['/workspace/.env'],
+}) => QuestionRequest.fromJson({
+  'id': id,
+  'session_id': 'task-1',
+  'created_at': '2026-12-09T10:00:00Z',
+  'questions': [
+    {
+      'question': '允许读取 /workspace/.env 吗？',
+      'custom': false,
+      'options': [
+        {'label': '允许一次'},
+        {'label': '始终允许'},
+        {'label': '拒绝'},
+      ],
+      'detail': {
+        'kind': kind,
+        'present': 'sheet',
+        'options': [
+          {'id': 'once'},
+          {'id': 'always'},
+          {'id': 'reject', 'role': 'cancel'},
+        ],
+        'tool': 'read',
+        'patterns': ['/workspace/.env'],
+        'always': always,
+        'input': {'filePath': '/workspace/.env'},
+        'live_deadline': liveDeadline,
+      },
+    },
+  ],
+});
+
 Future<(_FakeApi, ProviderContainer)> _mount(
   WidgetTester tester,
   List<QuestionRequest> questions,
@@ -83,6 +121,14 @@ Future<(_FakeApi, ProviderContainer)> _mount(
             'en-US': {
               'chat': {
                 'card': {'later': 'Later', 'recommended': 'Recommended'},
+                'permission': {
+                  'body': 'The agent wants to perform this action:',
+                  'targets': 'Targets: {{targets}}',
+                  'alwaysScopeProjectAll': 'Never asks about {{tool}} here',
+                  'alwaysScopeProject': 'Remembers only {{patterns}}',
+                  'alwaysNotRemembered': 'Covers this call only',
+                  'countdown': 'Waits {{time}}',
+                },
               },
             },
           }),
@@ -153,6 +199,90 @@ void main() {
     ]);
     expect(container.read(pendingProvider).questionsOf('task-1'), isEmpty);
     expect(find.byKey(const Key('card-popup-sheet')), findsNothing);
+  });
+
+  test('an approval card is a server card with a cancel option', () {
+    final card = ServerCard.of(_approvalCard('a'))!;
+    expect(card.kind, 'approval');
+    expect(card.popsUp, isTrue);
+    expect(card.options.map((o) => o.id), ['once', 'always', 'reject']);
+    expect(card.options.map((o) => o.cancel), [false, false, true]);
+  });
+
+  for (final (id, label) in [
+    ('once', '允许一次'),
+    ('always', '始终允许'),
+    ('reject', '拒绝'),
+  ]) {
+    testWidgets('an approval card shows its tool and scope and answers $id '
+        'with the option text', (tester) async {
+      final (api, container) = await _mount(tester, [_approvalCard('a1')]);
+      expect(find.byKey(const Key('approval-card-detail')), findsOneWidget);
+      expect(find.text('read'), findsOneWidget);
+      expect(find.text('Targets: /workspace/.env'), findsOneWidget);
+      expect(find.text('Remembers only /workspace/.env'), findsOneWidget);
+      expect(find.byKey(const Key('approval-card-countdown')), findsNothing);
+
+      await tester.tap(find.byKey(Key('card-option-$id')));
+      await tester.pumpAndSettle();
+
+      expect(api.replies['a1'], [
+        [label],
+      ]);
+      expect(api.rejected, isEmpty);
+      expect(container.read(pendingProvider).questionsOf('task-1'), isEmpty);
+    });
+  }
+
+  testWidgets('the scope line follows what Always allow remembers', (
+    tester,
+  ) async {
+    await _mount(tester, [
+      _approvalCard('a1', always: ['*']),
+    ]);
+    expect(find.text('Never asks about read here'), findsOneWidget);
+  });
+
+  testWidgets('the countdown shows only while live_deadline is set', (
+    tester,
+  ) async {
+    final deadline = DateTime.now().toUtc().add(const Duration(seconds: 90));
+    final (_, container) = await _mount(tester, [
+      _approvalCard('a1', liveDeadline: deadline.toIso8601String()),
+    ]);
+    expect(find.textContaining(RegExp(r'^Waits 01:(29|30)$')), findsOneWidget);
+
+    // The run died: the server clears live_deadline and the card waits on.
+    container.read(pendingProvider.notifier).seed(const [], [
+      _approvalCard('a1'),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('approval-card-detail')), findsOneWidget);
+    expect(find.byKey(const Key('approval-card-countdown')), findsNothing);
+
+    final past = DateTime.now().toUtc().subtract(const Duration(seconds: 1));
+    container.read(pendingProvider.notifier).seed(const [], [
+      _approvalCard('a1', liveDeadline: past.toIso8601String()),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('approval-card-countdown')), findsNothing);
+  });
+
+  testWidgets('a card of a kind the App does not know still pops up and '
+      'answers with its option text', (tester) async {
+    final unknown = _approvalCard('n1', kind: 'brand_new_card');
+    expect(ServerCard.of(unknown)!.kind, 'brand_new_card');
+    final (api, _) = await _mount(tester, [unknown]);
+    expect(find.byKey(const Key('card-popup-sheet')), findsOneWidget);
+    expect(find.byKey(const Key('approval-card-detail')), findsNothing);
+    expect(find.text('始终允许'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('card-option-always')));
+    await tester.pumpAndSettle();
+
+    expect(api.replies['n1'], [
+      ['始终允许'],
+    ]);
   });
 
   testWidgets('later folds the popup without answering', (tester) async {

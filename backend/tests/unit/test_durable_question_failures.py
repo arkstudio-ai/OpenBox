@@ -4,6 +4,7 @@ Uses the migration-backed SQLite/PostgreSQL fixture. Fault injection is local
 to the test process; no live Redis, model, sandbox or user database is stopped.
 """
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from datetime import timedelta
 
@@ -14,6 +15,7 @@ from sqlalchemy import delete, select
 
 import db.base as database
 from api.questions import router
+from agent import extensions as ext
 from auth.middleware import get_current_user
 from db.models.message import Message
 from db.models.part import Part
@@ -266,6 +268,61 @@ async def test_permanent_continuation_error_preserves_answer_and_rolls_back_appr
             assert await db.scalar(select(Message.id).where(Message.client_message_id == f"ask:{request_id}")) is None
         assert len([e for e in state if e[0] == "session.error"]) == 1
     finally:
+        await worker.stop()
+
+
+async def test_unknown_continuation_kind_waits_for_a_process_that_knows_it(state, monkeypatch, caplog):
+    # A newer release files a kind this worker has no handler for (durable approval
+    # cards while old and new processes overlap): the answer and the resume intent
+    # stay for a process that knows the kind, instead of ending the session in error.
+    request_id = await checkpoint()
+    async with database.get_db_session() as db:
+        row = await db.get(QuestionCheckpoint, request_id)
+        row.continuation = {**row.continuation, "kind": "approval"}
+    await q.reply(request_id, [["Yes"]], "u1")
+    started = []
+
+    async def run_once(session_id, user_id, expected_generation):
+        ticket = await runtime.start_run(session_id, user_id, expected_generation=expected_generation)
+        if ticket:
+            started.append(ticket.run_id)
+            await runtime.finish_run(ticket)
+
+    monkeypatch.setattr("agent.loop.run_loop", run_once)
+    logger = logging.getLogger("openbox.question.continuation")
+    logger.addHandler(caplog.handler)
+    worker = QuestionContinuationWorker()
+    try:
+        for _ in range(2):
+            await worker.tick()
+            assert not worker.runs and not started
+            row = await read(QuestionCheckpoint, request_id)
+            execution = await read(SessionExecution, "s1")
+            assert row.status == "answered" and row.answers == [["Yes"]] and not row.applied
+            assert execution.resume_pending and execution.resume_error is None
+            assert execution.next_attempt_at is not None
+            assert (await read(Session, "s1")).status != "error"
+            async with database.get_db_session() as db:
+                (await db.get(SessionExecution, "s1")).next_attempt_at = runtime.now() - timedelta(seconds=1)
+        assert not [e for e in state if e[0] == "session.error"]
+        assert any("'approval'" in record.getMessage() for record in caplog.records)
+
+        class Approval:
+            kind = "approval"
+
+            async def apply_locked(self, db, session, row, answer):
+                return {"title": "Allowed", "output": "allowed", "metadata": answer.metadata}, []
+
+        from kernel_plugins import production_extensions
+        newer = production_extensions()
+        newer.add_question_continuation(Approval())
+        with ext.use(newer):
+            await worker.tick()
+            await asyncio.gather(*worker.runs.values())
+        assert (await read(QuestionCheckpoint, request_id)).applied
+        assert len(started) == 1
+    finally:
+        logger.removeHandler(caplog.handler)
         await worker.stop()
 
 

@@ -9,6 +9,8 @@ at startup (``KernelExtensions.add_question_continuation``), and an answered
 ``question`` is first offered to the registered answer interpreters
 (``add_answer_interpreter``); docs/kernel-refactor/tool-pipeline.md lists them.
 All of them run inside the transaction that locked the Session, with its db.
+An answered kind with no handler in this process raises ``UnknownContinuation``;
+the worker retries it later rather than failing the session.
 """
 from __future__ import annotations
 
@@ -31,6 +33,20 @@ from agent.extensions import AnsweredQuestion, answer_interpreters, question_con
 from question import runtime
 
 log = create_logger("question.continuation")
+
+
+class UnknownContinuation(Exception):
+    """An answered checkpoint whose saved kind this process has no handler for.
+
+    A newer process may have filed it while old and new processes overlap
+    (durable approval cards, docs/plans/durable-approvals.md「发布与迁移」), so
+    the worker keeps the answer and ``resume_pending`` for a process that knows
+    the kind instead of failing the session.
+    """
+
+    def __init__(self, kind):
+        super().__init__(f"Unknown saved question continuation {kind!r}")
+        self.kind = kind
 
 
 async def switch_plan_agent(db, session, row, agent, content, reply_ref):
@@ -144,7 +160,7 @@ async def _apply(db, session, row: QuestionCheckpoint, *,
         events.extend(await switch_plan_agent(db, session, row, "plan", content, reply_ref))
         return {"title": "Switching to plan agent", "output": "User approved entering plan mode. Begin planning.",
                 "metadata": metadata}, events
-    raise ValueError("Unknown saved question continuation")
+    raise UnknownContinuation(kind)
 
 
 async def resume_main_through_inbox(session_id: str, user_id: str, generation: int) -> bool:
@@ -376,6 +392,10 @@ class QuestionContinuationWorker:
                 self.runs[session_id] = asyncio.create_task(self._resume(session_id, user_id, generation))
         except LookupError:
             return
+        except UnknownContinuation as exc:
+            log.warning("Question continuation kind %r is unknown to this process; keeping the answer "
+                        "of %s for a process that knows it", exc.kind, session_id)
+            await self._retry_later(session_id, user_id, candidate_generation)
         except ValueError as exc:
             log.exception("Question continuation failed for %s", session_id)
             async with runtime.transaction(session_id, user_id, fence=False) as (db, session, execution):
@@ -395,10 +415,10 @@ class QuestionContinuationWorker:
                 "message": "Your answers are saved, but continuation failed. Send a message to continue.",
             })
         except Exception:
+            log.exception("Transient question continuation failure for %s; keeping delivery intent", session_id)
             await self._retry_later(session_id, user_id, candidate_generation)
 
     async def _retry_later(self, session_id, user_id, candidate_generation):
-        log.exception("Transient question continuation failure for %s; keeping delivery intent", session_id)
         async with runtime.transaction(session_id, user_id, fence=False) as (_, _, execution):
             if execution.generation == candidate_generation and execution.resume_pending:
                 execution.next_attempt_at = runtime.now() + timedelta(seconds=10)

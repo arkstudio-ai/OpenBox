@@ -102,12 +102,15 @@ async def revert_to_message(session_id: str, message_id: str, *, user_id: str) -
             log.warning(f"No snapshot found for message {message_id}")
             return False
 
-        # Save current state for unrevert
+        # Save current state for unrevert. The restore removes only what this
+        # snapshot holds, so without one there is nothing safe to revert to.
         from sandbox import sandbox_manager
         sandbox = await sandbox_manager.get_client(session_id, user_id=user_id)
         current_snapshot = await snapshot.track(session_id, sandbox)
-        if current_snapshot:
-            _revert_snapshots[session_id] = current_snapshot
+        if not current_snapshot:
+            log.warning(f"Not reverting {session_id}: the current files have no snapshot")
+            return False
+        _revert_snapshots[session_id] = current_snapshot
 
         # Restore to target snapshot
         context, data = await _begin_restore(session_id, user_id, operation="restore",
@@ -115,7 +118,8 @@ async def revert_to_message(session_id: str, message_id: str, *, user_id: str) -
                                              to_snapshot=target_snapshot, message_id=message_id)
         started = time.monotonic()
         try:
-            success = await snapshot.restore(target_snapshot, session_id, sandbox)
+            success = await snapshot.restore(target_snapshot, session_id, sandbox,
+                                             newer=current_snapshot)
         except Exception:
             await _finish_restore(context, data, False, started)
             raise

@@ -17,6 +17,7 @@ one index file. Two concurrent `git add -A` runs against one index corrupt it;
 every command here is therefore serialised per store.
 """
 import asyncio
+import re
 import shlex
 from dataclasses import dataclass
 
@@ -39,12 +40,20 @@ EXCLUDE = [
     "*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.zip", "*.tar", "*.gz",
 ]
 
+#: A full SHA-1 or SHA-256 object id, as write-tree prints it. Ids are put into
+#: shell commands, so nothing else is accepted.
+_TREE_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
 #: One lock per store, so two sessions in the same project cannot run git
 #: against the same index at once.
 _locks: dict[str, asyncio.Lock] = {}
 #: Stores already initialised this process; `git init` is idempotent but the
 #: round trip to the sandbox is not free.
 _ready: set[str] = set()
+
+
+def _is_tree_id(value: str | None) -> bool:
+    return bool(value) and _TREE_ID.fullmatch(value) is not None
 
 
 def _lock(gitdir: str) -> asyncio.Lock:
@@ -139,22 +148,8 @@ async def track(session_id: str, sandbox=None, user_id: str | None = None) -> st
         async with _lock(store.gitdir):
             if not await _ensure_store(sandbox, store):
                 return None
+            tree_hash = await _write_tree_locked(sandbox, store)
 
-            # write-tree, not commit: the tree hash alone is enough to restore
-            # from, and skipping the commit keeps the store free of a history
-            # nobody reads. Keep both commands in one remote request: a tunnel
-            # can spend seconds establishing a new connection. && preserves
-            # the rule that failed staging must not produce a snapshot.
-            from sandbox.managed_cache import enabled as managed_cache_enabled
-            from snapshot.storage import command as managed_snapshot_command
-            script = (managed_snapshot_command(store.gitdir, store.workdir) if managed_cache_enabled()
-                      else f"{store.git('add -A')} && {store.git('write-tree')}")
-            result = await sandbox.execute(script, workdir=store.workdir)
-            if result.exit_code != 0:
-                log.warning(f"Snapshot staging/write-tree failed: {result.stderr}")
-                return None
-
-        tree_hash = result.stdout.strip()
         if tree_hash:
             log.debug(f"Snapshot created: {tree_hash[:12]} for session {session_id[:8]}")
             return tree_hash
@@ -166,17 +161,50 @@ async def track(session_id: str, sandbox=None, user_id: str | None = None) -> st
         return None
 
 
-async def restore(snapshot_id: str, session_id: str, sandbox=None, user_id: str | None = None) -> bool:
+async def _write_tree_locked(sandbox, store: Store) -> str | None:
+    """Snapshot the work tree; the caller holds the store's lock."""
+    # write-tree, not commit: the tree hash alone is enough to restore
+    # from, and skipping the commit keeps the store free of a history
+    # nobody reads. Keep both commands in one remote request: a tunnel
+    # can spend seconds establishing a new connection. && preserves
+    # the rule that failed staging must not produce a snapshot.
+    from sandbox.managed_cache import enabled as managed_cache_enabled
+    from snapshot.storage import command as managed_snapshot_command
+    script = (managed_snapshot_command(store.gitdir, store.workdir) if managed_cache_enabled()
+              else f"{store.git('add -A')} && {store.git('write-tree')}")
+    result = await sandbox.execute(script, workdir=store.workdir)
+    if result.exit_code != 0:
+        log.warning(f"Snapshot staging/write-tree failed: {result.stderr}")
+        return None
+    return result.stdout.strip() or None
+
+
+async def restore(
+    snapshot_id: str,
+    session_id: str,
+    sandbox=None,
+    user_id: str | None = None,
+    *,
+    newer: str | None = None,
+) -> bool:
     """Restore the working directory to a snapshot state.
 
-    Uses git read-tree + checkout-index to restore files.
+    ``newer`` is a snapshot of the directory as it is now; without one, a fresh
+    snapshot is taken first, and the restore is refused if none can be. The
+    work tree then moves from ``newer`` to the target the way a checkout
+    switches branches: every file is written from the target, and only paths
+    that ``newer`` holds and the target lacks are removed. A file in neither
+    tree stays. Under the managed cache, bounded snapshots skip files over
+    2 MiB: such a file was never recorded, so nothing could bring it back.
+    Ignored paths (node_modules and friends) are in no tree and stay too,
+    which is what makes a revert survivable.
     Returns True on success, False on failure.
 
     Note this reverts the whole project directory, not just one session's work.
     Sessions in a project share the directory by design, so a revert is scoped
     to the project the same way an `undo` in a shared checkout would be.
     """
-    if not snapshot_id:
+    if not _is_tree_id(snapshot_id) or (newer is not None and not _is_tree_id(newer)):
         return False
 
     if sandbox is None:
@@ -199,23 +227,21 @@ async def restore(snapshot_id: str, session_id: str, sandbox=None, user_id: str 
         async with _lock(store.gitdir):
             if not await _ensure_store(sandbox, store):
                 return False
+            if newer is None:
+                newer = await _write_tree_locked(sandbox, store)
+                if newer is None:
+                    log.warning(f"Not restoring {snapshot_id[:12]}: the current files have no snapshot")
+                    return False
 
-            result = await sandbox.execute(
-                store.git(f"read-tree {snapshot_id}"), workdir=store.workdir)
-            if result.exit_code != 0:
-                log.warning(f"git read-tree failed: {result.stderr}")
-                return False
-
-            result = await sandbox.execute(
-                store.git("checkout-index -a -f"), workdir=store.workdir)
-            if result.exit_code != 0:
-                log.warning(f"git checkout-index failed: {result.stderr}")
-                return False
-
-            # Untracked files added after the snapshot go too. Ignored paths
-            # (node_modules and friends) survive: `clean -fd` without -x leaves
-            # them alone, which is what makes a revert survivable.
-            await sandbox.execute(store.git("clean -fd"), workdir=store.workdir)
+            # The index must hold ``newer`` for the two-tree switch; --reset
+            # lets the switch overwrite edits made since. checkout-index then
+            # forces every target file, as a plain restore always did.
+            for args in (f"read-tree {newer}", f"read-tree --reset -u {newer} {snapshot_id}",
+                         "checkout-index -a -f"):
+                result = await sandbox.execute(store.git(args), workdir=store.workdir)
+                if result.exit_code != 0:
+                    log.warning(f"git {args} failed: {result.stderr}")
+                    return False
 
         log.info(f"Restored snapshot {snapshot_id[:12]} for session {session_id[:8]}")
         return True

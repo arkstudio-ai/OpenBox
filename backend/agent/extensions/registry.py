@@ -12,10 +12,10 @@ from .contracts import (
     FollowThrough, HistoryProjection, HoldCheck, ModelMeter, OutcomeClassifier, PlainSessionKind,
     InboxSubscription, Plugin, PromptSection, QuestionInteraction, Recorder, RecoveryHook, RecoveryPhase, RunParticipant,
     SessionCreation, SessionKindPolicy, Settlement, SettlementParticipant, TimingPort, ToolAdmission,
-    ToolCatalog, ToolFinisher, ToolGuard, ToolPack, ToolRestriction, ToolWrapper, TransientOutput,
+    ToolCatalog, ToolGuard, ToolPack, ToolRestriction, ToolWrapper, TransientOutput,
 )
 from .defaults import NULL_CALL_WRAPPER, NULL_RECORDER
-from .validation import IncompleteRegistration, _background_services, _checked, _defining, _implements, _member
+from .validation import IncompleteRegistration, _background_services, _checked, _defining, _member
 
 log = create_logger("agent.extensions")
 
@@ -53,7 +53,6 @@ class KernelExtensions:
     tool_admissions: tuple[ToolAdmission, ...] = ()
     #: Outermost first (sorted by ``order`` at registration).
     tool_wrappers: tuple[ToolWrapper, ...] = ()
-    tool_finishers: tuple[ToolFinisher, ...] = ()
     question_continuations: Mapping[str, ContinuationHandler] = field(default_factory=dict)
     #: Sorted by ``order`` at registration.
     answer_interpreters: tuple[AnswerInterpreter, ...] = ()
@@ -101,8 +100,7 @@ class KernelExtensions:
         self._open()
         if adapter in self.effect_reconcilers:
             raise ValueError(f"external-effect reconciler already registered: {adapter}")
-        if not callable(getattr(reconciler, "reconcile", None)):
-            raise IncompleteRegistration(f"external-effect reconciler {adapter!r} requires reconcile")
+        _checked(reconciler, "effect reconciler")
         self.effect_reconcilers = {**self.effect_reconcilers, adapter: reconciler}
 
     def _open(self) -> None:
@@ -181,10 +179,6 @@ class KernelExtensions:
         added = (*self.tool_wrappers, _unique(self.tool_wrappers, wrapper, "tool wrapper"))
         self.tool_wrappers = tuple(sorted(added, key=lambda item: item.order))  # stable: ties keep registration
 
-    def add_tool_finisher(self, finisher: ToolFinisher) -> None:
-        self._open()
-        self.tool_finishers = (*self.tool_finishers, _unique(self.tool_finishers, finisher, "tool finisher"))
-
     def add_question_continuation(self, handler: ContinuationHandler) -> None:
         self._open()
         _checked(handler, "question continuation")
@@ -255,10 +249,7 @@ class KernelExtensions:
     def add_settlement_participant(self, participant: SettlementParticipant) -> None:
         """Register a settlement-only participant through the original public entry point."""
         self._open()
-        if not hasattr(participant, "name"):
-            raise IncompleteRegistration("settlement participant lacks name")
-        if not _implements(participant, "settled_locked") or not callable(participant.settled_locked):
-            raise IncompleteRegistration(f"settlement participant {participant.name!r} lacks settled_locked")
+        _checked(participant, "settlement participant")
         subscription = InboxSubscription(participant.name, participant.settled_locked)
         _unique(self.settlement_participants, subscription, "inbox handler")
         self.settlement_participants = (*self.settlement_participants, participant)
@@ -267,9 +258,7 @@ class KernelExtensions:
         self._open()
         if self.file_delivery is not None:
             raise IncompleteRegistration("file delivery participant already registered")
-        if not _implements(delivery, "record_locked"):
-            raise IncompleteRegistration("file delivery participant lacks record_locked")
-        self.file_delivery = delivery
+        self.file_delivery = _checked(delivery, "file delivery")
 
     def set_model_meter(self, meter: ModelMeter) -> None:
         self._open()

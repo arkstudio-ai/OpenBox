@@ -201,7 +201,7 @@ class ToolPack(Protocol):              # 工具包（记忆第一段起有使用
 
 ## 第二轮：工具流水线、内置工具目录、提问续跑、执行空间（2026-11-29）
 
-新增的接口（`ToolGuard`、`ToolAdmission`、`ToolWrapper`、`ToolFinisher`、`ToolCatalog`、`ContinuationHandler`、`AnswerInterpreter`、卡片种类、`ExecutionSpace`）、调用时机、顺序、事务和已注册的值见 `docs/kernel-refactor/tool-pipeline.md`。`MemoryCleanup` 多注册了 `memory_forget` 续跑，`MemoryPlugin` 多注册了 `memory_proposal` 续跑。
+新增的接口（`ToolGuard`、`ToolAdmission`、`ToolWrapper`、`ToolFinisher`（没有实现者，2026-12 删除）、`ToolCatalog`、`ContinuationHandler`、`AnswerInterpreter`、卡片种类、`ExecutionSpace`）、调用时机、顺序、事务和已注册的值见 `docs/kernel-refactor/tool-pipeline.md`。`MemoryCleanup` 多注册了 `memory_forget` 续跑，`MemoryPlugin` 多注册了 `memory_proposal` 续跑。
 
 ## 工具包的两个可选方法（第二轮 B3、B4，2026-11-29）
 

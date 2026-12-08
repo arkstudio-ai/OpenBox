@@ -116,13 +116,6 @@ def _wrapped(wrapper: ToolWrapper, call: ToolCall, proceed: Callable[[], Any]) -
     return run
 
 
-async def finish_tool_call(call: ToolCall, result: Any) -> Any:
-    """The result after every registered finisher, in registration order."""
-    for finisher in extensions().tool_finishers:
-        result = await finisher.finish(call, result)
-    return result
-
-
 @dataclass(slots=True, eq=False)
 class _StagedCall:
     ctx: Any
@@ -170,8 +163,7 @@ def tool_control_exceptions() -> tuple[type[BaseException], ...]:
     """Exception types a registered stage raises to stop a run; a generic tool error handler re-raises them."""
     registry = extensions()
     found: list[type[BaseException]] = []
-    for stage in (*registry.tool_guards, *registry.tool_admissions, *registry.tool_wrappers,
-                  *registry.tool_finishers):
+    for stage in (*registry.tool_guards, *registry.tool_admissions, *registry.tool_wrappers):
         for kind in getattr(stage, "propagates", ()):
             if kind not in found:
                 found.append(kind)

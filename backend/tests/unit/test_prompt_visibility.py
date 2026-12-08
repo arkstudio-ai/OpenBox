@@ -1,4 +1,4 @@
-from agent.prompt_visibility import build_tool_visibility_fragment
+from agent.tools.prompt_visibility import build_tool_visibility_fragment
 
 
 def test_empty_frontier_overrides_generic_tool_instructions():

@@ -71,10 +71,7 @@ def _legacy_modules(path: str) -> dict[str, str]:
     raise ValueError(f"Missing LEGACY_MODULES in {path}")
 
 
-MODULE_ALIASES = {f"{package}.{old}": target
-                  for package, path in (("agent", "agent/__init__.py"), ("session", "session/__init__.py"),
-                                        ("tool", "tool/legacy_modules.py"))
-                  for old, target in _legacy_modules(path).items()}
+MODULE_ALIASES = {f"tool.{old}": target for old, target in _legacy_modules("tool/legacy_modules.py").items()}
 MOVED_MODULE_PACKAGES = {target.rpartition(".")[0] for target in MODULE_ALIASES.values()}
 
 PACKAGE_LAYER = {name: layer for layer, names in LAYERS.items() for name in names}
@@ -253,8 +250,8 @@ def canonical_module(module: str) -> str:
 
 
 def test_legacy_module_aliases_cannot_bypass_their_owners_layer():
-    assert canonical_module("session.image_pref.get") == "image.preferences.get"
-    assert layer_of("session.image_pref") == layer_of("image.preferences") == "products"
+    assert canonical_module("tool.image_gen.execute") == "image.tools.generate.execute"
+    assert layer_of("tool.image_gen") == layer_of("image.tools.generate") == "products"
 
 
 def _resolve(module: str) -> str:

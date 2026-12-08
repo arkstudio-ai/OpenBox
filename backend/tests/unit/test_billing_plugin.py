@@ -121,7 +121,7 @@ def test_one_model_meter_and_unique_answer_gates():
 
 
 def test_the_price_step_comes_from_the_plugin():
-    from agent.context_budget import stage_summary_threshold
+    from agent.context.budget import stage_summary_threshold
     from billing.pricing import long_context_cutoff
 
     assert long_context_cutoff("openai/gpt-6.2-sol") == 272_000
@@ -134,8 +134,8 @@ def test_the_price_step_comes_from_the_plugin():
 
 def test_the_kernel_owns_the_usage_normaliser():
     import billing.pricing
-    from agent import llm
-    from agent.usage import normalize_usage
+    from agent.model import llm
+    from agent.model.usage import normalize_usage
 
     assert billing.pricing.normalize_usage is normalize_usage
     assert llm._normalize_usage(SimpleNamespace(prompt_tokens=600, completion_tokens=50)) == {
@@ -224,7 +224,7 @@ async def _events_for(message_id: str) -> list[UsageEvent]:
 def traced(monkeypatch):
     """One log of the run checks, the meter, the call wrapper and the provider, in call order."""
     import litellm
-    from agent import llm
+    from agent.model import llm
 
     log: list = []
 
@@ -277,7 +277,7 @@ def _meter_start(account, message_id, kind="chat"):
 
 
 async def _stream(account, log, message_id) -> list[dict]:
-    from agent import llm
+    from agent.model import llm
     ctx = ToolContext(session_id=account.session.id, user_id=account.user["id"], message_id=message_id)
     events = []
     async for event in llm.stream_llm(None, ["System"], [{"role": "user", "content": "hi"}], {}, MODEL, ctx):
@@ -361,7 +361,7 @@ async def test_exhausted_quota_refuses_the_call_before_anything_is_sent(account,
 
 
 async def test_a_held_task_opens_no_meter(account, traced, monkeypatch):
-    from agent import llm
+    from agent.model import llm
     from assistant.scheduling import TaskSchedulingHeld
 
     monkeypatch.setenv("BILLING_MODE", "shadow")
@@ -385,7 +385,7 @@ async def test_a_held_task_opens_no_meter(account, traced, monkeypatch):
 async def test_closing_a_stream_settles_the_observed_usage_once_even_when_cancelled(
         mode, balance, status, account, traced, monkeypatch):
     """The consumer's close settles what was observed; cancelling the close does not abandon the charge."""
-    from agent import llm
+    from agent.model import llm
 
     monkeypatch.setenv("BILLING_MODE", mode)
     await _set_balance(account.workspace_id, balance)
@@ -428,7 +428,7 @@ async def test_closing_a_stream_settles_the_observed_usage_once_even_when_cancel
 @pytest.mark.parametrize(("mode", "balance", "status"), METERED)
 async def test_a_completion_is_a_metered_stream_of_its_kind(mode, balance, status, account, traced, monkeypatch):
     """``complete`` reads one ``stream_llm`` reply: admitted, metered and settled as a stream is."""
-    from agent import llm
+    from agent.model import llm
 
     monkeypatch.setenv("BILLING_MODE", mode)
     await _set_balance(account.workspace_id, balance)
@@ -451,7 +451,7 @@ async def test_a_completion_is_a_metered_stream_of_its_kind(mode, balance, statu
 @pytest.mark.parametrize("mode", ["enforce", "shadow"])
 async def test_a_failed_completion_is_settled_as_unreported(mode, account, traced, monkeypatch):
     import litellm
-    from agent import llm
+    from agent.model import llm
 
     monkeypatch.setenv("BILLING_MODE", mode)
     await _set_balance(account.workspace_id, "5")
@@ -473,7 +473,7 @@ async def test_a_failed_completion_is_settled_as_unreported(mode, account, trace
 
 async def test_a_completion_priced_elsewhere_opens_and_settles_nothing(account, traced, monkeypatch):
     """``metered=False`` (footage minutes, Light productions): the run checks run, no meter opens."""
-    from agent import llm
+    from agent.model import llm
 
     monkeypatch.setenv("BILLING_MODE", "enforce")
     message_id = "m-" + uuid4().hex

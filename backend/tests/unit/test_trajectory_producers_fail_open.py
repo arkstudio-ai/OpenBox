@@ -103,7 +103,7 @@ async def test_job_updates_commit(state, failing_emitter):
 
 
 async def test_billing_and_metered_requests_settle(state, failing_emitter, monkeypatch):
-    from agent import llm
+    from agent.model import llm
     from trajectory.capture import capture_billing
     await capture_billing(TraceContext("u1", "s1", request_id="req-1"), SimpleNamespace(event_id="usage-1"),
                           {"input": 1}, "0.01", "chat")

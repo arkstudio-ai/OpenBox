@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 
 from agent import inbox, loop, processor
 from agent.driver import LeaseLostError, request_abort, reserve_run
-from agent.tool_resolution import ResolvedStepTools
+from agent.tools.resolution import ResolvedStepTools
 from assistant.commands import accept_task_command, command_digest
 from assistant.delivery import reconcile_report, recover_assistant_results
 from assistant.policy import AssistantError

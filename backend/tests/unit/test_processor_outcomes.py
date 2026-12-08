@@ -13,10 +13,11 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from agent import context_pressure, processor as P
+from agent import processor as P
+from agent.context import pressure as context_pressure
 from agent.agent import AgentDef
 from agent.processor import StepOutcome, process_step
-from agent.retry import ContextOverflowError, RetryableError
+from agent.model.retry import ContextOverflowError, RetryableError
 from tool.tool import ToolResult
 
 
@@ -227,7 +228,7 @@ async def test_a_reply_cut_at_the_output_limit_is_recorded_on_the_stored_answer(
     parent and memory extraction can tell the answer is partial, while the
     chat keeps showing it as the final answer.
     """
-    from agent.model_adapter import TRUNCATED_REPLY_NOTE
+    from agent.model.adapter import TRUNCATED_REPLY_NOTE
 
     saved = []
 
@@ -297,7 +298,7 @@ async def test_slow_checkpoint_does_not_immediately_trigger_another_full_write(m
 
 
 async def test_deadline_keeps_partial_reasoning_and_does_not_retry(monkeypatch):
-    from agent.stream_deadline import ModelResponseDeadline
+    from agent.model.stream_deadline import ModelResponseDeadline
     saved = []
     async def capture(part, *args, **kwargs):
         saved.append((part.type, part.text))
@@ -790,11 +791,8 @@ async def test_native_reveal_is_committed_in_order_before_response_local_executi
     expected_executions,
     expect_rejection,
 ):
-    from agent.native_tool_search import (
-        NativeCapabilityKey,
-        build_openai_responses_native_plan,
-    )
-    from agent.tool_exposure import ExposurePlan, build_eligible_catalog
+    from agent.model.native_tool_search import NativeCapabilityKey, build_openai_responses_native_plan
+    from agent.tools.exposure import ExposurePlan, build_eligible_catalog
     from session.internal_parts import ProviderCapabilityBinding
     from tool.tool import ToolContext, ToolInfo
     import session.internal_parts as internal

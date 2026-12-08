@@ -158,7 +158,7 @@ class Meter(Protocol):
 
 
 class ModelMeter(Protocol):
-    """Admits and meters every metered model call (``agent.llm.stream_llm`` and ``complete``, which reads it).
+    """Admits and meters every metered model call (``agent.model.llm.stream_llm`` and ``complete``, which reads it).
 
     ``start`` runs after the run checks (current run, Task hold) and before the
     request is built: it refuses the call by raising (nothing is sent), returns

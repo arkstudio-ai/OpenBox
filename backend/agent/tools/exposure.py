@@ -160,15 +160,13 @@ class ExposureSignals:
     browser_workflow_active: bool = False
     deliverable_asset_ids: tuple[str, ...] = ()
     signal_errors: tuple[str, ...] = ()
-    # Selects the workspace rollout of resident_tool_promotion.
-    workspace_id: str = ""
     only_standalone_video_jobs: bool = False
     opening_greeting: bool = False
     workflow_direct: frozenset[str] | None = None
 
 
 def _normalized_schema(tool: ToolInfo) -> dict:
-    # Local import avoids an import cycle while agent.llm constructs adapters.
+    # Local import avoids an import cycle while agent.model.llm constructs adapters.
     from agent.model.llm import _tool_parameters_schema
 
     return _tool_parameters_schema(tool)
@@ -348,12 +346,6 @@ def intent_request(signals: ExposureSignals) -> IntentRequest:
     )
 
 
-def _promotion_enabled(signals: ExposureSignals) -> bool:
-    from core.config import agent_tuning_enabled
-
-    return agent_tuning_enabled("resident_tool_promotion", signals.workspace_id or None)
-
-
 def route_product_state_packs(
     signals: ExposureSignals, table: IntentPackTable | None = None,
 ) -> tuple[str, ...]:
@@ -517,12 +509,11 @@ def portable_plan(
             direct.add(tool_id)
             reasons[tool_id] = "turn_reuse"
 
-    # B4 (agent_tuning.resident_tool_promotion): the tool packs' most-used
-    # deferred built-ins ride along. The budgeter keeps them only while the
+    # B4: the tool packs' most-used deferred built-ins ride along. The budgeter keeps them only while the
     # resident definitions, the A3 listing and they fit resident_hard_chars,
     # and never in place of another selection. Only an agent that could fetch
     # them through discovery anyway gets them.
-    if not greeting and "capability_search" in direct and _promotion_enabled(signals):
+    if not greeting and "capability_search" in direct:
         for position, tool_id in enumerate(registered_resident_candidates(), start=1):
             entry = catalog.entries.get(tool_id)
             if entry and entry.source == "builtin" and entry.plane == "platform" and tool_id not in direct:

@@ -71,7 +71,7 @@ async def test_text_only_model_gets_a_note_instead_of_images() -> None:
     Screenshots taken on a vision model keep arriving at whatever model is
     selected now; sending them anyway buys a gateway 400 that kills the turn.
     """
-    from agent.image_window import resolve_images
+    from agent.context.image_window import resolve_images
 
     messages = [{
         "role": "user",
@@ -90,7 +90,7 @@ async def test_text_only_model_gets_a_note_instead_of_images() -> None:
 @pytest.mark.asyncio
 async def test_vision_model_keeps_its_image_references() -> None:
     """The gate must not fire on a model that can actually see."""
-    from agent import image_window
+    from agent.context import image_window
 
     messages = [{
         "role": "user",
@@ -119,7 +119,7 @@ def _noise_png(size: int) -> bytes:
 
 
 def test_small_image_is_inlined_untouched() -> None:
-    from agent import image_window
+    from agent.context import image_window
 
     data = _noise_png(32)
     assert image_window._fit_inline_image(data, "image/png") == (data, "image/png")
@@ -133,7 +133,7 @@ async def test_video_render_uses_small_generated_previews_but_explicit_reads_kee
 
     import httpx
 
-    from agent import image_window
+    from agent.context import image_window
     from core import oss
 
     data = _noise_png(512)
@@ -166,7 +166,7 @@ def test_oversized_image_is_recompressed_at_full_resolution(monkeypatch) -> None
 
     from PIL import Image
 
-    from agent import image_window
+    from agent.context import image_window
 
     data = _noise_png(256)
     monkeypatch.setattr(image_window, "_INLINE_IMAGE_MAX_BYTES", len(data) // 3)
@@ -179,7 +179,7 @@ def test_oversized_image_is_recompressed_at_full_resolution(monkeypatch) -> None
 
 
 def test_image_that_cannot_fit_is_dropped(monkeypatch) -> None:
-    from agent import image_window
+    from agent.context import image_window
 
     monkeypatch.setattr(image_window, "_INLINE_IMAGE_MAX_BYTES", 100)
     assert image_window._fit_inline_image(_noise_png(256), "image/png") is None

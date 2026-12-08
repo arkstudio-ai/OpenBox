@@ -4,7 +4,7 @@ import hashlib
 
 import pytest
 
-from agent import tool_payload
+from agent.model import tool_payload
 from core import local_tokenizer
 
 

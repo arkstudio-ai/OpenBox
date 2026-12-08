@@ -27,6 +27,15 @@ async def test_one_pass_scans_task_state_even_without_expired_records(monkeypatc
         calls.append(("drivers", None))
         return []
 
+    async def has_subagents():
+        return True
+
+    async def no_interrupts():
+        return 0
+
+    async def no_activations():
+        return []
+
     async def recover_outboxes(records):
         calls.append(("outboxes", list(records)))
         return 0
@@ -43,10 +52,6 @@ async def test_one_pass_scans_task_state_even_without_expired_records(monkeypatc
         calls.append(("resume", list(records)))
         return [], []
 
-    async def unbound():
-        calls.append(("unbound", None))
-        return []
-
     async def settle_inbox():
         calls.append(("inbox_settle", None))
         return 0
@@ -62,13 +67,13 @@ async def test_one_pass_scans_task_state_even_without_expired_records(monkeypatc
         return EffectRecoveryResult()
 
     monkeypatch.setattr("agent.driver.recover_expired_driver_records", recover_records)
-    monkeypatch.setattr(
-        "agent.task_handoff.recover_task_handoff_outboxes", recover_outboxes
-    )
-    monkeypatch.setattr("agent.recovery.reconcile_completed_task_handoffs", reconcile)
+    monkeypatch.setattr("agent.subagent_runtime.has_subagent_state", has_subagents)
+    monkeypatch.setattr("agent.subagent_runtime.consume_interrupt_requests", no_interrupts)
+    monkeypatch.setattr("agent.subagent_runtime.recover_subagent_outboxes", recover_outboxes)
+    monkeypatch.setattr("agent.recovery.rejoin_ready_subagent_outboxes", reconcile)
     monkeypatch.setattr("agent.recovery.repair_expired_sessions", repair)
     monkeypatch.setattr("agent.recovery.resume_reserved_prompts", resume)
-    monkeypatch.setattr("agent.recovery.resume_unbound_task_children", unbound)
+    monkeypatch.setattr("agent.recovery.resume_claimable_subagent_activations", no_activations)
     monkeypatch.setattr("agent.inbox.settle_orphaned_claims", settle_inbox)
     monkeypatch.setattr("agent.inbox.resume_claimable_inbox_sessions", resume_inbox)
     monkeypatch.setattr(
@@ -97,7 +102,7 @@ async def test_one_pass_scans_task_state_even_without_expired_records(monkeypatc
         assistant_controls_recovered=2, resource_commands_recovered=3,
         assistant_permissions_recovered=4, assistant_events_projected=5)
     assert [name for name, _value in calls] == [
-        "leases", "drivers", "outboxes", "rejoin", "repair", "resume", "repair", "unbound",
+        "leases", "drivers", "outboxes", "rejoin", "repair", "resume", "repair",
         "inbox_settle", "results", "continuations", "controls", "resources", "permissions",
         "projections", "inbox_resume", "effects",
     ]
@@ -120,6 +125,15 @@ async def test_one_pass_uses_full_record_and_strict_recovery_order(monkeypatch):
         calls.append(("drivers", None))
         return [record]
 
+    async def has_subagents():
+        return True
+
+    async def no_interrupts():
+        return 0
+
+    async def no_activations():
+        return []
+
     async def recover_outboxes(records):
         calls.append(("outboxes", list(records)))
         return 1
@@ -136,10 +150,6 @@ async def test_one_pass_uses_full_record_and_strict_recovery_order(monkeypatch):
         calls.append(("resume", list(records)))
         return [], []
 
-    async def unbound():
-        calls.append(("unbound", None))
-        return []
-
     async def settle_inbox():
         calls.append(("inbox_settle", None))
         return 0
@@ -149,13 +159,13 @@ async def test_one_pass_uses_full_record_and_strict_recovery_order(monkeypatch):
         return []
 
     monkeypatch.setattr("agent.driver.recover_expired_driver_records", recover_records)
-    monkeypatch.setattr(
-        "agent.task_handoff.recover_task_handoff_outboxes", recover_outboxes
-    )
-    monkeypatch.setattr("agent.recovery.reconcile_completed_task_handoffs", reconcile)
+    monkeypatch.setattr("agent.subagent_runtime.has_subagent_state", has_subagents)
+    monkeypatch.setattr("agent.subagent_runtime.consume_interrupt_requests", no_interrupts)
+    monkeypatch.setattr("agent.subagent_runtime.recover_subagent_outboxes", recover_outboxes)
+    monkeypatch.setattr("agent.recovery.rejoin_ready_subagent_outboxes", reconcile)
     monkeypatch.setattr("agent.recovery.repair_expired_sessions", repair)
     monkeypatch.setattr("agent.recovery.resume_reserved_prompts", resume)
-    monkeypatch.setattr("agent.recovery.resume_unbound_task_children", unbound)
+    monkeypatch.setattr("agent.recovery.resume_claimable_subagent_activations", no_activations)
     monkeypatch.setattr("agent.inbox.settle_orphaned_claims", settle_inbox)
     monkeypatch.setattr("agent.inbox.resume_claimable_inbox_sessions", resume_inbox)
 
@@ -255,16 +265,7 @@ async def test_recovery_pass_starts_only_quota_slots_and_keeps_exact_markers(
         await gates[session_id].wait()
         await lease.release(session_status="idle")
 
-    async def no_outboxes(_records):
-        return 0
-
-    async def no_rejoins(_records, **_kwargs):
-        return []
-
     async def no_repairs(_records):
-        return []
-
-    async def no_unbound():
         return []
 
     async def no_subagents():
@@ -295,16 +296,7 @@ async def test_recovery_pass_starts_only_quota_slots_and_keeps_exact_markers(
         "agent.driver.recover_expired_driver_records",
         recover_scoped_records,
     )
-    monkeypatch.setattr(
-        "agent.task_handoff.recover_task_handoff_outboxes",
-        no_outboxes,
-    )
-    monkeypatch.setattr(
-        "agent.recovery.reconcile_completed_task_handoffs",
-        no_rejoins,
-    )
     monkeypatch.setattr("agent.recovery.repair_expired_sessions", no_repairs)
-    monkeypatch.setattr("agent.recovery.resume_unbound_task_children", no_unbound)
     monkeypatch.setattr("agent.subagent_runtime.has_subagent_state", no_subagents)
     monkeypatch.setattr("agent.inbox.settle_orphaned_claims", no_settle)
     monkeypatch.setattr("agent.inbox.resume_claimable_inbox_sessions", no_inbox)
@@ -375,10 +367,6 @@ async def test_subagent_interrupt_and_inbox_scan_run_without_expired_driver(
         calls.append("interrupts")
         return 1
 
-    async def legacy_outboxes(_records):
-        calls.append("legacy_outboxes")
-        return 0
-
     async def new_outboxes(_records):
         calls.append("subagent_outboxes")
         return 0
@@ -394,10 +382,6 @@ async def test_subagent_interrupt_and_inbox_scan_run_without_expired_driver(
     async def resume(_records):
         calls.append("reserved")
         return [], []
-
-    async def legacy_unbound():
-        calls.append("legacy_unbound")
-        return []
 
     async def activation_scan():
         calls.append("activation_scan")
@@ -415,15 +399,11 @@ async def test_subagent_interrupt_and_inbox_scan_run_without_expired_driver(
     monkeypatch.setattr("agent.subagent_runtime.has_subagent_state", has_state)
     monkeypatch.setattr("agent.subagent_runtime.consume_interrupt_requests", interrupts)
     monkeypatch.setattr(
-        "agent.task_handoff.recover_task_handoff_outboxes", legacy_outboxes
-    )
-    monkeypatch.setattr(
         "agent.subagent_runtime.recover_subagent_outboxes", new_outboxes
     )
-    monkeypatch.setattr("agent.recovery.reconcile_completed_task_handoffs", rejoin)
+    monkeypatch.setattr("agent.recovery.rejoin_ready_subagent_outboxes", rejoin)
     monkeypatch.setattr("agent.recovery.repair_expired_sessions", repair)
     monkeypatch.setattr("agent.recovery.resume_reserved_prompts", resume)
-    monkeypatch.setattr("agent.recovery.resume_unbound_task_children", legacy_unbound)
     monkeypatch.setattr(
         "agent.recovery.resume_claimable_subagent_activations", activation_scan
     )

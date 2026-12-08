@@ -140,7 +140,7 @@ class VerifyingClient:
 
 
 def provider(monkeypatch):
-    monkeypatch.setattr("agent.llm.provider_kwargs",
+    monkeypatch.setattr("agent.model.llm.provider_kwargs",
                         lambda _model: {"api_key": "synthetic-test-key", "api_base": "https://memory.invalid/v1"})
     return VerifyingClient()
 

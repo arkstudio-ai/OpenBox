@@ -12,7 +12,8 @@ import re
 import httpx
 import pytest
 
-from agent import gateway, llm
+from agent.model import gateway
+from agent.model import llm
 
 EVENTS = [
     {"type": "response.output_text.delta", "delta": "Hello"},

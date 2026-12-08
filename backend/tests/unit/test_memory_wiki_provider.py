@@ -26,7 +26,7 @@ class FakeClient:
 def wiki_request(monkeypatch):
     config = OpenBoxConfig(model="provider/strong", memory={"compilation_timeout_seconds": 120, "provider_timeout_seconds": 20})
     monkeypatch.setattr("core.config.get_config", lambda: config)
-    monkeypatch.setattr("agent.llm.provider_kwargs", lambda _model: {"api_key": "synthetic-test-key", "api_base": "https://wiki-provider.invalid/v1"})
+    monkeypatch.setattr("agent.model.llm.provider_kwargs", lambda _model: {"api_key": "synthetic-test-key", "api_base": "https://wiki-provider.invalid/v1"})
     text = "这个项目使用中文答复。"
     return CompileRequest("agreement", "项目约定", "opaque-authorized-domain",
         (SourceSnapshot("source-1", 1, text, text_hash(text), "opaque-authorized-domain", 1),),
@@ -115,7 +115,7 @@ async def test_unconfirmed_provider_completion_cannot_be_grounding_evidence(wiki
 ])
 async def test_grounding_requests_complete_contract_on_verified_official_route(wiki_request, monkeypatch, base, expected):
     from memory.grounding import GroundingVerifier
-    monkeypatch.setattr("agent.llm.provider_kwargs", lambda _: {"api_key": "test-only", "api_base": base})
+    monkeypatch.setattr("agent.model.llm.provider_kwargs", lambda _: {"api_key": "test-only", "api_base": base})
     client = FakeClient(response(json.dumps({"verdicts": [
         {"index": 0, "supported": True, "intent": "enduring_assertion"}]})))
     result, _ = await GroundingVerifier(adapter=ConfiguredWikiModel(client=client)).verify(

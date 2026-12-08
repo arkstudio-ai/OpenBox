@@ -21,10 +21,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent import llm
+from agent.model import llm
 from agent.extensions import use
-from agent.model_adapter import TRUNCATED_REPLY_NOTE
-from agent.model_responses import ResponsesAdapter
+from agent.model.adapter import TRUNCATED_REPLY_NOTE
+from agent.model.responses import ResponsesAdapter
 from core.config import AgentTuningConfig, OpenBoxConfig
 from tests.unit.test_model_adapter_wire import (
     COMPLETED,
@@ -218,10 +218,10 @@ def _unresolvable(_model):
 
 @pytest.mark.parametrize("on", [False, True])
 async def test_facade_request_resolution_error(unified, monkeypatch, on):
-    """The facade half: resolving the request (``agent.llm._model_request``) fails before any adapter runs."""
+    """The facade half: resolving the request (``agent.model.llm._model_request``) fails before any adapter runs."""
     unified(on)
     sent: list = []
-    monkeypatch.setattr("agent.gateway.responses_client", lambda: _Client([], sent))
+    monkeypatch.setattr("agent.model.gateway.responses_client", lambda: _Client([], sent))
     monkeypatch.setattr(llm, "provider_kwargs", _unresolvable)
     wrapper = _Wrapper()
 
@@ -290,7 +290,7 @@ async def test_stream_llm_settles_an_unresolvable_responses_request(unified, mon
 
 class _Observations:
     def __init__(self, monkeypatch):
-        import agent.gateway as gateway
+        import agent.model.gateway as gateway
         self.finished: list = []
         record = self.finished
         real = gateway.Observation
@@ -320,13 +320,13 @@ class _Stalled(_Response):
 
 
 async def test_gateway_observation_applies_the_idle_deadline(unified, monkeypatch):
-    from agent.model_adapter import ChannelRun
+    from agent.model.adapter import ChannelRun
 
     monkeypatch.setattr(ChannelRun, "progress_limits",
                         lambda self: SimpleNamespace(first_progress=0.2, idle=0.2))
     observations = _Observations(monkeypatch)
     sent: list = []
-    monkeypatch.setattr("agent.gateway.responses_client", lambda: _Client([_Stalled(200)], sent))
+    monkeypatch.setattr("agent.model.gateway.responses_client", lambda: _Client([_Stalled(200)], sent))
     monkeypatch.setattr(llm, "provider_kwargs",
                         lambda _model: {"api_key": "k", "api_base": "https://gw.invalid/v1"})
     with use(_registry(_Wrapper())):
@@ -357,7 +357,7 @@ async def test_gateway_observation_applies_the_idle_deadline(unified, monkeypatc
 ])
 def test_only_model_output_is_progress(event, progress):
     """Like the Chat rule: content, reasoning and tool-call deltas (and the end), not lifecycle events."""
-    from agent.model_responses import _sse_progress
+    from agent.model.responses import _sse_progress
 
     assert _sse_progress(event) is progress
 
@@ -377,12 +377,12 @@ class _SilentReasoning(_Response):
 
 async def test_a_silent_reasoning_phase_keeps_the_first_progress_deadline(unified, monkeypatch):
     """output_item.added used to count as first progress and put the silence under the idle deadline."""
-    from agent.model_adapter import ChannelRun
+    from agent.model.adapter import ChannelRun
 
     monkeypatch.setattr(ChannelRun, "progress_limits",
                         lambda self: SimpleNamespace(first_progress=2.0, idle=0.1))
     observations = _Observations(monkeypatch)
-    monkeypatch.setattr("agent.gateway.responses_client", lambda: _Client([_SilentReasoning(200)], []))
+    monkeypatch.setattr("agent.model.gateway.responses_client", lambda: _Client([_SilentReasoning(200)], []))
     monkeypatch.setattr(llm, "provider_kwargs",
                         lambda _model: {"api_key": "k", "api_base": "https://gw.invalid/v1"})
     with use(_registry(_Wrapper())):
@@ -396,7 +396,7 @@ async def test_a_silent_reasoning_phase_keeps_the_first_progress_deadline(unifie
 async def _run_native_stream(monkeypatch, lines_for):
     """One native Tool Search request whose SSE lines ``lines_for(native_plan)`` builds."""
     tools, native_plan, budget = _native()
-    monkeypatch.setattr("agent.gateway.responses_client",
+    monkeypatch.setattr("agent.model.gateway.responses_client",
                         lambda: _Client([_Response(200, lines_for(native_plan))], []))
     monkeypatch.setattr(llm, "provider_kwargs", lambda _model: dict(PROVIDER))
     recorded: list = []

@@ -13,8 +13,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from agent import llm
-from agent.model_adapter import (
+from agent.model import llm
+from agent.model.adapter import (
     TRANSPORT_INTERRUPTED,
     ModelAdapter,
     OutputLimitReached,
@@ -25,8 +25,8 @@ from agent.model_adapter import (
 )
 from agent.model.capabilities import prompt_cache_markers
 from agent.model.profile import model_profile
-from agent.model_chat import CHAT_COMPLETIONS
-from agent.model_responses import RESPONSES
+from agent.model.chat import CHAT_COMPLETIONS
+from agent.model.responses import RESPONSES
 
 
 @pytest.fixture(autouse=True)
@@ -42,15 +42,15 @@ def _default_config(monkeypatch):
 @pytest.mark.parametrize("model_id,row", [
     ("openai/gpt-5.4", dict(channel="litellm", tool_dialect="litellm", max_output=128_000,
                             openai_compatible=True, reasoning_in_extra_body=True, cache_mode="key",
-                            prompt_family="codex", prefers_patch=True)),
+                            prefers_patch=True)),
     ("openai/gpt-5-mini", dict(channel="litellm", max_output=64_000)),
     ("azure/gpt-5.2-pro", dict(channel="litellm", max_output=128_000, openai_compatible=True)),
     ("openai/qwen3.8-flash", dict(channel="litellm", max_output=32_000, reasoning_in_extra_body=True,
-                                  cache_mode="key", prompt_family="qwen", slow=True)),
+                                  cache_mode="key", slow=True)),
     ("deepseek/deepseek-v4-flash", dict(channel="litellm", openai_compatible=False, reasoning_in_extra_body=True,
                                         cache_mode="none", vision=False)),
     ("anthropic/claude-opus-5", dict(channel="litellm", reasoning_in_extra_body=False, cache_mode="markers",
-                                     context_limit=1_000_000, prompt_family="anthropic")),
+                                     context_limit=1_000_000)),
     ("openai/claude-opus-5", dict(cache_mode="key")),
     ("bedrock/anthropic.claude-3-5-sonnet", dict(cache_mode="markers")),
     ("gemini/gemini-3.1-pro", dict(reasoning_in_extra_body=False, cache_mode="none")),
@@ -112,7 +112,7 @@ def test_builtin_output_allowance(model_id, expected):
 
 
 def test_former_name_checks_follow_the_profile(monkeypatch):
-    """Vision, prompt family, editor, image tokens, deadlines, caching and tool dialect read the profile.
+    """Vision, the editor, image tokens, deadlines, caching and the tool dialect read the profile.
 
     The profile below says the opposite of what the id's rules would, so a
     caller that still tested the id would answer differently.
@@ -123,7 +123,6 @@ def test_former_name_checks_follow_the_profile(monkeypatch):
     from agent.model import capabilities
     from agent.model.image_tokens import TileProfile, route_image_profile
     from agent.model.stream_deadline import limits_for
-    from agent.prompts.system import PROMPT_ANTHROPIC, get_system_prompt
     from agent.tools.exposure import preferred_editor_id
     from agent.vision import supports_vision
 
@@ -131,11 +130,10 @@ def test_former_name_checks_follow_the_profile(monkeypatch):
     seeded = capabilities.seed_profile
     tiles = TileProfile(1, 2)
     monkeypatch.setattr(capabilities, "seed_profile", lambda model_id, declared=None: replace(
-        seeded(model_id, declared), vision=False, prompt_family="anthropic", prefers_patch=False,
+        seeded(model_id, declared), vision=False, prefers_patch=False,
         image_token_rule=tiles, slow=True, cache_mode="markers", tool_dialect="responses"))
 
     assert supports_vision(model) is False
-    assert get_system_prompt(model) == PROMPT_ANTHROPIC
     assert preferred_editor_id(model, {"edit", "apply_patch"}) == "edit"
     assert route_image_profile(model, provider_kwargs={"api_base": llm.OPENAI_DEFAULT_API_BASE}) is tiles
     assert limits_for(model, None, "chat").total == 600
@@ -223,7 +221,7 @@ def test_build_request_is_what_the_responses_adapter_sends(monkeypatch):
 @pytest.mark.parametrize("model_id,adapter", [("openai/gpt-4o", CHAT_COMPLETIONS), ("openai/gpt-5.4", RESPONSES)])
 def test_reprs_keep_credentials_out(monkeypatch, model_id, adapter):
     """A logged request, or a traceback that shows its locals, must not show the key or the Authorization header."""
-    from agent.model_adapter import ChannelRun
+    from agent.model.adapter import ChannelRun
 
     secret = "sk-repr-test-secret"
     monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {
@@ -251,7 +249,7 @@ def test_reprs_keep_credentials_out(monkeypatch, model_id, adapter):
     ("high", 20_000, 20_000),
 ])
 def test_provider_max_tokens_is_raised_above_the_thinking_budget(monkeypatch, variant, options_max_tokens, sent):
-    from agent.model_adapter import ChannelRun
+    from agent.model.adapter import ChannelRun
 
     monkeypatch.setattr(llm, "provider_kwargs",
                         lambda _model: {"api_key": "k", "max_tokens": options_max_tokens})
@@ -263,7 +261,7 @@ def test_provider_max_tokens_is_raised_above_the_thinking_budget(monkeypatch, va
 
 
 def test_a_request_is_resolved_through_the_facade_names(monkeypatch):
-    """Replacing agent.llm's resolution names still changes what is sent."""
+    """Replacing agent.model.llm's resolution names still changes what is sent."""
     monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {"api_key": "patched"})
     monkeypatch.setattr(llm, "_get_variant_kwargs", lambda *_args: {"reasoning_effort": "low"})
     from dataclasses import replace
@@ -313,8 +311,8 @@ def test_tool_call_event_repairs_case_and_marks_unknown_names():
 
 
 def test_error_codes_follow_the_retry_classification():
-    from agent.retry import ContextOverflowError, RetryableError, is_retryable
-    from agent.stream_deadline import ModelResponseDeadline
+    from agent.model.retry import ContextOverflowError, RetryableError, is_retryable
+    from agent.model.stream_deadline import ModelResponseDeadline
 
     def status_error(status):
         response = httpx.Response(status, request=httpx.Request("POST", "https://x.invalid"))
@@ -348,7 +346,7 @@ def test_error_codes_follow_the_retry_classification():
 
 
 def test_responses_adapter_names_a_refused_native_plan():
-    from agent.native_tool_search import NativeFeatureUnsupported
+    from agent.model.native_tool_search import NativeFeatureUnsupported
     assert RESPONSES.classify_error(NativeFeatureUnsupported("no")) == "native_unsupported"
     assert CHAT_COMPLETIONS.classify_error(Exception("x")) == "provider_error"
 
@@ -406,7 +404,7 @@ async def test_closing_the_facade_stream_closes_the_responses_request_at_once(mo
 
     response = _Hanging()
     client = SimpleNamespace(stream=lambda *_args, **_kwargs: response)
-    monkeypatch.setattr("agent.gateway.responses_client", lambda: client)
+    monkeypatch.setattr("agent.model.gateway.responses_client", lambda: client)
     monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {"api_key": "k", "api_base": "https://x.invalid"})
     registry = KernelExtensions()
     registry.set_call_wrapper(Wrapper())
@@ -419,7 +417,7 @@ async def test_closing_the_facade_stream_closes_the_responses_request_at_once(mo
 
 
 def test_old_import_paths_still_resolve():
-    from agent.llm import (  # noqa: F401
+    from agent.model.llm import (  # noqa: F401
         OUTPUT_TOKEN_MAX, RESPONSES_API_VERSION, THINKING_OUTPUT_RESERVE, TRUNCATED_REPLY_NOTE, _FC_ID_OK,
         OutputLimitReached as LegacyOutputLimitReached, ReasoningProfile, _detect_provider,
         provider_kwargs, _get_variant_kwargs, _model_family,

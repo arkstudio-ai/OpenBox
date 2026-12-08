@@ -309,7 +309,7 @@ async def test_a_clip_read_on_upload_is_not_read_again(monkeypatch):
 
 
 def test_cutting_words_and_clips_open_the_video_tools():
-    from agent.tool_exposure import ExposureSignals, route_explicit_intent_packs
+    from agent.tools.exposure import ExposureSignals, route_explicit_intent_packs
     assert "video" in route_explicit_intent_packs(ExposureSignals(user_task_text="素材传好了，帮我剪"))
     assert "video" in route_explicit_intent_packs(ExposureSignals(user_task_text="就这么剪"))
     assert "video" in route_explicit_intent_packs(ExposureSignals(user_task_text="看看", attachment_kinds=("video",)))

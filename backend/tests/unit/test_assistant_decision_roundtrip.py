@@ -8,7 +8,7 @@ from sqlalchemy import select
 from agent import loop, processor
 from agent.driver import reserve_run
 from agent.inbox import accept_inbox_item
-from agent.tool_resolution import ResolvedStepTools
+from agent.tools.resolution import ResolvedStepTools
 from assistant.decisions import RECORDED, decision_context
 from assistant.service import ensure_main_session
 from db.base import get_db_session

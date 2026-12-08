@@ -5,8 +5,8 @@ declares; ``seed_profile`` fills every field it does not declare from rules
 keyed on the model id, and logs once per model which fields it filled. Every
 name-based rule of the model layer lives here: the transport and model
 family, the context window, the output allowance, the reasoning tiers and how
-each reaches the wire, image input, prompt caching, the prompt family, the
-preferred editor and the image token rule. The channel is the exception: no
+each reaches the wire, image input, prompt caching, the preferred editor and
+the image token rule. The channel is the exception: no
 rule reads it from the id, a route that declares none uses Chat Completions.
 
 Pure: no I/O, no configuration, no provider calls.
@@ -61,7 +61,7 @@ def seed_profile(model_id: str, declared: Mapping[str, Any] | None = None) -> Mo
 
 
 #: Profile fields read from the id alone (besides ``reasoning``).
-_FROM_ID = ("context_limit", "max_output", "vision", "prompt_family", "prefers_patch", "image_token_rule",
+_FROM_ID = ("context_limit", "max_output", "vision", "prefers_patch", "image_token_rule",
             "openai_compatible", "reasoning_in_extra_body")
 
 
@@ -75,7 +75,6 @@ def _rules(model_id: str) -> dict[str, Any]:
         "max_output": _builtin_max_output_tokens(model_id),
         "reasoning": _seed_reasoning(model_id, provider, family),
         "vision": _seed_vision(lowered),
-        "prompt_family": _prompt_family(lowered),
         "prefers_patch": any(name in lowered for name in ("codex", "gpt-5", "trinity")),
         "image_token_rule": _OPENAI_TILES.get(model_id),
         "openai_compatible": provider == "openai",
@@ -236,28 +235,6 @@ _OPENAI_TILES = {
     "openai/gpt-4o-mini": TileProfile(2833, 5667),
     "openai/gpt-5.1": TileProfile(70, 140),
 }
-
-
-# -- Prompt family and editor ------------------------------------------------------
-
-def _prompt_family(lowered: str) -> str:
-    """The per-family system prompt, routed as opencode's system.ts does.
-
-    gpt-5 / codex → codex; gpt-* / o1 / o3 → openai (beast); gemini-* →
-    gemini; claude* → anthropic; trinity → trinity; anything else (Qwen,
-    DeepSeek, Kimi, GLM, MiniMax and unknown models) → qwen.
-    """
-    if "gpt-5" in lowered or "codex" in lowered:
-        return "codex"
-    if any(x in lowered for x in ("gpt-", "o1", "o3")):
-        return "openai"
-    if "gemini" in lowered:
-        return "gemini"
-    if "claude" in lowered:
-        return "anthropic"
-    if "trinity" in lowered:
-        return "trinity"
-    return "qwen"
 
 
 # -- Reasoning ---------------------------------------------------------------------

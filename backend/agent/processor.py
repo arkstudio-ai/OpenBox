@@ -1299,10 +1299,7 @@ async def _prepare_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> 
             # A3: one generic pointer to capability_search. It reads
             # the same for hidden, denied and unknown names, and
             # nothing is fetched for the model.
-            from core.config import agent_tuning_enabled
-            if "capability_search" in s.visible_wire_names and agent_tuning_enabled(
-                "tool_name_listing", getattr(s.ctx, "workspace_id", None)
-            ):
+            if "capability_search" in s.visible_wire_names:
                 from agent.tools.prompt_visibility import UNMATERIALIZED_TOOL_HINT
                 tool_part.error += " " + UNMATERIALIZED_TOOL_HINT
         return ToolCallPreparation.ready(_ToolCallOutcome(tool_part))

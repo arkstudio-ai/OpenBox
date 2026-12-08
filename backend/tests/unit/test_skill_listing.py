@@ -145,7 +145,7 @@ def test_a_malformed_rule_cannot_disclose_unverified_skill_names():
 
 @pytest.mark.asyncio
 async def test_a_denied_skill_never_reaches_the_description():
-    from agent.tool_resolution import attach_skill_listing
+    from agent.tools.resolution import attach_skill_listing
     from skill.provider import ScopeKey
     from skill.registry import SkillRegistry
     from tests.unit.test_skill_provider_lifecycle import MemoryProvider, candidate
@@ -163,7 +163,7 @@ async def test_a_denied_skill_never_reaches_the_description():
 
 @pytest.mark.asyncio
 async def test_an_unscoped_listing_offers_no_skill_loader():
-    from agent.tool_resolution import attach_skill_listing
+    from agent.tools.resolution import attach_skill_listing
     from tool.skill_tool import skill_tool
 
     assert await attach_skill_listing({"skill": skill_tool}, sandbox=None) == {}
@@ -171,6 +171,6 @@ async def test_an_unscoped_listing_offers_no_skill_loader():
 
 @pytest.mark.asyncio
 async def test_no_skill_tool_means_nothing_to_do(monkeypatch):
-    from agent.tool_resolution import attach_skill_listing
+    from agent.tools.resolution import attach_skill_listing
     tools = await attach_skill_listing({"bash": object()}, sandbox=None)
     assert list(tools) == ["bash"]

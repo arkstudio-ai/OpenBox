@@ -3,8 +3,8 @@
 ``model_profile(model_id)`` is the one place the model layer and its callers
 ask about a model: which adapter sends the request (``channel``), the context
 window and output allowance, the reasoning tiers and how each reaches the
-wire, image input, prompt caching, the tool dialect, the prompt family, the
-preferred editor, the response deadlines and the image token rule.
+wire, image input, prompt caching, the tool dialect, the preferred editor,
+the response deadlines and the image token rule.
 
 A field comes from configuration when configuration declares it: the
 deployment's ``models[]`` entry first, then the product chat tier
@@ -52,8 +52,6 @@ class ModelProfile:
     cache_mode: str
     #: The tool definition wrapper the channel sends: ``litellm`` or ``responses``.
     tool_dialect: str
-    #: The per-family system prompt (agent/prompts/system.py).
-    prompt_family: str
     #: ``apply_patch`` is the editor offered when both editors are eligible.
     prefers_patch: bool
     #: A request with the default reasoning takes the long response deadlines.

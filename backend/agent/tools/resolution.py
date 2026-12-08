@@ -215,8 +215,8 @@ async def resolve_step_tools(
 ) -> dict | ResolvedStepTools:
     """The full set of tools a step may call, schema included.
 
-    ``workspace_id`` only selects agent_tuning switches; it is not part of the
-    Skill scope and never changes which tools or Skills are permitted.
+    ``workspace_id`` is handed to the Skill catalogue hooks; it is not part of
+    the Skill scope and never changes which tools or Skills are permitted.
     """
     explicit_scope = (
         scope_key is not None
@@ -234,14 +234,6 @@ async def resolve_step_tools(
     # Registered tool packs withhold what they do not offer this step (agent/extensions.py).
     from agent.extensions import admit_pack_tools
     tools = admit_pack_tools(tools, user_id=user_id)
-    if "capability_search" in tools:
-        # B4 (agent_tuning.batch_tool_fetch): the discovery slot asks for every
-        # needed tool by name in one call. Same schema and execution path.
-        from tool.framework.capability_search import BATCH_FETCH_DESCRIPTION, batch_fetch_enabled
-
-        if batch_fetch_enabled(workspace_id):
-            tools["capability_search"] = replace(tools["capability_search"],
-                                                 description=BATCH_FETCH_DESCRIPTION)
     if not include_discovery:
         # The logical discovery slot is explicit in AgentDef but has no role
         # in legacy/shadow provider wire. Keeping it out preserves the eager
@@ -265,7 +257,7 @@ async def resolve_step_tools(
                 compact_skills=True, workspace_id=workspace_id, catalogue_permissions=catalogue_permissions,
             )
         tools = strip_denied(tools, config_rules, agent_def)
-        tools = deferred_tools(tools, load, scope_key=scope_key)
+        tools = deferred_tools(tools, load)
         for tool_id, tool in tools.items():
             if tool.deferred_description is not None:
                 description = await tool.deferred_description(

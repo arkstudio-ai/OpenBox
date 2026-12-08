@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent import context_pressure, processor as P
+from agent import processor as P
+from agent.context import pressure as context_pressure
 from agent.model.provider_retry import run_provider_attempts
 from agent.model.retry import PROVIDER_RETRY_POLICY, RetryPolicy
 from tool.tool import ToolResult

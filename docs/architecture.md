@@ -23,7 +23,7 @@ Session Driver 为每个回合分配 `run_id` 和 `generation`。Inbox 持久化
 
 聊天和摘要使用同一个[历史投影](../backend/agent/context/history.py)，先过滤瞬时记忆、受限的会话读取和旧二进制工具输出。聊天、摘要共用[可中断的流读取](../backend/agent/model/stream.py)。单候选的首次请求先检查上下文大小，再扣减额度。每次摘要调用计入其所属会话。Assistant 在同一读事务内解释额度回执和报告来源，派发前内核核对运行代次和事件前缀。[请求准备](../backend/agent/model/request.py) · [预算契约](kernel-refactor/plugin-interfaces.md#回合预算与请求复用)
 
-模型层和调用方对一个模型只问它的档案 `ModelProfile`：通道、窗口、输出上限、推理档位及其线上参数、视觉、缓存方式、工具方言、提示词族、编辑器偏好、响应期限和图片计价。配置声明的字段（`models[]` 条目优先，其次是固定的产品档位 `PRODUCT_CHAT_TIERS`）原样生效，未声明的由 `seed_profile` 按模型 ID 补齐，每个模型记一次日志。输出上限只有一条规则：`models[].max_tokens` 按声明生效；产品档位的或按 ID 补齐的上限不超过窗口的一半。对话路由在某个模型上提供的推理档（`ChatStep.reasoning`）从该模型档案的推理字段派生。通道只来自声明，未声明时走 Chat Completions，模型名不决定通道。固定的产品模型声明了 Chat Completions。`stream_llm` 按档案的通道取适配器：内置 Chat Completions 和 Responses 两个，插件可用 `KernelExtensions.add_model_adapter(channel, adapter)` 为新通道登记。[模型档案](../backend/agent/model/profile.py) · [按 ID 补齐的规则](../backend/agent/model/capabilities.py)
+模型层和调用方对一个模型只问它的档案 `ModelProfile`：通道、窗口、输出上限、推理档位及其线上参数、视觉、缓存方式、工具方言、编辑器偏好、响应期限和图片计价。配置声明的字段（`models[]` 条目优先，其次是固定的产品档位 `PRODUCT_CHAT_TIERS`）原样生效，未声明的由 `seed_profile` 按模型 ID 补齐，每个模型记一次日志。输出上限只有一条规则：`models[].max_tokens` 按声明生效；产品档位的或按 ID 补齐的上限不超过窗口的一半。对话路由在某个模型上提供的推理档（`ChatStep.reasoning`）从该模型档案的推理字段派生。通道只来自声明，未声明时走 Chat Completions，模型名不决定通道。固定的产品模型声明了 Chat Completions。`stream_llm` 按档案的通道取适配器：内置 Chat Completions 和 Responses 两个，插件可用 `KernelExtensions.add_model_adapter(channel, adapter)` 为新通道登记。[模型档案](../backend/agent/model/profile.py) · [按 ID 补齐的规则](../backend/agent/model/capabilities.py)
 
 Agent 循环之外只要完整答复的调用方（会话标题、bash 空闲判断、视频和素材的画面读取）用 `complete()`：它在重试策略下消费 `stream_llm`，沿用档案的参数、响应期限、运行检查和计量，答复到输出上限时抛 `OutputLimitReached`。价格已含在别的收费里的调用传 `metered=False`，不开计量。原来的 `metered_completion` 已删除。Light 的参考图质检、参考方向和 Wan 编辑三处仍直接调 `litellm.acompletion`：参考图质检按调用传高或低推理档位，固定模型的档案只有一档；三处都把请求记作服务调用（`capture_service_dispatch`），迁移会同时改变请求和轨迹记录。迁移前须先让固定模型的档案支持按调用选择视觉推理档，调用处有 `TODO(refactor 19)`。[完整答复](../backend/agent/model/llm.py)
 
@@ -49,6 +49,6 @@ Fork 和压缩保留相关事件范围与未完成交互。只有提问例外：
 
 ## 验证与迁移记录
 
-仓库根目录的 `make check-kernel` 检查导入方向、接口与状态规模、执行空间调用及每轮 SQL 预算，并用默认与内部部署两种开关组合回放相同场景。各包属于哪一层、每层可以导入什么、内核以外可以导入的内核接口，见生成的[后端分层](kernel-refactor/layers.md)。新增产品行为另运行对应的定向测试或行为评测。[后端开发约定](../backend/AGENTS.md) · [回放用例](../backend/tests/replay/test_replay.py) · [行为评测](kernel-refactor/eval-set.md)
+仓库根目录的 `make check-kernel` 检查导入方向、接口与状态规模、执行空间调用及每轮 SQL 预算，并以默认配置回放固定场景。各包属于哪一层、每层可以导入什么、内核以外可以导入的内核接口，见生成的[后端分层](kernel-refactor/layers.md)。新增产品行为另运行对应的定向测试或行为评测。[后端开发约定](../backend/AGENTS.md) · [回放用例](../backend/tests/replay/test_replay.py) · [行为评测](kernel-refactor/eval-set.md)
 
 上层依赖的分类见[计划 2](plans/agent-kernel-refactor.md)。工具执行、媒体插件和回合状态的验收，以及所有工作区共用的插件预加载规则，见[计划 3](plans/agent-media-refactor.md#实施与验收记录)。第一轮迁移及两次审查见 [DSH 对照记录](KERNEL_DSH_COMPARISON_20261128.md)第 26 至 29 节。

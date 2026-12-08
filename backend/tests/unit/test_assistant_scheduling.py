@@ -185,7 +185,7 @@ async def test_completed_tool_can_publish_its_receipt_after_hold():
 
 async def test_held_provider_checkpoint_and_stream_start_no_request_or_billing(monkeypatch):
     monkeypatch.setenv('LITELLM_LOCAL_MODEL_COST_MAP', 'true')
-    from agent.llm import complete, stream_llm
+    from agent.model.llm import complete, stream_llm
     from session.agent_event_log import checkpoint_model_request
     args, _, lease, _ = await running()
     fence = (lease.session_id, lease.run_id, lease.generation)
@@ -216,7 +216,7 @@ async def test_held_provider_checkpoint_and_stream_start_no_request_or_billing(m
 @pytest.mark.parametrize('mode', ['litellm', 'responses', 'completion'])
 async def test_hold_after_meter_admission_still_blocks_provider_transport(monkeypatch, mode):
     monkeypatch.setenv('LITELLM_LOCAL_MODEL_COST_MAP', 'true')
-    from agent import llm
+    from agent.model import llm
     from tests.unit.test_agent_loop_terminal_steps import _loop_config
     args, _, lease, _ = await running()
     config = _loop_config()

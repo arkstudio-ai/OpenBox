@@ -9,7 +9,7 @@ import pytest
 from pydantic import BaseModel
 
 import agent.agent as mod
-from agent.tool_runtime import assemble_tool_runtime, effective_exposure_mode
+from agent.tools.runtime import assemble_tool_runtime, effective_exposure_mode
 from core.config import AgentOverride, AgentTuningConfig
 from tool.tool import ToolInfo, ToolResult
 
@@ -234,7 +234,7 @@ def test_a_custom_agent_honours_an_explicit_empty_tool_allowlist(with_config):
 def _stripped(agent):
     """Tools removed from the schema before the model ever sees them."""
     from agent.loop import _get_permission_rules
-    from agent.tool_resolution import agent_ruleset
+    from agent.tools.resolution import agent_ruleset
     from core.config import get_config
     from permission.permission import disabled_tools
 

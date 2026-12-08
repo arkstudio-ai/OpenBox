@@ -7,7 +7,7 @@ just read.
 """
 import pytest
 
-import agent.compaction as compaction
+import agent.context.compaction as compaction
 from tests.support.proxy_tokenizer import production_tokenizer  # noqa: F401
 
 # Output is counted as the request counts it; " x" is one token in o200k.

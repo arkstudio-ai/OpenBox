@@ -5,7 +5,7 @@ import httpx
 import pytest
 from openai import AsyncOpenAI
 
-from agent import llm
+from agent.model import llm
 
 
 @pytest.mark.parametrize("finish", [None, "length", "content_filter", "stop"])

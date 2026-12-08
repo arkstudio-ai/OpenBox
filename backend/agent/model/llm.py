@@ -8,9 +8,9 @@ admits the call and the facade settles it exactly once) and its capture.
 (credentials, the model's profile, reasoning parameters, the output
 allowance) into a ``ModelRequest`` and hand it to the adapter of the profile's
 ``channel``: one registered with ``KernelExtensions.add_model_adapter``, else
-the built-in ``agent.model_chat`` (``litellm``: Chat Completions via LiteLLM)
-or ``agent.model_responses`` (``responses``: the OpenAI Responses API). The
-interface and the logic both adapters share are in ``agent.model_adapter``;
+the built-in ``agent.model.chat`` (``litellm``: Chat Completions via LiteLLM)
+or ``agent.model.responses`` (``responses``: the OpenAI Responses API). The
+interface and the logic both adapters share are in ``agent.model.adapter``;
 what a model can do is its profile (``agent.model.profile``).
 
 Also here: provider configuration (credentials, readiness, the tool-binding
@@ -18,7 +18,7 @@ identity) and the tool-schema normalisation both dialects send.
 
 The profile and reasoning names below stay importable from here, and the
 facade resolves a request through this module's names, so a caller or test
-that replaces ``agent.llm.provider_kwargs`` (or ``model_profile``,
+that replaces ``agent.model.llm.provider_kwargs`` (or ``model_profile``,
 ``_get_variant_kwargs``, ``request_timeout``) still changes what is sent.
 """
 from __future__ import annotations

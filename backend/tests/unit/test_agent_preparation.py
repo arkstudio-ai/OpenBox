@@ -11,7 +11,7 @@ from tests.unit.test_run_fencing_api import loop_harness  # noqa: F401
 async def test_normal_build_projects_once_per_step_and_resolves_fresh_tools(
     state, long_chat, monkeypatch,
 ):
-    from agent import tool_runtime
+    from agent.tools import runtime as tool_runtime
     from core.config import get_config
     from session import internal_parts
     from tool.capability_search import capability_search_tool

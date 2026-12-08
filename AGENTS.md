@@ -28,7 +28,7 @@
 | 改动范围 | 运行目录 | 定向命令示例 |
 |---|---|---|
 | 后端配置 | `backend/` | `uv run --extra test pytest tests/unit/test_config.py -q` |
-| 内核文件 | 仓库根目录 | 在相关行为测试之外运行 `make check-kernel`，覆盖依赖方向、结构、执行空间、单轮 SQL 预算和两种开关组合的回放 |
+| 内核文件 | 仓库根目录 | 在相关行为测试之外运行 `make check-kernel`，覆盖依赖方向、结构、执行空间、单轮 SQL 预算和场景回放 |
 | Web 路由 | `frontend-v2/` | `npm test -- src/app/router/guards.test.tsx` |
 | Flutter 路由 | `mobile/` | `flutter test test/app/auth_redirect_test.dart` |
 | 浏览器扩展 | `extension/` | `npm run test:run -- __tests__/TabManager.test.ts` |

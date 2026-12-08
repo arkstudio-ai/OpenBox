@@ -312,13 +312,12 @@ class ToolInfo:
     execute: Callable[..., Awaitable[ToolResult]]
     # Metadata
     sandbox_required: SandboxRequirement = True
-    # Whether output should never be pruned. Read by the pruner only while
-    # agent_tuning.prune_stale_skill_copies is on (agent/compaction.py).
+    # Whether output should never be pruned (agent/context/compaction.py).
     never_prune: bool = False
     # Input argument naming what a call loads (``skill`` for the Skill tool).
     # A later completed call with the same value supersedes an earlier one:
     # the pruner keeps the newest output and may clear older ones, even when
-    # ``never_prune`` is set. Same switch as above.
+    # ``never_prune`` is set.
     supersede_key: str | None = None
     # Optional coroutine ``(ruleset, workspace_id) -> str`` giving prompt text
     # the tool adds beside the A3 tool-name listing in portable mode (the

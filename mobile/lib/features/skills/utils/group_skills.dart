@@ -10,7 +10,7 @@
 /// docx would take the other 18 with it without saying so.
 ///
 /// A built-in Skill can also keep a name an installed package uses
-/// (`shadowed_by`, backend switch `unified_skill_registry`): the listing then
+/// (`shadowed_by`, backend `skill/precedence.py`): the listing then
 /// carries the built-in and, on a row of its own, the replaced package. The
 /// two never share a group, and the package says that it is the inactive one.
 library;

@@ -43,15 +43,12 @@
     },
     "output": {
      "$lines": [
-      "id: todo_write",
-      "name: todo_write",
-      "when: Track progress for a non-trivial, multi-step task. Skip this tool for a single straightforward action or a purely conversational request. Full-replacement contract: every call must supply the complete",
-      "parameters: todos",
-      "status: typed schema will be available on the next step"
+      "Fetched; definitions are supplied on the next step:",
+      "- todo_write: Track progress for a non-trivial, multi-step task. Skip this tool for a single straightforward acti…"
      ]
     },
     "error": null,
-    "title": "Found 1 capabilities",
+    "title": "Fetched 1 capabilities",
     "call_id": "call_search_1",
     "duration": null,
     "metadata": {

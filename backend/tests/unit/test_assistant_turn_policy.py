@@ -87,7 +87,7 @@ def _reply_run(*, mode):
     r.assistant_info = SimpleNamespace(finish=None, tokens=None)
     r.provider_step.result.usage = {"input": 1, "output": 1, "total": 2}
     r.run_fence = None
-    from agent.context_stall import ContextStallDetector
+    from agent.context.stall import ContextStallDetector
     r.context_stall = ContextStallDetector()
     return r
 

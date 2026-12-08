@@ -7,13 +7,13 @@ from pydantic import BaseModel
 
 import skill.skill as skill_directory
 from agent.agent import AgentDef
-from agent.tool_exposure import (
+from agent.tools.exposure import (
     build_eligible_catalog,
     portable_plan,
     provider_tools_for_plan,
     step_executable_ids,
 )
-from agent.tool_resolution import attach_skill_listing, strip_denied
+from agent.tools.resolution import attach_skill_listing, strip_denied
 from permission.permission import Rule
 from skill.provider import ScopeKey, SkillDefinition
 from skill.registry import SkillCandidate, SkillRegistry

@@ -359,7 +359,7 @@ async def test_run_fence_failure_is_never_hidden_by_obsolete_judgment(monkeypatc
 
 @pytest.mark.parametrize("failure", ["revoked", "lease_lost", "provider_error"])
 async def test_judge_preserves_run_fences_instead_of_turning_them_into_kill(monkeypatch, failure):
-    from agent import llm
+    from agent.model import llm
     from agent.driver import LeaseLostError
     from core import config
     from question.runtime import RunRevoked, RunTicket
@@ -383,7 +383,7 @@ async def test_judge_preserves_run_fences_instead_of_turning_them_into_kill(monk
 
 
 def _judge_answers(monkeypatch, content, model="openai/gpt-6.2-sol"):
-    from agent import llm
+    from agent.model import llm
     from core import config
 
     settings = config.OpenBoxConfig()
@@ -411,7 +411,7 @@ async def test_a_clear_judgment_is_followed(monkeypatch, content, decision):
 
 
 async def test_the_pinned_reasoning_model_is_asked_like_its_other_calls(monkeypatch):
-    from agent import llm
+    from agent.model import llm
     from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
     completion = _judge_answers(monkeypatch, "wait", PRODUCT_CHAT_MODEL)
     await bash._judge_idle_command("fixture", "", 60, 60)
@@ -425,7 +425,7 @@ async def test_the_pinned_reasoning_model_is_asked_like_its_other_calls(monkeypa
 
 
 async def test_a_model_with_a_lighter_effort_is_asked_for_it(monkeypatch):
-    from agent import llm
+    from agent.model import llm
     completion = _judge_answers(monkeypatch, "wait", "deepseek/deepseek-v4-flash")
     await bash._judge_idle_command("fixture", "", 60, 60)
     kwargs = completion.await_args.kwargs

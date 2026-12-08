@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from agent import inbox, loop, processor
 from agent.driver import reserve_run
 from agent.model.retry import RetryPolicy
-from agent.tool_resolution import ResolvedStepTools
+from agent.tools.resolution import ResolvedStepTools
 from assistant import budget
 from assistant.inputs import accept_turn
 from assistant.results import deliver_task_result
@@ -330,7 +330,7 @@ async def test_deadline_interrupts_retry_after_without_starting_another_attempt(
 
 
 async def test_compaction_requests_share_the_main_budget_and_cannot_cross_sessions(monkeypatch):
-    from agent.compaction import _summary_stream, CompactionInterrupted
+    from agent.context.compaction import _summary_stream, CompactionInterrupted
     from tool.tool import ToolContext
     _, owner, _, main, _ = await runtime(monkeypatch, model_requests=1)
     lease = await reserve_run(main.id, owner)
@@ -340,7 +340,7 @@ async def test_compaction_requests_share_the_main_budget_and_cannot_cross_sessio
     async def stream(**kwargs):
         calls.append(kwargs["ctx"].session_id)
         yield {"type": "finish", "reason": "stop", "usage": {}}
-    monkeypatch.setattr("agent.llm.stream_llm", stream)
+    monkeypatch.setattr("agent.model.llm.stream_llm", stream)
     try:
         await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True)
         value = await budget.start(lease)
@@ -377,7 +377,7 @@ async def test_assistant_tool_hooks_only_apply_to_an_assistant_budget():
 
 
 async def test_report_bytes_require_the_frozen_prefix_run_and_result_binding():
-    from agent.provider_request import can_reuse_after_admission
+    from agent.model.request import can_reuse_after_admission
     from assistant.runtime import runtime_view
     from session.agent_event_log import load_canonical_model_surface
 

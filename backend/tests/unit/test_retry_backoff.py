@@ -5,7 +5,7 @@ is asserted directly. `rand` is injected everywhere to keep these deterministic.
 """
 import pytest
 
-from agent.retry import PROVIDER_RETRY_POLICY as POLICY, RetryableError
+from agent.model.retry import PROVIDER_RETRY_POLICY as POLICY, RetryableError
 
 MID = 0.5  # jitter midpoint — yields exactly the nominal delay
 FAR = 10  # an attempt far enough out that the uncapped delay is very large
@@ -51,7 +51,7 @@ def test_jitter_stays_positive():
 
 
 def test_default_rand_is_random(monkeypatch):
-    monkeypatch.setattr("agent.retry.random.random", lambda: 1.0)
+    monkeypatch.setattr("agent.model.retry.random.random", lambda: 1.0)
     assert retry_delay(1) == pytest.approx(RETRY_INITIAL_DELAY * (1 + RETRY_JITTER_FACTOR))
 
 
@@ -108,7 +108,7 @@ def test_non_retryable_error_uses_plain_backoff():
 
 import pytest
 
-from agent.retry import is_retryable
+from agent.model.retry import is_retryable
 
 
 @pytest.mark.parametrize("message", [

@@ -147,6 +147,7 @@ v2 当前的结构规模：`_Run` 74 个槽位，`_Step` 43 个，`ToolContext` 
 - 现状：一个运行同时持有 Driver 租约（`backend/agent/driver.py:47-48`）和提问运行时的票据（`backend/question/runtime.py:29`、`621-635`），各有自己的代际计数和心跳，两个计数会分叉。每次受保护写入要核对两者（`backend/session/agent_event_log.py:474-487`）。`run_loop` 有 5 个退出处理（`backend/agent/loop.py:394-405`）和一个 96 行的 `_close_run` 负责把两者对齐。缺陷 1 是直接后果。
 - DSH：每个回合一个取消控制器和一个收件箱，没有第二个身份要对齐（`packages/core/agent-loop/src/agent.ts`）。
 - 改法分两步。第一步就是缺陷 1 的修复。第二步让 Driver 行成为唯一的租约，提问运行时的代际退化成回合纪元，不再有 `lease_until` 和心跳。这一步会动 `backend/question/runtime.py`、`backend/agent/driver.py` 和所有用写入围栏的地方，风险高，放在最后一批，回放和围栏测试全绿才能合。
+- 第二步的设计：[一个运行只有一个租约](run-single-lease.md)（草案，基于 `v2@67c07576`）。
 
 **重构 2 · 阶段之间传值，不共享整个 `_Run`**
 
@@ -604,6 +605,7 @@ v2 当前的结构规模：`_Run` 74 个槽位，`_Step` 43 个，`ToolContext` 
 - 现状：`backend/agent/effect_ledger.py:662`、`1001` 和 `backend/session/agent_event_log.py:3182` 导入 `assistant.resource_control`，都在导入基线里。`backend/agent/effect_ledger.py:1399-1401` 列着所有者可以确认的适配器名。`backend/question/question.py:30-55` 列了 13 个产品工具，而登记它们的接口就在下面几行。`backend/question/skip_gate.py` 写死了花钱的工具。权限请求放在进程内加 Redis，300 秒过期，提问却是持久的；助理通过导入内核的私有名字搭了自己的持久审批（`backend/assistant/permission_requests.py:261`）。
 - DSH：审批是意图为 `approval` 的持久提问卡片，重启后的行为和提问一致。
 - 改法：账本适配器在注册时提供 `validate_locked`、`owner_acknowledgeable` 和对账器，账本不再导入产品模块，3 到 4 天。13 个工具和跳过规则移到各产品的 `ContinuationHandler.tools` 或注册的门，1 天。持久审批作为一张提问卡片建模，约一周，放在最后一批，与重构 1 的第二步一起设计。
+- 持久审批的设计：[权限审批改成持久的提问卡片](durable-approvals.md)（草案，基于 `v2@67c07576`；其中核对了 DSH 的审批在重启后并不续跑）。
 - 不迁移：视频和发布继续用自己的任务表，不进账本。它们有供应商的任务 ID 可以轮询。这一点在[媒体](../media.md)里写明。
 
 ### 待拍板

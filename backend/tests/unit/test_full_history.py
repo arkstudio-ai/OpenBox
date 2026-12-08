@@ -124,7 +124,7 @@ async def test_the_http_route_keeps_its_200_row_page(monkeypatch):
 
 @pytest.mark.usefixtures("production_tokenizer")
 async def test_prune_reaches_outputs_past_the_first_200_messages():
-    from agent.compaction import prune_tool_outputs
+    from agent.context.compaction import prune_tool_outputs
 
     user_id, session = await _account()
     ids = await _seed(session.id, user_id, turns=130, tool_output=" x" * 2_000)  # 2k tokens each

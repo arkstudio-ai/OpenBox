@@ -5,8 +5,8 @@ import json
 import pytest
 from sqlalchemy import select, update
 
-from agent import compaction
-from agent.llm import build_responses_input
+from agent.context import compaction
+from agent.model.llm import build_responses_input
 from agent.loop import _to_llm_messages
 from agent.processor import persisted_tool_metadata
 from core import config as config_module
@@ -270,7 +270,7 @@ async def test_real_compaction_fallback_never_sends_temporary_memory_body(monkey
         yield {"type": "text_delta", "text": "只记录仍需读取当前授权引用。"}
         yield {"type": "finish", "reason": "stop", "usage": {"input": 100, "output": 10}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", summary_provider)
+    monkeypatch.setattr("agent.model.llm.stream_llm", summary_provider)
     messages = await get_messages(seed[3], user_id=seed[0])
     result = await compaction.process_compaction(seed[3], messages, "test/model", auto=False, user_id=seed[0])
     assert result == "stop" and len(requests) == 1

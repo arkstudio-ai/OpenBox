@@ -1,6 +1,8 @@
 """Ratchets for the registered plugin surface, phase state, and agent import direction."""
 import ast
 
+import pytest
+
 from tests.unit.test_kernel_import_direction import BACKEND, _Visitor, canonical_module
 
 
@@ -10,9 +12,9 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
     from agent.processor import _Step
 
     interfaces = validation._INTERFACES
-    # 39 / 181 since the chat router (PR #325) and the model adapter (plan 重构 19) joined.
+    # 39 / 180: v2's surface with the chat router (PR #325), plus the model adapter (plan 重构 19).
     assert len(interfaces) <= 39
-    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 181
+    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 180
     for interface in interfaces.values():
         protocol = getattr(contracts, interface.protocol, None)
         if protocol is None:  # Structural ports declared outside this module.
@@ -94,7 +96,7 @@ _RANK = {
     "tools": 3, "structured_output": 3, "subagent_composition": 3,
     "hooks": 4, "attachment_delivery": 4, "effect_ledger": 4, "recovery": 4,
     "recovery_service": 4, "run_boundaries": 4, "session_title": 4,
-    "subagent_runtime": 4, "suggestions": 4, "task_handoff": 4,
+    "subagent_runtime": 4, "suggestions": 4,
     "driver": 4, "inbox": 4, "loop": 4, "processor": 4,
 }
 
@@ -114,18 +116,13 @@ def _agent_module(name):
     return ".".join(parts[1:3])
 
 
-def test_old_agent_paths_share_module_identity(monkeypatch):
+@pytest.mark.parametrize("former", ["agent.llm", "agent.tool_resolution", "session.image_pref"])
+def test_the_former_flat_agent_and_session_paths_are_gone(former):
+    """Only the tool package keeps former module names, for platform plugins (ADR-0002)."""
     from importlib import import_module
-    from agent import LEGACY_MODULES
 
-    for old, canonical in LEGACY_MODULES.items():
-        current = import_module(canonical)
-        assert import_module("agent." + old) is current
-    from agent import llm
-    from agent.model import llm as model
-    marker = object()
-    monkeypatch.setattr(llm, "stream_llm", marker)
-    assert model.stream_llm is marker
+    with pytest.raises(ModuleNotFoundError):
+        import_module(former)
 
 
 def reverse_imports():

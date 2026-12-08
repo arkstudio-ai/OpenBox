@@ -50,7 +50,7 @@ def loop_harness(state, monkeypatch):
     """The real agent loop with a scripted provider and no sandbox."""
     from agent import loop, processor
     from agent.agent import AgentDef
-    from agent.tool_resolution import ResolvedStepTools
+    from agent.tools.resolution import ResolvedStepTools
     from core.config import get_config
     config = get_config().model_copy(deep=True)
     config.tool_exposure.mode = "legacy_eager"

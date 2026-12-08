@@ -254,7 +254,7 @@ async def _runtime(monkeypatch):
     monkeypatch.setattr(loop, "_resolve_history_tool_names", real_history)
 
     async def tools(*_args, **_kwargs):
-        from agent.tool_resolution import ResolvedStepTools
+        from agent.tools.resolution import ResolvedStepTools
         return ResolvedStepTools(tools={tool.id: tool for tool in assistant_tools},
                                  catalogue_availability="available")
 

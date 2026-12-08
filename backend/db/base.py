@@ -967,21 +967,6 @@ _READINESS_SCHEMA: dict[str, frozenset[str]] = {
             "created_at",
         }
     ),
-    "session_surface_events": frozenset(
-        {
-            "id",
-            "session_id",
-            "user_id",
-            "sequence",
-            "kind",
-            "anchor_message_id",
-            "replacement_run_id",
-            "replacement_generation",
-            "hidden_message_ids",
-            "public_snapshot",
-            "created_at",
-        }
-    ),
     "agent_events": frozenset(
         {
             "id",
@@ -999,29 +984,6 @@ _READINESS_SCHEMA: dict[str, frozenset[str]] = {
             "tool_call_id",
             "payload",
             "created_at",
-        }
-    ),
-    "task_handoffs": frozenset(
-        {
-            "id",
-            "user_id",
-            "parent_session_id",
-            "parent_message_id",
-            "parent_part_id",
-            "parent_run_id",
-            "parent_generation",
-            "child_session_id",
-            "child_trigger_message_id",
-            "child_run_id",
-            "child_generation",
-            "state",
-            "task_title",
-            "subagent_type",
-            "result_payload",
-            "completed_at",
-            "rejoined_at",
-            "created_at",
-            "updated_at",
         }
     ),
     "subagent_descriptors": frozenset(

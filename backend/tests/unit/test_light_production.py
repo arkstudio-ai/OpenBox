@@ -1214,8 +1214,8 @@ def test_guided_receipt_requires_the_tool_and_action_bound_to_this_button(entry,
 
 def test_saved_image_channel_preferences_share_the_legacy_module_identity():
     from image import preferences
-    from session import image_pref
-    from session.image_pref import available_channels
+    from image import preferences as image_pref
+    from image.preferences import available_channels
 
     assert image_pref is preferences
     assert available_channels is preferences.available_channels
@@ -1225,7 +1225,7 @@ def test_saved_image_channel_preferences_share_the_legacy_module_identity():
 @pytest.mark.parametrize("light_first", [True, False])
 async def test_specific_workflow_precedes_plain_chat_defaults_in_any_plugin_order(light_first):
     from agent import extensions as ext
-    from agent.catalogue_sources import step_workflow
+    from agent.tools.catalogue_sources import step_workflow
     from light.prompt import output_language_line
     from light.tool_catalog import LightToolCatalog
 

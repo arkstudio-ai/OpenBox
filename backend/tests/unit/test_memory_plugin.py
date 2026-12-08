@@ -73,7 +73,7 @@ def test_the_entry_point_registers_memory_cleanup_and_the_feature_plugin():
 async def test_without_the_feature_plugin_prompts_and_tools_carry_no_memory(monkeypatch):
     from agent.agent import get_agent
     from agent.loop import _build_system_prompt
-    from agent.tool_resolution import resolve_step_tools
+    from agent.tools.resolution import resolve_step_tools
     from tool import registry
 
     config = OpenBoxConfig(memory=MemoryConfig(automatic_knowledge=True, auto_extract=True, v2_write=True,

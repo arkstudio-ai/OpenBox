@@ -66,7 +66,7 @@ async def _run_injected(run_id: str) -> bool:
 
 
 async def test_overflow_triggers_compaction_before_injection(monkeypatch):
-    import agent.compaction as compaction
+    import agent.context.compaction as compaction
     import session.session as sess
     from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
     from models.message import TokenUsage

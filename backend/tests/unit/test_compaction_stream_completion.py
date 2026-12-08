@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from agent import llm
+from agent.model import llm
 
 
 @pytest.mark.parametrize("purpose", ["chat", "compaction", "compaction_chunk"])

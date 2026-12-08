@@ -498,10 +498,9 @@ async def test_steer_revalidates_selected_body_until_next_turn(revoke, compact, 
     assert "STEER_SELECTED_BODY" not in json.dumps(observed["messages"])
 
 
-@pytest.mark.parametrize("precedence", ["unified", "legacy"])
 @pytest.mark.parametrize("warm", [False, True])
 @pytest.mark.parametrize("project", ["", "p"])
-async def test_partial_catalog_selects_only_provable_host_winners(precedence, warm, project, monkeypatch):
+async def test_partial_catalog_selects_only_provable_host_winners(warm, project, monkeypatch):
     from skill import selection
     from skill.provider import ScopeKey, SkillRegistry
     from tests.unit.test_skill_provider_lifecycle import MemoryProvider, candidate
@@ -521,12 +520,11 @@ async def test_partial_catalog_selects_only_provable_host_winners(precedence, wa
 
     ctx = ToolContext(session_id="main", user_id="owner", project_id=project)
     if warm:
-        await registry.snapshot(ScopeKey(user_id="owner", project_id=project, workdir=ctx.workdir), precedence=precedence)
+        await registry.snapshot(ScopeKey(user_id="owner", project_id=project, workdir=ctx.workdir))
     remote.available = remote.complete = False
     remote.candidates.clear()
     remote.generation += 1
     monkeypatch.setattr(selection, "skill_registry_for", lambda _: registry)
-    monkeypatch.setattr("skill.precedence.precedence_for", lambda _: precedence)
     async def pin(ctx, part, pins):
         part.origin_ref["selected_skill_versions"] = pins
     monkeypatch.setattr(selection, "_pin", pin)
@@ -537,9 +535,8 @@ async def test_partial_catalog_selects_only_provable_host_winners(precedence, wa
     user = MessageWithParts(id="input", session_id="main", role="user", parts=[part])
     projected = await SelectedSkillProjection().project([user], ctx=ctx)
     text = projected[0].parts[-1].text
-    # Unified reserves the platform name. In legacy a project-scoped copy wins,
-    # but a user-scoped built-in could be shadowed by the missing personal source.
-    assert ("body:builtin:guide" in text) is (precedence == "unified" or bool(project))
+    # The platform name is reserved, so the missing personal source cannot shadow it.
+    assert "body:builtin:guide" in text
     assert "body:global:custom" not in text and "body:personal:" not in text
     assert "custom" in text and "unavailable" in text
 
@@ -552,18 +549,15 @@ async def test_partial_catalog_selects_only_provable_host_winners(precedence, wa
         scope_key=ScopeKey(user_id=ctx.user_id, project_id=project, workdir=ctx.workdir),
         skill_registry=registry, compact=True,
     )
-    if precedence == "unified" or project:
-        ctx = ToolContext(session_id="autonomous", user_id="owner", project_id=project)
-        results = await tools["skill_search"].execute({"query": "guide"}, ctx)
-        assert "guide" in results.output
-        found = await tools["skill"].execute({"skill": "guide"}, ctx)
-        assert "body:builtin:guide" in found.output
-        hidden = await tools["skill_search"].execute({"query": "custom"}, ctx)
-        assert hidden.metadata["count"] == 0
-        denied = await tools["skill"].execute({"skill": "custom"}, ctx)
-        assert "body:" not in denied.output
-    else:
-        assert tools == {}
+    ctx = ToolContext(session_id="autonomous", user_id="owner", project_id=project)
+    results = await tools["skill_search"].execute({"query": "guide"}, ctx)
+    assert "guide" in results.output
+    found = await tools["skill"].execute({"skill": "guide"}, ctx)
+    assert "body:builtin:guide" in found.output
+    hidden = await tools["skill_search"].execute({"query": "custom"}, ctx)
+    assert hidden.metadata["count"] == 0
+    denied = await tools["skill"].execute({"skill": "custom"}, ctx)
+    assert "body:" not in denied.output
 
 
 async def test_explicit_selection_cannot_expand_delegated_tool_authority():

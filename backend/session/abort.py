@@ -30,7 +30,6 @@ from types import SimpleNamespace
 from typing import Literal
 
 from core.log import create_logger
-from models.message import SessionStatus
 
 log = create_logger("session.abort")
 
@@ -39,10 +38,6 @@ AbortReason = Literal["user_stop", "preempted", "error"]
 #: Reserved client_message_id prefix for the marker, so the frontend can render
 #: it as a divider instead of a chat bubble, and so a replay cannot forge one.
 MARKER_PREFIX = "tabort:"
-
-#: The loop checks its abort signal between steps; give it that long to notice
-#: before we start settling state out from under it.
-_ABORT_SETTLE_SECONDS = 0.3
 
 _OPENING = {
     "user_stop": "[上一回合已被用户主动中断]",
@@ -155,9 +150,6 @@ async def abort_session_turn(
 
     Returns whether a marker was written.
     """
-    from session import session as session_mod
-    from session.status import trigger_abort
-
     if not was_active:
         if reason != "preempted" and expected_run_id is None:
             from question.runtime import cancel_session
@@ -300,42 +292,10 @@ async def abort_session_turn(
         finally:
             await maintenance.release(session_status="idle")
 
-    if saw_durable_state:
-        # A durable marker existed but could not be aborted as a live exact
-        # generation (normally an expired run awaiting recovery). Never fall
-        # back to unfenced transcript/todo mutation beneath it.
-        return False
-
-    # Compatibility for a legacy/in-memory run created before the lease row
-    # existed. Give its signal a chance to settle, then repair the public read
-    # model. New runs always take the exact durable branch above.
-    trigger_abort(session_id)
-    if reason != "preempted":
+    # No run to stop: the session has no driver row, or every exact stop
+    # attempt lost to a replacement generation. Never fall back to unfenced
+    # transcript or todo writes beneath a run this call does not own.
+    if not saw_durable_state and reason != "preempted":
         from question.runtime import cancel_session
         await cancel_session(session_id, user_id)
-    await request_abort(session_id, user_id)
-    await asyncio.sleep(_ABORT_SETTLE_SECONDS)
-    await session_mod.set_session_status(
-        session_id,
-        SessionStatus.IDLE,
-        user_id=user_id,
-    )
-
-    try:
-        if await _already_marked(session_id, user_id):
-            return False
-        subject, ordinal, total = await settle_running_todos(session_id, user_id)
-        await session_mod.create_user_message(
-            session_id=session_id,
-            text=marker_text(reason, subject, ordinal, total),
-            synthetic=True,
-            client_message_id=_marker_id(session_id),
-            user_id=user_id,
-        )
-        return True
-    except Exception as exc:
-        # The stop itself already happened and is what the user asked for.
-        # Losing the marker degrades the next turn's context; it must not turn
-        # a successful stop into an error.
-        log.warning(f"Could not record interruption for {session_id}", exc_info=True)
-        return False
+    return False

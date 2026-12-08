@@ -19,7 +19,6 @@ async def attach_skill_listing(
     scope_key=None,
     skill_registry=None,
     compact: bool = False,
-    workspace_id: str | None = None,
 ) -> dict:
     """Advertise Skills and conditionally materialize their search companion.
 
@@ -49,7 +48,6 @@ async def attach_skill_listing(
             scope_key=scope_key,
             registry=skill_registry,
             compact=compact,
-            workspace_id=workspace_id,
         )
         tools["skill"] = skill
         if search is not None:
@@ -99,22 +97,6 @@ class SkillToolCatalog:
         from skill.skill_tool import COMPACT_SKILL_DESCRIPTION, skill_search_tool
         return COMPACT_SKILL_DESCRIPTION if tool_id == "skill" else skill_search_tool.description
 
-    def resident_prompt_for_scope(self, scope):
-        from skill.precedence import precedence_for
-        from skill.provider import project_skill_roots, skill_registry_for
-        from skill.skill_tool import portable_skill_prompt, workspace_snapshot
-
-        async def resident(ruleset, workspace_id):
-            snapshot = None
-            # The only source that can shadow a checkout Skill is the host
-            # project under legacy precedence. Keep deferred steps desktop-free.
-            if (scope.workdir and precedence_for(workspace_id) == "legacy"
-                    and any(root.is_dir() for root in project_skill_roots(scope.workdir))):
-                snapshot = await workspace_snapshot(skill_registry_for(None), scope, workspace_id)
-            return await portable_skill_prompt(ruleset, workspace_id, snapshot=snapshot)
-
-        return resident
-
     def scope(self, scope_key, user_id, project_id, workdir):
         from skill.provider import ScopeKey
 
@@ -138,4 +120,4 @@ class SkillToolCatalog:
         skill_availability = "available" if getattr(view, "skills_confirmed", False) is True else availability
         with catalogue_observation(sandbox, skill_availability, getattr(view, "_snapshot", None)):
             return await self.listing(tools, sandbox, ruleset,
-                scope_key=scope_key, skill_registry=registry, compact=compact, workspace_id=workspace_id)
+                scope_key=scope_key, skill_registry=registry, compact=compact)

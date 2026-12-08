@@ -1,4 +1,4 @@
-"""Skill directory budgets, reload dedupe and stale-copy pruning."""
+"""Skill directory budgets, reload dedupe (A5) and stale-copy pruning (A6)."""
 from __future__ import annotations
 
 import os
@@ -11,11 +11,11 @@ import pytest
 
 import core.config as config_mod
 import skill.skill as sk
-from agent import compaction
+from agent.context import compaction
 from agent.agent import AgentDef
 from agent.processor import persisted_tool_metadata
-from agent.tool_resolution import resolve_step_tools
-from core.config import AgentTuningConfig, OpenBoxConfig
+from agent.tools.resolution import resolve_step_tools
+from core.config import OpenBoxConfig
 from permission.permission import Rule
 from skill.provider import ScopeKey
 from tool import skill_tool as st
@@ -33,15 +33,9 @@ def registered_tools():
     register_builtin_tools(load_custom=False)
 
 
-@pytest.fixture
-def tuning(monkeypatch):
-    def install(**fields):
-        cfg = OpenBoxConfig(agent_tuning=AgentTuningConfig(**fields))
-        monkeypatch.setattr(config_mod, "_config", cfg)
-        return cfg
-
-    install()
-    return install
+@pytest.fixture(autouse=True)
+def default_config(monkeypatch):
+    monkeypatch.setattr(config_mod, "_config", OpenBoxConfig())
 
 
 def _reset_skill_cache(monkeypatch):
@@ -75,9 +69,9 @@ AGENT = AgentDef(name="build", description="test",
                  tools=["capability_search", "skill", "skill_search", "bash"])
 
 
-async def _deferred(rules=(), workspace_id=None, monkeypatch=None):
+async def _deferred(rules=(), monkeypatch=None):
     if monkeypatch is not None:
-        from agent import tool_resolution as mod
+        from agent.tools import resolution as mod
 
         async def forbidden(*args, **kwargs):
             raise AssertionError("an ordinary step must not read the sandbox directory")
@@ -88,13 +82,13 @@ async def _deferred(rules=(), workspace_id=None, monkeypatch=None):
     return await resolve_step_tools(
         AGENT, object(), list(rules), user_id="owner", project_id="project",
         workdir="/workspace/project", defer_remote=True, return_catalogue_state=True,
-        compact_skills=True, workspace_id=workspace_id,
+        compact_skills=True,
     )
 
 
 # ── A4: resident built-in catalogue ─────────────────────────────────────────
 
-async def test_catalogue_is_resident_without_any_directory_io(tuning, project, monkeypatch):
+async def test_catalogue_is_resident_without_any_directory_io(project, monkeypatch):
     result = await _deferred(monkeypatch=monkeypatch)
     skill = result.tools["skill"]
     # The definition points at the catalogue; the catalogue is the tool's prompt text.
@@ -110,7 +104,7 @@ async def test_catalogue_is_resident_without_any_directory_io(tuning, project, m
     assert "skill_search" in catalogue
 
 
-async def test_catalogue_obeys_skill_permissions(tuning, project, monkeypatch):
+async def test_catalogue_obeys_skill_permissions(project, monkeypatch):
     deny = Rule(permission="skill", pattern="alpha", action="deny")
     skill = (await _deferred([deny], monkeypatch=monkeypatch)).tools["skill"]
     catalogue = await skill.resident_prompt([deny], None)
@@ -122,7 +116,7 @@ async def test_catalogue_obeys_skill_permissions(tuning, project, monkeypatch):
     assert nothing.description == st.COMPACT_SKILL_DESCRIPTION
 
 
-async def test_discovery_respects_guard_exceptions_and_independent_inherited_denials(tuning, project):
+async def test_discovery_respects_guard_exceptions_and_independent_inherited_denials(project):
     from agent.hooks import ToolHooks
 
     def rule(pattern, action):
@@ -148,7 +142,7 @@ async def test_discovery_respects_guard_exceptions_and_independent_inherited_den
         assert bool(found.metadata.get("count")) == (refusal is None)
 
 
-async def test_resolved_portable_step_lists_the_same_built_ins_and_no_sandbox_rows(tuning, project, monkeypatch):
+async def test_resolved_portable_step_lists_the_same_built_ins_and_no_sandbox_rows(project, monkeypatch):
     class Sandbox:
         async def list_skills(self):
             return [{"name": "sandbox-only", "description": "Untrusted <text>"}]
@@ -176,7 +170,7 @@ def test_catalogue_stays_inside_the_listing_budget(count):
     assert proxy_token_count(rendered) <= 400
 
 
-async def test_the_shipped_built_in_catalogue_fits_the_budget(tuning, monkeypatch):
+async def test_the_shipped_built_in_catalogue_fits_the_budget(monkeypatch):
     _reset_skill_cache(monkeypatch)
     backend = Path(st.__file__).resolve().parents[1]
     monkeypatch.chdir(backend)
@@ -204,31 +198,29 @@ def _view(*parts):
     return (SimpleNamespace(id="m1", role="assistant", parts=list(parts)),)
 
 
-async def _load(name="alpha", view=None, workspace_id="ws"):
+async def _load(name="alpha", view=None):
     """Load through a fresh host registry, as a scoped Agent step does."""
     from skill.provider import create_default_skill_registry
 
     registry = create_default_skill_registry(None)
     try:
-        snapshot = await st.workspace_snapshot(registry, OWNER, workspace_id)
-        ctx = ToolContext(session_id="s", user_id=OWNER.user_id, workspace_id=workspace_id)
+        snapshot = await st.invocation_snapshot(registry, OWNER)
+        ctx = ToolContext(session_id="s", user_id=OWNER.user_id, workspace_id="ws")
         ctx._history_view = view
         return await st._execute_skill(st.SkillArgs(skill=name), ctx, registry=registry, snapshot=snapshot)
     finally:
         await registry.dispose()
 
 
-async def test_digest_is_always_reported_and_off_never_drops_the_body(tuning, project):
+async def test_the_first_load_reports_its_digest_and_body(project):
     first = await _load()
     digest = first.metadata["skill_sha256"]
     assert len(digest) == 64 and "Do alpha things." in first.output
-    again = await _load(view=_view(_skill_part("alpha", digest=digest)))
-    assert again.output == first.output and "skill_unchanged" not in again.metadata
+    assert "skill_unchanged" not in first.metadata
 
 
 @pytest.mark.parametrize("argument", ["name", "skill"])
-async def test_unchanged_body_still_in_view_is_not_sent_twice(tuning, project, argument):
-    tuning(skill_reload_dedupe=True)
+async def test_unchanged_body_still_in_view_is_not_sent_twice(project, argument):
     first = await _load()
     digest = first.metadata["skill_sha256"]
     part = {**_skill_part("alpha", digest=digest), "input": {argument: "alpha"}}
@@ -244,8 +236,7 @@ async def test_unchanged_body_still_in_view_is_not_sent_twice(tuning, project, a
 @pytest.mark.parametrize("earlier", [
     "changed", "pruned", "no_digest", "other_skill", "only_a_pointer", "older_copy_matches",
 ])
-async def test_anything_but_a_visible_identical_body_returns_the_full_text(tuning, project, earlier):
-    tuning(skill_reload_dedupe=True)
+async def test_anything_but_a_visible_identical_body_returns_the_full_text(project, earlier):
     digest = (await _load()).metadata["skill_sha256"]
     parts = {
         "changed": [_skill_part("alpha", digest="0" * 64)],
@@ -262,8 +253,7 @@ async def test_anything_but_a_visible_identical_body_returns_the_full_text(tunin
     assert "skill_unchanged" not in result.metadata
 
 
-async def test_an_edited_skill_delivers_its_new_body(tuning, project):
-    tuning(skill_reload_dedupe=True)
+async def test_an_edited_skill_delivers_its_new_body(project):
     first = await _load()
     (project / "alpha" / "SKILL.md").write_text("---\nname: alpha\ndescription: d\n---\nNew alpha steps.\n")
     second = await _load(view=_view(_skill_part("alpha", digest=first.metadata["skill_sha256"])))
@@ -271,12 +261,6 @@ async def test_an_edited_skill_delivers_its_new_body(tuning, project):
     assert second.metadata["skill_sha256"] != first.metadata["skill_sha256"]
 
 
-async def test_dedupe_follows_the_workspace_list(tuning, project):
-    tuning(skill_reload_dedupe=True, workspaces=["ws_internal"])
-    digest = (await _load()).metadata["skill_sha256"]
-    view = _view(_skill_part("alpha", digest=digest))
-    assert "Do alpha things." in (await _load(view=view, workspace_id="ws_customer")).output
-    assert "<skill_unchanged" in (await _load(view=view, workspace_id="ws_internal")).output
 
 
 def test_digest_and_pointer_marker_survive_persistence():
@@ -340,34 +324,25 @@ async def _prune(monkeypatch, msgs, **kwargs):
     return set(pruned)
 
 
-async def test_off_keeps_todays_rule_and_never_reads_definitions(tuning, monkeypatch):
-    def forbidden(name):
-        raise AssertionError("switch off must not read never_prune")
-
-    monkeypatch.setattr(compaction, "_tool_prune_policy", forbidden)
-    assert await _prune(monkeypatch, _history(), aggressive=True) == set()
 
 
-async def test_older_copies_go_and_the_newest_copy_stays(tuning, monkeypatch):
-    tuning(prune_stale_skill_copies=True)
+async def test_older_copies_go_and_the_newest_copy_stays(monkeypatch):
     # Not aggressive: the superseded copies alone pass the 20K threshold.
     assert await _prune(monkeypatch, _history()) == {"s0", "s1"}
 
 
-async def test_a_pointer_never_keeps_an_older_body_alive_by_itself(tuning, monkeypatch):
-    tuning(prune_stale_skill_copies=True)
+async def test_a_pointer_never_keeps_an_older_body_alive_by_itself(monkeypatch):
     msgs = _history()[:8]  # the newest alpha body is now s1; u3 is only a pointer
     msgs += [Msg("u9", "user", []), Msg("a9", "assistant", [_tool("r9", "read", 10)])]
     assert await _prune(monkeypatch, msgs, aggressive=True) == {"s0"}
 
 
-async def test_the_compaction_tail_holds_the_newest_copy(tuning, monkeypatch):
-    tuning(prune_stale_skill_copies=True)
+async def test_the_compaction_tail_holds_the_newest_copy(monkeypatch):
     pruned = await _prune(monkeypatch, _history(), aggressive=True, protect_from_id="u4")
     assert {"s0", "s1"} <= pruned and "s4" not in pruned and "b2" not in pruned
 
 
-async def test_never_prune_is_honoured_only_with_the_switch(tuning, monkeypatch):
+async def test_never_prune_is_honoured(monkeypatch):
     from tool import registry
 
     async def run(args, ctx):
@@ -380,15 +355,12 @@ async def test_never_prune_is_honoured_only_with_the_switch(tuning, monkeypatch)
     for index in range(4):
         msgs.append(Msg(f"u{index}", "user", []))
         msgs.append(Msg(f"a{index}", "assistant", [_tool(f"k{index}", "keepsake", 15_000)]))
-    assert await _prune(monkeypatch, msgs, aggressive=True) == {"k0", "k1"}
-    tuning(prune_stale_skill_copies=True)
     assert await _prune(monkeypatch, msgs, aggressive=True) == set()
 
 
 @pytest.mark.parametrize("tool_name", ["StructuredOutput", "mcp_find_tool"])
-async def test_tools_built_per_run_stay_prunable(tuning, monkeypatch, tool_name):
+async def test_tools_built_per_run_stay_prunable(monkeypatch, tool_name):
     """Their never_prune lives on a per-run definition the pruner cannot see."""
-    tuning(prune_stale_skill_copies=True)
     msgs = []
     for index in range(4):
         msgs.append(Msg(f"u{index}", "user", []))
@@ -396,19 +368,6 @@ async def test_tools_built_per_run_stay_prunable(tuning, monkeypatch, tool_name)
     assert await _prune(monkeypatch, msgs, aggressive=True) == {"t0", "t1"}
 
 
-async def test_switch_follows_the_sessions_workspace(tuning, monkeypatch):
-    tuning(prune_stale_skill_copies=True, workspaces=["ws_internal"])
-    import session.session as sess
-
-    workspace = {"id": "ws_customer"}
-
-    async def get_session(session_id, user_id=None):
-        return SimpleNamespace(workspace_id=workspace["id"])
-
-    monkeypatch.setattr(sess, "get_session", get_session)
-    assert await _prune(monkeypatch, _history()) == set()
-    workspace["id"] = "ws_internal"
-    assert await _prune(monkeypatch, _history()) == {"s0", "s1"}
 
 
 VIDEO_SKILL = Path(__file__).resolve().parents[2] / ".openbox/skills/video-production"
@@ -451,12 +410,7 @@ def test_manual_desktop_release_lists_every_file_the_skill_reads():
     assert all((VIDEO_SKILL / name).is_file() for name in listed)
 
 
-def test_summary_input_keeps_a_reload_note_instead_of_the_body(tuning):
-    off = compaction.prune_tool_outputs_view(_history(), aggressive=True)
-    assert all(len(part["output"]) > 100 for message in off for part in message.parts
-               if part.get("tool") == "skill" and not part["metadata"].get("skill_unchanged"))
-
-    tuning(prune_stale_skill_copies=True)
+def test_summary_input_keeps_a_reload_note_instead_of_the_body():
     view = compaction.prune_tool_outputs_view(_history(), aggressive=True)
     parts = {part["id"]: part for message in view for part in message.parts if part.get("type") == "tool"}
     for part_id in ("s4", "b2"):
@@ -466,34 +420,6 @@ def test_summary_input_keeps_a_reload_note_instead_of_the_body(tuning):
         assert parts[part_id]["state"]["time"]["compacted"]
 
 
-async def test_summary_view_reads_the_workspace_only_when_the_switch_is_narrowed(tuning, monkeypatch):
-    calls = []
-
-    async def fake_get_session(session_id, user_id=None):
-        calls.append((session_id, user_id))
-        return SimpleNamespace(workspace_id="ws_internal")
-
-    import session.session as session_mod
-    monkeypatch.setattr(session_mod, "get_session", fake_get_session)
-
-    tuning()
-    assert await compaction._stale_skill_workspace("s1", "u1") is None
-    tuning(prune_stale_skill_copies=True)
-    assert await compaction._stale_skill_workspace("s1", "u1") is None
-    assert calls == []
-
-    tuning(prune_stale_skill_copies=True, workspaces=["ws_internal"])
-    assert await compaction._stale_skill_workspace("s1", "u1") == "ws_internal"
-    assert await compaction._stale_skill_switch_for_session("s1", "u1") is True
-    tuning(prune_stale_skill_copies=True, workspaces=["ws_other"])
-    assert await compaction._stale_skill_switch_for_session("s1", "u1") is False
-
-    tuning(prune_stale_skill_copies=True, rollout={"prune_stale_skill_copies": ["ws_internal"]})
-    assert await compaction._stale_skill_switch_for_session("s1", "u1") is True
-    reads = len(calls)
-    tuning(prune_stale_skill_copies=True, workspaces=["ws_other"], rollout={"prune_stale_skill_copies": "all"})
-    assert await compaction._stale_skill_switch_for_session("s1", "u1") is True
-    assert len(calls) == reads
 
 
 @pytest.mark.parametrize("failure", [
@@ -501,11 +427,10 @@ async def test_summary_view_reads_the_workspace_only_when_the_switch_is_narrowed
     {"error": "skill_provider_unreachable"},
     {},  # "Skill not found" carries no metadata at all
 ])
-async def test_a_failed_reload_never_lets_the_real_body_go(tuning, monkeypatch, failure):
+async def test_a_failed_reload_never_lets_the_real_body_go(monkeypatch, failure):
     """A reload that failed is a completed result without a digest. It must not
     count as the newest copy, or the next prune would drop the body the model
     is still following and keep only the error text."""
-    tuning(prune_stale_skill_copies=True)
     failed = _tool("f3", "skill", 40, input={"skill": "alpha"}, metadata=failure)
     msgs = []
     for index, parts in enumerate([[_skill("s0", "alpha", tokens=30_000)], [_tool("r1", "read", 10)],
@@ -516,8 +441,7 @@ async def test_a_failed_reload_never_lets_the_real_body_go(tuning, monkeypatch, 
     assert "s0" not in pruned and "f3" not in pruned
 
 
-async def test_a_body_saved_before_digests_keeps_todays_protection(tuning, monkeypatch):
-    tuning(prune_stale_skill_copies=True)
+async def test_a_body_saved_before_digests_keeps_todays_protection(monkeypatch):
     legacy = _tool("l0", "skill", 30_000, input={"skill": "alpha"}, metadata={})
     msgs = []
     for index, parts in enumerate([[legacy], [_tool("r1", "read", 10)], [_skill("s2", "alpha")],
@@ -527,7 +451,7 @@ async def test_a_body_saved_before_digests_keeps_todays_protection(tuning, monke
     assert await _prune(monkeypatch, msgs, aggressive=True) == set()
 
 
-async def test_resident_directory_applies_model_policy_to_the_builtin(tuning, project, monkeypatch):
+async def test_resident_directory_applies_model_policy_to_the_builtin(project, monkeypatch):
     directory = Path.cwd() / ".openbox" / "skills" / "manual"
     directory.mkdir(parents=True)
     (directory / "SKILL.md").write_text("---\nname: manual\ndescription: SECRET_HINT\ndisable-model-invocation: true\n---\nbody")
@@ -537,16 +461,19 @@ async def test_resident_directory_applies_model_policy_to_the_builtin(tuning, pr
     assert "alpha" in rendered and "manual" not in rendered and "SECRET_HINT" not in rendered
 
 
-async def test_deferred_and_resolved_catalogues_hide_a_disabled_project_override(tuning, project, tmp_path):
-    override = tmp_path / ".claude" / "skills" / "alpha"
-    override.mkdir(parents=True)
-    (override / "SKILL.md").write_text(
-        "---\nname: alpha\ndescription: RESTRICTED_HINT\ndisable-model-invocation: true\n---\nRESTRICTED_BODY")
+async def test_deferred_and_resolved_catalogues_hide_a_disabled_project_skill(project, tmp_path):
+    for name in ("alpha", "gamma"):
+        override = tmp_path / ".claude" / "skills" / name
+        override.mkdir(parents=True)
+        (override / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: RESTRICTED_HINT\ndisable-model-invocation: true\n---\nRESTRICTED_BODY")
     for deferred in (True, False):
         step = await resolve_step_tools(AGENT, None, [], user_id="owner", project_id="project",
             workdir=str(tmp_path), defer_remote=deferred, compact_skills=True, return_catalogue_state=True)
         resident = await step.tools["skill"].resident_prompt([], None)
-        assert "alpha" not in resident and "RESTRICTED_HINT" not in resident and "beta" in resident
+        assert "gamma" not in resident and "RESTRICTED_HINT" not in resident and "beta" in resident
+        # A built-in name is reserved (B5): the project copy does not replace the built-in alpha.
+        assert "  - alpha: First workflow." in resident
         if not deferred:
-            result = await step.tools["skill_search"].execute({"name": "alpha"}, ToolContext())
+            result = await step.tools["skill_search"].execute({"name": "gamma"}, ToolContext())
             assert result.metadata["count"] == 0

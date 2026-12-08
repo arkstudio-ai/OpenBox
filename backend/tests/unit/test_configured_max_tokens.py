@@ -8,7 +8,7 @@ to the id's allowance.
 """
 import pytest
 
-from agent.llm import OUTPUT_TOKEN_MAX, model_profile, request_output_tokens
+from agent.model.llm import OUTPUT_TOKEN_MAX, model_profile, request_output_tokens
 from core.config import PRODUCT_CHAT_MODEL, ModelConfig, OpenBoxConfig
 
 
@@ -70,7 +70,7 @@ def test_omitted_field_default_is_not_sent(catalogue):
 
 def test_a_caller_allowance_is_capped_too(catalogue):
     """Compaction asks for 8,192 and the example cards for 12,000; the configured cap applied only without one."""
-    from agent.llm import _model_request
+    from agent.model.llm import _model_request
 
     catalogue(ModelConfig(id="openai/qwen3.8-flash", max_tokens=4096))
     assert request_output_tokens("openai/qwen3.8-flash", None, 8192) == 4096
@@ -100,7 +100,7 @@ def test_undeclared_model_uses_builtin(catalogue):
 
 
 def test_config_route_reports_the_cap_actually_sent(catalogue):
-    from agent.compaction import get_model_context_limit
+    from agent.context.compaction import get_model_context_limit
     from agent.vision import supports_vision
     from api.metadata import _chat_models
 

@@ -792,11 +792,9 @@ async def test_plugin_recovery_runs_before_the_external_effect_scan(monkeypatch)
 
     for target, name, result in (
             ("agent.driver.recover_expired_driver_records", "drivers", []),
-            ("agent.task_handoff.recover_task_handoff_outboxes", "outboxes", 0),
-            ("agent.recovery.reconcile_completed_task_handoffs", "rejoin", []),
+            ("agent.subagent_runtime.has_subagent_state", "subagents", False),
             ("agent.recovery.repair_expired_sessions", "repair", []),
             ("agent.recovery.resume_reserved_prompts", "resume", ([], [])),
-            ("agent.recovery.resume_unbound_task_children", "unbound", []),
             ("agent.inbox.settle_orphaned_claims", "inbox_settle", 0),
             ("agent.inbox.resume_claimable_inbox_sessions", "inbox_resume", []),
             ("agent.effect_ledger.recover_external_effects_once", "effects", EffectRecoveryResult())):
@@ -920,7 +918,7 @@ async def test_another_session_kind_runs_its_turns_with_its_own_budget(state, lo
     from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices
     from sqlalchemy import update
     import db.base as database
-    from agent import llm
+    from agent.model import llm
     from db.models.session import Session
     from session.session import create_user_message, get_messages
 

@@ -17,7 +17,7 @@ async def test_passive_skill_catalogue_only_lists_workflows_its_loader_can_read(
     from sandbox.manager import sandbox_manager
     from skill import skill, user_library
     from skill.provider import ScopeKey, skill_registry_for
-    from skill.skill_tool import load_selected_skill, workspace_snapshot
+    from skill.skill_tool import invocation_snapshot, load_selected_skill
     from tool.framework.tool import ToolContext
 
     session = SimpleNamespace(project_id="fixed-project")
@@ -36,8 +36,8 @@ async def test_passive_skill_catalogue_only_lists_workflows_its_loader_can_read(
     assert rows == [{"name": "guide", "description": "Manual workflow", "model_invocable": False}]
     ctx = ToolContext(user_id="owner", project_id=session.project_id, workdir=str(tmp_path))
     registry = skill_registry_for(None)
-    snapshot = await workspace_snapshot(registry, ScopeKey(user_id=ctx.user_id, project_id=ctx.project_id,
-                                                          workdir=ctx.workdir), "workspace")
+    snapshot = await invocation_snapshot(registry, ScopeKey(user_id=ctx.user_id, project_id=ctx.project_id,
+                                                           workdir=ctx.workdir))
     body = await load_selected_skill(rows[0]["name"], ctx, registry, snapshot, surface="user")
     assert "INSTRUCTIONS:guide" in body.content
     assert snapshot.selection("desktop-only") is None

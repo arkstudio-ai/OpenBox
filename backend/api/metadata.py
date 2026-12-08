@@ -182,7 +182,7 @@ async def list_skills(current_user: dict = Depends(get_current_user),
     """Resolve callable Skills for the composer or all managed packages for the workspace."""
     from light.video_templates import legacy_skill_names
     from skill.invocation import catalogue_policy
-    from skill.precedence import merge_listing, precedence_for
+    from skill.precedence import merge_listing
 
     user_id = current_user["user_id"]
     workspace_id = current_user.get("workspace_id")
@@ -203,7 +203,7 @@ async def list_skills(current_user: dict = Depends(get_current_user),
         from project.workspace import workdir_for_session
         from sandbox.entitlement import require_sandbox_subscription, subscription_sandbox_enabled
         from skill.provider import ScopeKey, skill_registry_for
-        from skill.skill_tool import workspace_snapshot
+        from skill.skill_tool import invocation_snapshot
 
         session = None
         if surface == "assistant" and workspace_id:
@@ -226,7 +226,7 @@ async def list_skills(current_user: dict = Depends(get_current_user),
                     client = await sandbox_manager.get_client_any(user_id=user_id, **_sandbox_scope(current_user))
             except Exception as exc:
                 log.debug("Skill picker using host directory error_type=%s", type(exc).__name__)
-        snapshot = await workspace_snapshot(skill_registry_for(client), scope, workspace_id)
+        snapshot = await invocation_snapshot(skill_registry_for(client), scope)
         return [{"name": row.name, "description": row.description, "model_invocable": row.model_invocable}
                 for row in snapshot.skills if row.user_invocable and row.name not in template_names]
 
@@ -321,7 +321,7 @@ async def list_skills(current_user: dict = Depends(get_current_user),
 
     try:
         from skill.skill import list_skills
-        merged = merge_listing(merged, await list_skills(), precedence=precedence_for(workspace_id))
+        merged = merge_listing(merged, await list_skills())
     except ImportError:
         pass
 

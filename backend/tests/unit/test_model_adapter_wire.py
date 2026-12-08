@@ -23,7 +23,7 @@ import httpx
 import pytest
 from pydantic import BaseModel, Field
 
-from agent import llm
+from agent.model import llm
 from agent.extensions import KernelExtensions, _NullCallWrapper, use
 from tool.tool import ToolInfo, ToolResult
 
@@ -467,7 +467,7 @@ RESPONSES_CASES: dict[str, dict] = {
 async def _run_responses(case: dict, monkeypatch) -> dict:
     sent: list = []
     client = _Client(case["responses"], sent)
-    monkeypatch.setattr("agent.gateway.responses_client", lambda: client)
+    monkeypatch.setattr("agent.model.gateway.responses_client", lambda: client)
     provider = case.get("provider") or {"api_key": "test-key", "api_base": "https://gw.invalid/v1"}
     monkeypatch.setattr(llm, "provider_kwargs", lambda _model: dict(provider))
     wrapper = _Wrapper()
@@ -484,8 +484,8 @@ async def _run_responses(case: dict, monkeypatch) -> dict:
 # -- Responses channel with OpenAI native Tool Search -------------------------
 
 def _native():
-    from agent.native_tool_search import build_openai_responses_native_plan
-    from agent.tool_exposure import ExposurePlan, build_eligible_catalog
+    from agent.model.native_tool_search import build_openai_responses_native_plan
+    from agent.tools.exposure import ExposurePlan, build_eligible_catalog
 
     def tool(tool_id):
         return ToolInfo(id=tool_id, description=f"describe {tool_id}", parameters=_ReadArgs, execute=_run,
@@ -532,7 +532,7 @@ async def _run_native(name: str, monkeypatch, *, lines=None, limits=None) -> dic
             "arguments": {"query": "read"}}}))]
     sent: list = []
     client = _Client(responses, sent)
-    monkeypatch.setattr("agent.gateway.responses_client", lambda: client)
+    monkeypatch.setattr("agent.model.gateway.responses_client", lambda: client)
     monkeypatch.setattr(llm, "provider_kwargs", lambda _model: dict(PROVIDER))
     recorded: list = []
 
@@ -628,7 +628,7 @@ async def _prepare_responses(case, monkeypatch):
     route_to_responses(monkeypatch)
     sent: list = []
     client = _Client(case["responses"], sent)
-    monkeypatch.setattr("agent.gateway.responses_client", lambda: client)
+    monkeypatch.setattr("agent.model.gateway.responses_client", lambda: client)
     provider = case.get("provider") or {"api_key": "test-key", "api_base": "https://gw.invalid/v1"}
     monkeypatch.setattr(llm, "provider_kwargs", lambda _model: dict(provider))
     return sent

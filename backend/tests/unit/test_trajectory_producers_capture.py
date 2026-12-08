@@ -109,7 +109,7 @@ async def test_request_capture_opens_no_transaction_and_records_each_chunk_verba
 
 async def test_large_owned_images_are_recorded_without_copying_provider_bytes(recording_spool, business_statements,
                                                                              monkeypatch):
-    from agent import image_window
+    from agent.context import image_window
     from trajectory.capture import RequestCapture
     raw = b"image-fixture" * (1024 * 1024)
     encoded = base64.b64encode(raw).decode()
@@ -253,7 +253,7 @@ async def test_image_and_vision_requests_refuse_a_revoked_run_before_the_provide
     from tool import image_gen, video_analyze
     monkeypatch.setattr(openai, "AsyncOpenAI", Mock(side_effect=AssertionError("provider reached")))
     monkeypatch.setattr("billing.service.UsageMeter.start", AsyncMock(side_effect=AssertionError("meter opened")))
-    monkeypatch.setattr("agent.llm.provider_kwargs", lambda _model: {})
+    monkeypatch.setattr("agent.model.llm.provider_kwargs", lambda _model: {})
     monkeypatch.setattr(runtime, "VERIFIED_REUSE_SECONDS", 0)
     ctx = ToolContext(session_id="s1", user_id="u1", workspace_id="w1")
     target = SimpleNamespace(api_key="key", timeout_seconds=5, base_url=None, model="image", provider="fixture")

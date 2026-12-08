@@ -137,14 +137,16 @@ class SkillsConfig(BaseModel):
 
 
 class AgentTuningConfig(BaseModel):
-    """Rollout switches for the prompt, tool-visibility and skill-loading changes.
+    """Rollout switches for changes not yet on everywhere.
 
-    Each switch guards one change from docs/KERNEL_DSH_COMPARISON_20261128.md
-    (section 21, table A; section 25.3). All are off by default, so behaviour
-    is unchanged until a switch is turned on. ``workspaces`` narrows every
-    enabled switch to the listed workspace ids (turn changes on for internal
-    workspaces first); an empty list means the whole deployment. Delete a
-    switch, and its old code path, once the change is on everywhere.
+    The prompt, tool-visibility and Skill switches evaluated in
+    docs/KERNEL_DSH_COMPARISON_20261128.md sections 27.4 and 29.4 (A1-A3,
+    A5, A6, B1, B4, B5) are always on and have no switch. The remaining
+    switches are off by default, so behaviour is unchanged until a switch is
+    turned on. ``workspaces`` narrows every enabled switch to the listed
+    workspace ids (turn changes on for internal workspaces first); an empty
+    list means the whole deployment. Delete a switch, and its old code path,
+    once the change is on everywhere.
 
     ``rollout`` gives single switches their own scope, so they can be opened
     one at a time: ``{"<switch>": ["ws_a", ...]}`` applies that switch in
@@ -155,56 +157,28 @@ class AgentTuningConfig(BaseModel):
     fails at config load.
 
     Environment overrides use the ``AGENT_TUNING_`` prefix, for example
-    ``AGENT_TUNING_RELAXED_PROMPT=true`` and
+    ``AGENT_TUNING_LIGHT_FINECUT=true`` and
     ``AGENT_TUNING_WORKSPACES=ws_a,ws_b``. Leave this variable unset to
     inherit the configuration file. A present, empty variable fails at startup.
     A ``rollout`` entry has one variable per switch, ``AGENT_TUNING_ROLLOUT_<SWITCH>``, holding a
     comma-separated list or case-insensitive ``all``, for example
-    ``AGENT_TUNING_ROLLOUT_BATCH_TOOL_FETCH=ws_a`` (replaces that switch's
+    ``AGENT_TUNING_ROLLOUT_LIGHT_FINECUT=ws_a`` (replaces that switch's
     entry from the config files and leaves the other entries alone).
     """
 
-    #: A1: drop the one-tool-per-message, line-count, minimise-output and
-    #: ask-first rules from the QWEN and GEMINI prompt variants.
-    relaxed_prompt: bool = False
     #: Project a self-contained edit of a finished Light video onto its saved composition.
     light_finecut: bool = False
-    #: A2: drop prompt rules that contradict kernel behaviour (absolute paths
-    #: only; instructions naming tools the model cannot see or fetch).
-    consistent_prompt_rules: bool = False
-    #: A3: list eligible built-in tool names (one line each) in the prompt;
-    #: schemas stay deferred.
-    tool_name_listing: bool = False
-    #: A5: do not re-inject an unchanged Skill body that is still in context.
-    skill_reload_dedupe: bool = False
-    #: A6: let older copies of the same Skill body be pruned; keep the newest.
-    prune_stale_skill_copies: bool = False
-    #: B1: one model-agnostic base prompt for the build and plan agents
-    #: instead of the six model-family variants; tool and feature text only
-    #: for eligible tools; the persona comes from the product form's prompt
-    #: section (light/persona.py). Subsumes relaxed_prompt and
-    #: consistent_prompt_rules for those agents.
-    unified_base_prompt: bool = False
     #: B2: the ~4.3K browser and captcha manual leaves the base prompt. A
     #: short browser section appears only when a browser-driving tool is
     #: eligible; the details live in the dev-browser Skill.
     browser_prompt_on_demand: bool = False
-    #: B4: capability_search fetches several deferred tools by exact name in
-    #: one call and answers each name in one line.
-    batch_tool_fetch: bool = False
-    #: B4: keep the most-used deferred built-ins resident while the resident
-    #: definitions (with the A3 listing) stay within resident_hard_chars.
-    resident_tool_promotion: bool = False
-    #: B5: one Skill override rule for every listing: built-in names are
-    #: reserved, then project > user > host-global (skill/precedence.py).
-    unified_skill_registry: bool = False
     #: Section 11 defect: write the full output of a truncated tool result into
     #: the session's sandbox, where the read and grep tools can reach it, and
-    #: point the model at that path (tool/truncation.py). Without a sandbox the
+    #: point the model at that path (tool/framework/truncation.py). Without a sandbox the
     #: result is truncated as before.
     tool_output_overflow_in_sandbox: bool = False
     #: The Responses channel follows the Chat Completions channel's rules
-    #: (agent/model_responses.py): a reply cut at the output limit is kept
+    #: (agent/model/responses.py): a reply cut at the output limit is kept
     #: and marked truncated, a request that cannot be built is an error
     #: event, an unfinished compaction reads the same, and the gateway
     #: observation (timing log, first-progress and idle deadlines) applies.

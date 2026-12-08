@@ -625,13 +625,7 @@ def test_the_resident_skill_catalogue_has_its_own_small_cap():
     assert names_only
 
 
-#: The switches gw2 runs for its internal workspaces (2026-11-29), and its memory flags.
-GW2_SWITCHES = (
-    "relaxed_prompt", "consistent_prompt_rules", "tool_name_listing",
-    "skill_reload_dedupe", "prune_stale_skill_copies",
-    "unified_base_prompt",
-    "batch_tool_fetch", "resident_tool_promotion", "unified_skill_registry",
-)
+#: gw2's memory flags (2026-11-29); the prompt and tool switches it ran are always on now.
 GW2_MEMORY = dict(v2_write=True, auto_extract=True, index_sync=True, retrieval_v2=True, route_jev=True,
                   rerank=True, wiki=True, backfill=True, semantic_recall=False, lazy_read_planning=False)
 
@@ -657,13 +651,12 @@ async def test_the_skill_catalogue_no_longer_takes_definition_room(monkeypatch):
     from agent.tools.exposure import ExposureSignals, preferred_editor_id
     from agent.tools.resolution import resolve_step_tools
     from agent.tools.runtime import assemble_tool_runtime
-    from core.config import AgentTuningConfig, MemoryConfig, OpenBoxConfig
+    from core.config import MemoryConfig, OpenBoxConfig
     from light.production_form import restrict_guided_tools
     from tool import registry
 
     model, workspace = "openai/gpt-6.2-sol", "ws_internal"
-    cfg = OpenBoxConfig(agent_tuning=AgentTuningConfig(**dict.fromkeys(GW2_SWITCHES, True), workspaces=[workspace]),
-                        memory=MemoryConfig(**GW2_MEMORY))
+    cfg = OpenBoxConfig(memory=MemoryConfig(**GW2_MEMORY))
     cfg.model = model
     monkeypatch.setattr(config_mod, "_config", cfg)
     monkeypatch.setattr(registry, "_tools", {})
@@ -680,15 +673,14 @@ async def test_the_skill_catalogue_no_longer_takes_definition_room(monkeypatch):
     prompts = await resident_prompt_texts(tools, ruleset=[], workspace_id=workspace)
     assert [name for name, _text in prompts] == ["skill"] and "<available_skills>" in prompts[0][1]
     assert "<available_skills>" not in tools["skill"].description
-    listing = tool_name_listing(tools, agent_name="build", model_id=model, workspace_id=workspace,
+    listing = tool_name_listing(tools, agent_name="build", model_id=model,
                                 exposure_config=cfg.tool_exposure, prompt_chars=rendered_prompt_chars(prompts))
     resident_prompt_chars = rendered_listing_chars(listing) + rendered_prompt_chars(prompts)
     fragment = build_tool_visibility_fragment(["capability_search", "skill"], strategy="portable",
                                               deferred_count=3, listing=listing, resident_prompts=prompts)
     assert prompts[0][1] in fragment
 
-    signals = ExposureSignals(workspace_id=workspace, user_task_text="继续", browser_workflow_active=True,
-                              has_active_video_job=True)
+    signals = ExposureSignals(user_task_text="继续", browser_workflow_active=True, has_active_video_job=True)
     editor = preferred_editor_id(model, tools)
     step = assemble_tool_runtime(tools, mode="portable", agent_name="build", signals=signals, editor_id=editor,
                                  exposure_config=cfg.tool_exposure, resident_prompt_chars=resident_prompt_chars)

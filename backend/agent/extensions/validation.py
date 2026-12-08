@@ -87,7 +87,7 @@ _INTERFACES: dict[str, _Interface] = {
     "tool catalog": _Interface("ToolCatalog", ("name",), ("tools",), optional=(
         "check_batch", "batch_guidance", "insert_before", "turn_workflow", "fallback_workflow", "session_title",
         "use_asset_references", "patch_targets", "scope", "listing", "from_snapshot", "deferred_description",
-        "resident_prompt_for_scope", "discover", "resource_tool", "resource_subject", "activity_reader")),
+        "discover", "resource_tool", "resource_subject", "activity_reader")),
     "tool pack": _Interface("ToolPack", ("name", "capability"), ("tools", "admit", "before_call"),
                             optional=("withholds", "intent_packs", "resident_candidates", "deliverable_asset_ids")),
     "tool guard": _Interface("ToolGuard", ("name",), ("check",), optional=_STAGE_OPTIONAL),

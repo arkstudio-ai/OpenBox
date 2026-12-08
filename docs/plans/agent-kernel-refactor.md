@@ -142,8 +142,8 @@ backend/
 **本稿不推进、仍需跟踪的事项。** 以下事项随计划 1 转为历史记录而没有活跃主稿，明细在[计划 1](../KERNEL_DSH_COMPARISON_20261128.md)第 27.7、28.4 和 29.5 节，恢复时逐项复核现状：
 
 - 按第 29.5 节的记录，gw2 后端运行的是 11 月 29 日的 `19702f65` 构建。其后的两轮修复（PR #258、#260）和本稿各批都没有发布。
-- 开关只对内部工作区打开，还没有真实会话。`tool_output_overflow_in_sandbox` 和 `unified_model_channel_rules` 未经评测。
-- 桌面侧组件分发、搜索配额、子任务输出 schema 的正则检查、`resident_tool_promotion` 的去留，以及高德分支是否跟进。
+- 剩余 4 个开关（`light_finecut`、`browser_prompt_on_demand`、`tool_output_overflow_in_sandbox`、`unified_model_channel_rules`）默认关闭，还没有真实会话。后两个未经评测。A1–A3、A5、A6、B1、B4、B5 的 9 个开关已删除，改动对所有工作区生效。[重构 18](v2-review-fixes.md)
+- 桌面侧组件分发、搜索配额、子任务输出 schema 的正则检查，以及高德分支是否跟进。
 
 每批完成后在本稿对应行补实际提交、测试环境及结果，并同步[计划索引](../README.md#计划状态)。已经生效的边界写回[内核架构](../architecture.md)、[插件契约](../kernel-refactor/plugin-interfaces.md)或[工具流水线](../kernel-refactor/tool-pipeline.md)。下面按实现提交记录本地验证，部署状态单独跟踪。
 

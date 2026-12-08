@@ -154,9 +154,9 @@ class ResidentCandidate:
     """A deferred built-in worth keeping resident when the budget allows (B4).
 
     ``rank`` orders candidates across domains, most used first (lower is
-    promoted first). Promotion is ``agent_tuning.resident_tool_promotion``;
-    the budgeter keeps a candidate only while the resident definitions, the
-    A3 listing and the promoted tools stay within ``resident_hard_chars``.
+    promoted first). The budgeter keeps a candidate only while the resident
+    definitions, the A3 listing and the promoted tools stay within
+    ``resident_hard_chars``.
     """
 
     tool_id: str

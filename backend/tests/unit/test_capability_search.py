@@ -60,7 +60,7 @@ async def test_exact_search_commits_through_typed_callback_only():
     assert observed[0][2] == {"qa_tool_7": catalogue.entries["qa_tool_7"].schema_digest}
     assert result.metadata == {"count": 1}
     assert "revealed_ids" not in result.metadata
-    assert "typed schema will be available on the next step" in result.output
+    assert result.output.startswith("Fetched; definitions are supplied on the next step:\n- qa_tool_7: ")
 
 
 async def test_unknown_or_permission_filtered_exact_name_returns_nothing():
@@ -118,7 +118,9 @@ async def test_multiple_searches_cannot_enumerate_the_catalogue():
     )
 
     assert sum(len(item[0]) for item in observed) == MAX_REVEALS_PER_STEP
-    assert "qa_tool_5" not in second.output
+    # Over the step's limit: named back as not fetched, never revealed.
+    assert "fetch limit is reached: qa_tool_5" in second.output
+    assert all("qa_tool_5" not in item[0] for item in observed)
     assert third.metadata.get("blocked") is True
 
 
@@ -156,7 +158,8 @@ async def test_duplicate_reveal_does_not_consume_another_slot():
     )
 
     assert observed[-1][0] == ("qa_tool_1",)
-    assert "qa_tool_0" not in result.output
+    assert "Already fetched in this step: qa_tool_0" in result.output
+    assert "- qa_tool_0:" not in result.output
 
 
 async def test_no_commit_channel_means_no_apparent_reveal():

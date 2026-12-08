@@ -279,7 +279,7 @@ def build_config(case: dict):
     config.tool_exposure.mode = settings.get("tool_exposure", "portable")
     config.memory = MemoryConfig(**settings.get("memory", {}))
     tuning = dict(settings.get("agent_tuning", {}))
-    # OPENBOX_REPLAY_TUNING=relaxed_prompt,... turns switches on for every case, to
+    # OPENBOX_REPLAY_TUNING=browser_prompt_on_demand,... turns switches on for every case, to
     # see what a rollout changes: record with it, read `git diff`, then restore.
     for name in filter(None, os.environ.get("OPENBOX_REPLAY_TUNING", "").split(",")):
         tuning[name.strip()] = True

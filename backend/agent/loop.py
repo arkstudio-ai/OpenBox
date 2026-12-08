@@ -1044,8 +1044,6 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
             r.turn_input,
             session_id=r.session_id,
             user_id=r.user_id,
-            # Workspace scope for resident_tool_promotion.
-            workspace_id=r.session.workspace_id,
         )
     if getattr(scope.workflow, "initial_tool_ids", None) is not None:
         signals = replace(signals, workflow_direct=scope.workflow.initial_tool_ids)
@@ -2737,10 +2735,9 @@ async def _build_system_prompt(
     """Build the system prompt for an LLM call.
 
     Includes agent prompt, environment info, and instruction files.
-    For the build agent (and plan agent which shares the same base prompt),
-    uses model-specific prompt routing ported from opencode.
-    ``prompt_tool_ids`` is the agent's static eligible tool set; the
-    ``consistent_prompt_rules`` switch gates tool-specific text on it.
+    The build and plan agents share the base prompt (agent/prompts/system.py).
+    ``prompt_tool_ids`` is the agent's static eligible tool set; the base
+    prompt's tool-specific text is gated on it.
     """
     locale = device_locale or DeviceLocale()
     local_now = locale.now()
@@ -2766,7 +2763,7 @@ async def _build_system_prompt(
     parts = []
 
     # Agent-specific prompt:
-    # - Build/plan agents use model-specific prompts (routed by model_id)
+    # - Build/plan agents use the base prompt for their eligible tools
     # - Other agents (explore, title, compaction) use their own static prompts
     from agent.subagent_authority import current_frozen_subagent_agent
 

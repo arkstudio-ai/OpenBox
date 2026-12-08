@@ -65,7 +65,7 @@ def _assert_stable_system_message(requests: list[dict]) -> None:
                 f"{'one run' if seen is by_turn else 'turns sent the same tools'}")
 
 
-@pytest.mark.parametrize("switch", ["unified_base_prompt"])
+@pytest.mark.parametrize("switch", ["browser_prompt_on_demand"])
 async def test_a_deliberate_prompt_change_shows_up_as_a_diff(switch, state, monkeypatch, tmp_path):
     """The baseline is recorded with every agent_tuning switch off. Turning one on must
     change what the model is sent, and only that: the system prompt differs, the
@@ -177,31 +177,6 @@ async def test_review_policy_stays_in_the_system_role(state, monkeypatch, tmp_pa
         assert after[1:len(before)] == before[1:]
         assert all(REPAIR_TEXT not in str(message.get("content")) for message in after[1:])
 
-
-async def test_the_loop_scopes_resident_tool_promotion_to_the_sessions_workspace(state, monkeypatch, tmp_path):
-    """The step carries its session's workspace into the resident-tool promotion check."""
-    if harness.UPDATE or harness.TUNING_FROM_ENV:
-        pytest.skip("not a recording")
-    from agent import loop
-    from agent.tools.exposure import _promotion_enabled
-    from core.config import get_config
-    seen = []
-    collect = loop.collect_exposure_signals
-
-    async def spy(*args, **kwargs):
-        signals = await collect(*args, **kwargs)
-        seen.append(signals)
-        return signals
-
-    monkeypatch.setattr(loop, "collect_exposure_signals", spy)
-    case = harness.load_case("single_tool")
-    case["config"] = {**case.get("config", {}), "agent_tuning": {
-        "resident_tool_promotion": True, "workspaces": ["w1"]}}
-    await harness.run_case(case, monkeypatch, tmp_path / "workdir")
-    assert seen and {signals.workspace_id for signals in seen} == {"w1"}
-    assert all(_promotion_enabled(signals) for signals in seen)
-    get_config().agent_tuning.workspaces = ["w_other"]
-    assert not any(_promotion_enabled(signals) for signals in seen)
 
 
 async def test_a_call_that_leaves_the_script_fails_the_case(state, monkeypatch, tmp_path):

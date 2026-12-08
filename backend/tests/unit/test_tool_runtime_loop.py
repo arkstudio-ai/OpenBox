@@ -670,7 +670,7 @@ async def test_resolver_keeps_discovery_off_legacy_wire_and_on_portable_wire(
         ) == build_tool_definitions(dict(legacy_runtime.provider_tools), dialect)
 
 
-def test_automation_intent_materializes_cron_on_first_step_only_when_requested():
+def test_automation_intent_selects_cron_and_an_ordinary_step_only_promotes_it():
     tools = {
         "capability_search": capability_search_tool,
         "cron": _tool("cron"),
@@ -688,8 +688,8 @@ def test_automation_intent_materializes_cron_on_first_step_only_when_requested()
         signals=ExposureSignals(user_task_text="每天上午 9 点提醒我提交日报"),
     )
 
-    assert "cron" not in ordinary.provider_tools
-    assert "cron" not in ordinary.step_executable_ids
+    # B4: cron is a resident candidate, so an ordinary step carries it while the budget allows.
+    assert ordinary.provider_plan.reasons["cron"].startswith("promoted:")
     assert "cron" in automation.provider_tools
     assert "cron" in automation.step_executable_ids
     assert automation.provider_plan.reasons["cron"] == "intent:automation"

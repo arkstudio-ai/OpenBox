@@ -7,7 +7,7 @@
     {
      "role": "system",
      "content": {
-      "$shared": "98d04144e3d3"
+      "$shared": "ed06bf988c96"
      }
     },
     {
@@ -16,7 +16,7 @@
     }
    ],
    "tools": {
-    "$shared": "c6270ac50fbd"
+    "$shared": "9df923dccc9b"
    },
    "stream": true,
    "stream_options": {
@@ -39,7 +39,7 @@
     {
      "role": "system",
      "content": {
-      "$shared": "98d04144e3d3"
+      "$shared": "ed06bf988c96"
      }
     },
     {
@@ -74,7 +74,7 @@
     }
    ],
    "tools": {
-    "$shared": "c6270ac50fbd"
+    "$shared": "9df923dccc9b"
    },
    "stream": true,
    "stream_options": {
@@ -97,7 +97,7 @@
     {
      "role": "system",
      "content": {
-      "$shared": "98d04144e3d3"
+      "$shared": "ed06bf988c96"
      }
     },
     {
@@ -140,7 +140,7 @@
     }
    ],
    "tools": {
-    "$shared": "9406c8310378"
+    "$shared": "eef73ee6b394"
    },
    "stream": true,
    "stream_options": {

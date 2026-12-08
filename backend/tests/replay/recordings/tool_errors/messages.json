@@ -189,7 +189,7 @@
      "path": "/workspace"
     },
     "output": null,
-    "error": "Tool 'list_files' is not materialized for this step. Available: bash, capability_search, edit, glob, grep, question, read, skill, skill_search, task, write",
+    "error": "Tool 'list_files' is not materialized for this step. Available: bash, capability_search, cron, edit, glob, grep, question, read, skill, skill_search, task, web_fetch, web_search, write To use a tool that is not listed, request it by exact name with capability_search; if it is available to you, its definition is supplied on the next step.",
     "title": null,
     "call_id": "call_ls_1",
     "duration": null,

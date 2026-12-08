@@ -13,7 +13,7 @@ from agent.turn_state import is_compaction_control
 from core.log import create_logger
 from models.message import TextPart
 from skill.provider import ScopeKey, SkillDefinition, skill_registry_for
-from skill.skill_tool import SkillArgs, SkillContent, load_selected_skill, prepare_skill_content, render_skill, visible_copy_digest, workspace_snapshot
+from skill.skill_tool import SkillArgs, SkillContent, load_selected_skill, prepare_skill_content, render_skill, visible_copy_digest, invocation_snapshot
 from tool.framework.tool import ToolResult
 
 log = create_logger("skill.selection")
@@ -232,7 +232,7 @@ async def _explicit_snapshot(ctx):
     registry = skill_registry_for(ctx.sandbox)
     scope = ScopeKey(user_id=ctx.user_id, project_id=ctx.project_id, workdir=ctx.workdir)
     try:
-        return registry, await workspace_snapshot(registry, scope, ctx.workspace_id)
+        return registry, await invocation_snapshot(registry, scope)
     except Exception as exc:
         log.warning("Selected Skill catalogue unavailable error_type=%s", type(exc).__name__)
         return registry, None

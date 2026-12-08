@@ -142,7 +142,7 @@ def test_legacy_plan_preserves_the_complete_eligible_set():
 def test_portable_plan_separates_resident_direct_and_hidden_execution():
     catalogue = build_eligible_catalog({
         name: _tool(name)
-        for name in ("bash", "read", "skill", "capability_search", "image_gen", "cron")
+        for name in ("bash", "read", "skill", "capability_search", "image_gen", "share_file")
     })
     plan = portable_plan(
         catalogue,
@@ -151,9 +151,9 @@ def test_portable_plan_separates_resident_direct_and_hidden_execution():
     )
 
     assert set(plan.direct_ids) == {"bash", "read", "skill", "capability_search", "image_gen"}
-    assert plan.deferred_ids == ("cron",)
-    assert plan.discovery_ids == ("cron",)
-    assert "cron" not in step_executable_ids(plan)
+    assert plan.deferred_ids == ("share_file",)
+    assert plan.discovery_ids == ("share_file",)
+    assert "share_file" not in step_executable_ids(plan)
     assert set(provider_tools_for_plan(catalogue, plan)) == set(plan.direct_ids)
 
 

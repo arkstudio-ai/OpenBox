@@ -1,19 +1,15 @@
 """B4: keep the most-used deferred built-ins resident while the budget allows.
 
-agent_tuning.resident_tool_promotion. Candidates are declared by the tool packs
-(tool/domain_packs.py); the budgeter keeps them only while the resident
+Candidates are declared by the tool packs (tool/catalogs/domain_packs.py); the budgeter keeps them only while the resident
 definitions, the A3 listing and the promoted tools fit resident_hard_chars,
 after every other selection, and never past the active hard gate.
 """
-import pytest
 from pydantic import BaseModel, Field
 
-import core.config as config_mod
 from agent.extensions import KernelExtensions, use
 from agent.tools.intent_packs import IntentToolPack, ResidentCandidate, registered_resident_candidates
 from agent.tools.exposure import ExposureSignals, build_eligible_catalog, portable_plan
 from agent.tools.exposure_budget import ExposureBudgets, apply_exposure_budget
-from core.config import AgentTuningConfig, OpenBoxConfig
 from tool.tool import ToolInfo, ToolResult
 
 
@@ -30,14 +26,6 @@ def _tool(tool_id: str, *, padding: int = 0, **kwargs) -> ToolInfo:
                     execute=_execute, **kwargs)
 
 
-@pytest.fixture
-def tuning(monkeypatch):
-    def install(**fields):
-        monkeypatch.setattr(config_mod, "_config", OpenBoxConfig(agent_tuning=AgentTuningConfig(**fields)))
-
-    return install
-
-
 def _registry(*candidates):
     return KernelExtensions(tool_packs=(IntentToolPack("test", resident=tuple(candidates)),))
 
@@ -52,15 +40,7 @@ def test_production_declares_the_most_used_web_tools_first():
     assert registered_resident_candidates()[:3] == ("web_search", "web_fetch", "cron")
 
 
-def test_switch_off_promotes_nothing(tuning):
-    tuning()
-    with use(_registry(ResidentCandidate("web_search", 1))):
-        plan = portable_plan(_catalog(web_search=0), agent_name="build")
-    assert "web_search" in plan.deferred_ids
-
-
-def test_promotion_fills_the_resident_budget_in_rank_order(tuning):
-    tuning(resident_tool_promotion=True)
+def test_promotion_fills_the_resident_budget_in_rank_order():
     catalog = _catalog(bash=0, web_search=400, web_fetch=400, cron=400)
     resident = sum(catalog.entries[name].schema_chars for name in ("bash", "capability_search"))
     room = catalog.entries["web_search"].schema_chars + catalog.entries["cron"].schema_chars
@@ -77,8 +57,7 @@ def test_promotion_fills_the_resident_budget_in_rank_order(tuning):
     assert not any(warning.startswith("resident_") for warning in result.warnings)
 
 
-def test_the_listing_is_counted_before_promotion(tuning):
-    tuning(resident_tool_promotion=True)
+def test_the_listing_is_counted_before_promotion():
     catalog = _catalog(web_search=0)
     resident = sum(catalog.entries[name].schema_chars for name in ("bash", "capability_search"))
     budgets = ExposureBudgets(resident_soft_chars=resident + 600, resident_hard_chars=resident + 600)
@@ -90,9 +69,8 @@ def test_the_listing_is_counted_before_promotion(tuning):
     assert crowded.deferred_reasons["web_search"] == "promoted_resident_limit"
 
 
-def test_a_resident_set_already_over_budget_promotes_nothing(tuning):
+def test_a_resident_set_already_over_budget_promotes_nothing():
     # Production with memory on: the resident definitions alone are ~25.3K > 24K.
-    tuning(resident_tool_promotion=True)
     catalog = _catalog(bash=24_000, web_search=0)
     with use(_registry(ResidentCandidate("web_search", 1))):
         result = apply_exposure_budget(catalog, portable_plan(catalog, agent_name="build"))
@@ -100,10 +78,9 @@ def test_a_resident_set_already_over_budget_promotes_nothing(tuning):
     assert result.promoted_chars == 0
 
 
-def test_promotion_never_displaces_another_selection(tuning):
+def test_promotion_never_displaces_another_selection():
     from tool.catalogs.domain_packs import AUTOMATION
 
-    tuning(resident_tool_promotion=True)
     catalog = _catalog(web_search=0, cron=300)
     resident = sum(catalog.entries[name].schema_chars for name in ("bash", "capability_search"))
     cron = catalog.entries["cron"].schema_chars
@@ -118,8 +95,7 @@ def test_promotion_never_displaces_another_selection(tuning):
     assert result.deferred_reasons["web_search"] == "promoted_resident_limit"
 
 
-def test_only_platform_builtins_of_an_agent_with_discovery_are_promoted(tuning):
-    tuning(resident_tool_promotion=True)
+def test_only_platform_builtins_of_an_agent_with_discovery_are_promoted():
     tools = {
         "capability_search": _tool("capability_search"),
         "custom_tool": _tool("custom_tool", source="custom"),

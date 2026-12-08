@@ -7,7 +7,7 @@
     {
      "role": "system",
      "content": {
-      "$shared": "221569a90a63"
+      "$shared": "1a7aa5b64ca8"
      }
     },
     {
@@ -16,7 +16,7 @@
     }
    ],
    "tools": {
-    "$shared": "9406c8310378"
+    "$shared": "eef73ee6b394"
    },
    "stream": true,
    "stream_options": {
@@ -39,7 +39,7 @@
     {
      "role": "system",
      "content": {
-      "$shared": "221569a90a63"
+      "$shared": "1a7aa5b64ca8"
      }
     },
     {
@@ -64,17 +64,14 @@
      "tool_call_id": "call_search_1",
      "content": {
       "$lines": [
-       "id: todo_write",
-       "name: todo_write",
-       "when: Track progress for a non-trivial, multi-step task. Skip this tool for a single straightforward action or a purely conversational request. Full-replacement contract: every call must supply the complete",
-       "parameters: todos",
-       "status: typed schema will be available on the next step"
+       "Fetched; definitions are supplied on the next step:",
+       "- todo_write: Track progress for a non-trivial, multi-step task. Skip this tool for a single straightforward acti…"
       ]
      }
     }
    ],
    "tools": {
-    "$shared": "fba5564f07a1"
+    "$shared": "5774826b70f4"
    },
    "stream": true,
    "stream_options": {
@@ -97,7 +94,7 @@
     {
      "role": "system",
      "content": {
-      "$shared": "221569a90a63"
+      "$shared": "1a7aa5b64ca8"
      }
     },
     {
@@ -122,11 +119,8 @@
      "tool_call_id": "call_search_1",
      "content": {
       "$lines": [
-       "id: todo_write",
-       "name: todo_write",
-       "when: Track progress for a non-trivial, multi-step task. Skip this tool for a single straightforward action or a purely conversational request. Full-replacement contract: every call must supply the complete",
-       "parameters: todos",
-       "status: typed schema will be available on the next step"
+       "Fetched; definitions are supplied on the next step:",
+       "- todo_write: Track progress for a non-trivial, multi-step task. Skip this tool for a single straightforward acti…"
       ]
      }
     },
@@ -167,7 +161,7 @@
     }
    ],
    "tools": {
-    "$shared": "dabf11e57f9e"
+    "$shared": "4983d1d95492"
    },
    "stream": true,
    "stream_options": {

@@ -43,9 +43,9 @@ async def resource_commands():
     return await recover_resource_commands()
 
 
-async def permissions():
-    from assistant.permission_requests import recover_decisions
-    return await recover_decisions()
+async def legacy_permissions():
+    from assistant.events import close_legacy_permission_requests
+    return await close_legacy_permission_requests()
 
 
 async def event_projections():
@@ -58,7 +58,7 @@ SCANNERS = (
     (RecoveryPhase.BEFORE_INBOX_WAKE, Scanner("assistant_results_recovered", results_and_continuations)),
     (RecoveryPhase.BEFORE_INBOX_WAKE, Scanner("assistant_controls_recovered", controls)),
     (RecoveryPhase.BEFORE_INBOX_WAKE, Scanner("resource_commands_recovered", resource_commands)),
-    (RecoveryPhase.BEFORE_INBOX_WAKE, Scanner("assistant_permissions_recovered", permissions)),
+    (RecoveryPhase.BEFORE_INBOX_WAKE, Scanner("assistant_permissions_closed", legacy_permissions)),
     (RecoveryPhase.BEFORE_INBOX_WAKE, Scanner("assistant_events_projected", event_projections)),
 )
 

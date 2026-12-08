@@ -13,12 +13,12 @@ import hmac
 import json
 import time
 
-from sqlalchemy import String, cast, exists, func, select
+from sqlalchemy import exists, func, select
 
 from assistant.commands import _authority, task_locked
 from assistant.history import _cursor_key
 from assistant.policy import AssistantError, main_session_locked, require_membership
-from assistant.transactions import begin_snapshot
+from assistant.transactions import begin_snapshot, json_text
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
 from db.models.assistant import AssistantEventProjection, AssistantTask, TaskResult
@@ -70,10 +70,7 @@ def _reference_query(db):
     """Extract only bounded metadata in SQL, including from large manifests."""
     columns = [AgentEvent.id, AgentEvent.sequence, AgentEvent.kind]
     for key in REFERENCE_FIELDS:
-        if db.get_bind().dialect.name == "postgresql":
-            value = func.jsonb_extract_path_text(AgentEvent.payload, key)
-        else:
-            value = cast(func.json_extract(AgentEvent.payload, f"$.{key}"), String)
+        value = json_text(db, AgentEvent.payload, key)
         # One extra character lets the validator reject oversized references.
         columns.append(func.substr(value, 1, 65).label(key))
     return select(*columns)
@@ -255,4 +252,69 @@ async def recover_event_projections(*, limit=20):
             count += await project_task_events(task_id)
         except (AssistantError, LookupError):
             continue
+    return count
+
+
+#: Set once this process closed the permission requests of the release before approval cards.
+_legacy_permissions_closed = False
+
+
+async def close_legacy_permission_requests() -> int:
+    """Close every Task permission request of the release before approval cards (D1), once per process.
+
+    Approvals are question cards now (docs/plans/durable-approvals.md, 发布与迁移),
+    and the runs those requests waited in died with that release. Each request
+    still open gets ``assistant.permission.closed`` with reason ``gone``, and a
+    decision not yet applied fails ``PERMISSION_GONE``. Removed in D2.
+    """
+    global _legacy_permissions_closed
+    if _legacy_permissions_closed:
+        return 0
+    from sqlalchemy.orm import aliased
+
+    from assistant.requests import finish_decision
+    from db.models.assistant import AssistantCommand
+    closing = aliased(AgentEvent)
+    async with get_db_session() as db:
+        # Only requests still open, so a later process start reads nothing.
+        asked = (await db.execute(select(AgentEvent.id, AgentEvent.session_id, AgentEvent.user_id,
+                                         AgentEvent.payload).where(
+            AgentEvent.kind == "assistant.permission.asked",
+            ~exists().where(closing.session_id == AgentEvent.session_id,
+                            closing.kind == "assistant.permission.closed",
+                            json_text(db, closing.payload, "request_id") == AgentEvent.id),
+        ).order_by(AgentEvent.id))).all()
+    count = 0
+    for request_id, session_id, user_id, payload in asked:
+        async with get_db_session() as db:
+            await begin_session_write(db)
+            try:
+                session = await lock_fenced(db, session_id, user_id)
+            except LookupError:
+                session = None
+            closed = await db.scalar(select(AgentEvent.id).where(
+                AgentEvent.session_id == session_id, AgentEvent.kind == "assistant.permission.closed",
+                json_text(db, AgentEvent.payload, "request_id") == request_id).limit(1))
+            if session is not None and closed is None:
+                await append_agent_event_locked(db, session, kind="assistant.permission.closed",
+                    payload={"request_id": request_id, "reason": "gone"},
+                    idempotency_key=f"permission-closed:{request_id}")
+                task_id = ((payload or {}).get("binding") or {}).get("task_id")
+                if task_id:
+                    await append_agent_event_locked(db, session, kind="assistant.request.changed",
+                        payload={"task_id": task_id, "request_id": request_id, "request_kind": "permission"},
+                        idempotency_key=f"permission-change:{request_id}:closed")
+                count += 1
+    async with get_db_session() as db:
+        await begin_session_write(db)
+        commands = (await db.scalars(select(AssistantCommand).where(
+            AssistantCommand.target_type == "permission", AssistantCommand.action == "request_reply",
+            AssistantCommand.state.in_(("accepted", "applying", "failed"))).with_for_update())).all()
+        for command in commands:
+            if command.state == "failed" and not (command.receipt or {}).get("retryable"):
+                continue
+            finish_decision(command, "failed", error_code="PERMISSION_GONE")
+            command.receipt = {**command.receipt, "retryable": False}
+            count += 1
+    _legacy_permissions_closed = True
     return count

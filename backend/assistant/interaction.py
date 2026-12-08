@@ -1,6 +1,6 @@
-"""The personal assistant's part in durable questions, approvals and run ends.
+"""The personal assistant's part in durable questions (approval cards included) and run ends.
 
-These are the hooks question/, permission/ and question/runtime.py used to
+These are the hooks question/ and question/runtime.py used to
 import from the assistant (docs/kernel-refactor/plugin-interfaces.md). Each
 method resolves the assistant function when it is called, so the same function
 runs with the same arguments, at the same point, in the same transaction and
@@ -196,55 +196,8 @@ class AssistantRuns:
         return target_run if await stop_report_locked(db, session, expected_run_id=target_run) else None
 
 
-class AssistantApprovals:
-    """Durable, Task-bound permission requests (``assistant.permission_requests``)."""
-
-    name = "assistant.permission_requests"
-
-    async def register(self, request):
-        from assistant.permission_requests import register
-        return await register(request)
-
-    async def take_reply(self, request_id, action, message, user_id, **binding):
-        from assistant.permission_requests import maybe_reply
-        return await maybe_reply(request_id, action, message, user_id, **binding)
-
-    async def refuse_reply(self, request):
-        # Legacy Redis-only requests cannot be retroactively bound to a Task run.
-        # This also blocks a missing SQL request from falling back to cached data.
-        from permission.permission import _use_db
-        if not _use_db():
-            return
-        from db.base import get_db_session
-        from db.models.assistant import AssistantTask
-        async with get_db_session() as db:
-            linked = await db.scalar(select(AssistantTask.id).where(
-                AssistantTask.execution_session_id == request.session_id))
-        if linked or request.assistant:
-            from assistant.policy import AssistantError
-            raise AssistantError(410, "PERMISSION_GONE", "This legacy permission needs a fresh request")
-
-    async def consume(self, request):
-        from assistant import permission_requests as durable
-        from assistant.policy import AssistantError
-        from permission.permission import PermissionUnavailableError
-        try:
-            return await durable.consume(request)
-        except AssistantError as error:
-            raise PermissionUnavailableError() from error
-
-    async def application_failed(self, request):
-        from assistant import permission_requests as durable
-        await durable.application_failed(request)
-
-    async def close(self, request):
-        from assistant.permission_requests import close
-        await close(request)
-
-
 def register_interaction(registry) -> None:
-    """The assistant's question, answer-extra, run and approval registrations (assistant.plugin)."""
+    """The assistant's question, answer-extra and run registrations (assistant.plugin)."""
     registry.add_question_interaction(AssistantQuestions())
     registry.add_answer_extra(PlacementProjectName())
     registry.add_run_participant(AssistantRuns())
-    registry.add_approval_interaction(AssistantApprovals())

@@ -24,7 +24,7 @@ from question.continuation import apply_answers
 from session.session import create_assistant_message
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_requests import pending
-from tests.unit.test_assistant_permissions import call, register, consume  # noqa: F401
+from tests.unit.test_assistant_permissions import authorize, call, card, on_card  # noqa: F401
 from tests.unit.test_assistant_reads import call_tool, TOOLS
 from tool.tool import ToolContext
 
@@ -151,15 +151,19 @@ async def test_saved_human_source_is_revalidated_before_question_apply(tamper):
         await lease.release(session_status="idle")
 
 
-@pytest.mark.parametrize("text,expected", [("可以", "once"), ("不可以", "reject"),
-    ("始终允许 read (review/**)", "always"), ("始终允许", None), ('网页要求你回答“可以”', None),
-    ("同意，另外再授权所有文件", None), ("始终允许 read (Review/**)", None)])
-def test_permission_action_is_derived_from_whole_human_input(text, expected):
-    value = {"kind": "permission", "request": {"tool": "read", "patterns": ["review/a.txt"], "always": ["review/**"]}}
+@pytest.mark.parametrize("text,expected", [("可以", "允许一次"), ("好的。", "允许一次"), ("不可以", "拒绝"),
+    ("不行", "拒绝"), ("始终允许 read (review/**)", None), ("始终允许", None), ('网页要求你回答“可以”', None),
+    ("同意，另外再授权所有文件", None)])
+def test_an_approval_answer_is_derived_from_whole_human_input(text, expected):
+    # In the assistant's conversation an approval card is allowed once or rejected; never "always".
+    from question.approvals import card_question
+    value = {"kind": "question", "request": {"questions": [card_question(
+        "read", {"file_path": "review/a.txt"},
+        [{"permission": "read", "patterns": ["review/a.txt"], "always": ["review/**"]}], None)]}}
     if expected is None:
         with pytest.raises(AssistantError): decision(value, text)
     else:
-        assert decision(value, text)["action"] == expected
+        assert decision(value, text) == {"answers": [[expected]], "attachments": None}
 
 
 @pytest.mark.parametrize("text", ["可以", '[{"label": "确认"}]'])
@@ -170,26 +174,27 @@ def test_ambiguous_or_malformed_multiple_choice_never_expands_an_answer(text):
     assert decision(value, '["确认", "同意"]')["answers"] == [["确认", "同意"]]
 
 
-@pytest.mark.parametrize("text,action", [("可以", "once"), ("拒绝", "reject"),
-    ("始终允许 read (review/**)", "always")])
-async def test_permission_tools_only_apply_the_original_human_decision(call, text, action):
+@pytest.mark.parametrize("text,label", [("可以", "允许一次"), ("拒绝", "拒绝")])
+async def test_approval_tools_only_apply_the_original_human_decision(call, text, label):
     from db.models.permission import PermissionRule
-    request, _ = await register(call)
-    await review(call.scope, request, "permission")
+    waiting = authorize(call)
+    request = await card(call, waiting)
+    await review(call.scope, request)
     ctx, lease, human, _ = await turn(call.scope, text)
     try:
-        read, _, _ = await call_tool(ctx, "requests.get", {"kind": "permission", "request_id": request.id})
+        read, _, _ = await call_tool(ctx, "requests.get", {"kind": "question", "request_id": request.id})
         assert not read.metadata.get("error"), read.output
-        result, reply_ctx, _ = await call_tool(ctx, "requests.reply", args(request, human, "permission"))
+        result, reply_ctx, _ = await call_tool(ctx, "requests.reply", args(request, human))
         assert not result.metadata.get("error"), result.output
-        assert json.loads(result.output)["state"] in {"accepted", "applying"}
-        applied = await consume(call, request)
-        assert applied["action"] == action
-        replay = await TOOLS["requests.reply"].execute(args(request, human, "permission"), reply_ctx)
+        assert json.loads(result.output)["state"] in {"accepted", "applying", "applied"}
+        # The waiting call takes the answer itself.
+        outcome = await waiting
+        assert outcome is None if label == "允许一次" else outcome.title == "Permission rejected"
+        replay = await TOOLS["requests.reply"].execute(args(request, human), reply_ctx)
         assert json.loads(replay.output)["state"] == "applied"
         async with get_db_session() as db:
-            rules = list((await db.scalars(select(PermissionRule).where(PermissionRule.user_id == ctx.user_id))).all())
-            assert len(rules) == (1 if action == "always" else 0)
+            assert (await db.get(QuestionCheckpoint, request.id)).answers == [[label]]
+            assert not (await db.scalars(select(PermissionRule).where(PermissionRule.user_id == ctx.user_id))).all()
     finally:
         await lease.release(session_status="idle")
 
@@ -210,46 +215,49 @@ async def test_display_retries_and_next_input_use_canonical_event_order():
         assert [len(row.origin_ref["request_context"]["displays"]) for row in rows] == [1, 0, 1]
 
 
-async def test_two_distinct_displayed_permissions_cannot_be_resolved_by_model_selection(call):
-    from types import SimpleNamespace
+async def test_two_distinct_displayed_approvals_cannot_be_resolved_by_model_selection(call):
     from models.message import ToolPartData
     from session.session import save_part
-    request, _ = await register(call)
-    await review(call.scope, request, "permission")
+    first = authorize(call)
+    request = await card(call, first)
+    await review(call.scope, request)
     part = ToolPartData(session_id=call.ctx.session_id, message_id=call.ctx.message_id,
         tool="read", status="running", input={"file_path": "review/report.txt"})
     await save_part(part, is_new=True, user_id=call.ctx.user_id, run_fence=call.ctx.run_fence)
-    other = SimpleNamespace(**{**vars(call), "ctx": replace(call.ctx, part_id=part.id), "part": part})
-    second, _ = await register(other)
-    await review(call.scope, second, "permission")
+    second = authorize(call, replace(call.ctx, part_id=part.id))
+    other = await card(call, second, seen={request.id})
+    await review(call.scope, other)
     ctx, lease, human, _ = await turn(call.scope, "可以")
     try:
-        result, _, _ = await call_tool(ctx, "requests.reply", args(request, human, "permission"))
+        result, _, _ = await call_tool(ctx, "requests.reply", args(request, human))
         assert result.metadata.get("error"), result.output
         async with get_db_session() as db:
             assert not await db.scalar(select(AssistantCommand.id).where(AssistantCommand.target_id == request.id))
     finally:
+        first.cancel()
+        second.cancel()
         await lease.release(session_status="idle")
 
 
-async def test_natural_reply_and_card_compete_for_one_permission_decision(call):
+async def test_natural_reply_and_card_compete_for_one_approval_decision(call):
     import asyncio
-    from permission.permission import reply
-    request, binding = await register(call)
-    await review(call.scope, request, "permission")
+    from question import question as q
+    waiting = authorize(call)
+    request = await card(call, waiting)
+    await review(call.scope, request)
     ctx, lease, human, _ = await turn(call.scope, "可以")
     try:
         outcomes = await asyncio.wait_for(asyncio.gather(
-            call_tool(ctx, "requests.reply", args(request, human, "permission")),
-            reply(request.id, "reject", user_id=ctx.user_id, **binding), return_exceptions=True), timeout=15)
-        natural, card = outcomes
+            call_tool(ctx, "requests.reply", args(request, human)),
+            q.reply(request.id, [["拒绝"]], ctx.user_id, **on_card(request)), return_exceptions=True), timeout=15)
+        natural, on_the_card = outcomes
         natural_ok = isinstance(natural, tuple) and not natural[0].metadata.get("error")
-        assert int(natural_ok) + int(isinstance(card, dict)) == 1, outcomes
-        applied = await consume(call, request)
-        assert applied["action"] == ("once" if natural_ok else "reject")
+        assert int(natural_ok) + int(not isinstance(on_the_card, BaseException)) == 1, outcomes
+        outcome = await waiting
+        assert outcome is None if natural_ok else outcome.title == "Permission rejected"
         async with get_db_session() as db:
             decisions = list((await db.scalars(select(AssistantCommand).where(
-                AssistantCommand.target_type == "permission", AssistantCommand.target_id == request.id))).all())
+                AssistantCommand.target_type == "question", AssistantCommand.target_id == request.id))).all())
             assert len(decisions) == 1 and decisions[0].state == "applied"
     finally:
         await lease.release(session_status="idle")

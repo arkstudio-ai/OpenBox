@@ -33,7 +33,6 @@ from db.models.question import QuestionCheckpoint, SessionExecution
 from question import question as q, runtime
 from question.continuation import apply_answers
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
-from tests.unit.test_assistant_permissions import call, register  # noqa: F401
 from tests.unit.test_assistant_requests import pending, signing_key  # noqa: F401
 
 POSTGRES = (os.environ.get("ASSISTANT_TEST_DATABASE_URL") or "").startswith("postgresql")
@@ -285,27 +284,3 @@ async def test_two_workers_apply_one_task_answer_once(monkeypatch):
         part = await db.get(Part, request.tool["callID"])
     assert command.state == "applied" and part.data["status"] == "completed"
     assert await changes() == before + 1  # one "question.applied" change, not two
-
-
-# -- Two concurrent approvals ------------------------------------------------------
-
-
-@pytest.mark.parametrize("winner", ["first", "second"])
-async def test_two_approvals_of_a_task_permission_accept_exactly_one(monkeypatch, call, winner):
-    from permission import permission as permissions
-    request, binding = await register(call)
-    user = call.lease.user_id
-    once = lambda: permissions.reply(request.id, "once", user_id=user, **binding)  # noqa: E731
-    deny = lambda: permissions.reply(request.id, "reject", user_id=user,  # noqa: E731
-                                     **{**binding, "reply_id": "another-device"})
-    first, second = (once, deny) if winner == "first" else (deny, once)
-    import assistant.permission_requests as approvals
-    # Held once the reply locked the actor, execution Session and Task, before it records a decision.
-    held = Held(monkeypatch, approvals, "fresh")
-    results = await race(first, second, held)
-    assert isinstance(results[0], dict) and results[0]["state"] in {"accepted", "applying"}
-    assert isinstance(results[1], AssistantError) and results[1].status == 409
-    async with get_db_session() as db:
-        commands = (await db.scalars(select(AssistantCommand).where(
-            AssistantCommand.target_type == "permission", AssistantCommand.target_id == request.id))).all()
-    assert [c.idempotency_key for c in commands] == [results[0]["reply_id"]]

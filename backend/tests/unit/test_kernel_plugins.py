@@ -61,8 +61,6 @@ async def test_behavior_eval_installs_the_production_tool_and_permission_surface
     evaluation = eval_extensions()
     assert _plugin_names(evaluation) == _plugin_names(production)
     assert await signature(evaluation) == await signature(production)
-    assert [item.name for item in evaluation.approval_interactions] == [
-        item.name for item in production.approval_interactions]
     assert [item.name for item in evaluation.tool_hooks] == [
         *(item.name for item in production.tool_hooks), "eval.external_actions"]
 
@@ -161,7 +159,6 @@ def test_a_required_plugin_whose_only_part_is_its_lifecycle_counts():
     ("question_interactions", "assistant.requests"),
     ("question_interactions", "video.review_quote"),
     ("question_interactions", "notifications.questions"),
-    ("approval_interactions", "assistant.permission_requests"),
     ("answer_interpreters", "assistant.placement"),
     ("recovery_hooks", "billing.image_settlements"),
     ("tool_hooks", "assistant.budget"),

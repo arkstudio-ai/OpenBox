@@ -148,7 +148,7 @@ async def history_window(db, scope, turn, session_id, *, offset=0, limit=10, max
     visible_message = ()
     if visible_only:
         from sqlalchemy import and_, func
-        from assistant.permission_requests import json_text
+        from assistant.transactions import json_text
         channel, body = json_text(db, Part.data, "channel"), json_text(db, Part.data, "text")
         # Tool/reasoning-only steps are not conversation turns. Applying the
         # window limit before filtering them can hide the human's latest edit

@@ -27,7 +27,7 @@ def test_stable_fragment_ignores_a_narrowed_step_and_names_the_narrowing():
     assert ordinary == build_tool_visibility_fragment(["bash", "read", "question", "capability_search"],
                                                       strategy="portable", deferred_count=2)
     assert (ordinary_note, correct_note, reply_note) == ("", STEP_NO_FETCH, STEP_NO_TOOLS)
-    # The eager strategies (the assistant runs shadow): its report_only turn offers its report tools only.
+    # The eager strategies (the assistant runs shadow): a step narrower than the static set names its tools.
     assistant = {name: SimpleNamespace(id=name) for name in ("results.read", "history.read", "tasks.submit")}
     full, full_note = stable_tool_visibility(assistant, ["results.read", "history.read", "tasks.submit"],
                                              strategy="shadow_wire_eager", deferred_count=0, agent_name="assistant",
@@ -37,6 +37,40 @@ def test_stable_fragment_ignores_a_narrowed_step_and_names_the_narrowing():
                                                  agent_name="assistant", model_id="m")
     assert full == report and "Tools you can be given in this session: history.read, results.read, tasks.submit" in full
     assert full_note == "" and report_note == STEP_ONLY_TOOLS + "history.read, results.read."
+
+
+class _OnlyHistoryRead:
+    """A restriction a step's own history puts it in (as the review repair narrows to question)."""
+
+    def admits(self, state, tool_id):
+        return tool_id == "history.read"
+
+
+def test_the_prompt_lists_the_turns_tool_scope_and_only_a_step_restriction_adds_a_note():
+    """A session kind's view is chosen per turn: the system message lists exactly its tools, so its steps
+    carry no note; a restriction narrows one step, which names its tools after the history."""
+    from dataclasses import replace
+
+    from agent.tools.catalogue_sources import StepWorkflow
+    from agent.tools.step_catalogue import StepToolScope
+
+    definitions = {name: SimpleNamespace(id=name)
+                   for name in ("results.read", "history.read", "tasks.submit", "tasks.next_step")}
+    turn = frozenset({"results.read", "history.read", "tasks.submit"})
+    scope = StepToolScope(StepWorkflow(), None, frozenset(), frozenset(), turn, ())
+
+    def visibility(step_scope):
+        return stable_tool_visibility(step_scope.tools(definitions, for_prompt=True), step_scope.tools(definitions),
+                                      strategy="shadow_wire_eager", deferred_count=0, agent_name="assistant",
+                                      model_id="m")
+
+    assert set(scope.tools(definitions, for_prompt=True)) == set(scope.tools(definitions)) == turn
+    fragment, note = visibility(scope)
+    assert "Tools you can be given in this session: history.read, results.read, tasks.submit." in fragment
+    assert "tasks.next_step" not in fragment and note == ""
+    repair = replace(scope, restrictions=((_OnlyHistoryRead(), True),))
+    repair_fragment, repair_note = visibility(repair)
+    assert repair_fragment == fragment and repair_note == STEP_ONLY_TOOLS + "history.read."
 
 
 # --- the real loop ---------------------------------------------------------------
@@ -70,11 +104,13 @@ async def test_the_loop_keeps_one_system_message_through_a_repair_step(mode, sta
     requests = [request["body"]["messages"] for request in observed["requests"]]
     assert len(requests) == 2
     before, after = requests
-    assert before[0]["role"] == after[0]["role"] == "system"
+    assert before[0]["role"] == "system" and after[0] == before[0]
     note = STEP_NO_FETCH if mode == "correct" else STEP_NO_TOOLS
-    assert note in after[0]["content"] and note not in before[0]["content"]
+    # The step's narrowing follows the history; the step before it had none.
+    assert after[-1]["role"] == "user" and note in after[-1]["content"]
+    assert note not in str(before)
     assert after[1:len(before)] == before[1:]
-    assert after[-1]["role"] == "tool"
+    assert after[-2]["role"] == "tool"
 
 
 async def test_request_preserves_literal_text_in_its_original_role(state, monkeypatch, tmp_path):
@@ -91,8 +127,8 @@ async def test_request_preserves_literal_text_in_its_original_role(state, monkey
 
 async def test_a_repair_step_never_points_at_capability_search(state, monkeypatch, tmp_path):
     """Repair "correct" offers only question: the listing's fetch sentence would send the model to a tool
-    it cannot call. Without a stable prefix the step lists nothing; with one the system prompt keeps the
-    static listing and a system instruction says nothing can be fetched."""
+    it cannot call. The system prompt keeps the static listing and the step's instructions after the
+    history say nothing can be fetched."""
     from agent.tools.prompt_visibility import _LISTING_HEADER
 
     monkeypatch.setattr("assistant.review_repair.repair_mode", lambda parts: "correct" if parts else None)
@@ -101,8 +137,9 @@ async def test_a_repair_step_never_points_at_capability_search(state, monkeypatc
     first, second = [request["body"]["messages"] for request in observed["requests"]]
     assert _LISTING_HEADER in first[0]["content"]
     assert [tool["function"]["name"] for tool in observed["requests"][1]["body"]["tools"]] == ["question"]
-    assert STEP_NO_FETCH in second[0]["content"]
-    assert STEP_NO_FETCH not in first[0]["content"]
+    assert second[0] == first[0]
+    assert STEP_NO_FETCH in second[-1]["content"]
+    assert STEP_NO_FETCH not in str(first)
 
 
 async def test_native_auto_with_an_unavailable_route_sends_the_filtered_portable_directory(state, monkeypatch, tmp_path):

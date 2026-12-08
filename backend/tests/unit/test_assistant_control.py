@@ -147,8 +147,10 @@ async def test_resume_outbox_survives_wake_loss_and_continues_original_turn(monk
     calls = []
     async def provider(**kwargs):
         calls.append(kwargs)
-        assert any('Platform control' in s and s.endswith('Control command ID: ' + receipt['command_id'])
-                   for s in kwargs['system'])
+        # The control instruction is this step's: it follows the history, outside the system message.
+        reminder = kwargs['messages'][-1]['content']
+        assert 'Platform control' in reminder and 'Control command ID: ' + receipt['command_id'] in reminder
+        assert not any('Platform control' in s for s in kwargs['system'])
         yield {'type': 'text_delta', 'text': 'Original task continued'}
         yield {'type': 'finish', 'reason': 'stop', 'usage': {}}
     monkeypatch.setattr(processor, 'stream_llm', provider)

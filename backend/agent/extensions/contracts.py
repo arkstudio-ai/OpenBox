@@ -1315,7 +1315,9 @@ class SessionKindPolicy(SessionStepPolicy, SessionTransactionPolicy, Protocol):
     kernel treats the step as a plain one). With a view the kernel asks the
     ``view_*`` methods, ``project_history``, ``request_built``,
     ``request_context``, ``single_candidate`` and ``ends_turn``; without one it
-    asks none of them. ``guard_history_part`` runs on every request's history
+    asks none of them. ``view_tools`` is the turn's tool scope: the system
+    message lists exactly it, so it should not change between a turn's steps.
+    ``guard_history_part`` runs on every request's history
     parts of every session, ``verified`` when this kind's view projected it.
 
     Transactions: ``select_turn_locked`` (None: the kernel's own Inbox order),

@@ -581,7 +581,8 @@ async def test_report_turn_offers_no_memory_or_brief_tools_and_reports_from_the_
         view = await runtime.runtime_view(session_id=ctx.session_id, user_id=ctx.user_id, run_id=ctx.run_id,
                                           generation=ctx.run_generation)
         seen.append({"mode": view["mode"], "tool_ids": set(view["tool_ids"]),
-                     "offered": {tool.id for tool in kwargs["tools"].values()}, "system": "\n".join(kwargs["system"])})
+                     "offered": {tool.id for tool in kwargs["tools"].values()}, "system": "\n".join(kwargs["system"]),
+                     "instructions": kwargs["messages"][-1]["content"]})
         yield {"type": "text_delta", "text": "任务已完成：报告已保存，浏览器验证尚未进行。"}
         yield {"type": "finish", "reason": "stop", "usage": {}}
 
@@ -594,9 +595,10 @@ async def test_report_turn_offers_no_memory_or_brief_tools_and_reports_from_the_
     [turn] = seen
     assert turn["mode"] == "report_only" and turn["tool_ids"] == set(REPORT_TOOLS)
     assert turn["offered"] == set(REPORT_TOOLS) and not MEMORY_TOOLS & turn["offered"]
-    assert "This turn is report_only for result_id=" + result_id in turn["system"]
-    assert "The input already contains the task facts" in turn["system"]
-    assert "issue separate results.read and tasks.get" not in turn["system"]
+    assert "This turn is report_only for result_id=" + result_id in turn["instructions"]
+    assert "The input already contains the task facts" in turn["instructions"]
+    assert "report_only" not in turn["system"]
+    assert "issue separate results.read and tasks.get" not in turn["system"] + turn["instructions"]
     async with get_db_session() as db:
         assert (await db.get(TaskResult, result_id)).delivery_state == "processed"
 

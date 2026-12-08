@@ -4,7 +4,8 @@ The history projection (``_to_llm_messages``) is replayed byte for byte on
 every request; these helpers produce the rest: each user request's accepted
 local time, the wire names of historical tool calls under the current
 binding, the Todo notices and pacing reminders, per-turn reference text put
-ahead of the newest user message, and the step-limit prompt. None of it is
+ahead of the newest user message, the step's platform instructions and the
+step-limit prompt. None of it is
 persisted. Moved out of ``agent/loop.py`` unchanged; the loop re-exports
 these names (4bb0d546:docs/kernel-refactor/core-split.md).
 """
@@ -274,6 +275,19 @@ def _prepend_to_user(messages: list[dict], position: int, context: str) -> list[
                           else context + "\n\n" + content)
     result[position] = message
     return result
+
+
+def _append_step_instructions(messages: list[dict], instructions: Sequence[str]) -> list[dict]:
+    """Add the step's platform instructions after the replayed history, as one message.
+
+    They change from step to step (a restriction starts, a tool is narrowed
+    away); in the system message they would void the cached prefix of the
+    whole history behind it.
+    """
+    if not instructions:
+        return messages
+    body = "\n\n".join(instructions)
+    return [*messages, {"role": "user", "content": f"<system-reminder>\n{body}\n</system-reminder>"}]
 
 
 def _append_runtime_reminder(messages: list[dict], reminder: str) -> list[dict]:

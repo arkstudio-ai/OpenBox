@@ -542,7 +542,6 @@ async def test_native_binding_keeps_a_stable_skill_catalogue_and_separate_portab
     route_to_responses(monkeypatch, "openai/gpt-5.4")
     from unittest.mock import AsyncMock
     from agent.loop import _bind_provider_tools
-    from agent.prompts.layout import step_system
     from agent.tools.prompt_visibility import build_tool_visibility_fragment
     from agent.tools.runtime import assemble_tool_runtime
     from permission.permission import Rule
@@ -565,8 +564,7 @@ async def test_native_binding_keeps_a_stable_skill_catalogue_and_separate_portab
         runtime = assemble_tool_runtime(tools, mode="native_auto", agent_name="build", revealed_ids=revealed)
         step_catalogue = SimpleNamespace(runtime=runtime, availability="available", prompt=SimpleNamespace(resident=resident))
         provider = SimpleNamespace(catalogue=step_catalogue, tools=dict(runtime.provider_tools), structured={})
-        material = SimpleNamespace(system=step_system(["workspace"], [], [portable, "structured"]),
-                                   last_assistant=None)
+        material = SimpleNamespace(system=["workspace", portable], last_assistant=None)
         run = SimpleNamespace(provider_step=provider, step_request=material, model_id="openai/gpt-5.4",
             exposure_mode="native_auto", config=config,
             session_id="test-native-prefix", user_id="user", ctx=SimpleNamespace(exposure=StepExposure()))
@@ -580,12 +578,12 @@ async def test_native_binding_keeps_a_stable_skill_catalogue_and_separate_portab
     assert narrow.step_request.system == wide.step_request.system
     for run in (wide, narrow):
         native, fallback = run.step_request.system, run.ctx.exposure.native_portable_system
-        assert "native tool search" in native[-2] and "capability_search" not in native[-2]
-        assert "lookup_optional" not in native[-2]
-        assert "Use capability_search" in fallback[-2] and "native tool search" not in fallback[-2]
+        assert "native tool search" in native[-1] and "capability_search" not in native[-1]
+        assert "lookup_optional" not in native[-1]
+        assert "Use capability_search" in fallback[-1] and "native tool search" not in fallback[-1]
         assert "capability_search" in run.ctx.exposure.native_portable_tools and "capability_search" not in run.provider_step.tools
-        assert native[-1] == fallback[-1] == "structured"
-        for fragment in (native[-2], fallback[-2]):
+        assert native[0] == fallback[0] == "workspace"
+        for fragment in (native[-1], fallback[-1]):
             assert fragment.count("studio-kit") == 1 and "private-kit" not in fragment
 
     # A late capability receipt must belong to the step which opened the channel.

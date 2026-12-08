@@ -227,25 +227,10 @@ Future<void> _unmount(WidgetTester tester, Fixture f) async {
   await tester.pump(const Duration(milliseconds: 1));
 }
 
-Future<void> _revealInConversation(WidgetTester tester, Finder target) async {
-  final viewport = find.byType(CustomScrollView).first;
-  for (
-    var attempt = 0;
-    attempt < 15 && target.hitTestable().evaluate().isEmpty;
-    attempt++
-  ) {
-    final above = tester.getCenter(target).dy < tester.getCenter(viewport).dy;
-    // Drag as a reader would so ChatFlow releases its stream auto-scroll.
-    await tester.drag(viewport, Offset(0, above ? 140 : -140));
-    await tester.pumpAndSettle();
-  }
-  expect(target.hitTestable(), findsOneWidget);
-}
-
 void main() {
   for (final empty in [false, true]) {
     testWidgets(
-      'delegated cards are answerable in the assistant conversation (empty=$empty)',
+      'delegated cards are answered in My tasks, never inside the assistant conversation (empty=$empty)',
       (tester) async {
         tester.view.physicalSize = const Size(390, 844);
         tester.view.devicePixelRatio = 1;
@@ -266,27 +251,22 @@ void main() {
           ),
           server: api,
         );
-        expect(find.text('Which audience?'), findsOneWidget);
-        expect(find.byType(AssistantRequests), findsOneWidget);
-        await _revealInConversation(tester, find.text('Existing customers'));
-        await tester.tap(find.text('Existing customers'));
-        await tester.pumpAndSettle();
-        // Opening My tasks must not leave two editors for the same draft.
+        // Waiting cards no longer sit at the foot of the conversation
+        // (BIP-03, 2026-11-25); My tasks is where they are answered.
+        expect(find.byType(AssistantRequests), findsNothing);
+        expect(find.text('Which audience?'), findsNothing);
         await tester.tap(find.byKey(const ValueKey('assistant-tasks-button')));
         await tester.pumpAndSettle();
-        expect(
-          find.byType(AssistantRequests, skipOffstage: false),
-          findsOneWidget,
-        );
+        expect(find.byType(AssistantRequests), findsOneWidget);
         expect(find.text('Which audience?'), findsOneWidget);
-        await tester.tap(find.byTooltip('Close'));
+        await tester.ensureVisible(find.text('Existing customers'));
         await tester.pumpAndSettle();
-        expect(find.text('Which audience?'), findsOneWidget);
-        await _revealInConversation(
-          tester,
-          find.widgetWithText(FilledButton, 'Confirm'),
-        );
-        await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
+        await tester.tap(find.text('Existing customers'));
+        await tester.pumpAndSettle();
+        final confirm = find.widgetWithText(FilledButton, 'Confirm');
+        await tester.ensureVisible(confirm);
+        await tester.pumpAndSettle();
+        await tester.tap(confirm);
         await tester.pumpAndSettle();
         expect(
           api.replies.single['expected_request_revision'],
@@ -296,6 +276,9 @@ void main() {
           ['Existing customers'],
         ]);
         expect(find.text('Which audience?'), findsNothing);
+        await tester.tap(find.byTooltip('Close'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AssistantRequests), findsNothing);
         expect(tester.takeException(), isNull);
         await _unmount(tester, f);
       },

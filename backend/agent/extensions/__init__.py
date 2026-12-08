@@ -19,8 +19,8 @@ from .contracts import (
     QuestionInteraction, REFUSALS, ReadScope, ReasoningProfile, RecordedDecision, Recorder, RecordingIdentity,
     RecoveryHook, Refusal, RollingSummary, RunContinuation, RunParticipant, SessionCreation, SessionDefaults,
     SessionKindPolicy, SessionStepPolicy, SessionTransactionPolicy, Settlement,
-    SettlementParticipant, StepRefused, StoppedReply, TimingPort, ToolAdmission, ToolBody,
-    ToolCall, ToolCatalog, ToolGuard, ToolPack, ToolRestriction, ToolWrapper,
+    SettlementParticipant, StepRefused, StoppedReply, TimingPort, ToolBody,
+    ToolCall, ToolCatalog, ToolHook, ToolPack,
     TransientOutput, TurnBudget, TurnInputRefused, TurnObserver, UnhandledClaim,
     VerifiesAdmissionReceipt, current_turn_budget,
 )
@@ -31,9 +31,9 @@ from .registry import (
     install, require_installed, use,
 )
 from .tools import (
-    STOPS_TOOL_CALL, admit_pack_tools, admit_tool_call, catalog_tools, check_before_call,
-    check_tool_guards, claim_staged_call, pack_tools, plugin_state,
-    run_tool_call, set_plugin_state, spending_tools, staged_tool_call, stops_tool_call, tool_control_exceptions,
+    STOPS_TOOL_CALL, admit_pack_tools, admit_tool_call, before_tool_call, catalog_tools, check_before_call,
+    claim_staged_call, pack_tools, plugin_state,
+    run_tool_call, set_plugin_state, spending_tools, staged_tool_call, stops_tool_call, tool_restrictions,
 )
 from .context import (
     claim_context, close_context_runs, context_isolated, context_read_scope, gather_context,
@@ -62,5 +62,4 @@ from .runs import (
 from .sessions import (
     agent_session_kind, evidence_kinds, guard_history_part, owner_only_kinds, reaction_reasons,
     reserved_agents, reserved_tools, session_created_locked, session_kind, suggestion_context,
-    tool_restrictions,
 )

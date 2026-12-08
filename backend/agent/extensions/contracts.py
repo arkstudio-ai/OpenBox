@@ -306,23 +306,23 @@ class ToolPack(Protocol):
         """A refusal (``ToolResult``) of this call, or None to go on to the permission policy."""
 
 
-# Tool pipeline (docs/kernel-refactor/tool-pipeline.md). One tool body runs as:
-# guards -> admissions -> (body clock starts) -> wrappers around the body.
-# Every stage runs in its own transaction or none, never in the caller's.
+# Tool hooks (docs/kernel-refactor/tool-pipeline.md). One tool body runs as:
+# tool.before -> tool.admit -> (body clock starts) -> tool.around the body.
+# None runs in the caller's transaction; each opens its own or none.
 #
 # Each runs once per call, wherever the call comes from. ``define_tool`` runs
-# all three for a call nobody dispatched (a direct call). ``ToolHooks``, which
+# them for a call nobody dispatched (a direct call). ``ToolHooks``, which
 # dispatches every model, Batch and nested call, runs them itself
-# (``staged_tool_call``): the guards when it prepares the call (an early
-# refusal, before permission is asked) and again right before the admissions
-# (a hold committed while permission was asked still refuses the body), the
-# admissions once and the wrappers around the body once; a ``define_tool``
-# body it calls runs none of them again.
+# (``staged_tool_call``): ``tool.before`` when it prepares the call (an early
+# refusal, before permission is asked) and again right before ``tool.admit``
+# (a hold committed while permission was asked still refuses the body),
+# ``tool.admit`` once and ``tool.around`` the body once; a ``define_tool`` body
+# it calls runs none of them again.
 
 
 @dataclass(frozen=True, slots=True)
 class ToolCall:
-    """One tool call as the pipeline stages see it."""
+    """One tool call as the tool hooks see it."""
 
     tool_id: str
     #: The arguments as the model sent them, before validation.
@@ -332,38 +332,48 @@ class ToolCall:
     part_id: str = ""
 
 
-class ToolGuard(Protocol):
-    """A dispatch guard: it can only refuse, by raising; it never grants anything.
+class ToolHook(Protocol):
+    """A plugin's part in tool calls: ordered hooks around one call, and run modes that narrow a step's tools.
 
-    Run by ``ToolContext.assert_dispatch_allowed()`` in registration order, the
-    first refusal stops the rest. ``propagates`` (optional) names the exception
-    types a refusal raises; generic tool error handlers re-raise them instead of
-    reporting them as the tool's own error (``tool_control_exceptions``).
+    Every method is optional: at each hook the kernel calls, in registration
+    order, every registered tool hook that defines it. An exception reaches
+    the caller unchanged and refuses the call; what it means to the run (a
+    held Task stops it, a spent budget ends the turn) is the plugin's outcome
+    classification (``TurnHook.classify``), and a generic tool error handler
+    re-raises one that stops the call (``stops_tool_call``).
+
+    - ``tool.before``: ``before(call)`` when the call is prepared, before
+      permission is asked, and again right before it is dispatched, each time
+      after the hold checks' ``HoldPoint.TOOL``. It can only refuse.
+    - ``tool.admit``: ``admit(call)`` once, after the run fence and the skip
+      gate, right before the body clock starts: it counts the call or refuses it.
+    - ``tool.around``: ``around(call, proceed)`` wraps the body. ``order`` comes
+      with it: lower wraps outside higher, equal orders by registration.
+    - ``tool.restrict``: ``restrict(parts)`` reads the run's completed tool
+      parts: the mode they put it in, or None (falsy). In a mode the step offers
+      only the tools ``admits(mode, tool_id)`` allows and its run-state fragments
+      carry ``instruction(mode)``; every call is asked ``admits(mode, tool_id,
+      arguments)`` before permission, and one refused is answered with
+      ``refusal(mode)``: ``(title, text, failure_code)``.
     """
 
     name: str
+    #: With ``around`` only.
+    order: int
 
-    async def check(self, ctx) -> None: ...
-
-
-class ToolAdmission(Protocol):
-    """Pre-execute: admits one body after the guards passed, before its clock starts.
-
-    Registration order; an exception refuses the call (nothing has started).
-    """
-
-    name: str
+    async def before(self, call: ToolCall) -> None: ...
 
     async def admit(self, call: ToolCall) -> None: ...
 
+    async def around(self, call: ToolCall, proceed: Callable[[], Any]) -> Any: ...
 
-class ToolWrapper(Protocol):
-    """Execute: wraps the body. Lower ``order`` wraps outside higher; equal orders by registration."""
+    def restrict(self, parts: Sequence[Any]) -> Any: ...
 
-    name: str
-    order: int
+    def admits(self, mode: Any, tool_id: str, arguments: Any = None) -> bool: ...
 
-    async def wrap(self, call: ToolCall, proceed: Callable[[], Any]) -> Any: ...
+    def instruction(self, mode: Any) -> str: ...
+
+    def refusal(self, mode: Any) -> tuple[str, str, str]: ...
 
 
 # Question continuations (question/continuation.py). An answered or dismissed
@@ -899,6 +909,10 @@ class HoldPoint(StrEnum):
     RUN_START = "run_start"
     #: ``loop._claim_step_inputs``: own transaction, before each step claims input.
     STEP = "step"
+    #: ``tool.before`` (``ToolContext.assert_dispatch_allowed``): own
+    #: transaction, when a tool call is prepared and again right before it is
+    #: dispatched, before the tool hooks' ``before``.
+    TOOL = "tool"
     #: ``llm.stream_llm`` (and ``complete``): own transaction, before the
     #: meter opens and again just before dispatch (``ChannelDeps.dispatch_allowed``).
     MODEL_REQUEST = "model_request"
@@ -1438,25 +1452,6 @@ class SessionCreation(Protocol):
     name: str
 
     async def created_locked(self, db, row, *, source_session_id: str | None = None) -> None: ...
-
-
-class ToolRestriction(Protocol):
-    """A mode a run's earlier tool results put it in, narrowing the tools it may call.
-
-    ``state(parts)`` reads the run's completed tool parts (None or falsy: not
-    in this mode). While in it, the step offers only the tools ``admits``,
-    its run-state fragments carry ``instruction(state)``, and a call that
-    ``admits_call`` refuses is answered with ``refusal(state)``:
-    ``(title, text, failure_code)``, before permission. Registration order.
-    """
-
-    name: str
-
-    def state(self, parts: Sequence[Any]) -> Any: ...
-    def admits(self, state: Any, tool_id: str) -> bool: ...
-    def admits_call(self, state: Any, tool_id: str, arguments: Any) -> bool: ...
-    def instruction(self, state: Any) -> str: ...
-    def refusal(self, state: Any) -> tuple[str, str, str]: ...
 
 
 class AuxiliaryContext(Protocol):

@@ -1006,7 +1006,7 @@ def eval_extensions():
     from tests.manual.prompt_cache_metrics import CacheCallWrapper
 
     registry = verify(production_extensions(call_wrapper=CacheCallWrapper()))
-    registry.add_tool_admission(EvalExternalActions())
+    registry.add_tool_hook(EvalExternalActions())
     return registry
 
 

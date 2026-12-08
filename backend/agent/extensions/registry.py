@@ -11,8 +11,8 @@ from .contracts import (
     CONTEXT_FAILURES, CallWrapper, ContextIsolation, ContextProvider, ContinuationHandler, EffectAdapter, FileDelivery,
     FollowThrough, HistoryProjection, HoldCheck, ModelMeter, OutcomeClassifier, PlainSessionKind,
     InboxSubscription, Plugin, PromptSection, QuestionInteraction, Recorder, RecoveryHook, RecoveryPhase, RunParticipant,
-    SessionCreation, SessionKindPolicy, Settlement, SettlementParticipant, TimingPort, ToolAdmission,
-    ToolCatalog, ToolGuard, ToolPack, ToolRestriction, ToolWrapper, TransientOutput,
+    SessionCreation, SessionKindPolicy, Settlement, SettlementParticipant, TimingPort,
+    ToolCatalog, ToolHook, ToolPack, TransientOutput,
 )
 from .defaults import NULL_CALL_WRAPPER, NULL_RECORDER
 from .validation import (
@@ -135,10 +135,8 @@ class KernelExtensions:
     tool_catalogs: tuple[ToolCatalog, ...] = ()
     tool_packs: tuple[ToolPack, ...] = ()
     recovery_hooks: tuple[RecoveryHook, ...] = ()
-    tool_guards: tuple[ToolGuard, ...] = ()
-    tool_admissions: tuple[ToolAdmission, ...] = ()
-    #: Outermost first (sorted by ``order`` at registration).
-    tool_wrappers: tuple[ToolWrapper, ...] = ()
+    #: Registration order (``tool.around`` nests them by ``order``).
+    tool_hooks: tuple[ToolHook, ...] = ()
     question_continuations: Mapping[str, ContinuationHandler] = field(default_factory=dict)
     #: Sorted by ``order`` at registration.
     answer_interpreters: tuple[AnswerInterpreter, ...] = ()
@@ -169,7 +167,6 @@ class KernelExtensions:
     #: ``SessionKindPolicy`` by ``Session.kind``; an unregistered kind is ``PLAIN_SESSION_KIND``.
     session_kinds: Mapping[str, SessionKindPolicy] = field(default_factory=dict)
     session_creations: tuple[SessionCreation, ...] = ()
-    tool_restrictions: tuple[ToolRestriction, ...] = ()
     auxiliary_contexts: tuple[AuxiliaryContext, ...] = ()
     #: Why a person may say a reply was not helpful ("down" reactions); none without a plugin.
     reaction_reasons: frozenset[str] = frozenset()
@@ -332,18 +329,9 @@ class KernelExtensions:
             raise ValueError(f"tool pack {pack.name!r} is already registered")
         self.tool_packs = (*self.tool_packs, pack)
 
-    def add_tool_guard(self, guard: ToolGuard) -> None:
+    def add_tool_hook(self, hook: ToolHook) -> None:
         self._open()
-        self.tool_guards = (*self.tool_guards, _unique(self.tool_guards, guard, "tool guard"))
-
-    def add_tool_admission(self, admission: ToolAdmission) -> None:
-        self._open()
-        self.tool_admissions = (*self.tool_admissions, _unique(self.tool_admissions, admission, "tool admission"))
-
-    def add_tool_wrapper(self, wrapper: ToolWrapper) -> None:
-        self._open()
-        added = (*self.tool_wrappers, _unique(self.tool_wrappers, wrapper, "tool wrapper"))
-        self.tool_wrappers = tuple(sorted(added, key=lambda item: item.order))  # stable: ties keep registration
+        self.tool_hooks = (*self.tool_hooks, _unique(self.tool_hooks, hook, "tool hook"))
 
     def add_question_continuation(self, handler: ContinuationHandler) -> None:
         self._open()
@@ -538,11 +526,6 @@ class KernelExtensions:
         self._open()
         self.session_creations = (*self.session_creations,
                                   _unique(self.session_creations, participant, "session creation"))
-
-    def add_tool_restriction(self, restriction: ToolRestriction) -> None:
-        self._open()
-        self.tool_restrictions = (*self.tool_restrictions,
-                                  _unique(self.tool_restrictions, restriction, "tool restriction"))
 
     def add_auxiliary_context(self, context: AuxiliaryContext) -> None:
         self._open()

@@ -99,12 +99,12 @@ def test_the_entry_point_the_tests_and_the_eval_register_billing_alike(kernel_ex
     assert _billing_shape(eval_extensions()) == expected
     assert [plugin.name for plugin in kernel_extensions.plugins] == [plugin.name for plugin in production.plugins]
     # Registered after every plugin that was there before it; it adds no tool
-    # stage, prompt section or tool, so nothing else's order changes.
+    # hook, prompt section or tool, so nothing else's order changes.
     names = [plugin.name for plugin in production.plugins]
     assert names.index("video") < names.index("billing")
     alone = ext.KernelExtensions().add(BillingPlugin())
     assert (alone.prompt_sections, alone.tool_packs, alone.tool_catalogs) == ((), (), ())
-    assert (alone.tool_guards, alone.tool_admissions, alone.tool_wrappers) == ((), (), ())
+    assert alone.tool_hooks == ()
 
 
 def test_one_model_meter_and_unique_answer_gates():

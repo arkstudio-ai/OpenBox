@@ -1304,12 +1304,12 @@ async def _prepare_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> 
 
     # Validation and doom-loop guards are ordered preparation, not
     # body work: later calls never overtake them into permission.
-    # Modes the run's own tool results put it in (agent.extensions.ToolRestriction:
+    # Modes the run's own tool results put it in (tool.restrict, agent.extensions.ToolHook:
     # the assistant's proposal repair, then task recovery) refuse calls outside them.
     from agent.extensions import tool_restrictions
     for restriction in tool_restrictions():
-        mode = restriction.state([*s.doom_loop_history, *s.completed_tool_parts])
-        if restriction.admits_call(mode, canonical_tool_id, tool_args):
+        mode = restriction.restrict([*s.doom_loop_history, *s.completed_tool_parts])
+        if restriction.admits(mode, canonical_tool_id, tool_args):
             continue
         tool_part.status = ToolStatus.ERROR
         tool_part.title, tool_part.error, failure_code = restriction.refusal(mode)

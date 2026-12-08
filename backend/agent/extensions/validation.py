@@ -59,8 +59,6 @@ class _Interface:
     pairs: tuple[tuple[str, tuple[str, ...], str], ...] = ()
 
 
-_STAGE_OPTIONAL = ("propagates",)
-
 #: Every registration's interface, by the name its ``add_*``/``set_*`` method uses in messages.
 _INTERFACES: dict[str, _Interface] = {
     "plugin": _Interface("Plugin", ("name",), ("register",), optional=(
@@ -91,9 +89,12 @@ _INTERFACES: dict[str, _Interface] = {
         ("bind", ("tool_ids", "scope"), "the kernel binds the tools it names in the scope it returns"),)),
     "tool pack": _Interface("ToolPack", ("name", "capability"), ("tools", "admit", "before_call"),
                             optional=("withholds", "intent_packs", "resident_candidates", "deliverable_asset_ids")),
-    "tool guard": _Interface("ToolGuard", ("name",), ("check",), optional=_STAGE_OPTIONAL),
-    "tool admission": _Interface("ToolAdmission", ("name",), ("admit",), optional=_STAGE_OPTIONAL),
-    "tool wrapper": _Interface("ToolWrapper", ("name", "order"), ("wrap",), optional=_STAGE_OPTIONAL),
+    "tool hook": _Interface("ToolHook", ("name",), optional=(
+        "before", "admit", "around", "restrict", "admits", "instruction", "refusal"), pairs=(
+        ("around", ("order",), "the kernel nests the bodies' wrappers by it"),
+        ("restrict", ("admits", "instruction", "refusal"),
+         "a mode narrows the step's tools, says so and answers the calls it refuses"),
+    )),
     "question continuation": _Interface("ContinuationHandler", ("kind",), ("apply_locked",),
                                         optional=("tools", "asked")),
     "answer interpreter": _Interface("AnswerInterpreter", ("name", "order"), ("interpret_locked",)),
@@ -143,8 +144,6 @@ _INTERFACES: dict[str, _Interface] = {
         "model_request_context", "single_candidate", "ends_turn", "select_turn_locked", "claimed_locked",
         "message_finished_locked"), optional=("authorize_tool", "authorize_input_reference")),
     "session creation": _Interface("SessionCreation", ("name",), ("created_locked",)),
-    "tool restriction": _Interface("ToolRestriction", ("name",), ("state", "admits", "admits_call", "instruction",
-                                                                  "refusal")),
     "auxiliary context": _Interface("AuxiliaryContext", ("name",), ("suggestions",)),
     "effect adapter": _Interface("EffectAdapter", ("name", "owner_acknowledgeable", "can_reconcile_without_handle"),
                                  optional=("reconcile", "validate_locked")),
@@ -178,11 +177,6 @@ def _checked(item, what: str):
         if _implements(item, method) and absent:
             raise IncompleteRegistration(
                 f"{what} {_label(item)!r} defines {method} without {', '.join(absent)}: {why}")
-    if "propagates" in interface.optional:
-        kinds = getattr(item, "propagates", ())
-        if not isinstance(kinds, (tuple, list, frozenset, set)) or not all(
-                isinstance(kind, type) and issubclass(kind, BaseException) for kind in kinds):
-            raise IncompleteRegistration(f"{what} {_label(item)!r}: propagates must list exception types")
     if "background_services" in interface.optional and _implements(item, "stop_background"):
         names = getattr(item, "background_services", ())
         if not isinstance(names, (tuple, list, frozenset, set)) or not all(isinstance(name, str) for name in names):

@@ -210,7 +210,7 @@ class _HoldClassifier:
 
 
 def _stopping_registry():
-    """Two plugin exceptions that stop a call; no stage declares either in ``propagates``."""
+    """Two plugin exceptions that stop a call, by their outcome alone."""
     return _classifiers(_HoldClassifier(), _SpentClassifier())
 
 
@@ -347,11 +347,10 @@ def test_complete_pairs_and_unpaired_hooks_register():
         registry.add_approval_interaction(SimpleNamespace(name="probe.binds", **_hooks("register")))
 
 
-def test_a_stage_declares_exception_types_in_propagates():
+def test_a_tool_hook_that_restricts_says_why_and_answers_the_calls_it_refuses():
     from types import SimpleNamespace
-    with pytest.raises(TypeError, match="propagates must list exception types"):
-        ext.KernelExtensions().add_tool_guard(SimpleNamespace(name="probe.guard", check=_hook,
-                                                              propagates=_Held))
+    with pytest.raises(TypeError, match="defines restrict without instruction, refusal"):
+        ext.KernelExtensions().add_tool_hook(SimpleNamespace(name="probe.mode", restrict=_hook, admits=_hook))
 
 
 def test_every_production_registration_is_complete():

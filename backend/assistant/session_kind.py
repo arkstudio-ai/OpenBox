@@ -292,19 +292,15 @@ class IsolationBirth:
 
 
 class ReviewRepair:
-    """``ToolRestriction``: a revised proposal that failed its check may only be corrected."""
+    """``tool.restrict`` (``ToolHook``): a revised proposal that failed its check may only be corrected."""
 
     name = "assistant.review_repair"
 
-    def state(self, parts):
+    def restrict(self, parts):
         from assistant import review_repair
         return review_repair.repair_mode(parts)
 
-    def admits(self, state, tool_id) -> bool:
-        from assistant import review_repair
-        return review_repair.permits_tool(state, tool_id)
-
-    def admits_call(self, state, tool_id, arguments) -> bool:
+    def admits(self, state, tool_id, arguments=None) -> bool:
         from assistant import review_repair
         return review_repair.permits_tool(state, tool_id)
 
@@ -318,19 +314,15 @@ class ReviewRepair:
 
 
 class TaskRecovery:
-    """``ToolRestriction``: a held followup continues only its original task."""
+    """``tool.restrict`` (``ToolHook``): a held followup continues only its original task."""
 
     name = "assistant.task_recovery"
 
-    def state(self, parts):
+    def restrict(self, parts):
         from assistant import task_recovery
         return task_recovery.recovery_state(parts)
 
-    def admits(self, state, tool_id) -> bool:
-        from assistant import task_recovery
-        return task_recovery.permits_tool(state, tool_id)
-
-    def admits_call(self, state, tool_id, arguments) -> bool:
+    def admits(self, state, tool_id, arguments=None) -> bool:
         from assistant import task_recovery
         return task_recovery.permits_tool(state, tool_id, arguments)
 

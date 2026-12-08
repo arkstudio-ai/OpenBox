@@ -1,8 +1,8 @@
 """The sandbox's kernel registrations (docs/kernel-refactor/tool-pipeline.md).
 
-The tool wrapper that fences every sandbox request a tool body makes
+The tool hook that fences every sandbox request a tool body makes
 (``sandbox.resource_operation.run_tool_resource_scope``), the outermost
-wrapper around the body, as ``define_tool`` called it before; the execution
+``tool.around`` the body, as ``define_tool`` called it before; the execution
 space; the effect adapters of the desktop requests it sends; the evidence
 kind its runtime operations append; and the system prompt's sections about
 the workspace (sandbox/prompt.py).
@@ -13,7 +13,7 @@ reaches it.
 """
 from __future__ import annotations
 
-#: The resource scope is the outermost tool wrapper: the assistant's turn
+#: The resource scope is the outermost ``tool.around``: the assistant's turn
 #: deadline (assistant.plugin.TURN_DEADLINE_ORDER) runs inside it.
 RESOURCE_SCOPE_ORDER = 100
 
@@ -24,7 +24,7 @@ class ToolResourceScope:
     name = "sandbox.resource_scope"
     order = RESOURCE_SCOPE_ORDER
 
-    async def wrap(self, call, proceed):
+    async def around(self, call, proceed):
         from sandbox.resource_operation import run_tool_resource_scope
         return await run_tool_resource_scope(call.ctx, call.tool_id, call.args, proceed)
 
@@ -85,7 +85,7 @@ class SandboxPlugin:
     def register(self, registry) -> None:
         from sandbox.prompt import SECTIONS
         registry.set_execution_space(SandboxExecutionSpace())
-        registry.add_tool_wrapper(ToolResourceScope())
+        registry.add_tool_hook(ToolResourceScope())
         for adapter in DESKTOP_ADAPTERS:
             registry.add_effect_adapter(DesktopEffects(adapter))
         # The runtime request a desktop operation recorded (sandbox/runtime_operation.py).

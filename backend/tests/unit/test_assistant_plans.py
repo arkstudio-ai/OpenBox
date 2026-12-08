@@ -26,7 +26,7 @@ from session.session import create_assistant_message, save_part, update_message_
 from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_steering import running
-from tool.plan import PlanExitArgs, execute_exit, plan_enter_tool, plan_exit_tool
+from tool.plan import PlanExitArgs, execute_exit, plan_enter_tool, plan_exit_tool, upsert_plan_part
 from tool.tool import ToolContext
 
 PLAN = "# Exact plan\n\n1. Save a blue report.\n2. Keep the original source.\n"
@@ -270,7 +270,7 @@ async def test_revision_draft_cannot_overwrite_the_previous_review_snapshot():
             input={"file_path": "/workspace/.openbox/plans/new.md", "content": "A revised draft"}),
             is_new=True, user_id=lease.user_id, run_fence=fence)
         session = await get_session(lease.session_id, user_id=lease.user_id)
-        await loop._upsert_plan_part(lease.session_id, message.id, None, session, user_id=lease.user_id, run_fence=fence)
+        await upsert_plan_part(lease.session_id, message.id, session, user_id=lease.user_id, run_fence=fence)
         assert (await proposal_for(request)).data["content"] == PLAN
         assert (await proposal_for(request)).data["status"] == "rejected"
         async with get_db_session() as db:

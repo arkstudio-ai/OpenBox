@@ -40,13 +40,15 @@ def production_extensions(*, call_wrapper: CallWrapper | None = None) -> KernelE
     from project.plugin import ProjectPlugin
     from publish.tool_catalog import PublishingTools
     from sandbox.plugin import SandboxPlugin
+    from tool.builtin.plan_mode import PlanModePlugin
     from tool.catalogs.builtin import BuiltinToolsPlugin
     from tool.catalogs.domain_packs import PlatformToolPacks
     from tool.catalogs.products import ProductToolsPlugin
     from trajectory.plugin import TrajectoryPlugin
     from trends.tool_catalog import TrendsTools
     from video.tool_pack import VideoToolPacks
-    # BuiltinToolsPlugin lists the built-in tools register_builtin_tools() registers.
+    # BuiltinToolsPlugin lists the built-in tools register_builtin_tools() registers;
+    # PlanModePlugin adds the plan and build agents' switch text and the plan card.
     # MemoryCleanup carries deletion and retention work that must keep running
     # even when the MemoryPlugin feature is left out (memory/plugin.py).
     # SandboxPlugin and AssistantPlugin carry define_tool's resource fence, Task
@@ -63,7 +65,8 @@ def production_extensions(*, call_wrapper: CallWrapper | None = None) -> KernelE
     # (docs/kernel-refactor/plugin-interfaces.md).
     registry = KernelExtensions()
     for plugin, required in (
-            (BuiltinToolsPlugin(), True), (TrajectoryPlugin(call_wrapper=call_wrapper), True),
+            (BuiltinToolsPlugin(), True), (PlanModePlugin(), True),
+            (TrajectoryPlugin(call_wrapper=call_wrapper), True),
             (MemoryCleanup(), True), (MemoryPlugin(), False), (SandboxPlugin(), True), (AssistantPlugin(), True),
             (ProductToolsPlugin(), True), (ImagePlugin(), True), (LightPromptPlugin(), True),
             (PlatformToolPacks(), True), (VideoToolPacks(), True), (TrendsTools(), True), (PublishingTools(), True),

@@ -103,7 +103,6 @@ from agent.tools.prompt_visibility import StepToolPrompt
 from agent.tools.provider_binding import bind_native_tool_search
 from agent.model.retry import PROVIDER_RETRY_POLICY, RetryPolicy
 from agent.context.history import to_llm_messages as _to_llm_messages
-from agent.plan_part import _upsert_plan_part
 from agent.model.request import (  # noqa: F401 - re-exported for callers and tests
     MAX_PROVIDER_PREFIX_REBUILDS,
     FrozenProviderAttempt,
@@ -149,7 +148,7 @@ from bus.events import (
 )
 from db.read_memo import ReadMemo, reading as reading_memo
 from models.message import (
-    SessionStatus, MessageWithParts, TextPart, ReasoningPart, ToolPartData, ToolStatus,
+    SessionStatus, MessageWithParts, ReasoningPart, ToolPartData, ToolStatus,
     StepStartPart, RetryPart,
 )
 from session.session import (
@@ -267,10 +266,6 @@ class _StepRequest:
         "refresh_before_dispatch", "single_candidate",
         "todo_notice_snapshot", "llm_messages", "chat_step",
     )
-
-    @property
-    def previous_agent(self) -> str | None:
-        return getattr(self.last_assistant, "agent", None) or None
 
 
 @dataclass(slots=True)
@@ -1309,7 +1304,6 @@ async def _build_projected_llm_messages(
     todo_notices: Sequence[str] = (),
     for_compaction: bool = False,
     pending_message_id: str | None = None,
-    prepare_transition: bool = False,
 ) -> list[dict]:
     """Build the provider payload from the exact frozen prefix."""
     request_material = r.step_request
@@ -1325,27 +1319,13 @@ async def _build_projected_llm_messages(
     if not for_compaction and not _step_read_scope(r).history:
         start = next((i for i, message in enumerate(projected_messages) if message.id == anchor_id), None)
         projected_messages = projected_messages[start:] if start is not None else []
-    from agent.extensions.runs import revision_fragments, validate_request_context
-    with latency_span("request.plan_authorization"):
-        plan_review_context = await validate_request_context(projected_messages, r.ctx)
     from agent.extensions import history_needs_refresh, project_history
     projected_messages = await project_history(projected_messages, ctx=r.ctx, for_compaction=for_compaction)
-    # Plan review context or temporary evidence in the request: rebuild it close to dispatch.
-    request_material.refresh_before_dispatch = (plan_review_context
-                                                or history_needs_refresh(projected_messages, ctx=r.ctx))
+    # Evidence a projection re-checks in the request: rebuild it close to dispatch.
+    request_material.refresh_before_dispatch = history_needs_refresh(projected_messages, ctx=r.ctx)
     if r.assistant_view is not None:
         projected_messages = await r.kind_policy.project_history(
             r.assistant_view, projected_messages, ctx=r.ctx, for_compaction=for_compaction)
-    if prepare_transition and not for_compaction:
-        for index, message in enumerate(projected_messages):
-            if message.id == r.last_user.id and message.role == "user":
-                new_part = await _persist_plan_transition(r, message)
-                if new_part is not None:
-                    # Preflight started with the prefix before the write. Dispatch
-                    # reads the committed part from its own fenced surface.
-                    projected_messages = list(projected_messages)
-                    projected_messages[index] = message.model_copy(update={"parts": [*message.parts, new_part]})
-                break
     if not for_compaction:
         r.ctx._history_view = tuple(projected_messages)
     history_tool_names = await _resolve_history_tool_names(
@@ -1400,7 +1380,6 @@ async def _build_projected_llm_messages(
         input_position = user_positions.get(anchor_id)
         if input_position is not None:
             fragments = [c.fragment for c in request_material.contributions if c.fragment]
-            fragments.extend([text async for text in revision_fragments(r.turn_input, r.ctx) if text])
             if fragments:
                 result = _prepend_to_user(result, input_position, "\n\n".join(reversed(fragments)))
     if not for_compaction and r.step > 1:
@@ -1437,50 +1416,6 @@ async def _build_projected_llm_messages(
     return result
 
 
-async def _plan_transition_text(agent_name, previous_agent, *, session, sandbox, user_id="default",
-                                run_fence=None, preparation_step=0) -> str | None:
-    entering = agent_name == "plan" and previous_agent != "plan"
-    leaving = (agent_name == "build" and previous_agent == "plan"
-               and getattr(session, "memory_policy", None) != "assistant_isolated")
-    if not (entering or leaving):
-        return None
-    from agent.prompts.plan import build_plan_reminder, build_switch_reminder
-    from sandbox.plan_preparation import prepare_plan_file
-    from session.session import plan_path_for
-
-    path = await plan_path_for(session)
-    if entering and not path:
-        path = "/workspace/.openbox/plans/plan.md"
-    exists = False
-    if path and sandbox:
-        exists = await prepare_plan_file(sandbox, path=path, session_id=session.id,
-            user_id=user_id, create_directory=entering, step=preparation_step, run_fence=run_fence)
-    if entering:
-        return build_plan_reminder(path, plan_exists=exists)
-    return build_switch_reminder(path) if exists else None
-
-
-async def _persist_plan_transition(r: _Run, message: MessageWithParts) -> TextPart | None:
-    """Write the transition once. Sizing, dispatch and retry then project that same part."""
-    name = r.agent_def.name
-    reminder = await _plan_transition_text(name, r.step_request.previous_agent, session=r.session,
-        sandbox=r.sandbox, user_id=r.user_id, run_fence=r.run_fence, preparation_step=r.step)
-    if not reminder:
-        return
-    from agent.prompts.plan import BUILD_SWITCH_PROMPT, PLAN_MODE_OPENING
-    legacy_opening = PLAN_MODE_OPENING if name == "plan" else BUILD_SWITCH_PROMPT
-    for part in message.parts:
-        data = part if isinstance(part, dict) else part.model_dump()
-        if (data.get("type") == "text" and data.get("synthetic") and not data.get("ignored")
-                and ((data.get("origin_ref") or {}).get("plan_transition") == name
-                     or (data.get("text") or "").startswith(legacy_opening))):
-            return
-    part = TextPart(text=reminder, synthetic=True, message_id=message.id,
-                    session_id=r.session_id, origin_ref={"plan_transition": name})
-    await save_part(part, is_new=True, user_id=r.user_id, run_fence=r.run_fence)
-    return part
-
-
 async def _measure_tool_payload(r: _Run) -> "_StepFlow | None":
     """Project the history when it is sized up front, and enforce and log the tool payload budget.
 
@@ -1488,18 +1423,13 @@ async def _measure_tool_payload(r: _Run) -> "_StepFlow | None":
     hard limits are enforced here, before any provider request.
     """
     request_material = r.step_request
-    plan_transition = ((r.agent_def.name == "plan" and request_material.previous_agent != "plan")
-                       or (r.agent_def.name == "build" and request_material.previous_agent == "plan"))
     # Size the request we will checkpoint, rather than projecting the
     # entire history once for preflight and again before dispatch.
-    # Plan transitions retain preflight: their reminder preparation
-    # can append a synthetic Event before the candidate is frozen.
     provider_step = r.provider_step
     request_material.single_candidate = (
-        not plan_transition and not request_material.compaction_pending and bool(provider_step.tools) and (
+        not request_material.compaction_pending and bool(provider_step.tools) and (
             (r.assistant_view is not None and r.kind_policy.single_candidate(r.assistant_view))
-            or (r.session.kind == "normal" and r.agent_def.name == "build"
-                and r.step_request.previous_agent != "plan")
+            or (r.session.kind == "normal" and r.agent_def.name == "build")
         )
     )
     from session.todo import notice_snapshot
@@ -1508,7 +1438,6 @@ async def _measure_tool_payload(r: _Run) -> "_StepFlow | None":
     if not request_material.single_candidate:
         request_material.llm_messages = await _build_projected_llm_messages(r,
             request_material.model_surface, todo_notices=request_material.todo_notice_snapshot,
-            prepare_transition=plan_transition,
             for_compaction=bool(request_material.compaction_pending),
         )
 
@@ -2181,7 +2110,7 @@ async def _apply_step_result(r: _Run) -> None:
 
 
 async def _finish_step(r: _Run) -> "_StepFlow | None":
-    """Persist the step's finish, its file changes and the plan card."""
+    """Persist the step's finish and its file changes, then let context providers record the step."""
     # Step finish with snapshot
     latency_phase("snapshot_after")
     end_snapshot = await snapshot.track(r.session_id, r.sandbox) if r.runtime_prepared else None
@@ -2206,23 +2135,11 @@ async def _finish_step(r: _Run) -> "_StepFlow | None":
             start_snapshot=r.step_start.snapshot, end_snapshot=end_snapshot,
         )
 
-    # Upsert PlanPart when plan agent is active
-    if r.agent_name == "plan":
-        from bus.events import SESSION_UPDATED
-        bus.publish(SESSION_UPDATED, {
-            "userId": r.user_id,
-            "sessionId": r.session_id,
-            "generation": r.lease.generation,
-            "planUpdated": True,
-        })
-        await _upsert_plan_part(
-            r.session_id,
-            r.assistant_info.id,
-            r.sandbox,
-            r.session,
-            user_id=r.user_id,
-            run_fence=r.run_fence,
-        )
+    if r.context_runs:
+        # A provider's own record of the step (plan mode: the plan card).
+        from agent.extensions import ContextStep, context_step_finished
+        await context_step_finished(r.context_runs, ContextStep(
+            turn=_context_turn(r, r.turn_input, r.step_request.msgs), ctx=r.ctx, step=r.step), r.assistant_info.id)
 
 
 async def _record_step_reply(r: _Run) -> "_StepFlow | None":

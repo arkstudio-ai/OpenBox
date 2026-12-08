@@ -17,7 +17,7 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
     # resource_subject went when tools declared their permission subjects, and listing,
     # from_snapshot and discover became the scoped catalogues' tool_ids and bind (重构 12).
     assert len(interfaces) <= 39
-    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 178
+    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 176
     for interface in interfaces.values():
         protocol = getattr(contracts, interface.protocol, None)
         if protocol is None:  # Structural ports declared outside this module.
@@ -92,7 +92,7 @@ def test_compatibility_imports_use_one_registry():
 # independent of the per-step tool, context and model packages.
 _RANK = {
     "__init__": 0, "extensions": 0, "timing": 0, "recording": 0, "step_result": 0,
-    "input_origin": 0, "plan_part": 0, "resource_fence": 0, "schema": 0,
+    "input_origin": 0, "resource_fence": 0, "schema": 0,
     "execution_space": 0, "subagent_authority": 0, "turn_state": 0,
     "model": 1, "vision": 1, "caching": 1, "agent": 1,
     "context": 2, "prompts": 2, "doom_loop": 2, "suggestion_context": 2,

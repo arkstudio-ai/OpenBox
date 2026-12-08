@@ -115,8 +115,7 @@ _INTERFACES: dict[str, _Interface] = {
     "run participant": _Interface("RunParticipant", ("name",), optional=(
         "reserved_locked", "recovered_locked", "released_locked", "cancel_requested_locked", "finished",
         "read_continuation", "claim_kinds")),
-    "agent choice": _Interface("AgentChoice", ("name",), ("agent_for_turn",),
-                               optional=("validate_request", "revision_fragment")),
+    "agent choice": _Interface("AgentChoice", ("name",), ("agent_for_turn",)),
     "chat router": _Interface("ChatRouter", ("name",), ("route",)),
     "follow-through": _Interface("FollowThrough", ("name",), ("reminder",)),
     "question interaction": _Interface("QuestionInteraction", ("name",), optional=(

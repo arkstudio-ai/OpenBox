@@ -704,6 +704,9 @@ class ContextRun(Protocol):
     async def unavailable(self, step: ContextStep, error: BaseException) -> Contribution | None:
         """What a ``status`` provider contributes when ``contribute`` failed or ran out of time."""
 
+    # Optional: ``async step_finished(step, message_id)`` once the step's assistant
+    # message is saved, under the provider's failure policy (plan mode's plan card).
+
     def close(self) -> None: ...
 
 
@@ -1031,11 +1034,7 @@ class RunParticipant(Protocol):
 
 
 class AgentChoice(Protocol):
-    """Chooses a turn's agent. Returning None preserves the user's selection.
-
-    A choice can implement validate_request(messages, ctx) to check the frozen
-    prefix, and revision_fragment(last_user, ctx) to contribute review guidance.
-    """
+    """Chooses a turn's agent. Returning None preserves the user's selection."""
 
     name: str
 

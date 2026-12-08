@@ -29,7 +29,9 @@ of the kernel used to import:
   in the caller's transaction where the kernel already locked the Session;
 - the run participant: the Task resume claim inside ``reserve_run``, its rebind
   on takeover, and the steering expiry and Task convergence on release;
-- the agent choice of an applied plan decision and the follow-through reminders.
+- the agent choice of an applied plan decision, the check of every request that
+  carries a reviewed plan, a revision request's original proposal on the
+  turn's input, and the follow-through reminders.
 """
 from __future__ import annotations
 
@@ -309,17 +311,100 @@ class PlanAgentChoice:
 
     name = "assistant.plans"
 
-    async def validate_request(self, messages, ctx):
-        from assistant.plans import validate_context
-        return await validate_context(messages, ctx)
-
-    async def revision_fragment(self, last_user, ctx):
-        from assistant.review_guard import context_fragment
-        return await context_fragment(last_user, ctx)
-
     async def agent_for_turn(self, session, user_message_id):
         from assistant.plans import agent_for_turn
         return await agent_for_turn(session, user_message_id)
+
+
+#: ``plugin_state`` key: the latest request of the step carries a reviewed plan.
+_PLAN_REVIEW_PRESENT = "assistant.plan_review_present"
+
+
+class PlanReviewProjection:
+    """Each request that carries a reviewed ``plan_exit`` is checked against its recorded review.
+
+    A changed review raises ``PlanReviewChanged`` (the turn fails), and a
+    request carrying one is rebuilt, and so checked again, close to dispatch.
+    """
+
+    name = "assistant.plan_review"
+
+    def needs_refresh(self, messages):
+        # Without the step's context: any plan_exit call may carry a review.
+        for message in messages:
+            for raw in message.parts:
+                part = raw if isinstance(raw, dict) else raw.model_dump()
+                if part.get("type") == "tool" and (part.get("canonical_tool_id") or part.get("tool")) == "plan_exit":
+                    return True
+        return False
+
+    def request_needs_refresh(self, ctx):
+        from agent.extensions import plugin_state
+        return plugin_state(ctx, _PLAN_REVIEW_PRESENT, False)
+
+    async def project(self, messages, *, ctx=None, session_id=None, user_id=None, for_compaction=False):
+        if ctx is None:
+            return messages
+        from agent.extensions import set_plugin_state
+        from assistant.plans import validate_context
+        set_plugin_state(ctx, _PLAN_REVIEW_PRESENT, await validate_context(messages, ctx))
+        return messages
+
+
+class RevisionBaseline:
+    """A revision request's original proposal, on the turn's input (``assistant.review_guard``)."""
+
+    replaces_user_context = False
+
+    def __init__(self, user_message, ctx, fragment: str) -> None:
+        self._user_message, self._ctx, self.fragment = user_message, ctx, fragment
+
+    def carries_settings(self) -> bool:
+        return False
+
+    def read_scope(self):
+        from agent.extensions import FULL_HISTORY
+        return FULL_HISTORY
+
+    def render(self) -> None:
+        pass
+
+    def system(self, parts: list[str]) -> list[str]:
+        return parts
+
+    async def refresh(self) -> None:
+        from assistant.review_guard import context_fragment
+        self.fragment = await context_fragment(self._user_message, self._ctx) or ""
+
+    async def verify(self, *, model_id: str, step: int, rebuild) -> None:
+        pass
+
+
+class RevisionRun:
+    def prefetch(self, turn) -> None:
+        pass
+
+    async def contribute(self, step):
+        # Ordinary turns return before any query: only an input that carries a
+        # revision marker reads its durable baseline.
+        from assistant.review_guard import context_fragment
+        fragment = await context_fragment(step.turn.user_message, step.ctx)
+        return RevisionBaseline(step.turn.user_message, step.ctx, fragment) if fragment else None
+
+    async def unavailable(self, step, error):
+        return None
+
+    def close(self) -> None:
+        pass
+
+
+class RevisionContext:
+    name = "assistant.revision_baseline"
+    failure = "raise"
+    time_limit = None
+
+    def open_run(self, session_id: str) -> RevisionRun:
+        return RevisionRun()
 
 
 class FollowThroughReminders:
@@ -412,6 +497,8 @@ class AssistantPlugin:
         registry.add_hold_check(TaskHoldCheck())
         registry.add_run_participant(TaskRunParticipant())
         registry.add_agent_choice(PlanAgentChoice())
+        registry.add_history_projection(PlanReviewProjection())
+        registry.add_context_provider(RevisionContext())
         registry.add_follow_through(FollowThroughReminders())
         # --- Interaction: question and approval hooks, the answer-time Task hold and the
         # main session's resume through its Inbox (assistant/interaction.py,

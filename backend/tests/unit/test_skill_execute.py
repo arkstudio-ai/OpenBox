@@ -30,8 +30,11 @@ def host_skill(tmp_path: Path) -> Path:
 
 
 def host(d: Path, content: str | None = None) -> SkillDefinition:
+    """As skill/providers/host.py loads it: the body, the bundled file names, host trust."""
+    from skill.providers.host import bundled_files
     return SkillDefinition(name="demo", description="d", source="project",
-                           content=content or (d / "SKILL.md").read_text(), path=str(d))
+                           content=content or (d / "SKILL.md").read_text(), path=str(d),
+                           files=bundled_files(d), trust="host")
 
 
 def container(name: str, content: str, base_dir: str, files=("a.py",)) -> SkillDefinition:

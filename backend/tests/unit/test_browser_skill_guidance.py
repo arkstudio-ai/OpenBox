@@ -166,7 +166,7 @@ async def test_managed_desktop_workflow_has_one_current_body_for_model_and_selec
     args = SkillArgs(name="dev-browser")
     lookup = {"browser_action": browser_action_tool, "bash": bash_tool, "view_image": view_image_tool}
     ctx = ToolContext(session_id="s", available_tools=frozenset(lookup), _tool_execution_lookup=lookup)
-    prepared = prepare_skill_content(skill, args, scoped=True)
+    prepared = prepare_skill_content(skill, args)
     assert prepared.source == ("sandbox" if copy == "current desktop" else "managed_browser_bundle")
     before = prepared.digest
     selected = await render_skill(skill, args, ctx, prepared=prepared)
@@ -185,7 +185,7 @@ async def test_user_installed_browser_workflow_keeps_its_own_body():
     content = "## Setup\nUse npm run start-relay for our own service."
     skill = SkillDefinition(name="dev-browser", description="Browser", source="container",
         base_dir="/data/skills/u-12345678901234567890/dev-browser", content=content)
-    prepared = prepare_skill_content(skill, SkillArgs(name="dev-browser"), scoped=True)
+    prepared = prepare_skill_content(skill, SkillArgs(name="dev-browser"))
     assert prepared.text == content
     result = await render_skill(skill, SkillArgs(name="dev-browser"), ToolContext(), prepared=prepared)
     assert "<browser_setup>" not in result.output and "<browser_workflow>" not in result.output

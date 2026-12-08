@@ -116,6 +116,7 @@ class SandboxCatalogueSkillProvider:
 
     #: The user's container Skills (skill/precedence.py).
     layer = "user"
+    owner = "desktop"
     max_scope_specificity = 1  # All candidates use scope.user_scope().
 
     def __init__(self, sandbox, *, provider_id: str = "wuying-scoped", rank: int = 400):
@@ -339,6 +340,7 @@ class SandboxCatalogueSkillProvider:
             base_dir=str(payload.get("base_dir") or ""),
             files=tuple(str(item) for item in (payload.get("files") or [])[:50]),
             metadata=metadata,
+            resource_base=str(payload.get("base_dir") or "")[:4_096],
             **catalogue_policy(payload),
         )
 

@@ -292,19 +292,47 @@ async def test_missing_personal_skill_restores_only_to_its_owner_sandbox(
 
     monkeypatch.setattr(sandbox_manager, "get_client_any", client_for)
 
+    # Reading the page lists the durable package and writes nothing.
+    before = await metadata.list_skills(current_user={"user_id": owner_id})
+    assert next(item for item in before if item.get("library_id") == created["id"])["source"] == "library"
+    assert owner_sandbox.uploads == []
+
+    # The page's explicit sync restores it to the owner's desktop.
+    assert await metadata.sync_skills(current_user={"user_id": owner_id}) == {"restored": [slug], "removed": []}
+    assert owner_sandbox.uploads == [(archive, f"{slug}.zip", slug)]
     restored = await metadata.list_skills(current_user={"user_id": owner_id})
     personal = next(item for item in restored if item.get("library_id") == created["id"])
     assert personal["category"] == "personal"
     assert personal["source"] == "container"
+    assert personal["provider"] == "personal-user-library"
+
+    # A second sync sees the live copy and must not upload the durable ZIP again.
+    assert await metadata.sync_skills(current_user={"user_id": owner_id}) == {"restored": [], "removed": []}
     assert owner_sandbox.uploads == [(archive, f"{slug}.zip", slug)]
 
-    # A refresh sees the live copy and must not upload the durable ZIP again.
-    await metadata.list_skills(current_user={"user_id": owner_id})
-    assert owner_sandbox.uploads == [(archive, f"{slug}.zip", slug)]
-
+    assert await metadata.sync_skills(current_user={"user_id": buyer_id}) == {"restored": [], "removed": []}
     buyer_view = await metadata.list_skills(current_user={"user_id": buyer_id})
     assert all(item.get("name") != slug for item in buyer_view)
     assert buyer_sandbox.uploads == []
+
+
+@pytest.mark.asyncio
+async def test_sync_never_restores_over_a_package_already_on_the_desktop(monkeypatch, skill_api_users):
+    """A store package (or any other) holding the directory keeps it; the durable copy waits."""
+    owner_id, _buyer_id, suffix = skill_api_users
+    slug = f"taken-{suffix}"
+    await upsert_personal_snapshot(
+        owner_id, {"name": slug, "install_dir": slug, "description": "Mine", "files": []}, snapshot_zip("mine"))
+    sandbox = FakeSkillSandbox(installed=[{"name": "someone-elses", "install_dir": slug, "source": "container"}])
+
+    async def client_for(*, user_id: str):
+        return sandbox
+
+    from sandbox.manager import sandbox_manager
+
+    monkeypatch.setattr(sandbox_manager, "get_client_any", client_for)
+    assert await metadata.sync_skills(current_user={"user_id": owner_id}) == {"restored": [], "removed": []}
+    assert sandbox.uploads == []
 
 
 @pytest.mark.asyncio

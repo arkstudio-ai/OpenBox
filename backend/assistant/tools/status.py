@@ -135,13 +135,19 @@ async def resources(*, user_id: str, workspace_id: str, main_id: str) -> dict:
 
 
 async def skills(*, user_id: str, workspace_id: str, main_id: str) -> dict:
-    """Skills available to the user's agents: platform skills and their own library."""
-    from skill.skill import list_skills as host_skills
+    """Skills available to the user's agents: platform skills and their own library.
+
+    Platform skills are the host rows of the Skill registry's management view,
+    read without a desktop; the library is the durable record, which also
+    lists packages not restored to a desktop yet.
+    """
+    from skill.provider import ScopeKey, skill_registry_for
     from skill.user_library import list_owned_skills
     async with get_db_session() as db:
         await _authority(db, user_id=user_id, workspace_id=workspace_id, main_id=main_id)
     owned = await list_owned_skills(user_id, workspace_id)
-    platform = await host_skills()
+    catalogue = await skill_registry_for(None).snapshot(ScopeKey(user_id=user_id))
+    platform = [row.skill for row in catalogue.for_management() if row.skill.trust == "host" and not row.shadowed_by]
     return {"my_skills": [{"name": item["name"], "description": str(item.get("description") or "")[:200]}
                           for item in owned[:50]],
             "platform_skills": [{"name": item.name, "description": str(item.description or "")[:200]}

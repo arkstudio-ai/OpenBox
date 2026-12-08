@@ -175,25 +175,59 @@ async def list_agents():
     ]
 
 
+async def _template_skill_names(user_id: str, workspace_id: str | None) -> set[str]:
+    """Light video templates are Skills the app shows on their own page, not in the Skill list."""
+    from light.video_templates import legacy_skill_names
+    try:
+        return await legacy_skill_names(user_id, workspace_id)
+    except RuntimeError:
+        return set()
+
+
+def _app_skill(item: dict, template_names: set[str]) -> bool:
+    return not any(item.get(key) in template_names for key in ("id", "name", "install_dir", "library_id"))
+
+
+def _page_row(managed) -> dict:
+    """One row of the Skill registry's management view in the shape the apps read."""
+    skill = managed.skill
+    row = {
+        "name": skill.name,
+        "description": skill.description,
+        # A personal package is a user install on the desktop.
+        "source": "container" if managed.owner == "personal" else skill.source,
+        "provider": skill.provider_id,
+        "model_invocable": skill.model_invocable,
+        "user_invocable": skill.user_invocable,
+    }
+    if skill.trust == "sandbox":
+        metadata = skill.metadata
+        row.update({key: metadata[key] for key in ("install_dir", "icon", "homepage", "requires_mcp",
+                                                   "package_digest") if key in metadata})
+    if managed.reserved and managed.shadowed_by:
+        # The agent loads the built-in of this name; this package stays listed
+        # so the user can see and remove it.
+        row["shadowed_by"] = "builtin"
+    return row
+
+
 @router.get("/skill")
 async def list_skills(current_user: dict = Depends(get_current_user),
                       surface: Literal["workspace", "assistant", "mention"] = "workspace",
                       session_id: str | None = None):
-    """Resolve callable Skills for the composer or all managed packages for the workspace."""
-    from light.video_templates import legacy_skill_names
+    """Resolve callable Skills for the composer or all managed packages for the workspace.
+
+    Both read the Skill registry, the same snapshot the agent loads from. The
+    workspace listing is its management view: every package, including ones
+    neither surface may invoke and installed copies a built-in shadows. Reading
+    never writes to the desktop; POST /skill/sync restores packages.
+    """
     from skill.invocation import catalogue_policy
-    from skill.precedence import merge_listing
+    from skill.provider import ScopeKey, skill_registry_for
 
     user_id = current_user["user_id"]
     workspace_id = current_user.get("workspace_id")
-    template_names = set()
-    try:
-        template_names = await legacy_skill_names(user_id, workspace_id)
-    except RuntimeError:
-        pass
-
-    def app_skill(item: dict) -> bool:
-        return not any(item.get(key) in template_names for key in ("id", "name", "install_dir", "library_id"))
+    template_names = await _template_skill_names(user_id, workspace_id)
 
     from sandbox.manager import sandbox_manager
 
@@ -202,7 +236,6 @@ async def list_skills(current_user: dict = Depends(get_current_user),
         from api.sessions import _require_session_owned
         from project.workspace import workdir_for_session
         from sandbox.entitlement import require_sandbox_subscription, subscription_sandbox_enabled
-        from skill.provider import ScopeKey, skill_registry_for
         from skill.skill_tool import invocation_snapshot
 
         session = None
@@ -233,105 +266,36 @@ async def list_skills(current_user: dict = Depends(get_current_user),
     library_available = False
     owned_skills: list[dict] = []
     try:
-        from skill.user_library import (
-            annotate_installed_skills,
-            get_owned_skill,
-            list_owned_skills,
-        )
+        from skill.user_library import annotate_installed_skills, list_owned_skills
 
-        owned_skills = [item for item in await list_owned_skills(user_id, workspace_id) if app_skill(item)]
+        owned_skills = [item for item in await list_owned_skills(user_id, workspace_id)
+                        if _app_skill(item, template_names)]
         library_available = True
     except (ImportError, RuntimeError):
         # Single-user mode deliberately runs without the central database.
         pass
 
-    merged: list[dict] = []
-    client = None
+    listed: list[dict] = []
     try:
         client = await sandbox_manager.get_client_any(user_id=user_id, **_sandbox_scope(current_user))
-        if client:
-            container = await client.list_skills()
-            if isinstance(container, list):
-                # A durable snapshot is the source of truth for a personal
-                # package after its per-user sandbox is recreated.  Fetch ZIP
-                # bytes only for rows that are actually missing and restorable.
-                restored = False
-                for owned in owned_skills:
-                    owned_dir = owned.get("install_dir")
-                    owned_name = owned.get("name")
-                    already_live = any(
-                        (
-                            owned_dir
-                            and item.get("install_dir") == owned_dir
-                        )
-                        or (
-                            owned_name
-                            and item.get("name") == owned_name
-                        )
-                        for item in container
-                    )
-                    if already_live or not owned.get("restore_available"):
-                        continue
-                    try:
-                        snapshot = await get_owned_skill(
-                            user_id,
-                            owned["id"],
-                            workspace_id=workspace_id,
-                            include_archive=True,
-                        )
-                        archive = snapshot.get("archive_data") if snapshot else None
-                        install_dir = (snapshot or owned).get("install_dir")
-                        if not isinstance(archive, bytes) or not install_dir:
-                            continue
-                        result = await _install_stored_archive(client, archive, install_dir)
-                        # Keep a truthful fallback if the post-restore rescan
-                        # below is temporarily unavailable.
-                        container.append({
-                            **owned,
-                            **(result if isinstance(result, dict) else {}),
-                            "name": owned_name or install_dir,
-                            "install_dir": install_dir,
-                            "source": "container",
-                        })
-                        restored = True
-                    except Exception:
-                        # Listing remains useful and the durable row is merged
-                        # below; the next refresh gets another recovery chance.
-                        continue
-                if restored:
-                    try:
-                        refreshed = await client.list_skills()
-                        if isinstance(refreshed, list):
-                            container = refreshed
-                    except Exception:
-                        pass
-                if library_available:
-                    # The same sync removes experience copies whose grant was
-                    # retired or revoked since they were restored here.
-                    try:
-                        from memory.experiences import remove_revoked_copies
-
-                        removed = set(await remove_revoked_copies(client, user_id, workspace_id, container))
-                        container = [item for item in container if item.get("install_dir") not in removed]
-                    except Exception:
-                        pass
-                merged.extend({**item, **catalogue_policy(item)} for item in container if app_skill(item))
-    except Exception:
-        pass
-
+    except Exception as exc:
+        log.debug("Skill page listing host rows only error_type=%s", type(exc).__name__)
+        client = None
     try:
-        from skill.skill import list_skills
-        merged = merge_listing(merged, await list_skills())
-    except ImportError:
-        pass
+        snapshot = await skill_registry_for(client).snapshot(ScopeKey(user_id=user_id))
+        # A host copy that loses is not the user's to manage.
+        managed = (row for row in snapshot.for_management() if not (row.shadowed_by and row.skill.trust == "host"))
+        listed = [row for row in map(_page_row, managed) if _app_skill(row, template_names)]
+    except Exception as exc:
+        log.warning("Skill page catalogue unavailable error_type=%s", type(exc).__name__)
 
     if not library_available:
-        return merged
+        return listed
 
     try:
-        annotated = await annotate_installed_skills(user_id, merged, workspace_id)
+        annotated = await annotate_installed_skills(user_id, listed, workspace_id)
     except RuntimeError:
-        return merged
+        return listed
 
     live_library_ids = {
         item.get("library_id")
@@ -357,6 +321,69 @@ async def list_skills(current_user: dict = Depends(get_current_user),
         library_only.append(item)
 
     return library_only + annotated
+
+
+@router.post("/skill/sync")
+async def sync_skills(current_user: dict = Depends(get_current_user)):
+    """Bring the user's desktop in line with their library, as an explicit step.
+
+    Restores each personal package whose durable archive is restorable and
+    whose place on the desktop is free, then uninstalls experience copies whose
+    grant was retired or revoked. The Skill page calls this when it opens and
+    refreshes its listing when something changed. Uses the desktop the user
+    already has, like the listing.
+    """
+    from sandbox.manager import sandbox_manager
+
+    user_id = current_user["user_id"]
+    workspace_id = current_user.get("workspace_id")
+    result: dict = {"restored": [], "removed": []}
+    try:
+        from skill.user_library import get_owned_skill, list_owned_skills
+
+        template_names = await _template_skill_names(user_id, workspace_id)
+        owned_skills = [item for item in await list_owned_skills(user_id, workspace_id)
+                        if _app_skill(item, template_names)]
+    except (ImportError, RuntimeError):
+        # Single-user mode keeps no library to restore from.
+        return result
+    client = await sandbox_manager.get_client_any(user_id=user_id, **_sandbox_scope(current_user))
+    if not client:
+        return result
+    container = await client.list_skills()
+    if not isinstance(container, list):
+        return result
+    for owned in owned_skills:
+        owned_dir, owned_name = owned.get("install_dir"), owned.get("name")
+        # Restoring never replaces a package: a directory or name already on the
+        # desktop keeps it, whoever owns it (skill/ownership.py decides that).
+        taken = any((owned_dir and item.get("install_dir") == owned_dir)
+                    or (owned_name and item.get("name") == owned_name) for item in container)
+        if taken or not owned.get("restore_available"):
+            continue
+        try:
+            snapshot = await get_owned_skill(user_id, owned["id"], workspace_id=workspace_id, include_archive=True)
+            archive = snapshot.get("archive_data") if snapshot else None
+            install_dir = (snapshot or owned).get("install_dir")
+            if not isinstance(archive, bytes) or not install_dir:
+                continue
+            await _install_stored_archive(client, archive, install_dir)
+            result["restored"].append(install_dir)
+        except Exception as exc:
+            # The next sync gets another chance; one package does not stop the rest.
+            log.info("Personal Skill not restored error_type=%s", type(exc).__name__)
+    if result["restored"]:
+        try:
+            container = await client.list_skills() or []
+        except Exception:
+            pass
+    try:
+        from memory.experiences import remove_revoked_copies
+
+        result["removed"] = await remove_revoked_copies(client, user_id, workspace_id, container)
+    except Exception as exc:
+        log.info("Revoked experience copies not removed error_type=%s", type(exc).__name__)
+    return result
 
 
 @router.get("/skill/{name}")

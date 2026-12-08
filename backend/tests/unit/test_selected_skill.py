@@ -323,7 +323,7 @@ async def test_multistep_preparation_reuses_unchanged_host_digests(size, state, 
 
 
 async def test_pin_detects_changed_inline_reference_and_new_same_name_winner(monkeypatch, tmp_path):
-    from skill import selection, skill_tool
+    from skill import selection
     from skill.providers import host
     from skill.provider import HostFilesystemSkillProvider, SkillRegistry
     from tool.framework.tool import ToolContext, ToolResult
@@ -335,8 +335,8 @@ async def test_pin_detects_changed_inline_reference_and_new_same_name_winner(mon
     reference.write_text("Original reference")
     markdown = "---\nname: guide\ninline-references: [details.md]\n---\nAn honest guide."
     (directory / "SKILL.md").write_text(markdown)
-    # Treat this fixture as a built-in so the real renderer reads its references.
-    monkeypatch.setattr(skill_tool, "__file__", str(tmp_path / "skill" / "skill_tool.py"))
+    # Treat this fixture as a built-in so the host provider reads its references.
+    monkeypatch.setattr(host, "BUILTIN_BUNDLES", root.resolve())
     installed = (directory / "SKILL.md").stat().st_ctime_ns
     monkeypatch.setattr(host.time, "time_ns", lambda: installed + 10_000_000_000)
     registry = SkillRegistry()
@@ -505,10 +505,11 @@ async def test_partial_catalog_selects_only_provable_host_winners(warm, project,
     from tool.framework.tool import ToolContext
 
     tenant = ScopeKey(user_id="owner")
-    registry = SkillRegistry(ttl_seconds=0, fallback_provider_ids=("builtin", "global"))
-    builtin = MemoryProvider("builtin", 200, [candidate("guide", ScopeKey(user_id="owner", project_id=project))])
+    registry = SkillRegistry(ttl_seconds=0)
+    builtin = MemoryProvider("builtin", 200, [candidate("guide", ScopeKey(user_id="owner", project_id=project),
+                                                        trust="host")])
     builtin.layer = "platform"
-    operator = MemoryProvider("global", 600, [candidate("custom", ScopeKey())])
+    operator = MemoryProvider("global", 600, [candidate("custom", ScopeKey(), trust="host")])
     operator.layer = "global"
     remote = MemoryProvider("personal", 100, [candidate("guide", tenant), candidate("custom", tenant)])
     remote.layer = "user"

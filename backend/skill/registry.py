@@ -40,6 +40,9 @@ _PROVIDER_ID = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-"
 )
 _SOURCE_SCOPE = Literal["global", "user", "project", "workdir"]
+#: Who controls a Skill's text: the backend's own files, or a desktop.
+Trust = Literal["host", "sandbox"]
+_TRUST = frozenset({"host", "sandbox"})
 _CACHE_TTL_SECONDS = 2.0
 _CACHE_MAX_ENTRIES = 128
 _MAX_SOURCE_CHARS = 128
@@ -131,6 +134,11 @@ class SkillCandidate:
     metadata: Mapping[str, Any] = field(default_factory=dict)
     model_invocable: bool = True
     user_invocable: bool = True
+    #: "host" for the backend's own files. Only host rows may serve while a
+    #: desktop is offline, and only they are listed in every request.
+    trust: Trust = "sandbox"
+    #: Where the agent's tools reach the package's files ("" when they cannot).
+    resource_base: str = ""
     # Native host evidence, excluded from the public listing.
     _manifest_digest: str = field(default="", repr=False)
 
@@ -150,6 +158,12 @@ class SkillDefinition:
     metadata: Mapping[str, Any] = field(default_factory=dict)
     model_invocable: bool = True
     user_invocable: bool = True
+    # The selected candidate's, never the provider's own claim at load time.
+    trust: Trust = "sandbox"
+    resource_base: str = ""
+    #: Reference documents the provider read for the loader to show after the
+    #: body (a built-in's ``inline-references``), in declared order.
+    references: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,6 +218,11 @@ class _Selection:
     provider_id: str
     provider_rank: int
     provider_revision: str
+    # Labels for the management view only. An approval or a pin compares the
+    # selection itself, which another provider's shadowed copy does not change.
+    owner: str = field(default="", compare=False)
+    layer: str = field(default="", compare=False)
+    shadowed: tuple[_Selection, ...] = field(default=(), compare=False, repr=False)
 
     def summary(self) -> SkillDefinition:
         candidate = self.candidate
@@ -211,7 +230,26 @@ class _Selection:
                                content="", path=candidate.path, allowed_tools=candidate.allowed_tools,
                                provider_id=self.provider_id, provider_revision=self.provider_revision,
                                metadata=candidate.metadata, model_invocable=candidate.model_invocable,
-                               user_invocable=candidate.user_invocable)
+                               user_invocable=candidate.user_invocable, trust=candidate.trust,
+                               resource_base=candidate.resource_base)
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedSkill:
+    """One package as a management surface lists it (``SkillCatalogSnapshot.for_management``)."""
+
+    #: Body-free summary: name, flags, ``provider_id``, ``trust``, ``source``
+    #: and the provider's metadata (``install_dir``; ``library_id`` for a
+    #: package the personal library owns).
+    skill: SkillDefinition
+    #: Who the package belongs to: "platform" (reserved built-in), "operator"
+    #: (the backend host's other directories), "personal" (the user's library)
+    #: or "desktop" (installed on the desktop without a library record).
+    owner: str
+    #: Provider id of the copy the agent uses instead; "" for that copy.
+    shadowed_by: str = ""
+    #: The copy the agent uses is a reserved built-in.
+    reserved: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,6 +273,23 @@ class SkillCatalogSnapshot:
         verified = self._confirmed_fallbacks
         return replace(self, skills=tuple(selection.summary() for selection in verified),
                        _selections=verified, available=bool(verified))
+
+    def for_management(self) -> tuple[ManagedSkill, ...]:
+        """Every package the providers reported, for the Skill page and status reports.
+
+        Unlike ``for_invocation``, it keeps packages neither surface may
+        invoke, the copies another one shadows (right after the copy the agent
+        uses) and a stale view's last rows. A package that two providers
+        report (the personal library relabels a desktop row) is listed once,
+        under the provider that wins. Ordered by name.
+        """
+        rows = []
+        for winner in self._selections:
+            reserved = winner.layer == "platform"
+            rows.append(ManagedSkill(winner.summary(), winner.owner, reserved=reserved))
+            rows.extend(ManagedSkill(copy.summary(), copy.owner, shadowed_by=winner.provider_id, reserved=reserved)
+                        for copy in winner.shadowed)
+        return tuple(rows)
 
     def selection(self, name: str) -> _Selection | None:
         return next(
@@ -364,6 +419,10 @@ def _validate_candidate(candidate: SkillCandidate, provider_id: str) -> None:
         )
     if not isinstance(candidate.path, str) or len(candidate.path) > _MAX_PATH_CHARS:
         raise ValueError(f"Skill provider {provider_id!r} returned an invalid path")
+    if candidate.trust not in _TRUST:
+        raise ValueError(f"Skill provider {provider_id!r} returned an invalid trust")
+    if not isinstance(candidate.resource_base, str) or len(candidate.resource_base) > _MAX_PATH_CHARS:
+        raise ValueError(f"Skill provider {provider_id!r} returned an invalid resource base")
     if not isinstance(candidate.scope, ScopeKey):
         raise TypeError(f"Skill provider {provider_id!r} returned an invalid scope")
     if (
@@ -432,6 +491,14 @@ def _validate_provider_snapshot(
             )
 
 
+def package_owner(provider: SkillProvider, layer: str) -> str:
+    """The provider's ``owner`` label, else the one its precedence layer implies."""
+    owner = getattr(provider, "owner", None)
+    if isinstance(owner, str) and owner:
+        return owner
+    return {"platform": "platform", "global": "operator"}.get(layer, "desktop")
+
+
 def _scope_specificity(candidate: ScopeKey, requested: ScopeKey) -> int | None:
     if candidate.user_id and candidate.user_id != requested.user_id:
         return None
@@ -472,7 +539,6 @@ class SkillRegistry:
         ttl_seconds: float = _CACHE_TTL_SECONDS,
         max_cache_entries: int = _CACHE_MAX_ENTRIES,
         clock: Callable[[], float] | None = None,
-        fallback_provider_ids: Sequence[str] = (),
     ) -> None:
         if not math.isfinite(ttl_seconds) or ttl_seconds < 0:
             raise ValueError("ttl_seconds must be a finite non-negative number")
@@ -488,7 +554,6 @@ class SkillRegistry:
         self._clock = clock or time.monotonic
         self._disposal: asyncio.Task[None] | None = None
         self._retiring: set[asyncio.Task[None]] = set()
-        self._fallback_provider_ids = frozenset(fallback_provider_ids)
 
     @property
     def provider_ids(self) -> tuple[str, ...]:
@@ -871,14 +936,14 @@ class SkillRegistry:
             if observations and not unavailable and selected:
                 return replace(fresh, _confirmed_fallbacks=confirmed)
             # Main can still load host instructions while a desktop is
-            # offline. Only explicitly configured, fully observed host roots
-            # may supply that fallback; never expose a partial remote list or
-            # turn a guessable name into an unselected live lookup.
+            # offline. Only host rows of fully observed providers may supply
+            # that fallback; never expose a partial remote list or turn a
+            # guessable name into an unselected live lookup.
             fallback, fallback_diagnostics = self._merge(scope, [
-                (provider, observation)
+                (provider, replace(observation, candidates=tuple(
+                    candidate for candidate in observation.candidates if candidate.trust == "host")))
                 for provider, observation in observations
-                if provider.id in self._fallback_provider_ids
-                and observation.complete and observation.available
+                if observation.complete and observation.available
                 and observation.revision == dict(expected_revisions).get(provider.id)
             ])
             if fallback and epoch == self._epoch:
@@ -917,7 +982,7 @@ class SkillRegistry:
                            default=None)
         confirmed = []
         for winner in selected.values():
-            if winner.provider_id not in self._fallback_provider_ids or winner.provider_id not in confirmed_providers:
+            if winner.candidate.trust != "host" or winner.provider_id not in confirmed_providers:
                 continue
             candidate = winner.candidate
             winner_key = key(self._providers[winner.provider_id], _scope_specificity(candidate.scope, scope),
@@ -934,7 +999,7 @@ class SkillRegistry:
         """Select one candidate per name by the override rule (skill/precedence.py)."""
         from skill.precedence import provider_layer, selection_key, shadow_reason
 
-        by_name: dict[str, list[tuple[tuple, int, int, str, SkillCandidate, str, str]]] = {}
+        by_name: dict[str, list[tuple[tuple, int, int, str, SkillCandidate, str, str, str]]] = {}
         diagnostics: list[SkillDiagnostic] = []
         candidate_count = 0
         for provider, observation in observations:
@@ -982,19 +1047,28 @@ class SkillRegistry:
                         candidate,
                         observation.revision,
                         layer,
+                        package_owner(provider, layer),
                     )
                 )
+
+        def selection(contender, shadowed=()):
+            return _Selection(candidate=contender[4], provider_id=contender[3], provider_rank=contender[2],
+                              provider_revision=contender[5], owner=contender[7], layer=contender[6],
+                              shadowed=shadowed)
 
         selected: dict[str, _Selection] = {}
         for name in sorted(by_name):
             contenders = sorted(by_name[name], key=lambda item: item[0])
             winner = contenders[0]
-            selected[name] = _Selection(
-                candidate=winner[4],
-                provider_id=winner[3],
-                provider_rank=winner[2],
-                provider_revision=winner[5],
-            )
+            # One package reported by two providers is one row of the management view.
+            packages = {(winner[4].trust, _digest(winner[4].locator))}
+            copies = []
+            for loser in contenders[1:]:
+                package = (loser[4].trust, _digest(loser[4].locator))
+                if package not in packages:
+                    packages.add(package)
+                    copies.append(selection(loser))
+            selected[name] = selection(winner, tuple(copies))
             for loser in contenders[1:]:
                 reason = shadow_reason(
                     winner_layer=winner[6],
@@ -1088,6 +1162,8 @@ class SkillRegistry:
             definition,
             provider_id=selection.provider_id,
             provider_revision=selection.provider_revision,
+            trust=selection.candidate.trust,
+            resource_base=selection.candidate.resource_base or definition.resource_base,
             model_invocable=(selection.candidate.model_invocable and definition.model_invocable is True
                              and policy["model_invocable"] and body_policy["model_invocable"]),
             user_invocable=(selection.candidate.user_invocable and definition.user_invocable is True

@@ -446,13 +446,16 @@ async def test_login_expired_and_package_default_and_foreign_asset(world, monkey
 async def test_registration_and_skill():
     from agent.agent import AGENTS, BUILD_ONLY_WORKFLOW_TOOLS
     from agent.tools.intent_packs import registered_intent_packs
-    from skill import skill as sk
     from tool.desktop_publish import desktop_publish_tool
 
     assert "desktop_publish" in BUILD_ONLY_WORKFLOW_TOOLS and "desktop_publish" in AGENTS["build"].tools
     assert "desktop_publish" in registered_intent_packs().members("video")
     assert desktop_publish_tool.sandbox_required is False and desktop_publish_tool.parallel_safe is False
-    names = {s.name: s for s in await sk.list_skills()}
+    from skill.provider import ScopeKey, skill_registry_for
+
+    registry = skill_registry_for(None)
+    snapshot = await registry.snapshot(ScopeKey())
+    names = {s.name: await registry.load(snapshot, s.name, scope=ScopeKey()) for s in snapshot.skills}
     assert "douyin-desktop-publish" in names
     body = names["douyin-desktop-publish"].content
     assert "desktop_publish" in body and "douyin_publish" in body and "≤ 30" in body
@@ -592,11 +595,14 @@ async def test_running_publication_cannot_be_settled_by_a_readonly_probe(world, 
 
 
 async def test_publishing_hints_route_a_plain_request_to_the_desktop_skill():
-    from skill import skill as sk
     from tool.douyin_publish import DOUYIN_PUBLISH_DESCRIPTION
     from tool.desktop_publish import DESKTOP_PUBLISH_DESCRIPTION
 
-    names = {s.name: s for s in await sk.list_skills()}
+    from skill.provider import ScopeKey, skill_registry_for
+
+    registry = skill_registry_for(None)
+    snapshot = await registry.snapshot(ScopeKey())
+    names = {s.name: await registry.load(snapshot, s.name, scope=ScopeKey()) for s in snapshot.skills}
     # the video skill hands a delivered film to the desktop route, not the QR route
     assert "`douyin-desktop-publish`" in names["video-production"].content
     assert "`douyin-publish` skill (load it" not in names["video-production"].content

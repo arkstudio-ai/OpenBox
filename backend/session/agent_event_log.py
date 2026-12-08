@@ -23,11 +23,25 @@ what no projection is built from, and append marks it ``ignorable: true`` in
 the payload.  The fold skips an unknown kind that carries the mark and refuses
 one that does not, so a session written by a newer release, or by a product
 this process does not run, still loads after a rollback.
+
+Versions.  Three stored formats carry a version: the event payload, the
+public Surface seed and the model Surface seed.  Readers work in version N
+(``FORMAT_VERSIONS``) and accept N and N - 1: each step has one upgrade
+function from N - 1 to N (``FORMAT_UPGRADES``), which the fold applies as it
+reads; a value from before N - 1 is readable only while the older steps are
+kept.  ``project_private_event_state`` and ``rebuild_sql_read_model_from_events``
+still read stored payloads directly, so a bump checks them too.  Stored events
+are never rewritten, and prefix digests cite the stored bytes.
+A version no upgrade reaches, or one newer than N, is refused.  A bump takes
+two releases so a rollback never meets a version it cannot read: the first
+raises ``FORMAT_VERSIONS`` to N and adds the upgrade while writers keep
+writing N - 1 (the ``*_SCHEMA_VERSION`` constants); the second raises the
+writer's constant to N.
 """
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -57,6 +71,22 @@ from session.internal_parts import begin_session_write
 EVENT_SCHEMA_VERSION = 1
 SURFACE_SCHEMA_VERSION = 1
 MODEL_SURFACE_SCHEMA_VERSION = 1
+#: The version readers work in, per stored format: an event payload, a public
+#: Surface seed, a model Surface seed. Writers write the constants above, which
+#: may trail these by one step during a bump ("Versions" in the module doc).
+FORMAT_VERSIONS = {
+    "event": EVENT_SCHEMA_VERSION,
+    "surface": SURFACE_SCHEMA_VERSION,
+    "model_surface": MODEL_SURFACE_SCHEMA_VERSION,
+}
+#: One upgrade per step and format: ``FORMAT_UPGRADES[format][v](kind, value)``
+#: returns a new value at ``v + 1`` (``kind`` is the event's). Applied on read;
+#: nothing stored is rewritten. Empty while every format is at its first version.
+FORMAT_UPGRADES: dict[str, dict[int, Callable[[str, dict[str, Any]], dict[str, Any]]]] = {
+    "event": {},
+    "surface": {},
+    "model_surface": {},
+}
 RunFence = tuple[str, str, int]
 # Replay is pure CPU work. Keep a long transcript from stalling unrelated
 # SSE streams on the ASGI loop, as trajectory file hashing already does.
@@ -756,7 +786,7 @@ async def ensure_model_seed_locked(
         AgentEvent.kind.in_(("surface.seed", "surface.model_seed")),
     ).order_by(AgentEvent.sequence).limit(2))).scalars().all()
     if markers:
-        if markers[0] == MODEL_SURFACE_SCHEMA_VERSION or len(markers) > 1:
+        if markers[0] in readable_versions("model_surface") or len(markers) > 1:
             return None
     else:
         # A new public seed includes the model snapshot. Logs with events but
@@ -1062,6 +1092,33 @@ def _model_exclusion_ids(payload: Mapping[str, Any]) -> tuple[str, ...]:
     return message_ids
 
 
+def readable_versions(format: str) -> frozenset[int]:
+    """The stored versions of ``format`` this reader accepts: the current one and each one its upgrades reach."""
+    current = FORMAT_VERSIONS[format]
+    accepted = {current}
+    while current - 1 in FORMAT_UPGRADES[format]:
+        current -= 1
+        accepted.add(current)
+    return frozenset(accepted)
+
+
+def _current_format(format: str, kind: str, value: Mapping[str, Any]) -> dict[str, Any] | None:
+    """``value`` in the current version of ``format``, upgraded one step at a time; None when unreadable."""
+    current = FORMAT_VERSIONS[format]
+    version = value.get("version")
+    if version == current:
+        return dict(value) if not isinstance(value, dict) else value
+    if not isinstance(version, int) or isinstance(version, bool) or version not in readable_versions(format):
+        return None
+    upgraded: Mapping[str, Any] = value
+    while version != current:
+        upgraded = FORMAT_UPGRADES[format][version](kind, _json_copy(upgraded))
+        version += 1
+        if not isinstance(upgraded, Mapping) or upgraded.get("version") != version:
+            raise AgentEventProjectionError(f"{format} upgrade did not produce version {version}")
+    return dict(upgraded)
+
+
 def model_excluded_message_ids(
     events: Iterable[AgentEvent | Mapping[str, Any]],
 ) -> frozenset[str]:
@@ -1071,10 +1128,9 @@ def model_excluded_message_ids(
         if str(_event_value(event, "kind")) != "surface.model_exclusion":
             continue
         payload = _event_value(event, "payload")
-        if (
-            not isinstance(payload, Mapping)
-            or payload.get("version") != EVENT_SCHEMA_VERSION
-        ):
+        payload = (_current_format("event", "surface.model_exclusion", payload)
+                   if isinstance(payload, Mapping) else None)
+        if payload is None:
             raise AgentEventProjectionError(
                 "model Surface exclusion has an unsupported payload"
             )
@@ -1283,12 +1339,14 @@ class EventFold:
         elif session_id != self.session_id:
             raise AgentEventProjectionError("Agent event stream crosses Session ids")
         kind = str(_event_value(event, "kind"))
-        payload = _json_copy(_event_value(event, "payload"))
-        if payload.get("version") != EVENT_SCHEMA_VERSION:
+        stored = _json_copy(_event_value(event, "payload"))
+        payload = _current_format("event", kind, stored)
+        if payload is None:
             raise AgentEventProjectionError("unsupported Agent event payload version")
         state_bytes = None
         if self.model:
-            # Hash before the public fold takes ownership of payload objects.
+            # Hash before the public fold takes ownership of payload objects. The
+            # digest cites the stored bytes, not an upgraded copy.
             state_bytes = _canonical_bytes({
                 "sequence": sequence,
                 "event_key": str(_event_value(event, "event_key")),
@@ -1300,7 +1358,7 @@ class EventFold:
                 "message_id": _event_value(event, "message_id"),
                 "part_id": _event_value(event, "part_id"),
                 "tool_call_id": _event_value(event, "tool_call_id"),
-                "payload": payload,
+                "payload": stored,
             })
             self._note_known_messages(payload)
         self._apply_public(kind, payload)
@@ -1352,7 +1410,8 @@ class EventFold:
             if self.seeded or self.messages or self.parts:
                 raise AgentEventProjectionError("Surface seed must be the first state event")
             surface = payload.get("surface")
-            if not isinstance(surface, dict) or surface.get("version") != SURFACE_SCHEMA_VERSION:
+            surface = _current_format("surface", kind, surface) if isinstance(surface, dict) else None
+            if surface is None:
                 raise AgentEventProjectionError("invalid Surface seed")
             if str(surface.get("session_id")) != session_id:
                 raise AgentEventProjectionError("Surface seed targets another Session")
@@ -1740,8 +1799,8 @@ def event_prefix_digest(
 def _validate_model_seed(value: Any) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise AgentEventProjectionError("model Surface seed is missing")
-    seed = _json_copy(value)
-    if seed.get("version") != MODEL_SURFACE_SCHEMA_VERSION:
+    seed = _current_format("model_surface", "", _json_copy(value))
+    if seed is None:
         raise AgentEventProjectionError("unsupported model Surface seed version")
     if not isinstance(seed.get("part_replay"), Mapping):
         raise AgentEventProjectionError("invalid model ToolPart seed")

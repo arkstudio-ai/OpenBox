@@ -321,7 +321,7 @@ class _Run:
         "doom_loop_history", "fresh_reveals", "continued_tools", "turn_tools",
         "exposure_user", "context_stall", "run_id",
         "pressure",  # agent.context_pressure.ContextPressure: compaction counters and band
-        "last_step_info", "inbox_turn_boundary_closed", "continuation",
+        "last_step_info", "inbox_turn_boundary_closed", "undelivered_inputs", "continuation",
         # set by _run_steps for each step
         "step_reads",
         # first set in _claim_step_inputs
@@ -335,8 +335,6 @@ class _Run:
         "request_prefix",
         # first set in _open_assistant_step
         "step_start", "assistant_info", "runtime_prepared",
-        # first set in _finalize_run
-        "inbox_outcome",
         # first set in _on_run_error
         "preserved",
     )
@@ -682,6 +680,7 @@ async def _start_run(r: _Run) -> bool:
         # own their turn and therefore must not absorb a queued followup.
         r.inbox_turn_boundary_closed = await run_has_claimed_turn(r.lease, db=db)
         r.continuation = await read_run_continuation(db, r.session_id, r.lease.run_id, r.lease.generation)
+    r.undelivered_inputs = ()
     return True
 
 
@@ -778,29 +777,16 @@ async def _claim_step_inputs(r: _Run) -> "_StepFlow | None":
     # FileParts, lifecycle evidence and Driver trigger all commit under
     # this exact fence before context is read or another model/tool is
     # dispatched. Only the first boundary may consume one next-turn;
-    # every boundary drains bounded next-step input first.
-    from agent.inbox import (
-        InboxAttachmentError,
-        cancel_inbox_items,
-        claim_inbox_boundary,
-    )
+    # every boundary drains bounded next-step input first. A later
+    # boundary's file that cannot be delivered yet stays claimed and is
+    # retried at the next one (agent.inbox.deliver_step_inputs).
+    from agent.inbox import claim_inbox_boundary, deliver_step_inputs
 
-    try:
-        await claim_inbox_boundary(
-            r.lease,
-            step=max(r.step + 1, 1),
-            include_next_turn=not r.inbox_turn_boundary_closed,
-            deliver_attachments=True,
-        )
-    except InboxAttachmentError as exc:
-        await cancel_inbox_items(
-            session_id=r.session_id,
-            user_id=r.user_id,
-            item_ids=exc.item_ids,
-            reason=str(exc),
-        )
-        return _StepFlow.CONTINUE
+    opens_turn = not r.inbox_turn_boundary_closed
+    batch = await claim_inbox_boundary(r.lease, step=max(r.step + 1, 1), include_next_turn=opens_turn)
     r.inbox_turn_boundary_closed = True
+    r.undelivered_inputs = await deliver_step_inputs(
+        r.lease, batch, opens_turn=opens_turn, retry=r.undelivered_inputs)
 
     # Agent context is built only from one canonical Event prefix.
     # This load also seeds legacy Sessions and conservatively repairs
@@ -2409,13 +2395,13 @@ async def _finalize_run(r: _Run):
     inbox_error = getattr(r.last_step_info, "error", None) if r.last_step_info else None
     last_finish = getattr(r.last_step_info, "finish", None) if r.last_step_info else None
     if r.main_budget is not None and r.main_budget.error:
-        r.inbox_outcome = "error"
+        outcome = "error"
     elif r.abort.is_set() or last_finish == "aborted":
-        r.inbox_outcome = "aborted"
+        outcome = "aborted"
     elif inbox_error is not None or last_finish == "error":
-        r.inbox_outcome = "error"
+        outcome = "error"
     else:
-        r.inbox_outcome = "succeeded"
+        outcome = "succeeded"
     inbox_result_id = (
         getattr(r.last_assistant_msg, "id", None)
         or getattr(r.last_step_info, "id", None)
@@ -2423,18 +2409,18 @@ async def _finalize_run(r: _Run):
     await settle_claimed_inbox_items(
         r.lease,
         result_message_id=inbox_result_id,
-        outcome=r.inbox_outcome,
+        outcome=outcome,
         error=inbox_error if isinstance(inbox_error, dict) else None,
         # Waiting for input, an interrupted tool, and intermediate stops
         # are not completed logical turns. The transaction also validates
         # the canonical terminal and exact frozen user-source boundary.
         turn_completed=(
-            r.inbox_outcome == "succeeded" and not r.failed and not r.abort.is_set()
+            outcome == "succeeded" and not r.failed and not r.abort.is_set()
             and last_finish == "stop" and inbox_result_id is not None and not r.last_reply_truncated
         ),
     )
     run_aborted = r.abort.is_set() and not (r.main_budget is not None and r.main_budget.error)
-    if r.inbox_outcome == "succeeded" and not r.failed and not run_aborted and last_finish == "stop":
+    if outcome == "succeeded" and not r.failed and not run_aborted and last_finish == "stop":
         try:
             from sandbox.managed_cache import release_completed
             await release_completed(r.sandbox)
@@ -2442,7 +2428,7 @@ async def _finalize_run(r: _Run):
             # Retain pins on uncertainty; recovery may prove completion
             # later. Never turn a failed cleanup into data loss.
             log.warning("Task cache retained after finalization: %s", type(cache_error).__name__)
-    if (r.inbox_outcome == "succeeded" and not r.failed and last_finish == "stop"
+    if (outcome == "succeeded" and not r.failed and last_finish == "stop"
             and r.kind_policy.rolling_summary and r.main_budget is not None
             and r.main_budget.mode == "ordinary" and r.config.compaction.auto):
         await _roll_assistant_history(r)

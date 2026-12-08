@@ -775,7 +775,6 @@ async def _claim_inbox_boundary_once(
     *,
     step: int,
     include_next_turn: bool,
-    deliver_attachments: bool = False,
     fault: Callable[[str], None] | None = None,
 ) -> ClaimedBatch:
     """Claim and materialize one exact boundary under the current run fence."""
@@ -1031,12 +1030,6 @@ async def _claim_inbox_boundary_once(
     for message in messages:
         _publish_user_message(message, user_id=lease.user_id, run_fence=run_fence)
     _notify(claimed_ids)
-    if deliver_attachments and receipts:
-        await deliver_claimed_attachments(
-            lease,
-            item_ids=claimed_ids,
-            expected_asset_ids=attachment_ids,
-        )
     return ClaimedBatch(tuple(receipts), tuple(attachment_ids), tuple(messages))
 
 
@@ -1045,7 +1038,6 @@ async def claim_inbox_boundary(
     *,
     step: int,
     include_next_turn: bool,
-    deliver_attachments: bool = False,
     fault: Callable[[str], None] | None = None,
 ) -> ClaimedBatch:
     """Claim a boundary while isolating invalid durable attachments per item.
@@ -1054,7 +1046,8 @@ async def claim_inbox_boundary(
     one transaction that selected it is rolled back, then only the affected
     queue rows are canceled and selection is retried under the same exact
     Driver lease.  This keeps valid FIFO neighbours flowing both at the first
-    turn and at later steer/inject boundaries.
+    turn and at later steer/inject boundaries. Delivering the claimed files is
+    the caller's next step (``deliver_step_inputs`` inside a run).
     """
     while True:
         try:
@@ -1062,7 +1055,6 @@ async def claim_inbox_boundary(
                 lease,
                 step=step,
                 include_next_turn=include_next_turn,
-                deliver_attachments=deliver_attachments,
                 fault=fault,
             )
         except InboxAttachmentError as exc:
@@ -1359,34 +1351,18 @@ async def _reserve_and_claim(session_id: str, user_id: str):
             return None
         raise
     try:
-        while True:
-            try:
-                batch = await claim_inbox_boundary(
-                    lease,
-                    step=1,
-                    include_next_turn=True,
-                    deliver_attachments=False,
-                )
-            except InboxAttachmentError as exc:
-                await cancel_inbox_items(
-                    session_id=session_id,
-                    user_id=user_id,
-                    item_ids=exc.item_ids,
-                    reason=str(exc),
-                )
-                # The failed claim committed nothing and did not bind a trigger.
-                # Keep this reservation and immediately try the remaining FIFO
-                # input instead of waiting for recovery or another API wake.
-                continue
-            if batch.empty:
-                # Nothing claimable after all (a card may own the next turn):
-                # keep what the session shows at rest instead of "idle".
-                from question.runtime import publish_status, resting_status
-                status = await resting_status(session_id, user_id)
-                await lease.release(session_status=status)
-                await publish_status(session_id, user_id, status)
-                return None
-            return lease, batch
+        # An invalid attachment cancels only its item inside claim_inbox_boundary,
+        # which then retries the remaining FIFO input under this reservation.
+        batch = await claim_inbox_boundary(lease, step=1, include_next_turn=True)
+        if batch.empty:
+            # Nothing claimable after all (a card may own the next turn):
+            # keep what the session shows at rest instead of "idle".
+            from question.runtime import publish_status, resting_status
+            status = await resting_status(session_id, user_id)
+            await lease.release(session_status=status)
+            await publish_status(session_id, user_id, status)
+            return None
+        return lease, batch
     except BaseException:
         await lease.release(session_status="error")
         raise
@@ -1907,6 +1883,7 @@ async def deliver_claimed_attachments(
     *,
     item_ids: Sequence[str] | None = None,
     expected_asset_ids: Sequence[str] | None = None,
+    opens_turn: bool = True,
 ) -> AttachmentDeliveryResult:
     from agent.driver import bind_current_lease, reset_current_lease
     from agent.extensions import HoldPoint, require_unheld
@@ -1917,9 +1894,37 @@ async def deliver_claimed_attachments(
     try:
         await require_unheld(lease.session_id, lease.user_id, HoldPoint.ATTACHMENTS, abort=lease.abort)
         return await _deliver_claimed_attachments(lease, item_ids=item_ids,
-            expected_asset_ids=expected_asset_ids)
+            expected_asset_ids=expected_asset_ids, opens_turn=opens_turn)
     finally:
         reset_current_lease(token)
+
+
+async def deliver_step_inputs(lease, batch: ClaimedBatch, *, opens_turn: bool,
+                              retry: Sequence[str] = ()) -> tuple[str, ...]:
+    """Deliver the files of input a running generation claimed; return the ids still undelivered.
+
+    The boundary that opens the turn keeps the wake path's contract: when all
+    of its input failed for good a closing error ends the turn, and a
+    transient failure raises ``InboxAttachmentDeliveryPending`` so the run is
+    kept for recovery before any model call. A later boundary only adds input
+    to a turn that is already running: a permanent failure settles that input
+    alone (no closing reply, no turn result), and a transient one keeps it
+    claimed with its error. Its ids are returned for the caller to pass back
+    as ``retry`` at the next boundary while the turn goes on.
+    """
+    undelivered: list[str] = []
+    for item_ids, expected in ((tuple(retry), None),
+                               (tuple(receipt.id for receipt in batch.receipts), batch.attachment_ids)):
+        if not item_ids:
+            continue
+        try:
+            await deliver_claimed_attachments(lease, item_ids=item_ids, expected_asset_ids=expected,
+                                              opens_turn=opens_turn)
+        except InboxAttachmentDeliveryPending as pending:
+            if opens_turn:
+                raise
+            undelivered.extend(pending.item_ids)
+    return tuple(undelivered)
 
 
 def uses_guided_asset_delivery(session, origin_ref: dict | None) -> bool:
@@ -1933,14 +1938,16 @@ async def _deliver_claimed_attachments(
     *,
     item_ids: Sequence[str] | None = None,
     expected_asset_ids: Sequence[str] | None = None,
+    opens_turn: bool = True,
 ) -> AttachmentDeliveryResult:
     """Strictly deliver each exact claimed item with bounded durable recovery.
 
     A failed item never lets its attachment contract degrade to best effort.
-    Permanent failures settle only that item; transient failures preserve the
-    exact reserved generation until another recovery pass. If the entire
-    boundary is terminal, a fenced Assistant error closes the public turn so
-    neither this worker nor a future recovery invokes the model.
+    Permanent failures settle only that item; transient failures raise
+    ``InboxAttachmentDeliveryPending`` with the item still claimed. If the
+    entire boundary that ``opens_turn`` is terminal, a fenced Assistant error
+    closes the public turn so neither this worker nor a future recovery
+    invokes the model. A later boundary never closes the running turn.
     """
     rows = await _claimed_delivery_items(lease, item_ids=item_ids)
     expected = tuple(dict.fromkeys(expected_asset_ids or ()))
@@ -2019,7 +2026,7 @@ async def _deliver_claimed_attachments(
         _settled, result_message_id = await _settle_delivery_failures(
             lease,
             item_ids=terminal,
-            close_turn=not runnable and not pending,
+            close_turn=opens_turn and not runnable and not pending,
         )
     if pending:
         raise InboxAttachmentDeliveryPending(pending)

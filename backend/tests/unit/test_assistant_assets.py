@@ -255,7 +255,8 @@ async def test_claim_keeps_file_identity_and_delivers_result_from_original_sessi
         return ["/workspace/uploads/Private report.txt"]
     monkeypatch.setattr("sandbox.assets.deliver_asset_ids", delivery)
     try:
-        batch = await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True, deliver_attachments=True)
+        batch = await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True)
+        assert await inbox.deliver_step_inputs(lease, batch, opens_turn=True) == ()
         assert batch.attachment_ids == (asset.id,)
         assert delivered == [(lease.session_id, args["user_id"], [asset.id])]
         file = next(p for p in batch.messages[0].parts if p.type == "file")
@@ -402,7 +403,8 @@ async def test_accepted_asset_revoked_before_claim_never_becomes_a_text_only_exe
     monkeypatch.setattr("sandbox.assets.deliver_asset_ids", forbidden)
     lease = await reserve_run(original["execution_session_id"], args["user_id"])
     try:
-        batch = await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True, deliver_attachments=True)
+        batch = await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True)
+        assert await inbox.deliver_step_inputs(lease, batch, opens_turn=True) == ()
         assert batch.empty
         async with get_db_session() as db:
             assert (await db.get(AgentInboxItem, receipt["inbox_id"])).state == "canceled"

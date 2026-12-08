@@ -208,6 +208,14 @@ async def _balance(workspace_id: str, *, legacy_partner_weekly: bool = False) ->
         return Decimal(account.balance)
 
 
+async def _creative_team(workspace_id: str) -> bool:
+    from billing.creative_team import is_creative_team
+    from db.base import get_db_session
+
+    async with get_db_session() as db:
+        return await is_creative_team(db, workspace_id)
+
+
 async def assess(session_id: str, plan: dict | None = None) -> dict | None:
     """The plan beside the cap and the balance: what a caller needs before raising card 2.
 
@@ -247,7 +255,7 @@ async def assess(session_id: str, plan: dict | None = None) -> dict | None:
     available = None
     balance_sufficient = True
     shortfall = Decimal(0)
-    if billing_mode() == "enforce":
+    if billing_mode() == "enforce" and not await _creative_team(row.workspace_id):
         available = await _balance(row.workspace_id, legacy_partner_weekly=bool(getattr(row, "api_key_id", None)))
         available = available * public_ratio / active_ratio
         balance_sufficient = available >= total
@@ -328,7 +336,7 @@ async def gate_answer(session_id: str, questions: list, answers: list | None) ->
         return None
     ratio = video_ratio()
     total = Decimal(plan["total"]) * ratio / snapshot_ratio(plan)
-    if billing_mode() == "enforce":
+    if billing_mode() == "enforce" and not await _creative_team(row.workspace_id):
         available = await _balance(row.workspace_id, legacy_partner_weekly=bool(getattr(row, "api_key_id", None)))
         if available < total:
             display_ratio = ratio if getattr(row, "api_key_id", None) else ONE

@@ -6,6 +6,7 @@ import 'package:bossip_mobile/app/auth_redirect.dart';
 import 'package:bossip_mobile/app/chat_location.dart';
 import 'package:bossip_mobile/app/router.dart';
 import 'package:bossip_mobile/app/workspace_bootstrap.dart';
+import 'package:bossip_mobile/features/app_update/android_update.dart';
 import 'package:bossip_mobile/features/onboarding/state/onboarding_store.dart';
 import 'package:bossip_mobile/features/workspace/state/active_workspace_store.dart';
 import 'package:bossip_mobile/shared/api/auth_store.dart';
@@ -212,6 +213,62 @@ void main() {
   });
 
   group('app router', () {
+    testWidgets(
+      'first Android launch displays a detected update on the intro',
+      (tester) async {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        tester.view.physicalSize = const Size(430, 930);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        SharedPreferences.setMockInitialValues({'bossip:lang': 'zh-CN'});
+        final prefs = await SharedPreferences.getInstance();
+        final bundle = (await tester.runAsync(I18nBundle.load))!;
+        final updates = AndroidUpdateController(
+          prefs: prefs,
+          installedVersion: () async => '1.2.18+145',
+          fetchManifest: () async => {'version': '1.2.19', 'build': 146},
+        );
+        final container = ProviderContainer(
+          overrides: [
+            prefsProvider.overrideWithValue(prefs),
+            authProvider.overrideWith(() => _Auth(_signedOut)),
+            activeWorkspaceProvider.overrideWith(_Workspace.new),
+            i18nProvider.overrideWith(() => I18nController(bundle, prefs)),
+            androidUpdateProvider.overrideWith((_) => updates),
+          ],
+        );
+        addTearDown(container.dispose);
+        final router = container.read(routerProvider);
+        addTearDown(router.dispose);
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp.router(
+              theme: ThemeData(
+                extensions: [
+                  BossipTokens.resolve(
+                    BossipThemeName.default_,
+                    Brightness.light,
+                  ),
+                ],
+              ),
+              routerConfig: router,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(router.state.uri.path, '/intro');
+        expect(await updates.check(), (version: '1.2.19', build: 146));
+        await tester.pumpAndSettle();
+        expect(find.text('发现新版本'), findsOneWidget);
+        expect(find.textContaining('1.2.19'), findsOneWidget);
+      },
+      variant: const TargetPlatformVariant({TargetPlatform.android}),
+    );
+
     testWidgets('a cold launch restores only this account and workspace', (
       tester,
     ) async {

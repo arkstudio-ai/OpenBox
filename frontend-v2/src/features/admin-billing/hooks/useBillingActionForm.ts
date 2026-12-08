@@ -21,7 +21,7 @@ export function pendingBillingWrite(userId: string, workspaceId: string): Billin
     return value?.body?.request_key &&
       value.actorId === userId &&
       value.workspaceId === workspaceId &&
-      ["credits", "grant", "change", "cancel"].includes(value.kind)
+      ["credits", "grant", "change", "cancel", "creativeOn", "creativeOff"].includes(value.kind)
       ? value
       : null
   } catch {
@@ -89,6 +89,7 @@ export function useBillingActionForm({ detail, kind, term, pending, onDone }: Bi
         request_key: crypto.randomUUID(),
         reason: reason.trim(),
         ...(kind === "credits" ? { credits } : {}),
+        ...(kind === "creativeOn" || kind === "creativeOff" ? { enabled: kind === "creativeOn" } : {}),
         ...(kind === "grant" ? { plan_id: plan, cycle } : {}),
         ...(kind === "change"
           ? {

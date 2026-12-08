@@ -79,9 +79,11 @@ async def precheck_balance(workspace_id: str, *, legacy_partner_weekly: bool = F
         return
     async with get_db_session() as db:
         account = await lock_balance(db, workspace_id)
+        from billing.creative_team import is_creative_team
         from billing.subscriptions import ensure_period_allowance
         await ensure_period_allowance(db, account, now(), legacy_partner_weekly=legacy_partner_weekly)
-        await require_spendable_balance(db, account)
+        if not await is_creative_team(db, workspace_id):
+            await require_spendable_balance(db, account)
 
 
 async def require_spendable_balance(db: AsyncSession, account: CreditBalance) -> Decimal:
@@ -107,6 +109,8 @@ class UsageMeter:
     #: (tariff, tier name, tier) when the session bills against a partner tariff.
     partner: tuple | None = None
     meter: Meter = VIDEO
+    #: Creative team workspace: the event is priced and recorded, the balance is not debited.
+    unlimited: bool = False
 
     @property
     def expose_credits(self) -> bool:
@@ -155,10 +159,14 @@ class UsageMeter:
                 from billing.partner import quote_llm
                 preview = video_quote(quote_llm(*partner_pricing, {"input": 0, "output": 0},
                     platform=preview if preview.credits is not None else None), video_ratio(rates))
+            from billing.creative_team import is_creative_team
+            unlimited = await is_creative_team(db, workspace_id)
             if mode == "enforce":
                 if preview.credits is None:
                     raise BillingError("MODEL_UNPRICED", "This model has no verified credit price")
-                if meter == GPT:
+                if unlimited:
+                    pass
+                elif meter == GPT:
                     from billing.gpt_quota import require_gpt_start
                     # Refunding and GPT admission serialize the entitlement
                     # check and insertion of its pending usage receipt.
@@ -177,7 +185,7 @@ class UsageMeter:
                 tokens={}, total_tokens=0, credits=None, status="pending",
                 pricing=preview.snapshot, created_at=started))
         return cls(event_id, workspace_id, model_id, started, rates, mode,
-                   partner=partner_pricing, meter=meter)
+                   partner=partner_pricing, meter=meter, unlimited=unlimited)
 
     async def finish(self, usage: dict | None) -> Decimal | None:
         """Exactly one settlement, including cancellation after provider usage arrived.
@@ -208,7 +216,7 @@ class UsageMeter:
                 event = await db.get(UsageEvent, self.event_id)
                 self.finished = True
                 return event.credits
-            if status == "charged" and account is not None:
+            if status == "charged" and account is not None and not self.unlimited:
                 post_ledger(db, account, amount=-price.credits, kind="usage",
                             reference_id=settled_id, key=f"usage:{settled_id}", ratio=snapshot_ratio(price.snapshot))
         self.finished = True

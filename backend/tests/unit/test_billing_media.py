@@ -131,6 +131,7 @@ async def test_precheck_only_bites_in_enforce(monkeypatch):
     # Current three product tiers plus historical sale prices.
     ("wan3.0-video", "720p", 5, "6.00"), ("wan3.0-video", "480p", 5, "3.50"), ("wan3.0-video", "1080p", 4.5, "12.50"),
     ("ComfyUI-MiniMax-H3", "720p", 5, "2.25"),
+    ("Metaso-MiniMax-H3", "768p", 5, "1.25"),
     ("JusuanHub-MiniMax-H3", "768p", 5, "4.00"), ("JusuanHub-MiniMax-H3", "1080p", 5, "6.00"),
     # Seedance 2.0 / Fast were raised to the TokenHub cost line on 2026-10-10.
     ("doubao-seedance-2-0-260128", "720p", 15, "33.45"), ("doubao-seedance-2-0-fast-260128", "720p", 5, "9.00"), ("MiniMax-H3", "768p", 10, "2.50"), ("video-sd-720p-proⅠ", "720p", 12, "6.00"),

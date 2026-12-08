@@ -339,8 +339,7 @@ async def _fixed_template_timeline(raw: dict, ctx: ToolContext) -> Timeline:
 
     template = _fixed_template(ctx)
     jobs = await shot_jobs(ctx, template)
-    pending = [f"cut-{n}" for n in template.generation_slots
-               if n not in jobs or jobs[n][1].status != "completed" or not jobs[n][1].output_asset_id]
+    pending = [f"cut-{n}" for n in template.missing_completed_slots(jobs)]
     if pending:
         raise ComposeRefusal("Wait for the confirmed template slots before assembling: " + ", ".join(pending))
     hints = {shot.get("asset"): shot for shot in raw.get("shots", []) if isinstance(shot, dict)
@@ -1544,7 +1543,7 @@ VIDEO_COMPOSE_DESCRIPTION = """Compose a finished MP4 from shots you already own
 schema gives full timeline fields and examples. To edit a saved cut send only the requested changes: timeline={shot_trims?:[{shot,in_sec?,duration_sec?,volume?}], \
 caption_times?:[{caption,from_sec,to_sec}],remove_music?:bool}; numbers start at 1 on the current finished cut. \
 replace_music takes music.track_id. job_id selects an earlier cut. After submission await_ready() waits for this run’s cut. \
-For a confirmed fixed template, pass template_stage (final or master); omit the key, shot list and wait job ID. \
+For fixed templates use template_stage. \
 Use retry_delivery(job_id) after a watermark failure to reuse the render."""
 
 video_compose_tool = define_tool(

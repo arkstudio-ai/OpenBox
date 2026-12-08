@@ -14,7 +14,7 @@ from light.production_promotion import GUIDANCE as PROMOTION_GUIDANCE, Promotion
 from light.video_tiers import VideoTier
 from image.batch_policy import image_batch_limit
 from video.providers.comfyui import MODEL as COMFYUI_H3
-from video.providers.jusuanhub import MODEL as JUSUANHUB_H3
+from video.providers.jusuanhub import MODEL as JUSUANHUB_H3, MODELS as CLOUD_H3
 from video.storyboard_template import GALLERY_WISHES, promote_legacy_gallery_copy, recipe as gallery_recipe
 
 EntryId = Literal["video", "footage_edit", "menu", "poster"]
@@ -380,7 +380,7 @@ async def refresh_copy_check(session, action):
     return fresh.get("copy_fit") == "pending"
 
 
-def restrict_guided_tools(tools, session, action):
+def restrict_guided_tools(tools, session, action, *, fixed_stage: Literal["generate", "compose"] | None = None):
     from light.example_gate import can_answer_card, example_entry
 
     bound = {"light_remake", "light_wan_story", "light_gallery"}
@@ -423,6 +423,8 @@ def restrict_guided_tools(tools, session, action):
         if session.light_entry == "video" and fixed_template.for_form(session.light_production):
             # The bound skill and model-specific guidance are already in the request.
             allowed.discard("skill")
+            if fixed_stage == "generate":
+                allowed.discard("video_compose")
     else:
         return {name: tool for name, tool in tools.items() if tool.id not in bound}
     return {name: tool for name, tool in tools.items() if tool.id in allowed}
@@ -896,7 +898,7 @@ def render_prompt(entry: str, form: dict, job_prefix: str, existing: list[dict])
                 "Use frame roles for actual opening or ending stills. When the active model routing supports it, "
                 "submit these together with reference_video to preserve both composition and motion."
             )
-        elif (form.get("run") or {}).get("video_model") == JUSUANHUB_H3:
+        elif (form.get("run") or {}).get("video_model") in CLOUD_H3:
             task += (
                 " Follow the minimax-h3 skill. The selected cloud tier uses fixed aspect ratios, 5–15 seconds, and a native audio track. "
                 "Use 9:16 for portraits. For wordless shots use no_speech=true and keep ambience. "
@@ -983,7 +985,7 @@ def render_prompt(entry: str, form: dict, job_prefix: str, existing: list[dict])
             if (form.get("run") or {}).get("creative_motion"):
                 tools += ", video_generate"
                 model = (form.get("run") or {}).get("video_model")
-                ratio = "9:16" if model in {COMFYUI_H3, JUSUANHUB_H3} else "adaptive"
+                ratio = "9:16" if model == COMFYUI_H3 or model in CLOUD_H3 else "adaptive"
                 task += (
                     "When animation improves a cut, animate one graphic with video_generate. "
                     "Use the selected video tier: omit model/resolution, set duration=5, "

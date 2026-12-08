@@ -11,7 +11,9 @@ const release = {
 
 describe("public Android release metadata", () => {
   it("accepts release information without allowing a manifest to supply an arbitrary download URL", () => {
-    expect(parseAndroidRelease({ ...release, url: "https://example.com/other.apk" })).toEqual(release)
+    // A manifest from before signed APKs names no format: it is the zip package.
+    expect(parseAndroidRelease({ ...release, url: "https://example.com/other.apk" })).toEqual({ ...release, format: "zip" })
+    expect(parseAndroidRelease({ ...release, format: "apk" })).toEqual({ ...release, format: "apk" })
   })
 
   it.each([
@@ -20,6 +22,7 @@ describe("public Android release metadata", () => {
     { bytes: -10 },
     { publishedAt: "unknown" },
     { sha256: "missing" },
+    { format: "exe" },
   ])("rejects invalid metadata %o", (invalid) => {
     expect(() => parseAndroidRelease({ ...release, ...invalid })).toThrow("Invalid Android release metadata")
   })

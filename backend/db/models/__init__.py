@@ -42,7 +42,7 @@ from db.models.image_gen_cache import ImageGenCache
 from db.models.workspace import Workspace, WorkspaceMember, WorkspaceInvitation
 from db.models.internal_task import InternalTaskState
 from db.models.billing import CreditBalance, CreditLedger, UsageEvent, PaymentOrder, PaymentOrderRequest, BillingSubscription, PricingRule
-from db.models.billing import BillingRefund
+from db.models.billing import BillingRefund, CreativeTeamWorkspace
 from db.models.reseller import (
     Reseller, ResellerMember, ResellerCustomer, ResellerCustomerReport, ResellerCoupon, ResellerCouponRedemption,
     ResellerCommission, ResellerStatement, ResellerStatementLine,

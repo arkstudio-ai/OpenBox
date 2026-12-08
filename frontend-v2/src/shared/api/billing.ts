@@ -9,11 +9,14 @@ export interface CreditBalance {
   balance: string
   mode: "off" | "shadow" | "enforce"
   gpt_quota?: GptQuota
+  /** Creative team workspace: usage is recorded, nothing is limited or debited. */
+  unlimited?: boolean
 }
 
 export interface GptQuota {
   used_percent: number
   reset_at: string | null
+  unlimited?: boolean
 }
 
 export interface BillingSummary {

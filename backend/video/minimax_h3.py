@@ -8,7 +8,7 @@ from video.providers.router import VideoRequestError
 
 SKILL = "minimax-h3"
 DIRECTORY = Path(__file__).resolve().parents[1] / ".openbox" / "skills" / SKILL
-CHANNELS = {"JusuanHub-MiniMax-H3": "cloud", "ComfyUI-MiniMax-H3": "comfyui"}
+CHANNELS = {"JusuanHub-MiniMax-H3": "cloud", "Metaso-MiniMax-H3": "cloud", "ComfyUI-MiniMax-H3": "comfyui"}
 _DIALOGUE = re.compile(r"<d>\s*\[[A-Za-z][A-Za-z -]*\]\s*((?:[^<>]|<scenetrans>|<cutoff>)+?)\s*</d>")
 _BOUNDARY = re.compile(r"<(?:scenetrans|cutoff)>")
 _OLD_LANGUAGE = re.compile(r'(^\s*|\bintegrated_multimodal_description:\s*)Language of all visible copy and any spoken lines: ("(?:[^"\\]|\\.)*")\.[ \t]*')

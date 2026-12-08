@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from math import ceil
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from db.models.video_job import VideoJob
@@ -35,6 +35,10 @@ class FixedTemplate:
 
     def compose_key(self, stage: str) -> str:
         return f"{self.prefix}:{stage}"
+
+    def missing_completed_slots(self, jobs: dict[int, tuple[int, VideoJob]]) -> list[int]:
+        return [slot for slot in self.generation_slots
+                if slot not in jobs or jobs[slot][1].status != "completed" or not jobs[slot][1].output_asset_id]
 
     def minimum_take_duration(self, number: int) -> int:
         start, end = self.spans[number - 1]
@@ -79,15 +83,25 @@ def for_form(form: dict | None) -> FixedTemplate | None:
 
 async def shot_jobs(ctx: ToolContext, template: FixedTemplate) -> dict[int, tuple[int, VideoJob]]:
     """Latest attempt for each exact slot of this user's current render."""
+    await ctx.assert_run_current()
+    return await _shot_jobs(ctx.user_id, ctx.session_id, template)
+
+
+async def tool_stage(template: FixedTemplate, *, user_id: str, session_id: str) -> Literal["generate", "compose"]:
+    """Use saved jobs to make the same tool choice on a new or resumed turn."""
+    jobs = await _shot_jobs(user_id, session_id, template)
+    return "generate" if template.missing_completed_slots(jobs) else "compose"
+
+
+async def _shot_jobs(user_id: str, session_id: str, template: FixedTemplate) -> dict[int, tuple[int, VideoJob]]:
     from sqlalchemy import select
     from db.base import get_db_session
     from db.models.video_job import VideoJob
 
     prefix = template.prefix + ":shot"
-    await ctx.assert_run_current()
     async with get_db_session() as db:
         jobs = (await db.scalars(select(VideoJob).where(
-            VideoJob.user_id == ctx.user_id, VideoJob.session_id == ctx.session_id,
+            VideoJob.user_id == user_id, VideoJob.session_id == session_id,
             VideoJob.kind == "segment", VideoJob.idempotency_key.startswith(prefix, autoescape=True),
         ))).all()
     latest = {}

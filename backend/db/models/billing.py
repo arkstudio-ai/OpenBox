@@ -215,6 +215,14 @@ class PaymentOrderRequest(Base):
     order_id: Mapped[str] = mapped_column(String(64), ForeignKey("payment_orders.id"), nullable=False)
 
 
+class CreativeTeamWorkspace(Base):
+    """A workspace an operator marked as creative team: its usage is metered but never limited or debited."""
+    __tablename__ = "creative_team_workspaces"
+    workspace_id: Mapped[str] = mapped_column(String(64), ForeignKey("workspaces.id"), primary_key=True)
+    granted_by: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class BillingSubscription(Base):
     __tablename__ = "billing_subscriptions"
     # Paid terms keep their order ID as the primary key for existing consumers.

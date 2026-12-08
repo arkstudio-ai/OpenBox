@@ -105,6 +105,41 @@ def test_an_unavailable_model_cannot_be_substituted(tier_config):
     assert error.value.code == "LIGHT_VIDEO_TIER_UNAVAILABLE"
 
 
+def test_the_low_tier_prefers_the_metaso_route_when_it_is_declared(monkeypatch, tier_config):
+    from api.metadata import _model_tiers
+    from video.providers.jusuanhub import METASO_MODEL, result_url
+    from video.providers.router import VideoRequestError
+    from video.minimax_h3 import guidance
+
+    data = tier_config.model_dump()
+    data["model_tiers"]["product_video"] = True
+    cloud = {"channel": "jusuanhub", "provider": "test", "supports_first_last_frame": True, "ratios": ["9:16", "16:9"]}
+    data["video_generation"]["models"].extend([
+        {"id": video_tiers.COMFYUI_H3, "channel": "comfyui", "provider": "test",
+         "resolutions": ["480p", "720p"], "supports_first_last_frame": True},
+        {"id": video_tiers.JUSUANHUB_H3, "resolutions": ["768p", "1080p"], **cloud},
+        {"id": METASO_MODEL, "resolutions": ["768p"], **cloud},
+    ])
+    config = OpenBoxConfig.model_validate(data)
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    low = _model_tiers(config)["video"][0]
+    assert (low["label"], low["model"], low["resolution"]) == ("省钱档", METASO_MODEL, "768p")
+    assert low["qualities"] == {"768p": "standard", "1080p": "hd"} and low["prices"] == {"768p": "75", "1080p": "360"}
+    assert low["models_by_resolution"] == {"1080p": video_tiers.JUSUANHUB_H3}
+    assert video_tiers.COMFYUI_H3 in config.video_generation.hidden_models
+    assert video_tiers.resolve_tier("low", config=config) == (METASO_MODEL, "768p")
+    assert video_tiers.resolve_tier("low", "1080p", config=config) == (video_tiers.JUSUANHUB_H3, "1080p")
+    assert video_tiers.saved_selection(config, {}, video_tiers.COMFYUI_H3, "720p") == ("fast", "768p")
+    assert 'channel="cloud"' in guidance(METASO_MODEL)
+
+    base = "https://metaso.cn/api/minimax"
+    served = "https://files.metaso.cn/api/minimax/v2/video_generation/1/content?sig=x"
+    assert result_url({"content": {"url": served}}, base) == served
+    for url in ("https://evilmetaso.cn/a.mp4", "http://files.metaso.cn/a.mp4", "https://files.metaso.cn:8443/a.mp4"):
+        with pytest.raises(VideoRequestError):
+            result_url({"content": {"url": url}}, base)
+
+
 def test_product_choices_are_shared_by_chat_and_guided_entries(monkeypatch, tier_config):
     from api.metadata import _model_tiers, _video_models
     from api.v1.quality import resolve_quality

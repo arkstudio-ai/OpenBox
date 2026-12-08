@@ -799,6 +799,8 @@ _READINESS_SCHEMA: dict[str, frozenset[str]] = {
         "purchase_baseline", "created_at", "updated_at",
     }),
     "credit_balances": frozenset({"workspace_id", "meter", "balance", "updated_at"}),
+    # Every model call asks whether its workspace is a creative team.
+    "creative_team_workspaces": frozenset({"workspace_id", "granted_by", "created_at"}),
     "usage_events": frozenset({"id", "workspace_id", "meter", "message_id", "tokens", "credits", "media_admitted_at", "credits_per_cny", "status", "pricing"}),
     "credit_ledger": frozenset({"id", "workspace_id", "meter", "idempotency_key", "amount", "balance_after", "credits_per_cny"}),
     "payment_orders": frozenset({

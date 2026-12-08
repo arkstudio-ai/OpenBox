@@ -3,7 +3,7 @@ import type { CreditBalance, GptQuota } from "@/shared/api/billing"
 import { cn } from "@/shared/lib/cn"
 
 export function gptQuotaExhausted(quota: GptQuota | undefined, mode: CreditBalance["mode"] | undefined) {
-  return mode === "enforce" && !!quota && quota.used_percent >= 100
+  return mode === "enforce" && !!quota && !quota.unlimited && quota.used_percent >= 100
     && (quota.reset_at == null || Date.parse(quota.reset_at) > Date.now())
 }
 
@@ -14,6 +14,8 @@ export function GptQuotaStatus({ quota, mode, compact = false }: {
 }) {
   const { t, i18n } = useTranslation("billing")
   if (!quota || !Number.isFinite(quota.used_percent)) return null
+  if (quota.unlimited)
+    return <div className={cn("text-n700", compact ? "text-2xs leading-snug" : "text-sm")}>{t("quota.unlimited")}</div>
   const percent = Math.max(0, Math.min(100, quota.used_percent))
   const resets = quota.reset_at == null ? NaN : Date.parse(quota.reset_at)
   const date = Number.isFinite(resets) ? new Intl.DateTimeFormat(i18n.resolvedLanguage, {

@@ -1,9 +1,9 @@
-import { Download } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Link } from "react-router"
 
 import { AuthShell } from "@/features/auth"
 import { useAuthStore } from "@/shared/api/auth-store"
+import { AndroidDownloadButton } from "@/routes/landing/AndroidDownloadButton"
 import { useAndroidRelease } from "@/routes/landing/useAndroidRelease"
 import { inWeChat, onApplePhone } from "@/shared/lib/device"
 import { paths } from "@/shared/router/paths"
@@ -16,7 +16,7 @@ export default function GetAppRoute() {
   const { t } = useTranslation("landing")
   const account = useAuthStore((s) => s.user?.username)
   const signedIn = useAuthStore((s) => s.isAuthenticated)
-  const { release, href } = useAndroidRelease()
+  const { release, metadata } = useAndroidRelease()
   const apple = onApplePhone()
 
   return (
@@ -33,13 +33,12 @@ export default function GetAppRoute() {
         )}
         {apple ? (
           <p className="text-n700 text-sm">{t("getApp.apple")}</p>
-        ) : href ? (
+        ) : metadata ? (
           <>
-            <a href={href} className={primary}>
-              <Download size={18} aria-hidden />
-              {t("download.button")}
-            </a>
-            <p className="text-n600 text-xs">{t("download.install")}</p>
+            <AndroidDownloadButton metadata={metadata} className={primary} />
+            <p className="text-n600 text-xs">
+              {t(metadata.format === "apk" ? "download.install" : "download.installArchive")}
+            </p>
           </>
         ) : release.isError ? (
           <div role="status" className="flex flex-col gap-2 text-sm">

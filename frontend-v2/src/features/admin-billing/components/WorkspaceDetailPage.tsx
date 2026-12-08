@@ -90,6 +90,13 @@ export function WorkspaceDetailPage({ workspaceId }: { workspaceId: string }) {
               >
                 {t("actions.grant")}
               </button>
+              <button
+                type="button"
+                onClick={() => openAction(detail.data.creative_team ? "creativeOff" : "creativeOn")}
+                className="border-hair text-ink rounded-full border px-4 py-2 text-sm"
+              >
+                {t(detail.data.creative_team ? "actions.creativeOff" : "actions.creativeOn")}
+              </button>
             </div>
           )}
           <WorkspaceTerms detail={detail.data} onAction={allowed ? openAction : undefined} />

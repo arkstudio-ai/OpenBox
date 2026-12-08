@@ -326,6 +326,9 @@ async def voice_credit_room(workspace_id: str, *, db=None) -> Decimal | None:
     async with (get_db_session() if db is None else nullcontext(db)) as session:
         account = await lock_balance(session, workspace_id)
         await ensure_period_allowance(session, account, datetime.now(timezone.utc))
+        from billing.creative_team import is_creative_team
+        if await is_creative_team(session, workspace_id):
+            return None
         return await require_spendable_balance(session, account) / video_ratio()
 
 
@@ -355,6 +358,7 @@ async def precheck_compose_in_tx(db, session_id: str | None) -> None:
     if billing_mode() != "enforce":
         return
     from db.models.session import Session
+    from billing.creative_team import is_creative_team
     from billing.subscriptions import ensure_period_allowance
 
     session = await db.get(Session, session_id or "")
@@ -362,7 +366,8 @@ async def precheck_compose_in_tx(db, session_id: str | None) -> None:
         raise BillingError("BILLING_SESSION_REQUIRED", "A billable session is required")
     account = await lock_balance(db, session.workspace_id)
     await ensure_period_allowance(db, account, datetime.now(timezone.utc), legacy_partner_weekly=bool(session.api_key_id))
-    await require_spendable_balance(db, account)
+    if not await is_creative_team(db, session.workspace_id):
+        await require_spendable_balance(db, account)
 
 
 #: How long an unsettled job keeps holding credits. Generation and compose
@@ -529,6 +534,10 @@ async def check_room_locked(db, account, step, credits, exclude_job_id=None, *, 
     from billing.subscriptions import ensure_period_allowance
     await ensure_period_allowance(db, account, datetime.now(timezone.utc), legacy_partner_weekly=legacy_partner_weekly)
     need = Decimal(credits) if credits is not None and credits > 0 else Decimal(0)
+    from billing.creative_team import is_creative_team
+    if await is_creative_team(db, account.workspace_id):
+        # A creative team is metered at normal prices but never refused for room.
+        return
     from billing.refunds import held_video_credits
 
     balance = account.balance - await held_video_credits(db, account.workspace_id)
@@ -783,7 +792,8 @@ async def settle_locked(db, account, *, key: str, workspace_id: str, user_id: st
     else:
         event = UsageEvent(**values)
         db.add(event)
-        if status == "charged":
+        from billing.creative_team import is_creative_team
+        if status == "charged" and not await is_creative_team(db, workspace_id):
             post_ledger(db, account, amount=-price.credits, kind="usage", reference_id=event.id,
                         key=f"usage:{event.id}", ratio=snapshot_ratio(price.snapshot))
     return price.credits if status in ("charged", "shadow") else None

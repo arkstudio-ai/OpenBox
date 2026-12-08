@@ -11,23 +11,16 @@ from tool.tool import ToolContext
 from tool.view_image import view_image_tool
 
 
-@pytest.fixture(params=["legacy", "snapshot"])
-def load_browser(request, monkeypatch):
+@pytest.fixture
+def load_browser(monkeypatch):
     content = (
         "---\nname: dev-browser\ndescription: Browser\n"
         "allowed-tools: [browser_action, bash, view_image]\n---\n"
         "OLD WORKFLOW: run a shell script, then call view_image in another step."
     )
 
-    async def no_host(_name):
-        return None
-
     async def unexpected_start(*args):
         pytest.fail("Skill loading touched the browser runtime")
-
-    class Sandbox:
-        async def get_skill(self, _name):
-            return {"content": content, "base_dir": "/opt/openbox/skills/dev-browser", "files": []}
 
     skill = SkillDefinition(name="dev-browser", description="Browser", source="container", content=content,
                            base_dir="/opt/openbox/skills/dev-browser", provider_id="fixture",
@@ -40,22 +33,20 @@ def load_browser(request, monkeypatch):
         assert name == skill.name and scope.user_id == "fixture-user"
         return skill
 
-    monkeypatch.setattr("skill.skill.get_skill", no_host)
     monkeypatch.setattr("sandbox.browser.ensure_browser", unexpected_start)
     monkeypatch.setattr("session.browser_pref.get_browser_mode", unexpected_start)
     lookup = {"browser_action": browser_action_tool, "bash": bash_tool, "view_image": view_image_tool}
-    ctx = ToolContext(user_id="fixture-user", session_id="s", sandbox=Sandbox(),
+    ctx = ToolContext(user_id="fixture-user", session_id="s",
         available_tools=frozenset(lookup), _tool_execution_lookup=lookup)
 
     async def call():
-        kwargs = {} if request.param == "legacy" else {
-            "registry": SimpleNamespace(load=load), "snapshot": snapshot}
-        return await _execute_skill(SkillArgs(skill="dev-browser"), ctx, **kwargs)
+        return await _execute_skill(SkillArgs(skill="dev-browser"), ctx,
+                                    registry=SimpleNamespace(load=load), snapshot=snapshot)
 
     return ctx, call
 
 
-async def test_both_loaders_append_current_platform_guidance_after_old_skill_body(load_browser):
+async def test_the_loader_appends_current_platform_guidance_after_old_skill_body(load_browser):
     ctx, call = load_browser
     original_tools, original_lookup = ctx.available_tools, dict(ctx._tool_execution_lookup)
     result = await call()

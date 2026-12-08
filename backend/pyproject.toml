@@ -64,6 +64,8 @@ test = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
     "aiosqlite>=0.20.0",
+    # tests/unit/test_skill_install_safety.py loads container/action_server.py, which imports it.
+    "psutil>=6.0.0",
 ]
 
 [tool.hatch.build.targets.wheel]

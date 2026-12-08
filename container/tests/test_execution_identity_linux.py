@@ -243,6 +243,11 @@ class ExecutionIdentityLinuxTests(unittest.TestCase):
                 self.assertEqual(file.stat().st_uid, self.account.pw_uid)
                 read = await client.post("/read_file", headers=self.headers, json={"path": str(file), "offset": 1, "limit": 1})
                 self.assertEqual(read.json()["content"], "     2\t测试beta")
+                text = await client.post("/read_text", headers=self.headers, json={"path": str(file)})
+                self.assertEqual(text.json()["content"], "alpha\n测试beta")
+                private = await client.post("/read_text", headers=self.headers,
+                    json={"path": os.environ["PRIVATE_FIXTURE"]})
+                self.assertEqual(private.status_code, 403, private.text)
                 listing = await client.post("/list_files", headers=self.headers, json={"path": str(self.work)})
                 self.assertIn(file.name, {entry["name"] for entry in listing.json()["entries"]})
                 glob = await client.post("/glob", headers=self.headers, json={"path": str(self.work), "pattern": "file-*.txt"})

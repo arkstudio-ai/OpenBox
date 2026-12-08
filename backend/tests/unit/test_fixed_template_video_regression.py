@@ -302,7 +302,11 @@ async def test_music_search_reports_upstream_failure(render, monkeypatch, error,
     assert 'fallback' in result.output
 
 
-def test_fixed_template_replaces_single_clip_guidance(render):
+async def test_fixed_template_replaces_single_clip_guidance(render):
+    from agent.extensions import project_history
+    from agent.loop import _to_llm_messages
+    from models.message import MessageWithParts, ToolPartData, ToolStatus
+
     ctx, form = render
     session = SimpleNamespace(light_entry='video', light_production=form)
     instruction = production_form.turn_instruction(session, 'render')
@@ -311,3 +315,31 @@ def test_fixed_template_replaces_single_clip_guidance(render):
     available = {tool: SimpleNamespace(id=tool) for tool in ['skill', 'video_generate', 'video_compose']}
     assert production_form.restrict_guided_tools(available, session, 'render').keys() == {'video_generate', 'video_compose'}
     assert plan_of(ctx).minimum_take_duration(7) == 6
+
+    part = ToolPartData(id='part_skill', tool='skill', call_id='call_skill', status=ToolStatus.COMPLETED,
+                        input={'skill': 'light-video'}, output='Make a single 15-second clip')
+    history = [MessageWithParts(id='msg_video', session_id=ctx.session_id, role='assistant', parts=[part])]
+    ordinary = _to_llm_messages(await project_history(history, ctx=ToolContext(session_id=ctx.session_id)))
+    fixed = _to_llm_messages(await project_history(history, ctx=ctx))
+    assert ordinary[-1]['content'] == 'Make a single 15-second clip'
+    assert 'Use the current fixed-template skill' in fixed[-1]['content']
+    assert fixed[-1]['tool_call_id'] == ordinary[-1]['tool_call_id']
+    assert history[0].parts[0].output == 'Make a single 15-second clip'
+
+
+def test_a_failed_shot_batch_replays_its_full_receipt():
+    from agent.loop import _to_llm_messages
+    from agent.tools.result_metadata import persisted_tool_metadata
+    from models.message import MessageWithParts, ToolPartData, ToolStatus
+
+    receipt = 'Shot 3 failed: the provider refused the reference. Shots 1-2 are ready; retry shot 3 only. ' * 4
+    metadata = persisted_tool_metadata({'error': True, 'failure_code': 'video_shot_failed', 'preserve_output': True})
+    assert metadata['preserve_output'] is True
+
+    def replay(metadata):
+        part = ToolPartData(id='part_shots', tool='video_generate', call_id='call_shots', status=ToolStatus.ERROR,
+                            input={}, output=receipt, error=receipt, metadata=metadata)
+        return _to_llm_messages([MessageWithParts(id='msg', session_id='s', role='assistant', parts=[part])])[-1]['content']
+
+    assert replay(metadata) == receipt
+    assert replay({'error': True}).startswith('[Error]') and len(replay({'error': True})) < len(receipt)

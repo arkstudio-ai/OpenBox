@@ -99,3 +99,56 @@ async def shot_jobs(ctx: ToolContext, template: FixedTemplate) -> dict[int, tupl
             if slot in template.generation_slots and (slot not in latest or attempt > latest[slot][0]):
                 latest[slot] = (attempt, job)
     return {slot: latest[slot] for slot in template.generation_slots if slot in latest}
+
+
+SINGLE_CLIP_NOTE = "The single-clip instructions apply to the previous topic. Use the current fixed-template skill."
+
+
+class SingleClipSkillProjection:
+    """A fixed-template render replays the earlier single-clip skill as a pointer to the current one.
+
+    The render carries the fixed-template-video skill in its instruction; the
+    light-video skill a previous topic loaded would otherwise ask for one
+    15-second clip in the same request. Saved history is unchanged.
+    (``agent.extensions.HistoryProjection``, registered by ``LightPromptPlugin``.)
+    """
+
+    name = "light.fixed_template_skill"
+
+    def needs_refresh(self, messages) -> bool:
+        return False
+
+    async def project(self, messages, *, ctx=None, session_id=None, user_id=None, for_compaction=False):
+        from agent.extensions import plugin_state
+
+        if ctx is None or for_compaction or not plugin_state(ctx, "video.fixed_template"):
+            return messages
+        return [_with_pointer(message) for message in messages]
+
+
+def _field(part, key):
+    return part.get(key) if isinstance(part, dict) else getattr(part, key, None)
+
+
+def _single_clip_skill(part) -> bool:
+    return (_field(part, "type") == "tool" and (_field(part, "canonical_tool_id") or _field(part, "tool")) == "skill"
+            and (_field(part, "input") or {}).get("skill") == "light-video")
+
+
+def _pointer(part):
+    if isinstance(part, dict):
+        state = part.get("state")
+        return {**part, "output": SINGLE_CLIP_NOTE,
+                **({"state": {**state, "output": SINGLE_CLIP_NOTE}} if isinstance(state, dict) else {})}
+    update = {"output": SINGLE_CLIP_NOTE}
+    if hasattr(part.state, "output"):
+        update["state"] = part.state.model_copy(update={"output": SINGLE_CLIP_NOTE})
+    return part.model_copy(update=update)
+
+
+def _with_pointer(message):
+    parts = list(message.parts or [])
+    if not any(_single_clip_skill(part) for part in parts):
+        return message
+    return message.model_copy(update={"parts": [_pointer(part) if _single_clip_skill(part) else part
+                                                for part in parts]})

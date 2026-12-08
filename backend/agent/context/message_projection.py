@@ -238,7 +238,8 @@ def _project_native_replay(
                 for key, value in tool_input.items()
             }
             if tool_status == "error":
-                if isinstance(tool_metadata, dict) and tool_metadata.get("validation_failed"):
+                if isinstance(tool_metadata, dict) and (tool_metadata.get("validation_failed")
+                                                        or tool_metadata.get("preserve_output")):
                     replay_output = tool_output or tool_error or "Unknown validation error"
                 else:
                     replay_output = f"[Error] {(tool_error or 'Unknown error')[:200]}"
@@ -351,7 +352,7 @@ def _project_assistant(
                 if tool_status == "error":
                     if (
                         isinstance(tool_metadata, dict)
-                        and tool_metadata.get("validation_failed")
+                        and (tool_metadata.get("validation_failed") or tool_metadata.get("preserve_output"))
                     ):
                         # Validation tools return a structured repair
                         # recipe.  Truncating it like an exception is

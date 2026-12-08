@@ -1,7 +1,10 @@
 """Apply Patch tool: structured multi-file patches."""
+import re
+from dataclasses import dataclass
+
 from pydantic import BaseModel, Field
 
-from agent.execution_space import remove_file
+from agent.execution_space import file_modification_time, remove_file
 
 from tool.framework.tool import ToolResult, ToolContext, define_tool
 
@@ -10,8 +13,51 @@ class ApplyPatchArgs(BaseModel):
     patch: str = Field(description="The patch content in structured format")
 
 
+@dataclass(frozen=True)
+class Hunk:
+    """One block of an update: its optional @@ line, then (" " | "-" | "+", text) lines in file order."""
+    anchor: str | None
+    lines: tuple[tuple[str, str], ...]
+
+
+# "@@ -12,7 +12,8 @@ def run():": a unified diff header. Hunks are placed by
+# their lines, not by these numbers.
+_RANGE_HEADER = re.compile(r"-\d+(?:,\d+)? \+\d+(?:,\d+)? @@ ?(.*)")
+
+
+def _parse_hunks(path: str, body: list[str]) -> list[Hunk]:
+    blocks: list[tuple[str | None, list[tuple[str, str]]]] = []
+    for line in body:
+        if line.startswith("@@"):
+            header = line[2:].strip()
+            numbered = _RANGE_HEADER.fullmatch(header)
+            blocks.append(((numbered.group(1).strip() if numbered else header) or None, []))
+            continue
+        if not blocks:
+            blocks.append((None, []))
+        kind = line[:1]
+        # Context lines carry a leading space; a line without any prefix is context as written.
+        blocks[-1][1].append((kind, line[1:]) if kind in ("+", "-", " ") else (" ", line))
+    hunks = []
+    for anchor, lines in blocks:
+        while lines and lines[-1] == (" ", ""):
+            lines.pop()  # Blank lines before the next file header.
+        if anchor is None and not lines:
+            continue
+        if all(kind == " " for kind, _ in lines):
+            raise ValueError(f"Update File {path}: every hunk needs a line starting with + or -")
+        hunks.append(Hunk(anchor, tuple(lines)))
+    if not hunks:
+        raise ValueError(f"Update File {path} has no changes")
+    return hunks
+
+
 def parse_patch(patch: str) -> list[dict]:
-    """Share the complete target set between authorization and execution."""
+    """Share the complete target set between authorization and execution.
+
+    Hunks are parsed here too, so a malformed update is refused before any
+    path probe or approval.
+    """
     if not isinstance(patch, str):
         raise ValueError("Patch must be text")
     lines = patch.strip().splitlines()
@@ -21,23 +67,24 @@ def parse_patch(patch: str) -> list[dict]:
     current_op = None
     current_content = []
 
+    def finish():
+        if current_op:
+            current_op["content"] = "\n".join(current_content)
+            if current_op["type"] == "update":
+                current_op["hunks"] = _parse_hunks(current_op["path"], current_content)
+            operations.append(current_op)
+
     for line in lines[1:-1]:
         if line.startswith("*** Update File: "):
-            if current_op:
-                current_op["content"] = "\n".join(current_content)
-                operations.append(current_op)
+            finish()
             current_op = {"type": "update", "path": line[17:].strip()}
             current_content = []
         elif line.startswith("*** Add File: "):
-            if current_op:
-                current_op["content"] = "\n".join(current_content)
-                operations.append(current_op)
+            finish()
             current_op = {"type": "add", "path": line[14:].strip()}
             current_content = []
         elif line.startswith("*** Delete File: "):
-            if current_op:
-                current_op["content"] = "\n".join(current_content)
-                operations.append(current_op)
+            finish()
             operations.append({"type": "delete", "path": line[17:].strip(), "content": ""})
             current_op = None
             current_content = []
@@ -48,12 +95,13 @@ def parse_patch(patch: str) -> list[dict]:
         else:
             current_content.append(line)
 
-    if current_op:
-        current_op["content"] = "\n".join(current_content)
-        operations.append(current_op)
+    finish()
     if not operations or any(not op["path"] or "\x00" in op["path"] for op in operations):
         raise ValueError("Patch requires non-empty file paths")
     return operations
+
+
+_DONE = {"add": "Added", "update": "Updated", "delete": "Deleted"}
 
 
 async def execute(args: ApplyPatchArgs, ctx: ToolContext) -> ToolResult:
@@ -65,101 +113,123 @@ async def execute(args: ApplyPatchArgs, ctx: ToolContext) -> ToolResult:
         return ToolResult(title="Invalid patch", output=str(exc), metadata={"error": True})
 
     from trajectory.files import captures_files, record_file_change
-    from tool.builtin.edit import _strip_line_numbers
+    from tool.builtin.edit import join_newlines, read_editable_text, recorded_text, split_newlines
     files = ctx.files
-    results = []
-    errors = 0
+    # Every target and hunk is checked before any file is written. A later
+    # operation on the same path sees what the earlier ones leave there.
+    simulated: dict[str, str | None] = {}  # None: deleted by this patch
+    planned = []
     for op in operations:
-        before = after = None
+        path = op["path"]
         try:
+            before = simulated.get(path)
             if op["type"] == "add":
-                content = "\n".join(
-                    l[1:] if l.startswith("+") else l
-                    for l in op["content"].split("\n")
-                    if not l.startswith("-")
-                )
-                await files.write_file(op["path"], content)
-                after = content
-                results.append(f"Added {op['path']}")
+                after = "\n".join(l[1:] if l.startswith("+") else l
+                                  for l in op["content"].split("\n") if not l.startswith("-"))
+            elif path in simulated and before is None:
+                raise FileNotFoundError("deleted earlier in this patch")
             elif op["type"] == "delete":
-                if captures_files(ctx):
-                    try:
-                        # An absent path is an answer, not an uncertain request.
-                        previous = await files.read_file_if_exists(op["path"], offset=0, limit=100000)
-                        before = _strip_line_numbers(previous) if previous is not None else None
-                    except Exception:
-                        pass
-                await remove_file(files, op["path"])
-                results.append(f"Deleted {op['path']}")
-            elif op["type"] == "update":
-                # Read current file
-                raw = await files.read_file(op["path"], offset=0, limit=100000)
-                # Strip line numbers
-                file_lines = []
-                for l in raw.split("\n"):
-                    tab_idx = l.find("\t")
-                    file_lines.append(l[tab_idx + 1:] if tab_idx >= 0 else l)
-                current = "\n".join(file_lines)
-                before = current
+                if path not in simulated:
+                    if await file_modification_time(files, path, workdir=ctx.workdir) is None:
+                        raise FileNotFoundError("file not found")
+                    before = await recorded_text(files, path) if captures_files(ctx) else None
+                after = None
+            else:
+                if path not in simulated:
+                    before = await read_editable_text(files, path)
+                current, newline = split_newlines(before)
+                after = join_newlines(apply_hunks(current, op["hunks"]), newline)
+        except Exception as exc:
+            return ToolResult(
+                title="Patch not applied",
+                output=f"{op['type'].title()} File {path}: {exc}\nNo file was changed.",
+                metadata={"error": True, "failed_files": 1},
+            )
+        simulated[path] = after
+        planned.append((op, before, after))
 
-                # Apply patch hunks
-                new_content = _apply_patch_hunks(current, op["content"])
-                await files.write_file(op["path"], new_content)
-                after = new_content
-                results.append(f"Updated {op['path']}")
-            await record_file_change(ctx, op["path"], operation=op["type"], before=before, after=after)
-        except Exception as e:
-            errors += 1
-            results.append(f"Error on {op['path']}: {e}")
+    results = []
+    for op, before, after in planned:
+        path = op["path"]
+        try:
+            if op["type"] == "delete":
+                await remove_file(files, path)
+            else:
+                await files.write_file(path, after)
+        except Exception as exc:
+            changed = "\n".join(results) or "none"
+            return ToolResult(
+                title=f"Error writing {path}",
+                output=f"Error writing {path}: {exc}\nChanged before the error: {changed}",
+                metadata={"error": True, "failed_files": 1},
+            )
+        await record_file_change(ctx, path, operation=op["type"], before=before, after=after)
+        results.append(f"{_DONE[op['type']]} {path}")
 
     return ToolResult(
         title=f"Applied patch ({len(operations)} files)",
         output="\n".join(results),
-        metadata={"error": bool(errors), "failed_files": errors},
+        metadata={"error": False, "failed_files": 0},
     )
 
 
-def _apply_patch_hunks(content: str, patch_text: str) -> str:
-    """Apply patch hunks to file content."""
+def _seek(lines: list[str], pattern: list[str], start: int) -> list[int]:
+    """Where ``pattern`` begins at or after ``start``: exact lines first, then ignoring trailing,
+    then surrounding whitespace (as Codex's apply_patch matches)."""
+    for normalize in (None, str.rstrip, str.strip):
+        view = lines if normalize is None else [normalize(line) for line in lines]
+        wanted = pattern if normalize is None else [normalize(line) for line in pattern]
+        found = [i for i in range(start, len(view) - len(wanted) + 1)
+                 if view[i] == wanted[0] and view[i:i + len(wanted)] == wanted]
+        if found:
+            return found
+    return []
+
+
+def apply_hunks(content: str, hunks: list[Hunk]) -> str:
+    """Apply hunks in file order; a hunk that does not match the file raises ValueError."""
     lines = content.split("\n")
-    patch_lines = patch_text.split("\n")
-    result = list(lines)
-
-    # Simple approach: find context, apply changes
-    i = 0
-    offset = 0
-    while i < len(patch_lines):
-        line = patch_lines[i]
-        if line.startswith("@@@"):
-            i += 1
+    cursor = 0
+    for number, hunk in enumerate(hunks, 1):
+        after_previous = " after the previous hunk" if number > 1 else ""
+        start = cursor
+        if hunk.anchor is not None:
+            found = _seek(lines, [hunk.anchor], cursor)
+            if not found:
+                raise ValueError(f"hunk {number}: the @@ line {hunk.anchor!r} is not in the file{after_previous}")
+            start = found[0]
+        old = [text for kind, text in hunk.lines if kind != "+"]
+        if not old:
+            # Only added lines: after the @@ line, else at the end (before the final newline).
+            at = start + 1 if hunk.anchor is not None else len(lines) - 1 if lines[-1] == "" else len(lines)
+            added = [text for _, text in hunk.lines]
+            lines[at:at] = added
+            cursor = at + len(added)
             continue
-        elif line.startswith("-"):
-            # Remove line - find it in result
-            to_remove = line[1:]
-            for j in range(max(0, offset), len(result)):
-                if result[j].rstrip() == to_remove.rstrip():
-                    result.pop(j)
-                    offset = j
-                    break
-        elif line.startswith("+"):
-            # Add line
-            to_add = line[1:]
-            result.insert(offset, to_add)
-            offset += 1
-        else:
-            # Context line - advance offset
-            for j in range(max(0, offset), len(result)):
-                if result[j].rstrip() == line.rstrip():
-                    offset = j + 1
-                    break
-        i += 1
-
-    return "\n".join(result)
+        found = _seek(lines, old, start)
+        if not found:
+            raise ValueError(f"hunk {number}: its context and - lines are not in the file{after_previous} "
+                             f"(first line {old[0]!r}). Read the file again and copy those lines exactly.")
+        if hunk.anchor is None and len(found) > 1:
+            raise ValueError(f"hunk {number}: its context and - lines match {len(found)} places. Add context "
+                             "lines, or start the hunk with an @@ line naming the function or class above it.")
+        at = end = found[0]
+        replacement = []
+        for kind, text in hunk.lines:
+            if kind == "+":
+                replacement.append(text)
+                continue
+            if kind == " ":
+                replacement.append(lines[end])  # The file's own line, also when matched loosely.
+            end += 1
+        lines[at:end] = replacement
+        cursor = at + len(replacement)
+    return "\n".join(lines)
 
 
 APPLY_PATCH_DESCRIPTION = """\
 Apply a structured patch to create, update, or delete multiple files in order.
-If an operation fails, inspect the reported results before retrying: earlier files may have changed.
+Every file and hunk is checked before anything is written: if one does not apply, no file is changed.
 
 Your patch language is a stripped-down, file-oriented diff format:
 
@@ -170,7 +240,9 @@ Your patch language is a stripped-down, file-oriented diff format:
 Each operation starts with one of three headers:
 - *** Add File: <path> — create a new file. Every line is prefixed with +
 - *** Delete File: <path> — remove an existing file
-- *** Update File: <path> — patch an existing file in place
+- *** Update File: <path> — patch an existing text file in place
+
+An update holds one or more hunks. A hunk lists, in file order, unchanged context lines (prefixed with a space), removed lines (prefixed with -) and added lines (prefixed with +). Start a hunk with @@, optionally followed by a line of the file above the change, such as its function or class line. Hunks apply in order. A hunk must match exactly one place after the previous hunk; after an @@ line, the first match below that line is used.
 
 Example patch:
 
@@ -179,15 +251,15 @@ Example patch:
 +Hello world
 *** Update File: src/app.py
 @@ def greet():
--print("Hi")
-+print("Hello, world!")
+-    print("Hi")
++    print("Hello, world!")
 *** Delete File: obsolete.txt
 *** End Patch
 
 Important:
 - You must include a header with your intended action (Add/Delete/Update)
 - You must prefix new lines with `+` even when creating a new file
-- For updates, include enough context lines (without +/- prefix) to locate the change uniquely"""
+- For updates, copy context and - lines exactly from the file and include enough of them to locate the change uniquely"""
 
 apply_patch_tool = define_tool(
     "apply_patch",

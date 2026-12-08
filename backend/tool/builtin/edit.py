@@ -23,17 +23,33 @@ from tool.framework.tool import ToolResult, ToolContext, define_tool
 Replacer = Generator[str, None, None]
 
 
-def _strip_line_numbers(raw: str) -> str:
-    """Strip line number prefixes from read_file output."""
-    lines = raw.split("\n")
-    content_lines = []
-    for line in lines:
-        tab_idx = line.find("\t")
-        if tab_idx >= 0:
-            content_lines.append(line[tab_idx + 1:])
-        else:
-            content_lines.append(line)
-    return "\n".join(content_lines)
+# ─── Exact text shared by edit, multiedit, apply_patch and write ───
+
+async def read_editable_text(files, path: str) -> str:
+    """The file's exact text (``FileSystem.read_text``); a file with NUL bytes is binary and refused."""
+    text = await files.read_text(path)
+    if "\x00" in text:
+        raise ValueError(f"{path} is a binary file and cannot be edited as text")
+    return text
+
+
+async def recorded_text(files, path: str) -> str | None:
+    """The exact text for a recorded file change; None when the file has none to give."""
+    try:
+        return await files.read_text(path)
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def split_newlines(text: str) -> tuple[str, str]:
+    """LF text to match against and the line ending to write back: a CRLF file stays CRLF."""
+    if "\r\n" in text and text.count("\r\n") == text.count("\n"):
+        return text.replace("\r\n", "\n"), "\r\n"
+    return text, "\n"
+
+
+def join_newlines(text: str, newline: str) -> str:
+    return text if newline == "\n" else text.replace("\r\n", "\n").replace("\n", newline)
 
 
 # ─── Levenshtein distance for BlockAnchorReplacer ───
@@ -374,14 +390,10 @@ async def execute(args: EditArgs, ctx: ToolContext) -> ToolResult:
         )
 
     try:
-        raw_content = await files.read_file(
-            execution_path,
-            offset=0,
-            limit=100000,
-        )
-        content = _strip_line_numbers(raw_content)
+        original = await read_editable_text(files, execution_path)
     except Exception as e:
         return ToolResult(title=f"Error reading {args.file_path}", output=str(e), metadata={"error": True})
+    content, newline = split_newlines(original)
 
     try:
         new_content = replace(content, args.old_string, args.new_string, args.replace_all)
@@ -393,6 +405,7 @@ async def execute(args: EditArgs, ctx: ToolContext) -> ToolResult:
         )
 
     count = content.count(args.old_string) or 1 if args.replace_all else 1
+    new_content = join_newlines(new_content, newline)
 
     try:
         await files.write_file(execution_path, new_content)
@@ -400,7 +413,7 @@ async def execute(args: EditArgs, ctx: ToolContext) -> ToolResult:
         return ToolResult(title=f"Error writing {args.file_path}", output=str(e), metadata={"error": True})
 
     from trajectory.files import captures_files, record_file_change
-    await record_file_change(ctx, args.file_path, operation="edit", before=content, after=new_content)
+    await record_file_change(ctx, args.file_path, operation="edit", before=original, after=new_content)
 
     output = f"{stale_warning}Replaced {count} occurrence(s)"
 
@@ -417,8 +430,8 @@ async def execute(args: EditArgs, ctx: ToolContext) -> ToolResult:
         pass
 
     if formatter and captures_files(ctx):
-        after = _strip_line_numbers(await files.read_file(execution_path, offset=0, limit=100000))
-        if after != new_content:
+        after = await recorded_text(files, execution_path)
+        if after is not None and after != new_content:
             await record_file_change(ctx, args.file_path, operation="format", before=new_content, after=after)
 
     # F5: LSP diagnostics (best-effort)
@@ -445,7 +458,7 @@ EDIT_DESCRIPTION = """\
 Performs exact string replacements in files.
 
 Usage:
-- You must use your Read tool at least once in the conversation before editing. This tool will error if you attempt an edit without reading the file.
+- Read the file with your Read tool before editing it, so that old_string matches its current content. If the file changed since your last read, the edit is still applied and the result warns you to re-read it.
 - When editing text from Read tool output, ensure you preserve the exact indentation (tabs/spaces) as it appears AFTER the line number prefix. The line number prefix format is: line number + tab. Everything after that tab is the actual file content to match. Never include any part of the line number prefix in the old_string or new_string.
 - ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.
 - Only use emojis if the user explicitly requests it. Avoid adding emojis to files unless asked.

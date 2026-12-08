@@ -200,13 +200,13 @@ async def test_write_with_file_capture_reads_previous_version_without_blocking_n
     ctx, sent, respond = standalone
 
     async def files(request):
-        if request.url.path == "/read_file":
+        if request.url.path == "/read_text":
             await respond(request)  # Confirms SQL submitting before the read.
             if previous == "missing":
                 return httpx.Response(404, json={"detail": "File not found: /workspace/new.txt"})
             if previous == "unreadable":
                 return httpx.Response(500, json={"detail": "fixture failure"})
-            return httpx.Response(200, json={"content": "     1\told"})
+            return httpx.Response(200, json={"content": "old"})
         return await respond(request)
 
     ctx.sandbox._transport = httpx.MockTransport(files)
@@ -219,11 +219,11 @@ async def test_write_with_file_capture_reads_previous_version_without_blocking_n
         # A genuine failure still latches: the write is refused, never sent,
         # and the call's effect stays unknown rather than succeeded.
         assert result.metadata["error"] and result.metadata["resource_outcome"] == "outcome_unknown"
-        assert paths == ["/read_file"] and row.state == "outcome_unknown"
+        assert paths == ["/read_text"] and row.state == "outcome_unknown"
         assert not file_capture
         return
     assert not result.metadata.get("error"), result.output
-    assert paths[:2] == ["/read_file", "/write_file"] and row.state == "succeeded"
+    assert paths[:2] == ["/read_text", "/write_file"] and row.state == "succeeded"
     change, = file_capture
     assert change["before"] == (None if previous == "missing" else "old") and change["after"] == "new"
 

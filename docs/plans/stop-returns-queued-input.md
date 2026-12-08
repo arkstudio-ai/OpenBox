@@ -27,7 +27,7 @@
 
 - 按停止后，排队消息的气泡消失。它们的文字、选中的技能和附件按发送顺序合并进输入框，排在用户正在输入的文字之前，以换行分隔。
 - 下一次发送只包含输入框里的内容。
-- 已被认领的输入仍归正在运行的那一代，由原有中断流程收尾。模型下一回合会看到「[上一回合已被用户主动中断]」。
+- 已被认领的输入仍归正在运行的那一代，不取消也不退回。停止的维护代际把它按 `aborted` 结算，未完成的回复和悬空的工具卡片一并收成中止（`settle_stopped_generation`，见 [v2 审查修复](v2-review-fixes.md)缺陷 1）；维护代际没能结算时，由孤儿扫描在领取过期后结算。模型下一回合会看到「[上一回合已被用户主动中断]」。
 
 保留的行为：
 
@@ -99,6 +99,7 @@ Inbox 认领与唤醒查询里的 `AgentInboxItem.outcome.is_(None)`，以及 `a
 | 同步发送 | `POST …/message` 等待中被停止 | 返回 409，内容随停止响应退回 | 同文件 `test_a_synchronous_send_canceled_by_stop_is_refused` |
 | 遗留暂停行 | 库中有 `outcome="paused"` 的接受行 | 不被认领、不算待处理工作；按停止后被取消并退回 | 同文件 `test_stop_cancels_and_returns_input_parked_by_an_earlier_v2_build` |
 | 已认领输入 | 当前一代已认领一条输入，另有一条排队，按停止 | 只退回排队的一条，已认领的不被取消 | 同文件 `test_stop_leaves_claimed_input_with_the_run_it_belongs_to` |
+| 流式中途停止 | 回复正在流式输出或工具正在执行时按停止；助理主会话随后再发一条 | 已认领的输入以 `aborted` 结算，回复收成 `aborted`，工具卡片关闭；同步发送返回这条回复；主会话的下一条被认领并回答 | [`test_stop_settles_stopped_generation.py`](../../backend/tests/unit/test_stop_settles_stopped_generation.py)、`test_assistant_queue.py::test_stop_mid_reply_leaves_no_claim_that_blocks_the_next_main_turn` |
 | v1 发送 | 库中有遗留暂停行时通过 v1 发送 | 只绑定新消息的额度上限，遗留行不被唤醒 | `test_v1_routes.py::test_api_message_keeps_legacy_paused_input_and_binds_only_the_new_cap` |
 | Web | 输入框已有文字时收到退回内容 | 退回文字排在前面，技能取并集，附件追加；乐观气泡移除 | `returned-input.test.ts`、`session-stop.test.tsx`、`Composer.skills.test.tsx` |
 | Web 离开页面 | 停止返回前已离开页面 | 退回内容按会话保存，回到该会话时写入一次，再次打开不重复；相同内容重发会得到新标识 | `session-stop.test.tsx`、`ChatRoute.attachments.test.tsx` |

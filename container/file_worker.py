@@ -21,7 +21,8 @@ PROTOCOL = "unprivileged_files_v1"
 CHUNK = 64 * 1024
 TIMEOUT = 180
 _HEADER_LIMIT = 64 * 1024
-_FILE_ROUTES = {"/upload", "/download", "/list_files", "/write_file", "/read_file", "/glob", "/grep", "/skills", "/kill"}
+_FILE_ROUTES = {"/upload", "/download", "/list_files", "/write_file", "/read_file", "/read_text", "/glob", "/grep",
+                "/skills", "/kill"}
 _RESPONSE_HEADERS = {"content-type", "content-length", "content-disposition", "etag", "cache-control"}
 _INTERNAL_OPERATIONS = {"skill_projection", "skill_initialize"}
 _JSON_LIMIT = 8 * 1024 * 1024

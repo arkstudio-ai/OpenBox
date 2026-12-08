@@ -321,6 +321,7 @@ async def test_revert_reports_the_restore_and_never_waits_on_recording(state, re
     monkeypatch.setattr("sandbox.sandbox_manager.get_client", AsyncMock(return_value=None))
     monkeypatch.setattr(revert.snapshot, "track", AsyncMock(return_value="snap-now"))
     restore = AsyncMock(return_value=True)
+    monkeypatch.setattr(revert.snapshot, "save_revert_point", AsyncMock(return_value=True))
     monkeypatch.setattr(revert.snapshot, "restore", restore)
 
     assert await revert.revert_to_message("s1", prompt.id, user_id="u1")

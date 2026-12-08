@@ -129,9 +129,6 @@ _INTERFACES: dict[str, _Interface] = {
         ("resumes_through_inbox", ("queue_resume_locked",), "the kernel queues the answered turn's resume through it"),
     )),
     "answer extra": _Interface("AnswerExtra", ("name",), ("check", "prepare", "same", "continuation")),
-    "approval interaction": _Interface("ApprovalInteraction", ("name",), optional=(
-        "register", "take_reply", "refuse_reply", "consume", "application_failed", "close"),
-        pairs=(("register", ("consume",), "a request it binds waits on consume for its decision"),)),
     "session kind": _Interface("SessionKindPolicy", (
         "kind", "bound_agent", "owner_only", "defaults", "deletable", "forkable", "fixed_project", "uses_sandbox",
         "auto_title", "turn_budget", "rolling_summary", "protects_current_input", "interruption_note_opens_turn",

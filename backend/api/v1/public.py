@@ -211,8 +211,12 @@ def turn_parts(parts: list[dict], checkpoints: dict[str, Any], presign: Presign 
             out.append(_native_question(part))
         elif kind == "tool":
             question_id = (part.get("metadata") or {}).get("question_id")
+            checkpoint = checkpoints.get(question_id) if question_id else None
+            if (getattr(checkpoint, "continuation", None) or {}).get("kind") == "approval":
+                # Tool approvals are not open to partners (docs/plans/durable-approvals.md, 已定).
+                continue
             if question_id and question_id not in native_questions:
-                out.append(_question_from_checkpoint(part, checkpoints.get(question_id)))
+                out.append(_question_from_checkpoint(part, checkpoint))
         elif kind == "file":
             item = _file_part(part, presign)
             if item is None:

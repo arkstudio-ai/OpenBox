@@ -34,25 +34,19 @@ class QuestionNotices:
 
 
 class TurnNotices:
-    """「任务完成」/「任务失败」 once a run's end of the question runtime committed, and a
-    permission request waiting for approval, its notice withdrawn when the wait ends.
+    """「任务完成」/「任务失败」 once a run's end of the question runtime committed.
 
-    Each in its own transaction: a notice that fails is logged by the kernel and
-    never turns the finished turn into a failed one, nor stops the wait.
+    In its own transaction: a notice that fails is logged by the kernel and
+    never turns the finished turn into a failed one. An approval card's notice
+    is a question's (``QuestionNotices``).
     """
 
     name = "notifications.turns"
 
     async def observe(self, fact):
-        from agent.extensions import ApprovalResolved, ApprovalWaiting, RunFinished
+        from agent.extensions import RunFinished
         if isinstance(fact, RunFinished):
             await self._run_finished(fact.ticket, failed=fact.failed)
-        elif isinstance(fact, ApprovalWaiting):
-            from notifications.events import permission_waiting
-            await permission_waiting(fact.request, fact.ticket)
-        elif isinstance(fact, ApprovalResolved):
-            from notifications.events import permission_resolved
-            await permission_resolved(fact.request_id, fact.user_id)
 
     @staticmethod
     async def _run_finished(ticket, *, failed):

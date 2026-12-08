@@ -303,11 +303,7 @@ async def _handle_client_message(user_id: str, user_role: str, msg: dict):
     """Process a message received from the client via WebSocket."""
     msg_type = msg.get("type")
 
-    if msg_type == "permission.reply":
-        from permission import permission as perm_mod
-        await perm_mod.reply(msg.get("id", ""), msg.get("action", "reject"), msg.get("message"), user_id=user_id)
-
-    elif msg_type == "question.reply":
+    if msg_type == "question.reply":
         from question import question as q_mod
         await q_mod.reply(msg.get("id", ""), msg.get("answers", []), user_id=user_id)
 

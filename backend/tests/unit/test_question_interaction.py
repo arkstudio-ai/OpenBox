@@ -12,17 +12,15 @@ from tests.unit.test_durable_questions import checkpoint, read, state  # noqa: F
 
 def _shape(registry):
     return ([item.name for item in registry.question_interactions], [item.name for item in registry.answer_extras],
-            [item.name for item in registry.run_participants],
-            [item.name for item in registry.approval_interactions])
+            [item.name for item in registry.run_participants])
 
 
 def test_the_entry_point_the_tests_and_the_eval_register_the_same_interactions(kernel_extensions):
     from tests.manual.agent_behavior_eval import eval_extensions
     expected = (["assistant.requests", "video.review_quote", "notifications.questions"], ["placement_project_name"],
                 # One RunParticipant interface: the driver's reservation hooks (outcomes) come first.
-                # The run and approval notices observe (TurnHook.observe).
-                ["assistant.control", "assistant.report_stop"],
-                ["assistant.permission_requests"])
+                # The run notices observe (TurnHook.observe).
+                ["assistant.control", "assistant.report_stop"])
     assert _shape(main._build_kernel_extensions(None)) == expected
     assert _shape(kernel_extensions) == expected
     assert _shape(eval_extensions()) == expected

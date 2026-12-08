@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta
-from typing import Any
 
 from sqlalchemy import select
 
@@ -196,7 +195,10 @@ async def _file_locked(db, session, execution, ticket, *, tool: str, args: dict,
     live_only = not direct or bool(session.parent_id) or session.kind == "cron"
     now = runtime.now()
     deadline = now + timedelta(seconds=LIVE_DEADLINE_SECONDS)
+    from agent.recording import current
     from question.question import DraftAnswer, record_checkpoint
+    # The call's trajectory identity, for the facts of an answer applied after its run died.
+    trace = current()
     row = QuestionCheckpoint(
         id=generate_id(), session_id=session.id, user_id=session.user_id, generation=execution.generation,
         message_id=message_id if direct else None, part_id=part.id if direct else None, status="pending",
@@ -204,7 +206,8 @@ async def _file_locked(db, session, execution, ticket, *, tool: str, args: dict,
         draft=[DraftAnswer().model_dump(exclude_none=True)], draft_revision=0,
         continuation={"kind": KIND, "checks": checks, "project_id": project_id,
                       "execution_space_kind": execution_space_kind, "run_id": ticket.run_id,
-                      "live_deadline": deadline.isoformat(), "live_only": live_only},
+                      "live_deadline": deadline.isoformat(), "live_only": live_only,
+                      "trace_context": trace.to_dict() if trace is not None else None},
         applied=False, created_at=now, updated_at=now, expires_at=None,
     )
     db.add(row)
@@ -392,9 +395,10 @@ async def apply_locked(db, session, row, metadata: dict) -> dict:
             runtime.after_commit(db, lambda: rules.remember_grant(user_id, granted, *scope))
         result = {"title": ALLOWED_TITLE, "output": ALWAYS_OUTPUT if action == ALWAYS else ALLOWED_OUTPUT,
                   "metadata": {**metadata, "permission": action}}
-    request = _request(row)
+    request, saved = _request(row), row.continuation.get("trace_context")
     runtime.after_commit(db, lambda: rules._trace_permission(request, "permission.resolved", {
-        "decision": action, "source_kind": "user", "status": "denied" if action == REJECT else "completed"}))
+        "decision": action, "source_kind": "user", "status": "denied" if action == REJECT else "completed"},
+        saved=saved))
     return result
 
 
@@ -460,5 +464,12 @@ async def settle_turn_locked(db, session, execution) -> bool:
     if cancelled and not any(row.status in ("answered", "rejected") and not row.applied for row in rows):
         # The answer ``resolve_locked`` scheduled went with its card.
         await _settle_outbox_locked(db, execution)
-    runtime.after_commit(db, lambda: runtime.publish_invalidated(cancelled))
+    ended = [(_request(row), row.continuation.get("trace_context")) for row in cancelled]
+
+    def announce():
+        runtime.publish_invalidated(cancelled)
+        for request, saved in ended:
+            rules._trace_permission(request, "permission.expired", {"status": "cancelled", "reason": "run_ended"},
+                                    saved=saved)
+    runtime.after_commit(db, announce)
     return True

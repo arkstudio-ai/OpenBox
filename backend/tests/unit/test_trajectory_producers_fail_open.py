@@ -65,24 +65,28 @@ async def test_chat_writes_commit(state, failing_emitter):
 
 
 async def test_permission_decisions_proceed(state, failing_emitter, monkeypatch):
+    from agent.hooks import ToolHooks
     from permission import permission as permissions
     from permission.permission import Rule
-    monkeypatch.setattr(permissions, "_pending", {})
+    from question import approvals
+    from tests.support import runs
+    from tests.unit.test_durable_approvals import answer, call, card, context
     monkeypatch.setattr(permissions, "_approved", {})
-    monkeypatch.setattr(permissions, "_get_redis_client", lambda: None)
-    monkeypatch.setattr(permissions, "_push_waiting", AsyncMock())
-    monkeypatch.setattr(permissions, "_push_resolved", AsyncMock())
-    asked = asyncio.Event()
-    monkeypatch.setattr("permission.permission.bus.publish",
-                        lambda kind, _data: asked.set() if kind == permissions.PERMISSION_ASKED else None)
+    monkeypatch.setattr(approvals, "POLL_SECONDS", 0.02)
+    ticket = await runs.start_run("s1", "u1")
+    await call("c1")
     with bind(TraceContext("u1", "s1", call_id="call-1")):
-        await permissions.ask("s1", "bash", ["ls"], config_rules=[Rule(permission="bash", pattern="*", action="allow")],
-                              user_id="u1")
-        waiting = asyncio.create_task(permissions.ask("s1", "bash", ["deploy"], user_id="u1"))
-    await asyncio.wait_for(asked.wait(), timeout=2)
-    [request_id] = list(permissions._pending)
-    await permissions.reply(request_id, "once", user_id="u1")
-    await asyncio.wait_for(waiting, timeout=2)
+        await permissions.check("s1", "bash", ["ls"], config_rules=[Rule(permission="bash", pattern="*", action="allow")],
+                                user_id="u1")
+        token = runtime.current_run.set(ticket)
+        try:
+            waiting = asyncio.create_task(ToolHooks(
+                session_id="s1", user_id="u1", config_rules=[Rule(permission="bash", pattern="*", action="ask")],
+            ).authorize_tool("bash", {"command": "deploy"}, ctx=context("c1")))
+        finally:
+            runtime.current_run.reset(token)
+    await answer(await card(waiting), approvals.ONCE)
+    assert await asyncio.wait_for(waiting, timeout=5) is None
 
 
 async def test_job_updates_commit(state, failing_emitter):

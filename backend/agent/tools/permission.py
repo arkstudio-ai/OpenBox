@@ -216,7 +216,7 @@ class ToolPermissionPolicy:
             asks = []
             for permission_name, patterns in checks:
                 try:
-                    await perm_mod.ask(
+                    await perm_mod.check(
                         session_id=self.session_id,
                         permission=permission_name,
                         patterns=patterns,
@@ -228,7 +228,6 @@ class ToolPermissionPolicy:
                         user_id=self.user_id,
                         project_id=project_id,
                         execution_space_kind=space_kind,
-                        allow_prompt=False,
                     )
                 except perm_mod.PermissionApprovalRequiredError:
                     asks.append({"permission": permission_name, "patterns": list(patterns),
@@ -252,12 +251,6 @@ class ToolPermissionPolicy:
             return ToolResult(
                 title="Permission denied",
                 output=f"Permission denied for tool '{tool_id}'. This tool is restricted in the current agent mode.",
-                metadata={"blocked": True},
-            )
-        except perm_mod.PermissionCorrectedError as e:
-            return ToolResult(
-                title="Permission rejected with feedback",
-                output=f"The user rejected with feedback: {e.feedback}",
                 metadata={"blocked": True},
             )
         except perm_mod.PermissionRejectedError:

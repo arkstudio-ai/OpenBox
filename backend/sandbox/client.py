@@ -424,6 +424,12 @@ class SandboxClient:
         """The same tenant identity sent to the current Action Server."""
         return self._headers.get(USER_SCOPE_HEADER, "")
 
+    @property
+    def bounded_snapshots(self) -> bool:
+        """Snapshots of this space keep code only (snapshot/storage.py) while the managed cache runs."""
+        from sandbox.managed_cache import enabled
+        return enabled()
+
     @staticmethod
     def _header_value(value: str, limit: int = 120) -> str:
         """Bound request metadata to visible ASCII safe for HTTP headers."""

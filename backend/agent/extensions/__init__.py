@@ -59,6 +59,10 @@ from .runs import (
     refusal_of, refused, require_handled_claims, require_unheld, require_unheld_locked,
     run_recovery_hooks, run_stopping,
 )
+from .spaces import (
+    execution_space_refusal, finish_execution_space, open_execution_space, prepare_execution_space,
+    release_execution_space, transfer_assets,
+)
 from .sessions import (
     agent_session_kind, evidence_kinds, guard_history_part, owner_only_kinds, reaction_reasons,
     reserved_agents, reserved_tools, session_created_locked, session_kind, suggestion_context,

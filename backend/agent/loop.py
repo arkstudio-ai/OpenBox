@@ -300,7 +300,7 @@ class _Run:
         "run_message_ids", "suggestion_target", "main_budget", "ctx",
         "budget_context", "context_runs", "run_finished",
         # first set in _start_run
-        "session", "kind_policy", "inherited_authority", "run_fence", "sandbox_manager",
+        "session", "kind_policy", "inherited_authority", "run_fence",
         "sandbox_error", "sandbox", "sandbox_directory_prepared", "remote_catalogue_requested",
         "step", "follow_through_nudge", "last_assistant_msg",
         "last_finished", "config", "device_locales",
@@ -577,15 +577,8 @@ async def _start_run(r: _Run) -> bool:
     )
 
     latency_phase("runtime_acquire")
-    # Get sandbox client
-    from sandbox import sandbox_manager
-    r.sandbox_manager = sandbox_manager
-    from sandbox.entitlement import (
-        SandboxSubscriptionRequired, require_sandbox_subscription, subscription_sandbox_enabled,
-    )
-    from sandbox.wuying_desktop_service import DesktopNotReady, unsettled_pool_state
-    from sandbox.privacy import PrivateRuntimeUnavailable
     from agent.effect_ledger import EffectLedgerError
+    from agent.extensions import execution_space_refusal, open_execution_space
     if await hold_of(r.session_id, r.user_id, HoldPoint.RUN_START) is not None:
         r.abort.set()
     r.sandbox_error = None
@@ -593,35 +586,19 @@ async def _start_run(r: _Run) -> bool:
         if r.abort.is_set() or not r.kind_policy.uses_sandbox:
             r.sandbox = None
         else:
-            if subscription_sandbox_enabled():
-                await require_sandbox_subscription(r.session.workspace_id)
-            r.sandbox = await sandbox_manager.get_client(r.session_id, user_id=r.user_id, prepare=False)
-            if r.sandbox is not None and getattr(r.sandbox, "desktop_id", ""):
-                # A pooled desktop still finishing its claim answers on
-                # its channel but admits no tools yet; talk without it.
-                unsettled = await unsettled_pool_state(r.sandbox.desktop_id)
-                if unsettled is not None:
-                    r.sandbox = None
-                    r.sandbox_error = {"code": "DESKTOP_NOT_READY", "state": unsettled,
-                        "detail": "无影云正在完成分配。普通对话可继续，桌面就绪后请重试执行。"}
-    except SandboxSubscriptionRequired as exc:
-        r.sandbox = None
-        r.sandbox_error = exc.payload
-    except DesktopNotReady as exc:
-        r.sandbox = None
-        r.sandbox_error = {"code": "DESKTOP_NOT_READY", "state": exc.payload.get("state"),
-            "detail": "无影云正在准备或暂不可用。普通对话可继续，sandbox 准备好后请重试执行。"}
-    except PrivateRuntimeUnavailable as exc:
-        r.sandbox = None
-        r.sandbox_error = exc.payload
+            r.sandbox = await open_execution_space(r.session_id, r.user_id, run=r.session)
     except Exception as exc:
+        r.sandbox = None
+        unavailable = execution_space_refusal(exc)
+        if unavailable is not None:
+            r.sandbox_error = dict(unavailable.evidence)
         # A refused resource preparation (a held control, an unconfirmed
         # preparation) leaves pure conversation available.
-        if not isinstance(exc, EffectLedgerError) and refused(exc) is None:
+        elif isinstance(exc, EffectLedgerError) or refused(exc) is not None:
+            r.sandbox_error = {"code": "RESOURCE_PREPARATION_UNAVAILABLE",
+                "detail": "桌面控制权已变化，或准备操作结果尚未确认。请检查当前桌面状态后再发起新的执行。"}
+        else:
             raise
-        r.sandbox = None
-        r.sandbox_error = {"code": "RESOURCE_PREPARATION_UNAVAILABLE",
-            "detail": "桌面控制权已变化，或准备操作结果尚未确认。请检查当前桌面状态后再发起新的执行。"}
     # A scoped catalogue remains available during pure conversation. The
     # working directory and snapshots are prepared before actual tools.
 
@@ -1693,7 +1670,8 @@ async def _prepare_step_runtime(r: _Run):
     # Directory initialization retains its lease/resource checks;
     # a revoked route cannot be replaced under an existing step.
     if not r.sandbox_directory_prepared:
-        await r.sandbox_manager.ensure_session_dir(r.sandbox, r.session_id)
+        from agent.extensions import prepare_execution_space
+        await prepare_execution_space(r.sandbox, r.session_id)
         r.sandbox_directory_prepared = True
     r.step_start.snapshot = await snapshot.track(r.session_id, r.sandbox)
     await save_part(r.step_start, user_id=r.user_id, run_fence=r.run_fence)
@@ -2420,8 +2398,8 @@ async def _finalize_run(r: _Run):
     run_aborted = r.abort.is_set() and not (r.main_budget is not None and r.main_budget.error)
     if outcome == "succeeded" and not r.failed and not run_aborted and last_finish == "stop":
         try:
-            from sandbox.managed_cache import release_completed
-            await release_completed(r.sandbox)
+            from agent.extensions import finish_execution_space
+            await finish_execution_space(r.sandbox)
         except Exception as cache_error:
             # Retain pins on uncertainty; recovery may prove completion
             # later. Never turn a failed cleanup into data loss.

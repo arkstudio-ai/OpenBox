@@ -99,8 +99,8 @@ _INTERFACES: dict[str, _Interface] = {
                                         optional=("tools", "asked")),
     "answer interpreter": _Interface("AnswerInterpreter", ("name", "order"), ("interpret_locked",)),
     "card kind": _Interface("question.cards.CardKind", ("kind", "voice_label", "apply")),
-    "execution space": _Interface("agent.execution_space.ExecutionSpace", ("name",), ("files", "processes"),
-                                  optional=("kind",)),
+    "execution space": _Interface("agent.execution_space.ExecutionSpaceProvider", ("name",), (
+        "open", "refusal", "prepare", "finish", "transfer", "release", "files", "processes"), optional=("kind",)),
     "context source": _Interface("ContextSource", ("name",), optional=(
         "open_run", "claimed", "isolated", "operation", "guard", "project", "needs_refresh"), pairs=(
         ("claimed", ("open_run",), "only a source that contributes gets a head start"),

@@ -96,6 +96,28 @@ async def _store(session_id: str) -> Store:
     return Store(gitdir=f"{SNAPSHOT_ROOT}/{slug}", workdir=project_directory(slug))
 
 
+async def _open_space(session_id: str, user_id: str | None, what: str):
+    """The session's execution space for a caller that has none at hand, or None (logged).
+
+    Whose space this is has to be said, not assumed. Falling back to a
+    default user here could acquire — or create — a container belonging to
+    someone else. A snapshot is best effort; skipping one is strictly better
+    than touching the wrong space.
+    """
+    from agent.extensions import open_execution_space
+    try:
+        if not user_id:
+            log.warning("No sandbox and no user_id for snapshot; skipping")
+            raise RuntimeError("snapshot needs an owner to acquire a sandbox")
+        space = await open_execution_space(session_id, user_id)
+        if space is None:
+            raise RuntimeError("no execution space is registered")
+        return space
+    except Exception as e:
+        log.warning(f"Cannot get sandbox for {what}: {e}")
+        return None
+
+
 async def _ensure_store(sandbox, store: Store) -> bool:
     """Create the store and its exclude file. Idempotent."""
     cache_key = (getattr(sandbox, "desktop_id", None) or getattr(sandbox, "base_url", None) or id(sandbox), store.gitdir)
@@ -139,20 +161,8 @@ async def track(session_id: str, sandbox=None, user_id: str | None = None) -> st
     Returns a snapshot ID (git tree hash) or None on failure.
     Requires a SandboxClient instance to execute git commands inside the sandbox.
     """
-    if sandbox is None:
-        try:
-            from sandbox import sandbox_manager
-            # Whose sandbox this is has to be said, not assumed. Falling back
-            # to a default user here could acquire — or create — a container
-            # belonging to someone else. A snapshot is best effort; skipping
-            # one is strictly better than touching the wrong sandbox.
-            if not user_id:
-                log.warning("No sandbox and no user_id for snapshot; skipping")
-                raise RuntimeError("snapshot needs an owner to acquire a sandbox")
-            sandbox = await sandbox_manager.get_client(session_id, user_id=user_id)
-        except Exception as e:
-            log.warning(f"Cannot get sandbox for snapshot: {e}")
-            return None
+    if sandbox is None and (sandbox := await _open_space(session_id, user_id, "snapshot")) is None:
+        return None
 
     store = await _store(session_id)
     try:
@@ -178,10 +188,11 @@ async def _write_tree_locked(sandbox, store: Store) -> str | None:
     # from, and skipping the commit keeps the store free of a history
     # nobody reads. Keep both commands in one remote request: a tunnel
     # can spend seconds establishing a new connection. && preserves
-    # the rule that failed staging must not produce a snapshot.
-    from sandbox.managed_cache import enabled as managed_cache_enabled
+    # the rule that failed staging must not produce a snapshot. A space
+    # whose storage is managed (``bounded_snapshots``, the sandbox's managed
+    # cache) keeps bounded code-only snapshots.
     from snapshot.storage import command as managed_snapshot_command
-    script = (managed_snapshot_command(store.gitdir, store.workdir) if managed_cache_enabled()
+    script = (managed_snapshot_command(store.gitdir, store.workdir) if getattr(sandbox, "bounded_snapshots", False)
               else f"{store.git('add -A')} && {store.git('write-tree')}")
     result = await sandbox.execute(script, workdir=store.workdir)
     if result.exit_code != 0:
@@ -218,20 +229,8 @@ async def restore(
     if not _is_tree_id(snapshot_id) or (newer is not None and not _is_tree_id(newer)):
         return False
 
-    if sandbox is None:
-        try:
-            from sandbox import sandbox_manager
-            # Whose sandbox this is has to be said, not assumed. Falling back
-            # to a default user here could acquire — or create — a container
-            # belonging to someone else. A snapshot is best effort; skipping
-            # one is strictly better than touching the wrong sandbox.
-            if not user_id:
-                log.warning("No sandbox and no user_id for snapshot; skipping")
-                raise RuntimeError("snapshot needs an owner to acquire a sandbox")
-            sandbox = await sandbox_manager.get_client(session_id, user_id=user_id)
-        except Exception as e:
-            log.warning(f"Cannot get sandbox for restore: {e}")
-            return False
+    if sandbox is None and (sandbox := await _open_space(session_id, user_id, "restore")) is None:
+        return False
 
     store = await _store(session_id)
     try:
@@ -310,20 +309,8 @@ async def diff(from_snapshot: str, to_snapshot: str, sandbox=None, session_id: s
     if from_snapshot == to_snapshot:
         return []
 
-    if sandbox is None:
-        try:
-            from sandbox import sandbox_manager
-            # Whose sandbox this is has to be said, not assumed. Falling back
-            # to a default user here could acquire — or create — a container
-            # belonging to someone else. A snapshot is best effort; skipping
-            # one is strictly better than touching the wrong sandbox.
-            if not user_id:
-                log.warning("No sandbox and no user_id for snapshot; skipping")
-                raise RuntimeError("snapshot needs an owner to acquire a sandbox")
-            sandbox = await sandbox_manager.get_client(session_id, user_id=user_id)
-        except Exception as e:
-            log.warning(f"Cannot get sandbox for diff: {e}")
-            return []
+    if sandbox is None and (sandbox := await _open_space(session_id, user_id, "diff")) is None:
+        return []
 
     store = await _store(session_id)
     try:
@@ -395,20 +382,8 @@ async def diff_full(from_snapshot: str, to_snapshot: str, sandbox=None, session_
     if not from_snapshot or not to_snapshot or from_snapshot == to_snapshot:
         return []
 
-    if sandbox is None:
-        try:
-            from sandbox import sandbox_manager
-            # Whose sandbox this is has to be said, not assumed. Falling back
-            # to a default user here could acquire — or create — a container
-            # belonging to someone else. A snapshot is best effort; skipping
-            # one is strictly better than touching the wrong sandbox.
-            if not user_id:
-                log.warning("No sandbox and no user_id for snapshot; skipping")
-                raise RuntimeError("snapshot needs an owner to acquire a sandbox")
-            sandbox = await sandbox_manager.get_client(session_id, user_id=user_id)
-        except Exception as e:
-            log.warning(f"Cannot get sandbox for diff_full: {e}")
-            return []
+    if sandbox is None and (sandbox := await _open_space(session_id, user_id, "diff_full")) is None:
+        return []
 
     store = await _store(session_id)
     try:

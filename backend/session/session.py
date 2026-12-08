@@ -639,9 +639,8 @@ async def delete_session(
     except Exception as exc:
         log.debug(f"Cron cascade cleanup: {type(exc).__name__}")
 
-    # Release sandbox
-    from sandbox import sandbox_manager
-    await sandbox_manager.release(session_id, user_id=user_id)
+    from agent.extensions import release_execution_space
+    await release_execution_space(session_id, user_id)
 
     log.info(f"Deleted session {session_id}")
     return True

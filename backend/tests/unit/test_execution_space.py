@@ -113,6 +113,11 @@ class MemoryFiles:
     async def read_file(self, path, offset=0, limit=2000):
         return "1\t" + self.contents[path]
 
+    async def read_text(self, path):
+        if path not in self.contents:
+            raise FileNotFoundError(path)
+        return self.contents[path]
+
     async def write_file(self, path, content):
         self.contents[path] = content
         self.clock += 1

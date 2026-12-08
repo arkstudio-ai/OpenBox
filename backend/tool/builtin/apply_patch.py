@@ -65,7 +65,7 @@ async def execute(args: ApplyPatchArgs, ctx: ToolContext) -> ToolResult:
         return ToolResult(title="Invalid patch", output=str(exc), metadata={"error": True})
 
     from trajectory.files import captures_files, record_file_change
-    from tool.builtin.edit import _strip_line_numbers
+    from tool.builtin.edit import join_newlines, read_editable_text, recorded_text, split_newlines
     files = ctx.files
     results = []
     errors = 0
@@ -85,25 +85,15 @@ async def execute(args: ApplyPatchArgs, ctx: ToolContext) -> ToolResult:
                 if captures_files(ctx):
                     try:
                         # An absent path is an answer, not an uncertain request.
-                        previous = await files.read_file_if_exists(op["path"], offset=0, limit=100000)
-                        before = _strip_line_numbers(previous) if previous is not None else None
+                        before = await recorded_text(files, op["path"])
                     except Exception:
                         pass
                 await remove_file(files, op["path"])
                 results.append(f"Deleted {op['path']}")
             elif op["type"] == "update":
-                # Read current file
-                raw = await files.read_file(op["path"], offset=0, limit=100000)
-                # Strip line numbers
-                file_lines = []
-                for l in raw.split("\n"):
-                    tab_idx = l.find("\t")
-                    file_lines.append(l[tab_idx + 1:] if tab_idx >= 0 else l)
-                current = "\n".join(file_lines)
-                before = current
-
-                # Apply patch hunks
-                new_content = _apply_patch_hunks(current, op["content"])
+                before = await read_editable_text(files, op["path"])
+                current, newline = split_newlines(before)
+                new_content = join_newlines(_apply_patch_hunks(current, op["content"]), newline)
                 await files.write_file(op["path"], new_content)
                 after = new_content
                 results.append(f"Updated {op['path']}")

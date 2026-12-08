@@ -30,6 +30,8 @@ MCP 的目录模块按沙箱作用域和目录版本缓存规范工具标识、�
 
 工具调用选择一次 `BoundExecutionSpace`。路径检查、读取、写入、修改时间和补丁使用同一文件后端。命令执行、输出流、取消和终止使用绑定的进程后端。物理桌面通过沙箱插件提供对应适配器，继续记录路径探测、资源与运行围栏；测试可绑定本地或内存实现且无需云桌面。[执行空间](../../backend/agent/execution_space.py) · [沙箱插件](../../backend/sandbox/plugin.py) · [执行空间守卫](../../backend/tests/unit/test_kernel_execution_space.py)
 
+`read_file` 是给模型看的显示投影：带行号，每行截到 2,000 字符，无法解码的字节变成替换字符。`edit`、`multiedit`、`apply_patch` 改用 `read_text` 取得文件原文，改完整体写回，CRLF 文件保持 CRLF。Action Server 的 `/read_text` 拒绝非 UTF-8 和超过 10 MiB 的文件；含 NUL 的文件由工具按二进制拒绝。没有这个路由的旧镜像上，客户端退回显示读取，只要出现被截断的行、行数达到上限或替换字符就拒绝编辑，文件保持不变。[Action Server](../../container/action_server.py) · [精确读取](../../backend/sandbox/client.py) · [编辑回归](../../backend/tests/unit/test_edit_tools_exact_text.py)
+
 `define_tool` 的参数校验、执行守卫、准入、包装和结果收尾位于[工具框架](../../backend/tool/framework/tool.py)。调用方的权限策略及工具阶段继续在原检查点运行。新增平台工具通过[加载器](../../backend/tool/platform_loader/)接入；产品工具在各自的包中维护定义。[生产装配](../../backend/kernel_plugins.py)
 
 ## 2026-11-29 的迁移记录

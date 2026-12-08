@@ -7,7 +7,7 @@ Reuses the 9-strategy progressive matching from edit.py.
 from pydantic import BaseModel, Field
 
 from core.log import create_logger
-from tool.builtin.edit import replace, _strip_line_numbers
+from tool.builtin.edit import join_newlines, read_editable_text, recorded_text, replace, split_newlines
 from tool.framework.filetime import modified_since_read, record_modification_time
 from tool.framework.tool import ToolResult, ToolContext, define_tool
 
@@ -48,19 +48,13 @@ async def execute(args: MultiEditArgs, ctx: ToolContext) -> ToolResult:
             "Edits applied but re-read to verify.\n"
         )
 
-    # Read file from sandbox
     try:
-        raw_content = await files.read_file(
-            execution_path,
-            offset=0,
-            limit=100000,
-        )
-        content = _strip_line_numbers(raw_content)
+        before = await read_editable_text(files, execution_path)
     except Exception as e:
         return ToolResult(title=f"Error reading {args.file_path}", output=str(e), metadata={"error": True})
+    content, newline = split_newlines(before)
 
     # Apply edits sequentially
-    before = content
     results = []
     for i, edit in enumerate(args.edits):
         try:
@@ -74,7 +68,7 @@ async def execute(args: MultiEditArgs, ctx: ToolContext) -> ToolResult:
                 metadata={"error": True},
             )
 
-    # Write back to sandbox
+    content = join_newlines(content, newline)
     try:
         await files.write_file(execution_path, content)
     except Exception as e:
@@ -98,8 +92,8 @@ async def execute(args: MultiEditArgs, ctx: ToolContext) -> ToolResult:
         pass
 
     if formatter and captures_files(ctx):
-        after = _strip_line_numbers(await files.read_file(execution_path, offset=0, limit=100000))
-        if after != content:
+        after = await recorded_text(files, execution_path)
+        if after is not None and after != content:
             await record_file_change(ctx, args.file_path, operation="format", before=content, after=after)
 
     # F5: LSP diagnostics (best-effort)

@@ -167,6 +167,9 @@ class ReadFileRequest(BaseModel):
     offset: int = 0  # 0-based line offset
     limit: int = 2000  # max lines to return
 
+class ReadTextRequest(BaseModel):
+    path: str
+
 class GlobRequest(BaseModel):
     pattern: str
     path: str = "/workspace"
@@ -882,6 +885,44 @@ async def read_file(req: ReadFileRequest):
         "end_line": end,
         "path": req.path,
     }
+
+# --- Read Text ---
+#: The whole file travels in one JSON response and the backend's edit tools
+#: hold several copies of it (before, after, the recorded change). 10 MiB
+#: covers the long single-line files agents do edit, such as minified bundles,
+#: inline SVG and JSON data, while bounding the memory of one call.
+TEXT_READ_LIMIT = 10 * 1024 * 1024
+
+
+@app.post("/read_text")
+async def read_text(req: ReadTextRequest):
+    """The file's exact text for tools that write it back: no numbering, clipping or replacement.
+
+    ``/read_file`` is the read tool's display. Bytes are decoded strictly and
+    line endings are kept, so a write of the returned text changes only what
+    the caller edited.
+    """
+    try:
+        # Non-blocking: opening a FIFO must not hang the request.
+        descriptor = os.open(req.path, os.O_RDONLY | os.O_NONBLOCK)
+    except (FileNotFoundError, NotADirectoryError):
+        raise HTTPException(status_code=404, detail=f"File not found: {req.path}")
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise HTTPException(status_code=400, detail=f"Not a file: {req.path}")
+        with open(descriptor, "rb", closefd=False) as source:
+            data = source.read(TEXT_READ_LIMIT + 1)
+    finally:
+        os.close(descriptor)
+    if len(data) > TEXT_READ_LIMIT:
+        raise HTTPException(status_code=413,
+                            detail=f"File is larger than the {TEXT_READ_LIMIT // (1024 * 1024)} MiB text limit: {req.path}")
+    try:
+        content = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=415,
+                            detail=f"File is not UTF-8 text (invalid byte at offset {exc.start}): {req.path}")
+    return {"content": content, "size": len(data), "path": req.path}
 
 # --- Glob ---
 @app.post("/glob")

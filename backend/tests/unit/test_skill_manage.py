@@ -109,3 +109,31 @@ async def test_creator_rolls_back_new_directory_when_snapshot_fails(monkeypatch)
     assert sandbox.removed == [name]
     assert "rolled back" in result.output
     assert "can be retried" in result.output
+
+
+@pytest.mark.asyncio
+async def test_export_hands_over_a_zip_without_claiming_the_package():
+    """An installed copy is not proof of authorship, so export must not mint an owner row."""
+    from skill.user_library import get_owned_skill
+
+    suffix = uuid.uuid4().hex[:8]
+    user_id = f"skill_export_user_{suffix}"
+    name = f"store-copy-{suffix}"
+    await PgUserRepo().create(id=user_id, username=f"exporter-{suffix}", password_hash="unused")
+
+    class Sandbox:
+        async def get_skill(self, requested):
+            return {"name": name, "install_dir": name, "description": "Someone else's", "source": "container"}
+
+        async def download_skill_archive(self, requested):
+            return b"PK\x03\x04someone-elses-package"
+
+        async def export_skill_archive(self, requested):
+            assert requested == name
+            return {"path": f"/workspace/exports/{name}.zip", "filename": f"{name}.zip", "size": 321}
+
+    result = await execute(SkillManageArgs(action="export", name=name), ToolContext(user_id=user_id, sandbox=Sandbox()))
+
+    assert result.metadata == {"name": name, "path": f"/workspace/exports/{name}.zip", "size": 321}
+    assert "share_file" in result.output
+    assert await get_owned_skill(user_id, name) is None

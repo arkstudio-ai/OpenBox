@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from agent.extensions import CONTEXT_FAILURE_STATUS, FULL_HISTORY, ReadScope
+from agent.extensions import CONTEXT_FAILURE_STATUS, FULL_HISTORY, ReadScope, TransientText
 from core.log import create_logger
 from memory.read_contract import set_memory_read_budget, set_memory_turn
 
@@ -35,6 +35,20 @@ _loop_log = create_logger("agent.loop")
 
 #: Read policies under which a turn reads nothing before its newest user message.
 HISTORY_CUT_POLICIES = frozenset({"current_only", "no_history", "documents_only", "uncertain"})
+
+
+def recalled(text: str, references) -> TransientText:
+    """Recalled memory as request-only text: a request records its digest and these records, not the text."""
+    return TransientText(text, dict.fromkeys(
+        f"{reference['kind']}:{reference['id']}" + (f"@{reference['revision']}" if reference.get("revision") is not None
+                                                     else "")
+        for reference in references if reference.get("id")))
+
+
+def _recall_block(bundle) -> TransientText:
+    from memory.orchestrator import render_memory_context
+    return recalled(render_memory_context(bundle),
+                    [*bundle.get("stable_background", {}).get("items", []), *bundle.get("items", [])])
 
 
 def _flags(turn) -> tuple[bool, bool]:
@@ -68,8 +82,7 @@ class MemoryContribution:
 
     def render(self) -> None:
         if self.bundle is not None:
-            from memory.orchestrator import render_memory_context
-            self.fragment = render_memory_context(self.bundle)
+            self.fragment = _recall_block(self.bundle)
 
     def system(self, parts: list[str]) -> list[str]:
         from memory.orchestrator import apply_settings_system
@@ -77,9 +90,9 @@ class MemoryContribution:
 
     async def refresh(self) -> None:
         if self.bundle is not None and self.scope is not None:
-            from memory.orchestrator import refresh_memory_context, render_memory_context
+            from memory.orchestrator import refresh_memory_context
             self.bundle = await refresh_memory_context(self.bundle, self.scope, self._config)
-            self.fragment = render_memory_context(self.bundle)
+            self.fragment = _recall_block(self.bundle)
 
     async def verify(self, *, model_id: str, step: int, rebuild) -> None:
         if self.bundle is None or self.scope is None:

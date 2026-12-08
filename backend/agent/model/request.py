@@ -40,6 +40,9 @@ class FrozenProviderAttempt:
     native_plan: Any | None = None
     native_portable_tools: FrozenProviderTools | None = None
     native_portable_system: list[str] | None = None
+    #: The provider tool definitions ``tool_schema_digest`` is taken over
+    #: (``session.request_checkpoint.model_tool_definitions``).
+    tool_definitions: dict | None = None
 
 
 async def can_reuse_after_admission(
@@ -83,7 +86,7 @@ async def _prepare_checkpointed_provider_attempt(
     *,
     load_surface: Callable[[], Awaitable[Any]],
     build_messages: Callable[[Any], Awaitable[list[dict]]],
-    checkpoint: Callable[[Any, str, str], Awaitable[Any]],
+    checkpoint: Callable[[Any, "FrozenProviderAttempt"], Awaitable[Any]],
     system: Sequence[str],
     tools: Mapping[str, Any],
     model_id: str,
@@ -97,11 +100,16 @@ async def _prepare_checkpointed_provider_attempt(
     native_portable_system: Sequence[str] | None = None,
     max_prefix_rebuilds: int = MAX_PROVIDER_PREFIX_REBUILDS,
 ) -> FrozenProviderAttempt:
-    """Build, hash and CAS one request; rebuild instead of sending on drift."""
+    """Build, hash and CAS one request; rebuild instead of sending on drift.
+
+    ``checkpoint(candidate, prepared)`` receives the frozen request it cites.
+    """
     from session.event_fold import AgentEventPrefixDriftError
     from session.request_checkpoint import (
+        content_digest,
         model_prompt_shape_digest,
         model_tool_definition_digest,
+        model_tool_definitions,
     )
 
     if max_prefix_rebuilds < 1:
@@ -171,10 +179,11 @@ async def _prepare_checkpointed_provider_attempt(
                 prompt_cache_key=prompt_cache_key,
             ))
 
-        tool_schema_digest = model_tool_definition_digest(
+        tool_definitions = model_tool_definitions(
             primary_definitions,
             alternate_definitions=alternate_definitions,
         )
+        tool_schema_digest = content_digest(tool_definitions)
         prompt_shape_digest = model_prompt_shape_digest(
             system=frozen_system,
             messages=frozen_messages,
@@ -201,10 +210,11 @@ async def _prepare_checkpointed_provider_attempt(
             native_plan=frozen_native_plan,
             native_portable_tools=frozen_portable_tools,
             native_portable_system=frozen_portable_system,
+            tool_definitions=tool_definitions,
         )
         try:
             with latency_span("request.checkpoint"):
-                await checkpoint(candidate, tool_schema_digest, prompt_shape_digest)
+                await checkpoint(candidate, prepared)
         except AgentEventPrefixDriftError:
             continue
         return prepared

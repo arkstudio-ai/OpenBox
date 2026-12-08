@@ -95,7 +95,8 @@ class UserMemoryContext:
 
     Only the legacy path renders it (the loop sets ``include_user_memory`` when
     per-turn recall is off); recall itself rides on the newest user message
-    and is not a prompt section.
+    and is not a prompt section. It is ``TransientText``: a request records
+    which memories it showed, never their text.
     """
 
     name = "memory.user_context"
@@ -111,7 +112,9 @@ class UserMemoryContext:
                 memory_args["workspace_id"] = request.workspace_id
             assembled = await assemble_user_context(**memory_args)
             if assembled["context"]:
-                return "<user_memory>\n" + assembled["context"] + "\n</user_memory>"
+                from memory.turn_context import recalled
+                return recalled("<user_memory>\n" + assembled["context"] + "\n</user_memory>",
+                                assembled.get("references", ()))
         except Exception as e:
             _loop_log.debug(f"Could not assemble user memory context: {e}")
         return None

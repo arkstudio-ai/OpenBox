@@ -119,6 +119,7 @@ from agent.model.provider_retry import run_provider_attempts
 from agent.model.tool_payload import FrozenProviderTools
 from agent.context.request_messages import (  # noqa: F401 - re-exported for callers and tests
     MAX_STEPS_PROMPT,
+    RequestAdditions,
     _REQUEST_ORIGINS,
     _accepted_time_prefixes,
     _append_runtime_reminder,
@@ -1310,8 +1311,13 @@ async def _build_projected_llm_messages(
     for_compaction: bool = False,
     pending_message_id: str | None = None,
     prepare_transition: bool = False,
+    record: list | None = None,
 ) -> list[dict]:
-    """Build the provider payload from the exact frozen prefix."""
+    """Build the provider payload from the exact frozen prefix.
+
+    ``record`` receives how the messages were built beyond the prefix
+    (``session.request_checkpoint.RequestMessages``) for the checkpoint.
+    """
     request_material = r.step_request
     provider_step = r.provider_step
     from agent import recording
@@ -1322,9 +1328,11 @@ async def _build_projected_llm_messages(
     anchor_id = (r.turn_input.id if any(message.id == r.turn_input.id for message in projected_messages)
                  else r.last_user.id)
     # The read scope is a hard gate: a restricted turn sends nothing before its input.
-    if not for_compaction and not _step_read_scope(r).history:
+    read_scope = None if for_compaction else _step_read_scope(r)
+    if read_scope is not None and not read_scope.history:
         start = next((i for i, message in enumerate(projected_messages) if message.id == anchor_id), None)
         projected_messages = projected_messages[start:] if start is not None else []
+    read_from = projected_messages[0].id if projected_messages else None
     from agent.extensions.runs import revision_fragments, validate_request_context
     with latency_span("request.plan_authorization"):
         plan_review_context = await validate_request_context(projected_messages, r.ctx)
@@ -1371,6 +1379,8 @@ async def _build_projected_llm_messages(
             message_id: build_openai_native_replay_sequence(records)
             for message_id, records in grouped_replay.items()
         }
+    # Every request-only addition goes through ``additions``, which records it for the checkpoint.
+    additions = RequestAdditions(projected_messages[-1].id if projected_messages else None)
     user_prefixes = None
     if not for_compaction:
         user_prefixes = await _accepted_time_prefixes(
@@ -1379,10 +1389,9 @@ async def _build_projected_llm_messages(
         if request_material.workflow_context:
             # A tool's screenshot becomes a user-role message on the wire. Attach
             # the form to the canonical input before those image carriers exist.
-            user_prefixes[anchor_id] = "\n\n".join(filter(None, (
-                request_material.workflow_context, user_prefixes.get(anchor_id))))
+            additions.prefix(user_prefixes, "workflow_context", request_material.workflow_context, anchor_id)
     user_positions = {}
-    result = _to_llm_messages(
+    additions.projected(_to_llm_messages(
         projected_messages,
         user_id=r.user_id,
         tool_replay_names=history_tool_names,
@@ -1390,37 +1399,45 @@ async def _build_projected_llm_messages(
         memory_projection_verified=True,
         projected_kind=r.kind_policy.kind if r.assistant_view is not None else None,
         user_prefixes=user_prefixes, user_positions=user_positions,
-    )
+    ), user_positions)
     if not for_compaction:
-        r.context_stall.capture_projection(result)
+        r.context_stall.capture_projection(additions.messages)
     # Before any reminder, so the recall block keeps one position
     # while this turn's steps add messages after it. Compaction
     # never sees it: a summary must not outlive a later forget.
-    if not for_compaction:
-        input_position = user_positions.get(anchor_id)
-        if input_position is not None:
-            fragments = [c.fragment for c in request_material.contributions if c.fragment]
-            fragments.extend([text async for text in revision_fragments(r.turn_input, r.ctx) if text])
-            if fragments:
-                result = _prepend_to_user(result, input_position, "\n\n".join(reversed(fragments)))
+    # Each fragment goes ahead of the ones before it.
+    if not for_compaction and anchor_id in user_positions:
+        for contribution in request_material.contributions:
+            if contribution.fragment:
+                additions.prepend(getattr(contribution, "provider", None) or "context", contribution.fragment,
+                                  anchor_id, transient=True, sources=getattr(contribution.fragment, "sources", ()))
+        async for text in revision_fragments(r.turn_input, r.ctx):
+            if text:
+                additions.prepend("plan_revision", text, anchor_id)
     if not for_compaction and r.step > 1:
-        result = _insert_reminders(
-            result, last_finished_id=r.last_finished.id if r.last_finished else None,
-            own_request_index=await _own_request_index(r, result, user_positions),
-        )
+        additions.rewritten("queued_input", _insert_reminders(
+            additions.messages, last_finished_id=r.last_finished.id if r.last_finished else None,
+            own_request_index=await _own_request_index(r, additions.messages, user_positions),
+        ))
     if not for_compaction:
-        result = _append_step_instructions(result, request_material.step_instructions)
-    result = _insert_todo_notice_snapshot(result, todo_notices)
+        additions.appended("step_instructions",
+                           _append_step_instructions(additions.messages, request_material.step_instructions))
+    additions.appended("todo_notice", _insert_todo_notice_snapshot(additions.messages, todo_notices))
     if not for_compaction:
-        result = await _insert_todo_pacing(result, r.session_id)
+        additions.appended("todo_pacing", await _insert_todo_pacing(additions.messages, r.session_id))
         if r.follow_through_nudge is not None and r.step == r.follow_through_nudge[0] + 1:
             # A follow-up can quote free text from previously confirmed tool arguments.
-            result.append({"role": "user", "content": r.follow_through_nudge[1]})
+            additions.appended("follow_through", [*additions.messages,
+                                                  {"role": "user", "content": r.follow_through_nudge[1]}])
         if r.step >= r.agent_def.max_steps:
-            result.append({"role": "user", "content": MAX_STEPS_PROMPT})
+            additions.appended("max_steps", [*additions.messages, {"role": "user", "content": MAX_STEPS_PROMPT}])
         elif r.main_budget is not None and r.main_budget.needs_reply(r.step):
             prompt = getattr(r.main_budget, "final_reply_prompt", MAX_STEPS_PROMPT)
-            result.append({"role": "user", "content": prompt})
+            additions.appended("final_reply", [*additions.messages, {"role": "user", "content": prompt}])
+    result = additions.messages
+    if record is not None and read_scope is not None:
+        record.append(additions.record(first_message_id=read_from, scope=read_scope,
+                                       time_zone=r.device_locale.timezone))
     if for_compaction:
         # The summarizer decides whether the source fits a visual request before fetching assets.
         return result
@@ -1777,7 +1794,7 @@ async def _prepare_provider_attempt(
     """Freeze the complete request, then CAS its Event prefix."""
     from question import runtime as question_runtime
     from session.event_fold import AgentEventPrefixDriftError
-    from session.request_checkpoint import checkpoint_model_request, load_canonical_model_surface
+    from session.request_checkpoint import ModelRequestRecord, checkpoint_model_request, load_canonical_model_surface
     run_fence = (scope.session_id, scope.run_id, scope.generation)
     provider_step.frozen, provider_step.compact, provider_step.error = None, False, None
     if budget is not None:
@@ -1796,11 +1813,11 @@ async def _prepare_provider_attempt(
             portable_system = contribution.system(portable_system)
     provider_step.attempts += 1
     request_id = f"{message_id}:{provider_step.attempts}"
-    pending_projection = latest_messages = None
+    pending_projection = latest_messages = latest_record = None
     receipt_check = None
 
     async def _build_candidate(candidate):
-        nonlocal pending_projection, latest_messages, receipt_check
+        nonlocal pending_projection, latest_messages, latest_record, receipt_check
         if pending_projection is not None:
             # Only the one budget receipt appended by this exact
             # attempt can reuse bytes. Consume the slot even when
@@ -1814,7 +1831,10 @@ async def _prepare_provider_attempt(
                 return messages
         if request_material.single_candidate and isinstance(budget, VerifiesAdmissionReceipt):
             receipt_check = await budget.freeze_receipt_check(view)
-        latest_messages = await project(candidate)
+        recorded: list = []
+        latest_messages = await project(candidate, record=recorded)
+        # A reused projection (above) keeps the record of the projection it copied.
+        latest_record = recorded[-1] if recorded else None
         if request_material.single_candidate:
             sizing = await pressure.size_candidate(
                 model_id=model_id, messages=latest_messages, prefix=replace(prefix, system=system),
@@ -1829,11 +1849,7 @@ async def _prepare_provider_attempt(
                 raise _CandidateCompaction()
         return latest_messages
 
-    async def _checkpoint_candidate(
-        candidate,
-        tool_schema_digest: str,
-        prompt_shape_digest: str,
-    ):
+    async def _checkpoint_candidate(candidate, prepared: FrozenProviderAttempt):
         nonlocal pending_projection
         if request_material.single_candidate and budget is not None and not provider_step.admitted:
             await assert_current()
@@ -1850,8 +1866,8 @@ async def _prepare_provider_attempt(
             request_id=request_id,
             model_id=model_id,
             provider_binding_digest=provider_step.binding.provider_digest,
-            tool_schema_digest=tool_schema_digest,
-            prompt_shape_digest=prompt_shape_digest,
+            tool_schema_digest=prepared.tool_schema_digest,
+            prompt_shape_digest=prepared.prompt_shape_digest,
             expected_event_sequence=candidate.event_sequence,
             expected_event_digest=candidate.event_digest,
             projected_candidate=candidate,
@@ -1861,6 +1877,12 @@ async def _prepare_provider_attempt(
             kind_context=request_context() if request_context else None,
             resource_context=request_context_capture(
                 ctx, images=list((ctx._resource_image_inputs or {}).values()), run_fence=run_fence),
+            record=ModelRequestRecord(
+                system=prepared.system, tool_definitions=prepared.tool_definitions,
+                tool_choice=prepared.tool_choice, variant=prepared.user_variant,
+                prompt_cache_key=prepared.prompt_cache_key, messages=latest_record,
+                portable_system=prepared.native_portable_system,
+            ) if latest_record is not None else None,
         )
 
     try:

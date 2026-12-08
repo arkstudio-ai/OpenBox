@@ -1,25 +1,40 @@
 """The model view a provider request is built from, and the checkpoint that cites it.
 
 Before every provider attempt the Loop freezes the complete provider-shaped
-request, hashes it without persisting prompt bytes, then appends
-``model.requested`` with an expected sequence+digest compare-and-swap.  Event
-drift forces a fresh projection and payload build; a stale payload is never
-sent after its checkpoint.
+request, hashes it, then appends ``model.requested`` with an expected
+sequence+digest compare-and-swap.  Event drift forces a fresh projection and
+payload build; a stale payload is never sent after its checkpoint.
+
+What the model saw is recorded, not only checked (``ModelRequestRecord``). The
+checkpoint cites each system fragment, the tool-definition set and each
+request-only addition (step instructions, Todo notices, recall, ...) by
+digest, in order, with the read range and the rendering inputs; the bodies are
+stored once per owner and digest in ``model_request_contents``, in the
+checkpoint's transaction. Transient text (what was recalled from the person's
+memory, ``agent.extensions.TransientText``) is cited by digest and source ids
+and never stored. The projected history itself is the cited Event prefix, so
+``load_model_request`` returns everything a request is rebuilt from
+(``agent.context.request_messages.reconstruct_model_request``).
 """
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 import hashlib
+import json
 import re
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.extensions import session_kind
+from agent.extensions import TransientText, session_kind
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
+from db.models.model_request_content import ModelRequestContent
 from db.models.session import Session
 from session.event_append import (
     append_agent_event_locked,
@@ -29,14 +44,17 @@ from session.event_append import (
 )
 from session.event_fold import (
     AgentEventPrefixDriftError,
+    AgentEventProjectionError,
     CanonicalModelSurface,
     EventFold,
     RunFence,
     _ProjectedPrefix,
     _canonical_bytes,
+    _current_format,
     _json_copy,
+    project_model_agent_events,
 )
-from session.fold_cache import _project_fold, _publish_fold, load_event_fold_locked
+from session.fold_cache import _event_rows, _project_fold, _publish_fold, load_event_fold_locked
 
 
 def _fold_model_surface(fold: EventFold) -> CanonicalModelSurface:
@@ -130,6 +148,32 @@ def model_tool_schema_digest(tools: Mapping[str, Any]) -> str:
     return hashlib.sha256(_canonical_bytes(payload)).hexdigest()
 
 
+def content_digest(value: Any) -> str:
+    """SHA-256 of a value's canonical JSON: the key a request body is cited and stored by."""
+    return hashlib.sha256(_canonical_bytes(value)).hexdigest()
+
+
+def model_tool_definitions(
+    definitions: Sequence[Mapping[str, Any]],
+    *,
+    alternate_definitions: Sequence[Sequence[Mapping[str, Any]]] = (),
+) -> dict[str, Any]:
+    """The exact ordered tool definitions handed to the provider, as one storable set.
+
+    Provider wrappers, the compatibility ``_noop`` definition and native Tool
+    Search entries are all part of the request shape; ``alternates`` are the
+    portable fallback a native request may be retried with.
+    """
+    return {
+        "version": 1,
+        "primary": [_json_copy(dict(definition)) for definition in definitions],
+        "alternates": [
+            [_json_copy(dict(definition)) for definition in alternate]
+            for alternate in alternate_definitions
+        ],
+    }
+
+
 def model_tool_definition_digest(
     definitions: Sequence[Mapping[str, Any]],
     *,
@@ -138,20 +182,11 @@ def model_tool_definition_digest(
     """Hash the exact ordered tool definitions handed to the provider.
 
     ``model_tool_schema_digest`` is useful before provider serialization.  A
-    request checkpoint needs the stricter boundary: provider wrappers, the
-    compatibility ``_noop`` definition, and native Tool Search entries are all
-    part of the request shape.  Only this digest is persisted; definitions and
-    their descriptions never enter ``model.requested``.
+    request checkpoint needs the stricter boundary of ``model_tool_definitions``.
+    ``model.requested`` carries only this digest; the set itself is stored once
+    under it (``model_request_contents``).
     """
-    payload = {
-        "version": 1,
-        "primary": [_json_copy(dict(definition)) for definition in definitions],
-        "alternates": [
-            [_json_copy(dict(definition)) for definition in alternate]
-            for alternate in alternate_definitions
-        ],
-    }
-    return hashlib.sha256(_canonical_bytes(payload)).hexdigest()
+    return content_digest(model_tool_definitions(definitions, alternate_definitions=alternate_definitions))
 
 
 def model_prompt_shape_digest(
@@ -207,6 +242,118 @@ def model_prompt_shape_digest(
     return hashlib.sha256(_canonical_bytes(payload)).hexdigest()
 
 
+#: Where a request-only addition goes. ``prefix``: ahead of the anchor message's
+#: text inside the history projection, with its accepted time; ``prepend``:
+#: ahead of the projected anchor message; ``replace``: in place of the anchor's
+#: text; ``append``: a user message after everything before it.
+ADDITION_PLACEMENTS = ("prefix", "prepend", "replace", "append")
+
+
+@dataclass(frozen=True, slots=True)
+class RequestAddition:
+    """Text one request puts on its projected history; never part of the history itself.
+
+    ``anchor`` is the message it attaches to, or for ``append`` the last
+    history message it follows. A ``transient`` body (what was recalled from
+    the person's memory) is cited by its digest and ``sources`` only.
+    """
+
+    name: str
+    at: str
+    text: str
+    anchor: str | None
+    transient: bool = False
+    sources: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class RequestMessages:
+    """How a request's messages were built from its Event prefix, beyond the prefix itself.
+
+    The read range is ``first_message_id`` (the first message read, after the
+    message being written is left out) through the cited prefix; ``history``
+    False is a read scope that keeps only the current turn, for ``reason``.
+    ``time_zone`` is the zone accepted-time prefixes fall back to, and
+    ``reminders`` that the queued-input pass ran (it also drops the internal
+    ``_synthetic``/``_ignored`` markers). ``additions`` are in the order applied.
+    """
+
+    first_message_id: str | None
+    history: bool = True
+    reason: str | None = None
+    time_zone: str | None = None
+    reminders: bool = False
+    additions: tuple[RequestAddition, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ModelRequestRecord:
+    """What a frozen provider request was built from besides its Event prefix."""
+
+    system: Sequence[str]
+    tool_definitions: Mapping[str, Any]
+    tool_choice: str | None
+    variant: str | None
+    prompt_cache_key: str
+    messages: RequestMessages
+    #: The system of the portable fallback of a native Tool Search request.
+    portable_system: Sequence[str] | None = None
+
+
+def _cite(text: str, kind: str, bodies: dict[str, tuple[str, Any]], *, transient: bool = False,
+          sources: Sequence[str] = ()) -> dict[str, Any]:
+    """One body's entry in ``model.requested``; a body that may be stored joins ``bodies``."""
+    plain = str(text)
+    digest = content_digest(plain)
+    if transient or isinstance(text, TransientText):
+        return {"digest": digest, "transient": True,
+                "sources": [str(source) for source in (sources or getattr(text, "sources", ()))]}
+    bodies.setdefault(digest, (kind, plain))
+    return {"digest": digest}
+
+
+def _record_payload(record: ModelRequestRecord, tool_schema_digest: str) -> tuple[dict[str, Any], dict]:
+    """The checkpoint's fields for ``record``, and the bodies they cite by digest."""
+    if content_digest(record.tool_definitions) != tool_schema_digest:
+        raise ValueError("tool_definitions do not hash to tool_schema_digest")
+    messages = record.messages
+    bodies: dict[str, tuple[str, Any]] = {tool_schema_digest: ("tools", _json_copy(dict(record.tool_definitions)))}
+    additions = []
+    for addition in messages.additions:
+        if addition.at not in ADDITION_PLACEMENTS:
+            raise ValueError(f"unknown request addition placement {addition.at!r}")
+        additions.append({"name": addition.name, "at": addition.at, "anchor": addition.anchor,
+                          **_cite(addition.text, "addition", bodies, transient=addition.transient,
+                                  sources=addition.sources)})
+    payload: dict[str, Any] = {
+        "system": [_cite(part, "system", bodies) for part in record.system],
+        "additions": additions,
+        "read_range": {"from": messages.first_message_id, "history": "full" if messages.history else "current_turn",
+                       "reason": messages.reason},
+        "rendering": {"time_zone": messages.time_zone, "reminders": messages.reminders},
+        "parameters": {"tool_choice": record.tool_choice, "variant": record.variant,
+                       "prompt_cache_key": str(record.prompt_cache_key or "")},
+    }
+    if record.portable_system is not None:
+        payload["portable_system"] = [_cite(part, "system", bodies) for part in record.portable_system]
+    return payload, bodies
+
+
+async def _store_bodies_locked(db: AsyncSession, user_id: str, bodies: Mapping[str, tuple[str, Any]]) -> None:
+    """Write each body the owner has not stored yet; one read when all are stored."""
+    stored = set(await db.scalars(select(ModelRequestContent.digest).where(
+        ModelRequestContent.user_id == user_id, ModelRequestContent.digest.in_(list(bodies)))))
+    now = datetime.now(timezone.utc)
+    rows = [{"user_id": user_id, "digest": digest, "kind": kind,
+             "body": _canonical_bytes(value).decode("ascii"), "created_at": now}
+            for digest, (kind, value) in bodies.items() if digest not in stored]
+    if rows:
+        insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+        # A concurrent checkpoint of the same owner may store the same body first.
+        await db.execute(insert(ModelRequestContent).values(rows).on_conflict_do_nothing(
+            index_elements=["user_id", "digest"]))
+
+
 async def checkpoint_model_request(
     session_id: str,
     *,
@@ -225,6 +372,7 @@ async def checkpoint_model_request(
     message_id: str | None = None,
     kind_context: dict | None = None,
     resource_context: Callable[[AsyncSession, Session], Awaitable[dict | None]] | None = None,
+    record: ModelRequestRecord | None = None,
 ) -> CanonicalModelSurface:
     """CAS and cite the exact Event prefix immediately before dispatch.
 
@@ -235,7 +383,9 @@ async def checkpoint_model_request(
     candidate lets dispatch reuse its detached model view once this lock
     confirms the same immutable head. Other callers receive a fresh view.
     ``resource_context`` binds the request to its execution space in this
-    transaction (agent.execution_space.request_context_capture).
+    transaction (agent.execution_space.request_context_capture). ``record``
+    adds what the request was built from (module doc); its bodies are stored
+    in this transaction, so the checkpoint never cites a body that is missing.
     """
     digests = {
         "provider_binding_digest": provider_binding_digest,
@@ -250,6 +400,7 @@ async def checkpoint_model_request(
         raise ValueError("expected_event_sequence must be a positive integer")
     if not request_id or len(request_id) > 256:
         raise ValueError("request_id must be 1..256 characters")
+    recorded, bodies = _record_payload(record, tool_schema_digest.lower()) if record is not None else ({}, {})
 
     async with get_db_session() as db:
         session_row = await prepare_agent_event_write(
@@ -296,6 +447,8 @@ async def checkpoint_model_request(
             "provider_binding_digest": provider_binding_digest.lower(),
             "tool_schema_digest": tool_schema_digest.lower(),
             "prompt_shape_digest": prompt_shape_digest.lower(),
+            # Optional fields: a reader of version 1 that predates them ignores them.
+            **recorded,
         }
         if kind_context:
             # What the session's kind records of its step view (agent.extensions.SessionKindPolicy).
@@ -304,6 +457,8 @@ async def checkpoint_model_request(
             context = await resource_context(db, session_row)
             if context is not None:
                 payload["resource_context"] = context
+        if bodies:
+            await _store_bodies_locked(db, session_row.user_id, bodies)
         await append_agent_event_locked(
             db,
             session_row,
@@ -316,3 +471,52 @@ async def checkpoint_model_request(
             idempotency_key=f"model-request:{request_id}",
         )
         return snapshot
+
+
+@dataclass(frozen=True, slots=True)
+class StoredModelRequest:
+    """A ``model.requested`` checkpoint with the Event prefix and the stored bodies it cites."""
+
+    payload: dict[str, Any]
+    #: The message being written by the request, left out of the history it read.
+    message_id: str | None
+    surface: CanonicalModelSurface
+    #: digest -> body, for every cited body the owner has stored (never a transient one).
+    bodies: dict[str, Any]
+
+
+def _cited_digests(payload: Mapping[str, Any]) -> list[str]:
+    entries = [*payload.get("system", ()), *payload.get("portable_system", ()), *payload.get("additions", ())]
+    return [payload["tool_schema_digest"], *(entry["digest"] for entry in entries)]
+
+
+async def load_model_request(session_id: str, request_id: str, *, user_id: str) -> StoredModelRequest:
+    """Read one owner's request checkpoint, the prefix it cites and its stored bodies, read-only.
+
+    The prefix is re-folded from the Event log and must hash to the digest
+    the checkpoint cites; every body must hash to its digest.
+    """
+    async with get_db_session(read_only=True) as db:
+        session_row = await _owned_session(db, session_id, user_id)
+        checkpoints = (await db.scalars(select(AgentEvent).where(
+            AgentEvent.session_id == session_id, AgentEvent.user_id == user_id,
+            AgentEvent.kind == "model.requested").order_by(AgentEvent.sequence))).all()
+        event = next((row for row in checkpoints if row.payload.get("request_id") == request_id), None)
+        if event is None:
+            raise LookupError(f"no model request {request_id!r} in this session")
+        payload = _current_format("event", event.kind, event.payload)
+        if payload is None or "system" not in payload:
+            raise AgentEventProjectionError("model request checkpoint does not record what the request was built from")
+        rows = await _event_rows(db, session_row, first_sequence=1, limit=int(payload["event_sequence"]))
+        surface = project_model_agent_events(rows)
+        if surface.event_digest != payload["event_digest"]:
+            raise AgentEventProjectionError("model request checkpoint cites a prefix the Event log does not hold")
+        stored = (await db.execute(select(ModelRequestContent.digest, ModelRequestContent.body).where(
+            ModelRequestContent.user_id == user_id,
+            ModelRequestContent.digest.in_(_cited_digests(payload))))).all()
+    bodies = {}
+    for digest, body in stored:
+        if hashlib.sha256(body.encode("ascii")).hexdigest() != digest:
+            raise AgentEventProjectionError("stored model request body does not match its digest")
+        bodies[digest] = json.loads(body)
+    return StoredModelRequest(payload=payload, message_id=event.message_id, surface=surface, bodies=bodies)

@@ -2324,9 +2324,7 @@ async def _next_step(r: _Run) -> "_StepFlow | None":
 
 
 async def _close_turn_budget(r: _Run):
-    """Close the assistant budget and give an expired deadline its own terminal step."""
-        # "tool_calls" -> loop continues.
-
+    """Close the turn budget and give an expired deadline its own terminal step."""
     if r.main_budget is not None:
         await r.main_budget.close()
         if r.main_budget.error:
@@ -2338,7 +2336,7 @@ async def _close_turn_budget(r: _Run):
             if getattr(r.last_step_info, "error", None) != r.main_budget.error:
                 r.step += 1
                 r.last_step_info = await create_assistant_message(r.session_id, r.main_budget.turn_id,
-                    agent="assistant", model_id=r.model_id, user_id=r.user_id, run_fence=r.run_fence)
+                    agent=r.session.agent, model_id=r.model_id, user_id=r.user_id, run_fence=r.run_fence)
                 r.run_message_ids.add(r.last_step_info.id)
                 await save_part(StepStartPart(id=ascending("part"), step=r.step,
                     session_id=r.session_id, message_id=r.last_step_info.id),

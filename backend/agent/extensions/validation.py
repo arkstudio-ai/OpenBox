@@ -59,8 +59,6 @@ class _Interface:
     pairs: tuple[tuple[str, tuple[str, ...], str], ...] = ()
 
 
-_STAGE_OPTIONAL = ("propagates",)
-
 #: Every registration's interface, by the name its ``add_*``/``set_*`` method uses in messages.
 _INTERFACES: dict[str, _Interface] = {
     "plugin": _Interface("Plugin", ("name",), ("register",), optional=(
@@ -91,34 +89,35 @@ _INTERFACES: dict[str, _Interface] = {
         ("bind", ("tool_ids", "scope"), "the kernel binds the tools it names in the scope it returns"),)),
     "tool pack": _Interface("ToolPack", ("name", "capability"), ("tools", "admit", "before_call"),
                             optional=("withholds", "intent_packs", "resident_candidates", "deliverable_asset_ids")),
-    "tool guard": _Interface("ToolGuard", ("name",), ("check",), optional=_STAGE_OPTIONAL),
-    "tool admission": _Interface("ToolAdmission", ("name",), ("admit",), optional=_STAGE_OPTIONAL),
-    "tool wrapper": _Interface("ToolWrapper", ("name", "order"), ("wrap",), optional=_STAGE_OPTIONAL),
+    "tool hook": _Interface("ToolHook", ("name",), optional=(
+        "before", "admit", "around", "restrict", "admits", "instruction", "refusal"), pairs=(
+        ("around", ("order",), "the kernel nests the bodies' wrappers by it"),
+        ("restrict", ("admits", "instruction", "refusal"),
+         "a mode narrows the step's tools, says so and answers the calls it refuses"),
+    )),
     "question continuation": _Interface("ContinuationHandler", ("kind",), ("apply_locked",),
                                         optional=("tools", "asked")),
     "answer interpreter": _Interface("AnswerInterpreter", ("name", "order"), ("interpret_locked",)),
     "card kind": _Interface("question.cards.CardKind", ("kind", "voice_label", "apply")),
     "execution space": _Interface("agent.execution_space.ExecutionSpace", ("name",), ("files", "processes"),
                                   optional=("kind",)),
-    "context provider": _Interface("ContextProvider", ("name", "failure", "time_limit"), ("open_run",),
-                                   optional=("claimed",)),
-    "context isolation": _Interface("ContextIsolation", ("name", "withheld"), ("isolated",)),
-    "transient output": _Interface("TransientOutput", ("name", "tool_ids"), ("operation", "guard")),
-    "history projection": _Interface("HistoryProjection", ("name",), ("project", "needs_refresh"),
-                                     optional=("request_needs_refresh",)),
+    "context source": _Interface("ContextSource", ("name",), optional=(
+        "open_run", "claimed", "isolated", "operation", "guard", "project", "needs_refresh"), pairs=(
+        ("claimed", ("open_run",), "only a source that contributes gets a head start"),
+        ("operation", ("guard",), "a request's copy of a part it declares transient is guarded"),
+        ("project", ("needs_refresh",), "the kernel asks it before dispatch whether to project again"),
+    )),
     "inbox handler": _Interface("InboxSubscription", ("name",), ("apply_locked",)),
     "model meter": _Interface("ModelMeter", ("name",), ("start", "long_context_cutoff")),
     "answer gate": _Interface("AnswerGate", ("name",), ("check", "accepted_locked")),
-    "outcome classifier": _Interface("OutcomeClassifier", ("name",), ("classify",)),
     "hold check": _Interface("HoldCheck", ("name",), ("held_locked", "require_locked", "held", "require"),
                              optional=("claim_kinds",)),
     "run participant": _Interface("RunParticipant", ("name",), optional=(
-        "reserved_locked", "recovered_locked", "released_locked", "cancel_requested_locked", "finished",
+        "reserved_locked", "recovered_locked", "released_locked", "cancel_requested_locked",
         "read_continuation", "claim_kinds")),
-    "agent choice": _Interface("AgentChoice", ("name",), ("agent_for_turn",),
-                               optional=("validate_request", "revision_fragment")),
+    "turn hook": _Interface("TurnHook", ("name",), optional=(
+        "agent_for_turn", "validate_request", "revision_fragment", "classify", "reminder", "observe")),
     "chat router": _Interface("ChatRouter", ("name",), ("route",)),
-    "follow-through": _Interface("FollowThrough", ("name",), ("reminder",)),
     "question interaction": _Interface("QuestionInteraction", ("name",), optional=(
         "bind_locked", "waiting_locked", "deadline_changed", "changed_locked", "check_read", "visible", "take_reply",
         "owns_reply_locked", "resolved_locked", "detachable", "finish_detached_locked", "superseded_locked",
@@ -131,7 +130,7 @@ _INTERFACES: dict[str, _Interface] = {
     )),
     "answer extra": _Interface("AnswerExtra", ("name",), ("check", "prepare", "same", "continuation")),
     "approval interaction": _Interface("ApprovalInteraction", ("name",), optional=(
-        "register", "waiting", "resolved", "take_reply", "refuse_reply", "consume", "application_failed", "close"),
+        "register", "take_reply", "refuse_reply", "consume", "application_failed", "close"),
         pairs=(("register", ("consume",), "a request it binds waits on consume for its decision"),)),
     "session kind": _Interface("SessionKindPolicy", (
         "kind", "bound_agent", "owner_only", "defaults", "deletable", "forkable", "fixed_project", "uses_sandbox",
@@ -143,8 +142,6 @@ _INTERFACES: dict[str, _Interface] = {
         "model_request_context", "single_candidate", "ends_turn", "select_turn_locked", "claimed_locked",
         "message_finished_locked"), optional=("authorize_tool", "authorize_input_reference")),
     "session creation": _Interface("SessionCreation", ("name",), ("created_locked",)),
-    "tool restriction": _Interface("ToolRestriction", ("name",), ("state", "admits", "admits_call", "instruction",
-                                                                  "refusal")),
     "auxiliary context": _Interface("AuxiliaryContext", ("name",), ("suggestions",)),
     "effect adapter": _Interface("EffectAdapter", ("name", "owner_acknowledgeable", "can_reconcile_without_handle"),
                                  optional=("reconcile", "validate_locked")),
@@ -178,11 +175,6 @@ def _checked(item, what: str):
         if _implements(item, method) and absent:
             raise IncompleteRegistration(
                 f"{what} {_label(item)!r} defines {method} without {', '.join(absent)}: {why}")
-    if "propagates" in interface.optional:
-        kinds = getattr(item, "propagates", ())
-        if not isinstance(kinds, (tuple, list, frozenset, set)) or not all(
-                isinstance(kind, type) and issubclass(kind, BaseException) for kind in kinds):
-            raise IncompleteRegistration(f"{what} {_label(item)!r}: propagates must list exception types")
     if "background_services" in interface.optional and _implements(item, "stop_background"):
         names = getattr(item, "background_services", ())
         if not isinstance(names, (tuple, list, frozenset, set)) or not all(isinstance(name, str) for name in names):

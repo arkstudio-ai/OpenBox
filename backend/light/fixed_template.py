@@ -110,12 +110,12 @@ class SingleClipSkillProjection:
     The render carries the fixed-template-video skill in its instruction; the
     light-video skill a previous topic loaded would otherwise ask for one
     15-second clip in the same request. Saved history is unchanged.
-    (``agent.extensions.HistoryProjection``, registered by ``LightPromptPlugin``.)
+    (``agent.extensions.ContextSource``, registered by ``LightPromptPlugin``.)
     """
 
     name = "light.fixed_template_skill"
 
-    def needs_refresh(self, messages) -> bool:
+    def needs_refresh(self, messages, *, ctx=None) -> bool:
         return False
 
     async def project(self, messages, *, ctx=None, session_id=None, user_id=None, for_compaction=False):

@@ -63,4 +63,4 @@ class BuiltinToolsPlugin:
         # sandbox's MCP tools come before the Skill search companion.
         registry.add_tool_catalog(MCPToolCatalog())
         registry.add_tool_catalog(SkillToolCatalog())
-        registry.add_history_projection(SelectedSkillProjection())
+        registry.add_context_source(SelectedSkillProjection())

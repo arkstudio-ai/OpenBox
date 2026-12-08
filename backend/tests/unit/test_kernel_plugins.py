@@ -61,10 +61,10 @@ async def test_behavior_eval_installs_the_production_tool_and_permission_surface
     evaluation = eval_extensions()
     assert _plugin_names(evaluation) == _plugin_names(production)
     assert await signature(evaluation) == await signature(production)
-    for slot in ("tool_guards", "tool_restrictions", "tool_wrappers", "approval_interactions"):
-        assert [item.name for item in getattr(evaluation, slot)] == [item.name for item in getattr(production, slot)]
-    assert [item.name for item in evaluation.tool_admissions] == [
-        *(item.name for item in production.tool_admissions), "eval.external_actions"]
+    assert [item.name for item in evaluation.approval_interactions] == [
+        item.name for item in production.approval_interactions]
+    assert [item.name for item in evaluation.tool_hooks] == [
+        *(item.name for item in production.tool_hooks), "eval.external_actions"]
 
 
 @pytest.mark.parametrize("limit", ["3", "10"])
@@ -108,8 +108,8 @@ def _rendered_without(monkeypatch, dropped):
 @pytest.mark.parametrize("dropped, registration", [
     ("billing", "`model_meter`：`billing.usage_meter`"),
     ("assistant", "`hold_checks`：`assistant.scheduling`"),
-    ("memory.cleanup", "`transient_outputs`：`memory.transient_reads`"),
-    ("sandbox", "`tool_wrappers`：`sandbox.resource_scope`"),
+    ("memory.cleanup", "`context_sources`：`memory.isolation`（`isolated`）、`memory.transient_reads`"),
+    ("sandbox", "`tool_hooks`：`sandbox.resource_scope`（`around`）"),
     ("trajectory", "`recorder`：`TrajectoryRecorder`"),
     ("tool.builtin", "`mcp`（`scope` `bind` `resource_tool`）"),
     ("notifications", "`notifications.questions`"),
@@ -149,18 +149,17 @@ def test_a_required_plugin_that_registers_nothing_refuses_startup():
 @pytest.mark.parametrize("slot, name", [
     ("run_participants", "assistant.control"),
     ("run_participants", "assistant.report_stop"),
-    ("run_participants", "notifications.runs"),
+    ("turn_hooks", "notifications.turns"),
     ("question_interactions", "assistant.requests"),
     ("question_interactions", "video.review_quote"),
     ("question_interactions", "notifications.questions"),
     ("approval_interactions", "assistant.permission_requests"),
-    ("approval_interactions", "notifications.approvals"),
     ("answer_interpreters", "assistant.placement"),
     ("recovery_hooks", "billing.image_settlements"),
-    ("tool_wrappers", "assistant.budget.deadline"),
-    ("agent_choices", "assistant.plans"),
-    ("follow_throughs", "assistant.follow_through"),
-    ("tool_restrictions", "assistant.task_recovery"),
+    ("tool_hooks", "assistant.budget"),
+    ("turn_hooks", "assistant.plans"),
+    ("turn_hooks", "assistant.follow_through"),
+    ("tool_hooks", "assistant.task_recovery"),
 ])
 def test_a_registration_a_plugin_stopped_making_is_caught(slot, name):
     """The review's probe: verify passed without the assistant's run participant and question interaction.

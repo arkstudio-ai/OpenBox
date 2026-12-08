@@ -1,4 +1,4 @@
-"""Dispatch catalogues, tool admission, wrappers and completion."""
+"""Dispatch catalogues, tool packs and the tool hooks."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -7,9 +7,10 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Mapping
 
 from core.log import create_logger
-from .contracts import Outcome, ToolCall, ToolWrapper
+from .contracts import HoldPoint, Outcome, ToolCall, ToolHook
 from .registry import dispatcher, extensions
-from .runs import outcome_of
+from .runs import outcome_of, require_unheld
+from .validation import _defining
 
 log = create_logger("agent.extensions")
 
@@ -93,40 +94,52 @@ async def check_before_call(tool_id: str, args: dict, ctx) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Tool pipeline: the kernel's call points (tool/tool.py)
+# Tool hooks: the kernel's call points (tool/framework/tool.py, agent/hooks.py,
+# agent/processor.py, agent/tools/step_catalogue.py)
 # ---------------------------------------------------------------------------
 #
-# A stage's exception always reaches the caller unchanged: a guard or admission
-# that fails refuses the call, it never lets it through.
+# A hook's exception always reaches the caller unchanged: a hook that fails
+# refuses the call, it never lets it through.
 
 
 @dispatcher("propagate")
-async def check_tool_guards(ctx) -> None:
-    """Every registered guard, in registration order (``ToolContext.assert_dispatch_allowed``)."""
-    for guard in extensions().tool_guards:
-        await guard.check(ctx)
+async def before_tool_call(call: ToolCall) -> None:
+    """``tool.before``: the hold checks at ``HoldPoint.TOOL``, then every hook's ``before``, in registration order."""
+    registry = extensions()
+    if registry.hold_checks:
+        ctx = call.ctx
+        await require_unheld(ctx.session_id, ctx.user_id, HoldPoint.TOOL, abort=ctx.abort)
+    for _hook, before in _defining(registry.tool_hooks, "before"):
+        await before(call)
 
 
 @dispatcher("propagate")
 async def admit_tool_call(call: ToolCall) -> None:
-    """Every registered admission, in registration order, before the body clock starts."""
-    for admission in extensions().tool_admissions:
-        await admission.admit(call)
+    """``tool.admit``: every hook's ``admit``, in registration order, before the body clock starts."""
+    for _hook, admit in _defining(extensions().tool_hooks, "admit"):
+        await admit(call)
 
 
 @dispatcher("propagate")
 async def run_tool_call(call: ToolCall, body: Callable[[], Any]) -> Any:
-    """``body()`` inside every registered wrapper, the lowest ``order`` outermost."""
+    """``tool.around``: ``body()`` inside every hook's ``around``, the lowest ``order`` outermost."""
     proceed = body
-    for wrapper in reversed(extensions().tool_wrappers):
-        proceed = _wrapped(wrapper, call, proceed)
+    wrappers = sorted(_defining(extensions().tool_hooks, "around"), key=lambda item: item[0].order)
+    for _hook, around in reversed(wrappers):  # sorted is stable: equal orders keep registration
+        proceed = _wrapped(around, call, proceed)
     return await proceed()
 
 
-def _wrapped(wrapper: ToolWrapper, call: ToolCall, proceed: Callable[[], Any]) -> Callable[[], Any]:
+def _wrapped(around: Callable, call: ToolCall, proceed: Callable[[], Any]) -> Callable[[], Any]:
     async def run():
-        return await wrapper.wrap(call, proceed)
+        return await around(call, proceed)
     return run
+
+
+@dispatcher("propagate")
+def tool_restrictions() -> tuple[ToolHook, ...]:
+    """``tool.restrict``: the hooks that put a run in a mode narrowing its tools, in registration order."""
+    return tuple(hook for hook, _restrict in _defining(extensions().tool_hooks, "restrict"))
 
 
 @dataclass(slots=True, eq=False)
@@ -172,18 +185,6 @@ def claim_staged_call(ctx) -> _StagedCall | None:
     return state
 
 
-@dispatcher("propagate")
-def tool_control_exceptions() -> tuple[type[BaseException], ...]:
-    """Exception types a registered stage raises to stop a run; a generic tool error handler re-raises them."""
-    registry = extensions()
-    found: list[type[BaseException]] = []
-    for stage in (*registry.tool_guards, *registry.tool_admissions, *registry.tool_wrappers):
-        for kind in getattr(stage, "propagates", ()):
-            if kind not in found:
-                found.append(kind)
-    return tuple(found)
-
-
 #: The outcomes that stop a tool call where it is (a held Task, a spent turn
 #: budget), wherever the exception is raised: in a stage or in the body itself.
 STOPS_TOOL_CALL = frozenset({Outcome.ABORT, Outcome.END_TURN})
@@ -193,11 +194,10 @@ STOPS_TOOL_CALL = frozenset({Outcome.ABORT, Outcome.END_TURN})
 def stops_tool_call(error: BaseException) -> bool:
     """Whether a generic tool error handler re-raises ``error`` instead of reporting it as the tool's error.
 
-    True for a type a registered stage declares (``propagates``) and for any
-    exception whose outcome stops the call (``STOPS_TOOL_CALL``), so a plugin's
-    hold or spent budget reaches the loop however it was raised.
+    True for any exception whose outcome stops the call (``STOPS_TOOL_CALL``),
+    so a plugin's hold or spent budget reaches the loop however it was raised.
     """
-    return isinstance(error, tool_control_exceptions()) or outcome_of(error) in STOPS_TOOL_CALL
+    return outcome_of(error) in STOPS_TOOL_CALL
 
 
 # ---------------------------------------------------------------------------

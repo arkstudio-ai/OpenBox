@@ -78,7 +78,7 @@ class _Provider:
 def _providers(*providers):
     def register(registry):
         for provider in providers:
-            registry.add_context_provider(provider)
+            registry.add_context_source(provider)
     return ext.KernelExtensions().add(_Plugin("probe.context", register))
 
 
@@ -163,7 +163,7 @@ class _SpentClassifier:
 def _classifiers(*classifiers):
     def register(registry):
         for classifier in classifiers:
-            registry.add_outcome_classifier(classifier)
+            registry.add_turn_hook(classifier)
     return ext.KernelExtensions().add(_Plugin("probe.outcomes", register))
 
 
@@ -210,7 +210,7 @@ class _HoldClassifier:
 
 
 def _stopping_registry():
-    """Two plugin exceptions that stop a call; no stage declares either in ``propagates``."""
+    """Two plugin exceptions that stop a call, by their outcome alone."""
     return _classifiers(_HoldClassifier(), _SpentClassifier())
 
 
@@ -347,11 +347,10 @@ def test_complete_pairs_and_unpaired_hooks_register():
         registry.add_approval_interaction(SimpleNamespace(name="probe.binds", **_hooks("register")))
 
 
-def test_a_stage_declares_exception_types_in_propagates():
+def test_a_tool_hook_that_restricts_says_why_and_answers_the_calls_it_refuses():
     from types import SimpleNamespace
-    with pytest.raises(TypeError, match="propagates must list exception types"):
-        ext.KernelExtensions().add_tool_guard(SimpleNamespace(name="probe.guard", check=_hook,
-                                                              propagates=_Held))
+    with pytest.raises(TypeError, match="defines restrict without instruction, refusal"):
+        ext.KernelExtensions().add_tool_hook(SimpleNamespace(name="probe.mode", restrict=_hook, admits=_hook))
 
 
 def test_every_production_registration_is_complete():
@@ -425,7 +424,7 @@ class _InboxHold:
 def _holding(check):
     def register(registry):
         registry.add_hold_check(check)
-        registry.add_outcome_classifier(_HoldClassifier())
+        registry.add_turn_hook(_HoldClassifier())
     return ext.KernelExtensions().add(_Plugin("probe.holds", register))
 
 
@@ -545,7 +544,7 @@ class _FailingReads:
 def _reads(*declarations):
     def register(registry):
         for declaration in declarations:
-            registry.add_transient_output(declaration)
+            registry.add_context_source(declaration)
     return ext.KernelExtensions().add(_Plugin("probe.transient", register))
 
 

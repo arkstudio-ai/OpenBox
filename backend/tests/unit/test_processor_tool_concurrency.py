@@ -208,7 +208,7 @@ async def test_task_hold_preserves_whether_tool_body_started(monkeypatch, proces
 
     monkeypatch.setattr(processor_mod.bus, "publish", publish_after_save)
 
-    async def allowed():
+    async def allowed(_call):
         checks.append(True)
         if (stage == "prepare" and len(checks) == 1) or (stage == "dispatch" and len(checks) == 2):
             raise TaskSchedulingHeld(TaskHold("task", "paused", 2))

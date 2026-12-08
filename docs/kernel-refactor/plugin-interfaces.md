@@ -22,7 +22,7 @@
 
 计划模式是一个插件：`PlanModePlugin` 注册一个上下文来源，plan agent 的每个回合、以及离开计划模式后的第一个 build 回合，在本回合的输入上带切换说明（同一回合各步相同，不进系统提示，不写入历史）；它的运行实现可选的 `step_finished(step, message_id)`，每个 plan 步之后刷新计划卡。哪个回合用哪个 agent 仍由用户消息决定，助理任务的计划审核结果经回合钩子 `assistant.plans` 的 `step.pre` 切换。助理用上下文来源 `assistant.plan_review` 的历史投影在每次请求里复核已审核的计划，用上下文来源 `assistant.revision_baseline` 给修订请求附上原方案。会话类型可实现 `authorize_tool`，用持久化归属判定工具调用能否继续进入权限流程。预算可用 `final_reply_prompt` 提供收尾提示。[计划模式](../../backend/tool/builtin/plan_mode.py) · [请求分发](../../backend/agent/extensions/runs.py) · [工具准入](../../backend/agent/hooks.py) · [Assistant 会话策略](../../backend/assistant/session_kind.py)
 
-权限审批是 `continuation.kind = "approval"` 的提问卡片，没有单独的接口：产品经 `QuestionInteraction` 参与它的绑定、可见性和回复，和其他提问卡片一样；通知用提问的守卫。运行活着时等待者自己应用回答，运行死后由续跑 worker 应用，嵌套调用、子 Agent 会话和定时任务会话的卡片只能活着等待（[持久审批](../plans/durable-approvals.md)）。[权限评估](../../backend/permission/permission.py) · [审批卡片](../../backend/question/approvals.py)
+权限审批是 `continuation.kind = "approval"` 的提问卡片，没有单独的接口：产品经 `QuestionInteraction` 参与它的绑定、可见性和回复，和其他提问卡片一样；通知用提问的守卫。运行活着时等待者自己应用回答，运行死后由续跑 worker 应用，嵌套调用、子 Agent 会话、定时任务会话和 /v1 合作方会话的卡片只能活着等待（[持久审批](../plans/durable-approvals.md)）。[权限评估](../../backend/permission/permission.py) · [审批卡片](../../backend/question/approvals.py)
 
 内核用 `getattr` 读取的可选成员也登记在[注册校验](../../backend/agent/extensions/validation.py)的接口表里，接口数和成员数的上限在[结构检查](../../backend/tests/unit/test_kernel_structure.py)里，只减不增。
 

@@ -1903,6 +1903,36 @@ async def get_message_window(
     return MessageWindow(messages=_assemble(session_id, messages, parts), has_more=has_more)
 
 
+class RegenerateConflictError(ValueError):
+    """The cutoff would remove a committed compaction summary but keep its boundary."""
+
+
+async def _refuse_stranded_compaction_boundary(db, session_id: str, user_id: str, doomed: list[str]) -> None:
+    """Refuse a cutoff between a committed compaction boundary and its summary.
+
+    The summary is newer than its boundary, so only such a cutoff (in practice
+    the summary's own id) removes one without the other. A summary answers no
+    prompt: there is nothing to regenerate, and the boundary left behind used
+    to make every later projection fail.
+    """
+    from db.models.agent_event import AgentEvent
+
+    removed = set(doomed)
+    replacements = (await db.execute(
+        select(AgentEvent.payload).where(
+            AgentEvent.session_id == session_id,
+            AgentEvent.user_id == user_id,
+            AgentEvent.kind == "surface.replacement",
+            AgentEvent.message_id.in_(doomed),
+        )
+    )).scalars().all()
+    if any(str((payload or {}).get("boundary_user_message_id") or "") not in removed
+           for payload in replacements):
+        raise RegenerateConflictError(
+            "A compaction summary cannot be regenerated; regenerate a reply instead"
+        )
+
+
 async def delete_messages_from(
     session_id: str,
     message_id: str,
@@ -1924,6 +1954,9 @@ async def delete_messages_from(
     the complete public branch is appended to ``session_surface_events`` in
     this same transaction, preserving audit and recovery provenance without
     leaking superseded messages back into model context.
+
+    Raises ``RegenerateConflictError``, changing nothing, when the cutoff would
+    remove a committed compaction summary but keep its boundary.
     """
     from session.internal_parts import (
         begin_session_write,
@@ -1988,6 +2021,8 @@ async def delete_messages_from(
                     ),
                 ).order_by(MessageORM.created_at, MessageORM.id)
             )).scalars().all())
+            if doomed:
+                await _refuse_stranded_compaction_boundary(db, session_id, user_id, doomed)
 
             surface_event = None
             if doomed:
@@ -2019,11 +2054,14 @@ async def delete_messages_from(
                 await record_projection_in_tx(db, session_id, user_id, "history.regenerated",
                     {"from_message_id": message_id, "removed_message_ids": doomed})
 
+            # A compaction boundary is control input, never the prompt a run
+            # answers; the loop picks its own trigger the same way.
             survivor = await db.execute(
                 select(MessageORM.id).where(
                     MessageORM.session_id == session_id,
                     MessageORM.user_id == user_id,
                     MessageORM.role == "user",
+                    or_(MessageORM.agent.is_(None), MessageORM.agent != "compaction"),
                 ).order_by(MessageORM.created_at.desc(), MessageORM.id.desc()).limit(1)
             )
             last_user = survivor.scalar_one_or_none()

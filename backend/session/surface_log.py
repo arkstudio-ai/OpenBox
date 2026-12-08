@@ -59,7 +59,6 @@ def _message_snapshot(message: Message, parts: list[Part]) -> dict:
     tokens = deepcopy(message.tokens)
     if isinstance(tokens, dict):
         tokens.pop("input_anchor", None)
-        tokens.pop("context_position", None)
         tokens.pop("context_progress", None)
     return {
         "id": message.id,

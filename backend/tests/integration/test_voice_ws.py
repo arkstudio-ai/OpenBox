@@ -357,7 +357,7 @@ async def test_one_call_per_user_bad_frames_credits_and_provider_failure(http, p
     # Calls are paid in credits: none left (enforce billing) is refused before anything is dialled.
     from billing.service import BillingError
 
-    async def broke(workspace_id):
+    async def broke(workspace_id, *, db=None):
         raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
     monkeypatch.setattr("api.voice.voice_credit_room", broke)
     made = len(providers.made)
@@ -696,7 +696,7 @@ async def test_a_call_ends_with_a_goodbye_when_its_credits_are_spent_and_is_bill
     from db.base import get_db_session
     from db.models.billing import UsageEvent
 
-    async def room(workspace_id):
+    async def room(workspace_id, *, db=None):
         return Decimal("0.000001")  # less than the greeting costs
     monkeypatch.setattr("api.voice.voice_credit_room", room)
     monkeypatch.setenv("BILLING_MODE", "shadow")
@@ -713,7 +713,8 @@ async def test_a_call_ends_with_a_goodbye_when_its_credits_are_spent_and_is_bill
     async with get_db_session() as db:
         [event] = (await db.scalars(select(UsageEvent).where(UsageEvent.idempotency_key == f"voice:{call_id}"))).all()
     assert (event.kind, event.status, event.session_title) == ("voice_call", "shadow", "语音通话")
-    assert event.credits == Decimal(heard[-1]["cost"]["total_yuan"]) > 0
+    # Credits are stored in the event's own denomination (credits_per_cny per yuan).
+    assert event.credits == Decimal(heard[-1]["cost"]["total_yuan"]) * event.credits_per_cny > 0
 
 
 async def test_a_task_report_finished_during_the_call_is_told_unasked(http, providers, app, monkeypatch):

@@ -295,7 +295,8 @@ class ToolHooks(ToolPermissionPolicy):
         mutable budget state. Their externally visible context is merged only
         by :meth:`finalize_execute`, which the scheduler invokes in model order.
         """
-        await ctx.assert_dispatch_allowed()
+        from agent.extensions import ToolCall
+        await ctx.assert_dispatch_allowed(ToolCall(tool_id, args, ctx, part_id))
         await ctx.assert_run_current()
         start_time = time.time()
         from question.skip_gate import refusal
@@ -446,18 +447,18 @@ class ToolHooks(ToolPermissionPolicy):
         execute_fn, args = prepared.execute_fn, prepared.args
         part_id = prepared.part_id
         ctx = prepared.run_ctx
-        # The guards again (they ran when the call was prepared): a hold committed
+        from agent.extensions import ToolCall, admit_tool_call, run_tool_call, staged_tool_call, stops_tool_call
+        call = ToolCall(tool_id, args, ctx, part_id)
+        # tool.before again (it ran when the call was prepared): a hold committed
         # while permission was asked still refuses the body.
-        await ctx.assert_dispatch_allowed()
+        await ctx.assert_dispatch_allowed(call)
         await ctx.assert_run_current()
         from question.skip_gate import refusal
         blocked = await refusal(tool_id, args, self.session_id, self.user_id)
         if blocked is not None:
             return ToolDispatchOutcome(blocked)
-        # This call's admissions and wrappers, once each; a define_tool body it
-        # reaches runs only the body (agent.extensions.staged_tool_call).
-        from agent.extensions import ToolCall, admit_tool_call, run_tool_call, staged_tool_call, stops_tool_call
-        call = ToolCall(tool_id, args, ctx, part_id)
+        # This call's tool.admit and tool.around, once each; a define_tool body
+        # it reaches runs only the body (agent.extensions.staged_tool_call).
         await admit_tool_call(call)
 
         await assert_current("tool", progress=True)

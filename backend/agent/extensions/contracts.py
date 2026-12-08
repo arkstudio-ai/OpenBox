@@ -306,23 +306,23 @@ class ToolPack(Protocol):
         """A refusal (``ToolResult``) of this call, or None to go on to the permission policy."""
 
 
-# Tool pipeline (docs/kernel-refactor/tool-pipeline.md). One tool body runs as:
-# guards -> admissions -> (body clock starts) -> wrappers around the body.
-# Every stage runs in its own transaction or none, never in the caller's.
+# Tool hooks (docs/kernel-refactor/tool-pipeline.md). One tool body runs as:
+# tool.before -> tool.admit -> (body clock starts) -> tool.around the body.
+# None runs in the caller's transaction; each opens its own or none.
 #
 # Each runs once per call, wherever the call comes from. ``define_tool`` runs
-# all three for a call nobody dispatched (a direct call). ``ToolHooks``, which
+# them for a call nobody dispatched (a direct call). ``ToolHooks``, which
 # dispatches every model, Batch and nested call, runs them itself
-# (``staged_tool_call``): the guards when it prepares the call (an early
-# refusal, before permission is asked) and again right before the admissions
-# (a hold committed while permission was asked still refuses the body), the
-# admissions once and the wrappers around the body once; a ``define_tool``
-# body it calls runs none of them again.
+# (``staged_tool_call``): ``tool.before`` when it prepares the call (an early
+# refusal, before permission is asked) and again right before ``tool.admit``
+# (a hold committed while permission was asked still refuses the body),
+# ``tool.admit`` once and ``tool.around`` the body once; a ``define_tool`` body
+# it calls runs none of them again.
 
 
 @dataclass(frozen=True, slots=True)
 class ToolCall:
-    """One tool call as the pipeline stages see it."""
+    """One tool call as the tool hooks see it."""
 
     tool_id: str
     #: The arguments as the model sent them, before validation.
@@ -332,38 +332,48 @@ class ToolCall:
     part_id: str = ""
 
 
-class ToolGuard(Protocol):
-    """A dispatch guard: it can only refuse, by raising; it never grants anything.
+class ToolHook(Protocol):
+    """A plugin's part in tool calls: ordered hooks around one call, and run modes that narrow a step's tools.
 
-    Run by ``ToolContext.assert_dispatch_allowed()`` in registration order, the
-    first refusal stops the rest. ``propagates`` (optional) names the exception
-    types a refusal raises; generic tool error handlers re-raise them instead of
-    reporting them as the tool's own error (``tool_control_exceptions``).
+    Every method is optional: at each hook the kernel calls, in registration
+    order, every registered tool hook that defines it. An exception reaches
+    the caller unchanged and refuses the call; what it means to the run (a
+    held Task stops it, a spent budget ends the turn) is the plugin's outcome
+    classification (``TurnHook.classify``), and a generic tool error handler
+    re-raises one that stops the call (``stops_tool_call``).
+
+    - ``tool.before``: ``before(call)`` when the call is prepared, before
+      permission is asked, and again right before it is dispatched, each time
+      after the hold checks' ``HoldPoint.TOOL``. It can only refuse.
+    - ``tool.admit``: ``admit(call)`` once, after the run fence and the skip
+      gate, right before the body clock starts: it counts the call or refuses it.
+    - ``tool.around``: ``around(call, proceed)`` wraps the body. ``order`` comes
+      with it: lower wraps outside higher, equal orders by registration.
+    - ``tool.restrict``: ``restrict(parts)`` reads the run's completed tool
+      parts: the mode they put it in, or None (falsy). In a mode the step offers
+      only the tools ``admits(mode, tool_id)`` allows and its run-state fragments
+      carry ``instruction(mode)``; every call is asked ``admits(mode, tool_id,
+      arguments)`` before permission, and one refused is answered with
+      ``refusal(mode)``: ``(title, text, failure_code)``.
     """
 
     name: str
+    #: With ``around`` only.
+    order: int
 
-    async def check(self, ctx) -> None: ...
-
-
-class ToolAdmission(Protocol):
-    """Pre-execute: admits one body after the guards passed, before its clock starts.
-
-    Registration order; an exception refuses the call (nothing has started).
-    """
-
-    name: str
+    async def before(self, call: ToolCall) -> None: ...
 
     async def admit(self, call: ToolCall) -> None: ...
 
+    async def around(self, call: ToolCall, proceed: Callable[[], Any]) -> Any: ...
 
-class ToolWrapper(Protocol):
-    """Execute: wraps the body. Lower ``order`` wraps outside higher; equal orders by registration."""
+    def restrict(self, parts: Sequence[Any]) -> Any: ...
 
-    name: str
-    order: int
+    def admits(self, mode: Any, tool_id: str, arguments: Any = None) -> bool: ...
 
-    async def wrap(self, call: ToolCall, proceed: Callable[[], Any]) -> Any: ...
+    def instruction(self, mode: Any) -> str: ...
+
+    def refusal(self, mode: Any) -> tuple[str, str, str]: ...
 
 
 # Question continuations (question/continuation.py). An answered or dismissed
@@ -580,19 +590,14 @@ class ApprovalInteraction(Protocol):
     Every method is optional (registration order). None runs in a kernel
     transaction; each opens its own. A request a product bound carries the
     binding in ``request.assistant`` and waits on ``consume`` instead of a reply
-    in this process.
+    in this process. That the person is being asked, and that the wait ended,
+    is told to ``TurnHook.observe`` (``ApprovalWaiting``, ``ApprovalResolved``).
     """
 
     name: str
 
     async def register(self, request) -> Any:
         """Before the request is published: the request to wait on, or None to keep it."""
-
-    async def waiting(self, request, ticket) -> None:
-        """The person is being asked. A failure is logged; the wait goes on."""
-
-    async def resolved(self, request_id: str, user_id: str) -> None:
-        """The wait ended, decided or not. A failure is logged."""
 
     async def take_reply(self, request_id: str, action: str, message: str | None, user_id: str,
                          **binding) -> dict | None:
@@ -614,13 +619,13 @@ class ApprovalInteraction(Protocol):
         """A bound request's wait ended without a decision."""
 
 
-# Per-turn context (docs/kernel-refactor/memory-stage2-3.md). A context provider
+# Per-turn context (docs/kernel-refactor/memory-stage2-3.md). A context source
 # adds a step's per-turn input: text on the newest user message, the account
 # settings in the system prompt, and the turn's read scope. A contribution is
 # ephemeral: rebuilt each step, re-authorized before each request is frozen and
 # again close to dispatch, never saved as history, never shown to compaction.
 
-#: ``ContextProvider.failure``: what an exception or the time limit of ``contribute`` does.
+#: ``ContextSource.failure``: what an exception or the time limit of ``contribute`` does.
 CONTEXT_FAILURE_SKIP = "skip"        # the step goes on without this provider
 CONTEXT_FAILURE_STATUS = "status"    # the provider's ``unavailable`` contribution: a status the model discloses
 CONTEXT_FAILURE_RAISE = "raise"      # the error reaches the run, which ends the turn
@@ -694,7 +699,7 @@ class Contribution(Protocol):
 
 
 class ContextRun(Protocol):
-    """One provider's state for one run: opened with the run, closed when it ends."""
+    """One source's state for one run: opened with the run, closed when it ends."""
 
     def prefetch(self, turn: ContextTurn) -> None:
         """Start the turn's work early, at most once per turn. Must not block."""
@@ -702,76 +707,64 @@ class ContextRun(Protocol):
     async def contribute(self, step: ContextStep) -> Contribution | None: ...
 
     async def unavailable(self, step: ContextStep, error: BaseException) -> Contribution | None:
-        """What a ``status`` provider contributes when ``contribute`` failed or ran out of time."""
+        """What a ``status`` source contributes when ``contribute`` failed or ran out of time."""
 
     def close(self) -> None: ...
 
 
-class ContextProvider(Protocol):
-    """Registered once; the kernel opens one ``ContextRun`` per agent run.
+class ContextSource(Protocol):
+    """Where a request's context comes from beside saved history, and what of history it may carry.
 
-    ``failure`` is one of ``CONTEXT_FAILURES``. ``time_limit`` (seconds) bounds
-    ``contribute``; None leaves the bound to the provider. Optional:
-    ``claimed(lease, batch)`` when a woken run claims its input, before it starts.
+    Every method is optional: at each call point the kernel asks, in
+    registration order, every registered source that defines it.
+
+    - Per-turn input: ``open_run(session_id)`` opens one ``ContextRun`` per
+      agent run; ``failure`` (one of ``CONTEXT_FAILURES``) and ``time_limit``
+      (seconds bounding ``contribute``; None leaves the bound to the source)
+      come with it. ``claimed(lease, batch)``: a woken run claimed its input,
+      before it starts.
+    - Isolation: ``isolated(session)``, a persistent session policy that cuts
+      a session off from the person's own context. An isolated session gets
+      none of ``withheld`` (tool names or ids), and the kernel leaves the
+      person's account identity out of what it builds for it.
+    - Transient output: tool results whose text is only ever read fresh;
+      history keeps references, never the text. ``operation(tool, part)`` is
+      asked only about ``tool_ids`` (and fails closed only for them);
+      ``guard(part, verified=)`` is every request's copy of a history part.
+      It applies to records saved before the rule too, so it is registered
+      with the obligations that stay when the feature writing such results is
+      left out.
+    - History projection: ``project(messages, ...)`` re-reads transient tool
+      evidence of a request's history under current permissions and returns
+      detached messages (saved history never changes), with the step's
+      ``ctx`` or, for compaction, the session and user only;
+      ``needs_refresh(messages, ctx=)`` says whether evidence must be re-read
+      close to dispatch (with ``ctx``: what its latest projection used).
     """
 
     name: str
+    #: With ``open_run``.
     failure: str
     time_limit: float | None
+    #: With ``isolated``.
+    withheld: frozenset[str]
+    #: With ``operation``.
+    tool_ids: frozenset[str]
 
     def open_run(self, session_id: str) -> ContextRun: ...
 
-
-class ContextIsolation(Protocol):
-    """A persistent session policy that cuts a session off from the person's own context.
-
-    An isolated session gets none of ``withheld`` (tool names or ids), and the
-    kernel leaves the person's account identity out of what it builds for it.
-    """
-
-    name: str
-    withheld: frozenset[str]
+    def claimed(self, lease: Any, batch: Any) -> None: ...
 
     def isolated(self, session) -> bool: ...
 
+    def operation(self, tool: Any, part: Mapping[str, Any]) -> str | None: ...
 
-class TransientOutput(Protocol):
-    """Tool results whose text is only ever read fresh: history keeps references, never the text.
-
-    Applies to records saved before the rule too, so it is registered with the
-    obligations that stay when the feature that writes such results is left out.
-    ``tool_ids`` are the tools whose parts it may declare transient: it is asked
-    only about those, and when it fails it fails closed only for them.
-    """
-
-    name: str
-    tool_ids: frozenset[str]
-
-    def operation(self, tool: Any, part: Mapping[str, Any]) -> str | None:
-        """The transient read a tool part (or a batch of calls) performed, or None; asked only for ``tool_ids``."""
-
-    def guard(self, part: dict, *, verified: bool) -> dict:
-        """A request's copy of ``part``: unchanged only when ``verified`` by a history projection."""
-
-
-class HistoryProjection(Protocol):
-    """Re-reads transient tool evidence of a request's history under current permissions.
-
-    Returns detached messages; saved history is never changed. Called with the
-    step's ``ctx``, or (compaction) with the session and user only.
-    """
-
-    name: str
+    def guard(self, part: dict, *, verified: bool) -> dict: ...
 
     async def project(self, messages: list, *, ctx=None, session_id: str | None = None,
                       user_id: str | None = None, for_compaction: bool = False) -> list: ...
 
-    def needs_refresh(self, messages: Sequence[Any]) -> bool:
-        """Whether evidence in these messages must be re-read close to dispatch.
-
-        A projection that resolves evidence outside these messages can implement
-        ``request_needs_refresh(ctx)`` to report what its latest projection actually used.
-        """
+    def needs_refresh(self, messages: Sequence[Any], *, ctx=None) -> bool: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -865,18 +858,6 @@ class StepRefused(Exception):
         self.code = code
 
 
-class OutcomeClassifier(Protocol):
-    """Reads a plugin's exception; None means "not mine". Registration order, first answer wins.
-
-    Never raises and does no I/O: it runs in exception handlers. One that raises
-    anyway is logged and counts as "not mine" (``refusal_of``).
-    """
-
-    name: str
-
-    def classify(self, error: BaseException) -> Refusal | None: ...
-
-
 class HoldPoint(StrEnum):
     """Where the kernel asks whether a Session's automatic work is held."""
 
@@ -899,6 +880,10 @@ class HoldPoint(StrEnum):
     RUN_START = "run_start"
     #: ``loop._claim_step_inputs``: own transaction, before each step claims input.
     STEP = "step"
+    #: ``tool.before`` (``ToolContext.assert_dispatch_allowed``): own
+    #: transaction, when a tool call is prepared and again right before it is
+    #: dispatched, before the tool hooks' ``before``.
+    TOOL = "tool"
     #: ``llm.stream_llm`` (and ``complete``): own transaction, before the
     #: meter opens and again just before dispatch (``ChannelDeps.dispatch_allowed``).
     MODEL_REQUEST = "model_request"
@@ -997,13 +982,8 @@ class RunParticipant(Protocol):
       None; the driver then invalidates that run's questions, revokes it and
       sets the Session idle in the same transaction.
 
-    The question runtime's run end (``question/runtime.py``), after its
-    transaction committed:
-
-    - ``finished``: a run ended in error or completed idle (``finish_run``), or
-      a lost lease ended it in error. It opens its own transaction; its
-      exception is logged and never raised, since the run's outcome is
-      already durable (a notice is not part of the turn).
+    The question runtime's run end, after its transaction committed, is told
+    to ``TurnHook.observe`` (``RunFinished``).
 
     Optional ``claim_kinds``: the ``(plugin, kind)`` of each ``Claim`` this
     participant carries out (``reserved_locked`` consumes it).
@@ -1026,20 +1006,6 @@ class RunParticipant(Protocol):
     async def released_locked(self, db, session, ending_run: Mapping[str, Any]) -> None: ...
 
     async def cancel_requested_locked(self, db, session, *, expected_run_id: str | None) -> str | None: ...
-
-    async def finished(self, ticket, *, failed: bool) -> None: ...
-
-
-class AgentChoice(Protocol):
-    """Chooses a turn's agent. Returning None preserves the user's selection.
-
-    A choice can implement validate_request(messages, ctx) to check the frozen
-    prefix, and revision_fragment(last_user, ctx) to contribute review guidance.
-    """
-
-    name: str
-
-    async def agent_for_turn(self, session, user_message_id: str) -> str | None: ...
 
 
 @dataclass(frozen=True)
@@ -1116,7 +1082,7 @@ class ChatRouter(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class StoppedReply:
-    """A step whose reply stopped with text, as a follow-through policy sees it."""
+    """A step whose reply stopped with text, as ``TurnHook.reminder`` sees it."""
 
     ctx: Any
     session_kind: str | None
@@ -1129,17 +1095,72 @@ class StoppedReply:
     view: Mapping[str, Any] | None = None
 
 
-class FollowThrough(Protocol):
-    """May give a stopped reply one corrective step: the reminder the next request carries.
+@dataclass(frozen=True, slots=True)
+class RunFinished:
+    """A run of the question runtime ended in error or completed idle (``finish_run``),
+    or a lost lease ended it in error; told once, after the transaction that ended it committed."""
 
-    Asked only when the loop would take another step (the reply stopped with
-    text, nothing aborted, steps and model requests remain, no reminder yet
-    this run). Registration order, first reminder wins; an exception reaches the run.
+    ticket: Any
+    failed: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalWaiting:
+    """A permission request is asking the person (``permission/permission.py``), ``ticket`` its run."""
+
+    request: Any
+    ticket: Any
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalResolved:
+    """A permission request's wait ended, decided or not."""
+
+    request_id: str
+    user_id: str
+
+
+class TurnHook(Protocol):
+    """The ordered hooks of a turn's life. Every method is optional.
+
+    The kernel calls, in registration order, every hook that defines the method:
+
+    - ``step.pre``: ``agent_for_turn(session, user_message_id)`` when a step
+      resolves its agent (and when a routed conversation asks before its run).
+      The first agent wins; None keeps the user's selection.
+    - ``request``: ``validate_request(messages, ctx)`` checks the frozen prefix
+      of every provider request (True asks for a recheck), and
+      ``revision_fragment(last_user, ctx)`` contributes review guidance.
+    - ``request.error``: ``classify(error)`` reads a plugin's exception, None
+      meaning "not mine"; the first answer wins. It never raises and does no
+      I/O, since it runs in exception handlers; one that raises anyway is
+      logged and counts as "not mine" (``refusal_of``).
+    - ``turn.stopping``: ``reminder(reply)`` may give a stopped reply one
+      corrective step, the reminder the next request carries. Asked only when
+      the loop would take another step (the reply stopped with text, nothing
+      aborted, steps and model requests remain, no reminder yet this run).
+      The first reminder wins.
+    - ``observe``: ``observe(fact)`` is told ``RunFinished``, ``ApprovalWaiting``
+      and ``ApprovalResolved`` after the change they report is durable. It opens
+      its own transaction; its exception is logged and never raised (a notice
+      is not part of the turn). It ignores facts it does not know.
+
+    Exceptions of the other hooks reach the caller.
     """
 
     name: str
 
+    async def agent_for_turn(self, session, user_message_id: str) -> str | None: ...
+
+    async def validate_request(self, messages, ctx) -> bool: ...
+
+    async def revision_fragment(self, last_user, ctx) -> str | None: ...
+
+    def classify(self, error: BaseException) -> Refusal | None: ...
+
     async def reminder(self, reply: StoppedReply) -> str | None: ...
+
+    async def observe(self, fact: RunFinished | ApprovalWaiting | ApprovalResolved) -> None: ...
 
 
 # Session kinds (docs/kernel-refactor/assistant-session-kind.md). What the kernel
@@ -1438,25 +1459,6 @@ class SessionCreation(Protocol):
     name: str
 
     async def created_locked(self, db, row, *, source_session_id: str | None = None) -> None: ...
-
-
-class ToolRestriction(Protocol):
-    """A mode a run's earlier tool results put it in, narrowing the tools it may call.
-
-    ``state(parts)`` reads the run's completed tool parts (None or falsy: not
-    in this mode). While in it, the step offers only the tools ``admits``,
-    its run-state fragments carry ``instruction(state)``, and a call that
-    ``admits_call`` refuses is answered with ``refusal(state)``:
-    ``(title, text, failure_code)``, before permission. Registration order.
-    """
-
-    name: str
-
-    def state(self, parts: Sequence[Any]) -> Any: ...
-    def admits(self, state: Any, tool_id: str) -> bool: ...
-    def admits_call(self, state: Any, tool_id: str, arguments: Any) -> bool: ...
-    def instruction(self, state: Any) -> str: ...
-    def refusal(self, state: Any) -> tuple[str, str, str]: ...
 
 
 class AuxiliaryContext(Protocol):

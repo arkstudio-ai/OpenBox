@@ -356,9 +356,9 @@ async def _prune_overflow(ctx, files, directory: str) -> None:
                                           SANDBOX_PRUNE_TIMEOUT_S)
     except Exception as exc:
         from agent.driver import LeaseLostError
-        from agent.extensions import tool_control_exceptions
+        from agent.extensions import stops_tool_call
         from question.runtime import RunRevoked
-        if isinstance(exc, (RunRevoked, LeaseLostError, *tool_control_exceptions())):
+        if isinstance(exc, (RunRevoked, LeaseLostError)) or stops_tool_call(exc):
             raise
         log.warning(f"Tool output overflow cleanup in {directory} stopped, result unknown: {type(exc).__name__}")
         complete = False

@@ -439,20 +439,16 @@ async def _read_recorded_reply(request_id: str, pending: PendingPermission) -> b
 
 
 async def _push_waiting(request):
-    try:
-        from agent.extensions import approval_waiting
-        from question.runtime import current_run
-        await approval_waiting(request, current_run.get())
-    except Exception as error:
-        log.warning("Permission notification deferred: %s", type(error).__name__)
+    """The person is being asked; a failing observer is logged and the wait goes on (``observe``)."""
+    from agent.extensions import ApprovalWaiting, observe
+    from question.runtime import current_run
+    await observe(ApprovalWaiting(request, current_run.get()))
 
 
 async def _push_resolved(request_id, user_id):
-    try:
-        from agent.extensions import approval_resolved
-        await approval_resolved(request_id, user_id)
-    except Exception as error:
-        log.warning("Permission notification cancellation deferred: %s", type(error).__name__)
+    """The wait ended, decided or not; a failing observer is logged (``observe``)."""
+    from agent.extensions import ApprovalResolved, observe
+    await observe(ApprovalResolved(request_id, user_id))
 
 
 async def _wait_linked(pending):

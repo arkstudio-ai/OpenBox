@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Callable, Awaitable, Literal
 
 from pydantic import BaseModel, Field
 
-from agent.extensions import ToolCall, admit_tool_call, check_tool_guards, claim_staged_call, run_tool_call
+from agent.extensions import ToolCall, admit_tool_call, before_tool_call, claim_staged_call, run_tool_call
 from core.log import create_logger
 
 from tool.framework.permission_subjects import PermissionSubjects, require_declared
@@ -150,9 +150,9 @@ class ToolContext:
         if self._assert_current is not None:
             await self._assert_current()
 
-    async def assert_dispatch_allowed(self) -> None:
-        """The registered tool guards (agent.extensions.ToolGuard), in registration order."""
-        await check_tool_guards(self)
+    async def assert_dispatch_allowed(self, call: ToolCall) -> None:
+        """``tool.before`` for ``call`` (agent.extensions.before_tool_call): the Task hold, then the tool hooks."""
+        await before_tool_call(call)
 
     @property
     def files(self):
@@ -454,10 +454,10 @@ def define_tool(
                 "effective_arguments": recording.public_value(validated),
                 "timing_source": "producer_monotonic"}, context=trace)
         stream = recording.tool_body(ctx, trace, tool=tool_id, owner=wrapped_execute)
-        # Guards, admissions, then the body inside the registered wrappers,
-        # each once (docs/kernel-refactor/tool-pipeline.md).
+        # tool.before, tool.admit, then the body inside tool.around, each once
+        # (docs/kernel-refactor/tool-pipeline.md).
         call = ToolCall(tool_id, args, ctx, ctx.part_id)
-        await ctx.assert_dispatch_allowed()
+        await ctx.assert_dispatch_allowed(call)
         await admit_tool_call(call)
         ctx._body_started = time.monotonic()
         recording.retain_full_output(ctx, None)

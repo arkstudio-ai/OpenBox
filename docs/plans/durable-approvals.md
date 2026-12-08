@@ -145,9 +145,9 @@ Task 会话里的审批卡片经 `bind_question_locked` 绑定到 Task，回复�
 |---|---|
 | `_pending`、`PendingPermission`、Redis 键 `perm_req:`/`perm_resp:`/`perm_reply:`、`_wait_via_redis`、`_read_recorded_reply`、`_wait_linked`、`_wait_legacy`、`_resolve_related_pending`、`list_pending`，`reply` 的 Redis 分支 | [permission.py](../../backend/permission/permission.py)，约 400 行 |
 | `PermissionCorrectedError`（拒绝理由）和 `permission.reply` WebSocket 消息 | 没有客户端使用 |
-| `ApprovalInteraction` 协议、注册槽和 8 个分发函数 | [contracts.py:539-576](../../backend/agent/extensions/contracts.py#L539-L576)、[registry.py:171](../../backend/agent/extensions/registry.py#L171)、[462-465](../../backend/agent/extensions/registry.py#L462-L465)、[interactions.py:263-317](../../backend/agent/extensions/interactions.py#L263-L317) |
-| `ApprovalNotices`、`permission_waiting`/`permission_resolved` 和守卫里的 `permission` 分支 | [plugin.py:51-62](../../backend/notifications/plugin.py#L51-L62)、[events.py:141-155](../../backend/notifications/events.py#L141-L155)、[events.py:268-270](../../backend/notifications/events.py#L268-L270) |
-| 插件装配测试里两项必需注册 | [test_kernel_plugins.py:156-157](../../backend/tests/unit/test_kernel_plugins.py#L156-L157) |
+| `ApprovalInteraction` 协议、注册槽和 6 个分发函数（等待与结束的通知 2026-12-08 起已是 `TurnHook.observe` 的 `ApprovalWaiting`、`ApprovalResolved` 事实，随之删除） | [contracts.py:539-576](../../backend/agent/extensions/contracts.py#L539-L576)、[registry.py:171](../../backend/agent/extensions/registry.py#L171)、[462-465](../../backend/agent/extensions/registry.py#L462-L465)、[interactions.py:263-317](../../backend/agent/extensions/interactions.py#L263-L317) |
+| `TurnNotices.observe` 的审批分支（原 `ApprovalNotices`）、`permission_waiting`/`permission_resolved` 和守卫里的 `permission` 分支 | [plugin.py:51-62](../../backend/notifications/plugin.py#L51-L62)、[events.py:141-155](../../backend/notifications/events.py#L141-L155)、[events.py:268-270](../../backend/notifications/events.py#L268-L270) |
+| 插件装配测试里的必需注册 `assistant.permission_requests` | [test_kernel_plugins.py:156](../../backend/tests/unit/test_kernel_plugins.py#L156) |
 
 保留：`_approved`（按用户、项目、执行空间类型分组）作为 `permission_rules` 的进程内缓存，`load_persisted_rules`，`_sync_grants_from_bus`（改听 `permission.granted`）。轨迹事实 `permission.requested`/`permission.resolved`/`permission.expired` 照旧记录，消费方不变。
 

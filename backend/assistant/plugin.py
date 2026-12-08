@@ -3,13 +3,12 @@
 This round the assistant registers only what ``define_tool`` and the
 continuation path used to import from it:
 
-- two tool guards, in this order: the persisted Task hold
-  (``assistant.scheduling.require_runnable``), then the turn budget
-  (``assistant.budget.check_tool``);
-- the tool admission that counts one tool call against the turn budget
-  (``assistant.budget.admit_tool``);
-- the tool wrapper that stops a stalled body at the turn deadline
-  (``assistant.budget.run_tool_deadline``), inside the sandbox resource scope;
+- the turn budget's tool hook: ``tool.before`` refuses a call once the budget
+  is spent (``assistant.budget.check_tool``), after the Task hold check's
+  ``HoldPoint.TOOL``; ``tool.admit`` counts one tool call against it
+  (``assistant.budget.admit_tool``); ``tool.around`` stops a stalled body at the
+  turn deadline (``assistant.budget.run_tool_deadline``), inside the sandbox
+  resource scope;
 - the ``plan_exit`` question continuation (``assistant.plans.apply_review``)
   and three answer interpreters, in this order: Task setup choices, placement,
   confirmation cards.
@@ -26,7 +25,8 @@ of the kernel used to import:
   turn, a changed plan review fails the turn, any other ``AssistantError``
   fails the step;
 - the Task hold check at every kernel hold point (``assistant.scheduling``),
-  in the caller's transaction where the kernel already locked the Session;
+  tool calls included, in the caller's transaction where the kernel already
+  locked the Session;
 - the run participant: the Task resume claim inside ``reserve_run``, its rebind
   on takeover, and the steering expiry and Task convergence on release;
 - the agent choice of an applied plan decision and the follow-through reminders.
@@ -59,52 +59,29 @@ def resume_claim(command_id: str) -> Claim:
 def _resume_command_id(claims) -> str | None:
     return next((claim.id for claim in claims if (claim.plugin, claim.kind) == TASK_RESUME), None)
 
-#: Where the turn deadline sits among tool wrappers: inside the sandbox resource
+#: Where the turn deadline sits in tool.around: inside the sandbox resource
 #: scope (sandbox.plugin.RESOURCE_SCOPE_ORDER), directly around the body.
 TURN_DEADLINE_ORDER = 200
 
 
-class TaskHoldGuard:
-    """A paused, canceled or unavailable Task holds every new tool body of its lineage."""
-
-    name = "assistant.scheduling"
-    propagates = (TaskSchedulingHeld,)
-
-    async def check(self, ctx) -> None:
-        from assistant.scheduling import require_runnable
-        await require_runnable(ctx.session_id, ctx.user_id, abort=ctx.abort)
-
-
-class TurnBudgetGuard:
-    """An exhausted or expired assistant turn budget refuses the next tool body."""
+class TurnBudgetTools:
+    """The assistant turn budget at every tool call (``agent.extensions.ToolHook``)."""
 
     name = "assistant.budget"
-    propagates = (AssistantBudgetExceeded,)
+    order = TURN_DEADLINE_ORDER
 
-    async def check(self, ctx) -> None:
+    async def before(self, call) -> None:
+        """An exhausted or expired budget refuses the next tool body."""
         from assistant.budget import check_tool
-        check_tool(ctx)
-
-
-class TurnBudgetAdmission:
-    """Count this tool call (by its part id) against the assistant turn's tool limit."""
-
-    name = "assistant.budget"
-    propagates = (AssistantBudgetExceeded,)
+        check_tool(call.ctx)
 
     async def admit(self, call) -> None:
+        """Count this tool call (by its part id) against the turn's tool limit."""
         from assistant.budget import admit_tool
         await admit_tool(call.ctx, call.part_id)
 
-
-class TurnDeadline:
-    """Stop a stalled body at the absolute assistant turn deadline."""
-
-    name = "assistant.budget.deadline"
-    order = TURN_DEADLINE_ORDER
-    propagates = (AssistantBudgetExceeded,)
-
-    async def wrap(self, call, proceed):
+    async def around(self, call, proceed):
+        """Stop a stalled body at the absolute turn deadline."""
         from assistant.budget import run_tool_deadline
         return await run_tool_deadline(call.ctx, proceed)
 
@@ -207,7 +184,7 @@ SPENT_TITLE = "Assistant budget exhausted"
 
 
 class AssistantOutcomes:
-    """What the assistant's exceptions mean to the kernel."""
+    """What the assistant's exceptions mean to the kernel (``request.error``)."""
 
     name = "assistant"
 
@@ -305,7 +282,8 @@ class TaskRunParticipant:
 
 
 class PlanAgentChoice:
-    """An applied plan decision switches the turn's mode without inventing a human turn."""
+    """An applied plan decision switches the turn's mode without inventing a human turn (``step.pre``);
+    each request rechecks the plan and carries its review guidance (``request``)."""
 
     name = "assistant.plans"
 
@@ -323,7 +301,7 @@ class PlanAgentChoice:
 
 
 class FollowThroughReminders:
-    """A reply that promised later work nothing will do gets one corrective step."""
+    """A reply that promised later work nothing will do gets one corrective step (``turn.stopping``)."""
 
     name = "assistant.follow_through"
 
@@ -397,22 +375,20 @@ class AssistantPlugin:
 
     def register(self, registry) -> None:
         registry.add_evidence_kinds(EVIDENCE_KINDS)
-        registry.add_tool_guard(TaskHoldGuard())
-        registry.add_tool_guard(TurnBudgetGuard())
-        registry.add_tool_admission(TurnBudgetAdmission())
-        registry.add_tool_wrapper(TurnDeadline())
+        registry.add_tool_hook(TurnBudgetTools())
         registry.add_question_continuation(PlanReviewContinuation())
         from assistant.confirmations import CARD_TOOLS
         registry.add_question_tools(CARD_TOOLS)
         for interpreter in (TaskSetupAnswer(), PlacementAnswer(), ConfirmationAnswer()):
             registry.add_answer_interpreter(interpreter)
         # --- Outcomes: exception outcomes, the Task hold check, the run reservation
-        # participant and the two turn policies (docs/kernel-refactor/plugin-interfaces.md).
-        registry.add_outcome_classifier(AssistantOutcomes())
+        # participant and the plan and follow-through turn hooks
+        # (docs/kernel-refactor/plugin-interfaces.md).
+        registry.add_turn_hook(AssistantOutcomes())
         registry.add_hold_check(TaskHoldCheck())
         registry.add_run_participant(TaskRunParticipant())
-        registry.add_agent_choice(PlanAgentChoice())
-        registry.add_follow_through(FollowThroughReminders())
+        registry.add_turn_hook(PlanAgentChoice())
+        registry.add_turn_hook(FollowThroughReminders())
         # --- Interaction: question and approval hooks, the answer-time Task hold and the
         # main session's resume through its Inbox (assistant/interaction.py,
         # docs/kernel-refactor/plugin-interfaces.md). Keep this block separate.
@@ -438,7 +414,7 @@ class AssistantPlugin:
 # ``kind == "assistant"`` branches, the assistant agent and its prompt, the
 # account settings section of the user's own chats, the identity next-step
 # suggestions keep to, the reaction reasons, the isolated session's
-# birth record and the two tool restrictions. Implementations are in
+# birth record and the two tool restrictions (``tool.restrict``). Implementations are in
 # assistant/session_kind.py.
 # ---------------------------------------------------------------------------
 
@@ -453,7 +429,7 @@ def _register_session_kind(registry) -> None:
     registry.add_prompt_section(AccountSettingsSection())
     registry.add_session_creation(IsolationBirth())
     # The order process_step checked them in: proposal repair first, then task recovery.
-    registry.add_tool_restriction(ReviewRepair())
-    registry.add_tool_restriction(TaskRecovery())
+    registry.add_tool_hook(ReviewRepair())
+    registry.add_tool_hook(TaskRecovery())
     registry.add_auxiliary_context(SuggestionIdentity())
     registry.add_reaction_reasons(REACTION_REASONS)

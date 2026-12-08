@@ -596,7 +596,7 @@ async def _start_run(r: _Run) -> bool:
     from sandbox.entitlement import (
         SandboxSubscriptionRequired, require_sandbox_subscription, subscription_sandbox_enabled,
     )
-    from sandbox.wuying_desktop_service import DesktopNotReady
+    from sandbox.wuying_desktop_service import DesktopNotReady, unsettled_pool_state
     from sandbox.privacy import PrivateRuntimeUnavailable
     from agent.effect_ledger import EffectLedgerError
     if await hold_of(r.session_id, r.user_id, HoldPoint.RUN_START) is not None:
@@ -612,7 +612,6 @@ async def _start_run(r: _Run) -> bool:
             if r.sandbox is not None and getattr(r.sandbox, "desktop_id", ""):
                 # A pooled desktop still finishing its claim answers on
                 # its channel but admits no tools yet; talk without it.
-                from assistant.resource_control import unsettled_pool_state
                 unsettled = await unsettled_pool_state(r.sandbox.desktop_id)
                 if unsettled is not None:
                     r.sandbox = None

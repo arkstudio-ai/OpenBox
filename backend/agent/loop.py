@@ -122,6 +122,7 @@ from agent.context.request_messages import (  # noqa: F401 - re-exported for cal
     _REQUEST_ORIGINS,
     _accepted_time_prefixes,
     _append_runtime_reminder,
+    _append_step_instructions,
     _insert_todo_notice_snapshot,
     _insert_todo_notices,
     _insert_todo_pacing,
@@ -262,8 +263,8 @@ class _StepRequest:
 
     __slots__ = (
         "model_surface", "msgs", "scan", "compaction_pending", "last_assistant",
-        "contributions", "read_scope_logged", "system", "workflow_context",
-        "transient_context_present", "plan_review_context_present", "single_candidate",
+        "contributions", "read_scope_logged", "system", "step_instructions", "workflow_context",
+        "refresh_before_dispatch", "single_candidate",
         "todo_notice_snapshot", "llm_messages", "chat_step",
     )
 
@@ -1214,7 +1215,13 @@ def _step_read_scope(r: _Run):
 
 
 async def _build_step_system(r: _Run) -> "_StepFlow | None":
-    """Assemble the system prompt for this step."""
+    """Assemble the system prompt for this step, and the instructions only this step carries.
+
+    The system message heads the cached prefix of every request, so it holds
+    what the run's steps share. What one step changes (a restriction, the
+    continuation, the assistant view, sandbox availability, the step's tool
+    narrowing, structured output) follows the history (``_append_step_instructions``).
+    """
     request_material = r.step_request
     provider_step = r.provider_step
     catalogue = provider_step.catalogue
@@ -1234,7 +1241,6 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
         prompt_tool_ids=frozenset(catalogue.prompt.tools),
         model_invocable_skills=r.turn_tools.skills_for_prompt(catalogue.runtime),
     )
-    from agent.prompts.layout import step_system
     workflow_fragment, workflow_data = await catalogue.scope.workflow.prompt(
         user_id=r.user_id, language=r.device_locale.language, ctx=r.ctx, first_step=r.step == 1,
         stable=True, include_language=agent_session_kind(r.agent_def.name) is None,
@@ -1242,17 +1248,15 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
     if workflow_fragment:
         request_material.system.append(workflow_fragment)
     request_material.workflow_context = "\n\n".join(filter(None, workflow_data))
-    step_fragments = []
-    for restriction, state in catalogue.scope.restrictions:
-        step_fragments.append(restriction.instruction(state))
+    instructions = [restriction.instruction(state) for restriction, state in catalogue.scope.restrictions]
     if r.continuation is not None:
-        step_fragments.append(r.continuation.instruction)
+        instructions.append(r.continuation.instruction)
     if r.assistant_view is not None:
-        step_fragments.extend(r.kind_policy.view_fragments(r.assistant_view))
+        instructions.extend(r.kind_policy.view_fragments(r.assistant_view))
     for contribution in request_material.contributions:
         contribution.render()
     if r.sandbox_error:
-        step_fragments.append("Sandbox availability: " + r.sandbox_error["detail"]
+        instructions.append("Sandbox availability: " + r.sandbox_error["detail"]
             + " Answer ordinary conversation normally. Do not claim to have executed sandbox tools."
             + " Cloud tools that need no desktop (video_generate, video_compose, image_gen, question)"
             " still work: use them when the task only needs them.")
@@ -1268,12 +1272,12 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
         synthetic_names=(STRUCTURED_OUTPUT_TOOL,) if provider_step.structured is not None else (), listing=catalogue.prompt.listing,
         resident_prompts=catalogue.prompt.resident, fetchable=fetchable,
     )
-    if visibility_note:
-        step_fragments.append(visibility_note)
-    system_tail = [visibility]
+    instructions.append(visibility_note)
     if provider_step.structured is not None:
-        system_tail.append(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
-    request_material.system = step_system(request_material.system, step_fragments, system_tail)
+        instructions.append(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
+    # Native tool search swaps this last part for its own (bind_native_tool_search).
+    request_material.system.append(visibility)
+    request_material.step_instructions = tuple(part for part in instructions if part.strip())
 
 
 async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
@@ -1308,8 +1312,7 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
     provider_step.current_wire_by_canonical = _wire_by_canonical(
         provider_step.replay_provider_to_canonical
     )
-    request_material.transient_context_present = False
-    request_material.plan_review_context_present = False
+    request_material.refresh_before_dispatch = False
 
 
 async def _build_projected_llm_messages(
@@ -1337,10 +1340,12 @@ async def _build_projected_llm_messages(
         projected_messages = projected_messages[start:] if start is not None else []
     from agent.extensions.runs import revision_fragments, validate_request_context
     with latency_span("request.plan_authorization"):
-        request_material.plan_review_context_present = await validate_request_context(projected_messages, r.ctx)
+        plan_review_context = await validate_request_context(projected_messages, r.ctx)
     from agent.extensions import history_needs_refresh, project_history
     projected_messages = await project_history(projected_messages, ctx=r.ctx, for_compaction=for_compaction)
-    request_material.transient_context_present = history_needs_refresh(projected_messages, ctx=r.ctx)
+    # Plan review context or temporary evidence in the request: rebuild it close to dispatch.
+    request_material.refresh_before_dispatch = (plan_review_context
+                                                or history_needs_refresh(projected_messages, ctx=r.ctx))
     if r.assistant_view is not None:
         projected_messages = await r.kind_policy.project_history(
             r.assistant_view, projected_messages, ctx=r.ctx, for_compaction=for_compaction)
@@ -1416,6 +1421,8 @@ async def _build_projected_llm_messages(
             result, last_finished_id=r.last_finished.id if r.last_finished else None,
             own_request_index=await _own_request_index(r, result, user_positions),
         )
+    if not for_compaction:
+        result = _append_step_instructions(result, request_material.step_instructions)
     result = _insert_todo_notice_snapshot(result, todo_notices)
     if not for_compaction:
         result = await _insert_todo_pacing(result, r.session_id)
@@ -1941,7 +1948,7 @@ async def _attempt_provider_step(r: _Run, prepare, attempt_parts: StreamAttemptP
         # The final re-authorization close to dispatch; a stale request is rebuilt.
         await contribution.verify(model_id=r.model_id, step=r.step,
                                   rebuild=prepare)
-    if request_material.transient_context_present or request_material.plan_review_context_present:
+    if request_material.refresh_before_dispatch:
         # Rebuild and checkpoint temporary evidence after any
         # schema discovery/diagnostic awaits, close to dispatch.
         await prepare()

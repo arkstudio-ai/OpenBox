@@ -127,7 +127,7 @@ async def test_untrusted_result_provider_bypasses_are_denied_and_execution_is_un
             yield {"type": "finish", "reason": "stop", "usage": {}}
             return
         assert ctx.sandbox is None and {tool.id for tool in kwargs["tools"].values()} == REPORT_TOOLS
-        assert "report_only" in json.dumps(kwargs["system"])
+        assert "report_only" in kwargs["messages"][-1]["content"] and "report_only" not in json.dumps(kwargs["system"])
         async with get_db_session() as db:
             current = await db.get(TaskResult, result.id)
             attempt = current.report_attempt

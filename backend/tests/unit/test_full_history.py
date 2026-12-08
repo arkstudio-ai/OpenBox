@@ -175,4 +175,6 @@ async def test_the_loop_answers_a_message_past_the_first_page(monkeypatch):
     assert sent, "the model was never called"
     user_turns = [str(m.get("content")) for m in sent[0] if m.get("role") == "user"]
     assert "问题 0" in user_turns[0]
-    assert "字幕重新配一下" in user_turns[-1]
+    # The sandbox's unavailability is this step's instruction, which follows the history.
+    assert user_turns[-1].startswith("<system-reminder>\nSandbox availability:")
+    assert "字幕重新配一下" in user_turns[-2]

@@ -20,6 +20,7 @@ from agent.processor import StepOutcome, process_step
 from agent.model.retry import ContextOverflowError, RetryableError
 from tool.tool import ToolResult
 from tool.framework.step_exposure import StepExposure
+from tests.support.step_binding import step_binding
 
 
 class Info:
@@ -111,11 +112,11 @@ def test_actionable_validation_metadata_survives_persistence_filter():
 async def run(monkeypatch, before_tools=None, **stream_kwargs):
     monkeypatch.setattr(P, "stream_llm", fake_stream(**stream_kwargs))
     return await process_step(
-        session_id="s1", user_id="u1", session=None, agent_def=AgentDef(name="build", description="test"),
+        session_id="s1", user_id="u1", agent_def=AgentDef(name="build", description="test"),
         system=[], llm_messages=[], tools={}, model_id="test/model",
-        ctx=Ctx(), hooks=None, assistant_info=Info(), sandbox=None,
+        ctx=Ctx(), hooks=None, assistant_info=Info(),
         abort=NotAborted(), doom_loop_history=[],
-        before_tools=before_tools,
+        before_tools=before_tools, binding=step_binding({}),
     )
 
 
@@ -148,11 +149,12 @@ async def test_runtime_is_prepared_only_for_sandbox_tools(monkeypatch, sandbox_r
         {"type": "tool_call", "tool": "read", "args": {"path": "b"}, "call_id": "two"},
         {"type": "finish", "reason": "tool_calls", "usage": {}},
     ]))
+    step_tools = {"read": SimpleNamespace(execute=execute, sandbox_required=sandbox_required)}
     result = await process_step(
-        session_id="s1", user_id="u1", session=None, agent_def=AgentDef(name="build", description="test"),
-        system=[], llm_messages=[], tools={"read": SimpleNamespace(execute=execute, sandbox_required=sandbox_required)}, model_id="test/model",
-        ctx=Ctx(), hooks=Hooks(), assistant_info=Info(), sandbox=None,
-        abort=NotAborted(), doom_loop_history=[], before_tools=prepare,
+        session_id="s1", user_id="u1", agent_def=AgentDef(name="build", description="test"),
+        system=[], llm_messages=[], tools=step_tools, model_id="test/model",
+        ctx=Ctx(), hooks=Hooks(), assistant_info=Info(),
+        abort=NotAborted(), doom_loop_history=[], before_tools=prepare, binding=step_binding(step_tools),
     )
     assert result.outcome is StepOutcome.CONTINUE
     assert order == (["snapshot"] if sandbox_required else []) + ["a", "b"]
@@ -178,12 +180,13 @@ async def test_wire_alias_prepares_the_same_workspace_as_its_canonical_tool(monk
         async def wrap_execute(self, name, execute_fn, args, ctx, **kwargs):
             return await execute_fn(args, ctx)
 
-    await process_step(session_id="s1", user_id="u1", session=None,
+    tools = {"batch": composite, "wire_alias": tool}
+    await process_step(session_id="s1", user_id="u1",
         agent_def=AgentDef(name="build", description="test"), system=[], llm_messages=[],
-        tools={"batch": composite, "wire_alias": tool}, model_id="test/model", ctx=Ctx(),
-        hooks=Hooks(), assistant_info=Info(), sandbox=None, abort=NotAborted(), doom_loop_history=[],
-        execution_lookup={"canonical": tool, "batch": composite},
-        provider_to_canonical={"wire_alias": "canonical", "batch": "batch"}, before_tools=prepare)
+        tools=tools, model_id="test/model", ctx=Ctx(),
+        hooks=Hooks(), assistant_info=Info(), abort=NotAborted(), doom_loop_history=[], before_tools=prepare,
+        binding=step_binding(tools, lookup={"canonical": tool, "batch": composite},
+                             names={"wire_alias": "canonical", "batch": "batch"}))
     assert prepare.await_count == int(required)
     execute.assert_awaited_once()
 
@@ -370,10 +373,10 @@ async def test_direct_processor_never_resends_after_partial_text(monkeypatch):
 
     monkeypatch.setattr(P, "stream_llm", counted)
     result = await process_step(
-        session_id="s1", user_id="u1", session=None, agent_def=AgentDef(name="build", description="test"),
+        session_id="s1", user_id="u1", agent_def=AgentDef(name="build", description="test"),
         system=[], llm_messages=[], tools={}, model_id="test/model",
-        ctx=Ctx(), hooks=None, assistant_info=Info(), sandbox=None,
-        abort=NotAborted(), doom_loop_history=[],
+        ctx=Ctx(), hooks=None, assistant_info=Info(),
+        abort=NotAborted(), doom_loop_history=[], binding=step_binding({}),
     )
 
     assert len(calls) == 1
@@ -397,21 +400,20 @@ async def test_tool_call_start_then_read_error_never_executes_or_retries(monkeyp
         events=[{"type": "tool_call_start", "index": 0, "tool": "write"}],
         raises_after=read_error(),
     ))
+    step_tools = {"write": SimpleNamespace(execute=execute)}
     result = await process_step(
         session_id="s1",
         user_id="u1",
-        session=None,
         agent_def=AgentDef(name="build", description="test"),
         system=[],
         llm_messages=[],
-        tools={"write": SimpleNamespace(execute=execute)},
+        tools=step_tools,
         model_id="test/model",
         ctx=Ctx(),
         hooks=Hooks(),
         assistant_info=Info(),
-        sandbox=None,
         abort=NotAborted(),
-        doom_loop_history=[],
+        doom_loop_history=[], binding=step_binding(step_tools),
     )
 
     assert result.outcome is StepOutcome.ERROR
@@ -429,10 +431,10 @@ async def test_fatal_error_is_recorded_on_the_message(monkeypatch):
     monkeypatch.setattr(P, "stream_llm", fake_stream(raises=ValueError("boom")))
     info = Info()
     await process_step(
-        session_id="s1", user_id="u1", session=None, agent_def=AgentDef(name="build", description="test"),
+        session_id="s1", user_id="u1", agent_def=AgentDef(name="build", description="test"),
         system=[], llm_messages=[], tools={}, model_id="test/model",
-        ctx=Ctx(), hooks=None, assistant_info=info, sandbox=None,
-        abort=NotAborted(), doom_loop_history=[],
+        ctx=Ctx(), hooks=None, assistant_info=info,
+        abort=NotAborted(), doom_loop_history=[], binding=step_binding({}),
     )
     assert info.error and "boom" in info.error["message"]
 
@@ -445,10 +447,10 @@ async def test_doom_loop_history_is_not_mutated(monkeypatch):
         {"type": "finish", "reason": "stop", "usage": {}},
     ]))
     result = await process_step(
-        session_id="s1", user_id="u1", session=None, agent_def=AgentDef(name="build", description="test"),
+        session_id="s1", user_id="u1", agent_def=AgentDef(name="build", description="test"),
         system=[], llm_messages=[], tools={}, model_id="test/model",
-        ctx=Ctx(), hooks=None, assistant_info=Info(), sandbox=None,
-        abort=NotAborted(), doom_loop_history=history,
+        ctx=Ctx(), hooks=None, assistant_info=Info(),
+        abort=NotAborted(), doom_loop_history=history, binding=step_binding({}),
     )
     assert history == [], "the caller stays the only writer of doom-loop history"
     assert result.completed_tool_parts == []
@@ -495,13 +497,14 @@ async def test_identical_retry_after_actionable_validation_failure_is_blocked(mo
         {"type": "finish", "reason": "tool_calls", "usage": {}},
     ]))
 
+    step_tools = {"video_project": SimpleNamespace(execute=should_not_execute)}
     await process_step(
-        session_id="s1", user_id="u1", session=None, agent_def=AgentDef(name="build", description="test"),
+        session_id="s1", user_id="u1", agent_def=AgentDef(name="build", description="test"),
         system=[], llm_messages=[],
-        tools={"video_project": SimpleNamespace(execute=should_not_execute)},
+        tools=step_tools,
         model_id="test/model", ctx=Ctx(), hooks=None,
-        assistant_info=Info(), sandbox=None, abort=NotAborted(),
-        doom_loop_history=history,
+        assistant_info=Info(), abort=NotAborted(),
+        doom_loop_history=history, binding=step_binding(step_tools),
     )
 
     assert executed is False
@@ -543,13 +546,14 @@ async def test_conflicting_call_ids_block_the_entire_batch_before_execution(monk
         {"type": "finish", "reason": "tool_calls", "usage": {}},
     ]))
 
+    step_tools = {"read": SimpleNamespace(execute=execute)}
     await process_step(
-        session_id="s1", user_id="u1", session=None, agent_def=AgentDef(name="build", description="test"),
+        session_id="s1", user_id="u1", agent_def=AgentDef(name="build", description="test"),
         system=[], llm_messages=[],
-        tools={"read": SimpleNamespace(execute=execute)},
+        tools=step_tools,
         model_id="test/model", ctx=Ctx(), hooks=Hooks(),
-        assistant_info=Info(), sandbox=None, abort=NotAborted(),
-        doom_loop_history=[],
+        assistant_info=Info(), abort=NotAborted(),
+        doom_loop_history=[], binding=step_binding(step_tools),
     )
 
     assert executed == []
@@ -577,13 +581,14 @@ async def test_identical_duplicate_tool_event_executes_once(monkeypatch):
         {"type": "finish", "reason": "tool_calls", "usage": {}},
     ]))
 
+    step_tools = {"read": SimpleNamespace(execute=execute)}
     await process_step(
-        session_id="s1", user_id="u1", session=None, agent_def=AgentDef(name="build", description="test"),
+        session_id="s1", user_id="u1", agent_def=AgentDef(name="build", description="test"),
         system=[], llm_messages=[],
-        tools={"read": SimpleNamespace(execute=execute)},
+        tools=step_tools,
         model_id="test/model", ctx=Ctx(), hooks=Hooks(),
-        assistant_info=Info(), sandbox=None, abort=NotAborted(),
-        doom_loop_history=[],
+        assistant_info=Info(), abort=NotAborted(),
+        doom_loop_history=[], binding=step_binding(step_tools),
     )
 
     assert executed == [{"path": "a"}]
@@ -638,24 +643,23 @@ async def test_parallel_safe_calls_overlap_and_unsafe_calls_are_barriers(monkeyp
     events.append({"type": "finish", "reason": "tool_calls", "usage": {}})
     monkeypatch.setattr(P, "stream_llm", fake_stream(events=events))
 
+    step_tools = {
+        "safe": SimpleNamespace(execute=execute, parallel_safe=True),
+        "unsafe": SimpleNamespace(execute=execute, parallel_safe=False),
+    }
     result = await process_step(
         session_id="s1",
         user_id="u1",
-        session=None,
         agent_def=AgentDef(name="build", description="test"),
         system=[],
         llm_messages=[],
-        tools={
-            "safe": SimpleNamespace(execute=execute, parallel_safe=True),
-            "unsafe": SimpleNamespace(execute=execute, parallel_safe=False),
-        },
+        tools=step_tools,
         model_id="test/model",
         ctx=Ctx(),
         hooks=Hooks(),
         assistant_info=Info(),
-        sandbox=None,
         abort=NotAborted(),
-        doom_loop_history=[],
+        doom_loop_history=[], binding=step_binding(step_tools),
     )
 
     assert max_active == 2
@@ -694,21 +698,19 @@ async def test_hidden_exact_tool_name_cannot_execute_from_full_lookup(monkeypatc
     ]))
 
     await process_step(
-        session_id="s1", user_id="u1", session=None, agent_def=AgentDef(name="build", description="test"),
+        session_id="s1", user_id="u1", agent_def=AgentDef(name="build", description="test"),
         system=[], llm_messages=[], tools={"read": SimpleNamespace(execute=execute)},
-        execution_lookup={
+        model_id="test/model", ctx=Ctx(), hooks=Hooks(), assistant_info=Info(),
+        abort=NotAborted(), doom_loop_history=[],
+        binding=step_binding({}, lookup={
             "read": SimpleNamespace(execute=execute),
             "image_gen": SimpleNamespace(execute=execute),
             "other_hidden_secret": SimpleNamespace(execute=execute),
-        },
-        step_executable_ids=frozenset({"read"}),
-        provider_to_canonical={
+        }, executable=frozenset({"read"}), names={
             "read": "read",
             "image_gen": "image_gen",
             "other_hidden_secret": "other_hidden_secret",
-        },
-        model_id="test/model", ctx=Ctx(), hooks=Hooks(), assistant_info=Info(),
-        sandbox=None, abort=NotAborted(), doom_loop_history=[],
+        }),
     )
 
     assert executed == []
@@ -749,13 +751,12 @@ async def test_native_unsafe_same_response_call_keeps_call_id_and_blocks_executo
     ]))
 
     await process_step(
-        session_id="s1", user_id="u1", session=None, agent_def=AgentDef(name="build", description="test"),
+        session_id="s1", user_id="u1", agent_def=AgentDef(name="build", description="test"),
         system=[], llm_messages=[], tools={},
-        execution_lookup={"video_generate": SimpleNamespace(execute=execute)},
-        step_executable_ids=frozenset({"video_generate"}),
-        provider_to_canonical={"video_generate": "video_generate"},
         model_id="test/model", ctx=Ctx(), hooks=Hooks(), assistant_info=Info(),
-        sandbox=None, abort=NotAborted(), doom_loop_history=[],
+        abort=NotAborted(), doom_loop_history=[],
+        binding=step_binding({}, lookup={"video_generate": SimpleNamespace(execute=execute)},
+                             executable=frozenset({"video_generate"}), names={"video_generate": "video_generate"}),
     )
 
     assert executed == []
@@ -922,15 +923,12 @@ async def test_native_reveal_is_committed_in_order_before_response_local_executi
     ]))
 
     result = await process_step(
-        session_id="s1", user_id="u1", session=None, agent_def=AgentDef(name="build", description="test"),
+        session_id="s1", user_id="u1", agent_def=AgentDef(name="build", description="test"),
         system=[], llm_messages=[], tools={}, model_id="openai/gpt-5.4",
-        ctx=ctx, hooks=Hooks(), assistant_info=Info(), sandbox=None,
+        ctx=ctx, hooks=Hooks(), assistant_info=Info(),
         abort=NotAborted(), doom_loop_history=[],
-        execution_lookup={tool_id: info},
-        step_executable_ids=frozenset(),
-        provider_to_canonical={tool_id: tool_id},
-        provider_binding_digest=binding.digest(),
-        provider_dialect="responses",
+        binding=step_binding({}, lookup={tool_id: info}, executable=frozenset(), names={tool_id: tool_id},
+                             digest=binding.digest(), dialect="responses"),
     )
 
     if expect_rejection:
@@ -971,13 +969,12 @@ async def test_wire_name_executes_under_canonical_permission_identity(monkeypatc
     ]))
     canonical = "mcp:v2:" + "a" * 52
     await process_step(
-        session_id="s1", user_id="u1", session=None, agent_def=AgentDef(name="build", description="test"),
+        session_id="s1", user_id="u1", agent_def=AgentDef(name="build", description="test"),
         system=[], llm_messages=[], tools={"mcp_wire": SimpleNamespace(execute=execute)},
-        execution_lookup={canonical: SimpleNamespace(execute=execute)},
-        step_executable_ids=frozenset({canonical}),
-        provider_to_canonical={"mcp_wire": canonical},
         model_id="test/model", ctx=Ctx(), hooks=Hooks(), assistant_info=Info(),
-        sandbox=None, abort=NotAborted(), doom_loop_history=[],
+        abort=NotAborted(), doom_loop_history=[],
+        binding=step_binding({}, lookup={canonical: SimpleNamespace(execute=execute)},
+                             executable=frozenset({canonical}), names={"mcp_wire": canonical}),
     )
 
     assert authorized == [canonical]
@@ -1032,9 +1029,9 @@ async def test_cancelled_provider_receipt_belongs_to_its_attempt(monkeypatch, st
         monkeypatch.setattr(P, name, writes)
 
     task = asyncio.create_task(process_step(
-        session_id="s1", user_id="u1", session=None, agent_def=AgentDef(name="build", description="test"),
+        session_id="s1", user_id="u1", agent_def=AgentDef(name="build", description="test"),
         system=[], llm_messages=[], tools={}, model_id="test/model", ctx=Ctx(), hooks=None,
-        assistant_info=Info(), sandbox=None, abort=abort, doom_loop_history=[],
+        assistant_info=Info(), abort=abort, doom_loop_history=[], binding=step_binding({}),
     ))
     await asyncio.wait_for(observed.wait(), timeout=2)
     if stop == "user":

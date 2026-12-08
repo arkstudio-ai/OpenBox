@@ -1971,7 +1971,6 @@ async def _attempt_provider_step(r: _Run, prepare, attempt_parts: StreamAttemptP
     result = await process_step(
         session_id=r.session_id,
         user_id=r.user_id,
-        session=r.session,
         agent_def=r.agent_def,
         system=frozen.system,
         llm_messages=frozen.llm_messages,
@@ -1980,7 +1979,6 @@ async def _attempt_provider_step(r: _Run, prepare, attempt_parts: StreamAttemptP
         ctx=r.ctx,
         hooks=r.hooks,
         assistant_info=r.assistant_info,
-        sandbox=r.sandbox,
         before_tools=functools.partial(_prepare_step_runtime, r),
         abort=r.abort,
         doom_loop_history=r.doom_loop_history,

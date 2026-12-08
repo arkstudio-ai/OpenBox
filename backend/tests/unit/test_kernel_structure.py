@@ -37,7 +37,8 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
     assert len(_StepRequest.__slots__) <= 15
     assert len(_StepReply.__slots__) <= 5
     assert len(_ProviderStep.__slots__) <= 17
-    assert len(_Step.__slots__) <= 44
+    # 41: process_step takes its StepToolBinding and no longer carries the session or sandbox (重构 2).
+    assert len(_Step.__slots__) <= 41
 
 
 def _declares_failure(node) -> bool:

@@ -11,6 +11,7 @@ from agent.context import pressure as context_pressure
 from agent.model.provider_retry import run_provider_attempts
 from agent.model.retry import PROVIDER_RETRY_POLICY, RetryPolicy
 from tool.tool import ToolResult
+from tests.support.step_binding import step_binding
 
 
 INTERRUPTED = (
@@ -100,7 +101,6 @@ async def _run_step(monkeypatch, attempts, *, saved, executed=None, attempts_all
         return await P.process_step(
             session_id="s1",
             user_id="u1",
-            session=None,
             agent_def=SimpleNamespace(name="build"),
             system=[],
             llm_messages=[],
@@ -109,15 +109,13 @@ async def _run_step(monkeypatch, attempts, *, saved, executed=None, attempts_all
             ctx=_Ctx(),
             hooks=_Hooks(),
             assistant_info=info,
-            sandbox=None,
             abort=_NotAborted(),
             doom_loop_history=[],
             attempt_parts=parts,
-            execution_lookup={f"canonical:{name}": t for name, t in tools.items()},
-            step_executable_ids=frozenset(f"canonical:{name}" for name in tools),
-            provider_to_canonical={name: f"canonical:{name}" for name in tools},
-            provider_binding_digest="b" * 64,
-            provider_dialect="litellm",
+            binding=step_binding({}, lookup={f"canonical:{name}": t for name, t in tools.items()},
+                                 executable=frozenset(f"canonical:{name}" for name in tools),
+                                 names={name: f"canonical:{name}" for name in tools},
+                                 digest="b" * 64, dialect="litellm"),
         )
     policy = RetryPolicy(attempts=attempts_allowed, initial_delay=0)
     result, _ = await run_provider_attempts(attempt, noop, policy=policy)

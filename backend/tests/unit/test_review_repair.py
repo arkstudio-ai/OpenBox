@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from assistant.review_repair import repair_mode, permits_tool, OUT_OF_SCOPE, UNAVAILABLE, REPAIR_ONLY
+from tests.support.step_binding import step_binding
 
 
 def failed(code=OUT_OF_SCOPE):
@@ -55,10 +56,11 @@ async def test_same_provider_batch_cannot_run_diagnostics_after_review_rejection
         {"type":"tool_call", "tool":"bash", "args":{"command":"ls /opt"}, "call_id":"diagnose", "invalid":False},
         {"type":"finish", "reason":"tool_calls", "usage":{}},
     ]))
-    result = await p.process_step(session_id="s1", user_id="u1", session=None,
+    step_tools = {"question":SimpleNamespace(execute=question), "bash":SimpleNamespace(execute=bash)}
+    result = await p.process_step(session_id="s1", user_id="u1",
         agent_def=AgentDef(name="build", description="test"), system=[], llm_messages=[],
-        tools={"question":SimpleNamespace(execute=question), "bash":SimpleNamespace(execute=bash)},
-        model_id="test/model", ctx=Ctx(), hooks=Hooks(), assistant_info=Info(), sandbox=None,
-        abort=NotAborted(), doom_loop_history=[])
+        tools=step_tools,
+        model_id="test/model", ctx=Ctx(), hooks=Hooks(), assistant_info=Info(),
+        abort=NotAborted(), doom_loop_history=[], binding=step_binding(step_tools))
     assert calls == ["question"]
     assert result.completed_tool_parts[-1].metadata["failure_code"] == REPAIR_ONLY

@@ -35,6 +35,7 @@ from tests.unit.test_processor_tool_concurrency import (  # noqa: F401 - process
     tool_info,
 )
 from tool.tool import ToolContext
+from tests.support.step_binding import step_binding
 
 BUDGET_MESSAGE = "个人助理本轮达到工具调用次数上限，已停止。"
 KINDS = ("hold", "budget", "plan", "refusal", "other")
@@ -110,10 +111,10 @@ async def test_a_step_closes_as_aborted_on_a_hold_and_reports_every_other_failur
     info = SimpleNamespace(id="assistant", error=None)
     monkeypatch.setattr(processor_mod, "stream_llm", stream)
     result = await processor_mod.process_step(
-        session_id="session", user_id="user", session=SimpleNamespace(),
+        session_id="session", user_id="user",
         agent_def=SimpleNamespace(name="build"), system=[], llm_messages=[], tools={},
         model_id="test/model", ctx=ToolContext(abort=abort), hooks=ToolHooks("session", "user"),
-        assistant_info=info, sandbox=None, abort=abort, doom_loop_history=[])
+        assistant_info=info, abort=abort, doom_loop_history=[], binding=step_binding({}))
     if kind == "hold":
         assert (result.outcome, result.finish_reason) == (StepOutcome.CONTINUE, "aborted")
         assert abort.is_set() and info.error is None

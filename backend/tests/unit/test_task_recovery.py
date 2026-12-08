@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from assistant.task_recovery import NOT_RUNNING, RECOVERY_ONLY, recovery_state, permits_tool
+from tests.support.step_binding import step_binding
 
 
 def part(tool='tasks.followup', code=NOT_RUNNING, task_id='original'):
@@ -61,10 +62,11 @@ async def test_same_provider_batch_cannot_escape_to_replacement_task(monkeypatch
         {'type': 'tool_call', 'tool': next_tool, 'args': args, 'call_id': 'replace', 'invalid': False},
         {'type': 'finish', 'reason': 'tool_calls', 'usage': {}},
     ]))
-    result = await p.process_step(session_id='s1', user_id='u1', session=None,
+    step_tools = {'tasks.followup': SimpleNamespace(execute=followup), next_tool: SimpleNamespace(execute=replacement)}
+    result = await p.process_step(session_id='s1', user_id='u1',
         agent_def=AgentDef(name='build', description='test'), system=[], llm_messages=[],
-        tools={'tasks.followup': SimpleNamespace(execute=followup), next_tool: SimpleNamespace(execute=replacement)},
-        model_id='test/model', ctx=Ctx(), hooks=Hooks(), assistant_info=Info(), sandbox=None,
-        abort=NotAborted(), doom_loop_history=[])
+        tools=step_tools,
+        model_id='test/model', ctx=Ctx(), hooks=Hooks(), assistant_info=Info(),
+        abort=NotAborted(), doom_loop_history=[], binding=step_binding(step_tools, 'test/model'))
     assert calls == ['followup']
     assert result.completed_tool_parts[-1].metadata['failure_code'] == RECOVERY_ONLY

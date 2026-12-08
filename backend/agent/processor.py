@@ -39,7 +39,7 @@ from agent.doom_loop import DOOM_LOOP_THRESHOLD, is_repeat_of_recent
 from agent.driver import LeaseLostError
 from agent.extensions import Outcome, outcome_of, refusal_of
 from agent.hooks import ToolHooks
-from agent.model.llm import provider_tool_binding, stream_llm
+from agent.model.llm import stream_llm
 from agent.tools.runtime import StepToolBinding
 from agent.model.stream import iter_until_abort as _iter_until_abort
 from agent.model.provider_retry import InterruptedStream, provider_events
@@ -453,8 +453,8 @@ class _Step:
 
     __slots__ = (
         # process_step's arguments
-        "session_id", "user_id", "session", "agent_def", "system", "llm_messages", "tools",
-        "model_id", "ctx", "hooks", "assistant_info", "sandbox", "abort", "doom_loop_history",
+        "session_id", "user_id", "agent_def", "system", "llm_messages", "tools",
+        "model_id", "ctx", "hooks", "assistant_info", "abort", "doom_loop_history",
         "user_variant", "prompt_tokens", "tool_choice", "binding", "prompt_cache_key", "tool_body_timeout_seconds", "before_tools",
         # first set in _open_step
         "run_ticket", "collected_text", "collected_reasoning", "text_part_id",
@@ -476,7 +476,6 @@ async def process_step(
     *,
     session_id: str,
     user_id: str,
-    session,
     agent_def,
     system: list[str],
     llm_messages: list[dict],
@@ -485,44 +484,28 @@ async def process_step(
     ctx: ToolContext,
     hooks: ToolHooks,
     assistant_info,
-    sandbox,
     abort,
     doom_loop_history: list,
+    binding: StepToolBinding,
     user_variant: str | None = None,
     prompt_tokens: int = 0,
     tool_choice: str | None = None,
-    execution_lookup: Mapping[str, object] | None = None,
-    step_executable_ids: frozenset[str] | set[str] | None = None,
-    provider_to_canonical: Mapping[str, str] | None = None,
-    provider_binding_digest: str | None = None,
-    provider_dialect: str | None = None,
     prompt_cache_key: str = "",
     tool_body_timeout_seconds: float | None = None,
     before_tools=None,
-    binding: StepToolBinding | None = None,
     attempt_parts: StreamAttemptParts | None = None,
 ) -> StepResult:
     """Run one LLM turn: stream it, persist its parts, execute its tool calls.
 
-    `doom_loop_history` is read, never written — new parts come back on the
-    result so the caller stays the only writer.
+    ``binding`` is the step's execution frontier and wire identity: the loop
+    binds it from the step's catalogue (``ToolRuntime.bind_provider``) and its
+    retries reuse it. `doom_loop_history` is read, never written — new parts
+    come back on the result so the caller stays the only writer.
     """
     from question.runtime import RunRevoked
-    if binding is None:
-        # Direct callers may still pass the original individual arguments.
-        lookup = dict(tools if execution_lookup is None else execution_lookup)
-        names = dict(provider_to_canonical) if provider_to_canonical is not None else {key: key for key in tools}
-        if (provider_binding_digest is None) != (provider_dialect is None):
-            raise ValueError("provider binding digest and dialect must be supplied together")
-        if provider_binding_digest is None:
-            provider = provider_tool_binding(model_id, provider_to_canonical=names)
-            provider_binding_digest, provider_dialect = provider.digest(), provider.dialect
-        binding = StepToolBinding(lookup, frozenset(lookup if step_executable_ids is None else step_executable_ids),
-                                  names, provider_binding_digest, provider_dialect)
     s = _Step(
         session_id=session_id,
         user_id=user_id,
-        session=session,
         agent_def=agent_def,
         system=system,
         llm_messages=llm_messages,
@@ -531,7 +514,6 @@ async def process_step(
         ctx=ctx,
         hooks=hooks,
         assistant_info=assistant_info,
-        sandbox=sandbox,
         abort=abort,
         doom_loop_history=doom_loop_history,
         user_variant=user_variant,

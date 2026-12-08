@@ -19,6 +19,7 @@ from db.models.session import Session
 from question import question as q
 from question import runtime
 from question.continuation import apply_answers, expire_questions, QuestionContinuationWorker
+from tests.support.step_binding import step_binding
 
 
 @pytest.fixture
@@ -468,7 +469,6 @@ async def test_forget_tool_asks_on_a_card_and_refuses_unknown_memories(state, de
 
 @pytest.mark.parametrize("question_count", [1, 2])
 async def test_real_tool_processor_suspends_and_resumes_from_saved_result(state, monkeypatch, question_count):
-    from types import SimpleNamespace
     from agent import processor
     from agent.agent import AgentDef
     from agent.hooks import ToolHooks
@@ -498,12 +498,13 @@ async def test_real_tool_processor_suspends_and_resumes_from_saved_result(state,
     monkeypatch.setattr(processor, "stream_llm", stream)
     assistant = await create_assistant_message("s1", user.id, user_id="u1")
     try:
-        result = await processor.process_step(session_id="s1", user_id="u1", session=SimpleNamespace(),
+        tools = {"question": question_tool, "effect": effect_tool}
+        result = await processor.process_step(session_id="s1", user_id="u1",
             agent_def=AgentDef(name="build", description="test"), system=[], llm_messages=[],
-            tools={"question": question_tool, "effect": effect_tool}, model_id="test/model",
+            tools=tools, model_id="test/model",
             ctx=ToolContext(session_id="s1", user_id="u1", workspace_id="w1"),
             hooks=ToolHooks("s1", "u1", config_rules=[Rule(permission="*", pattern="*", action="allow")]),
-            assistant_info=assistant, sandbox=None, abort=asyncio.Event(), doom_loop_history=[])
+            assistant_info=assistant, abort=asyncio.Event(), doom_loop_history=[], binding=step_binding(tools))
         assert result.finish_reason == "waiting_input"
         await runtime.finish_run(ticket)
     finally:

@@ -84,14 +84,6 @@ SHARED_DIR = RECORDINGS_DIR / "_shared"
 UPDATE = os.environ.get("OPENBOX_REPLAY_UPDATE") == "1"
 TUNING_FROM_ENV = bool(os.environ.get("OPENBOX_REPLAY_TUNING"))
 
-# Remaining switches from the gw2 internal workspace profile in release 19702f65.
-INTERNAL_TUNING = (
-    "batch_tool_fetch", "consistent_prompt_rules",
-    "prune_stale_skill_copies", "relaxed_prompt",
-    "resident_tool_promotion", "skill_reload_dedupe",
-    "tool_name_listing", "unified_base_prompt", "unified_skill_registry",
-)
-
 MODEL = "openai/qwen3.8-flash"
 SESSION, USER = "s1", "u1"  # seeded by the durable-question fixture
 FROZEN_NOW = datetime(2026, 1, 15, 9, 30, tzinfo=timezone.utc)
@@ -279,7 +271,7 @@ def build_config(case: dict):
     config.tool_exposure.mode = settings.get("tool_exposure", "portable")
     config.memory = MemoryConfig(**settings.get("memory", {}))
     tuning = dict(settings.get("agent_tuning", {}))
-    # OPENBOX_REPLAY_TUNING=relaxed_prompt,... turns switches on for every case, to
+    # OPENBOX_REPLAY_TUNING=browser_prompt_on_demand,... turns switches on for every case, to
     # see what a rollout changes: record with it, read `git diff`, then restore.
     for name in filter(None, os.environ.get("OPENBOX_REPLAY_TUNING", "").split(",")):
         tuning[name.strip()] = True
@@ -653,8 +645,8 @@ def _dump_rows(rows: list) -> str:
     return "[\n" + ",\n".join(_canonical(row) for row in rows) + "\n]\n"
 
 
-def write_recording(name: str, observed: dict, *, profile: str = "") -> None:
-    directory = RECORDINGS_DIR / profile / name
+def write_recording(name: str, observed: dict) -> None:
+    directory = RECORDINGS_DIR / name
     directory.mkdir(parents=True, exist_ok=True)
     SHARED_DIR.mkdir(parents=True, exist_ok=True)
     shared: dict = {}
@@ -684,8 +676,8 @@ def prune_shared() -> None:
             path.unlink()
 
 
-def read_recording(name: str, *, profile: str = "") -> dict | None:
-    directory = RECORDINGS_DIR / profile / name
+def read_recording(name: str) -> dict | None:
+    directory = RECORDINGS_DIR / name
     if not (directory / "requests.json").exists():
         return None
     load = lambda file: json.loads((directory / file).read_text(encoding="utf-8"))  # noqa: E731

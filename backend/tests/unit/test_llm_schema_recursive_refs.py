@@ -4,7 +4,7 @@ import copy
 
 import pytest
 
-from agent.llm import _inline_refs
+from agent.model.llm import _inline_refs
 
 
 def test_nested_refs_from_both_definition_keywords_are_fully_inlined():

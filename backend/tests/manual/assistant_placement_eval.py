@@ -25,7 +25,7 @@ from assistant.runtime import ASSISTANT_PROMPT
 from assistant.work_context import directory
 from assistant.tools.projects import create_project
 from session.session import create_session
-from agent.llm import _stream_litellm_direct
+from agent.model.llm import _stream_litellm_direct
 from tool.assistant_tools import assistant_tools
 from tests.unit.test_assistant_sessions_v2 import assistant, main_turn, tool_call, watch
 from tests.unit.test_assistant_work_context import text

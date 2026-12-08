@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import select
 
 from agent import loop, processor
-from agent.tool_resolution import ResolvedStepTools
+from agent.tools.resolution import ResolvedStepTools
 from assistant.commands import command_digest
 from assistant.reporting import REPORT_TOOLS
 from assistant.results import deliver_task_result

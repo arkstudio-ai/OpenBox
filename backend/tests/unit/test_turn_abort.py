@@ -5,6 +5,7 @@ its in_progress item, the transcript said nothing, and the next turn's model
 had no way to know its predecessor had been cut off. The card animated a dead
 task and the model happily carried on as if nothing had happened.
 """
+import asyncio
 import uuid
 from datetime import datetime, timezone
 
@@ -64,6 +65,26 @@ async def _seed(*, running: str | None = "统计年度数据", status: str = "bu
     return user_id, session_id
 
 
+async def _running_turn(session_id: str, user_id: str) -> asyncio.Task:
+    """A reserved driver run that ends once its stop signal is set, as the loop does between steps."""
+    from agent.driver import reserve_run
+
+    lease = await reserve_run(session_id, user_id)
+
+    async def run():
+        await lease.abort.wait()
+        await lease.release(session_status="idle")
+    return asyncio.create_task(run())
+
+
+async def _stop(session_id: str, user_id: str, **kwargs) -> bool:
+    """Stop a running turn, as the stop button does."""
+    run = await _running_turn(session_id, user_id)
+    stopped = await abort_session_turn(session_id, user_id, **kwargs)
+    await asyncio.wait_for(run, timeout=5)
+    return stopped
+
+
 async def _markers(session_id: str, user_id: str) -> list[str]:
     messages = await get_messages(session_id, user_id=user_id)
     return [
@@ -75,7 +96,7 @@ async def _markers(session_id: str, user_id: str) -> list[str]:
 @pytest.mark.asyncio
 async def test_a_stop_settles_the_running_task_and_records_why():
     user_id, session_id = await _seed()
-    assert await abort_session_turn(session_id, user_id, reason="user_stop") is True
+    assert await _stop(session_id, user_id, reason="user_stop") is True
 
     todo = await get_todo(session_id)
     # Nothing is running after a stop; the item and its text stay.
@@ -110,9 +131,18 @@ async def test_stopping_an_idle_session_records_nothing():
 async def test_a_second_stop_does_not_stack_markers():
     """Double-clicking stop is one interruption, not two."""
     user_id, session_id = await _seed()
-    assert await abort_session_turn(session_id, user_id) is True
+    assert await _stop(session_id, user_id) is True
     assert await abort_session_turn(session_id, user_id) is False
     assert len(await _markers(session_id, user_id)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_session_without_a_run_records_nothing():
+    """Only a driver run can be stopped; a busy status without one is not a turn to interrupt."""
+    user_id, session_id = await _seed()
+    assert await abort_session_turn(session_id, user_id) is False
+    assert await _markers(session_id, user_id) == []
+    assert (await get_todo(session_id)).items[1].status == "in_progress"
 
 
 @pytest.mark.asyncio
@@ -121,9 +151,9 @@ async def test_a_later_turn_earns_its_own_marker():
     from session.session import create_user_message
 
     user_id, session_id = await _seed()
-    await abort_session_turn(session_id, user_id)
+    await _stop(session_id, user_id)
     await create_user_message(session_id=session_id, text="继续", user_id=user_id)
-    assert await abort_session_turn(session_id, user_id) is True
+    assert await _stop(session_id, user_id) is True
     assert len(await _markers(session_id, user_id)) == 2
 
 
@@ -148,7 +178,7 @@ async def test_a_session_with_no_list_still_stops_cleanly():
             id=session_id, user_id=user_id, project_id="default",
             status="busy", created_at=now, updated_at=now,
         ))
-    assert await abort_session_turn(session_id, user_id) is True
+    assert await _stop(session_id, user_id) is True
 
 
 def test_the_marker_reads_as_something_you_could_show_a_person():

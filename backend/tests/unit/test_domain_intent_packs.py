@@ -2,14 +2,12 @@
 import pytest
 from pydantic import BaseModel, Field
 
-import core.config as config_mod
 from agent.extensions import KernelExtensions, use
 from agent.tools.intent_packs import (
     IntentPack, IntentPackTable, IntentToolPack, ResidentCandidate, registered_intent_packs,
 )
 from agent.tools.exposure import ExposureSignals, build_eligible_catalog, portable_plan, route_explicit_intent_packs
 from agent.tools.exposure_budget import ExposureBudgets, apply_exposure_budget
-from core.config import AgentTuningConfig, OpenBoxConfig
 from tool.framework.tool import ToolInfo, ToolResult
 from tests.unit.test_durable_questions import state  # noqa: F401
 
@@ -173,21 +171,15 @@ def _custom_registry(*packs):
     return KernelExtensions(tool_packs=tuple(packs))
 
 
-def test_all_workspaces_use_installed_declarations_while_resident_promotion_stays_scoped(monkeypatch):
-    tuning = AgentTuningConfig.model_validate({
-        "domain_intent_packs": False, "resident_tool_promotion": True, "workspaces": ["internal"],
-    })
-    monkeypatch.setattr(config_mod, "_config", OpenBoxConfig(agent_tuning=tuning))
+def test_installed_declarations_select_packs_and_resident_promotions():
     pack = IntentPack("custom", ("cron",), when_requested=lambda request: "xyzzy" in request.text)
     plugin = IntentToolPack("workflow", pack, resident=(ResidentCandidate("web_search", 1),))
     catalog = build_eligible_catalog({name: _tool(name) for name in ("capability_search", "cron", "web_search")})
     with use(_custom_registry(plugin)):
-        for workspace_id in ("internal", "customer", ""):
-            signals = ExposureSignals(user_task_text="xyzzy", workspace_id=workspace_id)
-            plan = portable_plan(catalog, agent_name="build", signals=signals)
-            assert plan.reasons["cron"] == "intent:custom"
-            assert plan.pack_table is registered_intent_packs()
-            assert ("web_search" in plan.direct_ids) == (workspace_id == "internal")
+        plan = portable_plan(catalog, agent_name="build", signals=ExposureSignals(user_task_text="xyzzy"))
+        assert plan.reasons["cron"] == "intent:custom"
+        assert plan.pack_table is registered_intent_packs()
+        assert plan.reasons["web_search"] == "promoted:1"
 
 
 def test_domain_table_preloads_only_platform_builtins():
@@ -272,23 +264,6 @@ def test_duplicate_and_malformed_packs_are_rejected():
     assert table.members("same") == ("cron",)
 
 
-async def test_collected_signals_carry_the_workspace_for_resident_promotion(monkeypatch):
-    from agent import exposure_signals
-
-    async def false(*args):
-        return False
-
-    async def no_assets(*args):
-        return ()
-
-    monkeypatch.setattr(exposure_signals, "_has_open_todos", false)
-    monkeypatch.setattr(exposure_signals, "_has_video_state", false)
-    monkeypatch.setattr(exposure_signals, "_deliverable_asset_ids", no_assets)
-    signals = await exposure_signals.collect_exposure_signals(
-        [], session_id="s1", user_id="u1", workspace_id="ws_internal")
-    assert signals.workspace_id == "ws_internal"
-    assert signals == ExposureSignals(workspace_id="ws_internal")
-    assert (await exposure_signals.collect_exposure_signals([], session_id="s1", user_id="u1")).workspace_id == ""
 
 
 def test_domain_tool_packs_add_no_tools_and_never_refuse():

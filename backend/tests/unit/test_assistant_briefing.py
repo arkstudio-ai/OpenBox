@@ -109,7 +109,7 @@ async def test_a_briefing_turn_only_reads_and_says_so(monkeypatch):
     _patch_real_loop_runtime(monkeypatch, config=config, process_step=processor.process_step)
 
     async def tools(*_args, **_kwargs):
-        from agent.tool_resolution import ResolvedStepTools
+        from agent.tools.resolution import ResolvedStepTools
         return ResolvedStepTools({tool.id: tool for tool in assistant_tools}, "available")
 
     monkeypatch.setattr(loop, "resolve_step_tools", tools)

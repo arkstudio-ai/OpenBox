@@ -1,6 +1,6 @@
 """Count request tokens with the production vocabulary, whatever the machine has cached.
 
-``agent.tool_payload.proxy_token_count`` uses the o200k vocabulary when it is on
+``agent.model.tool_payload.proxy_token_count`` uses the o200k vocabulary when it is on
 disk (the image bakes it into ``TIKTOKEN_CACHE_DIR``) and otherwise a
 conservative bytes/3 estimate (``core.local_tokenizer``). Context-budget tests
 tuned to one count fail under the other, so their result depended on whether
@@ -15,7 +15,7 @@ import pytest
 
 @pytest.fixture
 def production_tokenizer(monkeypatch):
-    from agent import tool_payload
+    from agent.model import tool_payload
     from core import local_tokenizer
 
     directory = resources.files("litellm").joinpath("litellm_core_utils/tokenizers")

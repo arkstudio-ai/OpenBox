@@ -1,4 +1,4 @@
-from agent.native_tool_search import NativeCapabilityCache, decide_native_adapter
+from agent.model.native_tool_search import NativeCapabilityCache, decide_native_adapter
 from session.internal_parts import ProviderCapabilityBinding
 
 

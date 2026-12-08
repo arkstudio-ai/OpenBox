@@ -75,7 +75,7 @@ async def test_foreground_losing_activation_claim_waits_for_exact_outbox(monkeyp
         return {
             "title": "owned elsewhere",
             "output": "durable result",
-            "metadata": {"task_handoff_id": "activation-1"},
+            "metadata": {"subagent_activation_id": "activation-1"},
         }
 
     async def forbidden_reserve(*_args, **_kwargs):

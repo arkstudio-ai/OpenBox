@@ -6,8 +6,8 @@ next-step suggestions and the cron summary built their context without one,
 so under a workspace list a session's chat followed the new channel rules and
 its summaries the old ones.
 """
-from agent import compaction
-from agent.model_responses import unified_channel_rules_for
+from agent.context import compaction
+from agent.model.responses import unified_channel_rules_for
 from core.config import OpenBoxConfig
 from session.session import get_messages
 from tests.unit.test_durable_questions import state  # noqa: F401  (s1 belongs to u1 in workspace w1)
@@ -33,7 +33,7 @@ async def test_compaction_and_its_chunks_run_in_the_session_workspace(state, mon
         yield {"type": "text_delta", "text": "Earlier work summarized."}
         yield {"type": "finish", "reason": "stop", "usage": {}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr("agent.model.llm.stream_llm", provider)
     await compaction.process_compaction(
         "s1", await get_messages("s1", user_id="u1"), "test/main", auto=False, user_id="u1",
     )
@@ -66,7 +66,7 @@ async def test_the_cron_summary_runs_in_the_session_workspace(state, monkeypatch
         yield {"type": "text_delta", "text": "Summary."}
         yield {"type": "finish", "reason": "stop", "usage": {}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr("agent.model.llm.stream_llm", provider)
     summary = await executor._generate_summary([], {"session_id": "s1", "user_id": "u1", "model": "test/main"})
     assert summary == "Summary."
     [ctx] = contexts

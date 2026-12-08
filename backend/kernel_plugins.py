@@ -53,7 +53,7 @@ def production_extensions(*, call_wrapper: CallWrapper | None = None) -> KernelE
     # hold and turn budget; AssistantPlugin, MemoryPlugin, MemoryCleanup and
     # ProductToolsPlugin the desktop takeover continuation
     # (docs/kernel-refactor/tool-pipeline.md).
-    # LightPromptPlugin adds the product-form persona (unified_base_prompt).
+    # LightPromptPlugin adds the product-form persona to the base prompt.
     # The domain tool packs declare when their tools are preloaded (B3).
     # BillingPlugin admits and meters every model call and gates priced plan
     # confirmations, in every BILLING_MODE; ProjectPlugin adds the owner's project

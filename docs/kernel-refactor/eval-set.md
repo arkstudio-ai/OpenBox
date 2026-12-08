@@ -1,6 +1,6 @@
 # Agent 行为评测集（第 0 步 0-7）
 
-本页的行为评测用于比较模型完成任务的结果。提交内核改动时，`make check-kernel` 另以相同的 SQLite 场景比较模型请求和持久事件，分别运行默认配置与内部工作区的 `agent_tuning` 配置。两组均使用插件声明进行意图路由，各自维护录制样本。开关列表可在[回放驱动](../../backend/tests/replay/harness.py)查阅。[回放入口](../../backend/tests/replay/test_replay.py)
+本页的行为评测用于比较模型完成任务的结果。提交内核改动时，`make check-kernel` 另以相同的 SQLite 场景比较模型请求和持久事件，使用默认配置和插件声明的意图路由。配置方式见[回放驱动](../../backend/tests/replay/harness.py)。[回放入口](../../backend/tests/replay/test_replay.py)
 
 
 规格见 `docs/KERNEL_DSH_COMPARISON_20261128.md` 第 25.5 节，动机见第 18、21 节（"先有评测，再改提示词"）。
@@ -113,20 +113,20 @@
     --exposure legacy_eager --label legacy-eager --output ../test-results/kernel-eval/legacy-eager.json
 ```
 
-某项优化（以 A1 为例，`--tuning` 可以写多次，名字见 `core/config.py` 的 `AgentTuningConfig`）：
+某项优化（以 B2 为例，`--tuning` 可以写多次，名字见 `core/config.py` 的 `AgentTuningConfig`）：
 
 ```bash
 .venv/bin/python -m tests.manual.agent_behavior_eval --model openai/MiniMax-M3.1-Flash --repeats 3 \
-    --tuning relaxed_prompt --label a1 --output ../test-results/kernel-eval/a1.json
+    --tuning browser_prompt_on_demand --label b2 --output ../test-results/kernel-eval/b2.json
 ```
 
 QWEN 和 GEMINI 两个家族各取示例配置里的一个模型，每题 1 遍，只看格式错误和明显的退步：
 
 ```bash
-.venv/bin/python -m tests.manual.agent_behavior_eval --model openai/qwen3.8-max --repeats 1 --tuning relaxed_prompt \
-    --label a1-qwen --output ../test-results/kernel-eval/a1-qwen.json
-.venv/bin/python -m tests.manual.agent_behavior_eval --model openai/gemini-3.8-flash --repeats 1 --tuning relaxed_prompt \
-    --label a1-gemini --output ../test-results/kernel-eval/a1-gemini.json
+.venv/bin/python -m tests.manual.agent_behavior_eval --model openai/qwen3.8-max --repeats 1 \
+    --tuning browser_prompt_on_demand --label b2-qwen --output ../test-results/kernel-eval/b2-qwen.json
+.venv/bin/python -m tests.manual.agent_behavior_eval --model openai/gemini-3.8-flash --repeats 1 \
+    --tuning browser_prompt_on_demand --label b2-gemini --output ../test-results/kernel-eval/b2-gemini.json
 ```
 
 其他参数：`--tasks` 只跑某些题目或类别（如 `--tasks merchant code_fix_pricing`），`--keep-dirs` 保留每次运行的临时目录，`--verbose` 显示平台的警告日志。每跑完一次就写一次结果文件，中途停掉也不丢已跑完的部分。

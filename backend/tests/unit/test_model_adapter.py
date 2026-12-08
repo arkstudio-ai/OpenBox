@@ -13,8 +13,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from agent import llm
-from agent.model_adapter import (
+from agent.model import llm
+from agent.model.adapter import (
     TRANSPORT_INTERRUPTED,
     ModelAdapter,
     OutputLimitReached,
@@ -23,9 +23,9 @@ from agent.model_adapter import (
     settle_finish,
     tool_call_event,
 )
-from agent.model_capabilities import model_capabilities, prompt_cache_markers
-from agent.model_chat import CHAT_COMPLETIONS
-from agent.model_responses import RESPONSES
+from agent.model.capabilities import model_capabilities, prompt_cache_markers
+from agent.model.chat import CHAT_COMPLETIONS
+from agent.model.responses import RESPONSES
 
 
 @pytest.fixture(autouse=True)
@@ -136,7 +136,7 @@ def test_build_request_is_what_the_responses_adapter_sends(monkeypatch):
 @pytest.mark.parametrize("model_id,adapter", [("openai/gpt-4o", CHAT_COMPLETIONS), ("openai/gpt-5.4", RESPONSES)])
 def test_reprs_keep_credentials_out(monkeypatch, model_id, adapter):
     """A logged request, or a traceback that shows its locals, must not show the key or the Authorization header."""
-    from agent.model_adapter import ChannelRun
+    from agent.model.adapter import ChannelRun
 
     secret = "sk-repr-test-secret"
     monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {
@@ -164,7 +164,7 @@ def test_reprs_keep_credentials_out(monkeypatch, model_id, adapter):
     ("high", 20_000, 20_000),
 ])
 def test_provider_max_tokens_is_raised_above_the_thinking_budget(monkeypatch, variant, options_max_tokens, sent):
-    from agent.model_adapter import ChannelRun
+    from agent.model.adapter import ChannelRun
 
     monkeypatch.setattr(llm, "provider_kwargs",
                         lambda _model: {"api_key": "k", "max_tokens": options_max_tokens})
@@ -176,7 +176,7 @@ def test_provider_max_tokens_is_raised_above_the_thinking_budget(monkeypatch, va
 
 
 def test_a_request_is_resolved_through_the_facade_names(monkeypatch):
-    """Replacing agent.llm's resolution names still changes what is sent."""
+    """Replacing agent.model.llm's resolution names still changes what is sent."""
     monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {"api_key": "patched"})
     monkeypatch.setattr(llm, "_get_variant_kwargs", lambda *_args: {"reasoning_effort": "low"})
     monkeypatch.setattr(llm, "_get_max_output_tokens", lambda _model: 123)
@@ -223,8 +223,8 @@ def test_tool_call_event_repairs_case_and_marks_unknown_names():
 
 
 def test_error_codes_follow_the_retry_classification():
-    from agent.retry import ContextOverflowError, RetryableError, is_retryable
-    from agent.stream_deadline import ModelResponseDeadline
+    from agent.model.retry import ContextOverflowError, RetryableError, is_retryable
+    from agent.model.stream_deadline import ModelResponseDeadline
 
     def status_error(status):
         response = httpx.Response(status, request=httpx.Request("POST", "https://x.invalid"))
@@ -258,7 +258,7 @@ def test_error_codes_follow_the_retry_classification():
 
 
 def test_responses_adapter_names_a_refused_native_plan():
-    from agent.native_tool_search import NativeFeatureUnsupported
+    from agent.model.native_tool_search import NativeFeatureUnsupported
     assert RESPONSES.classify_error(NativeFeatureUnsupported("no")) == "native_unsupported"
     assert CHAT_COMPLETIONS.classify_error(Exception("x")) == "provider_error"
 
@@ -316,7 +316,7 @@ async def test_closing_the_facade_stream_closes_the_responses_request_at_once(mo
 
     response = _Hanging()
     client = SimpleNamespace(stream=lambda *_args, **_kwargs: response)
-    monkeypatch.setattr("agent.gateway.responses_client", lambda: client)
+    monkeypatch.setattr("agent.model.gateway.responses_client", lambda: client)
     monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {"api_key": "k", "api_base": "https://x.invalid"})
     registry = KernelExtensions()
     registry.set_call_wrapper(Wrapper())
@@ -329,14 +329,36 @@ async def test_closing_the_facade_stream_closes_the_responses_request_at_once(mo
 
 
 def test_old_import_paths_still_resolve():
-    from agent.llm import (  # noqa: F401
-        OUTPUT_TOKEN_MAX, RESPONSES_API_VERSION, THINKING_OUTPUT_RESERVE, TRUNCATED_REPLY_NOTE, _FC_ID_OK,
-        OutputLimitReached as LegacyOutputLimitReached, ReasoningProfile, _detect_provider,
-        _get_max_output_tokens, provider_kwargs, _get_variant_kwargs, _model_family,
-        _needs_responses_api, _stream_litellm_direct, _stream_responses_api, build_litellm_messages,
-        build_responses_input, ensure_fc_id, history_has_tool_calls, metered_completion,
-        provider_api_base, provider_tool_binding, reasoning_profile, request_output_tokens,
-        request_timeout, resolved_subagent_provider_binding, responses_event_error, stream_llm,
-        tool_dialect_for_model, validate_reasoning_variant,
+    from agent.model.llm import (
+        OUTPUT_TOKEN_MAX,
+        RESPONSES_API_VERSION,
+        THINKING_OUTPUT_RESERVE,
+        TRUNCATED_REPLY_NOTE,
+        _FC_ID_OK,
+        OutputLimitReached as LegacyOutputLimitReached,
+        ReasoningProfile,
+        _detect_provider,
+        _get_max_output_tokens,
+        provider_kwargs,
+        _get_variant_kwargs,
+        _model_family,
+        _needs_responses_api,
+        _stream_litellm_direct,
+        _stream_responses_api,
+        build_litellm_messages,
+        build_responses_input,
+        ensure_fc_id,
+        history_has_tool_calls,
+        metered_completion,
+        provider_api_base,
+        provider_tool_binding,
+        reasoning_profile,
+        request_output_tokens,
+        request_timeout,
+        resolved_subagent_provider_binding,
+        responses_event_error,
+        stream_llm,
+        tool_dialect_for_model,
+        validate_reasoning_variant,
     )
     assert LegacyOutputLimitReached is OutputLimitReached

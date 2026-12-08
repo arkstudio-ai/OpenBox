@@ -244,7 +244,7 @@ async def test_order_idempotency_and_workspace_api_isolation(account, payment_ad
 
 
 async def test_stream_cancellation_and_error_after_usage_are_metered(account, monkeypatch):
-    from agent import llm
+    from agent.model import llm
     user, session = account
 
     async def fake(*args, **kwargs):
@@ -265,8 +265,8 @@ async def test_stream_cancellation_and_error_after_usage_are_metered(account, mo
 
 async def test_stream_deadline_settles_observed_usage_once(account, monkeypatch):
     import asyncio
-    from agent import llm
-    from agent.stream_deadline import StreamLimits, ModelResponseDeadline
+    from agent.model import llm
+    from agent.model.stream_deadline import StreamLimits, ModelResponseDeadline
     user, session = account
     stopped = asyncio.Event()
     async def fake(*args, **kwargs):
@@ -276,7 +276,7 @@ async def test_stream_deadline_settles_observed_usage_once(account, monkeypatch)
         finally:
             stopped.set()
     monkeypatch.setattr(llm, "_stream_responses_api", fake)
-    monkeypatch.setattr("agent.stream_deadline.limits_for", lambda *args: StreamLimits(.02, .02, .03))
+    monkeypatch.setattr("agent.model.stream_deadline.limits_for", lambda *args: StreamLimits(.02, .02, .03))
     ctx = ToolContext(session_id=session.id, user_id=user["id"], message_id="message-deadline")
     with pytest.raises(ModelResponseDeadline):
         async for _ in llm.stream_llm(None, [], [], {}, session.model, ctx):

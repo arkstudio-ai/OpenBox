@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 from core.log import create_logger
 from .contracts import (
@@ -75,12 +75,6 @@ def dispatcher(failure: str):
 # ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class _SettlementCallback:
-    name: str
-    settled_locked: Callable[[Any, Settlement], Awaitable[Any]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -381,10 +375,8 @@ class KernelExtensions:
         if not callable(getattr(handler, "apply_locked", None)):
             raise IncompleteRegistration(f"inbox handler {getattr(handler, 'name', None)!r} needs an async callback")
         if transition is Settlement:
-            _unique(self.settlement_participants, handler, "inbox handler")
-            participant = _SettlementCallback(handler.name, handler.apply_locked)
-            self.settlement_participants = (*self.settlement_participants, participant)
-            return
+            raise IncompleteRegistration(f"inbox handler {handler.name!r}: settlement participants "
+                                         "register with add_settlement_participant")
         from .inbox import VoiceInput
 
         handlers = self.inbox_handlers.get(transition, ())
@@ -396,7 +388,7 @@ class KernelExtensions:
         self.inbox_handlers = {**self.inbox_handlers, transition: (*handlers, handler)}
 
     def add_settlement_participant(self, participant: SettlementParticipant) -> None:
-        """Register a settlement-only participant through the original public entry point."""
+        """Register a participant in Inbox settlement (the only entry point for ``Settlement``)."""
         self._open()
         _checked(participant, "settlement participant")
         subscription = InboxSubscription(participant.name, participant.settled_locked)

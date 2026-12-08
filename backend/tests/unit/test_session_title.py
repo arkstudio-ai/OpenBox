@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from agent import llm, loop
+from agent import loop
+from agent.model import llm
 from core.config import OpenBoxConfig, PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
 from db.models.session import Session
 from session.session import create_user_message, update_session

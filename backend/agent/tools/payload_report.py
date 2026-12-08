@@ -24,7 +24,7 @@ log = create_logger("agent.loop")
 class StepToolPayload:
     """The measured tool payload of one step."""
 
-    metrics: Any                      # agent.tool_payload measurement
+    metrics: Any                      # agent.model.tool_payload measurement
     revealed_provider_names: set[str]
     catalogue_wire_chars: int
     initial_visible_chars: int

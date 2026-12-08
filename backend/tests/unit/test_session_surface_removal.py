@@ -1,4 +1,4 @@
-"""Append-only provenance for regenerate/dismiss Surface rewrites."""
+"""Regenerate and dismiss remove a Surface branch as one event in the delete transaction."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 
 from agent.driver import reserve_run
 from db.base import get_db_session
+from db.models.agent_event import AgentEvent
 from db.models.message import Message
 from db.models.part import Part
 from db.models.project import Project
@@ -87,26 +88,29 @@ async def _seed_surface() -> tuple[str, str, list[str]]:
     return user_id, session_id, message_ids
 
 
-@pytest.mark.asyncio
-async def test_regenerate_archives_complete_branch_before_delete_and_keeps_live_projection(monkeypatch):
-    import session.surface_log as surface_log
-
-    user_id, session_id, message_ids = await _seed_surface()
-    original_append = surface_log.append_surface_change_locked
-    observed_before_delete = False
-
-    async def observe_append(db, session_row, **kwargs):
-        nonlocal observed_before_delete
-        event = await original_append(db, session_row, **kwargs)
-        assert await db.get(SessionSurfaceEvent, event.id) is event
-        still_live = set((await db.execute(
-            select(Message.id).where(Message.id.in_(kwargs["hidden_message_ids"]))
+async def _removals(session_id: str) -> list[AgentEvent]:
+    async with get_db_session() as db:
+        return list((await db.execute(
+            select(AgentEvent).where(
+                AgentEvent.session_id == session_id,
+                AgentEvent.kind == "surface.messages_removed",
+            ).order_by(AgentEvent.sequence)
         )).scalars().all())
-        assert still_live == set(kwargs["hidden_message_ids"])
-        observed_before_delete = True
-        return event
 
-    monkeypatch.setattr(surface_log, "append_surface_change_locked", observe_append)
+
+async def _legacy_rows(session_id: str) -> int:
+    """The retired session_surface_events table receives nothing."""
+    async with get_db_session() as db:
+        return (await db.execute(
+            select(func.count()).select_from(SessionSurfaceEvent).where(
+                SessionSurfaceEvent.session_id == session_id
+            )
+        )).scalar_one()
+
+
+@pytest.mark.asyncio
+async def test_regenerate_removes_the_branch_as_one_event_of_the_replacement_run():
+    user_id, session_id, message_ids = await _seed_surface()
     lease = await reserve_run(
         session_id,
         user_id,
@@ -118,47 +122,20 @@ async def test_regenerate_archives_complete_branch_before_delete_and_keeps_live_
         user_id=user_id,
         replacement_run_id="run-replacement-1",
         replacement_generation=lease.generation,
-        retry_model="openai/gpt-6.2-sol",
     )
 
-    assert observed_before_delete is True
     assert survivor == message_ids[0]
     live = await get_messages(session_id, user_id=user_id)
     assert [message.id for message in live] == [message_ids[0]]
-
-    async with get_db_session() as db:
-        event = (await db.execute(
-            select(SessionSurfaceEvent).where(
-                SessionSurfaceEvent.session_id == session_id
-            )
-        )).scalar_one()
-    assert event.sequence == 1
-    assert event.kind == "regenerate"
-    assert event.anchor_message_id == message_ids[1]
-    assert event.replacement_run_id == "run-replacement-1"
-    assert event.replacement_generation == lease.generation
-    assert await surface_log.regeneration_model(session_id, user_id, lease.run_id) == {
-        "message_id": message_ids[0], "model": "openai/gpt-6.2-sol",
-    }
-    assert not await surface_log.regeneration_model(session_id, user_id, "a-different-run")
-    assert event.hidden_message_ids == message_ids[1:]
-    snapshot_messages = event.public_snapshot["messages"]
-    assert [message["id"] for message in snapshot_messages] == message_ids[1:]
-    assert [message["parts"][0]["data"]["text"] for message in snapshot_messages] == [
-        "public-1",
-        "public-2",
-        "public-3",
-    ]
-    assert all(
-        "canonical_tool_id" not in message["parts"][0]["data"]
-        and "provider_binding_digest" not in message["parts"][0]["data"]
-        for message in snapshot_messages
-    )
+    removal, = await _removals(session_id)
+    assert removal.payload["message_ids"] == message_ids[1:]
+    assert (removal.run_id, removal.generation) == ("run-replacement-1", lease.generation)
+    assert await _legacy_rows(session_id) == 0
     assert await lease.release(session_status="idle") is True
 
 
 @pytest.mark.asyncio
-async def test_dismiss_events_have_complete_hidden_ids_and_monotonic_session_sequence():
+async def test_each_dismiss_is_its_own_removal_event():
     user_id, session_id, message_ids = await _seed_surface()
 
     assert await delete_failed_turn(
@@ -172,22 +149,12 @@ async def test_dismiss_events_have_complete_hidden_ids_and_monotonic_session_seq
         user_id=user_id,
     ) == 2
 
-    async with get_db_session() as db:
-        events = list((await db.execute(
-            select(SessionSurfaceEvent).where(
-                SessionSurfaceEvent.session_id == session_id
-            ).order_by(SessionSurfaceEvent.sequence)
-        )).scalars().all())
-    assert [event.sequence for event in events] == [1, 2]
-    assert [event.kind for event in events] == ["dismiss", "dismiss"]
-    assert events[0].hidden_message_ids == message_ids[:2]
-    assert events[1].hidden_message_ids == message_ids[2:]
-    assert [
-        message["id"] for message in events[0].public_snapshot["messages"]
-    ] == message_ids[:2]
-    assert [
-        message["id"] for message in events[1].public_snapshot["messages"]
-    ] == message_ids[2:]
+    removals = await _removals(session_id)
+    # The failed reply first, then the prompt nothing else answered.
+    assert [event.payload["message_ids"] for event in removals] == [
+        [message_ids[1], message_ids[0]], [message_ids[3], message_ids[2]]]
+    assert all(event.run_id is None for event in removals)
+    assert await _legacy_rows(session_id) == 0
     assert await get_messages(session_id, user_id=user_id) == []
     assert (await verify_agent_event_parity(
         session_id,
@@ -197,18 +164,18 @@ async def test_dismiss_events_have_complete_hidden_ids_and_monotonic_session_seq
 
 
 @pytest.mark.asyncio
-async def test_surface_event_and_live_delete_roll_back_as_one_transaction(monkeypatch):
+async def test_removal_event_and_live_delete_roll_back_as_one_transaction(monkeypatch):
     import session.internal_parts as internal_parts
 
     user_id, session_id, message_ids = await _seed_surface()
 
-    async def fail_after_archive(*_args, **_kwargs):
+    async def fail_after_event(*_args, **_kwargs):
         raise RuntimeError("injected delete failure")
 
     monkeypatch.setattr(
         internal_parts,
         "delete_internal_parts_for_messages_locked",
-        fail_after_archive,
+        fail_after_event,
     )
     lease = await reserve_run(
         session_id,
@@ -225,16 +192,11 @@ async def test_surface_event_and_live_delete_roll_back_as_one_transaction(monkey
         )
 
     async with get_db_session() as db:
-        event_count = (await db.execute(
-            select(func.count()).select_from(SessionSurfaceEvent).where(
-                SessionSurfaceEvent.session_id == session_id
-            )
-        )).scalar_one()
         live_ids = list((await db.execute(
             select(Message.id).where(
                 Message.session_id == session_id
             ).order_by(Message.created_at, Message.id)
         )).scalars().all())
-    assert event_count == 0
+    assert await _removals(session_id) == []
     assert live_ids == message_ids
     assert await lease.release(session_status="idle") is True

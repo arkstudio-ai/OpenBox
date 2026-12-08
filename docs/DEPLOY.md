@@ -90,11 +90,12 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 
 在 v2 中，本地 Docker 使用 `SANDBOX_PROVIDER=docker`（默认值），无影桌面使用 `wuying`。升级前请检查实际部署环境的配置。旧值 `kubernetes` 会在后端加载配置时触发校验错误。仍有工作区留在旧集群时，先用原版本导出并核对数据，再切换执行环境。
 
-发布 v2 前，在每个部署的后端进程环境核对以下三项。
+发布 v2 前，在每个部署的后端进程环境核对以下四项。
 
 - 模型目录的 `models[].max_tokens` 用于限制单次输出。上游模型 ID 精确匹配时，旧的 4096、8192 等低值会缩短回复。单独用 `context_limit` 设置上下文窗口。Anthropic 启用思考预算时，实际输出额度还要给思考预留空间。可在已加载目标环境变量的 `backend/` 中查看默认请求额度，命令只打印模型 ID 和 token 数。
 - `SANDBOX_PROVIDER` 接受 `docker`、`wuying`，忽略首尾空白和大小写。空环境变量保留配置文件的选择。
 - `AGENT_TUNING_WORKSPACES` 如有设置，须至少列出一个工作区。要将已打开的某项开关放到所有工作区，可显式写 `AGENT_TUNING_ROLLOUT_<开关>=all`。单开关名单优先于全局名单。
+- 以下开关已删除，对应改动在所有工作区生效：`relaxed_prompt`、`consistent_prompt_rules`、`tool_name_listing`、`skill_reload_dedupe`、`prune_stale_skill_copies`、`unified_base_prompt`、`batch_tool_fetch`、`resident_tool_promotion`、`unified_skill_registry`。配置文件 `agent_tuning` 下的同名布尔值和 `AGENT_TUNING_<开关>` 变量会被忽略，可在下次改配置时删除。`agent_tuning.rollout` 中的同名条目和 `AGENT_TUNING_ROLLOUT_<开关>` 变量会使配置加载失败，发布前须删除。
 
 ```sh
 python -c 'from core.config import get_config; from agent.model.llm import request_output_tokens; print(*[(m.id, request_output_tokens(m.id)) for m in get_config().models], sep="\n")'

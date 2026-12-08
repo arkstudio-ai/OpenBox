@@ -15,7 +15,6 @@ from agent.tools.exposure import (
 )
 from agent.tools.exposure_budget import apply_exposure_budget
 from core import config as core_config
-from core.config import agent_tuning_enabled
 from core.log import create_logger
 
 if TYPE_CHECKING:
@@ -39,7 +38,7 @@ _TOOL_POLICY = (
 )
 
 
-# --- A3: tool names visible, schemas deferred (switch ``tool_name_listing``)
+# --- A3: tool names visible, schemas deferred ---------------------------------
 # docs/KERNEL_DSH_COMPARISON_20261128.md section 21 "关于 A3". In portable
 # mode the eligible platform built-ins that are deferred by default are
 # listed by name with a one-line purpose; their schemas stay deferred and
@@ -197,11 +196,10 @@ def tool_name_listing(
     *,
     agent_name: str,
     model_id: str,
-    workspace_id: str | None = None,
     exposure_config=None,
     prompt_chars: int = 0,
 ) -> tuple[tuple[str, str], ...]:
-    """The A3 listing for ``tools`` fitted to the resident budget; () when ``tool_name_listing`` is off.
+    """The A3 listing for ``tools`` fitted to the resident budget.
 
     Rows with an empty purpose are the names-only form. When even the names
     do not fit beside the resident definitions, nothing is listed and a
@@ -212,8 +210,6 @@ def tool_name_listing(
     ``rendered_prompt_chars``).
     """
     global _omission_logged
-    if not agent_tuning_enabled("tool_name_listing", workspace_id):
-        return ()
     editor_id = preferred_editor_id(model_id, tools)
     rows = deferred_builtin_listing(tools, agent_name=agent_name, editor_id=editor_id)
     if not rows:
@@ -338,7 +334,7 @@ class StepToolPrompt:
         resident = (await resident_prompt_texts(tools, ruleset=permissions, workspace_id=workspace_id)
                     if portable else ())
         chars = rendered_prompt_chars(resident)
-        listing = tool_name_listing(tools, agent_name=agent_name, model_id=model_id, workspace_id=workspace_id,
+        listing = tool_name_listing(tools, agent_name=agent_name, model_id=model_id,
                                     exposure_config=config, prompt_chars=chars)
         return cls(tools, listing, resident, chars + rendered_listing_chars(listing) if portable else 0)
 

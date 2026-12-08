@@ -58,7 +58,7 @@ def test_failed_run_names_its_reason_and_falls_back_to_the_failed_step():
 
 
 def test_replay_recovers_timeout_reason_and_excludes_idle_time_between_runs():
-    from agent.stream_deadline import ModelResponseDeadline
+    from agent.model.stream_deadline import ModelResponseDeadline
 
     notice = str(ModelResponseDeadline("first_progress"))
     # Older traces put the public error on the committed message only.

@@ -15,9 +15,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 import core.config as config_mod
-from agent import prompt_visibility as V
+from agent.tools import prompt_visibility as V
 from agent.agent import AGENTS, AgentDef
-from agent.prompt_visibility import (
+from agent.tools.prompt_visibility import (
     UNMATERIALIZED_TOOL_HINT,
     build_tool_visibility_fragment,
     deferred_builtin_listing,
@@ -27,25 +27,25 @@ from agent.prompt_visibility import (
     resident_definition_chars,
     tool_name_listing,
 )
-from agent.tool_exposure import build_eligible_catalog, portable_plan
-from agent.tool_exposure_budget import apply_exposure_budget
-from agent.tool_resolution import strip_denied
-from core.config import AgentTuningConfig, OpenBoxConfig, ToolExposureConfig
+from agent.tools.exposure import build_eligible_catalog, portable_plan
+from agent.tools.exposure_budget import apply_exposure_budget
+from agent.tools.resolution import strip_denied
+from core.config import OpenBoxConfig, ToolExposureConfig
 from light.production_form import restrict_guided_tools
 from permission.permission import Rule
 from tool import registry
 from tool.tool import ToolInfo, ToolResult
 
-from tests.unit.test_agent_tuning_prompts import referenced_tools
+from tests.unit.test_prompt_structure import referenced_tools
 
 MEMORY_IDS = {"memory_prepare", "memory_search", "memory_read_sources", "memory_read_more",
               "current_task_state", "memory_forget"}
 
 
 @pytest.fixture
-def tuning(monkeypatch):
-    def install(exposure=None, **fields):
-        cfg = OpenBoxConfig(agent_tuning=AgentTuningConfig(**fields), tool_exposure=exposure or ToolExposureConfig())
+def configured(monkeypatch):
+    def install(exposure=None):
+        cfg = OpenBoxConfig(tool_exposure=exposure or ToolExposureConfig())
         monkeypatch.setattr(config_mod, "_config", cfg)
         return cfg
 
@@ -72,7 +72,7 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-# --- switch off: byte-identical ---------------------------------------------
+# --- the fragment without a listing: byte-identical --------------------------
 
 #: sha256 of build_tool_visibility_fragment output at commit a9da02c8.
 FRAGMENT_SHA256 = {
@@ -84,37 +84,11 @@ FRAGMENT_SHA256 = {
 }
 
 
-def test_switch_off_keeps_the_visibility_fragment_byte_identical(tuning, build_tools):
-    listing = tool_name_listing(build_tools(), agent_name="build", model_id="openai/qwen3.8-max",
-                                workspace_id="ws_any")
-    assert listing == ()
+def test_the_fragment_without_a_listing_is_byte_identical():
     for (visible, strategy, deferred), digest in FRAGMENT_SHA256.items():
-        fragment = build_tool_visibility_fragment(visible, strategy=strategy, deferred_count=deferred,
-                                                  listing=listing)
-        assert _sha(fragment) == digest
         assert _sha(build_tool_visibility_fragment(visible, strategy=strategy, deferred_count=deferred)) == digest
-
-
-def test_switches_do_not_change_tool_definitions(tuning, build_tools):
-    import json
-
-    from agent.tool_payload import build_tool_definitions
-    from agent.tool_runtime import assemble_tool_runtime
-
-    def wire():
-        runtime = assemble_tool_runtime(build_tools(), mode="portable", agent_name="build", editor_id="edit")
-        return json.dumps(build_tool_definitions(dict(runtime.provider_tools), "litellm"), sort_keys=True)
-
-    before = wire()
-    tuning(relaxed_prompt=True, consistent_prompt_rules=True, tool_name_listing=True)
-    assert wire() == before
-
-
-def test_workspace_list_narrows_the_listing(tuning, build_tools):
-    tuning(tool_name_listing=True, workspaces=["ws_internal"])
-    tools = build_tools()
-    assert tool_name_listing(tools, agent_name="build", model_id="m", workspace_id="ws_customer") == ()
-    assert tool_name_listing(tools, agent_name="build", model_id="m", workspace_id="ws_internal")
+        assert _sha(build_tool_visibility_fragment(visible, strategy=strategy, deferred_count=deferred,
+                                                   listing=())) == digest
 
 
 # --- what is listed ----------------------------------------------------------
@@ -126,7 +100,9 @@ def test_listing_is_exactly_the_default_deferred_platform_builtins(build_tools, 
     listing = deferred_builtin_listing(tools, agent_name="build", editor_id=editor)
     catalog = build_eligible_catalog(tools)
     plan = portable_plan(catalog, agent_name="build", editor_id=editor)
-    expected = {tool_id for tool_id in plan.deferred_ids
+    # B4 promotions ride along only while the budget allows, so they stay deferred by default and listed.
+    promoted = {tool_id for tool_id, reason in plan.reasons.items() if reason.startswith("promoted:")}
+    expected = {tool_id for tool_id in (*plan.deferred_ids, *promoted)
                 if catalog.entries[tool_id].source == "builtin" and catalog.entries[tool_id].plane == "platform"}
     assert {name for name, _hint in listing} == expected - {"skill", "skill_search"}
     assert editor not in {name for name, _hint in listing}
@@ -143,8 +119,7 @@ def test_listing_for_the_build_agent_is_specific(build_tools):
                         "skill", "skill_search", "capability_search", "light_wan_story", "light_production_form"}
 
 
-def test_denied_tools_never_appear(tuning, build_tools):
-    tuning(tool_name_listing=True)
+def test_denied_tools_never_appear(configured, build_tools):
     rules = [Rule(permission="cron", pattern="*", action="deny"),
              Rule(permission="web_search", pattern="*", action="deny")]
     tools = build_tools(rules)
@@ -236,8 +211,7 @@ def test_resident_measure_is_the_budgeters(build_tools):
         assert resident_definition_chars(tools, agent_name="build", editor_id="edit") == budgeted.resident_chars
 
 
-def test_measured_sizes_and_tiers_for_the_build_agent(tuning, build_tools, monkeypatch):
-    tuning(tool_name_listing=True)
+def test_measured_sizes_and_tiers_for_the_build_agent(configured, build_tools, monkeypatch):
     monkeypatch.setattr(V, "_omission_logged", True)
     hard = ToolExposureConfig().resident_hard_chars
     gate = ToolExposureConfig().active_hard_chars
@@ -259,10 +233,10 @@ def test_measured_sizes_and_tiers_for_the_build_agent(tuning, build_tools, monke
             assert resident + names <= gate
 
 
-def test_full_listing_when_within_the_budget(tuning, build_tools):
+def test_full_listing_when_within_the_budget(configured, build_tools):
     tools = build_tools()
     resident, full, _names = _sizes(tools)
-    tuning(_exposure(resident + full), tool_name_listing=True)
+    configured(_exposure(resident + full))
     listing = tool_name_listing(tools, agent_name="build", model_id=QWEN)
     assert listing == deferred_builtin_listing(tools, agent_name="build", editor_id="edit")
     assert all(hint for _name, hint in listing)
@@ -270,11 +244,11 @@ def test_full_listing_when_within_the_budget(tuning, build_tools):
                                                               deferred_count=3, listing=listing)
 
 
-def test_names_only_when_the_full_listing_would_exceed_the_budget(tuning, build_tools):
+def test_names_only_when_the_full_listing_would_exceed_the_budget(configured, build_tools):
     tools = build_tools()
     resident, full, names = _sizes(tools)
     for hard in (resident + full - 1, resident + names):
-        tuning(_exposure(hard), tool_name_listing=True)
+        configured(_exposure(hard))
         listing = tool_name_listing(tools, agent_name="build", model_id=QWEN)
         full_rows = deferred_builtin_listing(tools, agent_name="build", editor_id="edit")
         assert listing == tuple((name, "") for name, _hint in full_rows)
@@ -283,10 +257,10 @@ def test_names_only_when_the_full_listing_would_exceed_the_budget(tuning, build_
         assert resident + rendered_listing_chars(listing) <= hard
 
 
-def test_omitted_when_even_names_exceed_the_budget_and_warned_once(tuning, build_tools, monkeypatch):
+def test_omitted_when_even_names_exceed_the_budget_and_warned_once(configured, build_tools, monkeypatch):
     tools = build_tools()
     resident, _full, names = _sizes(tools)
-    tuning(_exposure(resident + names - 1, active=resident + names - 1), tool_name_listing=True)
+    configured(_exposure(resident + names - 1, active=resident + names - 1))
     warnings = []
     monkeypatch.setattr(V, "_omission_logged", False)
     monkeypatch.setattr(V.log, "warning", lambda message, *args: warnings.append(message % args))
@@ -313,11 +287,11 @@ def test_fit_listing_tiers():
     assert fit_listing((), resident_chars=0, hard_chars=10_000) == ()
 
 
-def test_budgeted_listing_does_not_change_with_a_narrowed_step(tuning, build_tools):
+def test_budgeted_listing_does_not_change_with_a_narrowed_step(configured, build_tools):
     """The tier comes from the static whitelist; a narrowed step's own set is never measured."""
     tools = build_tools()
     resident, _full, names = _sizes(tools)
-    tuning(_exposure(resident + names), tool_name_listing=True)
+    configured(_exposure(resident + names))
     listing = tool_name_listing(tools, agent_name="build", model_id=QWEN)
     assert listing and not any(hint for _name, hint in listing)
     # The same session, one step later, after a repair narrowing: same static input, same text.
@@ -337,11 +311,10 @@ def test_an_oversized_listing_falls_back_to_names(monkeypatch, build_tools):
     assert lines[1:] == [f"- {name}" for name, _hint in listing]
 
 
-def test_assembled_prompt_with_listing_names_only_eligible_tools(tuning, build_tools):
-    """A2 and A3 together: the listing adds names, all of them eligible."""
+def test_assembled_prompt_with_listing_names_only_eligible_tools(configured, build_tools):
+    """The base prompt and the A3 listing together: the listing adds names, all of them eligible."""
     from agent.prompts.system import compose_system_prompt
 
-    tuning(tool_name_listing=True)
     known = set(registry._tools)
     deny_computer = [Rule(permission="computer", pattern="*", action="deny")]
     # When the memory pack is registered its tools take the resident set past 24K and nothing
@@ -351,7 +324,7 @@ def test_assembled_prompt_with_listing_names_only_eligible_tools(tuning, build_t
         listing = tool_name_listing(tools, agent_name="build", model_id="openai/qwen3.8-max")
         if not memory:
             assert listing
-        text = compose_system_prompt("openai/qwen3.8-max", relaxed=True, consistent=True, tool_ids=frozenset(tools))
+        text = compose_system_prompt("openai/qwen3.8-max", tool_ids=frozenset(tools))
         text += "\n" + build_tool_visibility_fragment(["bash", "read", "capability_search"], strategy="portable",
                                                       deferred_count=10, listing=listing)
         assert referenced_tools(text, known) <= set(tools)
@@ -408,7 +381,7 @@ async def _call_unmaterialized(monkeypatch, tool_name, *, visible=("read", "capa
     for name, value in (("save_part", capture), ("update_message_info", anoop), ("update_session", anoop),
                         ("_history_for_compaction", anoop), ("stream_llm", stream)):
         monkeypatch.setattr(P, name, value)
-    from agent import context_pressure
+    from agent.context import pressure as context_pressure
     monkeypatch.setattr(context_pressure, "create_compaction", anoop)
     monkeypatch.setattr(P.bus, "publish", lambda *a, **k: None)
     # image_gen is eligible but hidden; denied_tool and not_a_tool are outside the catalogue.
@@ -426,14 +399,7 @@ async def _call_unmaterialized(monkeypatch, tool_name, *, visible=("read", "capa
     return blocked.error
 
 
-@pytest.mark.parametrize("tool_name", ["image_gen", "denied_tool", "not_a_tool"])
-async def test_error_text_is_unchanged_with_the_switch_off(tuning, monkeypatch, tool_name):
-    error = await _call_unmaterialized(monkeypatch, tool_name)
-    assert error == f"Tool '{tool_name}' is not materialized for this step. Available: capability_search, read"
-
-
-async def test_error_points_at_capability_search_without_confirming_anything(tuning, monkeypatch):
-    tuning(tool_name_listing=True)
+async def test_error_points_at_capability_search_without_confirming_anything(configured, monkeypatch):
     errors = {name: await _call_unmaterialized(monkeypatch, name) for name in ("image_gen", "denied_tool", "not_a_tool")}
     for name, error in errors.items():
         assert error == (f"Tool '{name}' is not materialized for this step. "
@@ -443,8 +409,7 @@ async def test_error_points_at_capability_search_without_confirming_anything(tun
     assert "image_gen" not in UNMATERIALIZED_TOOL_HINT
 
 
-async def test_error_adds_nothing_when_capability_search_is_not_callable(tuning, monkeypatch):
-    tuning(tool_name_listing=True)
+async def test_error_adds_nothing_when_capability_search_is_not_callable(configured, monkeypatch):
     error = await _call_unmaterialized(monkeypatch, "image_gen", visible=("read",))
     assert error == "Tool 'image_gen' is not materialized for this step. Available: read"
 
@@ -456,12 +421,11 @@ async def test_loop_keeps_prompt_tools_and_lists_what_a_narrowed_step_can_fetch(
     import assistant.review_repair as repair
     from agent import loop
     from agent.processor import StepOutcome, StepResult
-    from agent.tool_resolution import ResolvedStepTools
+    from agent.tools.resolution import ResolvedStepTools
     from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime, _seed_session
 
     config = _loop_config()
     config.tool_exposure.mode = "portable"
-    config.agent_tuning = AgentTuningConfig(consistent_prompt_rules=True, tool_name_listing=True)
     user_id, _project_id, session_id, _user, lease = await _seed_session(model=config.model, output_format=None)
     steps = []
 
@@ -517,7 +481,7 @@ async def test_loop_keeps_prompt_tools_and_lists_what_a_narrowed_step_can_fetch(
 
     monkeypatch.setattr(repair, "repair_mode", repair_mode)
     monkeypatch.setattr(repair, "permits_tool",
-                        lambda mode, tool_id, *_a: not mode or tool_id in {"bash", "read", "capability_search", "web_search"})
+                        lambda mode, tool_id, *_a: not mode or tool_id in {"bash", "read", "capability_search", "image_gen"})
     monkeypatch.setattr(repair, "instruction", lambda _mode: "Repair step.")
 
     await loop.run_loop(session_id, user_id=user_id, lease=lease)
@@ -533,9 +497,10 @@ async def test_loop_keeps_prompt_tools_and_lists_what_a_narrowed_step_can_fetch(
         assert "- cron: " in first["visibility"]
     else:
         assert "\n- cron\n" in first["visibility"] and "- cron: " not in first["visibility"]
-    # The narrowed step can fetch web_search only (deferred in it); cron is outside its frontier.
+    # The narrowed step can fetch image_gen only (deferred in it); cron is outside its frontier.
+    # (web_search, a B4 promotion, is not one of the tools it permits.)
     assert narrowed["visibility"] == first["visibility"]
-    narrowing = V.STEP_LISTED_FETCHABLE + "web_search."
+    narrowing = V.STEP_LISTED_FETCHABLE + "image_gen."
     assert narrowing in "\n".join(narrowed["system"])
     assert narrowing not in "\n".join(first["system"])
     assert narrowed["messages"][-1]["content"] == first["messages"][-1]["content"]
@@ -546,15 +511,15 @@ async def test_loop_keeps_prompt_tools_and_lists_what_a_narrowed_step_can_fetch(
     assert all(resident >= listing_chars for _chars, resident in counted)
 
 
-def test_names_only_above_the_resident_line_while_under_the_visible_gate(tuning, build_tools):
+def test_names_only_above_the_resident_line_while_under_the_visible_gate(configured, build_tools):
     # Production shape: resident definitions already past 24K (memory on). The
     # full listing is refused, names-only is listed as long as the 32K gate holds.
     tools = build_tools()
     resident, full, names = _sizes(tools)
-    tuning(_exposure(resident - 1, active=resident + names), tool_name_listing=True)
+    configured(_exposure(resident - 1, active=resident + names))
     listing = tool_name_listing(tools, agent_name="build", model_id=QWEN)
     assert listing and not any(hint for _name, hint in listing)
-    tuning(_exposure(resident - 1, active=resident + names - 1), tool_name_listing=True)
+    configured(_exposure(resident - 1, active=resident + names - 1))
     assert tool_name_listing(tools, agent_name="build", model_id=QWEN) == ()
 
 
@@ -582,7 +547,7 @@ def test_step_listing_keeps_what_the_step_can_fetch_or_call():
 
 def _guided_menu_render(static):
     """A guided menu render step: capability_search and image_gen only (light/production_form.py)."""
-    from agent.tool_runtime import assemble_tool_runtime
+    from agent.tools.runtime import assemble_tool_runtime
     from light import production_form as forms
 
     session = SimpleNamespace(light_production=forms.initial_form("menu", "Bếp Nhà", ""), light_entry="menu",
@@ -592,10 +557,9 @@ def _guided_menu_render(static):
     return runtime, V.fetchable_names(runtime.eligible_catalog, runtime.provider_plan.discovery_ids)
 
 
-def test_a_guided_step_lists_only_the_names_capability_search_can_fetch(tuning, build_tools):
+def test_a_guided_step_lists_only_the_names_capability_search_can_fetch(configured, build_tools):
     from tool.capability_search import _rank
 
-    tuning(tool_name_listing=True)
     static = build_tools()
     listing = tool_name_listing(static, agent_name="build", model_id=QWEN)
     runtime, fetchable = _guided_menu_render(static)
@@ -616,8 +580,7 @@ def test_a_guided_step_lists_only_the_names_capability_search_can_fetch(tuning, 
     assert "- image_gen" in fragment and "- cron" not in fragment
 
 
-def test_with_a_stable_prefix_the_narrowing_goes_in_the_platform_context(tuning, build_tools):
-    tuning(tool_name_listing=True)
+def test_with_a_stable_prefix_the_narrowing_goes_in_the_platform_context(configured, build_tools):
     static = build_tools()
     listing = tool_name_listing(static, agent_name="build", model_id=QWEN)
     runtime, fetchable = _guided_menu_render(static)

@@ -610,23 +610,6 @@ async def test_question_migration_can_round_trip_without_touching_history(state)
     assert (await read(Session, "s1")).user_id == "u1"
 
 
-async def test_upgrade_closes_legacy_cards_but_preserves_durable_waits(state):
-    from question.legacy import reconcile_legacy_questions
-    async with database.get_db_session() as db:
-        db.add(Message(id="legacy-msg", session_id="s1", user_id="u1", role="assistant", created_at=runtime.now()))
-        await db.flush()
-        db.add(Part(id="legacy-part", session_id="s1", message_id="legacy-msg", user_id="u1", type="tool",
-            data={"id": "legacy-part", "tool": "question", "status": "running",
-                  "input": {"questions": [{"question": "Old approval?"}]}}, created_at=runtime.now()))
-        (await db.get(Session, "s1")).status = "busy"
-    assert await reconcile_legacy_questions() == 1
-    assert (await read(Part, "legacy-part")).data["metadata"]["question_status"] == "expired"
-    assert (await read(Session, "s1")).status == "error"
-    pending = await checkpoint()
-    assert await reconcile_legacy_questions() == 0
-    assert (await read(QuestionCheckpoint, pending)).status == "pending"
-
-
 async def test_deleting_session_cancels_pending_and_delivery(state, monkeypatch):
     from session.session import delete_session
     async def release(*args, **kwargs):
@@ -688,7 +671,7 @@ async def test_modified_memory_proposal_requires_fresh_approval(state):
 async def test_complete_loop_releases_wait_and_new_worker_continues_with_answer(state, monkeypatch):
     from agent import loop, processor
     from agent.agent import AgentDef
-    from agent.tool_resolution import ResolvedStepTools
+    from agent.tools.resolution import ResolvedStepTools
     from core.config import get_config
     from session.session import create_user_message, get_messages
     from tool.question_tool import question_tool

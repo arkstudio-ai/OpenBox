@@ -13,12 +13,12 @@ def test_minimax_m31_flash_is_sold_at_its_list_cost():
 
 
 def test_the_model_takes_no_reasoning_variant():
-    from agent.llm import reasoning_profile
+    from agent.model.llm import reasoning_profile
     assert reasoning_profile("openai/MiniMax-M3.1-Flash").variants == ()
 
 
 def test_raw_tool_call_markup_is_not_a_summary():
-    from agent.compaction import TOOL_MARKUP
+    from agent.context.compaction import TOOL_MARKUP
     leaked = ']<]minimax[>[<tool_call>content_invocation>\n{"name": "tasks_submit", "arguments": {"title": "制作一张海报"}}'
     assert TOOL_MARKUP.search(leaked)
     assert TOOL_MARKUP.search("先说两句 <tool_call>{}</tool_call>")

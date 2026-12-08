@@ -217,7 +217,7 @@ async def test_generation_waits_for_run_lease_to_be_released(chat):
 
 @pytest.mark.parametrize("model, route", [("openai/gpt-5.2", "responses"), ("anthropic/claude-sonnet-4", "direct")])
 async def test_uses_existing_provider_adapter_and_billing_boundary(chat, monkeypatch, model, route):
-    from agent import llm
+    from agent.model import llm
     from billing.service import UsageMeter
     routed, metered = [], []
     async def responses(*args, **kwargs):
@@ -248,7 +248,7 @@ async def test_uses_existing_provider_adapter_and_billing_boundary(chat, monkeyp
 async def test_forced_suggestion_output_disables_supported_thinking(chat, monkeypatch, model, wire):
     import litellm
     from litellm.types.utils import ModelResponseStream
-    from agent import llm
+    from agent.model import llm
     from billing.service import UsageMeter
 
     requests = []

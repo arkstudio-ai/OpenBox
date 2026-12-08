@@ -10,12 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 from agent.hooks import ToolHooks
-from agent.tool_runtime import assemble_tool_runtime
-from agent.tool_resolution import (
-    _CatalogueSnapshotSandbox,
-    merge_sandbox_tools,
-    resolve_step_tools,
-)
+from agent.tools.runtime import assemble_tool_runtime
+from agent.tools.resolution import _CatalogueSnapshotSandbox, merge_sandbox_tools, resolve_step_tools
 from permission.permission import Rule
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_processor_tool_concurrency import processor_spy  # noqa: F401
@@ -340,7 +336,7 @@ async def test_explicit_empty_agent_tool_allowlist_never_discovers_sandbox_tools
 async def test_resolution_marks_cold_catalogue_unavailable_then_recovers(
     monkeypatch,
 ):
-    from agent import tool_resolution as resolution
+    from agent.tools import resolution
 
     class Params:
         @classmethod
@@ -440,7 +436,7 @@ async def test_stale_projection_keeps_revealed_mcp_binding_and_executes_once(
 ):
     """A warm tunnel outage fails at execution, not historical replay."""
 
-    from agent import tool_resolution as resolution
+    from agent.tools import resolution
     from tool.capability_search import capability_search_tool
 
     target = _raw_tool(1, name="get_sum")

@@ -1,14 +1,15 @@
-"""The unified base prompt for the build and plan agents (B1, switch ``unified_base_prompt``).
+"""The base prompt for the build and plan agents (B1).
 
 docs/KERNEL_DSH_COMPARISON_20261128.md sections 20 and 21, B1. One prompt
-for every model family instead of the six ported from opencode:
+for every model family instead of the six ported from opencode, which it
+replaced after the evaluation in sections 27.4 and 29.4:
 
 - identity, way of working and boundaries only. No product persona: the
   product form's prompt section adds it (light/persona.py for merchant
   creation and the professional workspace; the personal assistant keeps its
   own prompt, assistant/runtime.py). No coding-only rules (they belong to
   the professional-workspace persona) and none of the command-line brevity
-  rules A1 removed;
+  rules (A1);
 - the rules every family variant shared, in one model-agnostic form, for
   every persona: say what you are about to do before tool calls and
   commands, stay in scope, ask only when there is no safe default, ask before

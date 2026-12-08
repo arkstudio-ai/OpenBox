@@ -1,9 +1,9 @@
 import pytest
 from pydantic import BaseModel
 
-from agent.tool_exposure import ExposureSignals
-from agent.tool_payload import measure_tool_definitions
-from agent.tool_runtime import (
+from agent.tools.exposure import ExposureSignals
+from agent.model.tool_payload import measure_tool_definitions
+from agent.tools.runtime import (
     assemble_tool_runtime,
     effective_exposure_mode,
     enforce_serialized_payload_limits,
@@ -97,7 +97,7 @@ def test_requested_tool_has_priority_but_does_not_grant_an_absent_capability():
 
 
 def test_reveal_replanning_reuses_only_the_current_steps_catalogue(monkeypatch):
-    from agent import tool_runtime
+    from agent.tools import runtime as tool_runtime
 
     tools = {name: _tool(name) for name in ("read", "capability_search", "image_gen")}
     preliminary = assemble_tool_runtime(tools, mode="portable", agent_name="build")
@@ -274,7 +274,7 @@ def test_final_serialized_gate_applies_provider_ceiling_to_every_mode():
 
 
 def test_frozen_step_binding_survives_changes_to_caller_owned_maps():
-    from agent.tool_runtime import StepToolBinding
+    from agent.tools.runtime import StepToolBinding
 
     lookup = {"first": object()}
     names = {"provider_first": "first"}

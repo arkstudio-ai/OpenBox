@@ -37,16 +37,15 @@ def _verify_install(installed):
         assert get_tool(name) is not None, name
 
     alias_count = 0
-    for package in ("agent", "tool", "session"):
-        for old, target in import_module(package).LEGACY_MODULES.items():
-            old_path = f"{package}.{old}"
-            module = import_module(target)
-            assert import_module(old_path) is module
-            assert Path(module.__file__).resolve().is_relative_to(installed)
-            marker = object()
-            with patch(f"{old_path}._wheel_probe", marker, create=True):
-                assert module._wheel_probe is marker
-            alias_count += 1
+    for old, target in import_module("tool").LEGACY_MODULES.items():
+        old_path = f"tool.{old}"
+        module = import_module(target)
+        assert import_module(old_path) is module
+        assert Path(module.__file__).resolve().is_relative_to(installed)
+        marker = object()
+        with patch(f"{old_path}._wheel_probe", marker, create=True):
+            assert module._wheel_probe is marker
+        alias_count += 1
 
     # These names form the video tool's previous import surface for installed plugins.
     legacy = import_module("tool.video_production")

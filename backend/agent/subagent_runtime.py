@@ -315,10 +315,6 @@ def _activation_metadata(
         "child_session_id": child_session_id,
         "subagent_type": subagent_type,
         "subagent_generation": generation,
-        # Existing Processor allowlist persists these compatibility keys. They
-        # preserve the exact activation pointer on the live-result path without
-        # changing Processor during this kernel slice.
-        "task_handoff_id": activation_id,
     }
 
 
@@ -1326,8 +1322,6 @@ def _error_result(
             "subagent_generation": activation.descriptor_generation,
             "subagent_outcome": outcome,
             "subagent_outbox_completed": True,
-            "task_handoff_id": activation.id,
-            "task_outbox_completed": True,
             "error": True,
             "recovery_code": recovery_code,
             "truncated": False,
@@ -1350,7 +1344,6 @@ async def _project_result(raw: dict) -> dict:
         "subagent_type",
         "subagent_outcome",
         "recovery_code",
-        "task_handoff_id",
     }:
         value = raw_metadata.get(key)
         if isinstance(value, str):
@@ -1359,7 +1352,7 @@ async def _project_result(raw: dict) -> dict:
         value = raw_metadata.get(key)
         if isinstance(value, int) and not isinstance(value, bool):
             metadata[key] = value
-    for key in {"subagent_outbox_completed", "task_outbox_completed", "error"}:
+    for key in {"subagent_outbox_completed", "error"}:
         value = raw_metadata.get(key)
         if isinstance(value, bool):
             metadata[key] = value
@@ -1665,8 +1658,6 @@ async def _result_from_transcript(
                 "subagent_generation": activation.descriptor_generation,
                 "subagent_outcome": outcome,
                 "subagent_outbox_completed": True,
-                "task_handoff_id": activation.id,
-                "task_outbox_completed": True,
             }
             if structured_result is not None:
                 metadata["structured_result"] = structured_result
@@ -2311,6 +2302,26 @@ async def _parent_tail_eligible(db, activation: SubagentActivation) -> bool:
     return part is not None and _is_task_part(part)
 
 
+def _points_at_activation(
+    metadata: dict,
+    *,
+    activation: SubagentActivation,
+    descriptor: SubagentDescriptor,
+) -> bool:
+    """Whether a Task part's metadata names this exact activation generation.
+
+    Parts the Processor persisted before the subagent keys entered its
+    metadata allowlist (agent/tools/result_metadata.py) carry only the former
+    ``task_handoff_id`` pointer. Nothing writes it any more; read it until no
+    outbox created before that release is still ``ready``.
+    """
+    return (
+        metadata.get("subagent_id") == descriptor.id
+        and metadata.get("subagent_activation_id") == activation.id
+        and metadata.get("subagent_generation") == activation.descriptor_generation
+    ) or metadata.get("task_handoff_id") == activation.id
+
+
 def _part_has_exact_outbox_delivery(
     part: Part,
     *,
@@ -2331,20 +2342,13 @@ def _part_has_exact_outbox_delivery(
     data = dict(part.data or {})
     metadata = dict(data.get("metadata") or {})
     status = getattr(data.get("status"), "value", data.get("status"))
-    exact_pointer = (
-        (
-            metadata.get("subagent_id") == descriptor.id
-            and metadata.get("subagent_activation_id") == activation.id
-            and metadata.get("subagent_generation")
-            == activation.descriptor_generation
-        )
-        or metadata.get("task_handoff_id") == activation.id
-    )
+    exact_pointer = _points_at_activation(metadata, activation=activation, descriptor=descriptor)
     exact_delivery = (
         (
             metadata.get("subagent_outbox_completed") is True
             and metadata.get("subagent_outcome") == outbox.outcome
         )
+        # The former pointer's delivery mark (see _points_at_activation).
         or (
             metadata.get("task_handoff_id") == activation.id
             and metadata.get("task_outbox_completed") is True
@@ -2435,16 +2439,7 @@ async def apply_ready_subagent_outboxes_locked(
             continue
         data = dict(part.data or {})
         metadata = dict(data.get("metadata") or {})
-        exact_pointer = (
-            (
-                metadata.get("subagent_id") == descriptor.id
-                and metadata.get("subagent_activation_id") == activation.id
-                and metadata.get("subagent_generation")
-                == activation.descriptor_generation
-            )
-            or metadata.get("task_handoff_id") == activation.id
-        )
-        if not exact_pointer:
+        if not _points_at_activation(metadata, activation=activation, descriptor=descriptor):
             continue
         status = getattr(data.get("status"), "value", data.get("status"))
         if not already_delivered:
@@ -2464,8 +2459,6 @@ async def apply_ready_subagent_outboxes_locked(
                     "subagent_outbox_completed",
                     "truncated",
                     "recovery_code",
-                    "task_handoff_id",
-                    "task_outbox_completed",
                 }
             }
             public_metadata.update(_activation_metadata(
@@ -2478,8 +2471,6 @@ async def apply_ready_subagent_outboxes_locked(
             public_metadata.update({
                 "subagent_outcome": outbox.outcome,
                 "subagent_outbox_completed": True,
-                "task_handoff_id": activation.id,
-                "task_outbox_completed": True,
             })
             is_error = outbox.outcome != OUTCOME_SUCCEEDED
             output = str(projected.get("output") or "")

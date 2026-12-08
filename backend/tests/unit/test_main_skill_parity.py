@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from agent.tool_resolution import resolve_step_tools
+from agent.tools.resolution import resolve_step_tools
 from project.workspace import user_scope_for_identity
 from tool.skill_tool import SkillArgs, skill_tool
 from tool.tool import ToolContext
@@ -35,7 +35,7 @@ def skill_environment(tmp_path, monkeypatch):
     monkeypatch.chdir(app)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setattr("skill.user_library.list_owned_skills", AsyncMock(return_value=[]))
-    monkeypatch.setattr("agent.tool_resolution.get_tools_for_agent", lambda _: {"skill": skill_tool})
+    monkeypatch.setattr("agent.tools.resolution.get_tools_for_agent", lambda _: {"skill": skill_tool})
     return tmp_path
 
 

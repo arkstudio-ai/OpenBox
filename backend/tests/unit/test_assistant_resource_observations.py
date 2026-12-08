@@ -13,7 +13,8 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from agent import effect_ledger as effects, image_window, loop
+from agent import effect_ledger as effects, loop
+from agent.context import image_window
 from assistant.policy import AssistantError
 from db.base import close_engine, get_db_session, get_engine, init_engine
 from db.models.agent_event import AgentEvent
@@ -426,7 +427,8 @@ async def test_catalogue_refresh_at_a_real_step_boundary_keeps_the_screenshot_ac
     click dispatches with the shown frame's geometry.
     """
     import copy
-    from agent import processor, tool_resolution
+    from agent import processor
+    from agent.tools import resolution as tool_resolution
     from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
     lease = resource[2]
     client = screen.ctx.sandbox

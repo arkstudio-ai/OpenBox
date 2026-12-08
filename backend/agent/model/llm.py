@@ -6,17 +6,17 @@ what is not a provider's business: the run checks before a request, metering
 and the facade settles it exactly once) and its capture. ``_stream_litellm_direct`` and
 ``_stream_responses_api`` resolve one request (credentials, the capability
 row, reasoning parameters, the output allowance) into a ``ModelRequest`` and
-hand it to its adapter: ``agent.model_chat`` (Chat Completions via LiteLLM)
-or ``agent.model_responses`` (the OpenAI Responses API). The interface and the
-logic both adapters share are in ``agent.model_adapter``; what a model can do
-is ``agent.model_capabilities``.
+hand it to its adapter: ``agent.model.chat`` (Chat Completions via LiteLLM)
+or ``agent.model.responses`` (the OpenAI Responses API). The interface and the
+logic both adapters share are in ``agent.model.adapter``; what a model can do
+is ``agent.model.capabilities``.
 
 Also here: provider configuration (credentials, readiness, the tool-binding
 identity) and the tool-schema normalisation both dialects send.
 
 The capability and channel names below stay importable from here, and the
 facade resolves a request through this module's names, so a caller or test
-that replaces ``agent.llm.provider_kwargs`` (or ``_get_variant_kwargs``,
+that replaces ``agent.model.llm.provider_kwargs`` (or ``_get_variant_kwargs``,
 ``_get_max_output_tokens``, ``request_timeout``, ``_needs_responses_api``)
 still changes what is sent.
 """

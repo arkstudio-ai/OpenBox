@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from agent import inbox, loop, processor
 from agent.driver import reserve_run
 from agent.recovery_service import AgentRecoveryService
-from agent.tool_resolution import ResolvedStepTools
+from agent.tools.resolution import ResolvedStepTools
 from assistant.commands import accept_task_command
 from assistant.reporting import REPORT_TOOLS
 from assistant.results import deliver_task_result

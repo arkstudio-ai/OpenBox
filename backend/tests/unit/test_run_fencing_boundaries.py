@@ -33,7 +33,7 @@ class LabelArgs(BaseModel):
 def provider(monkeypatch):
     """Scripted provider adapters and billing meter that count what reaches them."""
     import litellm
-    from agent import llm
+    from agent.model import llm
     from billing.service import UsageMeter
     calls = SimpleNamespace(meters=[], streams=[], completions=[])
 
@@ -66,7 +66,7 @@ async def _drain(stream) -> None:
 
 
 def _llm_request(ctx, billing_kind: str = "chat"):
-    from agent import llm
+    from agent.model import llm
     return _drain(llm.stream_llm(agent_def=None, system=[], messages=[], tools={}, model_id="test/model",
                                  ctx=ctx, billing_kind=billing_kind))
 
@@ -79,7 +79,7 @@ async def _paid_submit(submitted: list) -> None:
 
 
 async def test_revoked_run_starts_no_provider_request_meter_or_paid_submit(state, provider):
-    from agent.llm import metered_completion
+    from agent.model.llm import metered_completion
     ctx = ToolContext(session_id="s1", user_id="u1", workspace_id="w1")
     submitted = []
     requests = {

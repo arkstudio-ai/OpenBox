@@ -24,7 +24,7 @@ def test_tool_alias_and_monkeypatch_reach_canonical_module(former, target, monke
 def test_every_relocated_tool_keeps_its_layer_and_scan_coverage():
     framework = set("""
         argument_repair batch capability_search filetime platform_plugins plugin_lifecycle
-        registry sensitive_paths tool truncation
+        registry tool truncation
     """.split())
     general = set("""
         apply_patch bash browser_action browser_mode computer cron_tool edit glob_tool grep mcp_tool
@@ -32,7 +32,7 @@ def test_every_relocated_tool_keeps_its_layer_and_scan_coverage():
         web_fetch web_search write
     """.split())
     scanned = set(guard.kernel_files())
-    assert len(set(LEGACY_MODULES.values())) == len(LEGACY_MODULES) == 62
+    assert len(set(LEGACY_MODULES.values())) == len(LEGACY_MODULES) == 61
     for former, target in LEGACY_MODULES.items():
         expected = "kernel" if former in framework else "exec+ext" if former in general else "products"
         assert guard.layer_of(f"tool.{former}") == guard.layer_of(target) == expected

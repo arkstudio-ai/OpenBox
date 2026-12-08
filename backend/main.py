@@ -258,10 +258,6 @@ async def lifespan(app: FastAPI):
     from sandbox.desktop_activation import desktop_activation_service
     desktop_activation_service.start()
     from question.continuation import question_worker
-    from question.legacy import reconcile_legacy_questions
-    legacy_questions = await reconcile_legacy_questions()
-    if legacy_questions:
-        log.info("Closed %s legacy questions requiring fresh confirmation", legacy_questions)
     question_worker.start()
     from agent.recovery_service import agent_recovery_service
     await agent_recovery_service.start()

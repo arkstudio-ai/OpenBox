@@ -15,7 +15,7 @@ KERNEL_TOOL = {
     "tool.tool", "tool.registry", "tool.truncation", "tool.argument_repair",
     "tool.framework", "tool.platform_loader",
     "tool.batch", "tool.capability_search", "tool.platform_plugins", "tool.plugin_lifecycle",
-    "tool.sensitive_paths", "tool.filetime",
+    "tool.filetime",
 }
 
 

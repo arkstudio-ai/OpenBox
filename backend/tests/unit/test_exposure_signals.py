@@ -6,8 +6,8 @@ from uuid import uuid4
 
 import pytest
 
-from agent import exposure_signals as signals_mod
-from agent.exposure_signals import collect_exposure_signals, extract_user_part_signals
+from agent.tools import exposure_signals as signals_mod
+from agent.tools.exposure_signals import collect_exposure_signals, extract_user_part_signals
 from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from db.models.project import Project
@@ -473,7 +473,7 @@ async def test_active_video_production_is_detected_without_video_words(monkeypat
     assert result.has_active_video_production is True
     assert result.signal_errors == ()
 
-    from agent.tool_exposure import route_intent_packs
+    from agent.tools.exposure import route_intent_packs
 
     assert "video" in route_intent_packs(result)
 

@@ -352,7 +352,7 @@ async def test_no_direct_executor_fallback_without_durable_runtime():
 def test_default_agents_and_browser_pack_expose_both_composite_and_image_child():
     from agent.agent import AGENTS
     from agent.tools.intent_packs import registered_intent_packs
-    from agent.prompt_visibility import build_tool_visibility_fragment
+    from agent.tools.prompt_visibility import build_tool_visibility_fragment
     assert registered_intent_packs().members("browser")[:2] == ("browser_action", "view_image")
     for name in ("build", "general"):
         assert {"browser_action", "bash", "view_image"} <= set(AGENTS[name].tools)
@@ -386,8 +386,8 @@ def test_shell_deadline_terminates_a_hung_browser_process(tmp_path):
 @pytest.mark.parametrize("memory", [False, True])
 def test_real_browser_catalogue_budget_keeps_required_children(monkeypatch, memory):
     from agent.agent import AGENTS
-    from agent.tool_exposure import ExposureSignals, build_eligible_catalog, portable_plan
-    from agent.tool_exposure_budget import apply_exposure_budget
+    from agent.tools.exposure import ExposureSignals, build_eligible_catalog, portable_plan
+    from agent.tools.exposure_budget import apply_exposure_budget
     from tool import registry
     monkeypatch.setattr(registry, "_tools", {})
     registry.register_builtin_tools(load_custom=False)

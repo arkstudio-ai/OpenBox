@@ -297,7 +297,7 @@ async def test_body_derived_compaction_never_sends_the_earlier_body_and_the_summ
         sent.append(kwargs["messages"])
         yield {"type": "text_delta", "text": "BODY_DERIVED_SUMMARY"}
         yield {"type": "finish", "reason": "stop", "usage": {}}
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr("agent.model.llm.stream_llm", provider)
     try:
         result, _, _ = await call_tool(ctx, "knowledge.read", {"source_ref": await reference(identity, page)})
         body = json.loads(result.output)["text"]

@@ -77,7 +77,7 @@ async def test_child_delivery_and_provider_follow_the_parent_route(state, loop_h
     requests = []
 
     async def provider(**kwargs):
-        requests.append((kwargs["model_id"], kwargs["variant"], kwargs["ctx"].partner_session))
+        requests.append((kwargs["model_id"], kwargs["variant"]))
         yield {"type": "text_delta", "text": "Completed the child task."}
         yield {"type": "finish", "reason": "stop", "usage": {"input": 10, "output": 2}}
 
@@ -102,18 +102,18 @@ async def test_child_delivery_and_provider_follow_the_parent_route(state, loop_h
     finally:
         driver.reset_current_lease(token)
         await lease.release()
-    expected = (legacy_model, "high", True) if partner else (PRODUCT_CHAT_MODEL, "medium", False)
+    expected = (legacy_model, "high") if partner else (PRODUCT_CHAT_MODEL, "medium")
     assert requests == [expected]
     assert await context_for_session(child_id) is None
 
-    async def transfer(_url, store, key, _limit):
+    async def transfer(_url, store, key, _limit, **_route):
         return await store.upload(key, "video/mp4", b"original")
 
     async def publish(store, link, _limit):
         return await store.upload(link["preview_key"], "video/mp4", b"watermarked")
 
     publisher = AsyncMock(side_effect=publish)
-    monkeypatch.setattr(vp, "_copy_provider_video_to_oss", transfer)
+    monkeypatch.setattr("video.jobs.copy_provider_video_to_oss", transfer)
     monkeypatch.setattr("assets.watermark.publish_video", publisher)
     child_ctx = ToolContext(session_id=child_id, user_id="u1", workspace_id="w1", message_id="video")
     job, _, _ = await vp._create_pending_job(ctx=child_ctx, kind="segment", idempotency_key=uuid4().hex,

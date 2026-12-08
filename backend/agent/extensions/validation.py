@@ -104,6 +104,7 @@ _INTERFACES: dict[str, _Interface] = {
         "reserved_locked", "recovered_locked", "released_locked", "cancel_requested_locked", "finished_locked",
         "read_continuation", "claim_kinds")),
     "agent choice": _Interface("AgentChoice", ("name",), ("agent_for_turn",)),
+    "chat router": _Interface("ChatRouter", ("name",), ("route",)),
     "follow-through": _Interface("FollowThrough", ("name",), ("reminder",)),
     "question interaction": _Interface("QuestionInteraction", ("name",), optional=(
         "bind_locked", "waiting_locked", "deadline_changed", "changed_locked", "check_read", "visible", "take_reply",

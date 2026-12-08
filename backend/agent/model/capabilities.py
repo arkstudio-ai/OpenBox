@@ -420,15 +420,20 @@ def reasoning_profile(model_id: str) -> ReasoningProfile:
     return ReasoningProfile(("minimal", "low", "medium", "high"), "medium")
 
 
-def validate_reasoning_variant(model_id: str, variant: str | None) -> str | None:
-    """Validate one explicit model-owned variant before provider I/O."""
+def validate_reasoning_variant(model_id: str, variant: str | None,
+                               reasoning: ReasoningProfile | None = None) -> str | None:
+    """Validate one explicit model-owned variant before provider I/O.
+
+    ``reasoning`` replaces the model's own controls: a conversation's chat
+    route may offer its own (``agent.extensions.ChatStep``).
+    """
 
     if variant is None:
         return None
-    if _bare_model_id(model_id) == _PRODUCT_CHAT_NAME:
+    if reasoning is None and _bare_model_id(model_id) == _PRODUCT_CHAT_NAME:
         return PRODUCT_CHAT_VARIANT
     value = variant.strip()
-    profile = reasoning_profile(model_id)
+    profile = reasoning or reasoning_profile(model_id)
     if not value or value not in profile.variants:
         supported = ", ".join(profile.variants) if profile.variants else "none"
         raise ValueError(
@@ -495,7 +500,8 @@ def vision_reasoning_variant(model_id: str) -> str | None:
     return next((value for value in ("none", "off", "low") if value in variants), None)
 
 
-def _get_variant_kwargs(model_id: str, variant: str | None, visual_inspection: bool = False) -> dict:
+def _get_variant_kwargs(model_id: str, variant: str | None, visual_inspection: bool = False,
+                        reasoning: ReasoningProfile | None = None) -> dict:
     """Map a selected model-owned variant to provider-specific parameters.
 
     Invalid historical values are dropped here as a final replay safeguard.
@@ -504,16 +510,17 @@ def _get_variant_kwargs(model_id: str, variant: str | None, visual_inspection: b
 
     if visual_inspection and _bare_model_id(model_id) == _PRODUCT_CHAT_NAME:
         return _reasoning_kwargs(model_id, "low")
-    selected = variant or reasoning_profile(model_id).default_variant
+    profile = reasoning or reasoning_profile(model_id)
+    selected = variant or profile.default_variant
     if not selected:
         return {}
     try:
-        selected = validate_reasoning_variant(model_id, selected)
+        selected = validate_reasoning_variant(model_id, selected, reasoning)
     except ValueError:
         # Old messages may carry the former cross-model `max`/`xhigh` aliases.
         # Preserve replay without advertising or accepting those aliases on a
         # new request for a model that calls its strongest tier differently.
-        variants = reasoning_profile(model_id).variants
+        variants = profile.variants
         if selected in ("max", "xhigh") and "high" in variants:
             selected = "xhigh" if "xhigh" in variants else "high"
         else:

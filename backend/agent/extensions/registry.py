@@ -7,7 +7,7 @@ from typing import Any, Awaitable, Callable, Iterator, Mapping
 
 from core.log import create_logger
 from .contracts import (
-    AgentChoice, AnswerExtra, AnswerGate, AnswerInterpreter, ApprovalInteraction, AuxiliaryContext,
+    AgentChoice, AnswerExtra, AnswerGate, AnswerInterpreter, ApprovalInteraction, AuxiliaryContext, ChatRouter,
     CONTEXT_FAILURES, CallWrapper, ContextIsolation, ContextProvider, ContinuationHandler, EffectReconciler, FileDelivery,
     FollowThrough, HistoryProjection, HoldCheck, ModelMeter, OutcomeClassifier, PlainSessionKind,
     InboxSubscription, Plugin, PromptSection, QuestionInteraction, Recorder, RecoveryHook, RecoveryPhase, RunParticipant,
@@ -74,6 +74,8 @@ class KernelExtensions:
     #: The driver's reservation hooks and the question runtime's run ends (one interface).
     run_participants: tuple[RunParticipant, ...] = ()
     agent_choices: tuple[AgentChoice, ...] = ()
+    #: None: every conversation stays on the product chat route.
+    chat_router: ChatRouter | None = None
     follow_throughs: tuple[FollowThrough, ...] = ()
     question_interactions: tuple[QuestionInteraction, ...] = ()
     answer_extras: tuple[AnswerExtra, ...] = ()
@@ -296,6 +298,12 @@ class KernelExtensions:
     def add_agent_choice(self, choice: AgentChoice) -> None:
         self._open()
         self.agent_choices = (*self.agent_choices, _unique(self.agent_choices, choice, "agent choice"))
+
+    def set_chat_router(self, router: ChatRouter) -> None:
+        self._open()
+        if self.chat_router is not None:
+            raise ValueError("one chat router is supported")
+        self.chat_router = _checked(router, "chat router")
 
     def add_follow_through(self, policy: FollowThrough) -> None:
         self._open()

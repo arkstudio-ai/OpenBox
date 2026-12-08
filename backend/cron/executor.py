@@ -402,7 +402,8 @@ async def _generate_summary(messages, job: dict) -> str:
     )
     llm_messages.append({"role": "user", "content": prompt})
 
-    from billing.partner import follows_partner_route, resolve_partner_turn
+    from agent.extensions import ChatStep
+    from billing.partner import follows_partner_route, resolve_partner_turn, route_reasoning
     from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, get_config
     from session.session import get_session
 
@@ -422,7 +423,8 @@ async def _generate_summary(messages, job: dict) -> str:
                 _partner_job_model_override(job), None, get_config(), context="scheduled summary",
             )
         ctx = ToolContext(session_id=job["session_id"], user_id=job["user_id"],
-                          workspace_id=getattr(session, "workspace_id", None) or "")
+                          workspace_id=getattr(session, "workspace_id", None) or "",
+                          chat_step=ChatStep(model_id, variant, route_reasoning(model_id)) if partner else None)
         async for event in stream_llm(
             agent_def=None,
             system=[],

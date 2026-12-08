@@ -205,6 +205,50 @@ def resolve_partner_turn(
     return model, variant
 
 
+def route_reasoning(model_id: str):
+    """The reasoning an API-key conversation chooses on ``model_id``; None keeps the model's own.
+
+    The product chat model is pinned to one effort for consumer chat; the
+    partner contract offers low to xhigh on it, xhigh by default.
+    """
+    from agent.model.capabilities import ReasoningProfile
+    from core.config import PRODUCT_CHAT_MODEL
+
+    if model_id.split("/", 1)[-1].lower() != PRODUCT_CHAT_MODEL.split("/", 1)[-1].lower():
+        return None
+    return ReasoningProfile(("low", "medium", "high", "xhigh"), "xhigh")
+
+
+@dataclass(frozen=True)
+class PartnerRoute:
+    """An API-key conversation's chat route for one run (``agent.extensions.ChatRoute``)."""
+
+    model_id: str
+    variant: str | None
+    config: Any
+    session_id: str
+
+    @classmethod
+    def open(cls, session, config) -> "PartnerRoute":
+        model, variant = resolve_partner_turn(session.model, session.variant, config,
+                                              context=f"session {session.id}")
+        return cls(model, variant, config, session.id)
+
+    def step(self, user_message, *, agent_model: str | None = None, compaction=None):
+        from agent.extensions import ChatStep
+
+        model, variant = resolve_partner_turn(
+            getattr(user_message, "model", None) or self.model_id,
+            getattr(user_message, "variant", None) or self.variant,
+            self.config, context=f"step for {self.session_id}", agent_model=agent_model,
+        )
+        if compaction is not None and getattr(compaction, "model", None):
+            # A resumed compaction keeps the model its marker stored.
+            model, _ = resolve_partner_turn(compaction.model, getattr(compaction, "variant", None), self.config,
+                                            stored_compaction=True)
+        return ChatStep(model, variant, route_reasoning(model))
+
+
 async def spends_partner_credits(db, session) -> bool:
     """A /v1 session, and each Task or scheduled session it starts, spends video credits.
 

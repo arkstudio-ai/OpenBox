@@ -190,10 +190,12 @@ async def run_scheduled_conversation(client, monkeypatch, scripted_wire, *, part
     monkeypatch.setattr(service, "cron_service", scheduler)
     monkeypatch.setattr(service, "arm_timer", lambda *_: None)
     monkeypatch.setattr("cron.runlog.append_run_log", AsyncMock())
+    from cron.types import CronJobCreate
+    from session.session import project_id_for
+    from tool.builtin.cron_tool import _parse_schedule
+
     scripts, requests = scripted_wire
-    scripts.extend((provider_tool("cron", {"action": "add", "name": "Daily report", "schedule": "every 30m",
-                                           "timezone": "Asia/Shanghai", "task": "Do a scheduled check."}),
-                    provider_reply("Scheduled.")))
+    scripts.append(provider_reply("Scheduled."))
     if partner:
         async with partner_client(key_identity("u1", "w1")) as http:
             source_id = await send_v1_message(http, await create_v1_session(http), "Schedule a daily report.")
@@ -201,6 +203,11 @@ async def run_scheduled_conversation(client, monkeypatch, scripted_wire, *, part
         result = await client.post("/session/s1/message", json={"text": "Schedule a daily report."})
         assert result.status_code == 200, result.text
         source_id = "s1"
+    # A chat-created schedule exists once its confirmation card is approved
+    # (cron.confirmation.ScheduleCreation); this adds the approved proposal.
+    await scheduler.add("u1", CronJobCreate(
+        project_id=await project_id_for(source_id) or "", session_id=source_id, name="Daily report",
+        schedule=_parse_schedule("every 30m", "Asia/Shanghai"), task_prompt="Do a scheduled check."), "w1")
     async with get_db_session() as db:
         job = await db.scalar(select(CronJob).where(CronJob.session_id == source_id))
         assert job is not None

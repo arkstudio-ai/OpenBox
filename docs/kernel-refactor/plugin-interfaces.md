@@ -312,6 +312,34 @@ class FollowThrough(Protocol):         # 只在循环本来会再走一步时被
 
 不注册任何插件时：没有异常有结局（内核的 `StepRefused` 除外），没有挂起，没有参与者，agent 由用户消息决定，不会多走一步。
 
+## 对话路由（2026-12-08）
+
+产品聊天固定走 `PRODUCT_CHAT_MODEL / PRODUCT_CHAT_VARIANT`。插件可以让某些对话改走自己的路由，注册表里最多一个。唯一的使用者是 `billing/plugin.py` 的 `PartnerChatRouter`：`/v1` 会话以及它派生的 Task 和定时会话按部署的合作方聊天配置解析模型（`billing.partner.PartnerRoute`）；在产品模型上可选 `low` 到 `xhigh`，默认 `xhigh`。
+
+```python
+@dataclass(frozen=True)
+class ChatStep:                        # 一步的模型、档位和该路由在这个模型上提供的推理档（None 用模型自己的）
+    model_id: str; variant: str | None; reasoning: ReasoningProfile | None = None
+
+class ChatRoute(Protocol):             # 一次运行里一条对话的路由
+    model_id: str                      # 步内模型解析前，这次运行标注用的模型
+    def step(self, user_message, *, agent_model=None, compaction=None) -> ChatStep: ...
+
+class ChatRouter(Protocol):
+    name: str
+    async def route(self, session) -> ChatRoute | None: ...    # None：走产品路由
+```
+
+| 调用点 | 时机与行为 |
+|---|---|
+| `_start_run` | 每次运行问一次 `chat_route(session)`，结果存在 `_Run.chat_route` |
+| `_claim_step_inputs` | 产品路由在这里开始上下文预取；有路由的对话推迟到本步模型解析之后，召回问题里的模型才与运行内一致 |
+| `_resolve_step_agent` | 解析出 agent 后调用 `step(last_user, agent_model=agent.model, compaction=待续压缩的消息)`，结果绑定到 `ToolContext.chat_step`；模型请求从这里读取 `reasoning` |
+| 标题 | `step(user_message)` 的模型，不带产品推理档 |
+| 提前召回 | `memory/recall_ahead.py` 用同一条路由按同样的参数解析，提前召回才会被运行采纳 |
+
+`route` 和 `step` 的异常到运行。不注册路由时所有对话都走产品路由。
+
 ## 提问、审批和运行收尾的交互（第三波，2026-11-29）
 
 四个接口：`QuestionInteraction`（提问时绑定、读的可见性、接管回复、应用前复核和应用后结算、脱离代际的决定、经 Inbox 续跑；应用答案前的挂起合并时改成了上一节 `HoldCheck` 的 `ANSWER_APPLY` 点）、`AnswerExtra`（答复带的有名字的值）、`RunParticipant`（`cancel_session` 的停止、`finish_run` 的收尾；和上一节驱动的预留、接管、释放是同一个接口，合并时并成一个，见 `4bb0d546:docs/kernel-refactor/round2-wave3.md`）、`ApprovalInteraction`（权限请求的登记、接管回复、等待持久决定、关闭）。每个方法都可选，按注册顺序调用；`_locked` 结尾的在内核锁住会话行的事务里运行。使用者是 `AssistantPlugin`（`assistant/interaction.py`）和新的 `NotificationsPlugin`（`notifications/plugin.py`）。调用点、事务、加锁顺序和锁竞争测试见 `4bb0d546:docs/kernel-refactor/assistant-interaction.md`。`question/`、`permission/` 对上层的 import 为 0。

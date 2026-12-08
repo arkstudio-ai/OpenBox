@@ -313,7 +313,7 @@ async def _check_body_budget(ctx, bodies):
 
     config = get_config().compaction
     window = get_model_context_limit(ctx.model_id)
-    output = request_output_tokens(ctx.model_id, ctx.model_variant)
+    output = request_output_tokens(ctx.model_id, getattr(ctx.chat_step, "variant", None))
     limit = config.input_threshold(window, output) if config.auto else max(1, window - output)
     # Six bytes per character bounds UTF-8 and JSON escapes in the serialized text.
     # Most selections fit even this loose bound and never need another tokenization.

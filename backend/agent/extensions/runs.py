@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from core.log import create_logger
-from .contracts import HoldPoint, Outcome, REFUSALS, RecoveryPhase, Refusal, StepRefused, StoppedReply, TurnInputRefused, UnhandledClaim
+from .contracts import ChatRoute, HoldPoint, Outcome, REFUSALS, RecoveryPhase, Refusal, StepRefused, StoppedReply, TurnInputRefused, UnhandledClaim
 from .registry import extensions
 
 log = create_logger("agent.extensions")
@@ -124,6 +124,12 @@ async def choose_agent(session, user_message_id: str) -> str | None:
         if agent is not None:
             return agent
     return None
+
+
+async def chat_route(session) -> ChatRoute | None:
+    """The registered chat router's route for this conversation; None keeps the product route."""
+    router = extensions().chat_router
+    return None if router is None else await router.route(session)
 
 
 async def follow_through_reminder(reply: StoppedReply) -> str | None:

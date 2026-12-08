@@ -1002,6 +1002,49 @@ class AgentChoice(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class ChatStep:
+    """The model one step of a conversation calls, and the reasoning it may choose there.
+
+    The loop binds it to the step's ``ToolContext.chat_step``; model calls read
+    ``reasoning`` from there.
+    """
+
+    model_id: str
+    variant: str | None
+    #: The reasoning controls offered on ``model_id``
+    #: (``agent.model.capabilities.ReasoningProfile``); None keeps the model's own.
+    reasoning: Any = None
+
+
+class ChatRoute(Protocol):
+    """One conversation's own route for a run, as its ``ChatRouter`` opened it.
+
+    ``model_id`` names the conversation's model until a step resolves its own.
+    ``step`` resolves a step from the turn's user message, the agent's own
+    model and a resumed compaction marker's message; ``step(user_message)``
+    alone gives the model of an auxiliary call such as the title.
+    """
+
+    model_id: str
+
+    def step(self, user_message, *, agent_model: str | None = None, compaction=None) -> ChatStep: ...
+
+
+class ChatRouter(Protocol):
+    """Takes a conversation off the product chat route; at most one is registered.
+
+    ``route`` is asked once per run and returns None for a conversation on the
+    product route. A routed run resolves each step's model through its route,
+    starts its context prefetch once that model is known, and generates its
+    title on the route's model without the product reasoning setting.
+    """
+
+    name: str
+
+    async def route(self, session) -> ChatRoute | None: ...
+
+
+@dataclass(frozen=True, slots=True)
 class StoppedReply:
     """A step whose reply stopped with text, as a follow-through policy sees it."""
 

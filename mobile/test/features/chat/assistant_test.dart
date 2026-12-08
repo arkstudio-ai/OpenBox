@@ -285,11 +285,11 @@ void main() {
       expect(calls.single.headers['X-Workspace-Id'], 'workspace');
       expect(calls.single.extra['bossip.expectedUser'], 'owner');
       expect(calls.single.extra['bossip.expectedWorkspace'], 'workspace');
-      await api.reviewRequest('permission', 'request/encoded');
+      await api.reviewRequest('request/encoded');
       await api.requestDisplayed('signed-token');
       expect(
         calls[1].path,
-        '/api/assistant/requests/permission/request%2Fencoded/review',
+        '/api/assistant/requests/question/request%2Fencoded/review',
       );
       expect(calls[2].path, '/api/assistant/requests/displayed');
       expect(calls[2].data, {'display_token': 'signed-token'});
@@ -301,100 +301,83 @@ void main() {
     },
   );
 
-  for (final kind in ['question', 'permission']) {
-    test(
-      '$kind replies retain the reviewed revision and receipt identity across response loss',
-      () async {
-        final api = TestApi()..failReply = true;
-        AssistantScope? active = scope;
-        final binding = {
-          'assistant_session_id': 'main',
-          'workspace_id': scope.workspaceId,
-          'request_revision': List.filled(64, 'a').join(),
-          'options_hash': List.filled(64, 'b').join(),
-        };
-        final answer = kind == 'question'
-            ? <String, dynamic>{
-                'answers': [
-                  ['sensitive reply'],
-                ],
-              }
-            : <String, dynamic>{'action': 'once'};
-        var service = AssistantReplyService(prefs, () => active, (_) => api);
-        await expectLater(
-          service.reply(
-            kind: kind,
-            id: 'request',
-            binding: binding,
-            answer: answer,
-          ),
-          throwsA(isA<ApiError>()),
-        );
-        expect(
-          prefs.getKeys().map(prefs.get).join(),
-          isNot(contains('sensitive reply')),
-        );
-        service = AssistantReplyService(prefs, () => active, (_) => api);
-        api.failReply = false;
-        await expectLater(
-          service.reply(
-            kind: kind,
-            id: 'request',
-            binding: binding,
-            answer: {'action': 'different'},
-          ),
-          throwsA(isA<ApiError>()),
-        );
-        final advancedBinding = {
-          ...binding,
-          'request_revision': List.filled(64, 'c').join(),
-        };
-        await service.reply(
-          kind: kind,
+  test(
+    'replies retain the reviewed revision and receipt identity across response loss',
+    () async {
+      final api = TestApi()..failReply = true;
+      AssistantScope? active = scope;
+      final binding = {
+        'assistant_session_id': 'main',
+        'workspace_id': scope.workspaceId,
+        'request_revision': List.filled(64, 'a').join(),
+        'options_hash': List.filled(64, 'b').join(),
+      };
+      final answer = <String, dynamic>{
+        'answers': [
+          ['sensitive reply'],
+        ],
+      };
+      var service = AssistantReplyService(prefs, () => active, (_) => api);
+      await expectLater(
+        service.reply(id: 'request', binding: binding, answer: answer),
+        throwsA(isA<ApiError>()),
+      );
+      expect(
+        prefs.getKeys().map(prefs.get).join(),
+        isNot(contains('sensitive reply')),
+      );
+      service = AssistantReplyService(prefs, () => active, (_) => api);
+      api.failReply = false;
+      await expectLater(
+        service.reply(
           id: 'request',
-          binding: advancedBinding,
-          answer: answer,
-        );
-        expect(api.replies[1], api.replies[0]);
-        expect(
-          api.replies[1]['expected_request_revision'],
-          binding['request_revision'],
-        );
-        expect(api.replies[1]['source_ref'], {'kind': 'card'});
-        active = (userId: 'another-owner', workspaceId: 'another-workspace');
-        await expectLater(
-          service.reply(
-            kind: kind,
-            id: 'request',
-            binding: binding,
-            answer: answer,
-          ),
-          throwsStateError,
-        );
-        expect(api.replies.length, 2);
-        active = scope;
-        api.replyGate = Completer<void>();
-        final late = service.reply(
-          kind: kind,
-          id: 'late-request',
           binding: binding,
-          answer: answer,
-        );
-        await Future<void>.delayed(Duration.zero);
-        active = (userId: 'new-owner', workspaceId: scope.workspaceId);
-        api.replyGate!.complete();
-        await expectLater(late, throwsStateError);
-        expect(
-          QuestionRequest.fromJson({'assistant': binding}).assistant,
-          binding,
-        );
-        expect(
-          PermissionRequest.fromJson({'assistant': binding}).assistant,
-          binding,
-        );
-      },
-    );
-  }
+          answer: {
+            'answers': [
+              ['different'],
+            ],
+          },
+        ),
+        throwsA(isA<ApiError>()),
+      );
+      final advancedBinding = {
+        ...binding,
+        'request_revision': List.filled(64, 'c').join(),
+      };
+      await service.reply(
+        id: 'request',
+        binding: advancedBinding,
+        answer: answer,
+      );
+      expect(api.replies[1], api.replies[0]);
+      expect(
+        api.replies[1]['expected_request_revision'],
+        binding['request_revision'],
+      );
+      expect(api.replies[1]['source_ref'], {'kind': 'card'});
+      active = (userId: 'another-owner', workspaceId: 'another-workspace');
+      await expectLater(
+        service.reply(id: 'request', binding: binding, answer: answer),
+        throwsStateError,
+      );
+      expect(api.replies.length, 2);
+      active = scope;
+      api.replyGate = Completer<void>();
+      final late = service.reply(
+        id: 'late-request',
+        binding: binding,
+        answer: answer,
+      );
+      await Future<void>.delayed(Duration.zero);
+      active = (userId: 'new-owner', workspaceId: scope.workspaceId);
+      api.replyGate!.complete();
+      await expectLater(late, throwsStateError);
+      expect(
+        QuestionRequest.fromJson({'assistant': binding}).assistant,
+        binding,
+      );
+    },
+  );
 
   testWidgets(
     'main entry speaks as a persona, reuses the composer, and never shows ids',

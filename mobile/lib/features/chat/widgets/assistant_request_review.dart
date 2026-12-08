@@ -13,12 +13,10 @@ class AssistantRequestReviewButton extends ConsumerWidget {
   const AssistantRequestReviewButton({
     super.key,
     required this.scope,
-    required this.kind,
     required this.requestId,
     required this.binding,
   });
   final AssistantScope scope;
-  final String kind;
   final String requestId;
   final Map<String, dynamic> binding;
 
@@ -35,7 +33,6 @@ class AssistantRequestReviewButton extends ConsumerWidget {
                 useSafeArea: true,
                 builder: (_) => AssistantRequestReview(
                   scope: scope,
-                  kind: kind,
                   requestId: requestId,
                   binding: Map.unmodifiable(binding),
                 ),
@@ -50,12 +47,10 @@ class AssistantRequestReview extends ConsumerStatefulWidget {
   const AssistantRequestReview({
     super.key,
     required this.scope,
-    required this.kind,
     required this.requestId,
     required this.binding,
   });
   final AssistantScope scope;
-  final String kind;
   final String requestId;
   final Map<String, dynamic> binding;
 
@@ -103,7 +98,6 @@ class _AssistantRequestReviewState extends ConsumerState<AssistantRequestReview>
   void didUpdateWidget(AssistantRequestReview oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.scope != widget.scope ||
-        oldWidget.kind != widget.kind ||
         oldWidget.requestId != widget.requestId ||
         oldWidget.binding['request_revision'] !=
             widget.binding['request_revision']) {
@@ -140,7 +134,6 @@ class _AssistantRequestReviewState extends ConsumerState<AssistantRequestReview>
     });
     try {
       if (widget.binding['workspace_id'] != widget.scope.workspaceId ||
-          !const {'question', 'permission'}.contains(widget.kind) ||
           widget.binding['assistant_session_id'] is! String ||
           widget.binding['request_revision'] is! String ||
           (widget.binding['request_revision'] as String).length != 64) {
@@ -151,7 +144,7 @@ class _AssistantRequestReviewState extends ConsumerState<AssistantRequestReview>
       _expiry = Timer(const Duration(minutes: 5), _invalidate);
       final data = await ref
           .read(assistantApiProvider(widget.scope))
-          .reviewRequest(widget.kind, widget.requestId);
+          .reviewRequest(widget.requestId);
       if (!_current || epoch != _epoch) return;
       final segments = data['segments'];
       final token = data['display_token'];

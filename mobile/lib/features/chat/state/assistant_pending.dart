@@ -10,21 +10,23 @@ import '../../../shared/ws/ws_client.dart';
 import '../api/assistant_api.dart';
 
 /// Includes unanswered questions outside the assistant's followed tasks.
+/// A Task's approval card is one of its questions
+/// (docs/plans/durable-approvals.md).
 class AssistantPending {
   AssistantPending(List<Map<String, dynamic>> pages) {
     final requests = <String, Map<String, dynamic>>{};
-    for (var i = 0; i < pages.length; i++) {
+    for (final page in pages) {
       for (final row in asList(
-        pages[i]['items'],
+        page['items'],
       ).whereType<Map<String, dynamic>>()) {
-        requests['${i == 1 ? 'p' : 'q'}:${row['id']}'] = row;
+        requests['q:${row['id']}'] = row;
       }
       for (final row in asList(
-        pages[i]['receipts'],
+        page['receipts'],
       ).whereType<Map<String, dynamic>>()) {
         if (row['state'] == 'failed') ids.add('failed:${row['command_id']}');
       }
-      hasMore = hasMore || asString(pages[i]['next_cursor']) != null;
+      hasMore = hasMore || asString(page['next_cursor']) != null;
     }
     count = requests.length;
     ids.addAll(requests.keys);
@@ -59,8 +61,7 @@ final assistantPendingProvider = FutureProvider.autoDispose
       final ws = ref.read(wsClientProvider).events.listen((event) {
         if (event.type == '__connected' ||
             event.type.startsWith('assistant.') ||
-            event.type.startsWith('question.') ||
-            event.type.startsWith('permission.')) {
+            event.type.startsWith('question.')) {
           hinted();
         }
       });
@@ -81,11 +82,7 @@ final assistantPendingProvider = FutureProvider.autoDispose
       });
       final api = ref.read(assistantApiProvider(scope));
       return AssistantPending(
-        await Future.wait([
-          api.requests('question'),
-          api.requests('permission'),
-          api.waitingQuestions(),
-        ]),
+        await Future.wait([api.requests(), api.waitingQuestions()]),
       );
     });
 

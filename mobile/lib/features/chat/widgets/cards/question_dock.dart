@@ -13,6 +13,8 @@ import '../../../onboarding/state/onboarding_store.dart';
 import '../../../onboarding/widgets/first_seen_hint.dart';
 import '../../api/assistant_reply.dart';
 import '../../api/chat_api.dart';
+import '../../cards/card_registry.dart';
+import '../../cards/server_card.dart';
 import '../../state/pending_store.dart';
 import '../../state/question_draft.dart';
 import '../../state/question_fold.dart';
@@ -119,7 +121,6 @@ class _QuestionDockState extends ConsumerState<QuestionDock> {
       try {
         if (service != null) {
           final receipt = await service.reply(
-            kind: 'question',
             id: request.id,
             binding: request.assistant!,
             answer: {
@@ -627,6 +628,12 @@ class _QuestionDockState extends ConsumerState<QuestionDock> {
               ),
             ),
           MarkdownView(question.question),
+          // A server card's registered detail, as its popup sheet shows it:
+          // an approval card's tool, targets and scope.
+          if (ServerCard.of(widget.request) case final card?)
+            if (cardRenderers[card.kind]?.cardDetail?.call(context, card)
+                case final detail?)
+              Padding(padding: const EdgeInsets.only(top: 6), child: detail),
           VideoApprovalDetail(item: question),
           DesktopTakeoverDetail(
             item: question,

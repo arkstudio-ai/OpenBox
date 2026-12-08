@@ -1079,18 +1079,15 @@ void main() {
 
 class _RequestsWaiting extends _Api {
   @override
-  Future<Map<String, dynamic>> requests(String kind, {String? cursor}) async =>
+  Future<Map<String, dynamic>> requests({String? cursor}) async => {
+    'items': <Map<String, dynamic>>[],
+    'receipts': [
       {
-        'items': <Map<String, dynamic>>[],
-        'receipts': [
-          if (kind == 'question') ...[
-            {
-              'command_id': 'cmd-failed',
-              'state': 'failed',
-              'session_id': 'execution',
-            },
-            {'command_id': 'cmd-applied', 'state': 'applied'},
-          ],
-        ],
-      };
+        'command_id': 'cmd-failed',
+        'state': 'failed',
+        'session_id': 'execution',
+      },
+      {'command_id': 'cmd-applied', 'state': 'applied'},
+    ],
+  };
 }

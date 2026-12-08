@@ -87,6 +87,9 @@ async def _worker(directory, boundary):
     with use(production_extensions()):
         if boundary == "model":
             await _model_worker(directory)
+        elif boundary == "approval":
+            from tests.unit.test_durable_approvals import approval_worker
+            await approval_worker(directory)
         else:
             await _effect_worker(directory, boundary)
 

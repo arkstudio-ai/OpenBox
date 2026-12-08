@@ -17,7 +17,8 @@ class CardRenderer {
   final Widget? Function(BuildContext context, ServerCardOption option)?
   optionDetail;
 
-  /// What the whole card is about, under its question.
+  /// What the whole card is about, under its question: in the popup sheet and
+  /// in the question card that stays in the conversation (`QuestionDock`).
   final Widget? Function(BuildContext context, ServerCard card)? cardDetail;
 }
 

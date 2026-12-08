@@ -37,7 +37,7 @@ async def probes(gateway, monkeypatch):
     async def allow(**kwargs):
         permissions.append((kwargs, current_tool_context().part_id))
 
-    monkeypatch.setattr("agent.tools.permission.perm_mod.ask", allow)
+    monkeypatch.setattr("agent.tools.permission.perm_mod.check", allow)
 
     async def respond(request):
         await transport(request)  # SQL must already contain submitting + resource identity.
@@ -139,7 +139,7 @@ async def test_directory_rules_have_an_independent_read_only_desktop_scope(probe
     result = await dispatch(hooks, prepared)
     assert not result.metadata.get("error") and "fixture" in result.output
     assert ("use the project palette" in result.output) == (instruction_status == 200)
-    assert any(call.get("allow_prompt") is False for call, _ in permissions)
+    assert any(call.get("permission") == "read" for call, _ in permissions)
     rows = {r.operation: r for r in await effects_for(ctx)}
     assert rows["permission_paths"].state == rows["tool_execute"].state == "succeeded"
     assert rows["directory_instructions"].state == ("succeeded" if instruction_status == 200 else "failed")
@@ -173,7 +173,7 @@ async def test_control_change_while_waiting_for_approval_still_blocks_body(probe
         row, = await effects_for(ctx)
         assert row.state == "succeeded"
         await close(resource)
-    monkeypatch.setattr("agent.tools.permission.perm_mod.ask", allow_after_close)
+    monkeypatch.setattr("agent.tools.permission.perm_mod.check", allow_after_close)
     hooks, prepared = await prepare(ctx, "write", args, write_tool.execute)
     assert prepared.blocked_result is None
     result = await dispatch(hooks, prepared)
@@ -292,7 +292,7 @@ async def test_real_v2_server_probes_then_executes_with_distinct_pinned_receipts
     await new_tool_call(ctx, tool.id, args)
     async def allow(**_kwargs):
         return None
-    monkeypatch.setattr("agent.tools.permission.perm_mod.ask", allow)
+    monkeypatch.setattr("agent.tools.permission.perm_mod.check", allow)
     hooks, prepared = await prepare(ctx, tool.id, args, tool.execute)
     assert prepared.blocked_result is None
     result = await dispatch(hooks, prepared)

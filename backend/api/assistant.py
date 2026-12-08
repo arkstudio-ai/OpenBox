@@ -410,8 +410,9 @@ async def get_requests(current_user: dict = Depends(get_current_user),
                        cursor: str | None = Query(None, max_length=64), limit: int = Query(20, ge=1, le=50),
                        kind: str = Query("question", pattern="^(question|permission)$")):
     if kind == "permission":
-        from assistant.permission_requests import list_requests
-        return await list_requests(**await _scope(current_user), cursor=cursor, limit=limit)
+        # Approvals are question cards; clients of the previous release still ask (removed in D2).
+        await _scope(current_user)
+        return {"items": [], "receipts": [], "next_cursor": None}
     from assistant.requests import list_requests
     return await list_requests(**await _scope(current_user), cursor=cursor, limit=limit)
 

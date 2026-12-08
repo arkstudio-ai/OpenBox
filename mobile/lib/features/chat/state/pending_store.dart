@@ -9,16 +9,14 @@ import '../../../shared/ws/ws_client.dart';
 import '../api/chat_api.dart';
 import 'question_draft.dart';
 
-/// Pending permission/question requests grouped by session, mirroring
-/// frontend-v2 `features/chat/stores/pending.ts` + its WS wiring.
+/// Pending questions grouped by session, mirroring frontend-v2
+/// `features/chat/stores/pending.ts` + its WS wiring. A tool call waiting for
+/// approval is one of them: a card whose `detail.kind` is `approval`
+/// (docs/plans/durable-approvals.md).
 class PendingState {
-  const PendingState({this.permissions = const {}, this.questions = const {}});
+  const PendingState({this.questions = const {}});
 
-  final Map<String, List<PermissionRequest>> permissions;
   final Map<String, List<QuestionRequest>> questions;
-
-  List<PermissionRequest> permissionsOf(String sessionId) =>
-      permissions[sessionId] ?? const [];
 
   List<QuestionRequest> questionsOf(String sessionId) =>
       questions[sessionId] ?? const [];
@@ -50,10 +48,6 @@ class PendingStore extends Notifier<PendingState> {
 
   void _onWsEvent(WsEvent event) {
     switch (event.type) {
-      case 'permission.asked':
-        addPermission(PermissionRequest.fromJson(event.data));
-      case 'permission.replied':
-        removePermission(_requestId(event.data));
       case 'question.asked' || 'question.updated':
         addQuestion(QuestionRequest.fromJson(event.data));
       case 'question.replied' || 'question.rejected' || 'question.cancelled':
@@ -62,22 +56,14 @@ class PendingStore extends Notifier<PendingState> {
   }
 
   /// The backend's replied/rejected events carry the request under `id`
-  /// (`permission/permission.py`, `question/question.py`); older builds read
-  /// `request_id` only, so an answered card never left the screen and every
-  /// further tap was answered with 404.
+  /// (`question/question.py`); older builds read `request_id` only, so an
+  /// answered card never left the screen and every further tap was answered
+  /// with 404.
   static String _requestId(Map<String, dynamic> data) =>
       asString(data['request_id']) ?? asString(data['id']) ?? '';
 
-  /// Seed from `GET /api/agent/permission` + `/question` on session open.
-  void seed(
-    List<PermissionRequest> permissions,
-    List<QuestionRequest> questions, {
-    int? readRevision,
-  }) {
-    final permMap = <String, List<PermissionRequest>>{};
-    for (final p in permissions) {
-      permMap.putIfAbsent(p.sessionId, () => []).add(p);
-    }
+  /// Seed from `GET /api/agent/question` on session open.
+  void seed(List<QuestionRequest> questions, {int? readRevision}) {
     final questionMap = <String, List<QuestionRequest>>{};
     for (final q in questions.where(
       (q) => !_closed.contains(q.id) && q.status == 'pending',
@@ -114,34 +100,11 @@ class PendingStore extends Notifier<PendingState> {
       _closed.remove(_closed.first);
     }
     _questionVersions.removeWhere((id, _) => !receivedIds.contains(id));
-    state = PendingState(permissions: permMap, questions: questionMap);
+    state = PendingState(questions: questionMap);
     ref.read(questionDraftProvider.notifier).keepOnly({
       for (final list in questionMap.values)
         for (final q in list) q.id,
     });
-  }
-
-  void addPermission(PermissionRequest request) {
-    if (request.id.isEmpty) return;
-    final list = state.permissionsOf(request.sessionId);
-    if (list.any((p) => p.id == request.id)) return;
-    state = PendingState(
-      permissions: {
-        ...state.permissions,
-        request.sessionId: [...list, request],
-      },
-      questions: state.questions,
-    );
-  }
-
-  void removePermission(String requestId) {
-    state = PendingState(
-      permissions: {
-        for (final entry in state.permissions.entries)
-          entry.key: entry.value.where((p) => p.id != requestId).toList(),
-      },
-      questions: state.questions,
-    );
   }
 
   void addQuestion(QuestionRequest request) {
@@ -158,7 +121,6 @@ class PendingStore extends Notifier<PendingState> {
     ref.read(questionDraftProvider.notifier).hydrate(request);
     _questionVersions[request.id] = ++_questionRevision;
     state = PendingState(
-      permissions: state.permissions,
       questions: {
         ...state.questions,
         request.sessionId: existing == null
@@ -176,7 +138,6 @@ class PendingStore extends Notifier<PendingState> {
     if (_closed.length > 1000) _closed.remove(_closed.first);
     ref.read(questionDraftProvider.notifier).discard(requestId);
     state = PendingState(
-      permissions: state.permissions,
       questions: {
         for (final entry in state.questions.entries)
           entry.key: entry.value.where((q) => q.id != requestId).toList(),
@@ -184,28 +145,14 @@ class PendingStore extends Notifier<PendingState> {
     );
   }
 
-  Future<void> refreshQuestions() => _refresh(includePermissions: false);
-
-  Future<void> refreshAll() => _refresh(includePermissions: true);
-
-  Future<void> _refresh({required bool includePermissions}) async {
+  Future<void> refreshQuestions() async {
     final epoch = _epoch;
     final sequence = ++_refreshSequence;
     final readRevision = _questionRevision;
     try {
-      final api = ref.read(chatApiProvider);
-      final results = await Future.wait<dynamic>([
-        api.listQuestions(),
-        if (includePermissions) api.listPermissions(),
-      ]);
+      final questions = await ref.read(chatApiProvider).listQuestions();
       if (epoch != _epoch || sequence != _refreshSequence) return;
-      seed(
-        includePermissions
-            ? results[1] as List<PermissionRequest>
-            : state.permissions.values.expand((list) => list).toList(),
-        results[0] as List<QuestionRequest>,
-        readRevision: readRevision,
-      );
+      seed(questions, readRevision: readRevision);
     } catch (_) {
       /* A failed read must not discard pending cards or drafts. */
     }

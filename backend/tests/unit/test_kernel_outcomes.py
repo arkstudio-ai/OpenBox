@@ -191,11 +191,11 @@ async def test_every_observer_is_told_a_fact_and_a_failing_one_never_stops_the_r
     ticket = SimpleNamespace(session_id="s")
     with ext.use(registry):
         await ext.observe(ext.RunFinished(ticket, failed=True))
-        await ext.observe(ext.ApprovalResolved("request", "u"))
+        await ext.observe(ext.RunFinished(ticket, failed=False))
     assert log == [("fails", "RunFinished"), ("notices", ext.RunFinished(ticket, failed=True)),
-                   ("fails", "ApprovalResolved"), ("notices", ext.ApprovalResolved("request", "u"))]
+                   ("fails", "RunFinished"), ("notices", ext.RunFinished(ticket, failed=False))]
     with ext.use(ext.KernelExtensions()):
-        await ext.observe(ext.ApprovalWaiting("request", None))
+        await ext.observe(ext.RunFinished(ticket, failed=False))
 
 
 async def test_run_continuation_requires_one_unambiguous_lookup(monkeypatch):

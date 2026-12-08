@@ -32,14 +32,14 @@ export function Fixture() {
   const [pending, setPending] = useState(false)
   const [readOnly, setReadOnly] = useState(false)
   const send = useSendChat(sessionId)
-  const chips = latestSuggestions(turns, status, { readOnly, permissionCount: pending ? 1 : 0 })
+  const chips = latestSuggestions(turns, status, { readOnly, questionCount: pending ? 1 : 0 })
   return (
     <main className="bg-bg text-ink flex h-dvh min-w-0 flex-col">
       <header className="border-hair flex flex-wrap gap-3 border-b p-3 text-xs">
         {(["idle", "busy", "waiting_input", "error"] as SessionStatus[]).map((value) => (
           <button key={value} onClick={() => useStreamStore.getState().setStatus(sessionId, value)}>{value}</button>
         ))}
-        <button onClick={() => setPending((value) => !value)}>Toggle permission</button>
+        <button onClick={() => setPending((value) => !value)}>Toggle question</button>
         <button onClick={() => setReadOnly((value) => !value)}>Toggle read only</button>
         <button onClick={() => useStreamStore.getState().addPart(sessionId, "a1", asyncPart)}>Late event</button>
         <button onClick={() => useStreamStore.getState().updatePart(sessionId, "a1", {

@@ -22,7 +22,7 @@ from db.models.session import Session
 from question.continuation import apply_answers
 from session.session import create_assistant_message
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
-from tests.unit.test_assistant_permissions import call, consume, register  # noqa: F401
+from tests.unit.test_assistant_permissions import authorize, call, card  # noqa: F401
 from tests.unit.test_assistant_reads import call_tool
 from tests.unit.test_assistant_requests import pending
 from tool.tool import ToolContext
@@ -117,13 +117,16 @@ async def test_display_channels_are_closed(monkeypatch):
         await lease.release(session_status="idle")
 
 
-async def test_a_permission_read_aloud_is_granted_once_by_a_spoken_yes(call):
-    request, _ = await register(call)
-    await show(call.scope, request, "permission")
-    ctx, lease, human = await turn(call.scope, "可以")
+async def test_an_approval_read_aloud_is_allowed_once_by_a_spoken_yes(call):
+    waiting = authorize(call)
+    request = await card(call, waiting)
+    await show(call.scope, request)
+    ctx, lease, human = await turn(call.scope, "好")
     try:
-        result, _, _ = await call_tool(ctx, "requests.reply", reply_args(request, human, "permission"))
+        result, _, _ = await call_tool(ctx, "requests.reply", reply_args(request, human))
         assert not result.metadata.get("error"), result.output
-        assert (await consume(call, request))["action"] == "once"
+        assert await waiting is None
     finally:
         await lease.release(session_status="idle")
+
+

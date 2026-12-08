@@ -27,8 +27,10 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
     # 31 / 176: the execution space provider opens, refuses, prepares, finishes, fills and
     # releases a session's space: what the loop, the Inbox, session deletion and snapshots
     # imported from the sandbox (重构 20). The kernel imports no sandbox module.
-    assert len(interfaces) <= 31
-    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 176
+    # 30 / 170: tool approvals became question cards of kind ``approval``, so ApprovalInteraction
+    # and its six members went with the assistant's own approval store (durable-approvals.md, D1).
+    assert len(interfaces) <= 30
+    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 170
     for interface in interfaces.values():
         protocol = getattr(contracts, interface.protocol, None)
         if protocol is None:  # Structural ports declared outside this module.

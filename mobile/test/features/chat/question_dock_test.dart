@@ -228,7 +228,7 @@ Future<(_FakeApi, ProviderContainer)> _mount(
     ],
   );
   addTearDown(container.dispose);
-  container.read(pendingProvider.notifier).seed(const [], questions);
+  container.read(pendingProvider.notifier).seed(questions);
 
   await tester.pumpWidget(
     UncontrolledProviderScope(

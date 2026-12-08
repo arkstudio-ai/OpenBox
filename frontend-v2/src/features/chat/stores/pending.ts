@@ -1,10 +1,9 @@
-// Pending permission & question requests, keyed by session. Seeded from the
-// list queries on mount / reconnect, kept live by the WS bridge.
+// Pending questions (approval cards included), keyed by session. Seeded from
+// the list query on mount / reconnect, kept live by the WS bridge.
 import { create } from "zustand"
 import { useAuthStore } from "@/shared/api/auth-store"
-import type { PermissionRequest, QuestionRequest } from "@/shared/types/api"
+import type { QuestionRequest } from "@/shared/types/api"
 
-type PermMap = Map<string, PermissionRequest[]>
 type QsMap = Map<string, QuestionRequest[]>
 
 export interface QuestionRead {
@@ -16,16 +15,12 @@ export interface QuestionRead {
 let readSequence = 0
 
 interface PendingState {
-  permissions: PermMap
   questions: QsMap
   closedQuestions: Set<string>
   questionRevision: number
   questionVersions: Map<string, number>
   questionEpoch: number
   latestQuestionRead: number
-  setPermissions: (items: PermissionRequest[]) => void
-  addPermission: (item: PermissionRequest) => void
-  removePermission: (requestId: string) => void
   beginQuestionRead: () => QuestionRead
   setQuestions: (items: QuestionRequest[], read?: QuestionRead) => void
   reset: () => void
@@ -40,17 +35,6 @@ function groupBySession<T extends { session_id: string }>(items: T[]): Map<strin
     list.push(item)
     map.set(item.session_id, list)
   }
-  return map
-}
-
-function add<T extends { id: string; session_id: string }>(
-  prev: Map<string, T[]>,
-  item: T,
-): Map<string, T[]> {
-  const map = new Map(prev)
-  const list = map.get(item.session_id) ?? []
-  if (list.some((x) => x.id === item.id)) return prev
-  map.set(item.session_id, [...list, item])
   return map
 }
 
@@ -71,7 +55,6 @@ function boundClosed(closed: Set<string>): Set<string> {
 }
 
 export const usePendingStore = create<PendingState>((set, get) => ({
-  permissions: new Map(),
   questions: new Map(),
   closedQuestions: new Set(),
   questionRevision: 0,
@@ -80,7 +63,6 @@ export const usePendingStore = create<PendingState>((set, get) => ({
   latestQuestionRead: 0,
   reset: () =>
     set((s) => ({
-      permissions: new Map(),
       questions: new Map(),
       closedQuestions: new Set(),
       questionRevision: 0,
@@ -88,9 +70,6 @@ export const usePendingStore = create<PendingState>((set, get) => ({
       latestQuestionRead: 0,
       questionEpoch: s.questionEpoch + 1,
     })),
-  setPermissions: (items) => set({ permissions: groupBySession(items) }),
-  addPermission: (item) => set((s) => ({ permissions: add(s.permissions, item) })),
-  removePermission: (requestId) => set((s) => ({ permissions: remove(s.permissions, requestId) })),
   beginQuestionRead: () => ({
     sequence: ++readSequence,
     revision: get().questionRevision,

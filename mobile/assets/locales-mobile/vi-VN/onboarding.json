@@ -196,10 +196,6 @@
         "title": "Xác nhận rồi mới làm",
         "body": "Đây là các bước nó định làm. Làm theo kế hoạch, bảo nó viết lại, hoặc tự sửa."
       },
-      "permission": {
-        "title": "Bước này cần bạn gật đầu",
-        "body": "\"Cho phép\" chỉ cho qua lần này; \"Luôn cho phép\" thì không hỏi nữa. Không chắc thì từ chối."
-      },
       "videoReview": {
         "title": "Duyệt video thành phẩm rồi mới đăng",
         "body": "Xem video, sửa lời thoại, tạo lại đoạn nào cũng ở đây; ưng rồi mới đăng."

@@ -1600,12 +1600,12 @@ async def test_a_legacy_name_ask_rule_asks_at_call_time(monkeypatch, processor_s
 
     asked = []
 
-    async def ask(*, permission, patterns, config_rules, **_kwargs):
+    async def check(*, permission, patterns, config_rules, **_kwargs):
         if any(perm_mod.evaluate(permission, pattern, config_rules).action == "ask" for pattern in patterns):
             asked.append(permission)
             raise perm_mod.PermissionRejectedError()
 
-    monkeypatch.setattr(perm_mod, "ask", ask)
+    monkeypatch.setattr(perm_mod, "check", check)
     rules = [Rule(permission="*", pattern="*", action="allow"), Rule(permission=rule, pattern="*", action="ask")]
     sandbox = Sandbox([_raw_tool(index, name=name) for index, name in enumerate(names)])
     tools = await create_mcp_tools(sandbox, rules, agent_id="build")

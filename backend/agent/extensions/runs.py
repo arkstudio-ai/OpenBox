@@ -5,7 +5,7 @@ from typing import Any, Mapping
 
 from core.log import create_logger
 from .contracts import (
-    ApprovalResolved, ApprovalWaiting, ChatRoute, HoldPoint, Outcome, REFUSALS, RecoveryPhase, Refusal, RunFinished,
+    ChatRoute, HoldPoint, Outcome, REFUSALS, RecoveryPhase, Refusal, RunFinished,
     StepRefused, StoppedReply, TurnInputRefused, UnhandledClaim,
 )
 from .registry import dispatcher, extensions
@@ -176,12 +176,11 @@ async def run_stopping(session_id: str, user_id: str) -> None:
 
 
 @dispatcher("open")
-async def observe(fact: RunFinished | ApprovalWaiting | ApprovalResolved) -> None:
+async def observe(fact: RunFinished) -> None:
     """observe: tell every turn hook a fact that is already durable; a failure is logged, never raised.
 
-    A run's end, an approval asked or its wait ended stand whatever a notice
-    does: a notice that cannot be sent must not turn a finished turn into a
-    failed one, nor stop a permission request's wait.
+    A run's end stands whatever a notice does: a notice that cannot be sent
+    must not turn a finished turn into a failed one.
     """
     for hook, see in _defining(extensions().turn_hooks, "observe"):
         try:

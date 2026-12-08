@@ -93,14 +93,14 @@ async def test_one_pass_scans_task_state_even_without_expired_records(monkeypatc
     monkeypatch.setattr("assistant.continuation.recover_continuations", scanner("continuations", ValueError("deferred")))
     monkeypatch.setattr("assistant.control.recover_controls", scanner("controls", (1, ["run"])))
     monkeypatch.setattr("assistant.resource_commands.recover_resource_commands", scanner("resources", 3))
-    monkeypatch.setattr("assistant.permission_requests.recover_decisions", scanner("permissions", 4))
+    monkeypatch.setattr("assistant.events.close_legacy_permission_requests", scanner("permissions", 4))
     monkeypatch.setattr("assistant.events.recover_event_projections", scanner("projections", 5))
 
     result = await service_module.recover_agent_work_once()
 
     assert result == AgentRecoveryResult(resource_leases_held=1, assistant_results_recovered=2,
         assistant_controls_recovered=2, resource_commands_recovered=3,
-        assistant_permissions_recovered=4, assistant_events_projected=5)
+        assistant_events_projected=5, plugin_recovered=4)
     assert [name for name, _value in calls] == [
         "leases", "drivers", "outboxes", "rejoin", "repair", "resume", "repair",
         "inbox_settle", "results", "continuations", "controls", "resources", "permissions",

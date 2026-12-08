@@ -27,7 +27,6 @@ vi.mock("@/features/chat", async (importOriginal) => ({
   useChatEvents: events,
   useSendChat: () => send,
   useAbortSession: () => ({ isPending: false, mutate: vi.fn() }),
-  usePermissionsQuery: () => ({}),
   useQuestionsQuery: () => ({}),
 }))
 vi.mock("@/features/chat/hooks/useChatHistory", () => ({

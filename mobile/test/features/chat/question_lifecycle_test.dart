@@ -47,9 +47,6 @@ class _Api extends ChatApi {
   }) async => const HistoryPage();
 
   @override
-  Future<List<PermissionRequest>> listPermissions() async => [];
-
-  @override
   Future<List<QuestionRequest>> listQuestions() async {
     if (!holdReads) return [...questions];
     final read = Completer<List<QuestionRequest>>();
@@ -151,7 +148,7 @@ void main() {
       final api = _Api()..holdReads = true;
       final container = await _container(api);
       final pending = container.read(pendingProvider.notifier);
-      final older = pending.refreshAll();
+      final older = pending.refreshQuestions();
       final newer = pending.refreshQuestions();
       expect(api.reads, hasLength(2));
 

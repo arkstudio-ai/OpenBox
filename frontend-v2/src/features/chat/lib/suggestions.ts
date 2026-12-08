@@ -4,7 +4,6 @@ import type { Turn } from "./turn-view"
 interface Visibility {
   readOnly?: boolean
   hasError?: boolean
-  permissionCount?: number
   questionCount?: number
 }
 
@@ -13,11 +12,11 @@ interface Visibility {
 export function latestSuggestions(
   turns: Turn[],
   status: SessionStatus | undefined,
-  { readOnly = false, hasError = false, permissionCount = 0, questionCount = 0 }: Visibility = {},
+  { readOnly = false, hasError = false, questionCount = 0 }: Visibility = {},
 ): SuggestionsPart | undefined {
   // The dock stays pinned while reading history. Toggling it on scroll changes
   // the viewport height and can repeatedly pull a near-bottom scroll back down.
-  if (readOnly || hasError || permissionCount > 0 || questionCount > 0 || status !== "idle") return undefined
+  if (readOnly || hasError || questionCount > 0 || status !== "idle") return undefined
   const turn = turns[turns.length - 1]
   if (turn?.kind !== "assistant" || turn.meta.finish !== "stop" || turn.meta.error) return undefined
   const message = turn.messages[turn.messages.length - 1]

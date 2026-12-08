@@ -152,7 +152,7 @@ Future<_FakeApi> _mount(WidgetTester tester, QuestionRequest request) async {
     ],
   );
   addTearDown(container.dispose);
-  container.read(pendingProvider.notifier).seed(const [], [request]);
+  container.read(pendingProvider.notifier).seed([request]);
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,

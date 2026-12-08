@@ -3,7 +3,6 @@
 import type {
   MessagePart,
   MessageWithParts,
-  PermissionRequest,
   QuestionRequest,
   SessionStatus,
   TokenUsage,
@@ -17,12 +16,6 @@ export interface WsLifecycleEvents {
   __disconnected: { code?: number }
   /** The channel refused this viewer for good (ticket or close code); no retry follows. */
   __denied: { status: number }
-}
-
-export type InteractionReplyEvent = { id?: string; request_id?: string }
-
-export function interactionRequestId(event: InteractionReplyEvent): string {
-  return event.request_id || event.id || ""
 }
 
 export interface WsEventMap extends WsLifecycleEvents {
@@ -75,8 +68,6 @@ export interface WsEventMap extends WsLifecycleEvents {
 
   "todo.updated": { sessionId: string }
 
-  "permission.asked": PermissionRequest
-  "permission.replied": InteractionReplyEvent & { action?: string }
   "question.asked": QuestionRequest
   "question.updated": QuestionRequest
   "question.replied": { request_id?: string; id?: string; session_id?: string }

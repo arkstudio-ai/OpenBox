@@ -249,7 +249,6 @@ void main() {
         final review = find.byWidgetPredicate(
           (widget) =>
               widget is AssistantRequestReviewButton &&
-              widget.kind == 'question' &&
               widget.binding['task_id'] == originalTask.id,
         );
         await waitFor(

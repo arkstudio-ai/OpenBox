@@ -735,6 +735,11 @@ async def settle_run_locked(db, session, ending: RunEnd, *, turn_epoch: int | No
     # Set before the read below flushes the row, so the row is written once.
     execution.updated_at = now()
     status = await waiting_status(db, execution, "error" if failed else "idle")
+    if status in ("waiting_input", "queued"):
+        from question import approvals
+        # The run's approval cards outlive it or end with it (docs/plans/durable-approvals.md).
+        if await approvals.settle_turn_locked(db, session, execution):
+            status = await waiting_status(db, execution, "error" if failed else "idle")
     interrupted, aborted, completed = ending.interrupted, ending.aborted, ending.completed
     # An abort signal (user stop, shutdown, revocation) is not a completion.
     trace_status = ("cancelled" if interrupted or aborted else "failed" if failed else
@@ -817,7 +822,11 @@ async def invalidate_locked(db, execution: SessionExecution, status: str = "supe
     execution.resume_error = None
     execution.next_attempt_at = None
     execution.updated_at = now()
-    return [row for row in rows if row.status == status]
+    ended = [row for row in rows if row.status == status]
+    # An approval card that ends here undecided expires in the trajectory, as its wait would have.
+    from question.approvals import trace_ended_after_commit
+    trace_ended_after_commit(db, ended, status)
+    return ended
 
 
 def publish_invalidated(rows: list) -> None:
@@ -882,6 +891,10 @@ async def recover_turn_locked(db, recovered) -> RecoveredTurn | None:
         # Never blindly replay an uncertain side effect: only an answer the
         # run had not acted on goes out again.
         execution.resume_pending = True
+    from db.models.session import Session
+    from question import approvals
+    # The dead run's approval cards outlive it or end with it, before tail repair reads its calls.
+    await approvals.settle_turn_locked(db, await db.get(Session, recovered.session_id), execution)
     status = await waiting_status(db, execution, "error")
     await _record_run_terminal(db, execution, expired, status="unknown",
                                reason="lease_expired", event_type="run.interrupted")

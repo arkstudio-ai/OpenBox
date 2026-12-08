@@ -10,7 +10,7 @@ no plugin at all.
 
 from .contracts import (
     AdmissionReceiptCheck, AnswerExtra, AnswerGate, AnswerInterpreter,
-    AnsweredQuestion, ApprovalInteraction, ApprovalResolved, ApprovalWaiting, AuxiliaryContext, CONTEXT_FAILURES, ChatRoute, ChatRouter, ChatStep,
+    AnsweredQuestion, AuxiliaryContext, CONTEXT_FAILURES, ChatRoute, ChatRouter, ChatStep,
     CONTEXT_FAILURE_RAISE, CONTEXT_FAILURE_SKIP, CONTEXT_FAILURE_STATUS, CallWrapper, Claim,
     ContextRun, ContextSource, ContextStep, ContextTurn, ContinuationHandler,
     Contribution, FULL_HISTORY, HoldCheck, HoldPoint, KindStep,
@@ -42,15 +42,15 @@ from .context import (
     start_model_meter, transient_operation, withheld_tools,
 )
 from .interactions import (
-    accept_answer_locked, answer_extras, answer_interpreters, approval_application_failed,
+    accept_answer_locked, answer_extras, answer_interpreters,
     bind_question_locked, card_kinds, check_answer_gates,
-    check_question_read, close_approval, consume_approval, continuation_asked_from,
+    check_question_read, continuation_asked_from,
     decision_failed_locked, decisions_applied_locked, detached_keeper, inbox_resumer,
     question_changed_locked, question_continuation, question_deadline_changed,
     question_invalidated_locked, question_reply_owned_locked, question_resolved_locked,
     question_superseded_locked, question_visible, question_waiting_locked, read_run_continuation,
-    refuse_approval_reply, register_approval, run_cancel_requested_locked,
-    run_recovered_locked, run_released_locked, run_reserved_locked, take_approval_reply,
+    run_cancel_requested_locked,
+    run_recovered_locked, run_released_locked, run_reserved_locked,
     take_question_reply, verify_decisions_locked,
 )
 from .runs import (

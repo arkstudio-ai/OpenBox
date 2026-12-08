@@ -159,6 +159,49 @@ def test_question_part_is_synthesised_from_the_checkpoint():
     assert out[1]["parts"][1]["status"] == "timeout"
 
 
+def test_a_tool_approval_card_is_not_shown_to_partners():
+    # docs/plans/durable-approvals.md, 已定: /v1 filters approval cards; they expire as before.
+    from question.approvals import card_question
+    checkpoint = SimpleNamespace(
+        id="01APPROVAL", status="pending", expires_at=None, continuation={"kind": "approval"},
+        questions=[card_question("bash", {"command": "echo ok"},
+                                 [{"permission": "bash", "patterns": ["echo ok"], "always": ["echo *"]}], None)],
+    )
+    user = _msg("user", {"type": "text", "text": "go"})
+    step = _msg("assistant", {"type": "text", "text": "Running it"},
+                {"type": "tool", "tool": "bash", "status": "waiting_input",
+                 "metadata": {"question_id": "01APPROVAL", "question_status": "pending"}},
+                finish="waiting_input")
+    out = public.public_messages([user, step], session_status_value="waiting_input",
+                                 checkpoints={"01APPROVAL": checkpoint}, presign=None)
+    assert [part["type"] for part in out[1]["parts"]] == ["text"]
+
+
+async def test_a_partner_cannot_answer_a_tool_approval_card(monkeypatch):
+    from api.v1 import questions as v1_questions
+    from question.approvals import card_question
+    from question.question import Question
+    request = SimpleNamespace(session_id="session_1", status="pending", questions=[Question(**card_question(
+        "bash", {"command": "echo ok"}, [{"permission": "bash", "patterns": ["echo ok"], "always": []}], None))])
+    answered = []
+
+    async def load_session_row(*_args, **_kwargs):
+        return SimpleNamespace(id="session_1", user_id="user_1")
+
+    async def get_request(*_args):
+        return request
+
+    async def reply(*args, **kwargs):
+        answered.append(args)
+
+    monkeypatch.setattr(v1_questions, "load_session_row", load_session_row)
+    monkeypatch.setattr(v1_questions.q_mod, "get_request", get_request)
+    monkeypatch.setattr(v1_questions.q_mod, "reply", reply)
+    with pytest.raises(ApiError) as refused:
+        await v1_questions._resolve("ses_session_1", "qst_01APPROVAL", {}, [["允许一次"]])
+    assert refused.value.status_code == 404 and answered == []
+
+
 def test_native_question_part_wins_over_the_tool_part():
     user = _msg("user", {"type": "text", "text": "go"})
     step = _msg("assistant",

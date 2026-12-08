@@ -109,16 +109,12 @@
   "permission": {
     "title": "Permission request",
     "body": "The agent wants to perform this action:",
-    "allow": "Allow",
-    "allowAlways": "Always allow",
-    "deny": "Deny",
     "targets": "Targets for this call: {{targets}}",
     "alwaysScopeProjectAll": "Always allow stops asking about {{tool}} only in this project and the same kind of environment (sandbox or cloud desktop)",
     "alwaysScopeProject": "Always allow remembers only these targets, only in this project and the same kind of environment (sandbox or cloud desktop): {{patterns}}",
     "alwaysNotRemembered": "A target here is a wildcard, so Always allow covers this call only and the next one will ask again",
     "details": "View full operation details",
-    "countdown": "If there is no reply within {{time}}, the assistant continues without this permission",
-    "expired": "This approval request expired (no reply within 5 minutes). The assistant continued without it; nothing more to do here."
+    "countdown": "If there is no reply within {{time}}, the assistant continues without this permission"
   },
   "question": {
     "title": "The agent wants to confirm",
@@ -633,7 +629,6 @@
       "review": "Read it all, then reply in words",
       "reviewHint": "Once you've read everything below, you can reply to me in the box.",
       "reviewed": "Shown in full. You can reply in the box; \"OK\" approves this one time only.",
-      "morePermissions": "Show more approvals",
       "replyUncertain": "Not sure your reply arrived — submit the same choice again.",
       "receipts": "Recent reply receipts",
       "questionReceipts": "Recent question replies",

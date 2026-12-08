@@ -342,9 +342,6 @@ def test_complete_pairs_and_unpaired_hooks_register():
         "verify_locked", "applied_locked", "apply_failed_locked", "detachable", "finish_detached_locked",
         "resumes_through_inbox", "queue_resume_locked")))
     registry.add_question_interaction(SimpleNamespace(name="probe.notices", **_hooks("waiting_locked")))
-    registry.add_approval_interaction(SimpleNamespace(name="probe.approvals", **_hooks("register", "consume")))
-    with pytest.raises(TypeError, match="defines register without consume"):
-        registry.add_approval_interaction(SimpleNamespace(name="probe.binds", **_hooks("register")))
 
 
 def test_a_tool_hook_that_restricts_says_why_and_answers_the_calls_it_refuses():

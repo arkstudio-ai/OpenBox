@@ -31,7 +31,6 @@ class AgentRecoveryResult:
     assistant_results_recovered: int = 0
     assistant_controls_recovered: int = 0
     assistant_events_projected: int = 0
-    assistant_permissions_recovered: int = 0
     resource_leases_held: int = 0
     resource_commands_recovered: int = 0
     effect_scanned: int = 0
@@ -57,7 +56,6 @@ class AgentRecoveryResult:
             self.assistant_results_recovered,
             self.assistant_controls_recovered,
             self.assistant_events_projected,
-            self.assistant_permissions_recovered,
             self.resource_leases_held,
             self.resource_commands_recovered,
             self.effects_reconciled,
@@ -164,7 +162,7 @@ async def recover_agent_work_once() -> AgentRecoveryResult:
     early.update(before_wake)
     scanner_counts = {name: early.pop(name, 0) for name in (
         "assistant_results_recovered", "assistant_controls_recovered", "assistant_events_projected",
-        "assistant_permissions_recovered", "resource_leases_held", "resource_commands_recovered",
+        "resource_leases_held", "resource_commands_recovered",
     )}
     return AgentRecoveryResult(
         expired_markers=len(records),

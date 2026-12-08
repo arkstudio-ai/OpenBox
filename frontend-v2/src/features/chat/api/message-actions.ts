@@ -30,14 +30,17 @@ export function useSessionQuery(sessionId: string, { poll = false }: { poll?: bo
       after.setStatus(sessionId, session.status)
       // The live delta timer stops with the run. Repair the final transcript
       // even when HTTP saw the terminal edge before the socket did.
-      if ((isBusyStatus(latest) || latest === "queued") && latest !== session.status && !isBusyStatus(session.status)) {
+      const ended = (isBusyStatus(latest) || latest === "queued") && latest !== session.status && !isBusyStatus(session.status)
+      if (ended) {
         void qc.invalidateQueries({ queryKey: chatKeys.messages(userId, sessionId) }, { cancelRefetch: false })
-        void qc.invalidateQueries({ queryKey: chatKeys.permissions(userId) })
       }
       if (session.status === "waiting_input" && latest !== "waiting_input") {
         // The first list read may still hold a pre-card snapshot on a cold mount.
         // Start a fresh read even if that initial query has no cached data yet.
         void qc.resetQueries({ queryKey: chatKeys.questions(userId) })
+      } else if (ended) {
+        // An approval card the run stopped waiting on (expiry, Stop) may have left while the socket was down.
+        void qc.invalidateQueries({ queryKey: chatKeys.questions(userId) })
       }
       return session
     },

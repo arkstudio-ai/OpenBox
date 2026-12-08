@@ -5,12 +5,12 @@ import { useWorkspaceStore } from "@/shared/api/workspace-store"
 import { http } from "@/shared/api/http"
 import { wsClient } from "@/shared/ws/client"
 import type { WsEventName } from "@/shared/ws/events"
-import type { PermissionRequest, QuestionRequest } from "@/shared/types/api"
+import type { QuestionRequest } from "@/shared/types/api"
 import { assistantKeys, scopedOptions } from "./assistant"
 import type { QuestionReceipt } from "./question"
 
-interface RequestPage<T> {
-  items: Array<T & { task_title: string; project_name?: string }>
+interface RequestPage {
+  items: Array<QuestionRequest & { task_title: string; project_name?: string }>
   next_cursor: string | null
   receipts: QuestionReceipt[]
 }
@@ -24,27 +24,27 @@ export interface WaitingQuestion {
   questions: Array<{ header: string; question: string }>
 }
 
-/** Socket events that add, change or settle a pending request of each kind. */
-const REQUEST_EVENTS: Record<"question" | "permission", readonly WsEventName[]> = {
-  question: ["question.asked", "question.updated", "question.replied", "question.rejected", "question.cancelled"],
-  permission: ["permission.asked", "permission.replied"],
-}
+/** Socket events that add, change or settle a pending question. */
+const QUESTION_EVENTS: readonly WsEventName[] = [
+  "question.asked", "question.updated", "question.replied", "question.rejected", "question.cancelled",
+]
 
-function useRequests<T>(kind: "question" | "permission", active = true) {
+/** The Tasks' own questions. An approval is one of them (`detail.kind` "approval"). */
+function useRequests(active = true) {
   const userId = useAuthStore((state) => state.user?.id ?? "anonymous")
   const workspaceId = useWorkspaceStore((state) => state.currentId)
   const qc = useQueryClient()
   const enabled = active && userId !== "anonymous" && !!workspaceId
   useEffect(() => {
     if (!enabled) return
-    const refresh = () => void qc.invalidateQueries({ queryKey: [...assistantKeys.requests(userId, workspaceId), kind] })
-    const off = REQUEST_EVENTS[kind].map((event) => wsClient.on(event, refresh))
+    const refresh = () => void qc.invalidateQueries({ queryKey: [...assistantKeys.requests(userId, workspaceId), "question"] })
+    const off = QUESTION_EVENTS.map((event) => wsClient.on(event, refresh))
     return () => off.forEach((stop) => stop())
-  }, [qc, userId, workspaceId, kind, enabled])
+  }, [qc, userId, workspaceId, enabled])
   return useInfiniteQuery({
-    queryKey: [...assistantKeys.requests(userId, workspaceId), kind],
+    queryKey: [...assistantKeys.requests(userId, workspaceId), "question"],
     initialPageParam: null as string | null,
-    queryFn: ({ pageParam, signal }) => http.get<RequestPage<T>>(`/api/assistant/requests?kind=${kind}${pageParam
+    queryFn: ({ pageParam, signal }) => http.get<RequestPage>(`/api/assistant/requests?kind=question${pageParam
       ? `&cursor=${encodeURIComponent(pageParam)}` : ""}`, scopedOptions(workspaceId, signal)),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
     // Socket events and assistant events invalidate these; the interval is a fallback.
@@ -63,7 +63,7 @@ function useWaiting(active = true) {
   useEffect(() => {
     if (!enabled) return
     const refresh = () => void qc.invalidateQueries({ queryKey: [...assistantKeys.requests(userId, workspaceId), "waiting"] })
-    const off = REQUEST_EVENTS.question.map((event) => wsClient.on(event, refresh))
+    const off = QUESTION_EVENTS.map((event) => wsClient.on(event, refresh))
     return () => off.forEach((stop) => stop())
   }, [qc, userId, workspaceId, enabled])
   return useQuery({
@@ -78,19 +78,15 @@ function useWaiting(active = true) {
 export function useAssistantRequests(enabled = true) {
   const userId = useAuthStore((state) => state.user?.id ?? "anonymous")
   const workspaceId = useWorkspaceStore((state) => state.currentId)
-  const requests = useRequests<QuestionRequest>("question", enabled)
-  const approvals = useRequests<PermissionRequest>("permission", enabled)
+  const requests = useRequests(enabled)
   const other = useWaiting(enabled)
   const items = [...new Map(requests.data?.pages.flatMap((page) => page.items.map((item) => [item.id, item] as const))).values()]
-  const permissions = [...new Map(approvals.data?.pages.flatMap((page) => page.items.map((item) => [item.id, item] as const))).values()]
   const waiting = other.data?.items ?? []
-  const failed = [...requests.data?.pages[0]?.receipts ?? [], ...approvals.data?.pages[0]?.receipts ?? []]
-    .filter((receipt) => receipt.state === "failed")
-  const pending = [...new Set([...items, ...waiting].map((item) => `q:${item.id}`)
-    .concat(permissions.map((item) => `p:${item.id}`)))]
-  const error = requests.error ?? approvals.error ?? other.error
+  const failed = (requests.data?.pages[0]?.receipts ?? []).filter((receipt) => receipt.state === "failed")
+  const pending = [...new Set([...items, ...waiting].map((item) => `q:${item.id}`))]
+  const error = requests.error ?? other.error
   const ids = [...pending, ...failed.map((item) => `failed:${item.command_id}`), ...(error ? ["error"] : [])]
-  return { requests, approvals, items, permissions, waiting, failed, error, count: pending.length, ids,
-    scopeKey: `${userId}:${workspaceId}`, sessions: new Set([...items, ...permissions, ...waiting].map((item) => item.session_id)),
-    hasMore: !!requests.hasNextPage || !!approvals.hasNextPage }
+  return { requests, items, waiting, failed, error, count: pending.length, ids,
+    scopeKey: `${userId}:${workspaceId}`, sessions: new Set([...items, ...waiting].map((item) => item.session_id)),
+    hasMore: !!requests.hasNextPage }
 }

@@ -30,7 +30,7 @@ from db.models.question import QuestionCheckpoint, SessionExecution
 from agent import extensions as ext
 from agent.driver import driver_live_locked, live_driver
 from agent.extensions import AnsweredQuestion, answer_interpreters, question_continuation
-from question import runtime
+from question import approvals, runtime
 
 log = create_logger("question.continuation")
 
@@ -90,6 +90,9 @@ async def _apply(db, session, row: QuestionCheckpoint, *,
     command = decision.record if decision else None
     events = []
     kind = row.continuation.get("kind")
+    if kind == approvals.KIND:
+        # The call is answered, not run: an allowed card leaves its turn a one-use grant.
+        return await approvals.apply_locked(db, session, row, metadata), events
     handler = question_continuation(kind)
     if handler is not None:
         # A registered kind owns both its answer and its dismissal.
@@ -205,6 +208,19 @@ async def apply_answers(session_id: str, user_id: str) -> int | None:
         ).order_by(QuestionCheckpoint.created_at))).all()
         from session import transcript_writer
         from question.question import QuestionGone
+        # An approval card that only lived with its run never resumes the turn: its run died
+        # before recovery could cancel it, so it is cancelled here as recovery would.
+        ended = [row for row in rows if approvals.is_approval(row) and row.continuation.get("live_only")]
+        if ended:
+            rows = [row for row in rows if row not in ended]
+            await transcript_writer.prepare(db, session)
+            for row in ended:
+                await approvals.end_live_only_locked(db, session, execution, row)
+            approvals.announce_ended(db, ended, "run_ended")
+            if not rows:
+                # Only another answer keeps the resume the answer scheduled.
+                await approvals.settle_outbox_locked(db, execution)
+                return None
         decisions = {}
         for row in rows:
             try:

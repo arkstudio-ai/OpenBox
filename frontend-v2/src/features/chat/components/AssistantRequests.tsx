@@ -8,15 +8,15 @@ import { useApiErrorMessage } from "@/shared/hooks/useApiErrorMessage"
 import { useAssistantRequests } from "../api/assistant-requests"
 import { useAssistantTasksPanel } from "../stores/assistant-tasks-panel"
 import { plainSummary } from "../lib/task-status"
+import { readApprovalDetail } from "../lib/approval-card"
 import { QuestionDock } from "./QuestionDock"
-import { PermissionCard } from "./PermissionCard"
 import { AssistantRequestReview } from "./AssistantRequestReview"
 
-/** Pending questions and approvals in My tasks, or a dismissible chat hint.
+/** Pending questions (approvals are questions too) in My tasks, or a dismissible chat hint.
  *  Includes unanswered questions in the user's other conversations.
- *  ``conversation``: the questions and approvals of tasks the assistant
- *  delegated stay cards at the end of its conversation, answerable there;
- *  only the rest (other conversations' questions) is a hint to My tasks. */
+ *  ``conversation``: the questions of tasks the assistant delegated stay cards
+ *  at the end of its conversation, answerable there; only the rest (other
+ *  conversations' questions) is a hint to My tasks. */
 export function AssistantRequests({ renderQuestion, compact = false, conversation = false, onNavigate }: {
   renderQuestion?: (request: QuestionRequest) => ReactNode; compact?: boolean; conversation?: boolean; onNavigate?: () => void
 }) {
@@ -24,13 +24,13 @@ export function AssistantRequests({ renderQuestion, compact = false, conversatio
   const errorMessage = useApiErrorMessage()
   const data = useAssistantRequests()
   const drawerOpen = useAssistantTasksPanel((state) => state.open)
-  const { requests, approvals, items, permissions, waiting, failed, error, count } = data
+  const { requests, items, waiting, failed, error, count } = data
   // My tasks shows the same cards while it is open: two editors for one card would race its draft.
   if (compact || (conversation && drawerOpen)) return <RequestReminder key={data.scopeKey} data={data} />
   if (conversation) {
-    const shown = new Set([...items.map((item) => `q:${item.id}`), ...permissions.map((item) => `p:${item.id}`)])
+    const shown = new Set(items.map((item) => `q:${item.id}`))
     const rest = data.ids.filter((id) => !shown.has(id))
-    const restCount = rest.filter((id) => id.startsWith("q:") || id.startsWith("p:")).length
+    const restCount = rest.filter((id) => id.startsWith("q:")).length
     return <>
       {shown.size > 0 && !error && <section aria-label={t("assistant.requests.label")} className="border-hair bg-a100 space-y-3 rounded-2xl border p-4">
         <RequestsHeading count={shown.size} />
@@ -39,7 +39,7 @@ export function AssistantRequests({ renderQuestion, compact = false, conversatio
       <RequestReminder key={data.scopeKey} data={{ ...data, ids: rest, count: restCount }} />
     </>
   }
-  if (!error && !count && !failed.length && !requests.hasNextPage && !approvals.hasNextPage) return null
+  if (!error && !count && !failed.length && !requests.hasNextPage) return null
   return <section aria-label={t("assistant.requests.label")} className="border-hair bg-a100 space-y-3 rounded-2xl border p-4">
     <RequestsHeading count={count} />
     {error ? <p role="alert" className="text-dangerink text-sm">{errorMessage(error)}</p> : <>
@@ -73,10 +73,8 @@ function RequestsHeading({ count }: { count: number }) {
 }
 
 type Requests = ReturnType<typeof useAssistantRequests>
-type RequestCard = { key: string; kind: "question"; request: Requests["items"][number] }
-  | { key: string; kind: "permission"; request: Requests["permissions"][number] }
 
-/** The bound questions and approvals, each answerable as in its own task.
+/** The bound questions, approvals among them, each answerable as in its own task.
  *  Like a mail thread, in the order they were asked, only the newest is open
  *  and the rest fold to a line each; once it is answered, the next one opens. */
 function RequestCards({ data, renderQuestion, onNavigate }: {
@@ -84,14 +82,12 @@ function RequestCards({ data, renderQuestion, onNavigate }: {
 }) {
   const { t } = useTranslation("chat")
   const prefix = useId()
-  const { requests, approvals, items, permissions } = data
+  const { requests, items } = data
   // A card the user opened or began answering stays open until it is answered:
   // one arriving meanwhile folds instead of taking the card being answered away.
   const [chosen, setChosen] = useState<string | null>(null)
-  const cards: RequestCard[] = [
-    ...items.map((request) => ({ key: `q:${request.id}`, kind: "question" as const, request })),
-    ...permissions.map((request) => ({ key: `p:${request.id}`, kind: "permission" as const, request })),
-  ].sort((a, b) => askedAt(a.request.created_at) - askedAt(b.request.created_at))
+  const cards = items.map((request) => ({ key: `q:${request.id}`, request }))
+    .sort((a, b) => askedAt(a.request.created_at) - askedAt(b.request.created_at))
   const open = cards.find((card) => card.key === chosen) ?? cards[cards.length - 1]
   return <>
     {cards.map((card) => {
@@ -100,19 +96,17 @@ function RequestCards({ data, renderQuestion, onNavigate }: {
       return <div key={card.key} onFocusCapture={keep} onPointerDownCapture={keep}
         className={`border-hair bg-card rounded-xl border ${expanded ? "p-3" : "px-3 py-2"}`}>
         <RequestSource title={card.request.task_title} project={card.request.project_name} sessionId={card.request.session_id}
-          kind={card.kind} onNavigate={onNavigate} panel={prefix + card.key} expanded={expanded} onExpand={() => setChosen(card.key)}
-          preview={card.kind === "question" ? plainSummary(card.request.questions[0]?.question ?? "") : card.request.title ?? card.request.tool} />
+          approval={card.request.questions.some((item) => readApprovalDetail(item.detail))} onNavigate={onNavigate}
+          panel={prefix + card.key} expanded={expanded} onExpand={() => setChosen(card.key)}
+          preview={plainSummary(card.request.questions[0]?.question ?? "")} />
         {expanded && <div id={prefix + card.key}>
-          {card.kind === "permission" ? <PermissionCard request={card.request} />
-            : renderQuestion ? renderQuestion(card.request) : <QuestionDock request={card.request} />}
+          {renderQuestion ? renderQuestion(card.request) : <QuestionDock request={card.request} />}
           {card.request.assistant && <AssistantRequestReview requestId={card.request.id} binding={card.request.assistant} />}
         </div>}
       </div>
     })}
     {requests.hasNextPage && <button type="button" className="text-n700 text-sm underline underline-offset-2" disabled={requests.isFetchingNextPage}
       onClick={() => void requests.fetchNextPage()}>{t("assistant.requests.more")}</button>}
-    {approvals.hasNextPage && <button type="button" className="text-n700 text-sm underline underline-offset-2" disabled={approvals.isFetchingNextPage}
-      onClick={() => void approvals.fetchNextPage()}>{t("assistant.requests.morePermissions")}</button>}
   </>
 }
 
@@ -121,8 +115,8 @@ function askedAt(createdAt?: string) {
 }
 
 /** Who asks, as an accordion header: a folded card adds its question and opens on click. */
-function RequestSource({ title, project, sessionId, kind, preview, expanded, panel, onExpand, onNavigate }: {
-  title: string; project?: string; sessionId: string; kind: "question" | "permission"; preview?: string
+function RequestSource({ title, project, sessionId, approval, preview, expanded, panel, onExpand, onNavigate }: {
+  title: string; project?: string; sessionId: string; approval: boolean; preview?: string
   expanded: boolean; panel: string; onExpand: () => void; onNavigate?: () => void
 }) {
   const { t } = useTranslation("chat")
@@ -132,7 +126,7 @@ function RequestSource({ title, project, sessionId, kind, preview, expanded, pan
       onClick={expanded ? undefined : onExpand} className={`flex min-w-0 flex-1 items-start gap-2 text-start ${expanded ? "cursor-default" : ""}`}>
       <span className="min-w-0 flex-1">
         <span className="text-n700 block truncate">
-          {t(kind === "question" ? "assistant.requests.asks" : "assistant.requests.needsApproval", { title })}
+          {t(approval ? "assistant.requests.needsApproval" : "assistant.requests.asks", { title })}
           {project ? <span className="text-n600"> · {project}</span> : null}
         </span>
         {!expanded && preview && <span className="text-ink mt-0.5 block truncate">{preview}</span>}

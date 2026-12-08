@@ -117,14 +117,20 @@ async def test_new_turn_invalidates_an_unsent_completion(task):
     assert fake.sent == []
 
 
-async def test_permission_ask_and_reply_notify_only_while_actually_blocked(task, monkeypatch):
-    from permission import permission
+async def test_an_approval_card_notifies_only_while_actually_blocked(task, monkeypatch):
+    from agent.hooks import ToolHooks
+    from permission.permission import Rule
+    from question import approvals
+    from tests.unit.test_durable_approvals import call, context
     session, user, fake = task
-    monkeypatch.setattr(permission, "_get_redis_client", lambda: None)
+    monkeypatch.setattr(approvals, "POLL_SECONDS", 0.02)
     ticket = await runs.start_run(session.id, user)
-    context = runtime.current_run.set(ticket)
-    waiter = asyncio.create_task(permission.ask(session.id, "edit", ["secret.txt"], user_id=user))
-    runtime.current_run.reset(context)
+    await call("c1", session.id)
+    token = runtime.current_run.set(ticket)
+    waiter = asyncio.create_task(ToolHooks(
+        session_id=session.id, user_id=user, config_rules=[Rule(permission="edit", pattern="*", action="ask")],
+    ).authorize_tool("edit", {"file_path": "secret.txt"}, ctx=context("c1", session.id, session.project_id)))
+    runtime.current_run.reset(token)
     try:
         for _ in range(100):
             if await messages(user):
@@ -132,8 +138,8 @@ async def test_permission_ask_and_reply_notify_only_while_actually_blocked(task,
             await asyncio.sleep(0.01)
         notes = await messages(user)
         assert len(notes) == 1 and notes[0].payload["type"] == "approval_required"
-        await permission.reply(notes[0].payload["actionId"], "once", user_id=user)
-        await asyncio.wait_for(waiter, 1)
+        await question.reply(notes[0].payload["actionId"], [["允许一次"]], user_id=user)
+        await asyncio.wait_for(waiter, 5)
         await make_due_in_background(user)
         await PushWorker(fake).tick()
         assert fake.sent == []

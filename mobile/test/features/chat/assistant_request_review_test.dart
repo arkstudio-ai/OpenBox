@@ -23,7 +23,7 @@ const _reviewed =
 
 class _Api extends AssistantApi {
   _Api() : super(Dio(), scope);
-  final reviews = <({String kind, String id})>[];
+  final reviews = <String>[];
   final displays = <String>[];
   Completer<Map<String, dynamic>>? holdReview, holdDisplay;
   Map<String, dynamic> response = {
@@ -34,8 +34,8 @@ class _Api extends AssistantApi {
   Map<String, dynamic> receipt = {'state': 'displayed', 'display_id': 'event'};
 
   @override
-  Future<Map<String, dynamic>> reviewRequest(String kind, String id) async {
-    reviews.add((kind: kind, id: id));
+  Future<Map<String, dynamic>> reviewRequest(String id) async {
+    reviews.add(id);
     return holdReview == null ? response : holdReview!.future;
   }
 
@@ -49,7 +49,6 @@ class _Api extends AssistantApi {
 Future<ProviderContainer> _mount(
   WidgetTester tester,
   _Api api, {
-  String kind = 'permission',
   double textScale = 1,
 }) async {
   tester.view.physicalSize = const Size(390, 844);
@@ -85,7 +84,6 @@ Future<ProviderContainer> _mount(
         home: Scaffold(
           body: AssistantRequestReviewButton(
             scope: scope,
-            kind: kind,
             requestId: 'request',
             binding: _binding,
           ),
@@ -129,30 +127,28 @@ Future<void> _unmount(WidgetTester tester) async {
 }
 
 void main() {
-  for (final kind in ['question', 'permission']) {
-    testWidgets('$kind review requires every visible slice without approving', (
-      tester,
-    ) async {
-      final api = _Api();
-      await _mount(tester, api, kind: kind);
-      expect(api.reviews, isEmpty);
-      await _open(tester);
-      expect(api.reviews.single, (kind: kind, id: 'request'));
-      expect(api.displays, isEmpty);
-      // Jumping directly to the end leaves unviewed middle paragraphs.
-      final scroll = _scroll(tester);
-      scroll.jumpTo(scroll.position.maxScrollExtent);
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(api.displays, isEmpty);
-      await _scan(tester);
-      expect(api.displays, ['signed-current-token']);
-      expect(find.text(_reviewed), findsOneWidget);
-      await _scan(tester);
-      expect(api.displays, hasLength(1));
-      expect(tester.takeException(), isNull);
-      await _unmount(tester);
-    });
-  }
+  testWidgets('review requires every visible slice without approving', (
+    tester,
+  ) async {
+    final api = _Api();
+    await _mount(tester, api);
+    expect(api.reviews, isEmpty);
+    await _open(tester);
+    expect(api.reviews.single, 'request');
+    expect(api.displays, isEmpty);
+    // Jumping directly to the end leaves unviewed middle paragraphs.
+    final scroll = _scroll(tester);
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(api.displays, isEmpty);
+    await _scan(tester);
+    expect(api.displays, ['signed-current-token']);
+    expect(find.text(_reviewed), findsOneWidget);
+    await _scan(tester);
+    expect(api.displays, hasLength(1));
+    expect(tester.takeException(), isNull);
+    await _unmount(tester);
+  });
 
   testWidgets(
     'a wrapped block taller than the viewport needs its entire middle too',

@@ -30,8 +30,8 @@ TOOL_COMPLETED = "tool.completed"
 TOOL_ERROR = "tool.error"
 
 # Interaction events
-PERMISSION_ASKED = "permission.asked"
-PERMISSION_REPLIED = "permission.replied"
+# Internal: an "always" approval stored its rules; every worker merges them into its cache.
+PERMISSION_GRANTED = "permission.granted"
 QUESTION_ASKED = "question.asked"
 QUESTION_REPLIED = "question.replied"
 QUESTION_REJECTED = "question.rejected"

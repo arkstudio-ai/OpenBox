@@ -12,6 +12,9 @@ import 'assistant_api.dart';
 /// Shared by the main entry and the original execution page. The exact
 /// request revision and user choice survive an unknown transport outcome;
 /// the persisted record contains a digest, never answer text.
+///
+/// Every request is a question: a Task's approval card is one too
+/// (docs/plans/durable-approvals.md).
 class AssistantReplyService {
   AssistantReplyService(this.prefs, this.currentScope, this.api);
   final SharedPreferences prefs;
@@ -20,7 +23,6 @@ class AssistantReplyService {
   final _inFlight = <String>{};
 
   Future<Map<String, dynamic>> reply({
-    required String kind,
     required String id,
     required Map<String, dynamic> binding,
     required Map<String, dynamic> answer,
@@ -31,15 +33,16 @@ class AssistantReplyService {
         binding['workspace_id'] != scope.workspaceId ||
         binding['assistant_session_id'] is! String ||
         (binding['request_revision'] as String?)?.length != 64 ||
-        (binding['options_hash'] as String?)?.length != 64 ||
-        !const {'question', 'permission'}.contains(kind)) {
+        (binding['options_hash'] as String?)?.length != 64) {
       throw StateError('Assistant request scope or version changed');
     }
+    // The kind stays in the key so a reply saved by an older build is
+    // still found and retried with its original identity.
     final scopeKey = jsonEncode([
       scope.userId,
       scope.workspaceId,
       binding['assistant_session_id'],
-      kind,
+      'question',
       id,
     ]);
     final key = 'assistant-reply-v1:${sha256.convert(utf8.encode(scopeKey))}';
@@ -88,11 +91,11 @@ class AssistantReplyService {
       try {
         final receipt = await api(
           scope,
-        ).reply(kind, id, {...body, 'reply_id': replyId}, reject: reject);
+        ).reply(id, {...body, 'reply_id': replyId}, reject: reject);
         if (receipt['command_id'] is! String ||
             receipt['reply_id'] != replyId ||
             receipt['request_id'] != id ||
-            receipt['request_kind'] != kind ||
+            receipt['request_kind'] != 'question' ||
             receipt['assistant_session_id'] !=
                 binding['assistant_session_id'] ||
             receipt['request_revision'] != body['expected_request_revision'] ||

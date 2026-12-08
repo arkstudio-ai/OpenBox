@@ -9,83 +9,71 @@ from db.models.question import QuestionCheckpoint, SessionExecution
 
 
 async def get_request(*, user_id, workspace_id, main_id, kind, request_id, db=None):
-    from assistant import requests as questions, permission_requests as permissions
+    from assistant import requests as questions
     from question import question
+    if kind == "permission":
+        # Approvals are question cards (kind "approval"); the old permission requests are closed.
+        raise AssistantError(404, "ASSISTANT_REQUEST_UNAVAILABLE", "Request is unavailable")
+    if kind != "question":
+        raise ValueError("Unknown request kind")
     owns_snapshot = db is None
     async with read_session(db) as db:
         if owns_snapshot:
             await begin_snapshot(db)
         await _authority(db, user_id=user_id, workspace_id=workspace_id, main_id=main_id)
-        if kind == "question":
-            row = await db.get(QuestionCheckpoint, request_id)
-            if row is None or row.user_id != user_id:
-                raise AssistantError(404, "ASSISTANT_REQUEST_UNAVAILABLE", "Request is unavailable")
-            try:
-                linked = await questions.validate_question_read(db, row)
-            except question.QuestionGone:
-                raise AssistantError(410, "ASSISTANT_REQUEST_UNAVAILABLE", "The original request is unavailable") from None
-            if linked is None:
-                # requests.list includes owned ordinary conversations. Reading
-                # that exact card must not require linking or resuming its task.
-                from assistant.tools.sessions import owned_session
-                from assistant.request_answers import answerable
-                session = await owned_session(db, user_id=user_id, workspace_id=workspace_id,
-                                              session_id=row.session_id)
-                request = question._request(row)
-                project = await db.get(Project, session.project_id)
-                state = row.status
-                if state == "pending":
-                    execution = await db.get(SessionExecution, session.id)
-                    try:
-                        if execution is None:
-                            raise question.QuestionGone("unavailable")
-                        question._check_pending(row, execution)
-                    except question.QuestionGone:
-                        state = "unavailable"
-                reason, high_risk = await answerable(db, row, session)
-                return {"kind": kind, "id": row.id, "task_id": None, "task_title": session.title,
-                        "version": questions.question_version(row), "project_id": session.project_id,
-                        "project_name": project.name, "session_id": session.id, "assistant": None,
-                        "expires_at": request.expires_at, "request": {"questions": request.model_dump()["questions"]},
-                        "state": state, "receipt": None, "assistant_may_answer": reason is None,
-                        "high_risk": high_risk, "link": f"/app/s/{session.id}"}
-            task, _ = linked
-            binding = row.continuation["assistant_request"]
-            if binding["request_revision"] != questions._revision(row, binding):
-                raise AssistantError(410, "ASSISTANT_REQUEST_CHANGED", "The original request changed")
+        row = await db.get(QuestionCheckpoint, request_id)
+        if row is None or row.user_id != user_id:
+            raise AssistantError(404, "ASSISTANT_REQUEST_UNAVAILABLE", "Request is unavailable")
+        try:
+            linked = await questions.validate_question_read(db, row)
+        except question.QuestionGone:
+            raise AssistantError(410, "ASSISTANT_REQUEST_UNAVAILABLE", "The original request is unavailable") from None
+        if linked is None:
+            # requests.list includes owned ordinary conversations. Reading
+            # that exact card must not require linking or resuming its task.
+            from assistant.tools.sessions import owned_session
+            from assistant.request_answers import answerable
+            session = await owned_session(db, user_id=user_id, workspace_id=workspace_id,
+                                          session_id=row.session_id)
             request = question._request(row)
-            # Pydantic question items retain their original options and detail.
-            body = {"questions": request.model_dump()["questions"]}
-            command = await questions.decision_for(db, row.id)
+            project = await db.get(Project, session.project_id)
             state = row.status
             if state == "pending":
+                execution = await db.get(SessionExecution, session.id)
                 try:
-                    execution = await db.get(SessionExecution, row.session_id)
-                    await questions._fresh(db, row, execution, task)
+                    if execution is None:
+                        raise question.QuestionGone("unavailable")
                     question._check_pending(row, execution)
-                except (AssistantError, question.QuestionGone):
+                except question.QuestionGone:
                     state = "unavailable"
-        elif kind == "permission":
-            row = await permissions.event_for(db, request_id, user_id)
-            if row is None:
-                raise AssistantError(404, "ASSISTANT_REQUEST_UNAVAILABLE", "Request is unavailable")
-            task, _ = await permissions.scope_for(db, row)
-            request = permissions.request_for(row)
-            binding = request.assistant
-            body = request.model_dump(include={"tool", "input", "patterns", "always", "metadata"})
-            command = await permissions.decision_for(db, row.id)
-            state = "pending"
+            reason, high_risk = await answerable(db, row, session)
+            return {"kind": kind, "id": row.id, "task_id": None, "task_title": session.title,
+                    "version": questions.question_version(row), "project_id": session.project_id,
+                    "project_name": project.name, "session_id": session.id, "assistant": None,
+                    "expires_at": request.expires_at, "request": {"questions": request.model_dump()["questions"]},
+                    "state": state, "receipt": None, "assistant_may_answer": reason is None,
+                    "high_risk": high_risk, "link": f"/app/s/{session.id}"}
+        task, _ = linked
+        binding = row.continuation["assistant_request"]
+        if binding["request_revision"] != questions._revision(row, binding):
+            raise AssistantError(410, "ASSISTANT_REQUEST_CHANGED", "The original request changed")
+        request = question._request(row)
+        # Pydantic question items retain their original options and detail.
+        body = {"questions": request.model_dump()["questions"]}
+        command = await questions.decision_for(db, row.id)
+        state = row.status
+        if state == "pending":
             try:
-                await permissions.fresh(db, row, task)
-            except AssistantError:
+                execution = await db.get(SessionExecution, row.session_id)
+                await questions._fresh(db, row, execution, task)
+                question._check_pending(row, execution)
+            except (AssistantError, question.QuestionGone):
                 state = "unavailable"
-        else:
-            raise ValueError("Unknown request kind")
         if task.workspace_id != workspace_id or task.assistant_session_id != main_id:
             raise AssistantError(404, "ASSISTANT_REQUEST_UNAVAILABLE", "Request is unavailable")
         project = await db.get(Project, task.project_id)
         return {"kind": kind, "id": request.id, "task_id": task.id,
-            **({"version": questions.question_version(row)} if kind == "question" else {}),
+            "version": questions.question_version(row),
             "task_title": task.title, "project_id": task.project_id, "project_name": project.name,
             "session_id": task.execution_session_id, "assistant": deepcopy(binding),
             "expires_at": request.expires_at, "request": body,
@@ -94,15 +82,17 @@ async def get_request(*, user_id, workspace_id, main_id, kind, request_id, db=No
 
 
 async def list_requests(*, user_id, workspace_id, main_id, kind, cursor=None, limit=20, db=None):
-    from assistant import requests as questions, permission_requests as permissions
-    service = {"question": questions, "permission": permissions}.get(kind)
-    if service is None:
+    from assistant import requests as questions
+    if kind == "permission":
+        # Approvals are listed as question cards; no permission request is open any more.
+        return {"items": [], "next_cursor": None}
+    if kind != "question":
         raise ValueError("Unknown request kind")
     owns_snapshot = db is None
     async with read_session(db) as db:
         if owns_snapshot:
             await begin_snapshot(db)
-        page = await service.list_requests(user_id=user_id, workspace_id=workspace_id,
+        page = await questions.list_requests(user_id=user_id, workspace_id=workspace_id,
             main_id=main_id, cursor=cursor, limit=limit, db=db)
         items = [await get_request(user_id=user_id, workspace_id=workspace_id, main_id=main_id,
             kind=kind, request_id=item["id"], db=db) for item in page["items"]]

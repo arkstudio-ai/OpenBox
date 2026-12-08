@@ -230,7 +230,7 @@ async def test_path_approval_and_queued_body_use_the_same_selected_files(monkeyp
     hooks = ToolHooks("file-space", config_rules=[Rule(permission="*", pattern="*", action="allow")],
                       guard_rules=[Rule(permission="read", pattern="/restricted/*", action="deny")])
     ctx = ToolContext(workdir="/workspace/project")  # No sandbox: canonical rules still apply.
-    monkeypatch.setattr("agent.tools.permission.perm_mod.ask", AsyncMock())
+    monkeypatch.setattr("agent.tools.permission.perm_mod.check", AsyncMock())
     args = {"path": ".", "pattern": "*.txt"}
     with ext.use(registry):
         first.aliases["/workspace/project"] = "/restricted"

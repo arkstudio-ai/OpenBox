@@ -173,7 +173,9 @@ class BriefUpdateArgs(Arguments):
 
 
 class RequestListArgs(ListArgs):
-    kind: Literal["question", "permission"] = Field(description="List each kind separately; follow next_cursor for all pending requests.")
+    kind: Literal["question", "permission"] = Field(description=(
+        "question: every pending card, tool approvals included; permission lists nothing any more. "
+        "Follow next_cursor for all pending requests."))
     scope: Literal["all", "watched"] = Field(default="all",
         description="all: also questions waiting in the user's other conversations (other_conversations); watched: only conversations you watch.")
 

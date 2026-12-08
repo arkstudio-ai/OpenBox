@@ -4,7 +4,7 @@ import { Spinner } from "@/shared/ui/Spinner"
 import { toast } from "@/shared/ui/Toast"
 import { useApiErrorMessage } from "@/shared/hooks/useApiErrorMessage"
 import { ApiError } from "@/shared/api/http"
-import type { MessageWithParts, PermissionRequest, QuestionRequest, Session, SessionStatus, SuggestionsPart } from "@/shared/types/api"
+import type { MessageWithParts, QuestionRequest, Session, SessionStatus, SuggestionsPart } from "@/shared/types/api"
 import {
   ChatFlow,
   MediaTemplateComposer,
@@ -14,7 +14,6 @@ import {
   StopTaskNotice,
   TaskRoomBanner,
   RunErrorNotice,
-  PermissionCard,
   QuestionDock,
   isBusyStatus,
   latestSuggestions,
@@ -23,7 +22,6 @@ import {
   type SendRequest,
   useChatEvents,
   usePendingStore,
-  usePermissionsQuery,
   useQuestionsQuery,
   useSendChat,
   useStreamStore,
@@ -41,7 +39,6 @@ import { useAuthStore } from "@/shared/api/auth-store"
 import { useTranslation } from "react-i18next"
 
 const EMPTY_MESSAGES: MessageWithParts[] = []
-const EMPTY_PERMS: PermissionRequest[] = []
 const EMPTY_QUESTIONS: QuestionRequest[] = []
 const EMPTY_AGENTS: ChatAgent[] = []
 
@@ -223,13 +220,9 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
   const sessionBusy = isBusyStatus(recoveredStatus)
   const chatHistory = useChatHistory(sessionId, sessionBusy)
   const messagesQ = chatHistory.messagesQ
-  const permsQ = usePermissionsQuery(sessionBusy)
-  const questionsQ = useQuestionsQuery()
+  const questionsQ = useQuestionsQuery(sessionBusy)
   const errorMessage = useApiErrorMessage()
 
-  useEffect(() => {
-    if (permsQ.data) usePendingStore.getState().setPermissions(permsQ.data)
-  }, [permsQ.data])
   useEffect(() => {
     if (questionsQ.data?.items) usePendingStore.getState().setQuestions(questionsQ.data.items, questionsQ.data.read)
   }, [questionsQ.data])
@@ -292,16 +285,15 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
   // the menu that shows it, and they meet here (ENGINEERING_SPEC §4.2).
   const resourceScope = useResourceMention(sessionId)
 
-  const permissions = usePendingStore((s) => s.permissions.get(sessionId) ?? EMPTY_PERMS)
   const questions = usePendingStore((s) => s.questions.get(sessionId) ?? EMPTY_QUESTIONS)
 
   const loading = messagesQ.isLoading && messages.length === 0
   const readOnly = isReadOnlySession(session.data?.user_id, currentUserId)
   const modelSuggestions = latestSuggestions(turns, recoveredStatus, {
-    readOnly, hasError: Boolean(runError), permissionCount: permissions.length, questionCount: questions.length,
+    readOnly, hasError: Boolean(runError), questionCount: questions.length,
   })
   const extras = useAssistantExtras({ assistant, welcome, fill, turns, status: recoveredStatus, modelSuggestions,
-    readOnly, runError, pendingCards: permissions.length + questions.length,
+    readOnly, runError, pendingCards: questions.length,
     loading, busy, hasMore: chatHistory.hasMore })
 
   // The task list used to live here, as a card pinned under the last turn,
@@ -318,9 +310,6 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
   const editableChat = !readOnly && !assistant
   const footer = (
     <>
-      {permissions.map((p) => (
-        <PermissionCard key={p.id} request={p} />
-      ))}
       {questions.map((q) => (
         <QuestionDock key={q.id} request={q} resourceScope={resourceScope} />
       ))}

@@ -7,7 +7,7 @@ from typing import Any, Callable, Iterator, Mapping
 
 from core.log import create_logger
 from .contracts import (
-    AnswerExtra, AnswerGate, AnswerInterpreter, ApprovalInteraction, AuxiliaryContext, ChatRouter,
+    AnswerExtra, AnswerGate, AnswerInterpreter, AuxiliaryContext, ChatRouter,
     CONTEXT_FAILURES, CallWrapper, ContextSource, ContinuationHandler, EffectAdapter, FileDelivery,
     HoldCheck, ModelMeter, PlainSessionKind,
     InboxSubscription, Plugin, PromptSection, QuestionInteraction, Recorder, RecoveryHook, RecoveryPhase, RunParticipant,
@@ -161,7 +161,6 @@ class KernelExtensions:
     chat_router: ChatRouter | None = None
     question_interactions: tuple[QuestionInteraction, ...] = ()
     answer_extras: tuple[AnswerExtra, ...] = ()
-    approval_interactions: tuple[ApprovalInteraction, ...] = ()
     #: ``SessionKindPolicy`` by ``Session.kind``; an unregistered kind is ``PLAIN_SESSION_KIND``.
     session_kinds: Mapping[str, SessionKindPolicy] = field(default_factory=dict)
     session_creations: tuple[SessionCreation, ...] = ()
@@ -482,11 +481,6 @@ class KernelExtensions:
         self._open()
         self.answer_extras = (*self.answer_extras, _unique(self.answer_extras, extra, "answer extra"))
 
-    def add_approval_interaction(self, interaction: ApprovalInteraction) -> None:
-        self._open()
-        self.approval_interactions = (*self.approval_interactions,
-                                      _unique(self.approval_interactions, interaction, "approval interaction"))
-
     def add_session_kind(self, policy: SessionKindPolicy) -> None:
         self._open()
         _checked(policy, "session kind")
@@ -609,8 +603,8 @@ def lifecycle_hooks(plugin) -> tuple[str, ...]:
     return tuple(hook for hook in LIFECYCLE_HOOKS if getattr(plugin, hook, None) is not None)
 
 
-#: Continuation kinds the kernel applies itself (question/continuation.py).
-KERNEL_CONTINUATIONS = frozenset({"question", "plan_enter"})
+#: Continuation kinds the kernel applies itself (question/continuation.py; ``approval``: question/approvals.py).
+KERNEL_CONTINUATIONS = frozenset({"question", "plan_enter", "approval"})
 
 
 async def _lifecycle(plugin, hook: str, app, *, propagate: bool = False) -> None:

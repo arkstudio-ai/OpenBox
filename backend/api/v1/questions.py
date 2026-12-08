@@ -29,6 +29,10 @@ async def _resolve(session_id: str, question_id: str, identity: dict, answers: l
         raise ApiError(404, "NOT_FOUND", "Question not found")
     if request.session_id != row.id:
         raise ApiError(404, "NOT_FOUND", "Question not found in this session")
+    if any((getattr(question, "detail", None) or {}).get("kind") == "approval"
+           for question in getattr(request, "questions", None) or ()):
+        # Tool approvals are not open to partners (docs/plans/durable-approvals.md, 已定).
+        raise ApiError(404, "NOT_FOUND", "Question not found")
     if request.status != "pending":
         # The contract answers every repeat with 409, including a retry of
         # the same answer; the caller refreshes the card's status instead.

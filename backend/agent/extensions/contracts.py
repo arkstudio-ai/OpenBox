@@ -584,41 +584,6 @@ class AnswerExtra(Protocol):
 # two methods of ``RunParticipant`` below, beside the driver's reservation hooks.
 
 
-class ApprovalInteraction(Protocol):
-    """A product's part in a permission request's life (``permission/permission.py``).
-
-    Every method is optional (registration order). None runs in a kernel
-    transaction; each opens its own. A request a product bound carries the
-    binding in ``request.assistant`` and waits on ``consume`` instead of a reply
-    in this process. That the person is being asked, and that the wait ended,
-    is told to ``TurnHook.observe`` (``ApprovalWaiting``, ``ApprovalResolved``).
-    """
-
-    name: str
-
-    async def register(self, request) -> Any:
-        """Before the request is published: the request to wait on, or None to keep it."""
-
-    async def take_reply(self, request_id: str, action: str, message: str | None, user_id: str,
-                         **binding) -> dict | None:
-        """Before the kernel reads its own copy: a receipt when the product took the reply over."""
-
-    async def refuse_reply(self, request) -> None:
-        """A reply the product did not take: raise to refuse it."""
-
-    async def consume(self, request) -> dict | None:
-        """A bound request's wait polls this: the decision once there is one.
-
-        Raise ``permission.permission.PermissionUnavailableError`` when it can no
-        longer be decided; any other exception is retried after ``application_failed``.
-        """
-
-    async def application_failed(self, request) -> None: ...
-
-    async def close(self, request) -> None:
-        """A bound request's wait ended without a decision."""
-
-
 # Per-turn context (docs/kernel-refactor/memory-stage2-3.md). A context source
 # adds a step's per-turn input: text on the newest user message, the account
 # settings in the system prompt, and the turn's read scope. A contribution is
@@ -1131,22 +1096,6 @@ class RunFinished:
     failed: bool
 
 
-@dataclass(frozen=True, slots=True)
-class ApprovalWaiting:
-    """A permission request is asking the person (``permission/permission.py``), ``ticket`` its run."""
-
-    request: Any
-    ticket: Any
-
-
-@dataclass(frozen=True, slots=True)
-class ApprovalResolved:
-    """A permission request's wait ended, decided or not."""
-
-    request_id: str
-    user_id: str
-
-
 class TurnHook(Protocol):
     """The ordered hooks of a turn's life. Every method is optional.
 
@@ -1171,8 +1120,8 @@ class TurnHook(Protocol):
       revoked run calls none; ``RunRevoked`` stops the run, a lost lease
       reaches its caller, and any other exception is logged and skips the
       hooks after it: what they would have appended waits for the next run.
-    - ``observe``: ``observe(fact)`` is told ``RunFinished``, ``ApprovalWaiting``
-      and ``ApprovalResolved`` after the change they report is durable. It opens
+    - ``observe``: ``observe(fact)`` is told ``RunFinished`` after the change
+      it reports is durable. It opens
       its own transaction; its exception is logged and never raised (a notice
       is not part of the turn). It ignores facts it does not know.
 
@@ -1189,7 +1138,7 @@ class TurnHook(Protocol):
 
     async def stopping(self, session_id: str, user_id: str) -> None: ...
 
-    async def observe(self, fact: RunFinished | ApprovalWaiting | ApprovalResolved) -> None: ...
+    async def observe(self, fact: RunFinished) -> None: ...
 
 
 # Session kinds (docs/kernel-refactor/assistant-session-kind.md). What the kernel

@@ -139,30 +139,6 @@ async def cancel_event(db, user_id, event_key):
         status="cancelled", error="action_resolved", lease_id=None, lease_until=None))
 
 
-async def permission_waiting(request, ticket):
-    from db.base import get_db_session
-    if not ticket:
-        return
-    async with get_db_session() as db:
-        session = await db.get(Session, request.session_id)
-        execution = await db.get(SessionExecution, request.session_id)
-        driver = await db.get(AgentDriverState, request.session_id)
-        if (not session or session.parent_id or session.kind == "cron" or not execution
-                or execution.generation != ticket.generation or not _serving(driver, execution)
-                or driver.run_id != ticket.run_id):
-            return
-        await emit(db, user_id=request.user_id, workspace_id=session.workspace_id, session_id=session.id,
-            kind="approval_required", event_key=f"permission:{request.id}", name=session.title,
-            action_id=request.id, ttl_seconds=300,
-            guard={"kind": "permission", "runId": ticket.run_id, "generation": ticket.generation})
-
-
-async def permission_resolved(request_id, user_id):
-    from db.base import get_db_session
-    async with get_db_session() as db:
-        await cancel_event(db, user_id, f"permission:{request_id}")
-
-
 async def cron_result(db, job, result, *, terminal_failure=False):
     from cron.i18n import is_silent
     if (job.delivery or {}).get("notifications_enabled", True) is False:
@@ -272,13 +248,11 @@ async def guard_valid(db, message):
         asset = await db.get(FileAsset, guard["id"])
         return bool(asset and not asset.is_deleted and asset.status == "ready"
                     and asset.user_id == message.user_id and asset.workspace_id == message.workspace_id)
-    if kind in {"terminal", "permission"}:
+    if kind == "terminal":
         execution = await db.get(SessionExecution, session_id)
         if not execution or execution.generation != guard["generation"]:
             return False
         driver = await db.get(AgentDriverState, session_id)
-        if kind == "permission":
-            return bool(_serving(driver, execution) and driver.run_id == guard["runId"])
         session = await db.get(Session, session_id)
         return bool((driver is None or driver.phase == "idle") and not execution.resume_pending and session
                     and session.status == ("error" if guard["failed"] else "idle"))

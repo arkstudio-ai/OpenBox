@@ -115,7 +115,7 @@ async def reply_context_locked(db, main):
     choose one merely by naming it in a later tool call. A new human input
     consumes this display window; retries reuse that input's frozen context.
     """
-    from assistant.permission_requests import json_text
+    from assistant.transactions import json_text
     previous = await db.scalar(select(AgentEvent.sequence).where(
         AgentEvent.session_id == main.id, AgentEvent.user_id == main.user_id,
         AgentEvent.kind == "inbox.accepted", json_text(db, AgentEvent.payload, "origin") == "human")
@@ -136,7 +136,7 @@ async def reply_context_locked(db, main):
 
 async def accepted_event(db, main, inbox):
     """Use canonical event order, not rounded/read-model Inbox timestamps."""
-    from assistant.permission_requests import json_text
+    from assistant.transactions import json_text
     return await db.scalar(select(AgentEvent).where(AgentEvent.session_id == main.id,
         AgentEvent.user_id == main.user_id, AgentEvent.kind == "inbox.accepted",
         json_text(db, AgentEvent.payload, "item_id") == inbox.id))

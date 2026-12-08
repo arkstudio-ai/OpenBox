@@ -8,7 +8,7 @@ import type { AssistantRequestBinding } from "@/shared/types/api"
 import { AssistantRequestReview } from "./AssistantRequestReview"
 
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
-const binding: AssistantRequestBinding = { kind: "permission", task_id: "task", assistant_session_id: "main",
+const binding: AssistantRequestBinding = { kind: "question", task_id: "task", assistant_session_id: "main",
   workspace_id: "workspace", project_id: "project", run_id: "run", generation: 1,
   request_revision: "revision", options_hash: "hash" }
 const review = { segments: ["Operation", "Full target scope", "Permanent scope"],

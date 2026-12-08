@@ -27,11 +27,8 @@ async def read_command(*, user_id, workspace_id, main_id, command_id):
             from assistant.resource_commands import resource_locked
             await resource_locked(db, user_id=user_id, workspace_id=workspace_id, resource_id=command.target_id)
         elif command.target_type == "permission":
-            from assistant.permission_requests import event_for, scope_for
-            event = await event_for(db, command.target_id, user_id)
-            if event is None:
-                raise AssistantError(404, "PERMISSION_UNAVAILABLE", "Permission request is unavailable")
-            await scope_for(db, event)
+            # Permission requests were closed when approvals became question cards.
+            raise AssistantError(404, "PERMISSION_UNAVAILABLE", "Permission request is unavailable")
         elif command.target_type == "question":
             from assistant.requests import question_task
             from db.models.question import QuestionCheckpoint

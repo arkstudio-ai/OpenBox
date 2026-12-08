@@ -46,25 +46,26 @@ def normalized(text):
 
 
 POSITIVE = {"可以", "同意", "确认", "允许", "允许一次", "继续", "是", "好的", "好", "yes", "ok", "okay", "confirm", "allow", "allow once"}
-NEGATIVE = {"拒绝", "不可以", "不同意", "不允许", "否", "no", "reject", "deny"}
+NEGATIVE = {"拒绝", "不可以", "不同意", "不允许", "不行", "否", "no", "reject", "deny"}
 
 
 def decision(value, text):
     """Conservative whole-message interpretation; quoted substrings grant nothing."""
     answer = normalized(text)
-    body = value["request"]
-    if value["kind"] == "permission":
+    questions = value["request"]["questions"]
+    if len(questions) == 1 and (questions[0].get("detail") or {}).get("kind") == "approval":
+        # A tool approval card: in this conversation the person can only allow
+        # once or reject; "always" is chosen on the card itself. The card's
+        # detail lists the option ids in the order of its labels.
+        ids = [option.get("id") for option in questions[0]["detail"].get("options", [])]
+        labels = dict(zip(ids, (option["label"] for option in questions[0].get("options", []))))
+        if "once" not in labels or "reject" not in labels:
+            raise unavailable()
         if answer in POSITIVE:
-            return {"action": "once", "message": None}
+            return {"answers": [[labels["once"]]], "attachments": None}
         if answer in NEGATIVE:
-            return {"action": "reject", "message": None}
-        patterns = body.get("always") or body.get("patterns") or []
-        scope = f'{body["tool"]} ({", ".join(patterns)})'
-        # Scope bytes (including path case and punctuation) must be explicit.
-        if text.strip() in {"始终允许 " + scope, "always allow " + scope}:
-            return {"action": "always", "message": None}
+            return {"answers": [[labels["reject"]]], "attachments": None}
         raise unavailable()
-    questions = body["questions"]
     if any(q.get("allow_attachments") for q in questions):
         # Resource selection needs the authenticated structured card, not names
         # or attachment IDs guessed from another message.
@@ -281,8 +282,5 @@ async def reply_from_message(*, ctx, kind, request_id, expected_request_revision
     binding = {"reply_id": reply_id,
         "expected_request_revision": expected_request_revision, "options_hash": options_hash,
         "source_ref": source_ref, "message_context": context}
-    if kind == "permission":
-        from permission.permission import reply
-        return await reply(request_id, user_id=ctx.user_id, **body, **binding)
     from question.question import reply
     return await reply(request_id, body["answers"], ctx.user_id, **binding)

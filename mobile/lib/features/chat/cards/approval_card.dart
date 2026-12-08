@@ -35,7 +35,8 @@ Widget? approvalCardDetail(BuildContext context, ServerCard card) =>
 /// An approval card (docs/plans/durable-approvals.md「卡片」): a tool call
 /// waiting for the user's go-ahead. Shows the tool, its input and targets,
 /// what "Always allow" would remember, and how long the live run still
-/// waits. The options and the answer are the sheet's. The server clears
+/// waits. The options and the answer belong to the popup sheet or question
+/// card that shows it. The server clears
 /// `live_deadline` once that run has died; the card then waits like any
 /// question, without a countdown.
 class ApprovalCardDetail extends ConsumerWidget {

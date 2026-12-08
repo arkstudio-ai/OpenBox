@@ -37,7 +37,6 @@ Future<bool> answerServerCard(
   try {
     if (service != null) {
       final receipt = await service.reply(
-        kind: 'question',
         id: request.id,
         binding: request.assistant!,
         answer: {'answers': ?answers},

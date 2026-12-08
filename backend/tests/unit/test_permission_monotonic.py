@@ -1,6 +1,7 @@
 """Permission decisions may become stricter, never looser, across layers."""
 
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +10,7 @@ import permission.permission as permission_mod
 from agent.hooks import ToolHooks
 from agent.loop import _get_permission_rules, _get_platform_guard_rules
 from permission.permission import PermissionDeniedError, Rule
+from question import approvals, runtime
 from tool.batch import BatchArgs, Invocation, execute as execute_batch
 from tool.tool import ToolContext, ToolResult
 from tests.unit.test_batch_parallel_safety import _batch_ctx, state  # noqa: F401
@@ -19,15 +21,50 @@ ACCOUNT_WIDE = ("user-a", None, None)
 
 
 @pytest.fixture(autouse=True)
-def _isolated_permission_state(monkeypatch):
+def _isolated_permission_state():
     permission_mod._approved.clear()
     permission_mod._loaded_users.clear()
-    permission_mod._pending.clear()
-    monkeypatch.setattr(permission_mod, "_get_redis_client", lambda: None)
     yield
     permission_mod._approved.clear()
     permission_mod._loaded_users.clear()
-    permission_mod._pending.clear()
+
+
+@pytest.fixture
+async def live(permission_database, monkeypatch):
+    """Session s1 of user u1 in project p1, with a run whose calls ask on approval cards."""
+    from tests.unit.test_durable_approvals import _seed_owner
+    from tests.support import runs
+    monkeypatch.setattr(approvals, "POLL_SECONDS", 0.02)
+    await _seed_owner()
+    return await runs.start_run("s1", "u1")
+
+
+async def _asking(live, call):
+    """Start ``call(ctx)`` as the run's call of a new tool part; return the task and its card."""
+    from tests.unit.test_durable_approvals import call as tool_part, card
+    part_id = f"call-{len(asyncio.all_tasks())}-{runtime.now().timestamp()}"
+    await tool_part(part_id)
+    token = runtime.current_run.set(live)
+    try:
+        waiting = asyncio.create_task(call(SimpleNamespace(message_id=f"m-{part_id}", part_id=part_id)))
+    finally:
+        runtime.current_run.reset(token)
+    return waiting, await card(waiting)
+
+
+async def _answer(live, hooks, tool_id, args, ctx, action=approvals.ALWAYS):
+    """Run one call that asks, answer its card, and return the call's result."""
+    from tests.unit.test_durable_approvals import answer
+    waiting, row = await _asking(live, lambda ids: hooks.authorize_tool(
+        tool_id, args, ctx=replace(ctx, session_id="s1", user_id="u1", message_id=ids.message_id,
+                                   part_id=ids.part_id)))
+    await answer(row, action)
+    return await waiting
+
+
+async def _saved():
+    from tests.unit.test_durable_approvals import rules_saved
+    return await rules_saved()
 
 
 @pytest.mark.asyncio
@@ -37,7 +74,7 @@ async def test_persisted_allow_cannot_override_current_trusted_deny():
     ]
 
     with pytest.raises(PermissionDeniedError):
-        await permission_mod.ask(
+        await permission_mod.check(
             session_id="session-a",
             permission="bash",
             patterns=["rm protected.txt"],
@@ -54,7 +91,7 @@ async def test_persisted_allow_can_resolve_a_current_trusted_ask(monkeypatch):
     published = []
     monkeypatch.setattr(permission_mod.bus, "publish", lambda *args: published.append(args))
 
-    await permission_mod.ask(
+    await permission_mod.check(
         session_id="session-a",
         permission="bash",
         patterns=["echo safe"],
@@ -63,7 +100,6 @@ async def test_persisted_allow_can_resolve_a_current_trusted_ask(monkeypatch):
     )
 
     assert published == []
-    assert permission_mod._pending == {}
 
 
 @pytest.mark.asyncio
@@ -72,7 +108,7 @@ async def test_all_targets_are_preflighted_before_an_ask_is_published(monkeypatc
     monkeypatch.setattr(permission_mod.bus, "publish", lambda *args: published.append(args))
 
     with pytest.raises(PermissionDeniedError) as error:
-        await permission_mod.ask(
+        await permission_mod.check(
             session_id="session-a",
             permission="read",
             patterns=["needs-confirmation.txt", "blocked.txt"],
@@ -85,7 +121,6 @@ async def test_all_targets_are_preflighted_before_an_ask_is_published(monkeypatc
 
     assert error.value.pattern == "blocked.txt"
     assert published == []
-    assert permission_mod._pending == {}
 
 
 @pytest.mark.asyncio
@@ -130,11 +165,10 @@ async def test_platform_guard_retains_a_later_narrow_exception():
 
 
 @pytest.mark.asyncio
-async def test_agent_allow_cannot_skip_a_platform_guard_ask(monkeypatch):
-    monkeypatch.setattr(permission_mod.bus, "publish", lambda *_a, **_k: None)
+async def test_agent_allow_cannot_skip_a_platform_guard_ask(live):
     hooks = ToolHooks(
-        session_id="session-a",
-        user_id="user-a",
+        session_id="s1",
+        user_id="u1",
         config_rules=[Rule(permission="*", pattern="*", action="allow")],
         agent_rules=[{"permission": "read", "pattern": "*", "action": "allow"}],
         guard_rules=[
@@ -142,24 +176,12 @@ async def test_agent_allow_cannot_skip_a_platform_guard_ask(monkeypatch):
         ],
     )
 
-    authorization = asyncio.create_task(
-        hooks.authorize_tool("read", {"file_path": "review/report.txt"})
-    )
-    for _ in range(100):
-        pending = permission_mod.list_pending("user-a")
-        if pending:
-            break
-        await asyncio.sleep(0)
-    else:
-        pytest.fail("deployment guard ask was skipped by the Agent allow")
-
-    assert pending[0].tool == "read"
-    await permission_mod.reply(pending[0].id, "once", user_id="user-a")
-    assert await authorization is None
+    assert await _answer(live, hooks, "read", {"file_path": "review/report.txt"}, ToolContext(project_id="p1"),
+                         approvals.ONCE) is None
 
     # A previously persisted user Always grant is still allowed to resolve the
     # guard's ask; it does not alter a guard deny.
-    permission_mod._approved[ACCOUNT_WIDE] = [
+    permission_mod._approved[("u1", None, None)] = [
         Rule(permission="read", pattern="*", action="allow")
     ]
     assert await hooks.authorize_tool(
@@ -213,11 +235,11 @@ def test_ordinary_bash_command_preserves_main_automation():
 
 
 @pytest.mark.asyncio
-async def test_configured_bash_ask_executes_only_after_user_once_approval(monkeypatch):
-    monkeypatch.setattr(permission_mod.bus, "publish", lambda *_a, **_k: None)
+async def test_configured_bash_ask_executes_only_after_user_once_approval(live):
+    from tests.unit.test_durable_approvals import answer
     hooks = ToolHooks(
-        session_id="session-a",
-        user_id="user-a",
+        session_id="s1",
+        user_id="u1",
         config_rules=_get_permission_rules(SimpleNamespace(permission={})),
         agent_rules=[{"permission": "bash", "pattern": "*", "action": "allow"}],
         guard_rules=_get_platform_guard_rules(SimpleNamespace(permission={"bash": "ask"})),
@@ -228,24 +250,13 @@ async def test_configured_bash_ask_executes_only_after_user_once_approval(monkey
         executed.append(args["command"])
         return ToolResult(title="bash", output="ok")
 
-    execution = asyncio.create_task(
-        hooks.wrap_execute(
-            "bash",
-            execute_fn,
-            {"command": "echo ordinary"},
-            ToolContext(),
-        )
-    )
-    for _ in range(100):
-        pending = permission_mod.list_pending("user-a")
-        if pending:
-            break
-        await asyncio.sleep(0)
-    else:
-        pytest.fail("ordinary Bash did not request permission")
+    execution, row = await _asking(live, lambda ids: hooks.wrap_execute(
+        "bash", execute_fn, {"command": "echo ordinary"},
+        ToolContext(session_id="s1", user_id="u1", project_id="p1", message_id=ids.message_id,
+                    part_id=ids.part_id)))
 
     assert executed == []
-    await permission_mod.reply(pending[0].id, "once", user_id="user-a")
+    await answer(row, approvals.ONCE)
     result = await execution
 
     assert executed == ["echo ordinary"]
@@ -335,84 +346,52 @@ async def test_batch_grep_reuses_the_same_sensitive_read_authorization(state, mo
     assert "No matches" not in result.output
 
 
-@pytest.fixture
-def durable_grants(monkeypatch):
-    """Always replies persist in memory; each row keeps the project and execution-space kind it was granted in."""
-    rows = []
-
-    async def loaded(user_id):
-        permission_mod._loaded_users.add(user_id)
-
-    async def persist(user_id, rule, *, project_id=None, execution_space_kind=None, raise_on_error=False):
-        rows.append((user_id, project_id, execution_space_kind, rule.permission, rule.pattern))
-        return True
-
-    monkeypatch.setattr(permission_mod, "load_persisted_rules", loaded)
-    monkeypatch.setattr(permission_mod, "_persist_rule", persist)
-    monkeypatch.setattr(permission_mod.bus, "publish", lambda *_a, **_k: None)
-    return rows
-
-
-async def _answer_always(hooks, tool_id, args, ctx):
-    """Run one call that asks, click Always on its card, and return the call's result."""
-    call = asyncio.create_task(hooks.authorize_tool(tool_id, args, ctx=ctx))
-    for _ in range(100):
-        pending = permission_mod.list_pending("user-a")
-        if pending:
-            break
-        await asyncio.sleep(0)
-    else:
-        pytest.fail(f"{tool_id} did not ask")
-    await permission_mod.reply(pending[0].id, "always", user_id="user-a")
-    return await call
-
-
 @pytest.mark.asyncio
-async def test_an_always_allow_in_one_project_does_not_answer_another(durable_grants):
+async def test_an_always_allow_in_one_project_does_not_answer_another(live):
     rules = [Rule(permission="bash", pattern="*", action="ask")]
-    in_a = ToolHooks(session_id="session-a", user_id="user-a", config_rules=rules)
-    in_b = ToolHooks(session_id="session-b", user_id="user-a", config_rules=rules)
+    in_a = ToolHooks(session_id="s1", user_id="u1", config_rules=rules)
+    in_b = ToolHooks(session_id="session-b", user_id="u1", config_rules=rules)
     command = {"command": "echo ok"}
 
-    assert await _answer_always(in_a, "bash", command, ToolContext(project_id="project-a")) is None
+    assert await _answer(live, in_a, "bash", command, ToolContext(project_id="p1")) is None
 
-    assert await in_a.authorize_tool("bash", command, ctx=ToolContext(project_id="project-a"),
+    assert await in_a.authorize_tool("bash", command, ctx=ToolContext(project_id="p1"),
                                      check_only=True) is None
     elsewhere = await in_b.authorize_tool("bash", command, ctx=ToolContext(project_id="project-b"),
                                           check_only=True)
     assert elsewhere is not None and elsewhere.metadata["approval_required"] is True
-    assert durable_grants == [("user-a", "project-a", "none", "bash", "*")]
+    assert await _saved() == [("p1", "none", "bash", "*")]
 
 
 @pytest.mark.asyncio
-async def test_an_always_allow_on_a_secret_file_answers_only_that_file(durable_grants):
-    hooks = ToolHooks(session_id="session-a", user_id="user-a",
+async def test_an_always_allow_on_a_secret_file_answers_only_that_file(live):
+    hooks = ToolHooks(session_id="s1", user_id="u1",
                       config_rules=_get_permission_rules(SimpleNamespace(permission={})))
-    ctx = ToolContext(project_id="project-a")
+    ctx = ToolContext(project_id="p1")
 
-    assert await _answer_always(hooks, "read", {"file_path": "/workspace/.env"}, ctx) is None
+    assert await _answer(live, hooks, "read", {"file_path": "/workspace/.env"}, ctx) is None
 
     assert await hooks.authorize_tool("read", {"file_path": "/workspace/.env"}, ctx=ctx,
                                       check_only=True) is None
     for other in ("/workspace/.ssh/id_ed25519", "/workspace/config/credentials.json", "/workspace/.env.local"):
         refused = await hooks.authorize_tool("read", {"file_path": other}, ctx=ctx, check_only=True)
         assert refused is not None and refused.metadata["approval_required"] is True, other
-    assert durable_grants == [("user-a", "project-a", "none", "read", "/workspace/.env")]
+    assert await _saved() == [("p1", "none", "read", "/workspace/.env")]
 
 
 @pytest.mark.asyncio
-async def test_an_always_allow_on_a_secret_glob_is_not_remembered_as_a_pattern(durable_grants):
-    hooks = ToolHooks(session_id="session-a", user_id="user-a",
+async def test_an_always_allow_on_a_secret_glob_is_not_remembered_as_a_pattern(live):
+    hooks = ToolHooks(session_id="s1", user_id="u1",
                       config_rules=_get_permission_rules(SimpleNamespace(permission={})))
-    ctx = ToolContext(project_id="project-a")
+    ctx = ToolContext(project_id="p1")
     command = {"command": "ls .env*"}
 
-    assert await _answer_always(hooks, "bash", command, ctx) is None
+    assert await _answer(live, hooks, "bash", command, ctx) is None
 
     piggyback = await hooks.authorize_tool("bash", {"command": "ls .env* ; cat credentials.json"}, ctx=ctx,
                                            check_only=True)
     assert piggyback is not None and piggyback.metadata["approval_required"] is True
-    assert durable_grants == []
+    assert await _saved() == []
 
 
 @pytest.mark.asyncio
@@ -431,30 +410,29 @@ def _desktop_client(desktop_id: str = "ecd-desktop-a"):
 
 
 @pytest.mark.asyncio
-async def test_an_always_allow_in_one_execution_space_kind_does_not_answer_another(durable_grants):
-    hooks = ToolHooks(session_id="session-a", user_id="user-a",
+async def test_an_always_allow_in_one_execution_space_kind_does_not_answer_another(live):
+    hooks = ToolHooks(session_id="s1", user_id="u1",
                       config_rules=[Rule(permission="bash", pattern="*", action="ask")])
     command = {"command": "echo ok"}
-    sandbox = ToolContext(project_id="project-a", sandbox=SimpleNamespace(desktop_id=""))
-    desktop = ToolContext(project_id="project-a", sandbox=_desktop_client())
+    sandbox = ToolContext(project_id="p1", sandbox=SimpleNamespace(desktop_id=""))
+    desktop = ToolContext(project_id="p1", sandbox=_desktop_client())
 
-    assert await _answer_always(hooks, "bash", command, sandbox) is None
+    assert await _answer(live, hooks, "bash", command, sandbox) is None
 
     assert await hooks.authorize_tool("bash", command, ctx=sandbox, check_only=True) is None
-    for other in (desktop, ToolContext(project_id="project-a")):
+    for other in (desktop, ToolContext(project_id="p1")):
         refused = await hooks.authorize_tool("bash", command, ctx=other, check_only=True)
         assert refused is not None and refused.metadata["approval_required"] is True
-    assert durable_grants == [("user-a", "project-a", "sandbox", "bash", "*")]
+    assert await _saved() == [("p1", "sandbox", "bash", "*")]
 
     # A desktop grant answers the next call on any desktop of the project, not the sandbox's.
-    durable_grants.clear()
     permission_mod._approved.clear()
-    assert await _answer_always(hooks, "bash", command, desktop) is None
-    another_desktop = ToolContext(project_id="project-a", sandbox=_desktop_client("ecd-desktop-b"))
+    assert await _answer(live, hooks, "bash", command, desktop) is None
+    another_desktop = ToolContext(project_id="p1", sandbox=_desktop_client("ecd-desktop-b"))
     assert await hooks.authorize_tool("bash", command, ctx=another_desktop, check_only=True) is None
     refused = await hooks.authorize_tool("bash", command, ctx=sandbox, check_only=True)
     assert refused is not None and refused.metadata["approval_required"] is True
-    assert durable_grants == [("user-a", "project-a", "desktop", "bash", "*")]
+    assert await _saved() == [("p1", "sandbox", "bash", "*"), ("p1", "desktop", "bash", "*")]
 
 
 @pytest.fixture

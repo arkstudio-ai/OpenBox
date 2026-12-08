@@ -300,6 +300,46 @@ async def test_processor_orders_permission_terminal_sse_parts_and_context(
     assert ctx.part_id == completed[-1]["id"]
 
 
+async def test_a_call_whose_approval_outlives_the_process_waits_while_its_sibling_completes(
+    monkeypatch,
+    processor_spy,
+):
+    """A shutdown parks a call on its approval card (question.approvals.authorize): the step waits for input."""
+    from question.question import QuestionSuspended
+    saves, bus_events = processor_spy
+    gate = asyncio.Event()
+    started: list[str] = []
+
+    async def body(args, _ctx):
+        started.append(args["id"])
+        await gate.wait()
+        return ToolResult(title=args["id"], output=f"done-{args['id']}")
+
+    hooks = ToolHooks("session", "user")
+
+    async def authorize(_tool_id, args):
+        if args["id"] == "c2":
+            await until(lambda: started == ["c1"])
+            gate.set()
+            raise QuestionSuspended("card-c2")
+        return None
+
+    monkeypatch.setattr(hooks, "authorize_tool", authorize)
+    result = await run_step(monkeypatch, tools={"parallel": tool_info("parallel", body, parallel_safe=True)},
+        hooks=hooks, ctx=ToolContext(), abort=asyncio.Event(),
+        stream=stream_of(tool_events([("c1", "parallel"), ("c2", "parallel")])))
+    assert result.finish_reason == "waiting_input"
+    assert started == ["c1"]
+    completed = [save for save in saves if save["status"] == "completed"]
+    assert [save["input"]["id"] for save in completed] == ["c1"]
+    assert [payload["title"] for event, payload in bus_events if event == "tool.completed"] == ["c1"]
+    waiting = result.completed_tool_parts[-1]
+    assert (waiting.input["id"], waiting.status.value) == ("c2", "waiting_input")
+    assert waiting.metadata["question_id"] == "card-c2"
+    # The card's writer saved the waiting part; the step neither errors nor closes it.
+    assert not [save for save in saves if save["input"].get("id") == "c2" and save["status"] == "error"]
+
+
 @pytest.mark.asyncio
 async def test_processor_exclusive_tool_is_a_barrier_through_result_commit(
     monkeypatch,

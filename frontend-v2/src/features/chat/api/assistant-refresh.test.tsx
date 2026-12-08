@@ -10,7 +10,6 @@ import { useChatEvents } from "../hooks/useChatEvents"
 import { useChatHistory } from "../hooks/useChatHistory"
 import { isBusyStatus, useStreamStore } from "../stores/stream"
 import { useSessionQuery } from "./message-actions"
-import { usePermissionsQuery } from "./permission"
 import { useQuestionsQuery } from "./question"
 import { assistantKeys, useAssistantEvents, type AssistantSnapshot } from "./assistant"
 
@@ -241,39 +240,35 @@ it("fetches the durable reply when HTTP alone observes the run ending", async ()
   expect(http.get).not.toHaveBeenCalled()
 })
 
-it.each(["question", "permission"] as const)("recovers a missed %s prompt while the socket stays disconnected", async (kind) => {
+it.each(["question", "approval"] as const)("recovers a missed %s card while the socket stays disconnected", async (kind) => {
   socket.connected = true
   let status = "busy"
   let pending = false
   vi.mocked(http.get).mockImplementation(async (url) => {
     if (url === "/api/agent/session/main") return { id: "main", status }
-    if (url === "/api/agent/question" || url === "/api/agent/permission") {
-      return pending && url.endsWith(kind) ? [{ id: "approval", session_id: "main" }] : []
-    }
+    if (url === "/api/agent/question") return pending ? [{ id: "card", session_id: "main" }] : []
     throw new Error(`Unexpected read: ${url}`)
   })
   const wrapper = ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
   const view = renderHook(() => {
     useSessionQuery("main", { poll: true })
     const busy = useStreamStore((s) => isBusyStatus(s.status.get("main")))
-    const permissions = usePermissionsQuery(busy)
-    const questions = useQuestionsQuery()
-    return kind === "permission" ? permissions.data : questions.data?.items
+    return useQuestionsQuery(busy).data?.items
   }, { wrapper })
   await tick()
   await tick(20_000)
-  expect(calls("/api/agent/permission")).toHaveLength(1)
   expect(calls("/api/agent/question")).toHaveLength(1)
   expect(view.result.current).toEqual([])
 
   socket.connected = false
   emit("__disconnected")
   pending = true
+  // A question ends the run waiting_input; an approval card waits inside the live run, which stays busy.
   if (kind === "question") status = "waiting_input"
   await tick(kind === "question" ? 1_100 : 5_100)
-  expect(view.result.current?.map((item) => item.id)).toEqual(["approval"])
+  expect(view.result.current?.map((item) => item.id)).toEqual(["card"])
 
-  if (kind === "permission") {
+  if (kind === "approval") {
     pending = false
     status = "idle"
     await tick(1_100)

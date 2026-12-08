@@ -79,7 +79,7 @@
 
 | 事项 | 原因 |
 |---|---|
-| 删掉 `tool/tool.py` 的 `PLUGIN_FIELDS` 里 `memory_turn`、`memory_read_budget` 两个兼容属性 | 不是 import；`tool/tool.py` 这一波归别的改动；记忆、语音、助理和测试里有 128 处在用，要一起改成 `plugin_state`，单独做 |
+| 删掉 `tool/tool.py` 的 `PLUGIN_FIELDS` 里 `memory_turn`、`memory_read_budget` 两个兼容属性 | 不是 import；`tool/tool.py` 这一波归别的改动；记忆、语音、助理和测试里有 128 处在用，要一起改成 `plugin_state`，单独做（2026-12-08 已删，见[工具管线](tool-pipeline.md#3-toolcontext-瘦身)第 3 节） |
 | `_insert_reminders` 里用 `memory_policy != "assistant_isolated"` 判断助理委派会话 | 要一个独立的会话类型字段（改表、回填），归助理 |
 | `PromptRequest.memory_isolated`、`include_user_memory`，`_build_system_prompt(memory_packet=)`，`strip_memory_text`、`memory_projection_verified` 这些名字 | 语义没变，值改由接口给出；改名要动的调用方和测试很多，不在这一波 |
 | 记忆包对内核私有函数和内核表的直接访问 | 只改了 `recall_ahead` 这一处。记忆还读 `Session`、`AgentDriverState` 等内核表，还用 `agent.request_messages` 的两个私有函数 |

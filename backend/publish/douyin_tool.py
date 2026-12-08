@@ -386,4 +386,5 @@ douyin_publish_tool = define_tool(
     execute=execute_douyin_publish,
     sandbox_required=False,
     parallel_safe=False,
+    persisted_metadata=frozenset({"asset_id", "final_url", "job_id", "lease"}),
 )

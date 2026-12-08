@@ -238,4 +238,9 @@ browser_action_tool = define_tool(
     # outer budget independent of malformed model input; the shell enforces
     # the exact validated per-script deadline inside this fixed upper bound.
     body_timeout=lambda _args, _ctx: _BODY_TIMEOUT,
+    needs_nested_runtime=True,
+    # Its children: every call is refused unless both are in the same request.
+    companions=frozenset({"bash", "view_image"}),
+    persisted_metadata=frozenset({"action_completed", "execution_complete", "observation_complete", "exit_code",
+                                  "asset_id"}),
 )

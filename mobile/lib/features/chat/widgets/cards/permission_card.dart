@@ -125,22 +125,12 @@ class _PermissionCardState extends ConsumerState<PermissionCard> {
     }
   }
 
-  /// What "Always allow" remembers. An assistant Task's grant is account-wide;
-  /// a session's grant holds in its project only: the whole tool (`*`), the
-  /// exact secret paths asked, or nothing when a target is a wildcard.
+  /// What "Always allow" remembers, for a session and an assistant Task
+  /// alike. The grant holds only in the call's project and kind of execution
+  /// environment: the whole tool (`*`), the exact secret paths asked, or
+  /// nothing when a target is a wildcard.
   String _alwaysScope(I18nState i18n) {
     final always = request.always;
-    if (request.assistant != null) {
-      return i18n.t(
-        'chat:permission.alwaysScope',
-        vars: {
-          'tool': request.tool,
-          'patterns': (always.isNotEmpty ? always : request.patterns).join(
-            ', ',
-          ),
-        },
-      );
-    }
     if (always.isEmpty) return i18n.t('chat:permission.alwaysNotRemembered');
     if (always.length == 1 && always.first == '*') {
       return i18n.t(

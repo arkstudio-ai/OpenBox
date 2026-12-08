@@ -11,7 +11,7 @@ import pytest
 
 from assistant.commands import accept_task_command
 from assistant.history import read_history
-from assistant.projection import project_main_messages
+from assistant.projection import assistant_context, project_main_messages
 from assistant.task_context import task_context
 from db.base import get_db_session
 from db.models.assistant import AssistantTask, TaskResult
@@ -126,7 +126,7 @@ async def test_report_only_never_receives_the_ambient_watch_list():
     ctx, lease, _, _, _, _ = await prepare_report()
     try:
         messages = await projected(ctx)
-        assert ctx._assistant_context["mode"] == "report_only"
+        assert assistant_context(ctx)["mode"] == "report_only"
         assert WATCH_LIST not in {item.id for item in messages}
         assert "assistant:current-decisions" not in {item.id for item in messages}
         payload = await consume_context(ctx)

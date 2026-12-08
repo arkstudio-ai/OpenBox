@@ -9,6 +9,7 @@ from light import product_story_plan, production, remake_case, shortcut_plan, si
 from light.commercial import plan as commercial_plan
 from light.mode import LightError
 from tool.framework.tool import ToolContext, ToolResult, define_tool
+from light.tools import LIGHT_RESULT_METADATA
 
 
 _PREPARED = {"zh": "已写好剧情分镜", "en": "Storyboard ready", "vi": "Đã viết xong kịch bản phân cảnh"}
@@ -63,6 +64,7 @@ light_remake_tool = define_tool(
     sandbox_required=False,
     parallel_safe=False,
     body_timeout=lambda _args, _ctx: 45 * 60,
+    persisted_metadata=LIGHT_RESULT_METADATA,
 )
 
 class SilkRoadPrepareRequest(BaseModel):
@@ -138,6 +140,7 @@ light_wan_story_tool = define_tool(
     sandbox_required=False,
     parallel_safe=False,
     body_timeout=lambda _args, _ctx: 55 * 60,
+    persisted_metadata=LIGHT_RESULT_METADATA,
 )
 
 
@@ -180,4 +183,5 @@ def wan_tool_for_action(action: str, template: str | None = None):
         sandbox_required=False,
         parallel_safe=False,
         body_timeout=lambda _args, _ctx: minutes * 60,
+        persisted_metadata=LIGHT_RESULT_METADATA,
     )

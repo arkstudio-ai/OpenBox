@@ -40,6 +40,15 @@ class SandboxExecutionSpace:
     def processes(self, ctx):
         return ctx.sandbox
 
+    def kind(self, ctx) -> str:
+        """A client bound to a user's own cloud desktop, or the provider's sandbox.
+
+        ``desktop_id`` marks the desktop client, as for the resource fence
+        (``resource_operation._physical_driver``).
+        """
+        desktop_id = getattr(ctx.sandbox, "desktop_id", None)
+        return "desktop" if isinstance(desktop_id, str) and desktop_id else "sandbox"
+
 
 #: The ledger adapters of physical desktop requests: a tool's sandbox calls,
 #: their preparation, the runtime's own requests and computer input.

@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from tool.framework.tool import ToolContext, ToolResult, define_tool
 from video import bgm_library, music_catalog, netease_music
+from video.tools import VIDEO_RESULT_METADATA
 
 
 class MusicSearchArgs(BaseModel):
@@ -89,4 +90,5 @@ music_search_tool = define_tool(
     execute=search,
     sandbox_required=False,
     parallel_safe=True,
+    persisted_metadata=VIDEO_RESULT_METADATA,
 )

@@ -270,6 +270,14 @@ class ToolCatalog(Protocol):
     Optional check_batch(calls) receives canonical (tool_id, arguments) pairs across
     the whole response before dispatch. Return a ToolResult with failure_code to block
     every call. Optional batch_guidance() contributes its matching model instructions.
+
+    A scoped catalog binds a step's tools to a directory read for that step
+    (agent/tools/resolution.py): ``tool_ids`` names the declared tools whose
+    registered definitions it replaces, ``scope(scope_key, user_id, project_id,
+    workdir)`` checks the caller's scope before any directory is read, and
+    ``async bind(tools, step)`` returns the step's tools with its own bound
+    (``step`` is a ``CatalogueStep``). Scoped catalogs bind in registration
+    order, each after the step's denied tools are stripped and stripped again.
     """
 
     name: str

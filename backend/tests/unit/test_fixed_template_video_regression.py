@@ -10,7 +10,7 @@ import pytest
 from agent.extensions import plugin_state, set_plugin_state
 from light import fixed_template, production_form
 from tool.framework.tool import ToolContext, ToolResult
-from video.tools import compose as video_compose, music_search, production as video_production
+from video.tools import compose as video_compose, music_search, production as video_production, set_guided_video_render
 
 
 CUTS = [(0, 2.64), (2.64, 6.12), (6.12, 9.32), (9.32, 11.44), (11.44, 15.44),
@@ -35,8 +35,9 @@ def render():
              'template_video_spec': {'mode': 'remake', 'shot_spans': CUTS,
                                      'duration_sec': 30, 'aspect_ratio': '16:9'}},
     )
-    ctx = ToolContext(session_id=session_id, user_id='u_' + uuid4().hex, guided_video_render=True)
+    ctx = ToolContext(session_id=session_id, user_id='u_' + uuid4().hex)
     # Light's ProductionTurn.bind_context sets these for an App render.
+    set_guided_video_render(ctx, True)
     set_plugin_state(ctx, 'video.target_duration', 30)
     set_plugin_state(ctx, 'video.template_spec', form['run']['template_video_spec'])
     set_plugin_state(ctx, 'video.fixed_template', fixed_template.for_form(form))

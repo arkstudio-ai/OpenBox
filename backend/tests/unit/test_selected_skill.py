@@ -11,10 +11,8 @@ from tests.unit.test_durable_questions import state  # noqa: F401
 
 @pytest.fixture(autouse=True)
 def fresh_approvals(monkeypatch):
-    # Each replay gets a new database and a fresh worker-side approval cache:
-    # account-wide grants and the grants remembered per project.
+    # Each replay gets a new database and a fresh worker-side approval cache.
     monkeypatch.setattr("permission.permission._approved", {})
-    monkeypatch.setattr("permission.permission._project_approved", {})
 
 
 def test_only_the_current_human_text_part_selects_a_workflow():

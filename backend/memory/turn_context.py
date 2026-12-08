@@ -29,6 +29,7 @@ from dataclasses import replace
 
 from agent.extensions import CONTEXT_FAILURE_STATUS, FULL_HISTORY, ReadScope
 from core.log import create_logger
+from memory.read_contract import set_memory_read_budget, set_memory_turn
 
 _loop_log = create_logger("agent.loop")
 
@@ -196,12 +197,13 @@ class MemoryRecallRun:
             ctx.memory_debug_run_id = contribution.bundle.get("run_id")
             if contribution.bundle.get("_semantic_packet"):
                 from memory.packet import ReadBudget
-                ctx.memory_read_budget = contribution.bundle.setdefault("_read_budget", ReadBudget())
-                if contribution.bundle["_turn"].deferred_read and ctx.memory_read_budget.prepared is not None:
+                budget = contribution.bundle.setdefault("_read_budget", ReadBudget())
+                set_memory_read_budget(ctx, budget)
+                if contribution.bundle["_turn"].deferred_read and budget.prepared is not None:
                     # Only the memory_prepare implementation can resolve
                     # the entry-bound source. Tool result text/metadata
                     # never supplies a permission or a memory packet.
-                    contribution.bundle = {**ctx.memory_read_budget.prepared, "_read_budget": ctx.memory_read_budget}
+                    contribution.bundle = {**budget.prepared, "_read_budget": budget}
                     if assistant_memory:
                         from assistant.projection import voice_read_floor
                         contribution.bundle = voice_read_floor(contribution.bundle, last_user)
@@ -213,8 +215,8 @@ class MemoryRecallRun:
                             session_id=turn.session_id, message_id=last_user.id, bundle=contribution.bundle)
                     except Exception as recall_exc:
                         _loop_log.debug("deferred recall display unavailable (%s)", type(recall_exc).__name__)
-                ctx.memory_turn = replace(contribution.bundle["_turn"],
-                                          read_policy=contribution.bundle["route"].get("read_policy", "uncertain"))
+                set_memory_turn(ctx, replace(contribution.bundle["_turn"],
+                                             read_policy=contribution.bundle["route"].get("read_policy", "uncertain")))
         except Exception as memory_exc:
             _loop_log.warning("Memory prefetch unavailable (%s: %s)", type(memory_exc).__name__,
                               str(memory_exc)[:200].replace("\n", " "))
@@ -242,12 +244,13 @@ class MemoryRecallRun:
             from memory.orchestrator import LEGACY_UNAVAILABLE
             contribution.bundle, contribution.scope = deepcopy(LEGACY_UNAVAILABLE), None
             return
-        ctx.memory_turn = TurnContext(user_id=turn.user_id, workspace_id=turn.session.workspace_id,
+        read_turn = TurnContext(user_id=turn.user_id, workspace_id=turn.session.workspace_id,
             project_id=None if assistant_memory else turn.session.project_id,
             include_all_projects=assistant_memory, session_id=turn.session_id,
             turn_id=turn.user_message.id, query=_visible_text(turn.user_message))
-        ctx.memory_read_budget = ReadBudget()
-        contribution.bundle = {"_semantic_packet": True, "_turn": ctx.memory_turn,
+        set_memory_turn(ctx, read_turn)
+        set_memory_read_budget(ctx, ReadBudget())
+        contribution.bundle = {"_semantic_packet": True, "_turn": read_turn,
             "route": {"read_policy": "uncertain", "memory_forbidden": True}, "status": "unavailable",
             "items": [], "stable_background": {"items": []}, "settings": {},
             "degraded_reasons": ["read_preparation_failed"], "budget": {}, "known_gaps": []}

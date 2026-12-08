@@ -318,6 +318,7 @@ async def test_events_rebuild_deleted_sql_surface_and_provider_replay_equivalent
 def test_tool_schema_digest_supports_runtime_tool_info_deterministically():
     from pydantic import BaseModel, Field
 
+    from tool.framework.permission_subjects import PermissionSubjects
     from tool.tool import ToolInfo, ToolResult
 
     class Args(BaseModel):
@@ -331,6 +332,7 @@ def test_tool_schema_digest_supports_runtime_tool_info_deterministically():
         description="Read a UTF-8 path",
         parameters=Args,
         execute=execute,
+        permission_subjects=PermissionSubjects(targets=lambda args, workdir: [args.get("path", "")]),
     )
     first = model_tool_schema_digest({"read": tool})
     second = model_tool_schema_digest({"read": tool})
@@ -340,6 +342,7 @@ def test_tool_schema_digest_supports_runtime_tool_info_deterministically():
             description="Changed",
             parameters=Args,
             execute=execute,
+            permission_subjects=PermissionSubjects(targets=lambda args, workdir: [args.get("path", "")]),
         )
     })
     assert first == second

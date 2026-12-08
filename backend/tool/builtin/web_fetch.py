@@ -15,6 +15,7 @@ from core.document_parser import DocumentError, parse_isolated
 from core.public_address import PrivateAddressError, is_public_address, require_public_url
 from tool.framework.tool import ToolResult, ToolContext, define_tool
 from tool.framework.truncation import MAX_BYTES, MAX_LINES, head_within
+from tool.framework.permission_subjects import PermissionSubjects
 
 MAX_RESPONSE_SIZE = 5 * 1024 * 1024  # 5MB
 #: Redirects are followed one hop at a time so that every target is checked.
@@ -227,9 +228,9 @@ def _empty_body_hint(ctx: ToolContext) -> str:
         return fallback
     visible = ctx.available_tools or frozenset()
     missing = [name for name in ("browser_action", "bash", "view_image") if name not in visible]
-    frontier = ctx._capability_discovery_ids
-    if frontier is None and ctx._capability_catalog is not None:
-        frontier = ctx._capability_catalog.entries
+    frontier = ctx.exposure.discovery_ids
+    if frontier is None and ctx.exposure.catalog is not None:
+        frontier = ctx.exposure.catalog.entries
     if not missing:
         route = "Try browser_action."
     elif "capability_search" in visible and (frontier is None or all(name in frontier for name in missing)):
@@ -478,4 +479,6 @@ web_fetch_tool = define_tool(
     execute=execute,
     sandbox_required=False,
     parallel_safe=True,
+    permission_subjects=PermissionSubjects(targets=lambda args, workdir: [args.get("url", "")]),
+    persisted_metadata=frozenset({"http_status", "final_url", "static_body_empty"}),
 )

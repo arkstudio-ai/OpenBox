@@ -239,7 +239,7 @@ async def test_upload_failure_reports_partial_completion_without_replay(browser_
     assert sum(r.url.path == "/execute_stream" for r in sent) == 1
     assert "Could not confirm the image attachment" in result.output
     from agent.tools.result_metadata import persisted_tool_metadata
-    receipt = persisted_tool_metadata(result.metadata)
+    receipt = persisted_tool_metadata(result.metadata, browser_action_tool)
     assert receipt["failure_code"] == "browser_observation_incomplete"
     assert receipt["action_completed"] and receipt["execution_complete"]
     assert not receipt["observation_complete"] and "asset_id" not in receipt

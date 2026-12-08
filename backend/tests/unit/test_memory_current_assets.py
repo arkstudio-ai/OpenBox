@@ -13,7 +13,9 @@ from db.models.part import Part
 from db.models.session import Session
 from db.models.workspace import WorkspaceMember
 from memory.packet import ReadBudget, TurnContext, prepare_context
-from memory.read_contract import check_asset_read, current_input_assets, permits
+from memory.read_contract import (
+    check_asset_read, current_input_assets, memory_turn, permits, set_memory_read_budget, set_memory_turn,
+)
 from models.message import FilePart
 from session.event_append import append_surface_remove_locked, prepare_agent_event_write
 from session.session import create_assistant_message, create_session, save_part
@@ -76,8 +78,8 @@ async def state(monkeypatch, *, entry="assistant", origin="human"):
 
 async def bind(value):
     packet = await prepare_context(value.turn, value.config.memory)
-    value.ctx.memory_turn = replace(packet["_turn"], read_policy=packet["route"]["read_policy"])
-    value.ctx.memory_read_budget = ReadBudget()
+    set_memory_turn(value.ctx, replace(packet["_turn"], read_policy=packet["route"]["read_policy"]))
+    set_memory_read_budget(value.ctx, ReadBudget())
     return packet
 
 
@@ -89,10 +91,10 @@ async def test_prepare_binds_only_actual_current_human_files_and_not_model_selec
         assert packet["_turn"].current_asset_ids == (value.current.id,)
         assert not packet["items"] and not packet["stable_background"]["items"]
         for policy in ("current_only", "no_history", "uncertain"):
-            value.ctx.memory_turn = replace(value.ctx.memory_turn, read_policy=policy)
+            set_memory_turn(value.ctx, replace(memory_turn(value.ctx), read_policy=policy))
             assert await check_asset_read(value.ctx, "assets.describe", {"asset_id": value.current.id}) is None
             assert await check_asset_read(value.ctx, "assets.read", {"asset_id": value.current.id}) is None
-            assert not permits(value.ctx.memory_turn, "assets")
+            assert not permits(memory_turn(value.ctx), "assets")
             assert await check_asset_read(value.ctx, "assets.list", {"asset_ids": [value.current.id]})
             for invalid in (value.old.id, value.library.id, value.foreign.id):
                 assert await check_asset_read(value.ctx, "assets.describe", {"asset_id": invalid})
@@ -230,6 +232,6 @@ async def test_new_input_revokes_the_previous_turns_cached_attachment_capability
         value.ctx, value.lease, value.answer = await user_input(value.ctx, [value.library.id])
         assert await check_asset_read(previous_ctx, "assets.describe", {"asset_id": value.current.id})
         async with get_db_session() as db:
-            assert await current_input_assets(db, previous_ctx.memory_turn) == ()
+            assert await current_input_assets(db, memory_turn(previous_ctx)) == ()
     finally:
         await value.lease.release(session_status="idle")

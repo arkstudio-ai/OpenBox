@@ -20,7 +20,7 @@ def deferred_tools(tools, load):
     def wrap(tool_id, info):
         async def execute(args, ctx):
             nonlocal resolved
-            if ctx._activate_tool_catalog is None:
+            if ctx.exposure.activate_catalog is None:
                 return ToolResult(title="Capability discovery unavailable",
                     output="The current step cannot safely activate its directory.",
                     metadata={"blocked": True})
@@ -33,7 +33,7 @@ def deferred_tools(tools, load):
                 return ToolResult(title="Capability directory unavailable",
                     output="The capability directory could not be read. This does not mean the requested capability is absent.",
                     metadata={"blocked": True, "error_code": "catalogue_unavailable"})
-            await ctx._activate_tool_catalog(resolved, ctx)
+            await ctx.exposure.activate_catalog(resolved, ctx)
             selected = resolved.tools.get(tool_id)
             if selected is None:
                 return ToolResult(title="Capability unavailable",
@@ -42,12 +42,14 @@ def deferred_tools(tools, load):
             return await selected.execute(args, ctx)
 
         description = info.description
-        if tool_id in {"skill", "skill_search"}:
-            from agent.tools.catalogue_sources import tool_catalog
-            catalog = tool_catalog("skill")
-            if catalog is not None:
+        from agent.tools.catalogue_sources import catalogues_with
+        # The catalogue that binds this tool describes it before its directory is read.
+        for catalog in catalogues_with("deferred_description"):
+            if tool_id in getattr(catalog, "tool_ids", ()):
                 description = catalog.deferred_description(tool_id)
+                break
         return replace(info, execute=execute, description=description)
 
-    return {name: wrap(name, info) if name in {"capability_search", "skill_search", "skill"}
+    # The tools that read the step's directory (ToolInfo.exposure) wait for it.
+    return {name: wrap(name, info) if getattr(info, "exposure", "default") in {"discovery", "loader"}
             else info for name, info in tools.items()}

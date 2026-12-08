@@ -185,7 +185,7 @@ async def test_long_provider_snippets_keep_every_citation_and_a_complete_operato
     assert result.metadata["results"][0]["snippet"].endswith("ARCHIVED_TAIL")
     archive, = tmp_path.iterdir()
     from agent.tools.result_metadata import persisted_tool_metadata
-    persisted = persisted_tool_metadata(result.metadata)
+    persisted = persisted_tool_metadata(result.metadata, web_search.web_search_tool)
     assert archive.name not in result.output
     assert persisted == {"truncated": True, "tool_output_archive": archive.name}
     source = json.loads(archive.read_text())
@@ -284,7 +284,7 @@ async def test_grouped_search_bounds_total_and_archives_every_provider_row(monke
     state = ctx.step_state("web_search.sources", web_search._StepSources)
     assert set(state.shown) == {line.removeprefix("   URL: ") for line in result.output.splitlines() if line.startswith("   URL: ")}
     assert len(state.shown) == state.returned < 20
-    receipt = persisted_tool_metadata(result.metadata)["tool_output_archive"]
+    receipt = persisted_tool_metadata(result.metadata, web_search.web_search_tool)["tool_output_archive"]
     archived = json.loads((tmp_path / receipt).read_text())
     assert archived == [dict(query=p.query, provider=p.provider, results=p.rows, answer=p.answer) for p in pages.values()]
 

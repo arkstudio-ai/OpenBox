@@ -1,4 +1,31 @@
 """Read capability shared by legacy tools and the bounded packet adapters."""
+from agent.extensions import plugin_state, set_plugin_state
+
+#: The turn's read scope (memory.packet.TurnContext) and its read budget
+#: (memory.packet.ReadBudget), kept in the step's ToolContext plugin state.
+#: Memory's context contribution binds them to the original user turn
+#: (memory.turn_context); tool arguments never do.
+TURN_KEY = "memory.turn"
+READ_BUDGET_KEY = "memory.read_budget"
+
+
+def memory_turn(ctx):
+    """The turn's read scope bound to ``ctx``; None when no recall bound one."""
+    return plugin_state(ctx, TURN_KEY)
+
+
+def set_memory_turn(ctx, turn) -> None:
+    set_plugin_state(ctx, TURN_KEY, turn)
+
+
+def memory_read_budget(ctx):
+    """The turn's read budget bound to ``ctx``; None when no recall bound one."""
+    return plugin_state(ctx, READ_BUDGET_KEY)
+
+
+def set_memory_read_budget(ctx, budget) -> None:
+    set_plugin_state(ctx, READ_BUDGET_KEY, budget)
+
 
 # How much each policy lets a turn read (permits below). no_history keeps live
 # task state and documents_only uploaded documents: neither covers the other.
@@ -40,7 +67,7 @@ def check(ctx, kind, *, consume=False, asset_ids=()):
     from core.config import get_config
     if not get_config().memory.enabled("semantic_recall", ctx.user_id):
         return None
-    turn = getattr(ctx, "memory_turn", None)
+    turn = memory_turn(ctx)
     if not permits(turn, kind, asset_ids=asset_ids):
         denied = {"status": "restricted", "items": [], "reason": "turn_read_scope"}
         if getattr(turn, "deferred_read", False) and getattr(turn, "read_policy", None) == "uncertain":
@@ -53,7 +80,7 @@ def check(ctx, kind, *, consume=False, asset_ids=()):
                 "exists; never create, submit or answer anything on that basis."))
         return denied
     if consume and kind != "task_state":
-        budget = getattr(ctx, "memory_read_budget", None)
+        budget = memory_read_budget(ctx)
         if budget is None or budget.batches and not budget.legacy_reads or budget.legacy_reads >= 2:
             return {"status": "budget_exhausted", "items": [], "reason": "turn_read_budget"}
         budget.batches = 1
@@ -131,7 +158,7 @@ async def check_asset_read(ctx, operation, arguments):
         return denied
     if result := check(ctx, operation, asset_ids=ids):
         return result
-    turn = getattr(ctx, "memory_turn", None)
+    turn = memory_turn(ctx)
     if permits(turn, "assets"):
         return None
     if (turn.user_id, turn.workspace_id, turn.session_id) != (ctx.user_id, ctx.workspace_id, ctx.session_id):

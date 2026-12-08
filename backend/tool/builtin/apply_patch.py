@@ -4,8 +4,9 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, Field
 
-from agent.execution_space import file_modification_time, remove_file
+from agent.execution_space import PathTarget, file_modification_time, remove_file
 
+from tool.framework.permission_subjects import PermissionSubjects
 from tool.framework.tool import ToolResult, ToolContext, define_tool
 
 
@@ -261,10 +262,25 @@ Important:
 - You must prefix new lines with `+` even when creating a new file
 - For updates, copy context and - lines exactly from the file and include enough of them to locate the change uniquely"""
 
+
+def patch_targets(args: dict) -> list[PathTarget]:
+    """Every file the patch adds, updates or deletes; added and deleted ones may be missing."""
+    return [PathTarget(path=op["path"], allow_missing=op["type"] in {"add", "delete"})
+            for op in parse_patch(args.get("patch", ""))]
+
+
+PATCH_SUBJECTS = PermissionSubjects(
+    targets=lambda args, workdir: [target.path for target in patch_targets(args)],
+    permission="edit",
+    paths=lambda args, ctx: [PathTarget(path=ctx.resolve_file_path(target.path), allow_missing=target.allow_missing)
+                             for target in patch_targets(args)],
+)
+
 apply_patch_tool = define_tool(
     "apply_patch",
     execution_service="files",
     description=APPLY_PATCH_DESCRIPTION,
     parameters=ApplyPatchArgs,
     execute=execute,
+    permission_subjects=PATCH_SUBJECTS,
 )

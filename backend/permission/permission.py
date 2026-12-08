@@ -37,10 +37,13 @@ class PermissionRequest(BaseModel):
     created_at: str = ""
     expires_at: str | None = None
     assistant: dict | None = None
-    # The project an "always" reply is granted in. Server-side only: it is left
-    # out of the card and of the assistant's frozen request, and carried
-    # between workers explicitly (``ask`` stores it with the request in Redis).
+    # Where an "always" reply is granted: the project and the kind of execution
+    # space (agent.execution_space.execution_space_kind). Server-side only: left
+    # out of the card and of the assistant's frozen request (its binding keeps
+    # them), and carried between workers explicitly (``ask`` stores them with
+    # the request in Redis).
     project_id: str | None = Field(default=None, exclude=True)
+    execution_space_kind: str | None = Field(default=None, exclude=True)
 
 
 Ruleset = list[Rule]
@@ -58,11 +61,11 @@ class PendingPermission:
 
 # State
 _pending: dict[str, PendingPermission] = {}
-# Remembered "always" replies. A grant belongs to the project it was given in.
-# Rows stored before grants carried a project, and grants asked without one,
-# stay account-wide and are still honoured everywhere (compatibility).
-_approved: dict[str, Ruleset] = {}  # user_id -> account-wide rules
-_project_approved: dict[tuple[str, str], Ruleset] = {}  # (user_id, project_id) -> rules
+# Remembered "always" replies by (user_id, project_id, execution_space_kind).
+# A grant answers asks in its project and kind of execution space; an unset
+# part matches any. Rows stored before grants carried a project or a kind keep
+# them unset and are still honoured as they were (compatibility).
+_approved: dict[tuple[str, str | None, str | None], Ruleset] = {}
 _loaded_users: set[str] = set()
 
 
@@ -109,19 +112,18 @@ def _trace_rule(session_id: str, user_id: str, permission: str, pattern: str,
     }, saved=context)
 
 
-def _get_user_approved(user_id: str, project_id: str | None = None) -> Ruleset:
-    """The grants a user gave in one project, or account-wide without one (created empty if needed)."""
-    if project_id:
-        return _project_approved.setdefault((user_id, project_id), [])
-    return _approved.setdefault(user_id, [])
+def _get_user_approved(user_id: str, project_id: str | None = None,
+                       execution_space_kind: str | None = None) -> Ruleset:
+    """The grants a user gave with exactly this scope (created empty if needed)."""
+    return _approved.setdefault((user_id, project_id or None, execution_space_kind or None), [])
 
 
-def _rules_for(user_id: str, project_id: str | None) -> Ruleset:
-    """The grants that answer an ask in this project: account-wide ones, then the project's own."""
-    rules = list(_get_user_approved(user_id))
-    if project_id:
-        rules.extend(_get_user_approved(user_id, project_id))
-    return rules
+def _rules_for(user_id: str, project_id: str | None, execution_space_kind: str | None) -> Ruleset:
+    """The grants that answer an ask in this project and kind, broadest scope first."""
+    project_id, execution_space_kind = project_id or None, execution_space_kind or None
+    scopes = dict.fromkeys([(None, None), (None, execution_space_kind),
+                            (project_id, None), (project_id, execution_space_kind)])
+    return [rule for project, kind in scopes for rule in _approved.get((user_id, project, kind), ())]
 
 
 def _use_db() -> bool:
@@ -143,7 +145,7 @@ async def load_persisted_rules(user_id: str = "default") -> None:
             repo = PgPermissionRepo()
             rows = await repo.list_rules(user_id)
             for row in rows:
-                _get_user_approved(user_id, row.get("project_id")).append(Rule(
+                _get_user_approved(user_id, row.get("project_id"), row.get("execution_space_kind")).append(Rule(
                     permission=row["permission"],
                     pattern=row.get("pattern") or "*",
                     action=row.get("action") or "allow",
@@ -155,7 +157,8 @@ async def load_persisted_rules(user_id: str = "default") -> None:
             data = await storage.read(["permissions", user_id])
             if data and isinstance(data, list):
                 for item in data:
-                    _get_user_approved(user_id, item.get("project_id")).append(Rule.model_validate(item))
+                    _get_user_approved(user_id, item.get("project_id"),
+                                       item.get("execution_space_kind")).append(Rule.model_validate(item))
                 log.info(f"Loaded {len(data)} persisted permission rules from FS")
     except Exception as e:
         log.warning(f"Failed to load persisted permissions: {e}")
@@ -166,22 +169,25 @@ async def _persist_rule(
     rule: Rule,
     *,
     project_id: str | None = None,
+    execution_space_kind: str | None = None,
     raise_on_error: bool = False,
 ) -> bool:
-    """Persist a single permission rule to DB/FS, for one project when given."""
+    """Persist a single permission rule to DB/FS, for one project and kind of execution space when given."""
     try:
         if _use_db():
             from db.repository.permission_repo import PgPermissionRepo
             repo = PgPermissionRepo()
             await repo.create_rule(
                 user_id=user_id, id=generate_id(), project_id=project_id or None,
+                execution_space_kind=execution_space_kind or None,
                 permission=rule.permission, pattern=rule.pattern, action=rule.action,
             )
         else:
             from storage import storage
             existing = await storage.read(["permissions", user_id]) or []
             existing.append({"permission": rule.permission, "pattern": rule.pattern, "action": rule.action,
-                             **({"project_id": project_id} if project_id else {})})
+                             **({"project_id": project_id} if project_id else {}),
+                             **({"execution_space_kind": execution_space_kind} if execution_space_kind else {})})
             await storage.write(["permissions", user_id], existing)
         return True
     except Exception as e:
@@ -191,17 +197,18 @@ async def _persist_rule(
         return False
 
 
-def _cache_rule(user_id: str, rule: Rule, project_id: str | None = None) -> None:
+def _cache_rule(user_id: str, rule: Rule, project_id: str | None = None,
+                execution_space_kind: str | None = None) -> None:
     """Merge one persisted grant into this worker without duplicating it."""
-    user_rules = _get_user_approved(user_id, project_id)
+    user_rules = _get_user_approved(user_id, project_id, execution_space_kind)
     if not any(existing == rule for existing in user_rules):
         user_rules.append(rule)
 
 
-def _reply_project(data: dict[str, Any]) -> str | None:
-    """The project a reply's grants belong to; none means account-wide."""
-    project_id = data.get("project_id")
-    return project_id if isinstance(project_id, str) and project_id else None
+def _reply_scope(data: dict[str, Any]) -> tuple[str | None, str | None]:
+    """The project and execution-space kind a reply's grants belong to; an unset part matches any."""
+    return tuple(value if isinstance(value, str) and value else None
+                 for value in (data.get("project_id"), data.get("execution_space_kind")))
 
 
 def _rules_from_reply(data: dict[str, Any]) -> list[Rule]:
@@ -228,8 +235,9 @@ def _apply_reply_data(pending: PendingPermission, data: dict[str, Any]) -> None:
     pending.result = action if action in {"once", "always", "reject"} else None
     pending.error_message = data.get("message")
     if pending.result == "always":
+        request = pending.request
         for rule in _rules_from_reply(data):
-            _cache_rule(pending.request.user_id, rule, pending.request.project_id)
+            _cache_rule(request.user_id, rule, request.project_id, request.execution_space_kind)
 
 
 def _resolve_related_pending(pending: PendingPermission) -> None:
@@ -237,7 +245,6 @@ def _resolve_related_pending(pending: PendingPermission) -> None:
     action = pending.result
     if action not in {"always", "reject"}:
         return
-    user_rules = _rules_for(pending.request.user_id, pending.request.project_id)
     for request_id, other in list(_pending.items()):
         if request_id == pending.request.id:
             continue
@@ -251,6 +258,9 @@ def _resolve_related_pending(pending: PendingPermission) -> None:
         ):
             continue
         if action == "always":
+            # Each waiting request is answered by the grants of its own scope.
+            user_rules = _rules_for(other.request.user_id, other.request.project_id,
+                                    other.request.execution_space_kind)
             all_ok = all(
                 evaluate(other.request.tool, pattern, user_rules).action == "allow"
                 for pattern in other.request.patterns
@@ -268,18 +278,19 @@ async def _record_always_grant(
     user_id: str,
     request: PermissionRequest,
 ) -> list[Rule]:
-    """Durably record an always reply, for the request's project, before acknowledging it to any worker."""
+    """Durably record an always reply, for the request's scope, before acknowledging it to any worker."""
     await load_persisted_rules(user_id)
     rules = [
         Rule(permission=request.tool, pattern=pattern, action="allow")
         for pattern in request.always
     ]
-    existing = _get_user_approved(user_id, request.project_id)
+    scope = request.project_id, request.execution_space_kind
+    existing = _get_user_approved(user_id, *scope)
     for rule in rules:
         if any(current == rule for current in existing):
             continue
-        await _persist_rule(user_id, rule, project_id=request.project_id, raise_on_error=True)
-        _cache_rule(user_id, rule, request.project_id)
+        await _persist_rule(user_id, rule, project_id=scope[0], execution_space_kind=scope[1], raise_on_error=True)
+        _cache_rule(user_id, rule, *scope)
     return rules
 
 
@@ -339,14 +350,15 @@ class PermissionPlanes:
 CataloguePermissions = PermissionPlanes | Ruleset | None
 
 
-EDIT_TOOLS = ["edit", "write", "patch", "multiedit", "apply_patch"]
+def disabled_tools(tools: list[str], ruleset: Ruleset, permissions: dict[str, str] | None = None) -> set[str]:
+    """Find tools that are denied by rules.
 
-
-def disabled_tools(tools: list[str], ruleset: Ruleset) -> set[str]:
-    """Find tools that are denied by rules."""
+    ``permissions`` names the permission a tool's rules use when it is not the
+    tool's id (the editing tools share ``edit``: ``PermissionSubjects.whole_tool``).
+    """
     result = set()
     for tool in tools:
-        permission = "edit" if tool in EDIT_TOOLS else tool
+        permission = (permissions or {}).get(tool, tool)
         for rule in reversed(ruleset):
             if wildcard_match(permission, rule.permission):
                 if rule.pattern == "*" and rule.action == "deny":
@@ -517,12 +529,14 @@ async def ask(
     user_id: str = "default",
     allow_prompt: bool = True,
     project_id: str | None = None,
+    execution_space_kind: str | None = None,
 ) -> None:
     """Check permission and block until authorized if needed.
 
     ``always`` is what an "always" reply remembers (the asked patterns when
-    None, nothing when empty). ``project_id`` is the project it is remembered
-    for, and the project whose grants may answer this ask.
+    None, nothing when empty). ``project_id`` and ``execution_space_kind``
+    are the scope it is remembered for, and the scope whose grants may
+    answer this ask.
 
     Raises:
         PermissionDeniedError: If denied by rule
@@ -534,7 +548,7 @@ async def ask(
     if metadata is None:
         metadata = {}
 
-    user_rules = _rules_for(user_id, project_id)
+    user_rules = _rules_for(user_id, project_id, execution_space_kind)
     planes = PermissionPlanes(config_rules or [], guard_rules or [], tuple(authority_rulesets or ()),
                               tuple(authority_guard_rulesets or ()))
 
@@ -581,6 +595,7 @@ async def ask(
         created_at=created_at.isoformat(),
         expires_at=(created_at + timedelta(seconds=PERMISSION_REQUEST_TTL_SECONDS)).isoformat(),
         project_id=project_id or None,
+        execution_space_kind=execution_space_kind or None,
     )
 
     # A bound request comes back with the expiry frozen in its durable event
@@ -599,7 +614,7 @@ async def ask(
                 f"perm_req:{request_id}",
                 PERMISSION_REQUEST_TTL_SECONDS,
                 json.dumps({**request.model_dump(), "project_id": request.project_id,
-                            "trace_context": trace}),
+                            "execution_space_kind": request.execution_space_kind, "trace_context": trace}),
             )
         except Exception as e:
             log.warning(f"Failed to store permission request in Redis: {e}")
@@ -751,6 +766,7 @@ async def reply(
         "user_id": user_id,
         "session_id": request.session_id,
         "project_id": request.project_id,
+        "execution_space_kind": request.execution_space_kind,
         "granted_rules": [rule.model_dump() for rule in granted_rules],
     }
     reply_payload = json.dumps(reply_data)
@@ -810,6 +826,7 @@ async def reply(
         "session_id": request.session_id,
         "action": action,
         "project_id": request.project_id,
+        "execution_space_kind": request.execution_space_kind,
         "granted_rules": reply_data["granted_rules"],
     })
 
@@ -821,7 +838,7 @@ def _sync_grants_from_bus(event: dict[str, Any]) -> None:
     if not isinstance(user_id, str) or not user_id:
         return
     for rule in _rules_from_reply(data):
-        _cache_rule(user_id, rule, _reply_project(data))
+        _cache_rule(user_id, rule, *_reply_scope(data))
 
 
 bus.subscribe(PERMISSION_REPLIED, _sync_grants_from_bus)

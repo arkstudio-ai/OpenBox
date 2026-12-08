@@ -121,6 +121,8 @@ def _previous_head_fixture(database_path: Path) -> None:
                               ("ix_user_memories_ttl", "ttl")):
             connection.exec_driver_sql(f"CREATE INDEX {name} ON user_memories({columns})")
         connection.exec_driver_sql("CREATE TABLE projects (id VARCHAR(64) PRIMARY KEY)")
+        # Created by the initial migration; the execution-space grant scope adds a column.
+        connection.exec_driver_sql("CREATE TABLE permission_rules (id VARCHAR(64) PRIMARY KEY)")
         # kind and is_deleted predate PREVIOUS_HEAD; the assistant migration
         # indexes them. workspace_id is added later in the chain.
         connection.exec_driver_sql(

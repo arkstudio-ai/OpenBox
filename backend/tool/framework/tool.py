@@ -4,43 +4,21 @@ from __future__ import annotations
 import asyncio
 import time
 import posixpath
-from dataclasses import InitVar, dataclass, field
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Awaitable, Literal
 
 from pydantic import BaseModel, Field
 
-from agent.extensions import (
-    ToolCall, admit_tool_call, check_tool_guards, claim_staged_call, plugin_state, run_tool_call,
-    set_plugin_state,
-)
+from agent.extensions import ToolCall, admit_tool_call, check_tool_guards, claim_staged_call, run_tool_call
 from core.log import create_logger
+
+from tool.framework.permission_subjects import PermissionSubjects, require_declared
+from tool.framework.step_exposure import StepExposure
 
 if TYPE_CHECKING:
     from permission.permission import CataloguePermissions
 
 log = create_logger("tool")
-
-#: Product fields kept in ``ToolContext._plugin_state`` (agent.extensions.plugin_state),
-#: not in kernel fields: name -> (plugin state key, default). Reading or assigning
-#: the attribute, the constructor keyword and ``dataclasses.replace`` work as they
-#: did when each was a field, and ``copy.copy`` keeps the same separation.
-PLUGIN_FIELDS: dict[str, tuple[str, Any]] = {
-    # Original session for cron jobs (cron tool uses this).
-    "origin_session_id": ("cron.origin_session_id", ""),
-    # App submission or the same render resumed by the backend.
-    "guided_video_render": ("video.guided_render", False),
-    # Also applies to subsequent edits in this conversation.
-    "production_output_language": ("video.output_language", ""),
-    # Ephemeral source projection; only the main loop binds it into the exact
-    # model.requested checkpoint. Never populated from model/tool metadata.
-    "_assistant_context": ("assistant.context", None),
-    # Bound by the loop to the original user turn, never by tool arguments.
-    "memory_turn": ("memory.turn", None),
-    "memory_read_budget": ("memory.read_budget", None),
-    # Directors explicitly mark constituent media that are only inputs to a later deliverable.
-    "transient_output": ("media.transient_output", False),
-}
-_UNSET: Any = object()
 
 
 class DelegatedToolArguments(BaseModel):
@@ -78,7 +56,6 @@ class ToolResult(BaseModel):
 class ToolContext:
     """Context passed to tool execution functions."""
     session_id: str = ""
-    origin_session_id: InitVar[str] = _UNSET  # PLUGIN_FIELDS
     user_id: str = ""
     workspace_id: str = ""
     timezone: str | None = None
@@ -93,8 +70,6 @@ class ToolContext:
     # compaction. In-memory budgets must not reset with every assistant message.
     run_id: str = ""
     run_generation: int = 0
-    guided_video_render: InitVar[bool] = _UNSET  # PLUGIN_FIELDS
-    production_output_language: InitVar[str] = _UNSET  # PLUGIN_FIELDS
     agent_id: str = ""
     # Bound by the loop for attribution, never accepted from tool arguments.
     model_id: str = ""
@@ -120,9 +95,6 @@ class ToolContext:
     _step_tool_binding: Any = None
     # Copied call contexts share only their step's namespaced read/search state.
     _step_state: dict[tuple[str, object], Any] = field(default_factory=dict, repr=False, kw_only=True)
-    _assistant_context: InitVar[dict[str, Any] | None] = _UNSET  # PLUGIN_FIELDS
-    memory_turn: InitVar[Any] = _UNSET  # PLUGIN_FIELDS
-    memory_read_budget: InitVar[Any] = _UNSET  # PLUGIN_FIELDS
     # Actual image bytes retained in this provider request, independent of
     # optional trajectory recording. Never supplied by the model or tool args.
     _resource_image_inputs: dict[str, dict] | None = None
@@ -144,61 +116,18 @@ class ToolContext:
     # Optional combined callback: it MUST check both the question execution
     # and exact Agent Driver lease from fresh SQL, never a cached decision.
     _assert_all_current: Any = None
-    # Portable capability discovery. The catalogue has already passed the
-    # agent allowlist and whole-tool permission filter. Only the reviewed
-    # capability_search implementation invokes the typed commit callback;
-    # ordinary ToolResult metadata is never interpreted as a capability grant.
-    _capability_catalog: Any = None
-    _capability_discovery_ids: frozenset[str] | None = None
-    _commit_tool_reveal: Any = None
-    # Resolves a previously deferred directory only inside a real discovery
-    # call. It may update discovery, never this response's executable tools.
-    _activate_tool_catalog: Any = None
-    _capability_search_calls: int = 0
-    _capability_revealed_ids: set[str] = field(default_factory=set)
-    _capability_result_chars: int = 0
-    # Request-scoped hard limits copied from ToolExposureConfig.  Keeping
-    # these on the context makes the discovery tool pure with respect to
-    # global config reloads: one step observes one immutable budget snapshot.
-    _capability_max_search_calls: int = 2
-    _capability_max_reveals: int = 5
-    _capability_max_result_chars: int = 2_000
+    # The step's capability discovery: its catalogue, frontier, counters,
+    # reveal callbacks and native plan (tool/framework/step_exposure.py).
+    exposure: StepExposure = field(default_factory=StepExposure, kw_only=True)
     # Versioned, JSON-safe effective authority that Task persists on a child
     # descriptor.  It is built by the loop after tool resolution and includes
     # every inherited must-pass permission plane.
     _subagent_authority_snapshot: dict[str, Any] | None = None
-    # Provider-native discovery is populated only after endpoint/model/account
-    # binding and catalogue gates pass.  The portable slot remains resident in
-    # the logical catalogue but is removed from the native provider wire.
-    _native_tool_plan: Any = None
-    _native_portable_tools: Any = None
-    _native_portable_system: Any = None
-    _native_binding: Any = None
-    _native_capability_key: Any = None
-    _native_record_capability: Any = None
-    _native_reveal_ttl_seconds: int = 1_800
-    _native_max_persisted_reveals: int = 8
-    transient_output: InitVar[bool] = _UNSET  # PLUGIN_FIELDS
     # The projected Messages the provider received in this step (after the
     # compaction replacement, memory read policy and assistant projection).
     # Bound by the loop, read-only for tools: the Skill loader uses it to tell
     # whether an unchanged body is still in context. None outside the loop.
     _history_view: Any = field(default=None, repr=False)
-
-    def __post_init__(self, origin_session_id, guided_video_render, production_output_language,
-                      _assistant_context, memory_turn, memory_read_budget, transient_output) -> None:
-        values = {"origin_session_id": origin_session_id, "guided_video_render": guided_video_render,
-                  "production_output_language": production_output_language,
-                  "_assistant_context": _assistant_context, "memory_turn": memory_turn,
-                  "memory_read_budget": memory_read_budget, "transient_output": transient_output}
-        for name, (key, default) in PLUGIN_FIELDS.items():
-            value = values[name]
-            if value is _UNSET:
-                continue
-            # A default for a key never set adds nothing (dataclasses.replace passes every field).
-            if key not in self._plugin_state and type(value) is type(default) and value == default:
-                continue
-            set_plugin_state(self, key, value)
 
     def step_state[T](self, namespace: object, factory: Callable[[], T]) -> T:
         key = (self.message_id, namespace)
@@ -278,23 +207,12 @@ class ToolContext:
         return candidate
 
 
-def _plugin_field(name: str, key: str, default: Any) -> property:
-    def get(self):
-        return plugin_state(self, key, default)
-
-    def set(self, value):
-        set_plugin_state(self, key, value)
-
-    return property(get, set, doc=f"``{name}``, kept in the plugin state slot {key!r}.")
-
-
-for _name, (_key, _default) in PLUGIN_FIELDS.items():
-    setattr(ToolContext, _name, _plugin_field(_name, _key, _default))
-del _name, _key, _default
-
-
 SandboxRequirement = bool | Callable[[dict], bool]
 BatchCheck = Callable[[tuple[tuple[str, Any], ...]], ToolResult | None]
+#: Result metadata a ``BatchCheck`` refusal carries (the image batch limit).
+BATCH_CHECK_METADATA = frozenset({"max_batch_calls", "requested_calls"})
+Interaction = Literal["none", "question", "approval"]
+Exposure = Literal["default", "resident", "discovery", "loader"]
 
 
 def needs_sandbox(requirement: SandboxRequirement, arguments) -> bool:
@@ -344,9 +262,6 @@ class ToolInfo:
     # None preserves legacy Batch availability, but runs the tool serially.
     # Only an explicit True enables the new scheduler's parallel execution.
     parallel_safe: bool | None = None
-    # Explicit permission for independent, serial children in a composite.
-    # This does not grant permission to overlap their paid side effects.
-    batch_serial_safe: bool = False
     body_timeout: Callable[[dict, ToolContext], float] | None = None
     # A JSON Schema to advertise verbatim instead of deriving one from
     # `parameters`. Needed for tools whose shape is only known at runtime —
@@ -377,6 +292,43 @@ class ToolInfo:
     model_invocable_names: frozenset[str] = frozenset()
     # A directly bound tool keeps its whole-response admission policy outside production assembly.
     check_batch: BatchCheck | None = None
+    # What the tool declares to the kernel, which never branches on its id.
+    # The subjects its permission rules match (tool/framework/permission_subjects.py);
+    # None matches every rule for the tool against "*". Required when the
+    # parameters name a path (PATH_ARGUMENTS).
+    permission_subjects: PermissionSubjects | None = None
+    # A call that asks the person something on its own card ("question") or
+    # for an approval ("approval") may run while another question waits. A
+    # callable decides from the call's arguments.
+    interaction: Interaction | Callable[[dict], Interaction] = "none"
+    # The tool's own keys of result metadata its persisted part keeps, beside
+    # the keys every part keeps (agent/tools/result_metadata.py).
+    persisted_metadata: frozenset[str] = frozenset()
+    # Dispatches child calls: each call gets a NestedToolRuntime, so every
+    # child is a durable call authorized like a direct one.
+    needs_nested_runtime: bool = False
+    # Drives a desktop's input: a physical desktop prepares the input
+    # (resource controls, an observation) before the call is approved.
+    desktop_input: bool = False
+    # How the exposure planner treats it (agent/tools/exposure.py). "resident":
+    # materialized for every agent allowed to call it. "discovery": resident,
+    # and it reads the step's directory, so a deferred step activates the
+    # directory when it is called. "loader": reads the directory, not resident.
+    exposure: Exposure = "default"
+    # May be named in the prompt's listing of tools to load: not the
+    # discovery tools, whose descriptions can carry sandbox Skill names.
+    listed: bool = True
+    # Tools whose definitions a call needs in the same request.
+    companions: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        require_declared(self.id, self.parameters, self.permission_subjects)
+
+
+def call_interaction(tool: ToolInfo | None, args: dict) -> Interaction:
+    """What a call of ``tool`` asks the person (``ToolInfo.interaction``); "none" for an unknown tool."""
+    interaction = getattr(tool, "interaction", "none")
+    return interaction(args) if callable(interaction) else interaction
 
 
 def validate_tool_arguments(tool_id, schema, args):
@@ -433,7 +385,6 @@ def define_tool(
     deferred_description: Callable[[CataloguePermissions, str | None], Awaitable[str | None]] | None = None,
     resident_prompt: Callable[[CataloguePermissions, str | None], Awaitable[str]] | None = None,
     parallel_safe: bool | None = None,
-    batch_serial_safe: bool = False,
     body_timeout: Callable[[dict, ToolContext], float] | None = None,
     interrupted_receipt: Callable[[dict, ToolContext, str], Awaitable[ToolResult | None]] | None = None,
     raw_schema: dict | None = None,
@@ -446,6 +397,14 @@ def define_tool(
     same_response_safe: bool = False,
     narrowable_output: bool = False,
     check_batch: BatchCheck | None = None,
+    permission_subjects: PermissionSubjects | None = None,
+    interaction: Interaction | Callable[[dict], Interaction] = "none",
+    persisted_metadata: frozenset[str] = frozenset(),
+    needs_nested_runtime: bool = False,
+    desktop_input: bool = False,
+    exposure: Exposure = "default",
+    listed: bool = True,
+    companions: frozenset[str] = frozenset(),
 ) -> ToolInfo:
     """A tool whose body receives its validated arguments.
 
@@ -522,7 +481,6 @@ def define_tool(
         deferred_description=deferred_description,
         resident_prompt=resident_prompt,
         parallel_safe=parallel_safe,
-        batch_serial_safe=batch_serial_safe,
         body_timeout=body_timeout,
         interrupted_receipt=interrupted_receipt,
         raw_schema=raw_schema,
@@ -535,6 +493,14 @@ def define_tool(
         same_response_safe=same_response_safe,
         narrowable_output=narrowable_output,
         check_batch=check_batch,
+        permission_subjects=permission_subjects,
+        interaction=interaction,
+        persisted_metadata=frozenset(persisted_metadata),
+        needs_nested_runtime=needs_nested_runtime,
+        desktop_input=desktop_input,
+        exposure=exposure,
+        listed=listed,
+        companions=frozenset(companions),
     )
 
 

@@ -251,7 +251,8 @@ def install_registry(monkeypatch, scripted: ScriptedTools) -> None:
             continue
         execute = define_tool(tool_id, description=info.description, parameters=info.parameters,
                               execute=scripted.body(tool_id), sandbox_required=info.sandbox_required,
-                              narrowable_output=info.narrowable_output).execute
+                              narrowable_output=info.narrowable_output,
+                              permission_subjects=info.permission_subjects).execute
         replaced[tool_id] = dataclasses.replace(info, execute=execute)
     monkeypatch.setattr(registry, "_tools", replaced)
 

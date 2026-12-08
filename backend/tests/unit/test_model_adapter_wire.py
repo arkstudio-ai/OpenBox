@@ -25,7 +25,9 @@ from pydantic import BaseModel, Field
 
 from agent.model import llm
 from agent.extensions import KernelExtensions, _NullCallWrapper, use
+from tool.framework.permission_subjects import PermissionSubjects
 from tool.tool import ToolInfo, ToolResult
+from tool.framework.step_exposure import StepExposure
 
 GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "model_adapter_wire.json"
 UPDATE = os.environ.get("OPENBOX_WIRE_UPDATE") == "1"
@@ -118,6 +120,9 @@ def _events(events: list[dict]) -> list:
 
 # -- Tools and messages -------------------------------------------------------
 
+_PATH_SUBJECTS = PermissionSubjects(targets=lambda args, workdir: [args.get("path", "")])
+
+
 class _ReadArgs(BaseModel):
     path: str = Field(description="file to read")
     limit: int | None = Field(default=None, description="line cap")
@@ -138,7 +143,8 @@ async def _run(_args, _ctx):
 
 def _tools() -> dict[str, ToolInfo]:
     return {
-        "read": ToolInfo(id="read", description="Read a file", parameters=_ReadArgs, execute=_run),
+        "read": ToolInfo(id="read", description="Read a file", parameters=_ReadArgs, execute=_run,
+                         permission_subjects=_PATH_SUBJECTS),
         "write": ToolInfo(id="write", description="Write a file", parameters=_WriteArgs, execute=_run,
                           source="custom"),
     }
@@ -489,16 +495,14 @@ def _native():
 
     def tool(tool_id):
         return ToolInfo(id=tool_id, description=f"describe {tool_id}", parameters=_ReadArgs, execute=_run,
-                        canonical_id=tool_id, provider_name=tool_id)
+                        canonical_id=tool_id, provider_name=tool_id, permission_subjects=_PATH_SUBJECTS)
 
     tools = {"capability_search": tool("capability_search"), "bash": tool("bash"), "read": tool("read")}
     plan = ExposurePlan(direct_ids=("bash", "capability_search"), deferred_ids=("read",),
                         discovery_ids=("read",), reasons={"bash": "resident", "capability_search": "resident"},
                         strategy="portable", schema_chars=0)
     native_plan = build_openai_responses_native_plan(build_eligible_catalog(tools), plan)
-    budget = SimpleNamespace(_capability_search_calls=0, _capability_revealed_ids=set(),
-                             _capability_result_chars=0, _capability_max_search_calls=2,
-                             _capability_max_reveals=5, _capability_max_result_chars=2_000)
+    budget = StepExposure()
     return tools, native_plan, budget
 
 
@@ -589,8 +593,7 @@ async def _run_facade(case: dict, monkeypatch) -> dict:
     else:
         inner = await _prepare_responses(case, monkeypatch)
     ctx = SimpleNamespace(session_id=None, user_id=None, message_id="m1", abort=None,
-                          _native_tool_plan=None, _native_portable_tools=None, _native_portable_system=None,
-                          _native_record_capability=None)
+                          exposure=StepExposure())
     wrapper = _Wrapper()
     registry = _registry(wrapper)
     # The meter the facade called directly before billing became a plugin; the

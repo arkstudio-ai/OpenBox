@@ -15,6 +15,7 @@ from agent.driver import LeaseLostError
 from agent.extensions import stops_tool_call
 from question.runtime import RunRevoked
 from tool.framework.tool import ToolResult, ToolContext, define_tool
+from tool.framework.permission_subjects import PermissionSubjects
 
 _MAX_BYTES = 10 * 1024 * 1024
 _IMAGE_MIMES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
@@ -113,4 +114,7 @@ view_image_tool = define_tool(
     description=VIEW_IMAGE_DESCRIPTION,
     parameters=ViewImageArgs,
     execute=execute,
+    # Its own permission name: an operator rule may name image paths; the read rules do not apply.
+    permission_subjects=PermissionSubjects(targets=lambda args, workdir: [str(args.get("file_path") or "*")]),
+    persisted_metadata=frozenset({"observation_complete", "asset_id"}),
 )

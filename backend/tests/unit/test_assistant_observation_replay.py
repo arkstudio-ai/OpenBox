@@ -18,6 +18,7 @@ from db.models.session import Session
 from db.models.user import User
 from db.models.workspace import WorkspaceMember
 from memory.packet import ReadBudget, TurnContext
+from memory.read_contract import memory_turn, set_memory_read_budget, set_memory_turn
 from session.session import create_session
 from tests.unit.assistant_helpers import projected_request
 from tests.unit.test_assistant_assets import asset_for
@@ -61,9 +62,9 @@ async def semantic_turn(monkeypatch):
     identity, other, projects, config = await seed(monkeypatch)
     config.memory.semantic_recall = True
     ctx, lease, message = await start(identity)
-    ctx.memory_turn = TurnContext(user_id=ctx.user_id, workspace_id=ctx.workspace_id,
-        session_id=ctx.session_id, query="Use the requested evidence", entry="assistant", read_policy="allowed")
-    ctx.memory_read_budget = ReadBudget()
+    set_memory_turn(ctx, TurnContext(user_id=ctx.user_id, workspace_id=ctx.workspace_id,
+        session_id=ctx.session_id, query="Use the requested evidence", entry="assistant", read_policy="allowed"))
+    set_memory_read_budget(ctx, ReadBudget())
     return ctx, lease, identity, other, projects
 
 
@@ -116,8 +117,8 @@ async def test_changed_asset_evidence_cannot_reenter_provider_input(monkeypatch,
             elif change == "source_session": row.session_id = None
             elif change == "project_deleted": (await db.get(Project, projects[0])).is_deleted = True
             elif change == "project_owner": (await db.get(Project, projects[0])).user_id = other
-            elif change == "turn_project": ctx.memory_turn = replace(ctx.memory_turn, project_id=projects[0])
-            elif change == "turn_all_projects": ctx.memory_turn = replace(ctx.memory_turn, include_all_projects=True)
+            elif change == "turn_project": set_memory_turn(ctx, replace(memory_turn(ctx), project_id=projects[0]))
+            elif change == "turn_all_projects": set_memory_turn(ctx, replace(memory_turn(ctx), include_all_projects=True))
         _, wire = await projected_request(ctx)
         serialized = json.dumps(wire)
         assert IMAGE_TEXT not in serialized and "fresh_read_required" in serialized
@@ -135,7 +136,7 @@ async def test_asset_observation_refuses_lost_reader_authority(monkeypatch, visi
         async with get_db_session() as db:
             if change == "membership": (await db.get(WorkspaceMember, (ctx.workspace_id, ctx.user_id))).status = "removed"
             elif change == "main_deleted": (await db.get(Session, ctx.session_id)).is_deleted = True
-            else: ctx.memory_turn = replace(ctx.memory_turn, session_id="another-session")
+            else: set_memory_turn(ctx, replace(memory_turn(ctx), session_id="another-session"))
         assert not await current_observation(part.model_dump(), ctx)
         assert len(vision.calls) == len(vision.reads) == 1
     finally:
@@ -154,7 +155,7 @@ async def test_changes_during_inspection_are_rejected_before_the_first_projectio
                 if change == "object": row.oss_key += "-replaced"
                 elif change == "description": row.description = "User correction during inspection"
                 elif change == "deleted": row.is_deleted = True
-                else: ctx.memory_turn = replace(ctx.memory_turn, project_id=projects[0])
+                else: set_memory_turn(ctx, replace(memory_turn(ctx), project_id=projects[0]))
 
         vision.before_finish = mutate
         with pytest.raises(AssistantError):
@@ -169,7 +170,7 @@ async def test_asset_scope_cannot_widen_and_legacy_outputs_cannot_invent_a_snaps
     try:
         own_project = await asset_for(ctx.user_id, ctx.workspace_id, mime="image/png", project_id=projects[0])
         another_project = await asset_for(ctx.user_id, ctx.workspace_id, mime="image/png", project_id=projects[1])
-        ctx.memory_turn = replace(ctx.memory_turn, project_id=projects[0])
+        set_memory_turn(ctx, replace(memory_turn(ctx), project_id=projects[0]))
         with pytest.raises(AssistantError):
             await describe(ctx, asset_id=another_project.id, question="What is visible?")
         assert not vision.calls and not vision.reads

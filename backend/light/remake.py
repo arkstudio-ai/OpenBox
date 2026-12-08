@@ -15,6 +15,7 @@ from difflib import SequenceMatcher
 
 from sqlalchemy import or_, select
 
+from assets.exposure import set_transient_output
 from assets.service import owned_ready_query
 from core.log import create_logger
 from core.oss import get_oss
@@ -369,7 +370,8 @@ async def _job(
                        "The original request still needs to be verified.")
 
     if kind == "segment":
-        ctx = sub_request_context(ctx, transient_output=True)
+        ctx = sub_request_context(ctx)
+        set_transient_output(ctx, True)
         execute, args_type, deadline = video_production.execute_generate, video_production.VideoGenerateArgs, MAX_VIDEO_WAIT
     else:
         execute, args_type, deadline = video_compose.execute_compose, video_compose.VideoComposeArgs, MAX_COMPOSE_WAIT

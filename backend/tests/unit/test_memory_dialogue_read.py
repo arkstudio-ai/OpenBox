@@ -12,7 +12,7 @@ from memory import packet
 from memory.dialogue_read import DialogueReadEvaluator
 from memory.policy import MemoryAccessDenied
 from memory.providers.common import MemoryProviderError
-from memory.read_contract import permits
+from memory.read_contract import memory_read_budget, permits, set_memory_read_budget, set_memory_turn
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_memory_lazy_read import deferred, preparation_args
 from memory.tools import MemoryPrepareArgs, execute_memory_prepare
@@ -109,12 +109,14 @@ async def test_tool_uses_entry_identity_and_actual_dialogue_model(monkeypatch):
     forbid_provider(monkeypatch)
     turn = value["_turn"]
     ctx = ToolContext(user_id=turn.user_id, workspace_id=turn.workspace_id, session_id=turn.session_id,
-        memory_turn=turn, memory_read_budget=packet.ReadBudget(), model_id="test/dialogue")
+        model_id="test/dialogue")
+    set_memory_turn(ctx, turn)
+    set_memory_read_budget(ctx, packet.ReadBudget())
     result = await execute_memory_prepare(MemoryPrepareArgs(plan=plan(memory="skip")), ctx)
     assert json.loads(result.output)["status"] == "complete"
     assert json.loads(result.output)["operation"] == "read_only"
     assert json.loads(result.output)["state_changes"] == []
-    assert ctx.memory_read_budget.prepared["route"]["model_requested"] == "test/dialogue"
+    assert memory_read_budget(ctx).prepared["route"]["model_requested"] == "test/dialogue"
 
 
 async def test_evaluator_rejects_a_rewritten_original_input():

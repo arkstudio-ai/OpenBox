@@ -18,6 +18,7 @@ from tool.capability_search import (
     execute_capability_search,
 )
 from tool.tool import ToolContext, ToolInfo, ToolResult
+from tool.framework.step_exposure import StepExposure
 
 
 class Args(BaseModel):
@@ -47,9 +48,11 @@ def _ctx(catalogue, observed, *, discovery=None, available=(), refuse_over=None,
     return ToolContext(
         session_id="session_1", user_id="user_1", run_id="run_1", workspace_id="ws",
         available_tools=frozenset(available),
-        _capability_catalog=catalogue,
-        _capability_discovery_ids=frozenset(discovery if discovery is not None else catalogue.entries),
-        _commit_tool_reveal=commit,
+        exposure=StepExposure(
+            catalog=catalogue,
+            discovery_ids=frozenset(discovery if discovery is not None else catalogue.entries),
+            commit_reveal=commit,
+        ),
     )
 
 
@@ -67,7 +70,7 @@ async def test_several_names_are_fetched_in_one_call_one_line_each():
     assert "Already callable now: read" in result.output
     assert "secret_denied" not in result.output
     assert "1 of the requested names" in result.output
-    assert ctx._capability_revealed_ids == {"web_search", "cron", "web_fetch"}
+    assert ctx.exposure.revealed_ids == {"web_search", "cron", "web_fetch"}
     # Nothing becomes callable in this response.
     assert ctx.available_tools == frozenset({"read"})
 
@@ -92,7 +95,7 @@ async def test_the_step_reveal_limit_still_applies():
     catalogue = _catalogue("a1", "a2", "a3", "a4", "a5")
     observed = []
     ctx = _ctx(catalogue, observed)
-    ctx._capability_max_reveals = 2
+    ctx.exposure.max_reveals = 2
     result = await execute_capability_search(CapabilitySearchArgs(names=["a1", "a2", "a3"]), ctx)
     assert observed == [("a1", "a2")]
     assert "fetch limit is reached: a3" in result.output
@@ -163,7 +166,7 @@ async def test_only_a_budget_refusal_is_retried():
         raise ValueError("stale capability catalogue generation")
 
     ctx = _ctx(catalogue, [])
-    ctx._commit_tool_reveal = stale
+    ctx.exposure.commit_reveal = stale
     with pytest.raises(ValueError, match="stale"):
         await execute_capability_search(CapabilitySearchArgs(names=["a_tool", "b_tool"]), ctx)
     assert attempts == [("a_tool", "b_tool")]

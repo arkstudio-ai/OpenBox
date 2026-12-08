@@ -495,7 +495,7 @@ async def _chunked_summarize(
                 ctx = ToolContext(session_id=session_id, user_id=user_id, workspace_id=workspace_id,
                                   run_id=run_fence[1] if run_fence else "",
                                   run_generation=run_fence[2] if run_fence else 0)
-                ctx._native_tool_plan = prefix.native_plan
+                ctx.exposure.native_plan = prefix.native_plan
                 async with aclosing(_summary_stream(
                     spent=spent, abort=abort,
                     agent_def=None,
@@ -759,7 +759,7 @@ async def _stream_summary(
         workspace_id=workspace_id,
         message_id=attempt.assistant.id,
     )
-    ctx._native_tool_plan = prefix.native_plan
+    ctx.exposure.native_plan = prefix.native_plan
     attempt.request_context = ctx
     llm_error, finished = False, False
     if (await asyncio.to_thread(measure_request, model_id, messages, prefix,

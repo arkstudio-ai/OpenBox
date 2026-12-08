@@ -27,6 +27,7 @@ from agent.driver import LeaseLostError
 from core.log import create_logger
 from question.runtime import RunRevoked
 from tool.framework.tool import ToolContext, ToolResult, define_tool
+from image.tools import IMAGE_RESULT_METADATA
 
 log = create_logger("tool.image_to_pdf")
 
@@ -387,4 +388,5 @@ image_to_pdf_tool = define_tool(
     execute=execute,
     sandbox_required=False,
     discovery_hint="export an image (menu, poster) as a printable A4 PDF; 导出 PDF / 打印菜单",
+    persisted_metadata=IMAGE_RESULT_METADATA,
 )

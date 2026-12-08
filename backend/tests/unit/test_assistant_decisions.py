@@ -15,7 +15,7 @@ from sqlalchemy import select
 from assistant.decisions import PROPOSED, RECORDED, decision_context, propose_decision
 from assistant.history import read_history
 from assistant.policy import AssistantError
-from assistant.projection import project_main_messages
+from assistant.projection import assistant_context, project_main_messages
 from assistant.service import ensure_main_session
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
@@ -113,7 +113,7 @@ async def test_pending_proposal_is_idempotent_and_only_success_commits_with_its_
         assert "Use blue; publication requires human approval." in json.dumps(payload)
         assert "effective" in json.dumps(payload)
         assert "Never publish without my approval" not in json.dumps(payload)
-        assert ctx._assistant_context["mode"] == "ordinary"
+        assert assistant_context(ctx)["mode"] == "ordinary"
     finally:
         await lease.release(session_status="idle")
 

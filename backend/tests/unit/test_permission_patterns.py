@@ -5,14 +5,16 @@ call site passes. Passing "*" makes every such rule inert — "*" does not match
 "secret-*" — so a deny that reads as enforced silently allows. These tests pin
 the subject each tool contributes.
 """
-import pytest
+import asyncio
 
 from agent.hooks import ToolHooks
 from permission.permission import Rule, evaluate
 
 
 def patterns(tool_id, args):
-    return ToolHooks.__new__(ToolHooks)._extract_patterns(tool_id, args)
+    """The subjects of the call's last permission plane (grep's and glob's read plane)."""
+    checks = asyncio.run(ToolHooks(session_id="s", user_id="u").permission_checks(tool_id, args))
+    return checks[-1][1]
 
 
 def test_skill_is_matched_on_the_skill_name():

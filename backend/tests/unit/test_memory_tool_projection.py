@@ -15,6 +15,7 @@ from db.models.agent_event import AgentEvent
 from db.models.part import Part
 from db.models.session import Session
 from memory import service
+from memory.read_contract import set_memory_read_budget, set_memory_turn
 from memory.tool_projection import revalidate_memory_tool_messages
 from models.message import TextPart, ToolPartData, ToolStateCompleted
 from session.request_checkpoint import load_canonical_model_surface
@@ -24,7 +25,7 @@ from tests.unit.test_memory_pipeline import _finish_turn, pipeline_database  # n
 from tests.unit.test_memory_tools import manual_memory, seed_tools, tool_context
 from memory import tools
 from tool import batch
-from tool.creator_context import CreatorContextArgs, execute_creator_context
+from tool.creator_context import CreatorContextArgs, creator_context_tool, execute_creator_context
 
 BODY = "temporary-only-memory-content-4823"
 
@@ -43,7 +44,8 @@ async def test_creator_read_cannot_bypass_the_current_turn_restriction(monkeypat
     await manual_memory(seed, BODY)
     config_module.get_config().memory.semantic_recall = True
     ctx = tool_context(seed)
-    ctx.memory_turn, ctx.memory_read_budget = semantic_turn(seed, policy), ReadBudget()
+    set_memory_turn(ctx, semantic_turn(seed, policy))
+    set_memory_read_budget(ctx, ReadBudget())
 
     async def forbidden(*args, **kwargs):
         pytest.fail("Legacy creator read escaped the semantic read contract")
@@ -61,7 +63,8 @@ async def test_creator_read_uses_the_same_batch_budget_as_search(monkeypatch):
     await manual_memory(seed, BODY)
     config_module.get_config().memory.semantic_recall = True
     ctx = tool_context(seed)
-    ctx.memory_turn, ctx.memory_read_budget = semantic_turn(seed, "allowed"), ReadBudget()
+    set_memory_turn(ctx, semantic_turn(seed, "allowed"))
+    set_memory_read_budget(ctx, ReadBudget())
     ctx.part_id = "creator-read"
     first = await execute_creator_context(CreatorContextArgs(action="get_user_context"), ctx)
     assert BODY in first.output
@@ -78,7 +81,7 @@ async def test_pre_upgrade_creator_result_does_not_regain_a_broad_read_on_replay
     lease, ctx, messages, part, _ = await tool_history(seed, "creator_context", CreatorContextArgs(action="get_user_context"))
     try:
         config_module.get_config().memory.semantic_recall = True
-        ctx.memory_turn = semantic_turn(seed, policy)
+        set_memory_turn(ctx, semantic_turn(seed, policy))
         async def forbidden(*args, **kwargs):
             pytest.fail("Replay performed the unbounded legacy read")
         monkeypatch.setattr("memory.context.legacy_read", forbidden)
@@ -105,8 +108,11 @@ async def tool_history(seed, operation, args):
                  "memory_read_sources": tools.execute_memory_read_sources,
                  "current_task_state": tools.execute_current_task_state,
                  "creator_context": execute_creator_context, "batch": batch.execute}
+    definitions = {"memory_search": tools.memory_search_tool, "memory_read_sources": tools.memory_read_sources_tool,
+                   "current_task_state": tools.current_task_state_tool, "creator_context": creator_context_tool,
+                   "batch": batch.batch_tool}
     result = await executors[operation](args, ctx)
-    metadata = persisted_tool_metadata(result.metadata)
+    metadata = persisted_tool_metadata(result.metadata, definitions[operation])
     if operation != "batch":
         assert metadata["transient_memory_refs"]["logical_turn_id"] == trigger
     part = ToolPartData(tool=operation, canonical_tool_id=operation, wire_tool_name=operation,
@@ -278,7 +284,8 @@ async def test_real_compaction_fallback_never_sends_temporary_memory_body(monkey
 
 
 def test_ephemeral_projection_approval_is_never_persisted():
-    assert persisted_tool_metadata({"transient_memory_refs": {"version": 1}, "_memory_projection_verified": True}) == {
+    assert persisted_tool_metadata({"transient_memory_refs": {"version": 1}, "_memory_projection_verified": True},
+                                   tools.memory_search_tool) == {
         "transient_memory_refs": {"version": 1}}
 
 

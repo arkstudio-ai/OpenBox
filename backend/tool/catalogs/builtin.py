@@ -1,15 +1,9 @@
-"""Platform tools and their trusted permission targets, installed at application startup."""
+"""Platform tools, installed at application startup."""
 from __future__ import annotations
 
 
 class BuiltinTools:
     name = "builtin"
-
-    def patch_targets(self, args):
-        from agent.execution_space import PathTarget
-        from tool.builtin.apply_patch import parse_patch
-        return [PathTarget(path=op["path"], allow_missing=op["type"] in {"add", "delete"})
-                for op in parse_patch(args.get("patch", ""))]
 
     def tools(self) -> list:
         from tool.builtin.bash import bash_tool
@@ -65,6 +59,8 @@ class BuiltinToolsPlugin:
 
         registry.add_question_continuation(ScheduleCreation())
         registry.add_tool_catalog(BuiltinTools())
+        # Scoped catalogues bind a step's tools in registration order: the
+        # sandbox's MCP tools come before the Skill search companion.
+        registry.add_tool_catalog(MCPToolCatalog())
         registry.add_tool_catalog(SkillToolCatalog())
         registry.add_history_projection(SelectedSkillProjection())
-        registry.add_tool_catalog(MCPToolCatalog())

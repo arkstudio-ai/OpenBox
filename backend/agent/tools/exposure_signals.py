@@ -16,7 +16,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from agent.tools.catalogue_sources import tool_catalog
+from agent.tools.catalogue_sources import catalogues_with
 
 if TYPE_CHECKING:
     from agent.tools.exposure import ExposureSignals
@@ -280,7 +280,8 @@ async def collect_exposure_signals(
         ),
         ("standalone_video_state_unavailable", _has_video_state("standalone", user_id, session_id)),
     )
-    activity_reader = getattr(tool_catalog("video"), "activity_reader", None)
+    # The catalogue that reads product activity once for every probe of this step.
+    activity_reader = next((catalog.activity_reader for catalog in catalogues_with("activity_reader")), None)
     factory = activity_reader(user_id, session_id) if activity_reader else nullcontext(None)
     async with factory as reader:
         token = _VIDEO_STATE_READ.set((user_id, session_id, reader) if reader is not None else None)

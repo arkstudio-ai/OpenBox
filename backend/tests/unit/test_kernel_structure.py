@@ -40,7 +40,9 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
     # tools and prefix, dispatch returns the provider step with its message and step start, and
     # settlement returns the flow, instead of each setting them on the run; the run's traces, the
     # claimed turn input and the carried tool material are one object each (重构 2).
-    assert len(_Run.__slots__) <= 40
+    # 39: the Driver lease's monitor is the run's only renewal; the question heartbeat task went
+    # (run-single-lease.md, step 3).
+    assert len(_Run.__slots__) <= 39
     assert len(_StepRequest.__slots__) <= 14
     assert len(_StepInputs.__slots__) <= 6
     assert len(_StepTools.__slots__) <= 12

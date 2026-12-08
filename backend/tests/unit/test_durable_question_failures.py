@@ -361,22 +361,22 @@ async def test_transient_continuation_error_recovers_after_backoff(state, monkey
         await worker.stop()
 
 
-async def test_heartbeat_failure_aborts_execution(state, monkeypatch):
-    ticket = await runs.start_run("s1", "u1")
-    abort = asyncio.Event()
+async def test_lease_renewal_failure_aborts_execution(state, monkeypatch):
+    from agent import driver
+    monkeypatch.setattr(driver, "HEARTBEAT_SECONDS", .01)
+    ticket = await runs.start_run("s1", "u1", monitor=True)
+    lease = runs.lease_of(ticket)
 
     @asynccontextmanager
-    async def unavailable(*args):
-        raise ConnectionError("injected heartbeat database outage")
+    async def unavailable(*args, **kwargs):
+        raise ConnectionError("injected lease renewal database outage")
         yield  # pragma: no cover
 
     with monkeypatch.context() as patch:
-        patch.setattr(runtime, "LEASE_SECONDS", .003)
-        patch.setattr(runtime, "transaction", unavailable)
-        # The lease is extended with one conditional statement, not a locking transaction.
-        patch.setattr(runtime, "get_db_session", unavailable)
-        await asyncio.wait_for(runtime.heartbeat(ticket, abort), timeout=1)
-    assert abort.is_set()
+        # The monitor renews in a quota-serialized transaction of its own.
+        patch.setattr(driver, "_agent_quota_transaction", unavailable)
+        await asyncio.wait_for(lease.abort.wait(), timeout=2)
+    await lease.stop_monitor()
 
 
 async def test_long_wait_does_not_expire_or_start_work_without_an_explicit_ttl(state, monkeypatch):

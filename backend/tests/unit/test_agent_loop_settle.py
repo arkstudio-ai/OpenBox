@@ -23,13 +23,9 @@ def isolate_question_lifecycle(monkeypatch):
     async def no_op(*args, **kwargs):
         return None
 
-    async def heartbeat(*args):
-        await asyncio.Event().wait()
-
     monkeypatch.setattr(runtime, "start_run", start)
     monkeypatch.setattr(runtime, "finish_run", no_op)
     monkeypatch.setattr(runtime, "get_run_trace", no_op)
-    monkeypatch.setattr(runtime, "heartbeat", heartbeat)
 
 
 class FakeLease:

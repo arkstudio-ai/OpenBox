@@ -6,7 +6,6 @@ new side effects (steps, requests, tools, spawns) need the live lease itself.
 """
 from __future__ import annotations
 
-import asyncio
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager
@@ -26,7 +25,6 @@ from session.internal_parts import begin_session_write, lock_owned_session, sess
 
 log = create_logger("question.runtime")
 
-LEASE_SECONDS = 60
 #: A request may reuse this context's own lease check for this long. The loop
 #: checks the lease immediately before it hands a step's request to an adapter.
 VERIFIED_REUSE_SECONDS = 2.0
@@ -642,15 +640,15 @@ async def start_run(session_id: str, user_id: str, *, driver_lease,
         ticket = RunTicket(session_id, user_id, execution.generation, driver_lease.run_id)
         origin = "question" if expected_generation is not None else "prompt"
         # The Driver row learns the turn with the admission that names it. The
-        # execution row's copies below are only written now, for processes
-        # of the previous release that still read them
-        # (docs/plans/run-single-lease.md, 新旧版本混用).
-        await driver_lease.bind_turn_locked(db, turn_epoch=ticket.generation, origin=origin)
+        # execution row's copies below are only written for processes of the
+        # previous release that still read them; the lease's renewals keep
+        # them current (docs/plans/run-single-lease.md, 新旧版本混用).
+        expiry = await driver_lease.bind_turn_locked(db, turn_epoch=ticket.generation, origin=origin)
         execution.run_id = ticket.run_id
         execution.run_generation = ticket.generation
         execution.run_origin = origin
         execution.run_progress = False
-        execution.lease_until = now() + timedelta(seconds=LEASE_SECONDS)
+        execution.lease_until = expiry
         execution.resume_pending = False
         execution.resume_error = None
         execution.next_attempt_at = None
@@ -670,39 +668,6 @@ async def still_current(ticket: RunTicket | None = None, *, progress: bool = Fal
     except RunRevoked:
         return False
     return True
-
-
-async def _extend_lease(ticket: RunTicket) -> str | None:
-    moment = now()
-    async with get_db_session() as db:
-        result = await db.execute(update(SessionExecution).where(
-            SessionExecution.session_id == ticket.session_id,
-            SessionExecution.user_id == ticket.user_id,
-            SessionExecution.run_id == ticket.run_id,
-            SessionExecution.generation == ticket.generation,
-            SessionExecution.lease_until > moment,
-        ).values(lease_until=moment + timedelta(seconds=LEASE_SECONDS))
-            .execution_options(synchronize_session=False))
-        if result.rowcount == 1:
-            return None
-        return await _start_refusal(db, ticket) or "lease_lost"
-
-
-async def heartbeat(ticket: RunTicket, abort: asyncio.Event) -> None:
-    while True:
-        await asyncio.sleep(LEASE_SECONDS / 3)
-        reason = _revoked.get(ticket.run_id)
-        if reason is None:
-            try:
-                reason = await _extend_lease(ticket)
-            except Exception:
-                # Lost ownership cannot safely keep authorizing external effects.
-                abort.set()
-                return
-        if reason is not None:
-            revoke(ticket.run_id, reason)
-            abort.set()
-            return
 
 
 async def waiting_status(db, execution: SessionExecution, fallback: str = "idle") -> str:

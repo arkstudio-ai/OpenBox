@@ -598,7 +598,12 @@ class RunLease:
 
         ``progress`` also marks the run past its first side effect, for a
         progress boundary that renews instead of checking (:meth:`assert_current`).
+        A run that serves a turn copies itself onto the execution row in the
+        same transaction (:meth:`_mirror_turn_locked`); when that turn moved
+        on, the run is revoked here, the bound on how long a run superseded
+        by another process keeps going without reaching a boundary.
         """
+        moved = None
         # Renewal participates in the same global→user quota serialization as
         # admission. Otherwise a claim can count this row expired while an
         # uncommitted renewal later makes it live again, transiently exceeding
@@ -637,15 +642,52 @@ class RunLease:
                     updated_at=database_now,
                     **({"run_progress": True} if progress else {}),
                 )
-                .returning(AgentDriverState.lease_expires_at)
+                .returning(AgentDriverState.lease_expires_at, AgentDriverState.turn_epoch,
+                           AgentDriverState.run_progress)
                 .execution_options(synchronize_session=False)
             )
-            renewed_until = result.scalar_one_or_none()
+            renewed = result.one_or_none()
             result.close()
-            if renewed_until is None:
+            if renewed is None:
                 return False
-            self._lease_expires_at = _aware(renewed_until)
-            return True
+            renewed_until, turn_epoch, run_progress = renewed
+            if turn_epoch is not None:
+                moved = await self._mirror_turn_locked(db, turn_epoch, renewed_until, run_progress)
+        self._lease_expires_at = _aware(renewed_until)
+        if moved is not None:
+            from question import runtime
+            runtime.revoke(self.run_id, moved)
+            self.abort.set()
+        return True
+
+    async def _mirror_turn_locked(self, db, turn_epoch: int, lease_until, progress: bool) -> str | None:
+        """Copy the run onto ``session_executions`` for processes of the previous release.
+
+        They judge a run by that row's ``run_id``, ``run_generation`` and
+        ``lease_until`` (docs/plans/run-single-lease.md, 新旧版本混用): a
+        renewal keeps them as live as this lease. Returns why nothing
+        matched: the turn moved on, or its row is gone.
+        """
+        result = await db.execute(
+            update(SessionExecution)
+            .where(
+                SessionExecution.session_id == self.session_id,
+                SessionExecution.user_id == self.user_id,
+                SessionExecution.generation == turn_epoch,
+            )
+            .values(run_id=self.run_id, run_generation=turn_epoch, lease_until=lease_until,
+                    run_progress=progress)
+            .execution_options(synchronize_session=False)
+        )
+        matched = bool(result.rowcount)
+        result.close()
+        if matched:
+            return None
+        current = await db.scalar(select(SessionExecution.generation).where(
+            SessionExecution.session_id == self.session_id,
+            SessionExecution.user_id == self.user_id,
+        ))
+        return "deleted" if current is None else "superseded"
 
     async def abort_was_requested(self, *, observe_hold: bool = True) -> bool:
         row = await _observe_lease(
@@ -857,13 +899,14 @@ class RunLease:
                 f"agent lease lost before accepting message {message_id}"
             )
 
-    async def bind_turn_locked(self, db, *, turn_epoch: int, origin: str) -> None:
+    async def bind_turn_locked(self, db, *, turn_epoch: int, origin: str) -> datetime:
         """Record which turn this run serves, in the transaction that starts it.
 
         The caller (``question.runtime.start_run``) holds the owned Session
         lock and has admitted the run at ``turn_epoch``; this takes the Driver
         row next, in the global Session -> Driver order. Matching no row is a
-        lost lease, and the caller's transaction rolls back with it.
+        lost lease, and the caller's transaction rolls back with it. Returns
+        the lease's expiry, which the caller mirrors onto the execution row.
         """
         database_now = _database_now(db)
         result = await db.execute(
@@ -879,16 +922,18 @@ class RunLease:
                 AgentDriverState.lease_expires_at > database_now,
             )
             .values(turn_epoch=turn_epoch, run_origin=origin, run_progress=False)
+            .returning(AgentDriverState.lease_expires_at)
             .execution_options(synchronize_session=False)
         )
-        matched = bool(result.rowcount)
+        expiry = result.scalar_one_or_none()
         result.close()
-        if not matched:
+        if expiry is None:
             self._lost = True
             self.abort.set()
             raise LeaseLostError(
                 f"agent lease lost for {self.session_id} generation {self.generation}"
             )
+        return expiry
 
     async def release(self, *, session_status: str | None = None) -> bool:
         """Release exactly this still-live generation.

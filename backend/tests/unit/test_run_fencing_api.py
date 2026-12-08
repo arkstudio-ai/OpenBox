@@ -7,12 +7,13 @@ test_run_fencing modules.
 """
 import asyncio
 from contextlib import contextmanager
+from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
 import orjson
 import pytest
-from sqlalchemy import event, update
+from sqlalchemy import event, select, update
 
 import db.base as database
 from db.models.question import SessionExecution
@@ -320,28 +321,51 @@ async def test_revoke_signals_only_that_run_and_arms_nothing_for_later_runs(stat
     assert not status.register_run("s1", uuid4().hex).is_set()
 
 
-async def test_heartbeat_extends_the_lease_and_stops_a_run_superseded_elsewhere(state, monkeypatch):
-    monkeypatch.setattr(runtime, "LEASE_SECONDS", 3)
-    ticket = await runs.start_run("s1", "u1")
-    granted = runtime.utc((await read(SessionExecution, "s1")).lease_until)
-    abort = asyncio.Event()
-    extended = asyncio.Event()
-    extend = runtime._extend_lease
+async def test_driver_monitor_extends_the_lease_and_stops_a_run_superseded_elsewhere(state, monkeypatch):
+    """The lease's monitor is the run's only renewal; it keeps the execution row's copies for older processes."""
+    from agent import driver
+    from db.models.agent_driver import AgentDriverState
+    monkeypatch.setattr(driver, "HEARTBEAT_SECONDS", 0.2)
+    ticket = await runs.start_run("s1", "u1", monitor=True)
+    lease = runs.lease_of(ticket)
 
-    async def observed_extend(current):
-        result = await extend(current)
-        extended.set()
+    async def lease_and_mirror():
+        # One statement: a renewal writes both rows in one transaction.
+        async with database.get_db_session() as db:
+            row = (await db.execute(select(
+                AgentDriverState.lease_expires_at, SessionExecution.lease_until,
+                SessionExecution.run_id, SessionExecution.run_generation,
+            ).join(SessionExecution, SessionExecution.session_id == AgentDriverState.session_id)
+                .where(AgentDriverState.session_id == "s1"))).one()
+        return runtime.utc(row[0]), (runtime.utc(row[1]), row[2], row[3])
+
+    granted, mirror = await lease_and_mirror()
+    assert mirror == (granted, ticket.run_id, ticket.generation)
+    # Shorten the lease, so the renewal's extension shows even at a database
+    # clock's whole-second resolution.
+    shortened = runtime.now() + timedelta(seconds=5)
+    async with database.get_db_session() as db:
+        await db.execute(update(AgentDriverState).where(AgentDriverState.session_id == "s1")
+                         .values(lease_expires_at=shortened))
+    renewed = asyncio.Event()
+    renew = driver.RunLease.renew
+
+    async def observed_renew(self, **kwargs):
+        result = await renew(self, **kwargs)
+        renewed.set()
         return result
 
-    monkeypatch.setattr(runtime, "_extend_lease", observed_extend)
-    beat = asyncio.create_task(runtime.heartbeat(ticket, abort))
+    monkeypatch.setattr(driver.RunLease, "renew", observed_renew)
     try:
-        await asyncio.wait_for(extended.wait(), timeout=5)
-        assert runtime.utc((await read(SessionExecution, "s1")).lease_until) > granted
-        assert not abort.is_set()
+        await asyncio.wait_for(renewed.wait(), timeout=5)
+        extended, mirror = await lease_and_mirror()
+        assert extended > shortened and mirror == (extended, ticket.run_id, ticket.generation)
+        assert not lease.abort.is_set()
         await supersede_elsewhere()
-        await asyncio.wait_for(beat, timeout=5)
+        await asyncio.wait_for(lease.abort.wait(), timeout=5)
     finally:
-        beat.cancel()
-        await asyncio.gather(beat, return_exceptions=True)
-    assert abort.is_set() and runtime.is_revoked(ticket.run_id)
+        await lease.release()
+    assert runtime.is_revoked(ticket.run_id)
+    with acting_as(ticket), pytest.raises(runtime.RunRevoked) as refused:
+        await runtime.assert_current("tool")
+    assert refused.value.reason == "superseded"

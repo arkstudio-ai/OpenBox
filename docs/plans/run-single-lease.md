@@ -1,6 +1,6 @@
 # 一个运行只有一个租约
 
-- 状态：实施中（步骤 1、2 已实现，见[交付](#交付与文档去向)）
+- 状态：实施中（步骤 1 到 3 已实现，见[交付](#交付与文档去向)）
 - 负责模块：Agent Driver（`backend/agent/driver.py`）、提问运行时（`backend/question/runtime.py`）、主循环（`backend/agent/loop.py`）、恢复（`backend/agent/recovery.py`、`backend/question/continuation.py`）
 - 基于：`v2@67c07576` · 关联：[v2 审查修复](v2-review-fixes.md#二回合编排与停止)的重构 1 第二步，[实施顺序](v2-review-fixes.md#实施顺序)第 6 批。第一步（缺陷 1，`settle_stopped_generation`）已经由 PR #316 合入。PR #320 把 `_close_run` 拆成 `_close_run_ticket` 和 `_close_run_lease`。[持久审批](durable-approvals.md)跨重启等待时依赖本稿的单一租约。
 
@@ -279,6 +279,11 @@ gw2 现在是单实例停机切换，切换前要求活跃执行租约为 0（[�
   - 「是不是这个运行」的读取方同时比较 `turn_epoch` 与执行行 `generation`：被取代的运行停下之前仍持有 Driver 行（通知守卫、轨迹迟到结果）。
   - 执行行旧列照写（开始、心跳、两个进展边界、结束和取代时清空）。只剩 `_recover_expired_run` 读它们，Driver 行活着时跳过。
   - 验证：新增 `test_run_lease_facts.py::test_the_resume_sweep_skips_an_answered_session_while_its_driver_row_is_live`；改写 `test_run_fencing_api.py` 的规则表用例、`test_dispatch_freshness.py` 的联合边界用例（运行和过期改在 Driver 行上制造）。其余用例只改为经 Driver 租约开始运行。
+- 步骤 3（删心跳），同一分支，合入 `v2@d426fb5e` 之后，未发布：
+  - 删去 `question.runtime.heartbeat`、`_extend_lease`、`LEASE_SECONDS` 和主循环的 `r.lease_task`（`_Run` 槽位 40 → 39）。Driver 的监视协程是唯一的续期者。
+  - 镜像写入：`bind_turn_locked` 返回租约到期时间，`start_run` 把它写进 `execution.lease_until`；`RunLease.renew` 在同一事务里把 `run_id`、`run_generation`、`lease_until`、`run_progress` 写到 `turn_epoch` 对应的执行行（`_mirror_turn_locked`）；结束与取代照旧清空。上一版进程据此判断活性，只会恢复真过期的行。`run_progress` 的镜像随续期更新，最多晚一个续期间隔（10 秒）。
+  - 续期时执行行已不在 `turn_epoch` 这一回合，就撤销运行并设置 `abort`：另一个进程取代了回合时，运行不经过边界也在一个续期间隔内停下，这是原心跳承担的界限。
+  - 验证：`test_heartbeat_extends_the_lease_and_stops_a_run_superseded_elsewhere` 改成 Driver 监视协程的同名场景 `test_driver_monitor_extends_the_lease_and_stops_a_run_superseded_elsewhere`，同时检查镜像；子 Agent 界限用例和续期失败用例改由监视协程驱动。SQL 预算不变（心跳的第一次续期在 20 秒后，预算场景里不出现）。
 
 已定（2026-12-08，按「自主决定」的授权）：
 

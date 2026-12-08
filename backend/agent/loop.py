@@ -373,7 +373,7 @@ class _Run:
         # first set in _open_run
         "lease_context", "ticket",
         "trace",  # _RunTrace: the run's and each step's trace context and timing
-        "run_context", "abort", "lease_task", "failed", "completed", "interrupted",
+        "run_context", "abort", "failed", "completed", "interrupted",
         "run_message_ids", "suggestion_target", "main_budget",
         "ctx",  # the latest step's ToolContext; a failed run clears its plugin state on close
         "budget_context", "context_runs", "run_finished",
@@ -429,8 +429,8 @@ async def run_loop(
         # message is known, so its routing call overlaps the tool, budget and
         # prompt preparation instead of preceding the provider request. It is
         # opened here, inside the guarded section: a provider that cannot open
-        # fails the run, and _close_run releases the lease, the heartbeat and
-        # the Session as for any other failure.
+        # fails the run, and _close_run releases the lease and the Session as
+        # for any other failure.
         from agent.extensions import open_context_runs
         r.context_runs = open_context_runs(r.session_id)
         if not await _start_run(r):
@@ -517,7 +517,7 @@ async def _settle_step(r: _Run, request: _StepRequest, provider_step: _ProviderS
 
 
 async def _open_run(r: _Run, expected_generation: int | None) -> bool:
-    """Reserve the lease if needed, start the question run, bind traces and the heartbeat.
+    """Reserve the lease if needed, start the question run and bind its traces.
 
     Returns False when there is no executable turn; run_loop then returns None.
     """
@@ -574,21 +574,12 @@ async def _open_run(r: _Run, expected_generation: int | None) -> bool:
         raise
     r.trace.scope = bind_trace(r.trace.run)
     r.trace.scope.__enter__()
-    r.run_context = None
-    try:
-        r.run_context = question_runtime.current_run.set(r.ticket)
-        r.abort = r.lease.abort
-        if question_runtime.is_revoked(r.ticket.run_id):
-            r.abort.set()
-        r.lease_task = asyncio.create_task(question_runtime.heartbeat(r.ticket, r.abort))
-    except BaseException:
-        # The run's finally below is not reached yet: leave neither binding behind in this task.
-        if r.run_context is not None:
-            question_runtime.current_run.reset(r.run_context)
-        r.trace.scope.__exit__(None, None, None)
-        await question_runtime.finish_run(r.ticket, failed=True)
-        await r.lease.preserve_for_recovery()
-        raise
+    # The lease's monitor is the run's only renewal: it aborts the run when
+    # the lease is lost or its turn moved on (agent.driver.RunLease.renew).
+    r.run_context = question_runtime.current_run.set(r.ticket)
+    r.abort = r.lease.abort
+    if question_runtime.is_revoked(r.ticket.run_id):
+        r.abort.set()
     r.failed = False
     r.completed = False
     r.interrupted = False
@@ -2641,7 +2632,7 @@ async def _close_run(r: _Run):
 
 
 async def _close_run_ticket(r: _Run) -> None:
-    """Close the run's context, budget, heartbeat and traces, and finish its question ticket."""
+    """Close the run's context, budget and traces, and finish its question ticket."""
     from agent.extensions import close_context_runs, current_turn_budget
     from agent.recording import record as record_trace
     from question import runtime as question_runtime
@@ -2658,8 +2649,6 @@ async def _close_run_ticket(r: _Run) -> None:
     current_turn_budget.reset(r.budget_context)
     suggest = r.suggestion_target is not None and not r.failed and not r.interrupted and not r.abort.is_set()
     try:
-        r.lease_task.cancel()
-        await asyncio.gather(r.lease_task, return_exceptions=True)
         for unfinished_step in set(r.trace.steps) - r.trace.finished:
             await record_trace("step.finished", {
                 "step": unfinished_step, "status": "cancelled" if r.interrupted or r.abort.is_set() else "failed",

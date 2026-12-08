@@ -141,7 +141,8 @@ async def test_parent_revoked_by_another_worker_stops_its_subagent_within_the_bo
     monkeypatch.setattr("core.config.get_config", lambda: config)
     from session.session import create_assistant_message, create_user_message, save_part, update_part_data
     from tool import task
-    monkeypatch.setattr(runtime, "LEASE_SECONDS", 0.6)
+    # The parent's lease monitor renews, and so notices that its turn moved, five times a second.
+    monkeypatch.setattr("agent.driver.HEARTBEAT_SECONDS", 0.2)
     child_streaming = endless_provider(monkeypatch, loop_harness.processor)
     prompt = await create_user_message("s1", "Delegate the research", user_id="u1")
     from agent import driver
@@ -150,7 +151,7 @@ async def test_parent_revoked_by_another_worker_stops_its_subagent_within_the_bo
     lease = await driver.reserve_run("s1", "u1", trigger_message_id=prompt.id)
     parent = await runtime.start_run("s1", "u1", driver_lease=lease)
     lease_token = driver.bind_current_lease(lease)
-    parent_abort = asyncio.Event()
+    parent_abort = lease.abort
     with acting_as(parent):
         assistant = await create_assistant_message("s1", prompt.id, user_id="u1")
         card = ToolPartData(tool="task", status=ToolStatus.RUNNING, input={}, call_id="delegate",
@@ -163,7 +164,6 @@ async def test_parent_revoked_by_another_worker_stops_its_subagent_within_the_bo
             tool_ids=("task",), permission_rules=[Rule(permission="*", pattern="*", action="allow")],
             guard_rules=(),
         ).to_json()
-        heartbeat = asyncio.create_task(runtime.heartbeat(parent, parent_abort))
         delegation = asyncio.create_task(task.execute(
             task.TaskArgs(description="Research", prompt="Look it up", subagent_type="explore"), ctx))
     try:
@@ -177,15 +177,15 @@ async def test_parent_revoked_by_another_worker_stops_its_subagent_within_the_bo
         await supersede_elsewhere("s1")
         revoked_at = time.monotonic()
         await asyncio.wait_for(asyncio.shield(delegation), timeout=15)
-        # Bound: one parent heartbeat (a third of the lease) plus the child's unwinding.
+        # Bound: one renewal of the parent's lease plus the child's unwinding.
         assert time.monotonic() - revoked_at < 5
+        # Read before the release below, which clears the run's abort signal.
+        assert parent_abort.is_set() and runtime.is_revoked(parent.run_id)
     finally:
-        heartbeat.cancel()
         delegation.cancel()
-        await asyncio.gather(heartbeat, delegation, return_exceptions=True)
+        await asyncio.gather(delegation, return_exceptions=True)
         driver.reset_current_lease(lease_token)
         await lease.release()
-    assert parent_abort.is_set() and runtime.is_revoked(parent.run_id)
     assert (await read(SessionExecution, child_id)).run_id is None
 
     # The superseded parent can no longer write its own tool card.

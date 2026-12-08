@@ -158,9 +158,11 @@ def test_portable_plan_separates_resident_direct_and_hidden_execution():
 
 
 def test_custom_agent_keeps_conditional_discovery_slots_resident():
+    # The slots declare their exposure; a custom agent has no resident table naming them.
     catalogue = build_eligible_catalog({
-        name: _tool(name)
-        for name in ("capability_search", "skill_search", "qa_deferred_echo")
+        "capability_search": _tool("capability_search", exposure="discovery"),
+        "skill_search": _tool("skill_search", exposure="discovery"),
+        "qa_deferred_echo": _tool("qa_deferred_echo"),
     })
     plan = portable_plan(catalogue, agent_name="qa-custom")
 
@@ -175,7 +177,7 @@ def test_custom_agent_keeps_conditional_discovery_slots_resident():
 
 def test_custom_search_has_no_discovery_frontier_without_deferred_tools():
     catalogue = build_eligible_catalog({
-        "capability_search": _tool("capability_search"),
+        "capability_search": _tool("capability_search", exposure="discovery"),
     })
     plan = portable_plan(catalogue, agent_name="qa-custom")
 
@@ -365,7 +367,9 @@ def test_manual_catalog_requires_identical_tool_and_entry_keys():
 
 def test_new_greeting_defers_work_tools_but_keeps_discovery_and_requested_capabilities():
     ids = ("bash", "edit", "read", "skill", "skill_search", "capability_search")
-    catalog = build_eligible_catalog({name: _tool(name) for name in ids})
+    discovery = {"skill_search", "capability_search"}
+    catalog = build_eligible_catalog({name: _tool(name, exposure="discovery" if name in discovery else "default")
+                                      for name in ids})
     plan = portable_plan(catalog, agent_name="build", signals=ExposureSignals(opening_greeting=True),
                          requested_ids=("read",), editor_id="edit")
     assert set(plan.direct_ids) == {"skill_search", "capability_search", "read"}
